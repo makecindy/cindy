@@ -3,7 +3,7 @@ import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import type { SessionSource } from './sessionSource';
 
-export type ConversationSearchAgentKind = 'cc' | 'codex' | 'pi';
+export type ConversationSearchAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
 export type ConversationSearchWorkspaceKind = 'project' | 'dialogue';
 export type ConversationSearchSessionStatus = 'active' | 'archived' | 'deleted';
 export type ConversationSearchOrcaRole = 'lead' | 'worker';
@@ -36,6 +36,7 @@ export type ConversationSearchAgentFilter = 'all' | ConversationSearchAgentKind;
 export type ConversationSearchLastActivityFilter = 'all' | '1d' | '3d' | '7d' | '30d';
 
 export interface ConversationSearchFilters {
+  pluginSource?: import('@cindy/maker-shared/conversation-search').ConversationSearchPluginSource;
   status?: ConversationSearchStatusFilter;
   agentKind?: ConversationSearchAgentFilter;
   lastActivity?: ConversationSearchLastActivityFilter;
@@ -54,6 +55,7 @@ export interface ConversationSearchFilters {
 export type ConversationSearchMatchKind = 'title' | 'content' | 'both';
 
 export interface ConversationSearchSessionSummary {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   /** Optional for search responses from older hosts. */
   tags?: TaskTag[];
   id: string;
@@ -123,6 +125,7 @@ export function conversationSearchTitle(title: string, unnamedLabel?: string | n
 }
 
 export interface ConversationSearchResponse {
+  querySyntaxVersion?: 1;
   query: string;
   results: ConversationSearchResultItem[];
   vectorUsed: boolean;

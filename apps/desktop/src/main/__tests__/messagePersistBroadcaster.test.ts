@@ -35,6 +35,7 @@ import { readTaskResultsForReply } from '../botTaskReplyResults.js';
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
@@ -310,6 +311,152 @@ const terminalSubagentObservation = (taskId: string, parentToolUseId?: string) =
     logicalSubagentId: taskId,
     ...(parentToolUseId ? { parentToolUseId } : {}),
   },
+});
+
+// Unit: a commentary-only turn may pause before the next tool or final. Exercise the
+// real stream assembler and writer: no draft, one complete row, while the turn is live.
+it('makes completed plugin progress readable before the next event without flushing a later draft', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'codex' } as Args[1];
+  noteSessionAgentKind(SESSION, 'codex');
+  const emit = (id: string, text: string, phase: string, isFinal: boolean) =>
+    persistSessionStreamEventCore({
+      persistence, orcaTeamServiceForEvents: null, log: { warn: vi.fn() }, broadcastSubagentRunsChanged: vi.fn(),
+    }, session, { event: { type: 'text', source: 'codex', data: {
+      text, agentMessageId: id, phase, isFinal, isFullText: isFinal,
+    } }, eventAgentMeta: { replyToClientId: 'plugin-task:r' }, groupLaneInputClientId: 'plugin-task:r' });
+
+  emit('progress', '检查', 'commentary', false);
+  await drainPersistQueue();
+  expect(createMessage).not.toHaveBeenCalled();
+  emit('progress', '检查通过。', 'commentary', true);
+  emit('answer', '答案草稿', 'final_answer', false);
+  emit('progress', '检查通过。', 'commentary', true);
+  await drainPersistQueue();
+  expect(createMessage).toHaveBeenCalledTimes(1);
+  expect(createMessage).toHaveBeenCalledWith(SESSION, expect.objectContaining({
+    role: 'assistant', content: '检查通过。', agentMeta: expect.objectContaining({ pluginProgressInputId: 'plugin-task:r' }),
+  }), expect.anything());
+  expect(persistence.getSessionTextSnapshot(SESSION)?.event.data.text).toBe('答案草稿');
+});
+
+// Unit, PR #12557: the stream writer must persist one plugin progress row at
+// the Claude tool boundary. The Codex test above covers whole-item snapshots;
+// Claude can stream two text blocks and then confirm each separately.
+it('persists Claude multi-block plugin progress once at the tool boundary', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'claude-code' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const inputId = 'plugin-task:r';
+  const emit = (event: Args[2]['event'], eventAgentMeta: Args[2]['eventAgentMeta']) =>
+    persistSessionStreamEventCore(deps, session, {
+      event, eventAgentMeta, groupLaneInputClientId: inputId,
+    });
+  const meta = { stopReason: 'tool_use', replyToClientId: inputId };
+  for (const text of ['First. ', 'Second.']) {
+    emit({ type: 'text', source: 'claude-code', data: { text, isFinal: false } }, null);
+  }
+  for (const text of ['First. ', 'Second.']) {
+    emit({ type: 'text', source: 'claude-code', data: { text, isFinal: true } }, meta);
+  }
+  emit({ type: 'tool_use', source: 'claude-code', data: {
+    toolUseId: 'progress-tool', toolName: 'Read', input: {},
+  } }, meta);
+  await drainPersistQueue();
+
+  const assistantRows = vi.mocked(createMessage).mock.calls
+    .map(([, row]) => row)
+    .filter((row) => row.role === 'assistant');
+  expect(assistantRows).toEqual([
+    expect.objectContaining({
+      content: 'First. Second.',
+      agentMeta: expect.objectContaining({ pluginProgressInputId: inputId }),
+    }),
+  ]);
+});
+
+// Unit: AcpUpdateTranslator flushes each assistant segment (isFinal + isFullText)
+// before a later thinking block, steer, messageId switch, or tool update in the
+// same turn and resets its segment buffer. Without committing the first segment,
+// the second segment reuses the same persistId and overwrites the first report.
+it('preserves earlier ACP in-turn assistant segments when a later thinking block and segment follow', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'acp' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const replyMeta = { replyToClientId: 'user-msg-1' };
+  const emit = (event: Args[2]['event']) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: replyMeta });
+
+  const firstDelta = emit({ type: 'text', data: { text: 'Full report part 1. ', isFinal: false } });
+  const secondDelta = emit({ type: 'text', data: { text: 'Full report part 2.', isFinal: false } });
+  const firstFinal = emit({
+    type: 'text',
+    data: { text: 'Full report part 1. Full report part 2.', isFinal: true, isFullText: true },
+  });
+  expect(firstDelta.persistId).toBeDefined();
+  expect(secondDelta.persistId).toBe(firstDelta.persistId);
+  expect(firstFinal.persistId).toBe(firstDelta.persistId);
+
+  // Mid-turn reactive wakeup (e.g. background task finished in agy): thinking then a short follow-up.
+  emit({ type: 'thinking', data: { stage: 'start', blockId: 'acp-s-think-2', startedAt: 2000 } });
+  emit({ type: 'thinking', data: { stage: 'delta', blockId: 'acp-s-think-2', text: 'Checking done.' } });
+  emit({
+    type: 'thinking',
+    data: { stage: 'final', blockId: 'acp-s-think-2', text: 'Checking done.', durationMs: 800 },
+  });
+
+  const followUpDelta = emit({ type: 'text', data: { text: '\n\nBackground check done.', isFinal: false } });
+  const followUpFinal = emit({
+    type: 'text',
+    data: { text: '\n\nBackground check done.', isFinal: true, isFullText: true },
+  });
+  expect(followUpDelta.persistId).toBeDefined();
+  expect(followUpDelta.persistId).not.toBe(firstFinal.persistId);
+  expect(followUpFinal.persistId).toBe(followUpDelta.persistId);
+
+  // Terminal done flush must be idempotent and seal the final segment.
+  persistence.flushAssistantBlock(SESSION, replyMeta);
+  expect(persistence.consumeLastTopLevelAssistantPersistId(SESSION)).toBe(followUpFinal.persistId);
+  await drainPersistQueue();
+
+  const persisted = vi.mocked(createMessage).mock.calls.map(([, row]) => ({
+    clientId: row.clientId,
+    role: row.role,
+    content: row.content,
+  }));
+  expect(persisted).toEqual([
+    {
+      clientId: firstFinal.persistId,
+      role: 'assistant',
+      content: 'Full report part 1. Full report part 2.',
+    },
+    {
+      clientId: 'acp-s-think-2',
+      role: 'thinking',
+      content: expect.objectContaining({ kind: 'thinking', text: 'Checking done.' }),
+    },
+    {
+      clientId: followUpFinal.persistId,
+      role: 'assistant',
+      content: '\n\nBackground check done.',
+    },
+  ]);
 });
 
 describe('Codex done completion boundary', () => {
@@ -1875,6 +2022,42 @@ describe('background tool_result persistence', () => {
       expect.objectContaining({ role: 'tool_result', content: FULL, agentMeta: meta }),
       broadcastGuard(),
     );
+  });
+
+  // #13001: ACP `plan` / `plan_update` emits a display-only `update_plan` tool_use with
+  // `runtimeActivity: 'snapshot'` and no matching tool_result. Retaining it in
+  // `backgroundTurnPersistStatesBySession` leaks one snapshot per turn that updates a plan.
+  // Coverage gap: adjacent ACP test only covers a real unfinished tool call (`git commit`).
+  // Minimal failing input: ACP turn emits a snapshot `update_plan` then ends via
+  // `preserveTurnPersistStateForBackground` + `resetTurnPersistState`.
+  // tier: unit (in-memory persist broadcaster).
+  it('does not retain background persist state for display-only snapshot tool_use events', async () => {
+    const meta = { uuid: 'acp-plan-turn' };
+    noteSessionAgentKind(SESSION, 'acp');
+    noteAgentMeta(SESSION, meta);
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'plan:acp-1-plan-1',
+        toolName: 'update_plan',
+        runtimeActivity: 'snapshot',
+        input: { plan: [{ step: 'Done', status: 'completed' }] },
+      },
+      meta,
+    );
+    preserveTurnPersistStateForBackground(SESSION);
+    resetTurnPersistState(SESSION);
+    await flushWrites();
+    vi.clearAllMocks();
+
+    const lateResult = onToolResultEvent(
+      SESSION,
+      { summary: SUMMARY, toolUseIds: ['plan:acp-1-plan-1'] },
+      null,
+      'background',
+    );
+    expect(lateResult).toBeNull();
+    expect(createMessage).not.toHaveBeenCalled();
   });
 
   // Same review: a reply a plugin engine writes between turns has no done to commit it. Once its
@@ -3756,6 +3939,46 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {
+  it.each([
+    ['immediate', 'turn_no_event_timeout'],
+    ['provider-switch', 'bridge_turn_no_event_timeout'],
+    ['auto-resume', 'turn_no_event_timeout'],
+    ['auto-resume', 'turn-failed'],
+    ['immediate', 'turn-failed'],
+  ])('persists bounded watchdog diagnostics through %s for %s', async (path, reason) => {
+    const data = {
+      message: 'interrupted', reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', 'sk-syntheticexample', '/private/file', 'x'.repeat(1024), 'call_5', 'call_6'],
+      toolInput: 'private prompt',
+    };
+    const expected = reason === 'turn-failed' ? { message: data.message, reason } : {
+      message: data.message, reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', '[REDACTED_KEY]', 'call_5'],
+    };
+    if (path === 'auto-resume') {
+      const persist = vi.fn(onTurnErrorEvent);
+      const book = new AutoResumeBookkeeping({
+        persistSuppressedError: persist, markOutcome: vi.fn(),
+        rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+      });
+      book.stashSuppressedError(SESSION, data);
+      data.activeToolIds[0] = 'new turn';
+      book.finalizeSuppressedError(SESSION, { surfaceError: false });
+      expect(persist).toHaveBeenCalledWith(SESSION, expected);
+    } else if (path === 'provider-switch') {
+      const row = captureDeferredTurnError(SESSION, data)!;
+      data.activeToolIds[0] = 'new turn';
+      persistDeferredTurnError(SESSION, row);
+    } else {
+      onTurnErrorEvent(SESSION, data);
+    }
+    await flushWrites();
+    const [, body] = vi.mocked(createMessage).mock.calls[0];
+    expect(body.content).toEqual(expected);
+  });
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });

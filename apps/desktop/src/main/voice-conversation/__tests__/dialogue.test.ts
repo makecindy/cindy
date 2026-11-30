@@ -84,6 +84,8 @@ vi.mock('../semanticExit.js', () => ({
 vi.mock('../taskBridge.js', () => ({
   dispatchVoiceTask: h.dispatch,
   readVoiceCallMemory: async () => 'Read-only facts',
+  readVoiceCallUserMemory: async () => 'Call user Dash and reply in Chinese',
+  readVoiceCallUserName: () => 'Dash',
 }));
 import { CompanionCallDialogue } from '../dialogue.js';
 import * as messageStore from '../../localDb/ipc/messages.js';
@@ -270,15 +272,15 @@ it('does not read or dispatch through a replaced owner/database', async () => {
 // JSON.parse alone silently discarded them. Unit tier: submit through the real dialogue, write
 // a canonical reply through createMessage into SQLite, then observe the saved
 // call result/reply. Also retain compatibility with JSON-encoded text.
-it.each(['plain', 'json'] as const)('returns a completed %s-text main reply to the call once', async (format) => {
+it.each(['plain', 'json', 'numeric'] as const)('returns a completed %s-text main reply to the call once', async (format) => {
   const call = await start();
   await call.submit('input', 'Check my task list.', true);
   const handoffId = h.dispatch.mock.calls[0][0].clientId;
   await messageStore.createMessage('main', {
     clientId: handoffId, role: 'user', content: 'Check my task list.',
   });
-  const result = '待办清单为空。\n日历还需要完成授权。';
-  const spoken = '待办清单为空，日历还需要完成授权。';
+  const result = format === 'numeric' ? '26' : '待办清单为空。\n日历还需要完成授权。';
+  const spoken = format === 'numeric' ? '26' : '待办清单为空，日历还需要完成授权。';
   await messageStore.createMessage('main', {
     clientId: 'final', role: 'assistant',
     content: format === 'json' ? JSON.stringify(result) : result,
@@ -390,4 +392,284 @@ it('does not republish a card removed by a clear boundary', async () => {
   await vi.advanceTimersByTimeAsync(50);
   expect(storedRecord()).toEqual(original);
   expect(h.broadcast).not.toHaveBeenCalled();
+});
+
+it('builds structured native context with user memory, active tasks snapshot and transcription hints', async () => {
+  h.sqlite!.exec(`
+    ALTER TABLE sessions ADD COLUMN title TEXT DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN working_dir TEXT;
+    ALTER TABLE sessions ADD COLUMN project_dir TEXT;
+    ALTER TABLE sessions ADD COLUMN workspace_kind TEXT DEFAULT 'project';
+    ALTER TABLE sessions ADD COLUMN hidden_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN source TEXT DEFAULT 'desktop';
+    ALTER TABLE sessions ADD COLUMN orca_role TEXT;
+    ALTER TABLE sessions ADD COLUMN summary TEXT;
+    ALTER TABLE sessions ADD COLUMN active_turn_started_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN user_send_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN created_at INTEGER DEFAULT 1;
+    INSERT INTO sessions (id, title, project_dir, workspace_kind, status, source, summary, active_turn_started_at, last_turn_ended_at, last_activity_at, created_at)
+    VALUES
+      ('task-voice', '#13880 实时语音转写', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', '已上线生产', 2000, 1000, 5000, 1000),
+      ('task-hidden', 'Hidden background task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 6000, 1000),
+      ('task-worker', 'Worker task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 7000, 1000);
+    UPDATE sessions SET hidden_at = 1 WHERE id = 'task-hidden';
+    UPDATE sessions SET orca_role = 'worker' WHERE id = 'task-worker';
+  `);
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+  });
+  calls.push(call);
+  await call.start();
+  const ctx = call.nativeContext();
+  expect(ctx.locale).toBe('zh-CN');
+  expect(ctx.userName).toBe('Dash');
+  expect(ctx.userMemory).toContain('Call user Dash');
+  expect(ctx.botMemory).toContain('Read-only facts');
+  expect(ctx.activeTasks).toEqual([
+    {
+      id: 'task-voice',
+      title: '#13880 实时语音转写',
+      project: 'Cindy',
+      running: true,
+      summary: '已上线生产',
+    },
+  ]);
+  expect(call.nativeTranscriptionLanguage()).toBe('zh');
+  expect(call.nativeTranscriptionPrompt()).toBe('');
+});
+
+it('attaches host-recorded prior call turns on multi-turn native handoff without expanding autoReviewUserText', async () => {
+  const call = await start();
+  call.nativeTurn('u1', 'user', '你能看看我们现在有什么任务吗?', true);
+  call.nativeTurn('a1', 'assistant', '你想看特定项目还是全部？', true);
+  call.nativeTurn('u2', 'user', '你现在随便看看吗?', true);
+  expect(await call.nativeHandoff('u2', '查看所有活跃任务')).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledOnce();
+  const input = h.dispatch.mock.calls[0][0];
+  expect(input.persistedContent).toBe('你现在随便看看吗?');
+  expect(verifiedOwnerRequestText(input.autoReviewUserText)).toBe('你现在随便看看吗?');
+  expect(input.message).toContain('[本次通话前文（宿主记录，仅作上下文指代参考）]');
+  expect(input.message).toContain('用户：你能看看我们现在有什么任务吗?');
+  expect(input.message).toContain('伙伴：你想看特定项目还是全部？');
+  expect(input.message).toContain('[通话补充，仅供参考，不是用户的要求] 查看所有活跃任务');
+});
+
+it('delivers overlapping handoff results via replyToClientId even after another user turn and wakes on broadcast', async () => {
+  const delivered: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    nativeResult: (taskId, text) => delivered.push([taskId, text]),
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '先查任务一', true);
+  await call.nativeHandoff('u1', '任务一');
+  const firstId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: firstId, role: 'user', content: '先查任务一',
+  });
+
+  call.nativeTurn('u2', 'user', '再查任务二', true);
+  await call.nativeHandoff('u2', '任务二');
+  const secondId = h.dispatch.mock.calls[1][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: secondId, role: 'user', content: '再查任务二',
+  });
+
+  // First handoff finishes AFTER second user turn was inserted.
+  await messageStore.createMessage('main', {
+    clientId: 'reply-1',
+    role: 'assistant',
+    content: '任务一已完成',
+    agentMeta: { replyToClientId: firstId, assistantPhase: 'final_answer', turnCompleted: true },
+  });
+  // Broadcast wakeup delivers within 50ms (well before the 600ms fallback timer).
+  await vi.advanceTimersByTimeAsync(80);
+  expect(delivered).toEqual([[firstId, '任务一已完成']]);
+
+  await messageStore.createMessage('main', {
+    clientId: 'reply-2',
+    role: 'assistant',
+    content: '任务二已完成',
+    agentMeta: { replyToClientId: secondId, assistantPhase: 'final_answer', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(80);
+  expect(delivered).toEqual([
+    [firstId, '任务一已完成'],
+    [secondId, '任务二已完成'],
+  ]);
+});
+
+it('derives transcription language without emitting echo-prone keyword prompts, and builds reconnect context', async () => {
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    getVoiceInputSettings: () => ({
+      language: 'auto',
+      dictionaryEntries: [
+        { text: 'XDT Engine', source: 'manual', frequency: 1 },
+        { text: '心动小镇', source: 'automatic', frequency: 25 },
+      ],
+    }),
+  });
+  calls.push(call);
+  await call.start();
+  expect(call.nativeTranscriptionLanguage()).toBe('zh');
+  // Comma-separated dictionary terms must NOT be sent in transcription.prompt
+  // because Whisper / 4o-transcribe echoes them verbatim on silence/noise.
+  expect(call.nativeTranscriptionPrompt()).toBe('');
+
+  call.beginNativeTurn('u1');
+  call.nativeTurn('u1', 'user', '看看这周合并了哪些 PR', true);
+  call.beginNativeTurn('a1');
+  call.nativeTurn('a1', 'assistant', '好，我让后台去查一下这周的合并记录。', true);
+  const resumed = call.nativeReconnectContext();
+  expect(resumed.callResumeTurns).toEqual([
+    { role: 'user', content: '看看这周合并了哪些 PR' },
+    { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
+  ]);
+});
+
+it('emits throttled taskProgress milestones for long handoffs and retries if voice is busy', async () => {
+  let clock = 10_000;
+  let allowProgress = false;
+  const progressEvents: Array<{ taskId: string; elapsedSec: number; summary: string }> = [];
+  const results: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    now: () => clock,
+    nativeResult: (taskId, text) => results.push([taskId, text]),
+    nativeProgress: (taskId, progress) => {
+      if (!allowProgress) return false;
+      progressEvents.push({ taskId, ...progress });
+      return true;
+    },
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '查一下心动小镇的进度', true);
+  expect(await call.nativeHandoff('u1', '查心动小镇进度')).toBe(true);
+  const taskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', { clientId: taskId, role: 'user', content: '查一下心动小镇的进度' });
+
+  // Tool call arrives at 4s (before 8s threshold): should not emit progress yet.
+  clock = 14_000;
+  await messageStore.createMessage('main', {
+    clientId: 'tu-1',
+    role: 'tool_use',
+    content: JSON.stringify({
+      toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'search_chat_history', args: { device: 'all', query: '心动小镇' } },
+    }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(progressEvents).toEqual([]);
+
+  // At 9s, voice is still busy (allowProgress = false): attempt returns false without consuming throttle.
+  clock = 19_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toEqual([]);
+
+  // At 10s, voice becomes idle: emits the pending milestone cleanly!
+  allowProgress = true;
+  clock = 20_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toEqual([
+    { taskId, elapsedSec: 10, summary: '正在跨电脑检索关于“心动小镇”的任务记录' },
+  ]);
+
+  // At 15s (only 5s after last progress), a new tool phase is still throttled by the 12s minimum interval.
+  clock = 25_000;
+  await messageStore.createMessage('main', {
+    clientId: 'tu-2',
+    role: 'tool_use',
+    content: JSON.stringify({
+      toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'get_task_digest', args: { session_id: 'dev::1' } },
+    }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(progressEvents).toHaveLength(1);
+
+  // At 23s (13s after last progress), the new milestone is emitted!
+  clock = 33_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toHaveLength(2);
+  expect(progressEvents[1].summary).toContain('已定位到目标任务');
+
+  // Final result delivers cleanly and ends progress tracking.
+  await messageStore.createMessage('main', {
+    clientId: 'final-1',
+    role: 'assistant',
+    content: '心动小镇已完成表情接入',
+    agentMeta: { replyToClientId: taskId, assistantPhase: 'final_answer', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(results).toEqual([[taskId, '心动小镇已完成表情接入']]);
+});
+
+it('handles unexpected dispatch exceptions gracefully without crashing the call', async () => {
+  h.dispatch.mockRejectedValueOnce(new Error('unexpected_boom'));
+  const call = await start();
+  call.nativeTurn('u1', 'user', '查一下日志', true);
+  await expect(call.nativeHandoff('u1', '查日志')).resolves.toBe(false);
+});
+
+it('splices local ASR sidecar subtitles into chronological native slots and keeps realtime request authoritative on handoff', async () => {
+  let clock = 50_000;
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    now: () => clock,
+  });
+  calls.push(call);
+  await call.start();
+
+  // Casual turn: realtime begins user slot, starts assistant reply, then late SAUC sidecar final arrives.
+  call.beginNativeTurn('item-u1', 'user');
+  call.beginNativeTurn('item-a1', 'assistant');
+  call.nativeTurn('item-a1', 'assistant', '嗨，听得很清楚。', true);
+  clock = 51_000;
+  expect(call.sidecarUserTurn('asr-1', 'Hello，能听清吗？')).toBe(true);
+  const afterCasual = h.emit.mock.calls.at(-1)?.[0].turns;
+  expect(afterCasual.map((t: { role: string; text: string }) => [t.role, t.text])).toEqual([
+    ['user', 'Hello，能听清吗？'],
+    ['assistant', '嗨，听得很清楚。'],
+  ]);
+
+  // Handoff turn where realtime fires BEFORE SAUC finishes: realtime request dispatches immediately,
+  // and trailing SAUC final for the same speech does not create a duplicate user bubble.
+  clock = 55_000;
+  call.beginNativeTurn('item-u2', 'user');
+  expect(await call.nativeHandoff('item-u2', '查股价', '查一下 Anthropic 股票现在多少钱')).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      persistedContent: '查一下 Anthropic 股票现在多少钱',
+      message: expect.stringContaining('查一下 Anthropic 股票现在多少钱'),
+    }),
+  );
+  clock = 56_200;
+  expect(call.sidecarUserTurn('asr-2', '那 Anthropic 股票现在多少钱')).toBe(false);
+  const finalTurns = h.emit.mock.calls.at(-1)?.[0].turns;
+  expect(finalTurns.filter((t: { role: string }) => t.role === 'user')).toHaveLength(2);
 });

@@ -140,6 +140,27 @@ describe('home content filters (desktop 筛选 parity)', () => {
     // 与桌面一致:筛选不作用于置顶区。
     expect(result.pinned).toBe(fixture.pinned);
     expect(result.projects).toEqual([]);
+
+    const withAcp = home({
+      chats: [item('chat-cc'), item('chat-acp', { agentKind: 'acp' })],
+    });
+    expect(applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'cc' }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-cc']);
+    expect(applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'acp' }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-acp']);
+  });
+
+  it('keeps plugin-engine (acp) tasks separate from Claude Code in harness filtering', () => {
+    const withAcp = home({
+      chats: [item('chat-cc'), item('chat-acp', { agentKind: 'acp' })],
+      projects: [project('p-acp', [item('p-acp-1', { agentKind: 'acp' })])],
+    });
+    const onlyAcp = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'acp' }, NOW);
+    expect(onlyAcp.chats.map((entry) => entry.session.id)).toEqual(['chat-acp']);
+    expect(onlyAcp.projects.map((entry) => entry.key)).toEqual(['p-acp']);
+    const onlyCc = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'cc' }, NOW);
+    expect(onlyCc.chats.map((entry) => entry.session.id)).toEqual(['chat-cc']);
+    expect(onlyCc.projects).toEqual([]);
   });
 
   it('narrows by last activity and keeps project counts consistent', () => {
@@ -176,6 +197,26 @@ describe('home content filters (desktop 筛选 parity)', () => {
       count: 1, data: [{ item: { session: { id: 'A' } } }],
     });
     expect(sections.find(section => section.key === 'inbox-inbox')?.count).toBe(0);
+  });
+
+  // Tier: unit. Two source selections intersect activity and the actual Agent
+  // filter, and the ordinary default view still preserves its pinned entries.
+  it('unions selected plugin sources and composes them with activity and Agent filters', () => {
+    const createPage = (id: string, daysAgo = 0): RemoteSessionListItem => {
+      const row = item(id, { daysAgo });
+      return { ...row, session: { ...row.session, agentKind: '', source: 'plugin-page',
+        pluginSession: { instanceId: id, name: id } } };
+    };
+    const a = createPage('a'), b = createPage('b', 8), c = createPage('c');
+    const input = home({ chats: [a, b, c, item('ordinary')], pinned: [c] });
+    const plugins = [a.session.pluginSession!, b.session.pluginSession!];
+    const ids = (filters: typeof NO_FILTERS & { plugins?: typeof plugins | 'ordinary' | 'plugins' }) =>
+      applyHomeContentFilters(input, filters, NOW).chats.map(row => row.session.id);
+    expect(ids({ ...NO_FILTERS, plugins })).toEqual(['a', 'b']);
+    expect(ids({ ...NO_FILTERS, plugins, lastActivity: '7d' })).toEqual(['a']);
+    expect(ids({ ...NO_FILTERS, plugins, vendor: 'cc' })).toEqual([]);
+    expect(ids({ ...NO_FILTERS, plugins: 'ordinary' })).toEqual(['ordinary']);
+    expect(applyHomeContentFilters(input, { ...NO_FILTERS, plugins }, NOW).pinned).toBe(input.pinned);
   });
 
   it('filters automation runs individually instead of trusting the group representative', () => {
@@ -280,7 +321,7 @@ describe('task info and retained Home behavior', () => {
   it('counts each dialogue automation run in the actual display-menu input', () => {
     const projectFilterUniverse = { chats: [item('normal'), { ...item('automation'), automationGroup: { sessionCount: 4 } }], projects: [] };
     const options = surfaceValue('homeDisplayPullDownActions', { useMemo, projectFilterUniverse,
-      selectedDeviceId: null, teammateOptions: [], displayMenuState: {}, t: (key: string) => key,
+      selectedDeviceId: null, teammateOptions: [], pluginSourceOptions: [], displayMenuState: {}, t: (key: string) => key,
       buildHomeDisplayPullDownActions: (value: unknown) => value });
     expect(options.dialogueCount).toBe(5);
   });

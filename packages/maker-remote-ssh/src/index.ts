@@ -8,6 +8,7 @@
 
 export { RemoteHost, isAuthFailure, authFailureHint, DEFAULT_REMOTE_FORWARD_PORT_BASE } from './RemoteHost.js';
 export type {
+  ConnectOpts,
   RemoteHostDeps,
   HostKeyErrorDetails,
   StatusListener,
@@ -101,6 +102,9 @@ export {
 } from './hostKeys.js';
 export type { HostKeyStore, HostKeyDecision } from './hostKeys.js';
 
+export { generateOpenSshEd25519KeyPair } from './keyPair.js';
+export type { OpenSshKeyPair } from './keyPair.js';
+
 export {
   addManagedHost,
   addManagedHostWithInclude,
@@ -110,6 +114,7 @@ export {
   readSshConfig,
   readSshConfigDetailed,
   removeManagedHost,
+  renameManagedHost,
   updateManagedHostFields,
   upsertHost,
   updateHostFields,

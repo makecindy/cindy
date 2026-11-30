@@ -103,6 +103,8 @@ export async function create(body?: {
   title?: string;
   workingDir?: string;
   workspaceKind?: WorkspaceKind;
+  /** Ordinary local plugin-engine task: provision the requested worktree before creating the task. */
+  localPluginWorktree?: { name: string; sourceBranch: string };
   model?: string;
   effort?: string;
   permissionMode?: string;
@@ -248,6 +250,7 @@ export async function patchMeta(
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
   },
+  target?: SessionStatusWriteTarget,
 ): Promise<Session> {
   // 「消息免打扰」是**本机**属性（提醒由任务所在的那台设备发出，菜单也对 device-link
   // 任务隐藏），不随 sticky origin 隧道：被控端 patch-meta 的 allowlist 不收这个字段，
@@ -258,7 +261,7 @@ export async function patchMeta(
   // Metadata writes must stay pinned to the last known device while the
   // relay's session mirror is being rebuilt. Otherwise an archived remote
   // task's auto-unarchive can fall through to the controller's local DB.
-  const deviceId = getStickySessionDeviceId(sessionId);
+  const deviceId = target ? (target.kind === 'device-link' ? target.deviceId : undefined) : getStickySessionDeviceId(sessionId);
   if (deviceId) {
     return wrap(
       window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:patch-meta', [

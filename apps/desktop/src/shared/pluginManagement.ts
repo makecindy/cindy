@@ -26,9 +26,12 @@ export interface PluginManagementSnapshot {
   projectBrowse?: true;
   hostPreferences?: true;
   settingsPage?: true;
+  /** Older targets omitted this field while supporting file installation. */
+  installFile?: boolean;
   /** The Host can install an authenticated immutable local-package share. */
   localShares?: true;
   uiCapabilityApproval?: true;
+  communityPublication?: true;
 }
 export interface PluginManagementReceipt {
   operationId: string;
@@ -36,3 +39,7 @@ export interface PluginManagementReceipt {
   consent?: GhostInstallConsentRequest;
   errorCode?: string;
 }
+
+export type RemotePluginPublicationStatus =
+  | { stage: 'pending' | 'submitted' }
+  | { stage: 'failed'; errorCode: string };

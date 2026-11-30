@@ -2,6 +2,7 @@
 // initialization. Keep this assembly's dependencies free of back-imports to
 // either entry (and maker-host/index.ts) so the single instance is ready first.
 import { app } from 'electron';
+import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
 import * as cindyMediaLedger from '../cindy-media/ledger.js';
@@ -14,9 +15,16 @@ export type { MaterializedAttachmentPart } from './normalizeAttachments.js';
 export const {
   configureTempAttachmentOwner, tempAttachmentRootPath, writeTempFile, normalizeUserMessage,
   materializeQueuedOssAttachmentsDeferred, collectQueuedAttachmentRefs, materializeDirectSendOssAttachments,
+  restoreQueuedAttachmentParts,
   cleanupSessionTempAttachments, cleanupOrphanedTempAttachments,
 } = createAttachmentNormalizer({
   getTempDir: () => app.getPath('temp'),
+  getTaskLocation: async id => {
+    const row = await getSessionRowSnapshotStrict(id);
+    if (row?.remoteHostId) return 'ssh';
+    return row?.remoteHostId === null && row.agentDeviceId === null && !!row.workingDir &&
+      row.source !== 'side-chat' && row.source !== 'review' ? 'local' : 'unknown';
+  },
   imageCacheStore: {
     resolveSafe: (...args) => imageCacheStore.resolveSafe(...args),
     copyFromPath: (...args) => imageCacheStore.copyFromPath(...args),

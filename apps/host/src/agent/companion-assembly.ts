@@ -1,0 +1,248 @@
+import type WebSocket from 'ws';
+import { eq } from 'drizzle-orm';
+import type { EngineKind } from '@cindy/maker-core';
+import { COMPANION_CLOUD_STORE_READ_VERSION, COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, isScopedPeer } from '@cindy/device-link';
+import {
+  getCurrentDbClientSnapshot, type CurrentDbClientSnapshot,
+} from '../../../desktop/src/main/localDb/client/current.js';
+import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { loadAgentInputQueueSnapshotCounts, readInputDeliveryReceipts } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { CompanionLog } from '../../../desktop/src/main/companion-cloud/types.js';
+import type { createInputQueue } from './input-queue.mjs';
+import type { createEventHub } from '../events.mjs';
+import type { createHostCompanionEntry } from './companion-entry.js';
+import { createHostCompanionLocal } from './companion-local.js';
+import { startHostCompanionRuntime } from './companion-runtime.js';
+import { createHostCompanionMedia } from './companion-media.js';
+
+type InputQueue = ReturnType<typeof createInputQueue>;
+type LocalPorts = Parameters<typeof createHostCompanionLocal>[0];
+type RuntimePorts = Parameters<typeof startHostCompanionRuntime>[0];
+interface AuthorityFacts {
+  owner: string;
+  device: string | null;
+  endpoint: string | undefined;
+  realm: 'cn' | 'global';
+  snapshot: CurrentDbClientSnapshot | null;
+  remoteIdentityReady: boolean;
+  authenticated: boolean;
+  authClosed: boolean;
+  graphReady: boolean;
+  runtimeReady: boolean;
+  boundaryPending: boolean;
+}
+type Scope = Pick<AuthorityFacts, 'owner' | 'realm'> & { device: string; endpoint: string; snapshot: CurrentDbClientSnapshot; holdGeneration: number };
+
+export function holdHostCompanionProfile(input: Pick<InputQueue, 'holdForDesktop' | 'isHeldForDesktop'>, message: string, stop: () => void) {
+  const newlyHeld = !input.isHeldForDesktop();
+  input.holdForDesktop(message);
+  if (newlyHeld) stop();
+  return newlyHeld;
+}
+
+export function subscribeHostCompanionAuth(hub: Pick<ReturnType<typeof createEventHub>, 'subscribe'>, refresh: (authChanged: true) => void) {
+  return hub.subscribe((event: { type?: string }) => {
+    if (event.type === 'auth_changed') refresh(true);
+  });
+}
+
+export function createHostCompanionAssembly(ports: {
+  facts(): AuthorityFacts;
+  input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
+    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>;
+  entry: ReturnType<typeof createHostCompanionEntry>;
+  request<T>(scope: Scope, path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
+  openSocket(url: URL): Promise<WebSocket>;
+  token(): string | null;
+  refreshToken(): Promise<unknown>;
+  local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
+    | 'rebuildContext' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
+    | 'onChanged' | 'localChanges' | 'log'>;
+  coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'uploadAvatar'>;
+  supportsProjectAutomation(): boolean;
+  changed(): void;
+  log: CompanionLog;
+  media?: RuntimePorts['media'];
+}) {
+  let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
+  let knownSnapshot: CurrentDbClientSnapshot | null = null;
+  const knownSessions = new Map<string, string>();
+
+  const capture = (): Scope | null => {
+    const f = ports.facts();
+    if (!f.remoteIdentityReady || !f.authenticated || f.authClosed || !f.device || !f.endpoint || !f.snapshot || !f.graphReady
+      || !f.runtimeReady || f.boundaryPending || ports.input.isHeldForDesktop()) return null;
+    return { owner: f.owner, realm: f.realm, device: f.device, endpoint: f.endpoint, snapshot: f.snapshot,
+      holdGeneration: ports.input.profileHoldGeneration() };
+  };
+  const isCurrent = (scope: Scope, next = capture()) => !!next && next.owner === scope.owner && next.realm === scope.realm
+    && next.device === scope.device && next.endpoint === scope.endpoint && next.snapshot === scope.snapshot
+    && next.holdGeneration === scope.holdGeneration;
+
+  const stop = () => {
+    const previous = bound;
+    bound = null;
+    previous?.runtime.dispose();
+  };
+
+  const busy = (id: string) => ports.input.isTurnRunning(id) || ports.input.isTurnRecovering(id) || ports.input.hasPendingQueuedWork(id);
+  return {
+    stop,
+    runtime: () => bound?.runtime ?? null,
+    local: () => bound?.local ?? null,
+    receiveVersion() {
+      if (!bound?.runtime.ready()) return 0;
+      return ports.supportsProjectAutomation() ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : COMPANION_CLOUD_STORE_READ_VERSION;
+    },
+    mayDispatch(id: string) {
+      const botId = knownSessions.get(id);
+      return !botId || bound?.runtime.canRun(botId) === true;
+    },
+    refresh(authChanged = false) {
+      const scope = capture();
+      if (!scope) { stop(); return; }
+      if (bound && isCurrent(bound.scope, scope)) {
+        if (authChanged) void bound.runtime.authChanged();
+        else void bound.runtime.refresh();
+        return;
+      }
+      if (knownSnapshot !== scope.snapshot) {
+        knownSessions.clear();
+        knownSnapshot = scope.snapshot;
+      }
+      stop();
+      const current = () => isCurrent(scope);
+      const assertCurrent = () => { if (!current()) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed'); };
+      const listeners = new Set<(botId: string) => void>();
+      const local = createHostCompanionLocal({
+        ...ports.local(scope, current), current, selfDeviceId: () => scope.device,
+        captureDelivery: async botId => (await bound?.runtime.captureHome(botId)) ?? null,
+        enqueue: ports.input.enqueueCompanion,
+        async readDelivery(id, clientId) {
+          assertCurrent();
+          const [receipt] = await readInputDeliveryReceipts(id, [clientId], { readOnly: true });
+          assertCurrent();
+          return !!receipt && receipt.state !== 'unknown';
+        },
+        async isTurnActive(id) {
+          assertCurrent();
+          if (busy(id)) return true;
+          const snapshot = await loadAgentInputQueueSnapshotCounts([id]);
+          assertCurrent();
+          return busy(id) || (snapshot[id] ?? 0) > 0;
+        },
+        async rebuildContext(id, fence) {
+          fence.assertCurrent();
+          if (ports.input.isTurnRunning(id)) return 'busy';
+          return ports.input.rebuildCompanionContext(id, fence.assertCurrent);
+        },
+        closeSession: ports.input.closeRuntime,
+        stopRetiredTask: ports.input.stopCompanion,
+        withTaskInputSuspended: ports.input.withTaskInputSuspended,
+        onChanged(botId) { for (const notify of listeners) notify(botId); },
+        localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        coordination: {
+          ...ports.coordination,
+          hasClaimedInput: botId => bound?.runtime.hasClaimedInput(botId) === true,
+          async stopTurn(id) {
+            await ports.input.stopCompanion(id, () => { assertCurrent(); bound?.runtime.assertActionAccess(); });
+          },
+        },
+        log: ports.log,
+      });
+      const runtime = startHostCompanionRuntime({
+        entry: ports.entry, endpoint: scope.endpoint, selfDeviceId: scope.device, current,
+        request: (...args) => ports.request(scope, ...args),
+        token: ports.token, refreshToken: ports.refreshToken, openSocket: ports.openSocket,
+        async readProfiles() {
+          const profiles = await scope.snapshot.client.drizzle.select({
+            id: botProfiles.id, status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId,
+          }).from(botProfiles);
+          assertCurrent();
+          for (const profile of profiles) if (profile.canonicalSessionId) knownSessions.set(profile.canonicalSessionId, profile.id);
+          return profiles;
+        },
+        host: local.host, deliverClaimed: local.deliverClaimed, syncProfile: local.syncProfile,
+        media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint)),
+        readDelivery: local.readDelivery,
+        changed: ports.changed,
+        async removeRetired(botId, assertRetired) {
+          await local.removeRetired(botId, assertRetired);
+          if (!current()) return;
+          for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
+        },
+        wakeQueued: () => {
+          if (!current()) return;
+          for (const [id, botId] of knownSessions) {
+            if (bound?.runtime.canRun(botId) && ports.input.hasPendingQueuedWork(id))
+              ports.input.wakeSession(id, 'companion-authority-refreshed');
+          }
+        },
+        log: ports.log,
+      });
+      bound = { scope, runtime, local };
+    },
+  };
+}
+
+/** The same authoritative task projection feeds turn preparation, the handoff and the mobile input route. */
+export function createHostSessionReader(companionCanRun: (botId: string) => boolean) {
+  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false } = {}) => {
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot) throw new Error('Host account changed');
+    const db = snapshot.client.drizzle;
+    const [stored] = await db.select({ row: sessions, botId: botSessionLinks.botId, role: botSessionLinks.role,
+      archivedAt: botSessionLinks.archivedAt, profileStatus: botProfiles.status, profileHidden: botProfiles.hiddenAt })
+      .from(sessions).leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+      .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId)).where(eq(sessions.id, sessionId)).limit(1);
+    if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+    const task = stored?.row;
+    if (forHandoff && (!task || task.status !== 'active' || task.hiddenAt != null)) return null;
+    if (forUserInput && (!task || task.status === 'deleted' || (task.status === 'archived' && task.hiddenAt != null)))
+      throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
+    if (allowInactive && !task) return null;
+    if (!stored || !task || (!allowInactive && task.status !== 'active' && !(forUserInput && task.status === 'archived')))
+      throw new Error('session is not active');
+    const { botId } = stored;
+    const companionEligible = task.source === 'bot' && !!botId && stored.role === 'canonical' && stored.archivedAt == null
+      && stored.profileStatus === 'active' && stored.profileHidden == null && task.hiddenAt == null && task.status === 'active';
+    const companionReady = companionEligible && companionCanRun(botId);
+    if (forHandoff && (task.source === 'bot' || botId) && !companionReady) return null;
+    const storedKind = task.agentKind;
+    const agentKind: EngineKind = storedKind === 'acp' ? 'acp'
+      : storedKind === 'codex' ? 'codex' : storedKind === 'pi' ? 'pi' : 'claude-code';
+    return {
+      id: task.id, status: task.status, source: task.source, botId, companionEligible, companionReady,
+      remoteHostId: task.remoteHostId, agentDeviceId: task.agentDeviceId, orcaRole: task.orcaRole, orcaRemoteLead: task.orcaRemoteLead,
+      agentKind, model: task.model, workingDir: task.workingDir, workspaceKind: task.workspaceKind,
+      providerId: task.providerId, sdkSessionId: task.sdkSessionId,
+      effort: task.effort, permissionMode: task.permissionMode, fastMode: task.fastMode, planModeEnabled: task.planModeEnabled,
+    };
+  };
+}
+
+export function createHostCompanionUserInput(ports: {
+  readSession: ReturnType<typeof createHostSessionReader>;
+  runtime(): Pick<ReturnType<typeof startHostCompanionRuntime>, 'captureHome'> | null;
+  enqueue: InputQueue['enqueue'];
+}) {
+  return async (sessionId: string, input: unknown, options: unknown) => {
+    const row = await ports.readSession(sessionId, { forUserInput: true });
+    if (!row || (!row.botId && row.source !== 'bot')) return ports.enqueue(sessionId, input, undefined, options);
+    const caller = getDeviceLinkInvokeContext();
+    if (caller && (caller.sharedTask || isScopedPeer(caller.controllerDeviceId)))
+      throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
+    caller?.assertInputDeliveryAccess?.();
+    // Eligibility comes from the local task. Refresh an expired home before
+    // entering the queue; its locked validation can then remain synchronous.
+    const authority = row.companionEligible && row.botId ? await ports.runtime()?.captureHome(row.botId) : null;
+    if (!authority) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion is unavailable on this computer');
+    return ports.enqueue(sessionId, input, undefined, options, undefined, (stored: typeof row) => {
+      caller?.assertInputDeliveryAccess?.();
+      authority.assertCurrent();
+      if (stored.botId !== row.botId) throwIpcError('PRECONDITION_FAILED', 'Companion task changed before delivery');
+    });
+  };
+}

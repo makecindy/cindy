@@ -5,7 +5,12 @@
     "hint": "Os dispositivos usam criptografia de ponta a ponta. O modo somente criptografado requer Agent-Net nos dois dispositivos.",
     "updateRequired": "Instale a versão mais recente do aplicativo para usar o Agent-Net.",
     "notConfigured": "Este relay ainda não oferece Agent-Net. Atualize-o ou entre em um relay V2.",
-    "failed": "Não foi possível alterar as configurações do Agent-Net. Verifique a conexão com o relay e tente novamente."
+    "failed": "Não foi possível alterar as configurações do Agent-Net. Verifique a conexão com o relay e tente novamente.",
+    "removedOff": "Este celular foi removido da sua conta, então o Agent-Net foi desativado. Ative-o de novo para se reintegrar.",
+    "refused": "O Agent-Net recusou este celular; por enquanto, ele se conecta sem Agent-Net. Reintegre-o para voltar a se conectar pelo Agent-Net.",
+    "rejoin": "Reintegrar ao Agent-Net",
+    "rejoining": "Reintegrando ao Agent-Net…",
+    "rejoinFailed": "Não foi possível reintegrar ao Agent-Net. Verifique a rede e tente novamente."
   },
   "settings": {
     "sectionTitle": "Serviço de relay",

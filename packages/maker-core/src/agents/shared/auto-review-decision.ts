@@ -1,6 +1,6 @@
 import { createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import type { AgentKind, UserMessage } from '../../types/common.js';
+import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
 
 import {
@@ -51,7 +51,7 @@ export type AutoReviewDecision = {
    */
   unavailable?: boolean;
   /** Safe Host diagnostic; model decision parsers never accept this field. */
-  unavailableReason?: 'no_available_model';
+  unavailableReason?: 'no_available_model' | 'quota_exhausted';
 };
 
 /**
@@ -61,6 +61,11 @@ export type AutoReviewDecision = {
  */
 export const AUTO_REVIEW_UNAVAILABLE_CODE = 'AUTO_REVIEW_UNAVAILABLE';
 export const AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE = 'AUTO_REVIEW_NO_AVAILABLE_MODEL';
+export const AUTO_REVIEW_UNAVAILABLE_QUOTA_CODE = 'AUTO_REVIEW_UNAVAILABLE_QUOTA';
+const AUTO_REVIEW_UNAVAILABLE_QUOTA_TEXT =
+  'An automatic review provider has exhausted its quota. Check its usage or billing, '
+  + 'or customize Auxiliary models in Settings on the computer running the Agent. '
+  + 'Actions that need review still require your confirmation.';
 const AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT =
   'No automatic review model is available. On the computer running the Agent, '
   + 'enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. '
@@ -90,7 +95,12 @@ const AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT =
 export function isAutoReviewUnavailableNotice(message: unknown): boolean {
   return typeof message === 'string'
     && (message.startsWith(`[${AUTO_REVIEW_UNAVAILABLE_CODE}]`)
-      || isAutoReviewNoAvailableModelNotice(message));
+      || isAutoReviewNoAvailableModelNotice(message)
+      || isAutoReviewQuotaExhaustedNotice(message));
+}
+
+export function isAutoReviewQuotaExhaustedNotice(message: unknown): boolean {
+  return typeof message === 'string' && message.startsWith(`[${AUTO_REVIEW_UNAVAILABLE_QUOTA_CODE}]`);
 }
 
 export function isAutoReviewNoAvailableModelNotice(message: unknown): boolean {
@@ -112,7 +122,9 @@ export function createAutoReviewUnavailableNotice(
     notify(decision): void {
       if (sent) return;
       sent = true;
-      emit(decision?.unavailable === true && decision.unavailableReason === 'no_available_model'
+      emit(decision?.unavailable === true && decision.unavailableReason === 'quota_exhausted'
+        ? `[${AUTO_REVIEW_UNAVAILABLE_QUOTA_CODE}] ${AUTO_REVIEW_UNAVAILABLE_QUOTA_TEXT}`
+        : decision?.unavailable === true && decision.unavailableReason === 'no_available_model'
         ? `[${AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE}] ${AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT}`
         : `[${AUTO_REVIEW_UNAVAILABLE_CODE}] ${AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT}`);
     },
@@ -235,11 +247,26 @@ export function isSystemPermissionDenialReason(reason: unknown): boolean {
   return SYSTEM_PERMISSION_DENIAL_PREFIXES.some((prefix) => reason.startsWith(prefix));
 }
 
+/** A confirmation nobody answered before its time limit: a system outcome, not a user rejection. */
+export function isPermissionConfirmationTimeoutReason(reason: unknown): reason is string {
+  return isSystemPermissionDenialReason(reason)
+    && (reason === 'timeout' || (reason as string).endsWith('_timeout'));
+}
+
+/**
+ * Model-facing guidance after a confirmation timed out. Without it the model reads the denial as the
+ * owner saying no (Codex's native text is "user rejected"), or keeps re-requesting the same approval.
+ */
+export const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = 'No one confirmed it before the confirmation timed out; the user did not reject it. Do not retry the same call automatically. Use an approach that does not need confirmation, or tell the user this step needs their confirmation.';
+
 /** Denial provenance for tool results and Codex's same-turn host feedback. */
 export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reason?: string): string {
   const label = source === 'auto' ? 'Cindy Auto-review denied this tool call'
     : source === 'user' ? 'User denied this tool call via Cindy'
       : 'Cindy could not approve this tool call';
+  if (source === 'system' && isPermissionConfirmationTimeoutReason(reason?.trim())) {
+    return `${label} (${reason!.trim().slice(0, 240)}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`;
+  }
   const detail = reason?.trim().slice(0, 240);
   return detail ? `${label}: ${detail}` : `${label}.`;
 }
@@ -257,13 +284,15 @@ export function annotatePermissionRequestForUnavailableReview<
     description?: string;
     metadata?: Record<string, unknown>;
   },
->(req: T): T {
+>(req: T, reason?: string): T {
+  const { autoReviewUnavailableReason: _previousReason, ...metadata } = req.metadata ?? {};
   return {
     ...req,
     description: AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
     metadata: {
-      ...req.metadata,
+      ...metadata,
       [AUTO_REVIEW_UNAVAILABLE_METADATA_KEY]: true,
+      ...(reason === AUTO_REVIEW_UNAVAILABLE_QUOTA_TEXT ? { autoReviewUnavailableReason: 'quota_exhausted' } : {}),
     },
   };
 }
@@ -289,7 +318,7 @@ export function annotatePermissionRequestForAutoReview<
     metadata?: Record<string, unknown>;
   },
 >(req: T, review: { unavailable?: boolean; reason?: string } | undefined): T {
-  if (review?.unavailable) return annotatePermissionRequestForUnavailableReview(req);
+  if (review?.unavailable) return annotatePermissionRequestForUnavailableReview(req, review.reason);
   const reason = review?.reason?.trim().slice(0, MAX_AUTO_REVIEW_REASON_CHARS);
   if (!reason) return req;
   return { ...req, metadata: { ...req.metadata, [AUTO_REVIEW_REASON_METADATA_KEY]: reason } };
@@ -302,7 +331,7 @@ export function annotatePermissionRequestForAutoReview<
  */
 export interface AutoReviewRequest {
   sessionId?: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   providerId?: string | null;
   model: string;
   userIntent: AutoReviewUserIntent;
@@ -310,10 +339,19 @@ export interface AutoReviewRequest {
   precedingBlockedActions?: readonly ReviewableAction[];
   /** The agent's own public words (no thinking, no tool output); untrusted, never consent. */
   agentContext?: AutoReviewAgentContext;
+  /** The parent runtime is reviewing a child's operation, outside its own lookup scope. */
+  subagentCall?: true;
   /** Host-verified requester authority, separate from model-visible/quoted text. */
   authorizationContext?: {
     requesterAuthority: 'owner' | 'guest' | 'unknown';
     source: 'group' | 'direct';
+  };
+  /** Facts from the current input's exact Orca catalog lookups, never consent. */
+  verifiedOrcaWorkerRoute?: {
+    executionDeviceConfirmed: true;
+    modelSourceConfirmed: true;
+    /** Part of the withAutoReviewContext fingerprint rechecked after the model returns. */
+    revision: string;
   };
   /** Host-resolved plugin delegation, distinct from user-authored intent. */
   delegatedTask?: {
@@ -491,7 +529,8 @@ export function getAutoReviewActionTextLength(action: ReviewableAction): number 
       return (action.path?.length ?? 0) + (action.resolvedPath?.length ?? 0)
         + (action.resolvedWritableRoots?.reduce((total, root) => total + root.length, 0) ?? 0);
     case 'network':
-      return (action.target?.length ?? 0) + (action.operation?.length ?? 0);
+      return (action.target?.length ?? 0) + (action.operation?.length ?? 0)
+        + (action.request?.length ?? 0);
     case 'other':
       return action.description?.length ?? 0;
     default:
@@ -638,10 +677,11 @@ export async function resolveAutoReviewDecision(
       )
     ) {
       if (decision.verdict === 'ask' && decision.unavailable === true
-        && decision.unavailableReason === 'no_available_model') {
+        && (decision.unavailableReason === 'no_available_model' || decision.unavailableReason === 'quota_exhausted')) {
         return {
-          verdict: 'ask', unavailable: true, unavailableReason: 'no_available_model',
-          reason: AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT,
+          verdict: 'ask', unavailable: true, unavailableReason: decision.unavailableReason,
+          reason: decision.unavailableReason === 'quota_exhausted'
+            ? AUTO_REVIEW_UNAVAILABLE_QUOTA_TEXT : AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT,
         };
       }
       // Delegate 是运行期边界：即便当前 host 实现已做解析，未来实现也不能把

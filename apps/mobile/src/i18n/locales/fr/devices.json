@@ -14,7 +14,16 @@
   "usageOnlyDevice": "{{name}} uniquement",
   "usagePlans": "Quotas restants",
   "usageBudget": "Budget restant pour la période",
+  "usageWaiting": "Les quotas et la consommation du jour s’afficheront dès que votre ordinateur sera connecté",
+  "usageUpdateDesktop": "Mettez à jour Cindy sur votre ordinateur pour voir la consommation",
+  "usageWaitingTitle": "Votre consommation s’affichera ici",
+  "usageWaitingCopy": "Dès que votre téléphone est connecté à votre ordinateur, les quotas et la consommation quotidienne de chaque compte se synchronisent automatiquement, généralement en quelques secondes.",
+  "usageUpdateDesktopTitle": "Mettez à jour Cindy sur votre ordinateur",
+  "usageUpdateDesktopCopy": "La version de Cindy sur votre ordinateur est trop ancienne pour envoyer la consommation à votre téléphone. Elle s’affichera ici automatiquement après la mise à jour.",
   "management": {
+    "addCloud": "Ajouter un ordinateur cloud",
+    "preparingCloud": "Ordinateur cloud en préparation",
+    "manageCloud": "Gérer l’ordinateur cloud",
     "title": "Gestion des appareils",
     "openDevice": "Voir les détails de {{name}}",
     "details": "Détails de l'appareil",
@@ -23,7 +32,7 @@
     "notFound": "Cet appareil ne fait plus partie de votre compte.",
     "deleteDevice": "Supprimer l'appareil",
     "deleteTitle": "Supprimer {{name}} ?",
-    "deleteMessage": "Retirer cet appareil de votre compte et couper l'accès à distance. Ses sessions et fichiers sont conservés. Reconnectez-vous sur cet appareil pour le rajouter.",
+    "deleteMessage": "Retirer cet appareil de votre compte et couper l’accès à distance. Ses sessions et fichiers sont conservés. Touchez « Rejoindre » sur cet appareil pour le réintégrer.",
     "deleteFailed": "Impossible de supprimer l'appareil.",
     "deleteOnline": "Ce serveur ne permet pas encore de retirer des appareils en ligne. Réessayez après la mise à niveau du service.",
     "deleteRejectedWhileOffline": "Impossible de supprimer l'appareil : le serveur l'indique encore en ligne, alors qu'il apparaît hors ligne ici.",
@@ -360,7 +369,11 @@
       "close": "Fermer",
       "cancelRename": "Annuler le renommage",
       "createdBy": "Créée par {{name}}",
-      "ownedBy": "Appartient à {{name}}"
+      "ownedBy": "Appartient à {{name}}",
+      "orcaRemoteLead": "Collaboration depuis {{device}}",
+      "createdByTask": "Ouverte par une autre tâche",
+      "createdByTaskNamed": "Ouverte par la tâche « {{title}} »",
+      "unknownDevice": "un autre ordinateur"
     },
     "accounts": {
       "title": "Changer de compte",
@@ -383,10 +396,12 @@
       "sortHeading": "Tri des tâches",
       "projectOrderHeading": "Tri des projets",
       "projectOrderManualTip": "Maintenez le doigt appuyé sur une ligne de projet, puis faites-la glisser pour la déplacer. Les tâches qu'il contient suivent toujours le tri ci-dessus.",
+      "pinnedOrderManualTip": "Maintenez le doigt appuyé sur une tâche épinglée, puis faites-la glisser pour la déplacer.",
       "statusHeading": "Statut des tâches",
       "showDeviceTasks": "Afficher les tâches",
       "openDevice": "Ouvrir",
       "renameDevice": "Renommer",
+      "groupDevice": "Appareil",
       "groupProject": "Projet",
       "sortBy": {
         "priority": "Priorité",
@@ -415,7 +430,8 @@
         "all": "Tous",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Moteur de plugin"
       },
       "filterLastActivityHeading": "Dernière activité",
       "filterLastActivity": {
@@ -428,11 +444,15 @@
       "showCollapsedTeammateAvatars": "Afficher les avatars en mode réduit",
       "displayHeading": "Affichage",
       "view": {
+        "card": "Cartes",
         "text": "Texte",
         "list": "Liste"
       },
       "taskInfoHeading": "Infos de la tâche",
       "taskInfo": {
+        "teammate": "Avatar de l'ami",
+        "project": "Icône et nom du projet",
+        "harness": "Icône du harness",
         "time": "Date",
         "pr": "Statut de la PR",
         "tokens": "Jetons",
@@ -467,7 +487,14 @@
         "nextWeek": "La semaine prochaine",
         "indefinite": "Indéfiniment",
         "custom": "Personnaliser…",
-        "invalidTime": "Choisissez une date et une heure futures dans l’année à venir."
+        "invalidTime": "Choisissez une date et une heure futures dans l’année à venir.",
+        "pendingSync": "En attente de synchronisation",
+        "pendingArchiveSync": "Archivage automatique dès le retour en ligne de l'ordinateur",
+        "offlineCompleteRejectedDirty": "« {{title}} » est revenu dans En attente : des modifications non validées dans le worktree doivent être confirmées avant l'archivage.",
+        "offlineCompleteRejectedNewActivity": "« {{title}} » est revenu dans En attente : une nouvelle activité a eu lieu sur son ordinateur hors ligne.",
+        "offlineCompleteRejectedRunning": "« {{title}} » est revenu dans En attente : la tâche est en cours d'exécution.",
+        "offlineCompleteRejectedAttached": "« {{title}} » est revenu dans En attente : la tâche est connectée ou partagée et n'a pas été archivée automatiquement.",
+        "offlineCompleteRejectedPreflight": "« {{title}} » est revenu dans En attente : impossible de vérifier le worktree avant l'archivage."
       },
       "taskListMode": {
         "enterInbox": "Boîte de réception",
@@ -502,7 +529,8 @@
           "all": "Tous",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "Moteur de plugin"
         },
         "lastActivity": {
           "1d": "1 j",
@@ -511,7 +539,8 @@
           "30d": "30 j",
           "all": "Toutes"
         }
-      }
+      },
+      "partial": "Les résultats peuvent être incomplets. Précisez les mots-clés ou limitez la recherche à un projet."
     },
     "renameDevice": {
       "title": "Renommer l'appareil",
@@ -822,9 +851,6 @@
     "connectionsEmpty": "Aucune skill ni connexion sélectionnée.",
     "largeProfileRecovery": "Ce profil est trop long pour être modifié ici. Modifiez le profil complet sur {{deviceName}}.",
     "addModel": "Ajouter un modèle de secours",
-    "removeModel": "Retirer le modèle",
-    "moveModelUp": "Monter le modèle",
-    "backupModels": "Modèles de secours ({{count}})",
     "settingsTitle": "Paramètres de l’ami",
     "name": "Nom",
     "portraitNumber": "Portrait {{number}}",
@@ -845,7 +871,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Appel vocal"
   },
   "companionImport": {
     "title": "Importer un ami",
@@ -953,14 +980,22 @@
     "timeout": "« {{device}} » n'est pas encore prêt. Vérifiez que Cindy est ouverte et en ligne sur cet ordinateur, puis réessayez.",
     "conflict": "{{name}} a déjà été déplacé vers « {{device}} ».",
     "switchFailed": "Impossible de changer l'ordinateur principal pour le moment. Réessayez plus tard.",
+    "skillTargetOutdated": "« {{device}} » ne peut pas recevoir de skills dont le contenu dépasse 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Choisissez un autre ordinateur.",
+    "skillTargetOutdated_skill": "« {{device}} » ne peut pas recevoir le skill « {{slug}} ». Son contenu fait {{bodyBytes, number}} octets et dépasse la limite de 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Choisissez un autre ordinateur.",
     "unknownDevice": "un autre ordinateur",
     "runsOn": "S'exécute sur « {{device}} »",
     "homeTitle": "Ordinateur principal",
     "moveTo": "Déplacer vers « {{device}} »",
     "moveTitle": "Exécuter {{name}} sur « {{device}} » ?",
     "moveDescription": "Désormais, {{name}} s'exécute sur « {{device}} », et l'historique de conversation suit. Les répertoires de travail, les connexions et les fichiers locaux restent sur leur ordinateur actuel.",
-    "olderTarget": "Ancienne version",
-    "olderTargetNote": "« {{device}} » utilise une ancienne version de Cindy : {{name}} y fonctionnera comme avant. L'historique de conversation reste synchronisé, mais les règles et automatisations du projet ne s'y appliquent pas.",
+    "projectMoveRefused": "« {{device}} » ne peut pas encore recevoir {{name}}. Choisissez un autre ordinateur.",
+    "projectUnavailable": "Fonctions de projet limitées",
+    "projectUnavailableNote": "L’historique de conversation reste synchronisé. Les règles et automatisations du projet ne s’appliquent pas sur « {{device}} ».",
+    "olderTarget": "Version antérieure de Cindy",
+    "olderTargetNote": "L’historique de conversation reste synchronisé. Les règles et automatisations du projet s’appliqueront après la mise à jour de Cindy sur « {{device}} ».",
+    "targetOutdated": "« {{device}} » ne peut pas encore recevoir {{name}}. Mettez Cindy à jour sur cet ordinateur ou choisissez-en un autre.",
+    "desktopSkillTargetOutdated": "« {{device}} » ne peut pas recevoir de skills dont le contenu dépasse 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Mettez Cindy à jour sur cet ordinateur ou choisissez-en un autre.",
+    "desktopSkillTargetOutdated_skill": "« {{device}} » ne peut pas recevoir le skill « {{slug}} ». Son contenu fait {{bodyBytes, number}} octets et dépasse la limite de 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Mettez Cindy à jour sur cet ordinateur ou choisissez-en un autre.",
     "moveAction": "Déplacer vers « {{device}} »",
     "moving": "Déplacement de {{name}} vers « {{device}} »…",
     "busyTitle": "{{name}} est encore en train de répondre",

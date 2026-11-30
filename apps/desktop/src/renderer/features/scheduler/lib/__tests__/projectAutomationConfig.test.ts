@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { formToProjectConfig, projectAutomationConfigPath, scheduleToProjectConfig } from '../projectAutomationConfig';
 import type { Schedule } from '@cindy/maker-scheduler';
 import type { ScheduleFormState } from '../scheduleFormLogic';
+import { makeFormFromSchedule } from '../../hooks/useScheduleForm';
 
 describe('projectAutomationConfigPath', () => {
   it('posix workingDir 拼出 .cindy/automations/schedules.json', () => {
@@ -47,12 +48,31 @@ function makeForm(overrides: Partial<ScheduleFormState> = {}): ScheduleFormState
   } as ScheduleFormState;
 }
 
+// M1 / unit: the real new-schedule form produces the portable declaration
+// exercised by the Host timer and Desktop hand-back in scheduler-runtime.e2e.
+it('includes desktop notifications in an untouched project schedule form', () => {
+  const config = formToProjectConfig(makeFormFromSchedule(null), 'fixture-project-once');
+  expect(config.notify).toEqual({ desktop: true, feishu: false, wecomGroup: false });
+});
+
 describe('formToProjectConfig fastMode', () => {
   it('serializes fastMode for codex and pi, omits it for claude-code (codex review)', () => {
     // runner.ts:665:fastMode 对 Codex / Pi 生效,claude-code 忽略。
     expect(formToProjectConfig(makeForm({ agentKind: 'codex', fastMode: true }), 'c1').fastMode).toBe(true);
     expect(formToProjectConfig(makeForm({ agentKind: 'pi', fastMode: true }), 'p1').fastMode).toBe(true);
     expect(formToProjectConfig(makeForm({ agentKind: 'claude-code', fastMode: true }), 'cc1').fastMode).toBeUndefined();
+  });
+});
+
+// PR #11881 review r4651177664, unit: the project form is what writes schedules.json. Gap: only the schedule→config
+// path carried the mode, so saving the form dropped it and the next load removed it from the database too.
+// Minimal input: a form with a mode, the same form as a script, and a saved schedule with a mode.
+describe('project automation model group', () => {
+  it('keeps the mode when the form saves and when a schedule is promoted; script tasks have none', () => {
+    expect(formToProjectConfig(makeForm({ agentKind: 'codex', model: 'gpt-saved', modelGroup: 'daily' }), 'm1').modelGroup).toBe('daily');
+    expect(formToProjectConfig(makeForm({ executionMode: 'script', modelGroup: 'daily' }), 'm2').modelGroup).toBeUndefined();
+    expect(scheduleToProjectConfig({ id: 's1', name: 'Daily', prompt: 'Check', cronExpr: '0 9 * * *', timezone: 'UTC',
+      agentKind: 'codex', model: 'gpt-saved', modelGroup: 'daily' } as Schedule).modelGroup).toBe('daily');
   });
 });
 
@@ -95,6 +115,19 @@ describe('project automation providerId serialization', () => {
 });
 
 describe('project automation explicit Harness serialization', () => {
+  // User decision 2026-11-16 / unit: a newly supplied default must not need an ID allowlist
+  // to clear a stale route when the owner selects buddy inheritance.
+  it('serializes buddy inheritance for a new default task ID without retaining its old route', () => {
+    const config = JSON.parse(JSON.stringify(formToProjectConfig(makeForm({
+      followTeammateModel: true, agentKind: 'codex', modelAgentKind: 'codex',
+      model: 'old-model', providerId: 'old-provider', modelAgentDeviceId: 'remote',
+      agentDeviceId: 'remote', effort: 'high', fastMode: 'ultrafast',
+    }), 'future-default-task')));
+    expect(config.followTeammateModel).toBe(true);
+    for (const key of ['model', 'agentKind', 'modelAgentKind', 'modelAgentDeviceId',
+      'providerId', 'agentDeviceId', 'effort', 'fastMode']) expect(config).not.toHaveProperty(key);
+  });
+
   it('preserves the selection through JSON and omits its marker when following', () => {
     const form = makeForm({ agentKind: 'pi', modelAgentKind: 'pi', model: 'test-model',
       providerId: 'custom', effort: 'medium', fastMode: true, persistentSession: true,

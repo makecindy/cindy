@@ -1,3 +1,4 @@
+import { holdError } from './agent/profile-hold.ts';
 /**
  * Chat endpoint: one prompt in, the repo's own agent events out as SSE.
  *
@@ -89,7 +90,7 @@ export function createChatHandler(deps) {
       // gives input while held; input to an existing task is refused by the queue as before.
       if (!stored) {
         const held = deps.profileHold?.();
-        if (held) throw Object.assign(new Error(`[PRECONDITION_FAILED] ${held}`), { code: 'PRECONDITION_FAILED' });
+        if (held) throw holdError(held);
       }
       if (!stored) await deps.createSession({ id: sessionId,
         ...(payload.workDir ? { workingDir: payload.workDir, workspaceKind: 'project' } : { workspaceKind: 'dialogue' }),
@@ -115,6 +116,11 @@ export function createChatHandler(deps) {
       unsubscribe = deps.events.subscribe(event => {
         if (event.type === 'auth_changed' && event.canEnterApp === false) { end(); return; }
         if (event.sessionId !== sessionId) return;
+        if (event.type === 'session_changed' && event.status === 'deleted') {
+          write({ type: 'input_receipt', sessionId, inputClientId: clientId, clientId, status: 'interrupted' });
+          end();
+          return;
+        }
         // Queue projections and questions remain task-wide; model events must
         // belong to this exact input, not the turn ahead of it in the queue.
         const own = event.inputClientId === clientId || (followingResume && event.autoResumeOf === clientId);

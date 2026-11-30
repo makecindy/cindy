@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
-import { canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit } from '../botCandidateRecovery';
-import { isInterruptedTurnError, isContinuationOnlyAutoResumeReason } from '../interruptedTurnAutoResume';
+import {
+  canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
+  modelGroupFailureScope,
+} from '../botCandidateRecovery';
+import { InterruptedTurnAutoResumeGuard, isInterruptedTurnError, isContinuationOnlyAutoResumeReason } from '../interruptedTurnAutoResume';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks';
 
 
@@ -152,7 +155,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome !== 'switched') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -196,7 +199,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -214,7 +217,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome === 'exhausted') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -281,7 +284,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome !== 'switched') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -297,7 +300,7 @@ describe('Bot candidate recovery', () => {
     expect(bot.onResumableTurnError('s', drop, bot.item)).not.toBeNull();
     expect(bot.resume).not.toHaveBeenCalled();
     await bot.run();
-    expect(bot.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(bot.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'pi-gateway-drop');
     expect(bot.resume).toHaveBeenCalledWith('s', 1);
   });
 
@@ -315,7 +318,7 @@ describe('Bot candidate recovery', () => {
     h.fallback.mockResolvedValue({ session: null, outcome: 'unchanged' });
     h.onResumableTurnError('s', { message: 'Connection error.' }, h.item);
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, false, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, false, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -363,7 +366,7 @@ describe('Bot candidate recovery', () => {
     // The dead remote Session closes right after this error; its scheduled resume must outlive that close.
     expect(h.rebuildLeases.get(h.liveSession)).toBe(1);
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'remote_agent_closed');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -383,7 +386,7 @@ describe('Bot candidate recovery', () => {
     h.groupMayHandle.mockReturnValue(true);
     expect(h.onResumableTurnError('s', remoteClosed, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'remote_agent_closed');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -393,7 +396,7 @@ describe('Bot candidate recovery', () => {
     h.fallback.mockResolvedValue({ session: null, outcome: 'unchanged' });
     expect(h.onResumableTurnError('s', overload, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'upstream-overload');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -420,4 +423,369 @@ it.each([
   ['{"error":{"code":"rate_limit_exceeded"}}', false],
 ])('classifies the connection scope of 429 %s', (message, expected) => {
   expect(isModelGroupConnectionOutOfCredit({ errorStatus: 429, message })).toBe(expected);
+});
+
+// 生产入口与可观察结果：isBotCandidateUnavailable 与 createInterruptedTurnAutoResumeHooks 判定插件引擎终态是否切备用路由。
+// 依据：docs/product-rules/cindy-bots-runtime.md §5，插件进程退出/缺登录/上游限流切备用模型，用户拒绝/超窗不切。
+// 覆盖缺口：既有测试只覆盖内置引擎的 turn-failed 与 provider_* 原因，未覆盖 ACP 的三种终态 reason。
+// 最小失败输入与 tier：unit，纯内存信号表驱动。
+it.each([
+  [{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }, true],
+  [{ reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' }, true],
+  [{ reason: 'acp-request-failed', errorStatus: 429, message: 'Rate limit exceeded' }, true],
+  [{ reason: 'acp-request-failed', message: 'User denied permission' }, false],
+  [{ reason: 'acp-request-failed', message: 'Prompt too long for context window' }, false],
+] as const)('classifies plugin engine failure %j for companion candidate fallback = %s', async (signals, expected) => {
+  expect(isBotCandidateUnavailable(signals)).toBe(expected);
+  const h = harness();
+  expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(expected);
+});
+
+// model-groups.md §4.1 (2026-11-24): a model-group task retries a transient failure on the same source twice, then
+// switches; a source or connection failure switches at once, without the auto-resume backoff.
+// Production entry: createInterruptedTurnAutoResumeHooks → maybeApplySessionRuntimeFallback(groupRecovery).
+// Minimal failing input: a 503 on a model-group task switching source on its first retry. tier: unit.
+describe('model group failure handling', () => {
+  it.each([
+    ['a gateway 503', { errorStatus: 503 }, 'transient'],
+    ['an overload', { reason: 'upstream-overload' }, 'overload'],
+    ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
+    ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
+    ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
+    ['a provider 5xx', { reason: 'provider_server_error' }, 'transient'],
+    ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
+    ['a turn without events', { reason: 'turn_no_event_timeout' }, 'transient'],
+    ['a stalled Codex reconnect', { reason: 'codex_reconnect_stalled' }, 'transient'],
+    ['a short rate limit', { errorStatus: 429, sdkError: 'rate_limit' }, 'transient'],
+    ['a short rate limit enriched with usageLimit by translator', { errorStatus: 429, sdkError: 'rate_limit', usageLimit: true, message: '429 Too Many Requests: rate_limit_exceeded' }, 'transient'],
+    ['a Codex rateLimitExceeded tag', { codexErrorInfo: 'rateLimitExceeded', errorStatus: 429, usageLimit: true, message: 'Too Many Requests' }, 'transient'],
+    ['a rate limit reported only as text', { message: 'rate limit exceeded' }, 'transient'],
+    ['an unclassified upstream error', { message: 'weird upstream boom' }, 'transient'],
+    ['an unclassified failed turn', { reason: 'turn-failed', message: 'weird upstream boom' }, 'transient'],
+    ['out of credit', { errorStatus: 402 }, 'connection'],
+    ['an account quota', { usageLimit: true }, 'connection'],
+    ['a Claude subscription window limit with usageResetAt', { sdkError: 'rate_limit', usageLimit: true, usageResetAt: 1_900_000_000_000, message: "You've hit your session limit" }, 'connection'],
+    ['a Codex usageLimitExceeded tag', { codexErrorInfo: 'usageLimitExceeded', errorStatus: 429, usageLimit: true, message: 'usage_limit_reached' }, 'connection'],
+    ['a dead login', { reason: 'provider_auth_or_access' }, 'connection'],
+    // 2026-11-27: a Claude account on hold was sorted transient, so the task retried the held account twice.
+    ['a Claude account on hold', { sdkError: 'account_on_hold',
+      message: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted" }, 'connection'],
+    ['an unauthorized key', { errorStatus: 401 }, 'connection'],
+    ['an ACP agent quota', { reason: 'acp-usage-limit' }, 'connection'],
+    // Seen on a Pi task with a dead Agnes AI key: the status only exists as the text's prefix.
+    ['a dead key reported only as text', { sdkError: '401: {"code":"","message":"Invalid token (request id: x)","type":"AgnesAI_error"}',
+      message: '401: {"code":"","message":"Invalid token (request id: x)","type":"AgnesAI_error"}' }, 'connection'],
+    // 2026-11-26 audit: a provider's account pool with no account left used to retry the same source twice first.
+    ['an OpenAI account pool with no account left', { message: 'No subscription account is available' }, 'connection'],
+    ['every pooled account limited for this model', { message: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model' }, 'connection'],
+    ['every pooled account busy', { message: '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit' }, 'connection'],
+    // 2026-11-29: a shared Antigravity whose account had to sign in again kept a routed task on the error.
+    ['a task account that must sign in again', { message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login' }, 'connection'],
+    ['a task account still signing in', { message: '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in' }, 'connection'],
+    ['a startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
+    ['a startup refused for quota', { reason: 'REHYDRATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The plugin engine account has reached its usage limit' }, 'connection'],
+    ['a source that would not start for another reason', { reason: 'LAZY_CREATE_FAILED', message: 'spawn antigravity ENOENT' }, 'model'],
+    // The coordinator hands a startup failure on as `<host code>: <message>` (sendFailureMessage).
+    ['a resume the host asks to retry shortly', { reason: 'REHYDRATE_FAILED', message: "REHYDRATE_FAILED: [CODEX_RESUME_NOT_READY] Codex can't resume this task right now. Try again shortly." }, 'transient'],
+    ['a prefixed startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
+    ['a startup with a prompt too long for any source', { reason: 'LAZY_CREATE_FAILED', message: 'prompt too long' }, null],
+    ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
+    ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
+    ['a removed model', { reason: 'model_unavailable' }, 'model'],
+    ['Pi giving up after its own retries', { reason: 'pi-gateway-drop' }, 'model'],
+    ['an engine that would not start', { reason: 'agent-start-failed' }, 'model'],
+    ['a prompt too long for any source', { errorStatus: 400, message: 'prompt too long' }, null],
+    ['a structured context error', { reason: 'turn-failed', codexErrorInfo: 'contextWindowExceeded' }, null],
+    ['a statusless content block', { reason: 'turn-failed', message: 'content_policy_violation' }, null],
+    ['a misalignment policy block', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403 }, null],
+    ['a provider safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' }, null],
+    ['a rejected approval', { reason: 'acp-request-failed', message: 'User denied permission' }, null],
+    ['a local permission denial', { sdkError: 'permission_error' }, null],
+    ['a provider permission denial', { sdkError: 'permission_error', errorStatus: 403 }, 'model'],
+    ['a malformed request', { reason: 'turn-failed', errorStatus: 422 }, null],
+    ['an unknown control failure', { reason: 'user-cancelled' }, null],
+  ] as const)('sorts %s', (_name, signals, scope) => {
+    expect(modelGroupFailureScope(signals as never)).toBe(scope);
+  });
+
+  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true) {
+    const item = { clientId: 'input', createOpts: {} };
+    const scheduled: Array<() => Promise<void>> = [];
+    const delays: number[] = [];
+    const fallback = vi.fn(async (..._args: unknown[]): Promise<Record<string, unknown>> => ({ session: null, outcome: 'unchanged' }));
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
+    const guard = new InterruptedTurnAutoResumeGuard({
+      isEnabled: () => policy === 'disabled' || interruptedResumeEnabled,
+      log,
+      random: () => 0.5,
+    });
+    let lastDispatchedToken: number | undefined;
+    const resume = vi.fn(async (sessionId: string, token: number, ..._extra: unknown[]) => {
+      guard.noteAttemptEvent(sessionId, token);
+      lastDispatchedToken = token;
+      return 'resumed';
+    });
+    const finalize = vi.fn();
+    const hooks = createInterruptedTurnAutoResumeHooks({
+      inputCoordinator: { isExecutionPaused: vi.fn(() => false), isAutoResumeAttemptCurrent: vi.fn(() => true),
+        autoRetryLastError: resume },
+      interruptedTurnAutoResumeGuard: guard,
+      maybeApplySessionRuntimeFallback: fallback,
+      autoResumeBookkeeping: {
+        beginAttempt: vi.fn(), finalizeSuppressedError: finalize,
+        schedule: (_id: string, _token: number, delay: number, run: (attempt: { isCurrent(): boolean }) => Promise<void>) => {
+          delays.push(delay);
+          scheduled.push(() => run({ isCurrent: () => true }));
+        },
+      },
+      saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(),
+      pendingSessionRuntimeFallbackRebuilds: new WeakMap(),
+      getStableSessionForTurnBoundary: () => ({}),
+      pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      log,
+      botFallbackInputs: new WeakSet(),
+      modelGroupInputs: {
+        get: (opts: object) => opts === item.createOpts ? policy : undefined,
+        isInterruptedTurnAutoResumeEnabled: () => interruptedResumeEnabled,
+      },
+      providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
+      pendingSchedulerAutoResumeRunBySession: new Map(), notifySchedulerAutoResumeFailed: vi.fn(),
+      autoResumeAttemptToken: () => null,
+    } as never);
+    let lastResume: unknown;
+    const fail = async (signals: Record<string, unknown>, onContinuedInput = false) => {
+      const failedItem = onContinuedInput ? { ...item, autoResume: true, autoResumeInfo: lastResume } : item;
+      const progress = (hooks.onResumableTurnError as (...args: unknown[]) => unknown)('s', signals, failedItem);
+      lastResume = progress;
+      if (!progress) return null;
+      await scheduled.shift()!();
+      const call = fallback.mock.calls.at(-1)!;
+      return { requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
+    };
+    return { fail, fallback, delays, resume, finalize, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+  }
+
+  // Unit: an accepted CONTINUE that stalls again gets another chance only after
+  // real output. Enabled model groups keep their own source-switch retry budget.
+  it.each([
+    ['disabled', false, 1], ['disabled', true, 2], ['enabled', false, 2],
+  ] as const)('recovers repeated reconnect with group=%s progress=%s', async (policy, progress, expectedSends) => {
+    const h = groupHarness(policy);
+    const signals = { reason: 'codex_reconnect_stalled' };
+    await h.fail(signals);
+    if (progress) expect(h.noteProgress()).toBe(true);
+    await h.fail(signals, true);
+    expect(h.resume).toHaveBeenCalledTimes(expectedSends);
+  });
+
+  // Product §4.1–4.5 / #12440: the hooks now run with the production guard instead of an
+  // always-allow fake. Two transient failures on each of A and B must still let C receive the retry.
+  it('retries a transient failure on the same source twice before switching, and gives the new source its own retries', async () => {
+    const h = groupHarness();
+    const sameSource: boolean[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      // The third failure switches source; the group then fails transiently on the new one too.
+      h.fallback.mockResolvedValueOnce({ session: null, outcome: i % 3 === 2 ? 'switched' : 'unchanged' });
+      sameSource.push((await h.fail({ errorStatus: 503 }))!.recovery.retrySameSource === true);
+    }
+    expect(sameSource).toEqual([true, true, false, true, true, false]);
+    expect(h.resume).toHaveBeenCalledTimes(6);
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+  });
+
+  it('gives the same source a fresh retry after substantive output', async () => {
+    const h = groupHarness();
+    const signals = { errorStatus: 503 };
+    await h.fail(signals);
+    await h.fail(signals);
+    expect(h.noteProgress()).toBe(true);
+    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, recovery: { retrySameSource: true } });
+    expect(h.delays.at(-1)).toBe(3000);
+  });
+
+  // §4.1 / #12440, unit: the real guard and hooks used on a terminal provider
+  // error must retry twice in place before switching, even with ordinary auto-resume off.
+  // Previously an unclassified error stopped and a typed stream interruption switched at once.
+  it.each([
+    ['an unclassified provider error', { message: 'weird upstream boom' }],
+    ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }],
+  ] as const)('retries twice and then switches on %s', async (_name, signals) => {
+    const h = groupHarness('enabled', false);
+    for (let retry = 0; retry < 2; retry += 1) {
+      expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, recovery: { retrySameSource: true } });
+    }
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome: 'switched', sourceSwitch: { from: 'Model · A', to: 'Model · B' },
+    });
+    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, recovery: { retrySameSource: false } });
+    expect(h.delays).toEqual([3000, 6000, 0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
+      agentSwitch: { from: 'Model · A', to: 'Model · B', cause: 'failed' },
+    }]);
+  });
+
+  // 测试价值：依据 #12440 与 model-groups.md §4.1（429 临时频率限制应同源重试两次再切换，且不封禁整条连接；
+  // 供应商安全拦截不得触发换源绕过）；此前单测手造 429 未带 translator 实产的 usageLimit:true，漏掉了真实 429 被误判成
+  // connection 立即换源且报成 usage-limit 的回归；生产入口 createInterruptedTurnAutoResumeHooks / isBotCandidateUnavailable；
+  // 最小失败输入为带 usageLimit:true 的 429 信号与安全拦截信号；tier: unit。
+  it('retries a translator-enriched 429 twice on the same source before switching with cause overload', async () => {
+    const h = groupHarness('enabled', false);
+    const rateLimitSignals = {
+      errorStatus: 429,
+      sdkError: 'rate_limit',
+      usageLimit: true,
+      codexErrorInfo: 'rateLimitExceeded',
+      message: '429 Too Many Requests: rate_limit_exceeded',
+    };
+    for (let retry = 0; retry < 2; retry += 1) {
+      expect(await h.fail(rateLimitSignals)).toMatchObject({
+        requireRouteChange: false,
+        recovery: { retrySameSource: true, accountUnavailable: false },
+      });
+    }
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome: 'switched', sourceSwitch: { from: 'GPT · A', to: 'GPT · B' },
+    });
+    expect(await h.fail(rateLimitSignals)).toMatchObject({
+      requireRouteChange: true,
+      recovery: { retrySameSource: false, accountUnavailable: false },
+    });
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
+      agentSwitch: { from: 'GPT · A', to: 'GPT · B', cause: 'overload' },
+    }]);
+  });
+
+  it.each([
+    { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Forbidden' },
+    { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' },
+    { errorStatus: 403, message: '{"error":{"code":"safety_violation","message":"Blocked"}}' },
+  ])('never treats a provider safety refusal as a replaceable candidate or auto-resumable failure (%j)', async (signals) => {
+    const h = groupHarness();
+    expect(isBotCandidateUnavailable(signals)).toBe(false);
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it('leaves a deterministic failure visible even if it carries an ordinarily retryable status', async () => {
+    const h = groupHarness();
+    expect(await h.fail({ codexErrorInfo: 'cyberPolicy', errorStatus: 503 })).toBeNull();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it.each(['exhausted', 'failed', 'unchanged'])('surfaces the error after two retries when choosing a new source returns %s', async outcome => {
+    const h = groupHarness();
+    const signals = { errorStatus: 503 };
+    await h.fail(signals);
+    await h.fail(signals);
+    h.fallback.mockResolvedValueOnce({ session: null, outcome });
+    await h.fail(signals);
+    expect(h.resume).toHaveBeenCalledTimes(2);
+    expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
+  });
+
+  it('keeps same-source continuation for a disabled model group without invoking catalog fallback', async () => {
+    const h = groupHarness('disabled');
+    const signals = { errorStatus: 503 };
+    await h.fail(signals);
+    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, recovery: { retrySameSource: true } });
+    expect(h.resume).toHaveBeenCalledTimes(2);
+  });
+
+  it('a disabled model group does not inherit global fallback when interrupted-turn resume is off', async () => {
+    const h = groupHarness('disabled', false);
+    expect(await h.fail({ errorStatus: 503 })).toBeNull();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a removed model', { reason: 'model_unavailable' }, false],
+    ['out of credit', { errorStatus: 402 }, true],
+  ] as const)('switches source at once on %s, skipping the connection only when it is the connection that failed', async (_name, signals, wholeConnection) => {
+    const h = groupHarness();
+    const { requireRouteChange, recovery } = (await h.fail(signals))!;
+    expect(requireRouteChange).toBe(true);
+    expect(recovery).toMatchObject({ retrySameSource: false, accountUnavailable: wholeConnection });
+    expect(h.delays).toEqual([0]);
+  });
+
+  it.each([
+    ['an account quota', { usageLimit: true }, 'usage-limit'],
+    ['a dead login', { reason: 'provider_auth_or_access' }, 'auth'],
+    ['a removed model', { reason: 'model_unavailable' }, 'unavailable'],
+    ['a dead key reported only as text', { message: '401: {"message":"Invalid token"}' }, 'auth'],
+    ['a task account that must sign in again', { reason: 'LAZY_CREATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login' }, 'auth'],
+    ['a task account at its limit', { reason: 'REHYDRATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LIMITED] usage limit' }, 'usage-limit'],
+  ] as const)('says on the continuation which source it moved to after %s', async (_name, signals, cause) => {
+    const h = groupHarness();
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'Claude · A', to: 'GPT · B' } });
+    await h.fail(signals);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, { agentSwitch: { from: 'Claude · A', to: 'GPT · B', cause } }]);
+  });
+
+  it('records nothing extra when the source stayed', async () => {
+    const h = groupHarness();
+    await h.fail({ errorStatus: 503 });
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1]);
+  });
+
+  // 测试价值：依据 model-groups.md §4.1（2026-11-30），过载（529 / upstream-overload）有备用来源时应 0ms 立即换源
+  // 且不封禁整条连接（accountUnavailable: false）、活动行原因记为 overload；换完后全部耗尽即停下报错；
+  // 若已是路由里唯一可用来源，则退回最多两次原地重试并在重试间隔退避，产出进展后重新获得预算。
+  // 生产入口 createInterruptedTurnAutoResumeHooks / modelGroupFailureScope；最小失败输入为 upstream-overload；tier: unit。
+  it('switches immediately on overload with cause overload, then stops when later candidates are exhausted', async () => {
+    const h = groupHarness('enabled', false);
+    const signals = { reason: 'upstream-overload', message: 'Selected model is at capacity. Please try a different model.' };
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome: 'switched', sourceSwitch: { from: 'GPT · A', to: 'GPT · B' },
+    });
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: true,
+      recovery: { retrySameSource: false, accountUnavailable: false },
+    });
+    expect(h.delays).toEqual([0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, {
+      agentSwitch: { from: 'GPT · A', to: 'GPT · B', cause: 'overload' },
+    }]);
+
+    // Second source also overloads and no third candidate exists: stop cleanly without retrying B in place.
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted' });
+    await h.fail(signals);
+    expect(h.delays).toEqual([0, 0]);
+    expect(h.resume).toHaveBeenCalledTimes(1);
+    expect(h.finalize).toHaveBeenCalledWith('s', 2, { surfaceBanner: true });
+  });
+
+  it.each(['exhausted', 'unchanged'] as const)(
+    'falls back to bounded same-source retries on overload when sole source returns %s',
+    async outcome => {
+      const h = groupHarness('enabled', false);
+      const signals = { reason: 'upstream-overload', errorStatus: 529 };
+      h.fallback.mockResolvedValue({ session: null, outcome });
+
+      // Attempt 1 checks for another source at 0ms, finds none, and retries in place once.
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(1);
+      expect(h.resume.mock.calls[0]).toEqual(['s', 1]);
+      expect(h.delays).toEqual([0]);
+
+      // Attempt 2 backs off before checking again and performing the 2nd same-source retry.
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(2);
+      expect(h.delays).toEqual([0, 6000]);
+
+      // Attempt 3 exceeds MODEL_GROUP_SAME_SOURCE_RETRIES and surfaces the error cleanly.
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(2);
+      expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
+
+      // Substantive progress on a sole source restores same-source retry budget.
+      const progressed = groupHarness('enabled', false);
+      progressed.fallback.mockResolvedValue({ session: null, outcome });
+      await progressed.fail(signals);
+      expect(progressed.noteProgress()).toBe(true);
+      await progressed.fail(signals);
+      expect(progressed.resume).toHaveBeenCalledTimes(2);
+      expect(progressed.finalize).not.toHaveBeenCalled();
+    },
+  );
 });

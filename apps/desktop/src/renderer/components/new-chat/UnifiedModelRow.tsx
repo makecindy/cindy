@@ -9,6 +9,7 @@ import type { ProviderView, UnifiedModelEntry } from '@cindy/model-providers';
 
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
 import { COMPOSER_MENU_ROW, menuRowAttrs } from '@/components/ui/menu-row';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { isCustomRoutedProvider, modelSupplierLabel } from '@cindy/model-providers';
@@ -17,6 +18,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { PriceFreeBadge, PriceTierMarks, type UnifiedRowPriceDisplay } from './priceTierMarks';
 
 import { ModelSourceDetails } from './ModelSourceDetails';
+import { RowQuickConfigButton } from './EffortQuickMenu';
 
 import { agentOptionOf } from './agentOptions';
 // 图标规则(模型条目 icon 优先、缺省回落来源供应商标)只有一份实现,复用它而不是抄一份。
@@ -66,6 +68,8 @@ export function UnifiedModelRow({
   providers,
   onReveal,
   onSelect,
+  onQuickConfig,
+  quickConfigOpen = false,
   onStar,
   onRevealForKeyboard,
   priceDisplay,
@@ -79,10 +83,14 @@ export function UnifiedModelRow({
   sourceNotice,
   measurementOnly = false,
   readable = false,
+  tabIndex = 0,
+  position,
 }: {
   /** Hidden intrinsic-width probe: share row typography, omit interaction and fixed-size artwork. */
   measurementOnly?: boolean;
   readable?: boolean;
+  tabIndex?: number | undefined;
+  position?: { index: number; total: number } | undefined;
   /**
    * Supplied only in the combined All / Favorites views; omitted = the local description.
    * The panel omits it only for this catalog's own Cindy AI (see UnifiedModelPanel aggregateSourceLabel).
@@ -100,14 +108,22 @@ export function UnifiedModelRow({
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
   onReveal: (anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean) => void;
+  /** 单击 / Enter / 空格:选中这一行并收起面板。 */
   onSelect: () => void;
+  /**
+   * 行尾的「引擎 · 强度 · 速度」标可点:就地打开强度拉杆 + 速度档的小浮层(不选中这一行、
+   * 面板不收)。不传 = 行尾只是说明文字。这一行没有可调的强度或速度时同样只是文字。
+   */
+  onQuickConfig?: (anchor: UnifiedAnchor, element: HTMLElement) => void;
+  /** 这一行的小浮层正开着:行尾标保持按下态。 */
+  quickConfigOpen?: boolean;
   /** Omit for model-only selectors that do not expose personal favorite configs. */
   onStar?: () => void;
   /** Keyboard opening also moves focus into the configuration. */
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   /** 行内价格展示;不传 = 无报价。字段语义见 `UnifiedRowPriceDisplay`。 */
   priceDisplay?: UnifiedRowPriceDisplay;
-  configurationEnabled?: boolean;
+  configurationEnabled?: boolean | 'harness';
   /**
    * false = 这一行不出配置浮层(不画自定义按钮、不响应右键 / ←),行内仍按 configurationEnabled
    * 显示深度与 Fast。用于收藏区里另一台电脑的收藏:它的配置要在那台电脑的目录里调。
@@ -145,8 +161,15 @@ export function UnifiedModelRow({
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
   const tripleTitle = `${engineOption.label}${
-    configurationEnabled && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
+    configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
+  // 行尾标可点 = 这一行出配置、且真有可调的强度(≥2 档)或速度。pi 的「思考」是开关,留在配置浮层里。
+  const quickConfigurable = !measurementOnly && !!onQuickConfig && customizable && !paymentRequired &&
+    configurationEnabled === true && (
+      config.fastCapable ||
+      (config.efforts.length > 1 && !!config.effort &&
+        !(config.agent === 'pi' && config.capability?.thinkingToggle === true))
+    );
   const paymentRequiredActionLabel = paymentRequired
     ? [displayName, showModelId ? wireModelId : null, paymentRequiredUnlockLabel ?? paymentRequiredLabel]
         .filter(Boolean)
@@ -163,11 +186,13 @@ export function UnifiedModelRow({
     'aria-label': paymentRequiredActionLabel,
     // ← 开配置浮层是这一行唯一的键盘入口,不声明就只有摸索得到(读屏用户尤甚)。
     'aria-keyshortcuts': paymentRequired || !customizable ? undefined : 'ArrowLeft',
-    tabIndex: interactionDisabled ? -1 : 0,
+    tabIndex: interactionDisabled ? -1 : tabIndex,
+    'aria-posinset': position?.index,
+    'aria-setsize': position?.total,
     'data-model-selected': selected ? ('true' as const) : undefined,
     // Shared menu row: the panel's glide highlight; the chosen row keeps its static fill (below).
     ...menuRowAttrs(),
-    'data-state': active ? 'open' : selected ? 'checked' : undefined,
+    'data-state': active || quickConfigOpen ? 'open' : selected ? 'checked' : undefined,
     'data-unified-anchor': anchorKey(anchor),
     onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => {
       // 不出配置浮层的行(远程收藏 / 最近行 / 设置类入口)不抢原生右键菜单。
@@ -204,6 +229,7 @@ export function UnifiedModelRow({
   const starButton = !measurementOnly && onStar ? (
     <button
       type="button"
+      tabIndex={tabIndex}
       disabled={interactionDisabled || paymentRequired}
       onClick={(event) => {
         event.stopPropagation();
@@ -220,7 +246,7 @@ export function UnifiedModelRow({
           : t('newChat.modelSelector.unified.addFavorite')
       }
       className={cn(
-        'flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] transition-opacity',
+        'flex h-5 w-5 shrink-0 items-center justify-center rounded-lg transition-opacity',
         isFavoriteRow || justFavorited
           ? 'text-[var(--favorite-star)] opacity-100'
           : 'text-[var(--text-tertiary)] opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-[var(--favorite-star)]',
@@ -232,6 +258,7 @@ export function UnifiedModelRow({
   const customizeButton = !measurementOnly && (
     <button
       type="button"
+      tabIndex={tabIndex}
       data-row-customize
       aria-expanded={active}
       aria-haspopup="dialog"
@@ -244,7 +271,7 @@ export function UnifiedModelRow({
       title={t('newChat.modelSelector.unified.customize')}
       aria-label={t('newChat.modelSelector.unified.customize')}
       className={cn(
-        'flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] transition-opacity',
+        'flex h-5 w-5 shrink-0 items-center justify-center rounded-lg transition-opacity',
         active
           ? 'text-[var(--text-secondary)] opacity-100'
           : 'text-[var(--text-tertiary)] opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-[var(--text-secondary)]',
@@ -255,13 +282,9 @@ export function UnifiedModelRow({
   );
   const paymentRequiredBadge =
     paymentRequired && paymentRequiredLabel ? (
-      <span
-        data-payment-required-badge
-        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-[1px] text-10 font-normal leading-[1.45] text-[var(--text-secondary)]"
-      >
-        <Lock size={10} />
+      <Badge size="xs" data-payment-required-badge icon={<Lock size={10} />}>
         {paymentRequiredLabel}
-      </span>
+      </Badge>
     ) : null;
   const paymentRequiredUnlock =
     paymentRequired && paymentRequiredUnlockLabel ? (
@@ -319,24 +342,46 @@ export function UnifiedModelRow({
       )}
     </>
   );
+  const tripleContent = (
+    <>
+      {measurementOnly
+        ? <span className="h-3 w-3 shrink-0" />
+        : <engineOption.Mark size={12} className="shrink-0" />}
+      {configurationEnabled === true && config.effort && (
+        <span className="truncate">{effortLabelOf(config.agent, config.effort)}</span>
+      )}
+      {configurationEnabled === true && config.fast && (measurementOnly
+        ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
+        : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
+    </>
+  );
   const routeDetails = (
     <span data-model-row-meta className={cn('flex shrink-0 items-center gap-2', !readable && 'ml-auto')}>
-      <span
-        title={tripleTitle}
-        data-unified-triple
-        // 颜色恒定,不随「已自定义」提亮(Chris 2026-08-16 裁决,所有行一致)。
-        className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
-      >
-        {measurementOnly
-          ? <span className="h-3 w-3 shrink-0" />
-          : <engineOption.Mark size={12} className="shrink-0" />}
-        {configurationEnabled && config.effort && (
-          <span className="truncate">{effortLabelOf(config.agent, config.effort)}</span>
-        )}
-        {configurationEnabled && config.fast && (measurementOnly
-          ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
-          : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
-      </span>
+      {quickConfigurable ? (
+        <RowQuickConfigButton
+          open={quickConfigOpen}
+          tabIndex={tabIndex}
+          title={tripleTitle}
+          aria-label={`${t('newChat.modelSelector.options')} · ${tripleTitle}`}
+          data-unified-triple
+          disabled={interactionDisabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            onQuickConfig?.(anchor, event.currentTarget);
+          }}
+        >
+          {tripleContent}
+        </RowQuickConfigButton>
+      ) : (
+        <span
+          title={tripleTitle}
+          data-unified-triple
+          // 颜色恒定,不随「已自定义」提亮(Chris 2026-08-16 裁决,所有行一致)。
+          className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
+        >
+          {tripleContent}
+        </span>
+      )}
       {paymentRequiredUnlock}
       {paymentRequiredBadge}
     </span>
@@ -368,6 +413,7 @@ export function UnifiedModelRow({
               {...(provider?.name !== undefined ? { name: provider.name } : {})}
               {...(provider?.routing !== undefined ? { routing: provider.routing } : {})}
               {...(provider?.logoKind !== undefined ? { logoKind: provider.logoKind } : {})}
+              customIcon={provider?.customIcon}
               colorClass="text-[var(--text-secondary)]"
               withMargin={false}
             />

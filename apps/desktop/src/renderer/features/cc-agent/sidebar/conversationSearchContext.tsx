@@ -49,6 +49,7 @@ import {
 import { useConversationSearchRequest } from '@/state/conversationSearchRequest';
 import { useProjectAliases } from '../hooks/useProjectAliases';
 import { useHiddenProjects } from '../hooks/useHiddenProjects';
+import { useSidebarPluginSources } from '../hooks/useSidebarFilter';
 import { useProjectGroups } from '../hooks/useProjectGroups';
 import {
   isProjectHidden,
@@ -59,6 +60,7 @@ import {
   reconcileProjectSelectionWithVisibleProjects,
   useConversationSearch,
 } from './ConversationSearchBox';
+import { CONVERSATION_SEARCH_KEEPALIVE_SELECTOR } from './searchResultTaskMenuModel';
 import {
   buildPersistentLocalProjects,
   type PersistentLocalProject,
@@ -75,6 +77,11 @@ interface ConversationSearchContextValue {
 }
 
 const ConversationSearchContext = createContext<ConversationSearchContextValue | null>(null);
+const SidebarSearchSourcesContext = createContext<ReturnType<typeof useSidebarPluginSources> | undefined>(undefined);
+
+export function useSidebarSearchSources() {
+  return useContext(SidebarSearchSourcesContext);
+}
 
 export function ConversationSearchProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
@@ -99,7 +106,8 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
     }
   }, [searchDevices]);
   const { aliases } = useProjectAliases();
-  const { hiddenProjectKeys } = useHiddenProjects();
+  const { hiddenProjectKeys, initialSnapshot } = useHiddenProjects();
+  const sourceControls = useSidebarPluginSources(initialSnapshot.dataOwnerId);
   const { entries: recentWorkdirs } = useRecentWorkdirs();
   const searchSessions = useMemo(
     () =>
@@ -148,6 +156,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
     navigate,
     allKnownProjects: visibleProjects,
     allowedSessionIds,
+    pluginSources: sourceControls.pluginSources,
     projectFilterRequest,
     machineSelection: selectedMachineId,
     searchDevices,
@@ -208,8 +217,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (!target) return;
-      if (target.closest('[data-conversation-search-surface]')) return;
-      if (target.closest('[data-radix-popper-content-wrapper]')) return;
+      if (target.closest(CONVERSATION_SEARCH_KEEPALIVE_SELECTOR)) return;
       dismiss();
     };
     document.addEventListener('pointerdown', handlePointerDown, true);
@@ -222,9 +230,11 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   );
 
   return (
-    <ConversationSearchContext.Provider value={value}>
-      {children}
-    </ConversationSearchContext.Provider>
+    <SidebarSearchSourcesContext.Provider value={sourceControls}>
+      <ConversationSearchContext.Provider value={value}>
+        {children}
+      </ConversationSearchContext.Provider>
+    </SidebarSearchSourcesContext.Provider>
   );
 }
 

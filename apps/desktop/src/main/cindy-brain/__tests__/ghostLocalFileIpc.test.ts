@@ -8,11 +8,13 @@ import {
   type GhostTrustInfo,
 } from '../../../shared/ghost.js';
 import type { PluginMarketInstallationRecord } from '../../plugin-market/ledger.js';
+import type { InstallRejection } from '../GhostManager.js';
 import {
   deliveryNamespaceFields,
   hasDeliveryNamespace,
   findInstalledGhostByInstanceId,
   findInstalledGhostForLocalUpdate,
+  installedGhostPhysicalRelId,
   installedGhostStoragePart,
   isGhostInstanceId,
   resolveInstalledGhost,
@@ -21,7 +23,7 @@ import { loadGhostFirstPartyFactsLoader } from '../ghostFirstPartyFacts.js';
 import { authorizeGhostTokenBroker } from '../ghostFirstPartyPrivilege.js';
 import { createGhostInstallReceipt, type GhostInstallReceipt } from '../ghostInstallReceipt.js';
 import { classifyGhostLocalUpdateSource } from '../ghostLocalUpdateSource.js';
-import { confirmedControlPoints, confirmedUiCapability, confirmedTaskCapability } from '../ghostInstallConsent.js';
+import { obtainGhostInstallConsent } from '../ghostInstallConsent.js';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
@@ -31,8 +33,8 @@ const callbackChannels = {
 };
 const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callbackChannels, Handler>>({
   functions: [
-    'readLocalGhostUpdateSource', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
-    'assertGhostRelocationIdle', 'findGhostForInstanceId',
+    'readLocalGhostUpdateSource', 'stopGhostNodeRuntimeForUpdate', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
+    'assertGhostRelocationIdle', 'findGhostForInstanceId', 'throwInstallError',
   ],
   variables: ['updateLocalFile'],
   callbacks: Object.fromEntries(Object.entries(callbackChannels).map(([name, channel]) =>
@@ -168,6 +170,7 @@ function harness(
   };
   const manager = {
     list: () => [...installed.values()],
+    startupUninstallRejection: vi.fn<(_: string) => InstallRejection | undefined>(),
     inspect: vi.fn(async (_path?: string, _source?: 'stored-release') => inspected),
     readApprovedInstallReceipt: vi.fn((id: string, revision: string) =>
       receipts.get(id)?.revision === revision ? receipts.get(id) : null,
@@ -231,9 +234,6 @@ function harness(
     throwIpcError: (code: string, message: string) => {
       throw Object.assign(new Error(message), { code });
     },
-    throwInstallError: (rejection: unknown) => {
-      throw new Error(JSON.stringify(rejection));
-    },
     rejectReservedGhostId: vi.fn(),
     rejectBrokerWithoutDeclaredRedirectPort: vi.fn(),
     ghostTokenBrokerInstallError: () => ({ code: 'PERMISSION_DENIED', reason: 'Broker denied' }),
@@ -255,6 +255,7 @@ function harness(
       ),
     findInstalledGhostForLocalUpdate,
     findInstalledGhostByInstanceId,
+    installedGhostPhysicalRelId,
     installedGhostStoragePart,
     resolveInstalledGhost,
     availableGhosts: () => Array.from(installed.values()),
@@ -269,23 +270,20 @@ function harness(
     classifyGhostLocalUpdateSource,
     getPluginMarketLedger: () => ledger,
     ownerScopedUserDataPath: () => '/owner/ledger.json',
-    obtainGhostInstallConsent: vi.fn(async () => ({ action: 'install' })),
-    createWindowGhostInstallConsentPrompt: vi.fn(),
-    assertGhostInstallConsent: vi.fn(),
-    confirmedUiCapability,
-    confirmedTaskCapability,
-    confirmedControlPoints,
+    obtainGhostInstallConsent,
+    createWindowGhostInstallConsentPrompt: () => async () => true,
     withGhostInstallLock: async (_id: string, task: () => unknown) => task(),
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
     getGhostRuntime: () => runtime,
     hasPendingGhostCalls: () => false,
     hasRunningGhostErrand: () => false,
     hasRunningGhostCindyWork: () => false,
+    hasRunningPluginEngineTurn: () => false,
     fsSlotSingleton: { hasInFlightRequests: () => options.fsBusy === true },
     networkSlotSingleton: { hasInFlightRequests: () => options.networkBusy === true },
     isGhostHandoffBusy: () => false,
     stopPluginAppInstance: vi.fn(async () => {}),
-    getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn() }),
+    getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn(), whenProcessesExited: vi.fn() }),
     getGhostAgentSlot: () => ({ clearGhost: vi.fn() }),
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
     getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: vi.fn() }),
@@ -332,6 +330,23 @@ function harness(
 }
 
 describe('local file recovery and source gates through production IPC callbacks', () => {
+  // Unit, plugin uninstall recovery. The update IPC can encounter a retained
+  // package before the manager's install path. One startup-pending instance
+  // must surface the same error and leave the existing runtime undisturbed.
+  it('blocks a file update while the selected instance is awaiting startup cleanup', async () => {
+    const target = harness({ approval: 'invalid' });
+    target.manager.startupUninstallRejection.mockReturnValue({
+      code: 'uninstall-startup-cleanup-pending',
+      reason: 'Fixture awaiting startup cleanup',
+    });
+    await expect(
+      target.callbacks['ghosts:update']({}, '/local.cindy', target.updateOptions),
+    ).rejects.toMatchObject({ code: 'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING' });
+    expect(target.manager.startupUninstallRejection).toHaveBeenCalledWith(installedGhostPhysicalRelId(target.ghost));
+    expect(target.runtime.stop).not.toHaveBeenCalled();
+    expect(target.manager.update).not.toHaveBeenCalled();
+  });
+
   it.each(['invalid', 'legacy-unapproved'] as const)(
     'repairs %s receipt without inheriting source state',
     async (approval) => {

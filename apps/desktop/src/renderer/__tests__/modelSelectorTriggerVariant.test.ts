@@ -44,6 +44,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'settings.providers.xd.title': 'Cindy AI',
         'newChat.modelSelector.trigger.placeholder': '选择模型',
         'newChat.modelSelector.trigger.loading': '正在读取模型…',
+        'newChat.modelSelector.preparation.preparing': '准备中…',
+        'newChat.modelSelector.preparation.failed': '切换失败',
         'newChat.modelSelector.trigger.unresolved': '模型信息暂不可用',
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.agent.codex': 'Codex',
@@ -52,6 +54,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.pricing.free': '限时免费',
         'newChat.modelSelector.source.disconnected': '已断开',
         'newChat.modelSelector.source.unconfirmed': '模型列表暂未更新',
+        'newChat.modelSelector.source.unreachableDetail': '连不上，请检查网络',
+        'settings.providers.openai.title': 'OpenAI',
         'newChat.modelSelector.source.unavailable': '模型不可用',
         'newChat.modelSelector.source.reconnect': '重新连接',
         'newChat.modelSelector.source.manage': '管理来源',
@@ -92,6 +96,9 @@ vi.mock('react-i18next', async (importOriginal) => ({
       }
       if (key === 'newChat.modelSelector.pricing.discount') {
         return `立省 ${options?.percent}%`;
+      }
+      if (key === 'newChat.modelSelector.source.unreachable') {
+        return `连不上 ${options?.source}`;
       }
       return translations[key] ?? options?.defaultValue ?? key;
     },
@@ -354,8 +361,10 @@ interface VisibleModelFixture {
   codexCompatibilityWireProtocol?: 'openai-chat' | 'anthropic-messages';
 }
 
+type CatalogSelect = typeof import('@/lib/providerModels').selectVisibleModels;
 const visibleModelsRef = vi.hoisted(() => ({
   models: null as VisibleModelFixture[] | null,
+  selectFromCatalog: null as CatalogSelect | null,
 }));
 vi.mock('@/lib/providerModels', () => ({
   providerMonogram: (name: string) => name.slice(0, 1).toUpperCase(),
@@ -373,8 +382,10 @@ vi.mock('@/lib/providerModels', () => ({
       : (overrides[`${agent}:${providerId}:${model.id}`] ?? model.defaultEnabled !== false),
   resolveVisibleModelAgentKind: ({ agentKind }: { agentKind: 'claude-code' | 'codex' | null }) =>
     agentKind ?? 'claude-code',
-  selectVisibleModels: ({ agentKind }: { agentKind: 'claude-code' | 'codex' | null }) => {
+  selectVisibleModels: (options: Parameters<CatalogSelect>[0]) => {
+    if (visibleModelsRef.selectFromCatalog) return visibleModelsRef.selectFromCatalog(options);
     if (visibleModelsRef.models) return visibleModelsRef.models;
+    const { agentKind } = options;
     return [
       {
         id: 'claude-opus-4-8',
@@ -545,6 +556,26 @@ describe('resolveRemoteModelListStatus', () => {
     ).toBe('error');
   });
 
+  // Gap (2026-11-23 field report): one timeout reading the task computer's catalog made the pill
+  // show the red load-failure mark until the picker was opened, although the last catalog was still
+  // within its trust budget. Minimal input: a temporary error with and without a retained snapshot.
+  it('does not report a temporary failure while a bounded snapshot is still on screen', () => {
+    const base = { deviceId: 'dev-mini', agentKind: 'codex' as const, cc: ready, pi: ready };
+    const timeout = '[DEVICE_LINK_TIMEOUT] remote did not answer';
+    expect(resolveRemoteModelListStatus({ ...base, codex: { capabilities: {}, error: timeout },
+      providers: { error: timeout, providers: [{ id: 'openai' }] } })).toBe('ready');
+    // Nothing on screen yet: the failure is real for this view.
+    expect(resolveRemoteModelListStatus({ ...base, codex: ready,
+      providers: { error: timeout, providers: [] } })).toBe('error');
+    expect(resolveRemoteModelListStatus({ ...base, codex: { capabilities: null, error: timeout },
+      providers: { error: null, providers: [{ id: 'openai' }] } })).toBe('error');
+    // Expired budgets and refusals are not temporary even with a snapshot.
+    expect(resolveRemoteModelListStatus({ ...base, codex: ready, providers: {
+      error: '[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired', providers: [{ id: 'openai' }] } })).toBe('error');
+    expect(resolveRemoteModelListStatus({ ...base, codex: ready, providers: {
+      error: '[DEVICE_LINK_ACCESS_REVOKED] revoked', providers: [{ id: 'openai' }] } })).toBe('error');
+  });
+
   it('only treats an unsupported provider channel as a compatible flat-list fallback', () => {
     expect(
       resolveRemoteModelListStatus({
@@ -560,6 +591,45 @@ describe('resolveRemoteModelListStatus', () => {
 });
 
 describe('ModelSelector trigger variants', () => {
+  // Unit regression for #9453: the existing trigger tests do not opt into the local shortcut. A connected
+  // multi-effort model must render both controls, then hide the shortcut under route management.
+  // 2026-11-30: the shortcut opens the shared slider + speed menu (EffortQuickMenu), not a radio list.
+  it('only splits out the effort button for an unmanaged task', () => {
+    const props = {
+      remoteAgent: undefined,
+      modelId: 'claude-opus-4-8',
+      currentProviderId: 'anthropic',
+      effort: 'high' as const,
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      vendorKey: 'cc' as const,
+      actualRoute: true,
+      useMorphPopover: true,
+      showEffortShortcut: true,
+    };
+    const effortButton = { name: /newChat.modelSelector.effortLabel/ };
+    const modelButton = { name: /Current: Opus 4\.8/ };
+    const { rerender } = render(React.createElement(ModelSelector, props));
+    expect(screen.getByRole('button', modelButton)).toBeTruthy();
+    // 这个文件里的 Popover 是常开的替身:只核对强度按钮带着「拉杆」这份内容;开合与 Esc 逐层关闭
+    // 由 ui:check 的 model-quick-config 场景在真实窗口里验证。
+    const menu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
+    expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
+
+    const selection = { type: 'route' as const, id: 'managed' };
+    rerender(React.createElement(ModelSelector, {
+      ...props,
+      modelGroups: {
+        config: { routes: [] },
+        active: selection,
+        managedMeta: { selection, routeName: 'Managed route', autoSwitch: false },
+        onSelect: vi.fn(),
+      },
+    }));
+    expect(screen.getByRole('button', modelButton)).toBeTruthy();
+    expect(screen.queryByRole('button', effortButton)).toBeNull();
+  });
+
   it('keeps required model status tags as the fluid picker narrows', () => {
     expect(modelTagDensityForWidth(null)).toBe('full');
     // 320px pane 还要扣掉图标、effort、勾选和左右 padding；英文 Subscription
@@ -1396,9 +1466,17 @@ describe('ModelSelector trigger variants', () => {
       expect(trigger.title).not.toContain('previous-model');
       expect(trigger.title).toContain('Next message: Codex · GPT-6 Astra');
       expect(trigger.title.split('Next message:')[1]).not.toContain('快速');
-      expect(trigger.querySelector('[data-model-selection-pending]')).not.toBeNull();
+      // 2026-11-30 用户裁决:胶囊上写的就是下一条消息用的配置,待生效不再单独打标记;当前 / 下条的区分留在 title。
+      expect(trigger.querySelector('[data-model-selection-pending]')).toBeNull();
+      expect(trigger.textContent).not.toContain('下条消息');
       expect(Boolean(trigger.querySelector('[data-composer-engine-mark="codex"]'))).toBe(!ultra);
       expect(trigger.querySelector('.lucide-zap')).toBeNull();
+      // The real selector must distinguish failed/preparing targets from an
+      // applied route; current/next context remains available in both states.
+      view.rerender(React.createElement(ModelSelector, { ...props, selectionPreparation: 'preparing' }));
+      expect(screen.getByRole('status').textContent).toBe('准备中…');
+      view.rerender(React.createElement(ModelSelector, { ...props, selectionPreparation: 'failed' }));
+      expect(screen.getByRole('status').textContent).toBe('切换失败');
       view.rerender(React.createElement(ModelSelector, { ...props, agentIdentity: resolveModelSelectorAgentIdentity('codex', null) }));
       expect(screen.getByRole('button').title).not.toContain('Next message:');
       expect(screen.getByRole('button').querySelector('[data-model-selection-pending]')).toBeNull();
@@ -1446,18 +1524,69 @@ describe('ModelSelector trigger variants', () => {
     } finally { providersRef.providers = providersRef.DEFAULT_PROVIDERS; }
   });
 
+  // Unit: a Cindy AI task whose engine lost the model while its next send moves it to the engine the
+  // catalog names (docs/dev-rules/protocol-compatibility/model-access-silent-switch.md). The case above
+  // covers a source that really lacks the model; here sending works, yet the trigger was red and the
+  // panel offered 「管理来源」. A reopened task has no remembered label either, so the trigger read
+  // 「模型信息暂不可用」 instead of the model's name. The button must preview Codex only while
+  // the same Auto selection is pending a silent switch, and keep Pi without that preview.
+  // A different Pi provider can also expose the same model ID under a different display name.
+  it.each([false, true])('previews the target from the saved source (same ID on another source: %s)', async (duplicateId) => {
+    const { selectVisibleModels } = await vi.importActual<typeof import('@/lib/providerModels')>('@/lib/providerModels');
+    const target = {
+      id: 'xd', name: 'Cindy AI', connected: true, agents: ['pi', 'codex'], routing: { pi: {}, codex: {} },
+      models: { pi: [], codex: [{ id: 'auto', name: 'Auto', contextWindow: 400000, efforts: ['high'], defaultEffort: 'high', silentSwitch: true }] },
+    };
+    providersRef.providers = duplicateId ? [{
+      id: 'custom:private', name: 'Private', connected: true, agents: ['pi'], routing: { pi: {} },
+      models: { pi: [{ id: 'auto', name: 'Private Router', contextWindow: 400000, efforts: ['high'], defaultEffort: 'high' }] },
+    }, target] : [target];
+    visibleModelsRef.selectFromCatalog = selectVisibleModels;
+    const props = {
+      remoteAgent: undefined, modelId: 'auto', effort: 'high' as Effort, onModelChange: vi.fn(), onEffortChange: vi.fn(),
+      vendorKey: 'pi' as const, currentProviderId: 'xd', actualRoute: true, sourceDisconnected: true,
+      onProviderChange: vi.fn(), onNavigateToProviders: vi.fn(), onReconnectSource: vi.fn(), unifiedPanel: true,
+      engineMarkVendor: 'pi' as const,
+    };
+    try {
+      const view = render(React.createElement(ModelSelector, props));
+      expect(screen.getByRole('button', { name: /模型不可用/ })
+        .querySelector('[data-composer-engine-mark="pi"]')).not.toBeNull();
+      view.unmount();
+      render(React.createElement(ModelSelector, { ...props, silentSwitchTarget: 'codex' }));
+      const trigger = screen.getByRole('button', { name: /^Select model\. Next message: Codex · Auto$/ });
+      expect(trigger.querySelector('[data-composer-engine-mark="codex"]')).not.toBeNull();
+      expect(trigger.title).toMatch(/Current: Pi · Auto\s+Next message: Codex · Auto/);
+      expect(trigger.getAttribute('aria-label')).toContain('Next message: Codex · Auto');
+      expect(trigger.title).not.toContain('模型不可用');
+      expect(within(trigger).getByText('Auto')).toBeTruthy();
+      expect(trigger.textContent).not.toContain('模型不可用');
+      expect(trigger.textContent).not.toContain('模型信息暂不可用');
+      fireEvent.click(trigger);
+      await screen.findByRole('listbox', { name: '模型列表' });
+      expect(screen.queryByRole('button', { name: '管理来源' })).toBeNull();
+    } finally {
+      providersRef.providers = providersRef.DEFAULT_PROVIDERS;
+      visibleModelsRef.selectFromCatalog = null;
+    }
+  });
+
   // Unit: the saved route is unchanged while its first account model read times out.
   // A complete empty list and a failed read previously rendered the same red error.
   it('keeps Astra identifiable and retries an unconfirmed subscription catalog', async () => {
     const source = { id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], routing: { codex: {} } };
-    providersRef.providers = [{ ...source, subscriptionReadUnavailable: true, models: { codex: [] } }];
+    providersRef.providers = [{
+      ...source, connected: false, subscriptionReadUnavailable: true, subscriptionModelsConfirmedAt: 123,
+      models: { codex: [] },
+      subscriptionDisplayModels: { codex: [{ id: 'gpt-6.2-astra', name: 'Astra from last confirmed list', efforts: ['high'] }] },
+    }];
     const props = { remoteAgent: undefined, modelId: 'gpt-6.2-astra', effort: 'high' as Effort,
       onModelChange: vi.fn(), onEffortChange: vi.fn(), vendorKey: 'codex' as const, currentProviderId: 'openai',
       actualRoute: true, sourceDisconnected: true, unifiedPanel: true, onReconnectSource: vi.fn() };
     const refresh = vi.fn(async () => ({ ok: true }));
     Object.assign(window.electronAPI.maker, { refreshBuiltinProviderModels: refresh });
     const view = render(React.createElement(ModelSelector, props));
-    const trigger = screen.getByRole('button', { name: /模型列表暂未更新.*astra/i });
+    const trigger = screen.getByRole('button', { name: /模型列表暂未更新.*Astra from last confirmed list/i });
     fireEvent.click(trigger);
     const retry = await screen.findByRole('button', { name: '重新读取模型' });
     await act(async () => { fireEvent.click(retry); });
@@ -1466,6 +1595,25 @@ describe('ModelSelector trigger variants', () => {
     providersRef.providers = [{ ...source, models: { codex: [{ id: props.modelId, name: 'GPT-6.2 Astra', efforts: ['high'] }] } }];
     view.rerender(React.createElement(ModelSelector, { ...props, sourceDisconnected: false }));
     expect(screen.getByRole('button', { name: /Select model.*GPT-6.2 Astra/ })).toBeTruthy();
+  });
+
+  // Unit: a model read that could not reach the provider names the connection, not a stale list.
+  it('says the provider cannot be reached when the model read failed on the network', async () => {
+    const source = { id: 'openai', name: 'OpenAI · a@example.com', connected: true, agents: ['codex'],
+      routing: { codex: {} }, subscriptionAccountPool: 'openai' as const };
+    providersRef.providers = [{ ...source, subscriptionReadUnavailable: true, subscriptionReadUnreachable: true,
+      subscriptionModelsConfirmedAt: Date.UTC(2026, 10, 20), models: { codex: [] } }];
+    try {
+      render(React.createElement(ModelSelector, { remoteAgent: undefined, modelId: 'gpt-6.2-astra',
+        effort: 'high' as Effort, onModelChange: vi.fn(), onEffortChange: vi.fn(), vendorKey: 'codex' as const,
+        currentProviderId: 'openai', actualRoute: true, sourceDisconnected: false, unifiedPanel: true }));
+      const trigger = screen.getByRole('button', { name: /连不上 OpenAI.*astra/i });
+      expect(trigger.textContent).not.toContain('模型列表暂未更新');
+      fireEvent.click(trigger);
+      const status = await screen.findByRole('status');
+      expect(status.textContent).toContain('OpenAI · a@example.com · 连不上，请检查网络');
+      expect(await screen.findByRole('button', { name: '重新读取模型' })).toBeTruthy();
+    } finally { providersRef.providers = providersRef.DEFAULT_PROVIDERS; }
   });
 
   it('keeps the disconnected status in the compact trigger title', () => {
@@ -3147,10 +3295,9 @@ describe('ModelSelector trigger variants', () => {
       name: 'newChat.modelSelector.search.placeholderAll',
     });
     expect(searchInput.hasAttribute('disabled')).toBe(true);
+    // Shared SearchInput disabled state (DESIGN.md §4 input/text: 60% opacity, not-allowed cursor).
     expect(searchInput.className).toContain('cursor-not-allowed');
-    expect(searchInput.className).toContain('text-[var(--text-disabled)]');
-    expect(searchInput.className).toContain('placeholder:text-[var(--text-disabled)]');
-    expect(searchInput.parentElement?.className).toContain('bg-[var(--surface-elevated-soft)]');
+    expect(searchInput.className).toContain('opacity-60');
 
     fireEvent.click(opusRow);
     fireEvent.pointerEnter(opusRow);

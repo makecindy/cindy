@@ -1,6 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
-import { Archive, UsersRound, RadioTower, Pencil } from 'lucide-react-native';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Animated, Easing, Image, StyleSheet, View } from 'react-native';
+import { Archive, UsersRound, RadioTower, Pencil, Puzzle } from 'lucide-react-native';
 import { MobileVendorIcon } from '@/components/MobileVendorIcon';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -9,6 +9,60 @@ import { sessionAgentRunsOnOtherComputer } from './sessionAgentSwitch';
 import { useTranslation } from 'react-i18next';
 import { isPluginEngineSessionKind, usePluginEngineFor } from './pluginEngines';
 import type { RemoteSessionListItem } from './sessionList';
+import { PLUGIN_COLLECTION, resolveRemoteText } from '@cindy/device-link';
+import type { PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import type { RemoteResourceHostTarget } from '@/device-link/remoteResources';
+import { useRemoteResourceList } from './useRemoteResourceList';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+
+type PluginRoster = ReadonlyMap<string, { name: string; icon?: string }>;
+const EMPTY_ROSTER: PluginRoster = new Map();
+const PluginSessionRoster = createContext(EMPTY_ROSTER);
+
+function MobilePluginSessionCatalogReader({ targets, generation, publish }: {
+  targets: readonly RemoteResourceHostTarget[];
+  generation: number;
+  publish(value: { generation: number; roster: PluginRoster }): void;
+}) {
+  const { i18n } = useTranslation();
+  const { items } = useRemoteResourceList(PLUGIN_COLLECTION, targets);
+  useEffect(() => {
+    const roster = new Map(items.map(({ host, item }) => [
+      JSON.stringify([host.deviceId, item.ref.id]),
+      { name: resolveRemoteText(item.display.title, i18n.language), icon: item.display.avatar?.kind === 'asset' ? item.display.avatar.value : undefined },
+    ]));
+    publish({ generation, roster });
+  }, [generation, i18n.language, items, publish]);
+  return null;
+}
+
+export function MobilePluginSessionCatalog({ targets, children }: { targets: readonly RemoteResourceHostTarget[]; children: ReactNode }) {
+  const generation = getMobileAuthOwner().generation;
+  const [snapshot, setSnapshot] = useState<{ generation: number; roster: PluginRoster }>();
+  const roster = targets.length && snapshot?.generation === generation ? snapshot.roster : EMPTY_ROSTER;
+  return <PluginSessionRoster.Provider value={roster}>
+    {children}
+    {targets.length > 0 && <MobilePluginSessionCatalogReader key={generation}
+      targets={targets} generation={generation} publish={setSnapshot} />}
+  </PluginSessionRoster.Provider>;
+}
+
+export function useMobilePluginSessionIdentity(source?: PluginSessionSource, deviceId?: string | null) {
+  const roster = useContext(PluginSessionRoster);
+  return source && deviceId ? roster.get(JSON.stringify([deviceId, source.instanceId])) : undefined;
+}
+
+function PluginSessionMark({ item, color }: { item: RemoteSessionListItem; color: string }) {
+  const { t } = useTranslation();
+  const plugin = useMobilePluginSessionIdentity(item.session.pluginSession, item.session.deviceLinkDeviceId);
+  const [failed, setFailed] = useState<string>();
+  const name = plugin?.name ?? item.session.pluginSession?.name ?? t('mcpApps.sessionSource_plugins');
+  const icon = plugin?.icon;
+  return icon && failed !== icon
+    ? <Image accessibilityLabel={name} accessibilityIgnoresInvertColors onError={() => setFailed(icon)}
+        resizeMode="contain" source={{ uri: icon }} style={{ width: iconSize.lg, height: iconSize.lg }} />
+    : <Puzzle accessibilityLabel={name} color={color} size={iconSize.lg} strokeWidth={iconStroke.thin} />;
+}
 const HOME_SESSION_ROW_HEIGHT = 78;
 const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 60;
 /**
@@ -19,11 +73,15 @@ export const SESSION_ROW_LONG_PRESS_MS = 400;
 /** Shared by the full home list and its persistent, narrow task pane. */
 export function SessionStatusMark({
   identityIcon,
+  hideIdentity = false,
+  singleLine = false,
   item,
   running,
   showDraftIndicator,
 }: {
   identityIcon?: ReactNode;
+  hideIdentity?: boolean;
+  singleLine?: boolean;
   item: RemoteSessionListItem;
   running: boolean;
   showDraftIndicator: boolean;
@@ -42,40 +100,45 @@ export function SessionStatusMark({
     pluginEngineTask ? item.session.deviceLinkDeviceId : null,
     // 列表行的共享类型只声明展示字段；任务行实际是完整的 RemoteSession。
     pluginEngineTask ? (item.session as { providerId?: string | null }).providerId : null,
+    pluginEngineTask ? item.session.agentDeviceId : null,
   );
+  const page = item.session.source === 'plugin-page';
+  if (!page && hideIdentity && !identityIcon && !archived && !orcaLead && !attached && !showDraftIndicator) return null;
   return (
-    <View style={styles.sessionStatusMark}>
-      {identityIcon ?? (archived ? (
-        <Archive color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
-      ) : orcaLead ? (
-        // 与桌面 SessionStatusIcon /「+」菜单协同项同款 UsersRound，不再用旧 Puzzle。
-        <SessionStatusPulse running={running}>
-          <UsersRound color={glyphColor} size={iconSize.action} strokeWidth={iconStroke.thin} />
-        </SessionStatusPulse>
-      ) : attached ? (
-        <SessionStatusPulse running={running}>
-          <RadioTower color={glyphColor} size={iconSize.lg} strokeWidth={iconStroke.thin} />
-        </SessionStatusPulse>
-      ) : (
-        <MobileVendorIcon
-          color={glyphColor}
-          running={running}
-          // Claude 星标 logo 视觉重量偏小,+1px 光学补偿对齐 Codex 标(刻意非阶梯值)。
-          size={isClaudeCodeAgentKind(item.session.agentKind) ? 19 : iconSize.lg}
-          vendor={item.session.agentKind}
-          pluginEngine={pluginEngineTask
-            ? { iconDataUrl: pluginEngine?.iconDataUrl, name: pluginEngine?.name ?? t('models.pluginEngines.genericName') }
-            : null}
-          // Agent 在被控电脑之外的另一台电脑运行(远程供应商):与桌面侧栏同一个波纹标识。
-          remote={sessionAgentRunsOnOtherComputer(item.session)}
-        />
-      ))}
-      {!archived && showDraftIndicator ? (
-        <View style={styles.sessionDraftIndicator}>
-          {/* 9px:Pencil 微徽标,徽标容器几何依赖(designTokenDiscipline ALLOWLIST 登记豁免)。 */}
-          <Pencil color={colors.textSecondary} size={9} strokeWidth={iconStroke.medium} />
-        </View>
-      ) : null}
+    <View style={[styles.sessionIconCell, singleLine && styles.sessionIconCellSingleLine]}>
+      <View style={styles.sessionStatusMark}>
+        {page ? <PluginSessionMark item={item} color={glyphColor} /> : identityIcon ?? (archived ? (
+          <Archive color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
+        ) : orcaLead ? (
+          // 与桌面 SessionStatusIcon /「+」菜单协同项同款 UsersRound，不再用旧 Puzzle。
+          <SessionStatusPulse running={running}>
+            <UsersRound color={glyphColor} size={iconSize.action} strokeWidth={iconStroke.thin} />
+          </SessionStatusPulse>
+        ) : attached ? (
+          <SessionStatusPulse running={running}>
+            <RadioTower color={glyphColor} size={iconSize.lg} strokeWidth={iconStroke.thin} />
+          </SessionStatusPulse>
+        ) : hideIdentity ? null : (
+          <MobileVendorIcon
+            color={glyphColor}
+            running={running}
+            // Claude 星标 logo 视觉重量偏小,+1px 光学补偿对齐 Codex 标(刻意非阶梯值)。
+            size={isClaudeCodeAgentKind(item.session.agentKind) ? 19 : iconSize.lg}
+            vendor={item.session.agentKind}
+            pluginEngine={pluginEngineTask
+              ? { iconDataUrl: pluginEngine?.iconDataUrl, name: pluginEngine?.name ?? t('models.pluginEngines.genericName') }
+              : null}
+            // Agent 在被控电脑之外的另一台电脑运行(远程供应商):与桌面侧栏同一个波纹标识。
+            remote={sessionAgentRunsOnOtherComputer(item.session)}
+          />
+        ))}
+        {!archived && showDraftIndicator ? (
+          <View style={styles.sessionDraftIndicator}>
+            {/* 9px:Pencil 微徽标,徽标容器几何依赖(designTokenDiscipline ALLOWLIST 登记豁免)。 */}
+            <Pencil color={colors.textSecondary} size={9} strokeWidth={iconStroke.medium} />
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -131,10 +194,10 @@ function isClaudeCodeAgentKind(agentKind: string): boolean {
   return agentKind === 'cc' || agentKind === 'claude-code';
 }
 
-export const homeListStyles = (colors: ThemeColors) => StyleSheet.create({
+export const homeListStyles = (colors: ThemeColors, listSurface: string = colors.surface) => StyleSheet.create({
   sessionListRow: {
     alignItems: 'stretch',
-    backgroundColor: colors.surface,
+    backgroundColor: listSurface,
     flexDirection: 'row',
     gap: spacing.md,
     height: HOME_SESSION_ROW_HEIGHT,
@@ -246,7 +309,7 @@ export const homeListStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   projectRow: {
     alignItems: 'center',
-    backgroundColor: colors.surface,
+    backgroundColor: listSurface,
     flexDirection: 'row',
     gap: spacing.sm,
     minHeight: 56,

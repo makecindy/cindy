@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
+import { botGroupRuntimeFailureCode } from '../botGroupRuntimeFailure.js';
+import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
 
 import {
   INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
@@ -12,6 +15,7 @@ import {
   isSubstantiveProgressEvent,
   shouldPreserveWaitingContinuationOnlyAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
+  shouldPreservePreSendAutoResumeRebuild,
 } from '../interruptedTurnAutoResume.js';
 
 describe('runtime fallback rebuild ownership', () => {
@@ -26,9 +30,56 @@ describe('runtime fallback rebuild ownership', () => {
   });
 });
 
+// Basis: pre-send subscription failover / native-session recovery closes the
+// old runtime with 'runtime-refresh' (or inside rehydrateCloseSuppression) while
+// an auto-resume retry is already in sendToAgent. Gap: previously only
+// continuation-only unexpected closes and runtime-fallback callbacks were
+// preserved, so pre-send rebuilds tore down autoResumeBookkeeping and failed
+// the active scheduler run. Tier: unit.
+describe('pre-send auto-resume rebuild ownership', () => {
+  it.each([
+    { closeReason: 'runtime-refresh', isRehydrateCloseSuppressed: true, expected: true },
+    { closeReason: 'runtime-refresh', isRehydrateCloseSuppressed: false, expected: true },
+    { closeReason: 'requested', isRehydrateCloseSuppressed: true, expected: true },
+    { closeReason: 'agent-switch', isRehydrateCloseSuppressed: true, expected: true },
+    { closeReason: 'unexpected', isRehydrateCloseSuppressed: true, expected: true },
+    { closeReason: 'requested', isRehydrateCloseSuppressed: false, expected: false },
+    { closeReason: 'agent-switch', isRehydrateCloseSuppressed: false, expected: false },
+    { closeReason: 'unexpected', isRehydrateCloseSuppressed: false, expected: false },
+    { closeReason: 'deleted', isRehydrateCloseSuppressed: true, expected: false },
+    { closeReason: 'account-boundary', isRehydrateCloseSuppressed: true, expected: false },
+    { closeReason: 'app-quit', isRehydrateCloseSuppressed: true, expected: false },
+  ])('returns $expected for closeReason=$closeReason (suppressed=$isRehydrateCloseSuppressed)', ({ closeReason, isRehydrateCloseSuppressed, expected }) => {
+    expect(shouldPreservePreSendAutoResumeRebuild({
+      closeReason,
+      isRehydrateCloseSuppressed,
+      hasInFlightPreSendAutoResume: true,
+    })).toBe(expected);
+    expect(shouldPreservePreSendAutoResumeRebuild({
+      closeReason,
+      isRehydrateCloseSuppressed,
+      hasInFlightPreSendAutoResume: false,
+    })).toBe(false);
+  });
+});
+
 // 判定单测的核心是**白名单收紧**:自动重试一个确定性失败(认证过期、协议错)会反复
 // 烧额度并反复报错,所以只有识别得了的"上游把 turn 打断了"才允许自愈。
 describe('isInterruptedTurnError', () => {
+  // #8309 / unit: the real translator feeds ordinary host and goal classifiers.
+  // Existing tests inject reason/status directly and miss nested diagnostics.
+  it('keeps nested 529 exhaustion out of host and goal recovery', () => {
+    const data = classifyCodexError({ message: 'stream disconnected before completion',
+      codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 529 } } }).data;
+    expect(data.reason).toBe('UPSTREAM_OVERLOADED');
+    expect(isInterruptedTurnError(data)).toBe(false);
+    // A terminal snapshot consumer can omit codexErrorInfo; reason must suffice.
+    expect(isInterruptedTurnError({ message: data.message, reason: typeof data.reason === 'string' ? data.reason : undefined })).toBe(false);
+    expect(botGroupRuntimeFailureCode(data)).toBe('UPSTREAM_OVERLOADED');
+    expect(classifyTurnOverload(data)).toBe(false);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+  });
+
   // #11484 unit: a definitive account denial must not replay the same input even
   // if the preserved upstream explanation also contains transport vocabulary.
   it('does not retry an explicitly denied upstream account', () => {
@@ -561,6 +612,14 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     g.guard.noteUserSend(SID);
     expect(g.guard.isBudgetExhausted(SID)).toBe(false);
     expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({ action: 'allow', attempt: 1 });
+  });
+
+  it('returns a declined provider-group reservation before normal auto-resume claims it', () => {
+    const g = createGuard();
+    expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({ action: 'allow', attempt: 1 });
+    expect(g.guard.releaseExternalAutomaticRecovery(SID)).toBe(true);
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({ action: 'resume', attempt: 1 });
+    expect(g.guard.commitExternalAutomaticRecovery(SID)).toBe(false);
   });
 
   it('grants up to MAX consecutive attempts, then stops and waits for the user', () => {

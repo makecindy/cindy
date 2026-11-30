@@ -52,6 +52,17 @@ function call(source: string, start: string): string {
 }
 
 describe('Host main.ts wiring', () => {
+  // #13877: if reconciliation rejects inside input.releaseDesktopHold, the
+  // monitor skips every release callback, including IM and scheduler recovery.
+  it('leaves worktree reconciliation to the profile monitor after input release', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
+    const input = call(monitor, 'input:{');
+    assert.match(input, /releaseDesktopHold/);
+    assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
+  });
+
   // 放行表第 33 项：两端必须共享同一个裁决、超时和熔断工厂。行为测试能证明单个输入的
   // 结果相同，不能隔离“另一端改用独立工厂”的结构变化。
   it('builds the desktop and Host plugin controls from the same factory', () => {
@@ -653,6 +664,18 @@ describe('shared turn files moved out of register.ts', () => {
     expect(first).toBeLessThan(second);
   });
 
+  // Desktop owner binding must invoke its durable adapter; the shared entry alone
+  // works but loses interrupted tasks after logout or quit.
+  it('routes silent-stop continuation through the Desktop owner binding', () => {
+    const registerSource = read(path.join(desktopMain, 'maker-ipc/register.ts'));
+    const start = registerSource.indexOf('async function handleSilentStopTurnEnd(');
+    const end = registerSource.indexOf('function isFencedStaleProductTerminal(', start);
+    expect(registerSource.slice(start, end)).toContain(
+      'await handleDesktopSilentStopTurnEnd(session, doneAt, turnLeaseId, turnOrigin, {',
+    );
+    expect(registerSource).toContain('handleSilentStopTurnEnd(runtime, doneAt, turnLeaseId, origin, { mode, dataOwnerId })');
+  });
+
   // 原在 silentStopContinuationBinding.test.ts “binds the reserved generation via the extracted helper and rolls back
   // on send failure”。规则：续接预约的代次经 helper 绑定，sendOpts 并入续接调用，未派发与抛出两条失败都回滚。
   // 失效后果：续接失败后代次留着，后面的终止事件被当成过期丢掉。
@@ -756,12 +779,17 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     },
     image: { host: 'turn-executor.mjs deliverCodexGeneratedImage (agent/generated-images.ts over the shared generatedImageDelivery.ts)' },
     interaction_dismissed: { host: 'turn-executor.mjs handleInteractionDismissedEvent (sessionEventPreparationSteps.ts, shared), in or out of a turn' },
+    interaction_request: { host: 'interactions.mjs scoped pending interaction and push' },
     plan_mode_changed: { host: 'turn-executor.mjs persistAgentPlanModeChange (shared persistAgentPlanModeChangeWith)' },
     status: {
       host: 'turn-executor.mjs context snapshot (shared), background activity',
       gaps: ['smaller difference: running=false alone does not write the turn end time'],
     },
     text: { host: 'history.event (sessionEventStreamCore, shared); turn-executor.mjs routeStandaloneTextEvent (sessionEventPreparationSteps.ts, shared)' },
+    thinking: { host: 'history.event (sessionEventStreamCore, shared)' },
+    tool_result: { host: 'history.event (sessionEventStreamCore, shared)' },
+    tool_result_full: { host: 'history.event (sessionEventStreamCore, shared)' },
+    tool_use: { host: 'history.event (sessionEventStreamCore, shared)' },
     turn_diff: { host: 'turn-executor.mjs noteTurnDiffEvent, not published' },
   };
 
@@ -1015,6 +1043,37 @@ function hostImportGraph(): Promise<string[]> {
     return Object.keys(result.metafile.inputs).filter(file => /\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(file));
   })();
 }
+
+// The official runner is shared. Resolving its desktop assembler would pull
+// Electron UI and credential services into the Linux Host import graph.
+it('loads official hook logic without its desktop assembly', async () => {
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/hook-control/session-runner.ts');
+  expect(graph.filter(file => /\/hook-control\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
+
+/**
+ * Personal IM transports share the Host's IM boundary. If profile release moves
+ * worktree reconciliation back into releaseDesktopHold, a write failure skips
+ * IM resume (and other release callbacks). The smallest failure is that single
+ * moved call; this guard complements the profile release integration test.
+ * Tier: source contract for the main.ts composition root.
+ */
+it('keeps Host IM pause and resume wired outside worktree reconciliation', async () => {
+  const main = read(path.join(hostSrc, 'main.ts'));
+  const monitor = between(main, 'async function startProfileCoexistence(', '\nconst eventHub = createEventHub();');
+  const release = between(main, 'async releaseDesktopHold() {', '\n      },');
+  expect(release).toContain('await telegramPausing;');
+  expect(release).toContain('inputQueue.releaseDesktopHold()');
+  expect(release).not.toContain('reconcileForCurrentOwner');
+  expect(monitor).toContain('reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner()');
+  expect(monitor).toContain('telegram?.start();');
+  expect(main).toContain('await attempt(() => telegram?.close());');
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/im/feishu/adapterCore.ts');
+  expect(graph).toContain('apps/desktop/src/main/im/discord/adapterCore.ts');
+  expect(graph.filter(file => /\/im\/(?:feishu|discord)\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
 
 /**
  * Rule: a shared module may keep a port in a module variable that the desktop fills once at startup

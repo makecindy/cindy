@@ -1,0 +1,385 @@
+/**
+ * Test value:
+ * - Entry point & observable behavior: MobileVoiceCallController driving the full-duplex
+ *   companion realtime voice call protocol over Device-Link and Agent-Net (`device-link:voice:call`
+ *   + `device-link:voice:call:event`) and the native audio bridge.
+ * - Rules/bugs covered: cold-update native binary capability degradation (`unsupported_native`),
+ *   older Desktop host degradation (`CHANNEL_NOT_ALLOWED` -> `unsupported_host`), 1-in-flight
+ *   uplink PCM coalescing, barge-in truncation with `playedMs`, auto-reconnect cues & uplink gating,
+ *   mid-call mic recovery (2 attempts), AskUser question routing, local exit/farewell countdown,
+ *   local voiceprint speaker gate notice, and background/host-disconnect teardown.
+ * - Tier: unit (pure controller with injected fake native audio & transport).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  type RemoteVoiceCallPushPayload,
+} from '@cindy/device-link';
+import {
+  MobileVoiceCallController,
+  type MobileVoiceCallControllerDeps,
+} from '@/voice-call/MobileVoiceCallController';
+import type {
+  MobileRealtimeAudioChunk,
+  MobileVoiceCallAudioHandle,
+} from '@/session/mobileRealtimeAudio';
+
+type AudioCallbacks = {
+  onChunk: (chunk: MobileRealtimeAudioChunk) => void;
+  onError: (error: Error) => void;
+  onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
+  onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
+};
+
+function makeHarness(overrides: Partial<MobileVoiceCallControllerDeps> = {}) {
+  const pushListeners = new Set<(deviceId: string, payload: RemoteVoiceCallPushPayload) => void>();
+  const invokes: Array<{ deviceId: string; channel: string; args?: unknown[] }> = [];
+  let audioCallbacks: AudioCallbacks | null = null;
+  let audioStartCount = 0;
+
+  const audioHandle: MobileVoiceCallAudioHandle = {
+    stop: vi.fn(async () => undefined),
+    enqueuePlayback: vi.fn(async () => true),
+    stopPlayback: vi.fn(async () => ({ itemId: 'item-1', playedMs: 640 })),
+    setCaptureMuted: vi.fn(async () => undefined),
+    playCue: vi.fn(async () => undefined),
+  };
+
+  const invokeImpl = vi.fn(async (deviceId: string, channel: string, args?: unknown[]) => {
+    invokes.push({ deviceId, channel, args });
+    const req = args?.[0] as { op?: string; muted?: boolean } | undefined;
+    if (req?.op === 'start') {
+      return {
+        callId: 'call-1',
+        inputGeneration: 1,
+        modelName: 'Cindy Realtime',
+        voice: 'marin',
+        sampleRate: 16_000,
+        playbackSampleRate: 24_000,
+      };
+    }
+    if (req?.op === 'set-muted') {
+      return { muted: Boolean(req.muted), inputGeneration: 2 };
+    }
+    return { ok: true };
+  });
+
+  const startAudioImpl = vi.fn(async (opts: AudioCallbacks & { sampleRate: number; playbackSampleRate: number }) => {
+    audioStartCount += 1;
+    audioCallbacks = {
+      onChunk: opts.onChunk,
+      onError: opts.onError,
+      onPlaybackLevel: opts.onPlaybackLevel,
+      onPlaybackFinished: opts.onPlaybackFinished,
+    };
+    return audioHandle;
+  });
+
+  const deps: MobileVoiceCallControllerDeps = {
+    deviceId: 'host-1',
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    locale: 'zh-CN',
+    isAudioSupported: () => true,
+    requestMicPermission: async () => 'granted',
+    invoke: invokeImpl as MobileVoiceCallControllerDeps['invoke'],
+    subscribePush: (listener) => {
+      pushListeners.add(listener);
+      return () => pushListeners.delete(listener);
+    },
+    startAudio: startAudioImpl,
+    createCallId: () => 'call-1',
+    pingIntervalMs: 15_000,
+    micRecoveryDelayMs: 50,
+    ...overrides,
+  };
+
+  const controller = new MobileVoiceCallController(deps);
+
+  const emitPush = (payload: RemoteVoiceCallPushPayload, deviceId = 'host-1') => {
+    for (const listener of pushListeners) listener(deviceId, payload);
+  };
+
+  return {
+    controller,
+    invokes,
+    invokeImpl,
+    startAudioImpl,
+    audioHandle,
+    emitPush,
+    getAudioCallbacks: () => audioCallbacks,
+    getAudioStartCount: () => audioStartCount,
+  };
+}
+
+function makePcmChunk(byteLength: number): MobileRealtimeAudioChunk {
+  const buf = new ArrayBuffer(byteLength);
+  const view = new DataView(buf);
+  for (let i = 0; i < byteLength; i += 2) {
+    view.setInt16(i, 4000, true);
+  }
+  return {
+    pcm16: buf,
+    trace: {
+      capturedAt: 0,
+      convertedAt: 0,
+      chunkIndex: 0,
+      sampleRate: 16_000,
+      durationMs: Math.round((byteLength / 2 / 16_000) * 1000),
+    },
+  };
+}
+
+describe('MobileVoiceCallController', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('degrades cleanly with unsupported_native when running on an older native binary', async () => {
+    const h = makeHarness({ isAudioSupported: () => false });
+    await h.controller.start();
+    expect(h.controller.getSnapshot()).toMatchObject({
+      phase: 'error',
+      error: 'unsupported_native',
+    });
+    expect(h.invokes).toHaveLength(0);
+  });
+
+  it('classifies CHANNEL_NOT_ALLOWED from an older Desktop host as unsupported_host', async () => {
+    const err = Object.assign(new Error('CHANNEL_NOT_ALLOWED'), { code: 'CHANNEL_NOT_ALLOWED' });
+    const h = makeHarness({
+      invoke: vi.fn(async () => {
+        throw err;
+      }),
+    });
+    await h.controller.start();
+    expect(h.controller.getSnapshot()).toMatchObject({
+      phase: 'error',
+      error: 'unsupported_host',
+    });
+  });
+
+  it('runs full-duplex start, coalesced uplink audio, downlink playback, barge-in, mute, and end', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+
+    expect(h.controller.getSnapshot()).toMatchObject({
+      phase: 'listening',
+      callId: 'call-1',
+      modelName: 'Cindy Realtime',
+      voice: 'marin',
+    });
+    expect(h.audioHandle.playCue).toHaveBeenCalledWith('connected');
+    expect(h.invokes[0]).toEqual({
+      deviceId: 'host-1',
+      channel: DL_VOICE_CALL_CHANNEL,
+      args: [{ op: 'start', callId: 'call-1', botId: 'bot-1', sessionId: 'sess-1', locale: 'zh-CN' }],
+    });
+
+    // Two 1,280-byte chunks coalesce to 2,560 bytes (~80ms) before flushing one uplink frame.
+    h.getAudioCallbacks()!.onChunk(makePcmChunk(1280));
+    expect(h.invokes.filter((i) => (i.args?.[0] as { op?: string })?.op === 'audio')).toHaveLength(0);
+    h.getAudioCallbacks()!.onChunk(makePcmChunk(1280));
+    await Promise.resolve();
+    const audioInvokes = h.invokes.filter((i) => (i.args?.[0] as { op?: string })?.op === 'audio');
+    expect(audioInvokes).toHaveLength(1);
+    expect(audioInvokes[0]?.args?.[0]).toMatchObject({
+      op: 'audio',
+      callId: 'call-1',
+      inputGeneration: 1,
+    });
+
+    // Downlink audio chunk transitions preparing -> speaking -> listening on playback finish.
+    h.emitPush({
+      callId: 'call-1',
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'item-1',
+        seq: 1,
+        pcmBase64: 'AAAA',
+        sampleRate: 24_000,
+        done: false,
+      },
+    });
+    expect(h.controller.getSnapshot().phase).toBe('preparing');
+    expect(h.audioHandle.enqueuePlayback).toHaveBeenCalledWith('item-1', 'AAAA', 24_000, false);
+
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.7, playedMs: 320 });
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'speaking', level: 0.7 });
+
+    // A follow-up response starting on the server while item-1 is still playing must NOT
+    // clobber the active 'speaking' phase with 'thinking'.
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-thinking' },
+    });
+    expect(h.controller.getSnapshot().phase).toBe('speaking');
+
+    // Interrupt sends playedMs returned by native stopPlayback.
+    await h.controller.interrupt();
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    expect(h.invokes.at(-1)?.args?.[0]).toEqual({
+      op: 'interrupt',
+      callId: 'call-1',
+      position: { itemId: 'item-1', playedMs: 640 },
+    });
+
+    // Mute blocks uplink and advances inputGeneration from Desktop reply.
+    await h.controller.toggleMute();
+    expect(h.controller.getSnapshot().muted).toBe(true);
+    expect(h.audioHandle.setCaptureMuted).toHaveBeenCalledWith(true);
+    h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+    await Promise.resolve();
+    expect(h.invokes.filter((i) => (i.args?.[0] as { op?: string })?.op === 'audio')).toHaveLength(1);
+
+    // Keepalive ping fires every 15s.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.invokes.some((i) => (i.args?.[0] as { op?: string })?.op === 'ping')).toBe(true);
+
+    // End stops hardware and notifies Desktop.
+    await h.controller.end();
+    expect(h.controller.getSnapshot().phase).toBe('idle');
+    expect(h.audioHandle.stop).toHaveBeenCalled();
+    expect(h.invokes.at(-1)?.args?.[0]).toEqual({ op: 'end', callId: 'call-1' });
+  });
+
+  it('reports the played position when the desktop announces a realtime interruption', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.7, playedMs: 320 });
+    h.emitPush({ callId: 'call-1', event: { type: 'realtime-interrupt', throughResponse: 2 } });
+    await vi.waitFor(() => expect(h.invokes.some((entry) => (entry.args?.[0] as { op?: string })?.op === 'interrupt')).toBe(true));
+    expect(h.invokes.at(-1)?.args?.[0]).toEqual({
+      op: 'interrupt', callId: 'call-1', throughResponse: 2,
+      position: { itemId: 'item-1', playedMs: 640 },
+    });
+    await h.controller.end();
+  });
+
+  it('plays reconnect cues, suppresses uplink while reconnecting, and recovers on reconnected', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    (h.audioHandle.playCue as ReturnType<typeof vi.fn>).mockClear();
+
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 },
+    });
+    expect(h.controller.getSnapshot()).toMatchObject({
+      phase: 'connecting',
+      reconnecting: { attempt: 1, maxAttempts: 3 },
+    });
+    expect(h.audioHandle.playCue).toHaveBeenCalledWith('disconnect');
+    expect(h.audioHandle.stopPlayback).toHaveBeenCalled();
+
+    // Uplink suppressed while reconnecting.
+    h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+    await Promise.resolve();
+    expect(h.invokes.filter((i) => (i.args?.[0] as { op?: string })?.op === 'audio')).toHaveLength(0);
+
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-reconnected' },
+    });
+    expect(h.controller.getSnapshot()).toMatchObject({
+      phase: 'listening',
+      reconnecting: null,
+    });
+    expect(h.audioHandle.playCue).toHaveBeenCalledWith('reconnected');
+  });
+
+  it('recovers from mid-call microphone stalls up to 2 times before failing', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    expect(h.getAudioStartCount()).toBe(1);
+
+    h.getAudioCallbacks()!.onError(new Error('capture_stalled'));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.getAudioStartCount()).toBe(2);
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+
+    h.getAudioCallbacks()!.onError(new Error('capture_stalled'));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.getAudioStartCount()).toBe(3);
+
+    // Third stall exhausts recovery budget.
+    h.getAudioCallbacks()!.onError(new Error('capture_stalled'));
+    await Promise.resolve();
+    expect(h.controller.getSnapshot()).toMatchObject({
+      phase: 'error',
+      error: 'microphone',
+    });
+  });
+
+  it('handles explicit exit commands, cancellable 5s farewell countdown, and AskUser questions', async () => {
+    const onAutoEnd = vi.fn();
+    const receivedQuestions: string[] = [];
+    let questionPending = true;
+    const h = makeHarness({
+      onAutoEnd,
+      isQuestionPending: () => questionPending,
+      getQuestionTarget: () => ({ receive: (text) => receivedQuestions.push(text) }),
+    });
+    await h.controller.start();
+    expect(h.invokes.some((i) => (i.args?.[0] as { op?: string })?.op === 'set-question')).toBe(true);
+
+    // Utterance while question is pending routes to the question card.
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'utterance', id: 'u-1', text: '选第一个方案' },
+    });
+    expect(receivedQuestions).toEqual(['选第一个方案']);
+
+    questionPending = false;
+    h.controller.refreshQuestion();
+
+    // Farewell starts 5s countdown, cancelled when user speaks again.
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'utterance', id: 'u-2', text: '好的拜拜' },
+    });
+    expect(h.controller.getSnapshot().exitCountdown).toEqual({
+      reason: 'farewell',
+      secondsRemaining: 5,
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.controller.getSnapshot().exitCountdown?.secondsRemaining).toBe(3);
+
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'draft', text: '等等还有一个问题' },
+    });
+    expect(h.controller.getSnapshot().exitCountdown).toBeNull();
+
+    // Explicit exit command ends immediately.
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'utterance', id: 'u-3', text: '结束语音' },
+    });
+    await vi.runAllTimersAsync();
+    expect(h.controller.getSnapshot().phase).toBe('idle');
+    expect(onAutoEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses cleanly on background and reports host_offline on host disconnect', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+
+    await h.controller.pauseForBackground();
+    expect(h.controller.getSnapshot().phase).toBe('paused');
+    expect(h.audioHandle.stop).toHaveBeenCalled();
+
+    // Reconnect from paused, then simulate host disconnect.
+    await h.controller.start();
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    h.controller.handleHostDisconnected();
+    expect(h.controller.getSnapshot()).toMatchObject({
+      phase: 'error',
+      error: 'host_offline',
+    });
+  });
+});

@@ -1,5 +1,6 @@
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import type { AgentInputQueuedMessage, ReconnectHandoff } from '../../shared/agentInputQueue.js';
+import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
 import { canRecoverUndeliveredOrcaReport } from '../../shared/sharedTaskRecovery.js';
 import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
@@ -9,8 +10,13 @@ import {
   type InterruptedTurnAutoResumeGuard,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
-import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit, canResumeAfterRuntimeFallback, type RuntimeFallbackResult } from './botCandidateRecovery.js';
+import {
+  MODEL_GROUP_SAME_SOURCE_RETRIES, canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isStartupTakeoverReason,
+  modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
+} from './botCandidateRecovery.js';
+import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
+import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
 
 type Hook<K extends keyof AgentInputCoordinatorDeps> = NonNullable<AgentInputCoordinatorDeps[K]>;
 
@@ -22,9 +28,9 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   inputCoordinator: {
     isExecutionPaused(sessionId: string): boolean;
     isAutoResumeAttemptCurrent(sessionId: string, attemptToken: number): boolean;
-    autoRetryLastError(sessionId: string, attemptToken: number): Promise<'resumed' | 'superseded' | 'no-progress'>;
+    autoRetryLastError(sessionId: string, attemptToken: number, resumeExtra?: { agentSwitch?: { from: string; to: string; cause: ModelGroupSwitchCause } }): Promise<'resumed' | 'superseded' | 'no-progress'>;
   };
-  interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'onInterruptedTurn' | 'noteResumeSendFailed'>;
+  interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'onInterruptedTurn' | 'noteResumeSendFailed' | 'noteSourceSwitched'>;
   /** Settle a still-current paused retry into history without a banner. Opted into by the Node Host. */
   settlePausedResumeIntoHistory?: boolean;
   autoResumeBookkeeping: Pick<
@@ -34,7 +40,10 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   >;
   resumeQuotaWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
   botFallbackInputs: { has(createOpts: object): boolean };
-  modelGroupInputs?: { has(createOpts: object): boolean };
+  modelGroupInputs?: {
+    get(createOpts: object): 'enabled' | 'disabled' | undefined;
+    isInterruptedTurnAutoResumeEnabled(): boolean;
+  };
   workerInputs?: { has(createOpts: object): boolean };
   scheduledQuotaInputs?: { has(createOpts: object): boolean };
   saveTurnStartedAtForDeferred(sessionId: string): void;
@@ -47,7 +56,8 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     attemptToken: number,
     requireRouteChange: boolean,
     isCurrent: () => boolean,
-    groupRecovery?: { accountUnavailable: boolean; hasImages: boolean },
+    groupRecovery?: ModelGroupRecovery,
+    fallbackReason?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
   providerGroupHeldErrors: { stash(sessionId: string, holdId: number, detail: unknown): void };
@@ -86,8 +96,13 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       ? !!item?.orcaReportDelivery && item.origin?.kind === 'orca' && canRecoverUndeliveredOrcaReport(signals.message)
       : signals.reason === 'session_event_loop_crashed'
       ? !!item && workerInputs?.has(item.createOpts) === true && isUnexpectedWorkerStreamEnd(signals)
+      : item && modelGroupInputs?.get(item.createOpts) === 'enabled'
+      ? modelGroupFailureScope(signals) !== null
       : isInterruptedTurnError(signals) ||
-        (!!item && (botFallbackInputs.has(item.createOpts) || modelGroupInputs?.has(item.createOpts) === true) && isBotCandidateUnavailable(signals));
+        (!!item && botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals));
+  // Every candidate can get two retries plus one attempt to move to the next candidate or surface exhaustion.
+  // Keep a hard cap even if an upstream that keeps interrupting also produces output between failures.
+  const modelGroupEpisodeLimit = MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
   const hooks: {
     onResumableTurnErrorDiscarded: Hook<'onResumableTurnErrorDiscarded'>;
     onResumableTurnError: Hook<'onResumableTurnError'>;
@@ -95,7 +110,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
   } = {
     onResumableTurnErrorDiscarded: (
       sessionId: string,
-      options: { surfaceError: boolean; owner: SuppressedTurnErrorOwner; providerGroupSwitchHoldId?: number },
+      options: { surfaceError: boolean; owner: SuppressedTurnErrorOwner; reconnectHandoff?: ReconnectHandoff; providerGroupSwitchHoldId?: number },
     ) => {
       if (options.providerGroupSwitchHoldId !== undefined) {
         const deferred = autoResumeBookkeeping.takeDeferredError(sessionId, options.owner);
@@ -108,7 +123,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         return;
       }
       if (options.surfaceError) {
-        autoResumeBookkeeping.surfaceSuppressedError(sessionId, { deferredOwner: options.owner });
+        autoResumeBookkeeping.surfaceSuppressedError(sessionId, { deferredOwner: options.owner, ...(options.reconnectHandoff ? { reconnectHandoff: options.reconnectHandoff } : {}) });
       } else {
         autoResumeBookkeeping.flushSuppressedError(sessionId, { deferredOwner: options.owner });
       }
@@ -119,15 +134,27 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       item: AgentInputQueuedMessage,
     ) => {
       if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
-      const modelGroupInput = modelGroupInputs?.has(item.createOpts) === true;
-      const configuredInput = modelGroupInput || botFallbackInputs.has(item.createOpts);
-      const requireRouteChange = configuredInput && isBotCandidateUnavailable(signals);
+      const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
+      // model-groups.md §4.1: a source problem or capacity overload switches now; a transient one retries the same source first.
+      const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
+      const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection' || groupScope === 'overload';
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
-      const startupAdmission = signals.reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON;
-      const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals);
+      // A refused startup (a Bot's admission or a routed source that would not start) retries its original queue head.
+      const startupAdmission = isStartupTakeoverReason(signals.reason);
+      const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
+        || groupScope === 'transient' || groupScope === 'overload';
       const erroredAt = Date.now();
-      const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt);
+      const ordinaryReconnect = groupScope === null && signals.reason === 'codex_reconnect_stalled';
+      // A resumed connection can fail much later after useful work. The guard resets
+      // its consecutive counter on real output and keeps the overall episode cap.
+      const repeatReconnect = ordinaryReconnect && item.autoResume === true &&
+        item.autoResumeInfo?.reason === signals.reason;
+      const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
+        ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
+          : modelGroupPolicy !== undefined ? { enabled: modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() } : {}),
+        ...(repeatReconnect ? { maxConsecutiveAttempts: 1 } : {}),
+      });
       if (decision.action !== 'resume') {
         // 不接管 → coordinator 走常规错误呈现(落 error 行 + 红横幅 + 「继续任务」)。
         // 额度耗尽 / 熔断 / 开关关闭都走这里:自愈救不动了就把方向盘交回用户。
@@ -135,6 +162,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
           sessionId,
           action: decision.action,
         });
+        if (signals.reason === 'codex_reconnect_stalled') {
+          if (decision.action === 'exhausted') signals.recordReconnectHandoff?.('exhausted');
+          else if (decision.why === 'disabled') signals.recordReconnectHandoff?.('disabled');
+        }
         return null;
       }
       // 接管:压住这条错误的落库与横幅,只在聊天流里显示低调的自愈提示。
@@ -148,6 +179,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       // saveTurnStartedAtForDeferred 与 isRemoteAuthRetry 同款 —— 补落时 turn 开始时刻
       // 已被 resetTurnPersistState 清掉,不先存一份会让 /clear 竞态 cap 判错。
       saveTurnStartedAtForDeferred(sessionId);
+      const groupSwitch = groupSwitchesNow || (groupScope === 'transient' && decision.attempt > MODEL_GROUP_SAME_SOURCE_RETRIES);
+      const requireRouteChange = modelGroupPolicy !== undefined
+        ? groupSwitch
+        : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
       log.info('interrupted-turn auto-resume scheduled', {
         sessionId,
         attempt: decision.attempt,
@@ -177,7 +212,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       autoResumeBookkeeping.schedule(
         sessionId,
         decision.attemptToken,
-        decision.delayMs,
+        // A source problem or first capacity overload switches at once; repeated sole-source overload backs off.
+        groupSwitch && !(groupScope === 'overload' && decision.attempt > 1) ? 0 : decision.delayMs,
         (attempt) => {
           return (async () => {
             let fallbackRebuildSession: RuntimeSession | null = null;
@@ -196,6 +232,11 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               // Report retries must enter the original queue checkpoint before any
               // allocation. Runtime fallback can eagerly bootstrap a different route.
               if (!mayContinue()) return;
+              const fallbackReason = isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
+                ? PROVIDER_SAFETY_REFUSAL_REASON
+                : groupScope !== null
+                  ? modelGroupSwitchCause(signals, groupScope)
+                  : sanitizeRouteChangeReason(signals.reason) ?? undefined;
               const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation
                 ? { session: null, outcome: 'unchanged' }
                 : await maybeApplySessionRuntimeFallback(
@@ -206,22 +247,34 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   settlePausedResumeIntoHistory
                     ? () => ownsAttempt() && !inputCoordinator.isExecutionPaused(sessionId)
                     : isCurrent,
-                  ...(modelGroupInput ? [{
-                    accountUnavailable: isModelGroupConnectionOutOfCredit(signals),
-                    hasImages: item.files?.some(file => file.category === 'image') === true,
-                  }] as const : []),
+                  modelGroupPolicy !== undefined ? {
+                    retrySameSource: !groupSwitch,
+                    accountUnavailable: groupScope === 'connection',
+                    ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
+                    hasImages: item.files?.some(file => file.category === 'image') === true
+                      || (Array.isArray((item as { images?: unknown[] }).images) && (item as { images?: unknown[] }).images!.length > 0),
+                  } : undefined,
+                  fallbackReason,
                 );
               fallbackRebuildSession = fallback.session;
               if (!mayContinue()) return;
-              if (!canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable)) {
+              const overloadSameSourceFallback = groupScope === 'overload'
+                && !decision.sourceSwitched
+                && decision.attempt <= MODEL_GROUP_SAME_SOURCE_RETRIES
+                && (fallback.outcome === 'exhausted' || fallback.outcome === 'unchanged');
+              if (!overloadSameSourceFallback
+                && !canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,
                 });
-                if (released && modelGroupInput && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
+                if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);
                 }
                 return;
+              }
+              if (groupSwitch && fallback.outcome === 'switched') {
+                interruptedTurnAutoResumeGuard.noteSourceSwitched(sessionId, decision.attemptToken);
               }
               // 退避窗口内用户可能已经自己发了消息 / 清了会话。判据是 coordinator 的 recovery
               // 与**接管态**(enqueue / clearError / teardown 会清掉接管态,recovery 未必),
@@ -230,9 +283,12 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               // A queue-head retry keeps its original input ID and has no
               // replacement turn to release the guard. Retain the attempt budget.
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
+              // model-groups.md §4.6: say which source the group moved to and why, on the continuation's activity line.
+              const sourceSwitch = groupSwitch && fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,
+                ...(sourceSwitch ? [{ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } }] as const : []),
               );
               if (!attempt.isCurrent()) {
                 log.debug('interrupted-turn auto-resume completion superseded', {
@@ -288,8 +344,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         ...(typeof signals.reason === 'string' && signals.reason.length > 0
           ? { reason: signals.reason }
           : {}),
-        attempt: decision.attempt,
-        maxAttempts: decision.maxAttempts,
+        attempt: ordinaryReconnect ? 1 : decision.attempt,
+        maxAttempts: ordinaryReconnect ? 1 : decision.maxAttempts,
         sessionTotal: decision.sessionTotal,
       };
     },
