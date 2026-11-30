@@ -141,6 +141,7 @@ import {
 } from '@/components/new-chat/SessionSubscriptionAccount';
 import {
   bindModelGroupSession,
+  stageSessionModelGroup,
   isModelGroupSwitchOfferCurrent,
   resolveModelGroup,
   unbindModelGroupSession,
@@ -150,6 +151,7 @@ import {
 import { TaskMixedBalanceScope } from '@/features/model-groups/TaskMixedBalance';
 import {
   bindDeviceModelGroupSession,
+  stageDeviceSessionModelGroup,
   resolveDeviceModelGroup,
   unbindDeviceModelGroupSession,
   useDeviceModelGroups,
@@ -3162,12 +3164,23 @@ function CCAgentSessionContent({
       const sshHostId = session?.remoteHostId || undefined;
       // 非 SSH 任务不锁位置，允许按路由规则跨本机 / 分享 / 其他电脑交接；SSH 任务按远端主机能力过滤并保持本机发起。
       const result = modelGroupsTaskDeviceId
-        ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, sshHostId ? { sshHostId } : undefined)
-        : await resolveModelGroup(selection, context, undefined, sshHostId ? { sshHostId } : undefined);
+        ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) })
+        : await resolveModelGroup(selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) });
       if (sessionNavigationVersionRef.current !== navigationVersion) return false;
       if (!result || result.outcome !== 'routed') {
         if (result) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
         return false;
+      }
+      if (result.supportsDeferredSessionSelection) {
+        const saved = modelGroupsTaskDeviceId
+          ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
+          : await stageSessionModelGroup(sessionId, selection, context ?? {});
+        if (!saved) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
+        else {
+          setDetachedBindingKey(null);
+          toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+        }
+        return saved;
       }
       let applied: boolean;
       if (result.route.agentKind === 'acp') {

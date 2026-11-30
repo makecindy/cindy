@@ -48,6 +48,20 @@ export const MODEL_GROUPS_REMOTE_CHANNELS = [
   MODEL_GROUPS_IPC.ROUTE_NOTE,
 ] as const;
 
+export type ModelGroupDeferredChoice = { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+
+export interface ModelGroupBindSessionRequest {
+  sessionId: string;
+  selection: ModelGroupSelection;
+  route?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
+  /** Keep the task’s own reasoning effort for later turns on this route. */
+  taskEffort?: true;
+  /** Existing task picker. Send only when the host advertises support. */
+  deferSelection?: ModelGroupDeferredChoice;
+}
+
+export type ModelGroupBindSessionResult = { deferred: true } | void;
+
 /** model-groups:get 的可选参数；旧主机忽略额外参数，旧控制端不传此参数。 */
 export interface ModelGroupGetOptions {
   /** 新版手机与远程控制端显式声明：需要以独立 append-only 字段附带按供应商合并的路由及其展开。 */
@@ -513,6 +527,7 @@ export interface ModelGroupAppliedException {
 export type ModelGroupResolveResult = {
   /** 本机选路凭据：实际采用后提交；预览没有凭据。 */
   decisionId?: string;
+  supportsDeferredSessionSelection?: true;
 } & (
   | {
       outcome: 'routed';
@@ -557,6 +572,8 @@ export interface ModelGroupSwitchOffer {
 export type ModelGroupApplySwitchOfferResult = 'switched' | 'stale' | 'failed';
 
 export interface ModelGroupResolveRequest {
+  /** Opt in to the host capability marker for an existing task. */
+  existingSession?: true;
   selection: ModelGroupSelection;
   /** 只看会选谁：不推进「轮流」的顺序。 */
   dryRun?: boolean;
