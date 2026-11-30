@@ -36,6 +36,7 @@ export type ConversationSearchAgentFilter = 'all' | ConversationSearchAgentKind;
 export type ConversationSearchLastActivityFilter = 'all' | '1d' | '3d' | '7d' | '30d';
 
 export interface ConversationSearchFilters {
+  pluginSource?: import('@cindy/maker-shared/conversation-search').ConversationSearchPluginSource;
   status?: ConversationSearchStatusFilter;
   agentKind?: ConversationSearchAgentFilter;
   lastActivity?: ConversationSearchLastActivityFilter;
@@ -54,6 +55,7 @@ export interface ConversationSearchFilters {
 export type ConversationSearchMatchKind = 'title' | 'content' | 'both';
 
 export interface ConversationSearchSessionSummary {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   /** Optional for search responses from older hosts. */
   tags?: TaskTag[];
   id: string;

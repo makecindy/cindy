@@ -7,6 +7,7 @@ import {
   getSessionArchivedActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
+import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { TaskTagMenuSection, TaskTagEditor, TaskTagDots } from '@/features/task-tags/TaskTags';
 import { Button } from '@/components/ui/button';
 /**
@@ -458,7 +459,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,
-    liveActivity: session.deviceLinkDeviceId ? remoteActivity : islandActivity,
+    liveActivity: resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity),
     attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
     isUrgentFromContext:
       (inboxRemoteRank === undefined && isUrgentFromContext) ||
@@ -1446,6 +1447,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       sessionId={session.id}
       prRefs={prRefs}
       isAutomationSession={showAutomationTooltip}
+      hoverText={session.source === 'plugin-page' ? session.pluginPageHoverText : undefined}
       controlledOpen={rowTooltipOpen}
       onOpenChange={setRowTooltipOpen}
     >

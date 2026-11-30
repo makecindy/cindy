@@ -36,5 +36,25 @@ Node Host 接入基础定时任务后，同账号控制端使用原有 `maker:sc
 `supportsScheduleLocalModelSelection`。后者允许设置或清空本机模型字段，包括空字符串的本机标记。
 指定其它电脑或分享供应商的标识仍需 `supportsScheduleAgentDeviceSelection`。旧控制端忽略
 可选标记，仍按旧规则判断。旧被控端未声明相关能力时，调用方在写入前拒绝。
-未接通的脚本、前置检查、已有任务绑定、远程 Agent、模型组和外部触发会明确拒绝，
+基础定时任务阶段未接通的脚本、前置检查、已有任务绑定、远程 Agent、模型组和外部触发会明确拒绝，
 防止写入后改用另一种方式执行。旧 Host 仍沿用原有的能力缺省和通道不支持回执。
+
+Host 高级执行阶段复用桌面的调度主体，接通本机脚本、前置检查、已有任务绑定、
+持续会话、工作目录、worktree 和模型组。Host 只有本机 Agent 执行位置：
+`supportsScheduleAgentDeviceSelection` 继续不声明，指定其他设备时控制端沿用
+`REMOTE_UNSUPPORTED` 在写入前拒绝；直接向 Host 发出的旧请求由 Host 以
+`INVALID_PARAMS` 确定拒绝，不把未知字段静默丢弃。模型组使用既有可选的
+`supportsScheduleModelGroup`，旧端未声明时调用方在写入前拒绝，清空仍可传 `null`。
+本阶段没有新增 channel、请求字段、数据库迁移或重试；旧控制端仍可管理基础计划。
+Host 尚无桌面的绑定任务临时模型档案。绑定已有任务或使用持续会话的计划，带
+`modelAgentKind` 时在创建或更新时明确拒绝。持续会话会在首轮生成任务后建立绑定，
+因此首次保存时也做同一检查。未显式另选档案的绑定任务沿用原有选路规则，
+模型组仍可用于新任务。
+
+Host 在写入前拒绝远端 Agent 位置或桌面通知时，沿用 `IPC_ERROR` 回执及其
+`[INVALID_PARAMS]` 前缀。原因以 `[SCHEDULE_UNSUPPORTED:agent-location]` 或
+`[SCHEDULE_UNSUPPORTED:desktop-notifications]` 开头；绑定任务显式另选 profile
+使用 `[SCHEDULE_UNSUPPORTED:bound-model-selection]`。标记后是可供旧控制端展示的英文说明。
+桌面和手机识别标记后用各自的语言显示，收到无标记的旧回执时沿用原来的错误说明。
+只更新 `agentDeviceId` 也先检查既有的位置能力。同一操作最多查询一次目标能力；
+拒绝时不发写请求。中转继续原样转发该消息字符串。

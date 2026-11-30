@@ -19,7 +19,11 @@ import {
   createDirectRuntimeBridge,
   isSharedTaskPeer,
   isScopedPeer,
+  confirmRemoteSessionDeletion,
+  remoteSessionDeleteTarget,
+  SESSION_DELETE_STATUS_CHANNEL,
   probeSharedTaskHost,
+  isBotGroupViewTopic,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
   DeviceLinkError,
@@ -2379,8 +2383,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
     preSend();
     const client = requireClient(clientRef.current);
-    const send = () => invokeWithHistoryViewCapability(
-      channel,
+    const send = (requestChannel = channel, requestArgs = args, check = preSend) => invokeWithHistoryViewCapability(
+      requestChannel,
       async () => {
         // Reuse the existing peer-scoped handshake cache and its invalidation.
         // A late accept from an obsolete link must not declare a downgrade.
@@ -2389,31 +2393,54 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (clientRef.current !== client || !isCurrentOpenLink(deviceId, tracked)) {
           throw new DeviceLinkError('NOT_CONNECTED', 'history link was superseded');
         }
-        preSend();
+        check();
         return accepted;
       },
       async () => {
         if (!isSharedTaskPeer(deviceId)) {
-          const result = await tryMobilePeerInvoke(deviceId, channel, args);
-          preSend();
+          const result = await tryMobilePeerInvoke(deviceId, requestChannel, requestArgs);
+          check();
           if (clientRef.current !== client) throw new DeviceLinkError('NOT_CONNECTED', 'link changed');
           if (result) {
-            return withAccessRevokedHandling(deviceId, async () => unwrapInvoke<T>(result, channel));
+            return withAccessRevokedHandling(deviceId, async () => unwrapInvoke<T>(result, requestChannel));
           }
         }
         // File cleanup is best effort over the existing link, as on Desktop: a late
         // file answer must not reopen the link just to dispose its allocation.
-        if (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close') {
+        if (requestChannel === FILE_PEER_CHANNEL && (requestArgs[0] as { action?: unknown } | null)?.action === 'close') {
           if (client.needsLinkRecovery(deviceId)) {
             throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
           }
         } else {
-          await recoverLinkBeforeSend(client, deviceId, preSend);
+          await recoverLinkBeforeSend(client, deviceId, check);
         }
-        return sendInvokeWithAccessHandling<T>(client, deviceId, channel, args, { preSend, background: opts?.background, noResultCache: opts?.noResultCache });
+        return sendInvokeWithAccessHandling<T>(client, deviceId, requestChannel, requestArgs, {
+          preSend: check, background: opts?.background, noResultCache: opts?.noResultCache,
+        });
       },
       opts?.legacyHistoryConfirmation,
     );
+    const deletionId = remoteSessionDeleteTarget(channel, args);
+    if (deletionId && !isScopedPeer(deviceId)) {
+      const owner = getMobileAuthOwner();
+      const closeEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
+      const revocation = revokedDevicesStore.getRevocationToken(deviceId);
+      const assertCurrent = () => {
+        preSend();
+        if (!isMobileAuthOwnerCurrent(owner) || clientRef.current !== client ||
+            (userCloseEpochsRef.current.get(deviceId) ?? 0) !== closeEpoch) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'Remote task link changed');
+        }
+        if (revokedDevicesStore.has(deviceId) || revokedDevicesStore.getRevocationToken(deviceId) !== revocation) {
+          throw new DeviceLinkError('ACCESS_REVOKED', 'Remote control authorization changed');
+        }
+      };
+      return await confirmRemoteSessionDeletion(deletionId, {
+        write: () => send(channel, args, assertCurrent),
+        readStatus: () => send(SESSION_DELETE_STATUS_CHANNEL, [deletionId], assertCurrent),
+        assertCurrent,
+      }) as T;
+    }
     const result = isLowPriorityRead(channel)
       // A caller's own preSend can cancel only its own read, so it must not share one.
       ? await lowPriorityReadGateFor(client).run(
@@ -3250,7 +3277,7 @@ function scheduleUnavailableDeviceMirrorWipe(
 }
 
 function isDeviceLinkTopic(topic: string): boolean {
-  return topic === 'sessions' || topic.startsWith('session:');
+  return topic === 'sessions' || topic.startsWith('session:') || isBotGroupViewTopic(topic);
 }
 
 function mobileDeviceName(): string {

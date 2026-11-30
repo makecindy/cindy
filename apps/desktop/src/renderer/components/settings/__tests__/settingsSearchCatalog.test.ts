@@ -622,7 +622,11 @@ describe('settings search catalog', () => {
         membershipKind: 'personal',
         managedCloudInstance,
       }).map(({ entry }) => entry.id);
-    for (const id of ['settings.devices.keepAwake', 'settings.windowBehavior.closeBehavior.label']) {
+    for (const id of [
+      'settings.devices.keepAwake',
+      'settings.windowBehavior.closeBehavior.label',
+      'settings.windowBehavior.swallowActivationClickLabel',
+    ]) {
       expect(ids()).toContain(id);
       expect(ids(false)).toContain(id);
       expect(ids(true)).not.toContain(id);

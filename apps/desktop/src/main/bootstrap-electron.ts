@@ -14,6 +14,7 @@ import { scheduleNativeHistoryBackupCleanup } from './remote-agent/controller/na
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from './maker-ipc/piUsageReceipts.js';
 import { onUsagePricingChanged } from './usage/pricingChanges.js';
 import { registerAccessibilitySupportIpc } from './accessibility-support-ipc.js';
+import { registerWorkerPrefsOwnerScopeIpc } from './workerPrefsOwnerScopeIpc.js';
 import { randomUUID } from 'node:crypto';
 import { mcpAppSchemePrivilege, registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
@@ -74,6 +75,7 @@ import {
 } from './worktree/recycleMaintenance';
 import { requestWorktreeRecycle } from './worktree/managedRecycle';
 import {
+  broadcastWorktreeChanged,
   getSessionRowSnapshot,
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
@@ -824,7 +826,7 @@ import {
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
 import { reconcileSavepointRefsForDeletedSessions } from './git-snapshot/savepointCleanup';
 // session-git-pr-context: 会话分支感知 + PR 关联状态 IPC
-import { registerGitContextIpc, disposeGitContext, refreshSchedulePr } from './git-context';
+import { registerGitContextIpc, disposeGitContext, refreshSchedulePr, readPrMergedAt } from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
@@ -1812,6 +1814,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     if (getGoalTeardownGeneration() !== goalGenBefore) return;
     const scheduler = await startScheduler({
       refreshSchedulePr,
+      readPrMergedAt,
       maker,
       getDb: () => getDbClient().drizzle,
       getMainWindow: () => mainWindowRef,
@@ -1822,7 +1825,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       resolvePreRunPlugin: (pluginId) => resolveGhostControlPointPlugin('will-schedule-run', pluginId),
       diagnosePreRunHookFailure: (command) =>
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
-          (await getPluginMarketService().detail(pluginId)).name || undefined),
+          (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
     });
     // startScheduler fences resets while its async startup is in flight. Keep
     // the boundary check immediately before listener publication as a second
@@ -3195,7 +3198,7 @@ setRemotePluginManagementServices({
   market: {
     snapshot: legacyCatalog => getPluginMarketService().snapshot({ discoveryOnly: true, legacyCatalog }),
     query: input => getPluginMarketService().query(input),
-    recommendations: () => getPluginMarketService().recommendations(),
+    recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
     detail: id => getPluginMarketService().detail(id),
     install: async (id, options, prompt, assertCurrent, assertScope) => {
       await getPluginMarketService().install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
@@ -3789,6 +3792,7 @@ registerDisplayLanguagePreference();
 ipcMain.on('app-locale:get-preferred-system-locale-sync', (event) => {
   event.returnValue = getPreferredApplicationLocale();
 });
+registerWorkerPrefsOwnerScopeIpc(ipcMain, isTrustedAppRendererEvent);
 
 // renderer 侧 MainLayout mount 后主动拉一次冷启动期间缓存的 deep link /
 // --open-folder payload。pull-on-mount 路径专用,take 一次清空,重复调安全。
@@ -9719,6 +9723,7 @@ const registerIpcHandlers = () => {
   ipcMain.handle('worktree-recycle:control', async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);
     await controlWorktreeRecycle(input);
+    broadcastWorktreeChanged('');
   });
 
   // ── 存储空间卡片(关于页)IPC:媒体总仓回收器 + 对账──
@@ -12248,7 +12253,10 @@ function startReadyWorktreeMaintenance(): void {
     },
     recycleCurrentSession: (sessionId, status) =>
       recycleSessionWorktreeForStatusChange(sessionId, status),
-    onAttemptComplete: auditRegisteredWorktrees,
+    onAttemptComplete: async () => {
+      await auditRegisteredWorktrees();
+      broadcastWorktreeChanged('');
+    },
   });
 }
 

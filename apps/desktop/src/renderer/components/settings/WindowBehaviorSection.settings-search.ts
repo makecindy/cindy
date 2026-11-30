@@ -11,7 +11,8 @@ export const windowBehaviorSettings = defineSettings({
     aliases: ['开机启动', '开机自启', '开机自动启动', 'startup', 'launch at login'],
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.loginItem.hint',
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
+    isVisible: ({ platform, managedCloudInstance }) =>
+      platform === 'darwin' || platform === 'win32' || (platform === 'linux' && !managedCloudInstance),
   },
   menubarLabel: {
     id: 'settings.windowBehavior.menubar.label',
@@ -56,7 +57,8 @@ export const windowBehaviorSettings = defineSettings({
     titleKey: 'settings.windowBehavior.swallowActivationClickLabel',
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.swallowActivationClickHint',
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
+    isVisible: ({ platform, managedCloudInstance }) =>
+      platform === 'darwin' || platform === 'win32' || (platform === 'linux' && !managedCloudInstance),
   },
 });
 

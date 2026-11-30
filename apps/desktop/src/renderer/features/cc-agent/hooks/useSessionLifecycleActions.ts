@@ -56,6 +56,7 @@ import {
 } from './useConfirmTaskArchive';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { Session, SessionStatus } from '@/lib/ccAgent.types';
+import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 
 const log = createLogger('useSessionLifecycleActions');
@@ -297,20 +298,24 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
             totalMs: Math.round(failedAt - actionStartedAt),
           });
         }
-        toast.error(
-          action === 'delete'
-            ? t('ccAgent.sidebar.deleteFailed')
-            : t('ccAgent.sidebar.archiveFailed'),
-        );
+        if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) {
+          toast.warning(t('ccAgent.sidebar.deleteUnconfirmed'));
+        } else {
+          toast.error(action === 'delete' ? t('ccAgent.sidebar.deleteFailed') : t('ccAgent.sidebar.archiveFailed'));
+        }
         return;
       }
       const statusConvergedAt = performance.now();
 
-      if (action === 'delete' && !isDeviceLinkSession) {
-        // DB 已确认删除成功后再让 sessionsStore 修正所有已加载的筛选桶。
-        // 仅刷新当前桶会留下陈旧的 active / all 缓存，切换筛选时已删除会话会短暂重现；
-        // 不在写库前乐观移除，避免失败时出现“先消失、再恢复”的反向闪烁。
-        patchLocal(sessionId, persisted);
+      if (action === 'delete') {
+        if (statusWriteTarget.kind === 'device-link') {
+          // The push could have been lost with the original response. Apply
+          // the confirmed receipt to the same shard without another list read.
+          remoteProjectsStore.applyPatch(statusWriteTarget.deviceId, sessionId, { status: 'deleted' });
+        } else {
+          // Fix every loaded status bucket after the database confirmed the delete.
+          patchLocal(sessionId, persisted);
+        }
       }
 
       // MEM-1: Free all in-memory state (messages, base64 images, listeners)
@@ -359,9 +364,6 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       // sessionsStore 已用任一缓存桶中的完整 row 同步迁移 active / archived / all；
       // 完全找不到 row 时也只合并补查目标桶。这里不再发全局 refresh，避免连续归档
       // 把每次状态写放大成所有已加载桶的一轮 fresh 查询。
-      // 远程归档已由叠加层换桶并落了写库返回的行;远程删除仍由被控端 sessions:patched{status}
-      // 回流(applyPatch 移出分片)驱动,控制端不主动重拉 / 不埋「主动移除」标记(掉线 vs 删除的
-      // 区分见 CCAgentSessionView 优雅退出)。
 
       // Archive 已在前面乐观跳到 /cc-agent/new,这里只处理 delete。调用方有列表
       // 上下文时会传入按当前可见顺序解析好的 route；否则回落到 /cc-agent

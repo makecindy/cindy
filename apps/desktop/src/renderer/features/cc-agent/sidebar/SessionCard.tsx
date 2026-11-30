@@ -8,6 +8,7 @@ import {
   getSessionArchivedActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
+import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { TaskTagMenuSection, TaskTagEditor, TaskTagDots } from '@/features/task-tags/TaskTags';
 import { Button } from '@/components/ui/button';
 /**
@@ -83,6 +84,7 @@ import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import { SessionShareExportDialog } from './SessionShareExportDialog';
 import { SessionRenameInput } from '../SessionRenameInput';
 import { isNestedSessionRowAction, SidebarTitleMarquee, type SessionItemProps } from './SessionItem';
+import { SessionTooltip } from './SessionTooltip';
 import { RemoteProjectIcon } from './RemoteProjectIcon';
 import { SessionOriginMark } from './SessionOriginMark';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
@@ -206,6 +208,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
+  const pluginPage = session.source === 'plugin-page';
+  const hoverText = pluginPage ? session.pluginPageHoverText : undefined;
+  const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
+  const liveActivity = resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity);
   const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
   const worktreeCreation = useWorktreeCreation(session.deviceLinkDeviceId ? undefined : session.id);
   const pendingIssueConfirm = useSidebarIssueConfirm(
@@ -217,7 +223,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,
-    liveActivity: session.deviceLinkDeviceId ? remoteActivity : islandActivity,
+    liveActivity,
     attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
     isUrgentFromContext:
       (inboxRemoteRank === undefined && isUrgentFromContext) ||
@@ -304,12 +310,15 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const neutralAwaitingKind = useSyncExternalStore(makerChatStore.subscribeAll, () =>
     getNeutralAwaitingKind(session.id),
   );
+  const previewActivity = pluginPage ? liveActivity : islandActivity;
   const awaitingKind =
-    (islandActivity?.phase === 'needs-interaction' ? islandActivity.interactionKind : null) ??
+    (previewActivity?.phase === 'needs-interaction' ? previewActivity.interactionKind : null) ??
     (neutralAwaitingKind || (orcaWorkerAttentionKind === 'awaiting' && pendingOrcaWorkerQuestion(session.id) ? 'ask_user' : null));
   const awaitingText =
     awaitingKind == null
-      ? null
+      ? pluginPage && sessionActivity.phase === 'needs-interaction'
+        ? t('ccAgent.sidebar.status.needsAttention')
+        : null
       : awaitingKind === 'permission'
         ? t('ccAgent.sidebar.card.awaitingPermission')
         : awaitingKind === 'plan_review'
@@ -320,8 +329,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               ? t('ccAgent.sidebar.card.awaitingInputHandoff')
               : t('ccAgent.sidebar.card.awaitingQuestion');
   const runningDetail =
-    islandActivity?.phase === 'running' && islandActivity.compactDetail
-      ? islandActivity.compactDetail
+    previewActivity?.phase === 'running' && previewActivity.compactDetail
+      ? previewActivity.compactDetail
       : null;
   const preparationText = cindyMakePreparing
     ? t('cindyMake.code.phases.' + cindyMakePreparing)
@@ -717,7 +726,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     </>
   );
 
-  return (
+  const row = (
     <div
       ref={cardRef}
       data-session-id={session.id}
@@ -738,6 +747,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       onPointerCancelCapture={() => {
         dragStartTargetRef.current = null;
       }}
+      onPointerOver={hoverText ? (event) => {
+        setRowTooltipOpen(!isNestedSessionRowAction(event.target, event.currentTarget));
+      } : undefined}
+      onPointerLeave={hoverText ? () => setRowTooltipOpen(false) : undefined}
       onDragStart={handleDragStart}
       onDragEnd={(event) => {
         dragStartTargetRef.current = null;
@@ -1327,6 +1340,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       )}
     </div>
   );
+  return hoverText ? (
+    <SessionTooltip sessionId={session.id} prRefs={cardPrRefs} hoverText={hoverText}
+      controlledOpen={rowTooltipOpen} onOpenChange={setRowTooltipOpen}>
+      {row}
+    </SessionTooltip>
+  ) : row;
 });
 
 /** 右上角时间槽位——card / list 变体共用。默认显示 [worktree + 时间];hover/菜单打开

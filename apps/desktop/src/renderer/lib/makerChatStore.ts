@@ -17799,13 +17799,9 @@ function stopSession(
   supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
   const operation = beginInputProjectionOperation(sessionId, remoteDeviceId);
   const clearBoundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const stopOpts =
-    opts || clearBoundaryOpts
-      ? {
-          ...(opts ?? {}),
-          ...(clearBoundaryOpts ?? {}),
-        }
-      : undefined;
+  const stopRequestId = crypto.randomUUID().slice(0, 8);
+  const stopOpts = { ...opts, ...clearBoundaryOpts, stopRequestId };
+  log.info('explicit stop sent', { request: stopRequestId });
   operation.api.input
     .stop(sessionId, stopOpts)
     .then((projection) => {

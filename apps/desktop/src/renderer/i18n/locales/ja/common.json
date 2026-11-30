@@ -1341,6 +1341,7 @@
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",
     "DEVICE_LINK_STANDBY": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -2455,7 +2456,8 @@
         "loading": "システム設定を読み込み中…",
         "loadFailed": "起動設定を読み込めませんでした。この設定ページを開き直して再試行してください。",
         "saveFailed": "起動設定を保存できませんでした。再試行するか、システムの起動項目を確認してください。",
-        "notApplied": "システムに設定が反映されませんでした。システムの起動項目を確認して再試行してください。"
+        "notApplied": "システムに設定が反映されませんでした。システムの起動項目を確認して再試行してください。",
+        "installation": "ログイン時の起動は、.deb パッケージまたはユーザーディレクトリにインストールした場合に利用できます。"
       },
       "title": "アプリの動作",
       "closeBehavior": {
@@ -4900,7 +4902,7 @@
       "clearAria": "IM ボットの連携を解除",
       "clearConfirm": {
         "title": "IM ボットの連携を解除しますか？",
-        "description": "連携を解除すると WebSocket 接続が切れ、ローカルに保存された App ID / App Secret / オーナー openId が削除されます。再度使うには、再作成または再入力が必要です。",
+        "description": "連携を解除すると接続が切断され、この端末の認証情報とオーナーの紐付けが削除されます。QR コードまたはリンクから再度認証できます。",
         "confirm": "連携解除",
         "cancel": "キャンセル"
       },
@@ -4915,7 +4917,19 @@
         "hint": "連携済みの Feishu または Lark ボットを通じて DM を送信します。ウィンドウが非アクティブなときのみ送信されます。",
         "disabledHint": "先に Bot を設定し、DM を 1 回送信して連携を完了してください。"
       },
-      "bind": "連携"
+      "bind": "連携",
+      "qr": {
+        "description": "Feishu または Lark で QR コードをスキャンするか、認証リンクを開いてください。承認するとボットが自動で接続されます。",
+        "qrAlt": "Feishu / Lark 認証用 QR コード",
+        "expiresIn": "QR コードはあと {{seconds}} 秒で期限切れになります",
+        "openLink": "認証リンクを開く",
+        "cancel": "認証をキャンセル",
+        "begin": "認証を開始",
+        "retry": "再度認証する",
+        "connecting": "ボットに接続中…",
+        "cardActionHint": "QRコードで作成したボットはメッセージイベントのみ購読します。カードボタンを使うには、オープンプラットフォームでカードアクションのイベントを追加してください。",
+        "cardActionHintAction": "オープンプラットフォームを開く ↗"
+      }
     },
     "wechatBot": {
       "title": "個人 WeChat",
@@ -9299,6 +9313,7 @@
         "fileInvalid": "有効な .cindy プラグインファイルではありません",
         "hostUnsupported": "この Cindy バージョンでは、プラグインのマニフェスト形式を読み取れません。",
         "reinstallCleanupPending": "前回のプラグインのアンインストールが完了していません。しばらくしてから再度インストールしてください。",
+        "reinstallStartupCleanupPending": "前回のプラグインのアンインストールが完了していません。次回の起動時に Cindy がクリーンアップを再開します。完了後にプラグインを再インストールできます。",
         "alreadyInstalled": "このプラグインは既にインストールされています",
         "commandConflict": "コマンドがインストール済みのプラグインと重複しています。先に相手をアンインストールするか、コマンド名を変更してください。",
         "idReserved": "{{reservedGhostIdPrefixes}} は公式プラグイン用の予約済みプレフィックスです。ドラッグ、ファイル選択、カスタムプラグインマーケットからはインストールできません。対応する公式プラグインは Cindy プラグインマーケットからインストールしてください",
@@ -10168,11 +10183,14 @@
       },
       "reason": {
         "in-use": "使用中",
+        "pi-subagent-reference": "Pi のサブエージェントの記録がこの worktree を参照しているため、保持しました",
         "changed": "内容が変更されました",
         "kept": "保持が指定されています",
         "integrity": "バックアップ検証に失敗",
         "storage": "空き容量と権限を確認してください",
         "identity": "ディレクトリの確認が必要",
+        "conflict": "未解決のマージ競合があります",
+        "submodule": "初期化済みの Git サブモジュールが含まれています",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -10787,6 +10805,9 @@
       },
       "partial": "一部のコンピュータの最新使用量を読み取れなかったため、合計が少なく表示されている可能性があります。デバイス一覧で各台の状態を確認できます。"
     },
+    "referenceValue": "参考額",
+    "partialEstimate": "一部の利用量は未推定",
+    "estimateUnavailable": "推定額なし",
     "cacheHitTooltip": "キャッシュ読取 ÷（入力 + キャッシュ読取 + キャッシュ書込）。メッセージカードと同じ基準です。",
     "summary": {
       "title": "概要"
@@ -13271,12 +13292,26 @@
       "resumeToMove": "{{name}} を再開してから別のパソコンに移動してください",
       "transferBusy": "{{name}} はまだ返信中です。返信が終わってから移動してください",
       "targetUnavailable": "「{{device}}」は今は使えません。オンラインでリモート操作がオンになっている必要があります",
-      "targetOutdated": "「{{device}}」の Cindy は古いバージョンのため、まだ「{{name}}」を動かせません。先にそのパソコンで Cindy を更新してください",
-      "skillTargetOutdated": "「{{name}}」には本文が 64 KB を超えるスキルがあるため、「{{device}}」の古い Cindy では受け取れません。先にそのパソコンの Cindy を更新してから移してください。仲間は元のパソコンに残っています",
-      "skillTargetOutdated_skill": "「{{device}}」の古い Cindy では、スキル「{{slug}}」を受け取れません。本文が {{bodyBytes, number}} バイトあり、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。移行先の Cindy を更新してから、もう一度お試しください。",
+      "projectMoveRefused": "「{{device}}」はまだ「{{name}}」を受け取れません。別のパソコンを選んでください。",
+      "skillTargetOutdated": "「{{device}}」は本文が 64 KB を超えるスキルを受け取れません。「{{name}}」は元のパソコンで引き続き動作しています。別のパソコンを選んでください。",
+      "skillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。別のパソコンを選んでください。",
+      "projectUnavailableItem": "「{{device}}」に移す · プロジェクト機能に制限あり",
+      "projectUnavailableMeta": "プロジェクト機能に制限あり",
+      "projectUnavailableNote": "チャット履歴は引き続き同期されます。「{{device}}」ではプロジェクトのルールと自動化は適用されません。",
+      "projectDesktopNotificationUnavailable": "プロジェクトの自動化は通常どおり実行されます。クラウドからデスクトップ通知は送信されません。デスクトップに戻すと元の通知設定が適用されます。",
+      "projectSchedules": {
+        "title": "プロジェクトの自動化",
+        "skipped": "このデバイスでは {{count}} 件のスケジュールを利用できません。",
+        "configuration": "設定を読み取れないか、このデバイスで利用できない機能が含まれています。",
+        "empty": "このデバイスで利用できるプロジェクトのスケジュールはありません。",
+        "more": "最初の20件を表示しています。"
+      },
       "targetOutdatedItem": "「{{device}}」に移す · 旧バージョンの Cindy",
       "targetOutdatedMeta": "旧バージョンの Cindy",
-      "olderTargetNote": "「{{device}}」の Cindy は旧バージョンのため、{{name}} はそこで従来どおりに動きます。チャット履歴は同期されますが、プロジェクトのルールと自動化はそこでは適用されません。",
+      "olderTargetNote": "チャット履歴は引き続き同期されます。「{{device}}」の Cindy を更新すると、プロジェクトのルールと自動化が適用されます。",
+      "targetOutdated": "「{{device}}」はまだ「{{name}}」を受け取れません。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
+      "desktopSkillTargetOutdated": "「{{device}}」は本文が 64 KB を超えるスキルを受け取れません。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
+      "desktopSkillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
       "shadowTitle": "この仲間は「{{device}}」で動作しています",
       "shadowHint": "ここの会話は閲覧のみできます。",
       "openOnHome": "「{{device}}」で開く",
@@ -13530,7 +13565,8 @@
           "label": "接続方法",
           "existing": "Cindy で設定済みのボットを使う",
           "manual": "新しい認証情報を入力",
-          "moveNote": "このボットは 設定 → IM ボット から移され、そちらは空になります。これまでの個人チャットとグループチャットは {{name}} が引き継いで返信します。"
+          "moveNote": "このボットは 設定 → IM ボット から移され、そちらは空になります。これまでの個人チャットとグループチャットは {{name}} が引き継いで返信します。",
+          "manualFeishu": "QR コードで新しいボットを作成"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles サーバー",
@@ -15242,6 +15278,7 @@
         "removeFavorite": "お気に入りから削除",
         "favoriteConfig": "保存した設定",
         "recommended": "推奨",
+        "deviceCatalog": "{{device}} のモデルを表示しています",
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
@@ -15256,7 +15293,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "現在 {{device}} で実行中",
         "providerGroupRunningHere": "現在このパソコンで実行中",
-        "providerGroupUnassigned": "開始時にコンピューターグループがパソコンを選び、使用量はそのパソコンの分を表示します"
+        "providerGroupUnassigned": "開始時にコンピューターグループがパソコンを選び、使用量はそのパソコンの分を表示します",
+        "routeTaskEffort": "推論の強さはこのタスクだけに適用（ルート「{{name}}」は変わりません）"
       },
       "speed": {
         "label": "速度",
@@ -15824,6 +15862,9 @@
       "carryConfirm": "変更を持って切り替え",
       "stashConfirm": "保存して切り替え",
       "startWorktree": "worktree で開始",
+      "remoteAutoWorktreeSub": "最新のマージ済みコードから新しい worktree で開始",
+      "autoWorktreeEnabled": "worktree を有効にしました（{{branch}} から開始）",
+      "autoWorktreeSaveFailed": "worktree の設定を保存できませんでした",
       "showFiles": "表示",
       "hideFiles": "閉じる",
       "running": "実行中",
@@ -18038,6 +18079,7 @@
       "pinFailed": "操作に失敗しました",
       "muteNotificationsFailed": "通知設定の変更に失敗しました",
       "deleteFailed": "削除に失敗しました。再試行してください",
+      "deleteUnconfirmed": "削除はまだ確認できていません。しばらくしてからセッション一覧を更新して確認してください。",
       "archiveFailed": "アーカイブに失敗しました。再試行してください",
       "unarchiveFailed": "復元に失敗しました。再試行してください",
       "archiveBlocked": {
@@ -18055,6 +18097,7 @@
         "title": "セッションをアーカイブ",
         "description": "このセッションをアーカイブしますか？アーカイブ後はリストから消えます。",
         "dirtyWorktreeWarning": "このタスクには未コミットのファイル変更があります。アーカイブ時には既定で変更が保存され、後からタスク内で復元できます。",
+        "unmergedWorktreeWarning": "このタスクには未解決の Git マージ競合があります。アーカイブ時は worktree ディレクトリを保持するため後から解決できます。未コミットの変更を破棄する場合は下のオプションを選択してください。",
         "discardChanges": "未コミットの変更を破棄",
         "discardWarning": "未コミットの変更と新しいファイルは復元できなくなります。",
         "discardAndArchive": "破棄してアーカイブ",
@@ -18381,6 +18424,15 @@
           "automationFailedDesc": "直近の実行が失敗しました。設定とログを確認してください。",
           "automationMultiTitle_other": "{{count}} 件の自動化で異常が発生しています",
           "automationMultiDesc": "対象: {{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
+          "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
+          "worktreeRecycleSubmoduleDesc": "初期化済みの Git サブモジュールがあるため自動クリーンアップを停止しました。手動で削除するかディレクトリを保持してください。",
+          "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
+          "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
+          "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",
+          "worktreeRecycleFailedDesc": "自動クリーンアップを完了できませんでした。ストレージ設定で再試行するかディレクトリを保持してください。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 件の worktree クリーンアップが一時停止しています",
+          "worktreeRecycleMultiDesc": "対象: {{names}}。ストレージ設定で確認してください。",
           "actions": {
             "reconnect": "再接続",
             "openProviders": "プロバイダー設定を開く",
@@ -18389,7 +18441,8 @@
             "inspectAutomation": "表示",
             "viewAutomations": "自動化を見る",
             "connectGithub": "GitHub を接続",
-            "openGithubPlugin": "GitHub プラグインを開く"
+            "openGithubPlugin": "GitHub プラグインを開く",
+            "openWorktreeCleanup": "クリーンアップを管理"
           }
         }
       },
@@ -21057,8 +21110,13 @@
     "errors": {
       "piStartupCloudFile": "クラウド上にのみある指示ファイルが Pi の起動を遅らせている可能性があります：{{path}}。Finder でこのファイルをダウンロードし、ローカルで利用できることを確認してから再試行してください。タイムアウトには別の原因がある可能性もあります。",
       "remoteEngineMissing": "リモートのコンピューターに利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、Cindy を再起動してから再試行してください。",
+      "remoteEngineMissingOnDevice": "「{{deviceName}}」に利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、{{appName}} を再起動してから再試行してください。",
+      "remotePiSelectionInvalid": "リモートのコンピューターで選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」で選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。",
       "remoteCapabilityUnavailable": "現在のサーバーまたはコンピューターは、この操作にまだ対応していません。",
+      "scheduleRemoteAgentLocationUnsupported": "このデバイスでは、スケジュールされたタスクの Agent を別のデバイスで実行できません。",
       "scheduleDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません",
+      "scheduleBoundModelSelectionUnsupported": "このデバイスでは、既存のタスクに紐づくスケジュール済みタスクのモデル、プロバイダー、推論設定をまだ上書きできません。",
       "hostProfileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
       "hostProfileInUseByDesktopAtStart": "このデータは単独で起動している Cindy デスクトップアプリが使用中のため、Cindy バックグラウンドサービスは起動しませんでした。そのアプリを終了し、Cindy バックグラウンドサービスを再起動してから、この Cindy ウィンドウを開き直してください。",
       "hostProfileInUseByDesktopRetry": "このデータは単独で起動している Cindy デスクトップアプリが使用中のため、今は変更できません。アプリを終了してから、もう一度お試しください。",
@@ -21094,7 +21152,8 @@
       "toolUseLoopDetectedWithCount": "モデルが無効なツール呼び出しを繰り返したため、無限ループを防ぐために {{count}} 回の失敗後にこのターンを停止しました。新しいメッセージを送信して続行できます。",
       "toolUseLoopDetectedConsecutiveWithCount": "モデルが同じツール呼び出しを {{count}} 回繰り返したため、無限ループを防ぐためこのターンを停止しました。新しいメッセージを送信して続行できます。",
       "toolUseLoopDetectedPingPongWithCount": "モデルがツール呼び出しの間を行き来するループを続けたため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。",
-      "toolUseLoopDetectedRotationWithCount": "モデルが複数のツール呼び出しを順番に繰り返したため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。"
+      "toolUseLoopDetectedRotationWithCount": "モデルが複数のツール呼び出しを順番に繰り返したため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。",
+      "credentialSaveFailed": "ボットの認証情報を保存できませんでした。もう一度お試しください。"
     },
     "validation": {
       "feishuFieldsRequired": "App ID と App Secret の両方を入力してください",
@@ -21183,6 +21242,9 @@
       "customRolePredefinedError": "カスタムロール名には既定ロール名を使用できません",
       "agentLabel": "Agent",
       "permissionLabel": "権限モード",
+      "permissionRestoreDefault": "既定の権限に戻す（{{mode}}）",
+      "permissionFollowingDefault": "既定の権限を使用（{{mode}}）",
+      "permissionRestoreFailed": "Worker の権限を既定に戻せませんでした",
       "noAvailableModels": "利用可能な {{agent}} モデルがありません。設定でプロバイダーの接続と認証情報を確認してください。",
       "savedModelUnavailable": "前回選択したモデルまたはその接続元を利用できません。",
       "pluginEngineNoWorktree": "プラグインエンジンの Worker は worktree を使えません。worktree のオプションをオフにしてから作成してください。",
@@ -23155,6 +23217,14 @@
     "actionFailed": "プラグインの操作を完了できませんでした。もう一度お試しください。"
   },
   "mcpApps": {
+    "sessionDisabled": "このタスクのプラグインは無効です。",
+    "sessionUninstalled": "このタスクのプラグインはアンインストールされています。",
+    "sessionPluginDetails": "プラグインを管理",
+    "sessionSource": "タスクの種別",
+    "sessionSource_all": "すべてのタスク",
+    "sessionSource_ordinary": "通常のタスク",
+    "sessionSource_plugins": "プラグインのタスク",
+    "sessionOffline": "このページを提供するコンピューターはオフラインです。",
     "composerDragFailed": "添付できませんでした。もう一度ドラッグするか、「入力欄に追加」を選んでください。",
     "composerAttachmentFormat": "画像、PDF、プレーンテキストに対応しています。1 件あたり最大 64 MiB です。",
     "composerAttachmentBusy": "しばらく待ってから添付してください。",
@@ -23206,7 +23276,40 @@
     "playVideo": "動画を再生",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",
-    "incomplete": "一部の内容を表示できませんでした。"
+    "incomplete": "一部の内容を表示できませんでした。",
+    "run": "実行",
+    "callDone": "送信済み",
+    "callUnavailable": "このボタンの操作は使えません。アシスタントに確認を依頼してください。",
+    "callFailed": "うまくいきませんでした。入力内容は残っています。もう一度お試しください。",
+    "callNeedsDesktopUpdate": "このボタンを使うには、このタスクを実行しているコンピューターの Cindy を更新してください。",
+    "resultTooLarge": "実行しましたが、結果が大きすぎてここに表示できません。",
+    "addRow": "行を追加",
+    "removeRow": "この行を削除",
+    "step": {
+      "done": "完了",
+      "current": "進行中",
+      "pending": "未着手",
+      "failed": "不承認"
+    },
+    "expand": "全画面で表示",
+    "close": "閉じる",
+    "showMore": "すべて表示",
+    "showLess": "折りたたむ",
+    "annotate": {
+      "select": "選択",
+      "pan": "表示を移動",
+      "point": "点",
+      "box": "範囲",
+      "brush": "ブラシ",
+      "arrow": "矢印",
+      "undo": "元に戻す",
+      "redo": "やり直す",
+      "remove": "注釈を削除",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小",
+      "fit": "ウィンドウに合わせる",
+      "imageUnavailable": "この画像は表示できません。"
+    }
   },
   "setupMigration": {
     "title": "移行アシスタント",
@@ -23938,7 +24041,7 @@
     "title": "スマートルーティング",
     "description": "モデルプロバイダーに接続済みのソースをいくつかまとめて、ひとつの選択肢にします。モデル選択の「スマートルーティング」で選ぶと、どのソースを使うかは Cindy が決めます。",
     "routes": "ルート",
-    "routesDescription": "複数のソースをひとつの選択肢にまとめます。ソースはプロバイダー全体（いつもどおりモデルを選ぶと、どれで動かすかはルートが決めます）でも、特定のモデル 1 つでもかまいません。同じブランドのプロバイダーは自動でまとめられます。",
+    "routesDescription": "複数のソースをひとつの選択肢にまとめます。カスタムルートは指定した複数のモデルをまとめ、ルートがその中から 1 つを選びます。まとめたプロバイダーは同じプロバイダーの複数のアカウントやコンピューターを 1 つにまとめ、いつもどおりモデルを選ぶと、どれで動かすかはルートが決めます。同じブランドのプロバイダーは自動でまとめられます。",
     "sourceCount_one": "ソース {{count}} 件",
     "sourceCount_other": "ソース {{count}} 件",
     "strategy": {
@@ -24034,14 +24137,15 @@
       "name": "名前",
       "nameHint": "モデル選択に表示される名前です。",
       "routeType": "ルート種別",
-      "routeTypeModel": "モデルルート",
-      "routeTypeProvider": "プロバイダールート",
+      "routeTypeModel": "カスタムルート",
+      "routeTypeProvider": "まとめたプロバイダー",
       "switchTypeConfirmTitle": "ルート種別を切り替えますか？",
       "switchTypeConfirmDescription": "追加済みのソースは削除されます。名前、選び方、例外は残ります。",
       "switchTypeConfirmTargetWarning": "ほかのルートでこのルートを指定している時間帯の例外も削除されます。",
       "switchTypeConfirmAction": "切り替える",
       "pick": "今回どれを使うか",
       "moreStrategies": "その他",
+      "retiredStrategies": "提供終了",
       "effort": "推論強度",
       "effortUnset": "指定しない",
       "effortHint": "選ばれたモデルがこのレベルに対応していない場合は、そのモデルの既定で実行します。",
@@ -24052,13 +24156,11 @@
       "sourcesEmpty": "異なるモデルを一緒に入れられます · 実際に使ったものはタスクに表示されます · 下から接続済みのモデルを追加",
       "sourcesEmptyMerged": "ソースはまだありません。下から接続済みのプロバイダーを追加してください。",
       "sourcesFull": "ルートに入れられるソースは最大 {{count}} 件です。",
-      "addSource": "モデルルートを追加",
+      "addSource": "モデルを追加",
       "chooseModel": "モデルを選択",
       "editSource": "ソースを編集",
       "duplicateSource": "このソース、モデル、実行エンジンの組み合わせはすでにこのルートにあります。",
       "notConnected": "未接続",
-      "moveUp": "上へ移動",
-      "moveDown": "下へ移動",
       "remove": "このルートから外す",
       "useSource": "このルートで {{name}} を使う",
       "try": {
@@ -24101,14 +24203,28 @@
         "sameHour": "開始と終了を同じ時刻にはできません。",
         "full": "例外は最大 {{count}} 件です。",
         "needOtherRoute": "時間帯で切り替えるには、ルートをもうひとつ作成してください。"
-      }
+      },
+      "sourceEffortFollow": "ルートに従う",
+      "sourceEffort": "このソースの推論の強さ"
     },
     "overview": {
       "mapTitle": "新しいタスクのモデルの決まり方",
-      "mapDescription": "左から右へ：新しいタスクが通るルートと、最後に行き着くソース。ルートをクリックすると変更できます。",
+      "mapDescription": "左から右へ：新しいタスクが通るルート、行き着くソース、そしてソースが複数のコンピューターやアカウントにまたがるときに割り当てられるコンピューターとアカウント。ルートをクリックすると変更できます。",
       "columnSources": "ソース",
+      "columnComputers": "コンピューター",
+      "columnAccounts": "アカウント",
       "columnEmpty": "まだありません",
       "openRoute": "ルート「{{name}}」を開く",
+      "openProvider": "{{name}} のプロバイダー設定を開く",
+      "balance": {
+        "average": "平均で残り {{percent}}%",
+        "left": "残りのクォータ",
+        "payg": "従量課金",
+        "paygNote": "従量課金のため、サブスクリプションのクォータはありません",
+        "unreadable": "クォータを読み取れません",
+        "off": "使用していません",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",
       "keptOriginal": "ルート内に今使えるものがなかったため、タスクは選んでいたモデルのままにしました。",
@@ -24116,18 +24232,18 @@
       "latest": "直近のタスクが通った経路"
     },
     "switchOffer": {
-      "action": "{{model}} に切り替えて続行"
+      "action": "{{model}} に切り替えて続行",
+      "failed": "{{model}} に切り替えられませんでした。タスクは現在のモデルのままです。"
     },
     "auto": {
       "accounts_one": "アカウント {{count}} 件",
       "accounts_other": "アカウント {{count}} 件",
       "computers_one": "コンピューター {{count}} 台",
       "computers_other": "コンピューター {{count}} 台",
-      "pickFor": "{{name}} の選び方",
       "hiddenTag": "非表示",
       "show": "モデル選択に表示する",
-      "assignedBy": "新しいタスクは「{{strategy}}」で割り当てます",
-      "adjust": "スマートルーティングで調整"
+      "routedAccounts": "これらのアカウントは、スマートルーティングのルート「{{route}}」でそれぞれ 1 つのソースになっています。どれを使うか、どの順番かはそちらで設定します。",
+      "viewInRouting": "スマートルーティングで確認"
     },
     "sources": {
       "models_one": "モデル {{count}} 件",
@@ -24136,15 +24252,23 @@
       "chooseProvider": "プロバイダーを選択",
       "removeAria": "{{name}} をこのルートから外す",
       "note": "自動のルートは接続中のプロバイダーに追従します。メンバーの追加と削除はできませんが、順番の入れ替え、重みの設定、個別のオフ、選び方の変更、ルートの非表示はできます。",
-      "providers_one": "プロバイダー {{count}} 件",
-      "providers_other": "プロバイダー {{count}} 件",
-      "addWhole": "プロバイダールートを追加",
-      "addWholeHint": "そのすべてのモデルがこのルートに入ります。モデル選択ではルートが 1 つのプロバイダーのように扱われ、いつもどおりモデルを選ぶと、どのメンバーで動かすかはルートが決めます。",
-      "addModelHint": "1 つのプロバイダーからモデルを 1 つ追加します。このルートを選ぶと、選び方に従ってこれらのソースから 1 つが選ばれます。"
+      "addWhole": "プロバイダーを追加",
+      "addWholeHint": "複数のプロバイダー、アカウント、コンピューターを 1 つにまとめます。いつもどおりモデルを選ぶと、どれで動かすかはルートが決めます。",
+      "addModelHint": "指定した複数のモデルをまとめ、ルートがその中から 1 つを選びます。",
+      "shownModels": "表示するモデル",
+      "shownModelsNote": "ここのスイッチは、モデルをモデル選択に並べるかどうかだけを決めます。既定ではメンバーに従い、いずれかのメンバーがそのモデルを表示していれば、ここでも表示されます。ここでの変更はこのルートにだけ適用され、メンバー側の設定は変わりません。表示しないモデルをすでに使っているタスクは、そのまま動き続けます。",
+      "showModel": "このルートで {{name}} を表示",
+      "memberHidden": "プロバイダーで非表示",
+      "stoppedModels": "無効になっているモデル",
+      "stoppedModelsNote": "これらのモデルはメンバーのプロバイダーページで無効になっているため、このルートでは使えません。使うには、そのプロバイダーのページで有効にしてください。",
+      "stoppedTag": "無効",
+      "sameModelsNamed": "{{models}} のみ使用",
+      "sameModelsCount_one": "同名のモデル {{count}} 件のみ使用",
+      "sameModelsCount_other": "同名のモデル {{count}} 件のみ使用"
     },
     "kinds": {
-      "byModel": "モデル別",
-      "byProvider": "プロバイダー別"
+      "byModel": "カスタムルート",
+      "byProvider": "まとめたプロバイダー"
     },
     "buddies": {
       "title": "バディのモデル",

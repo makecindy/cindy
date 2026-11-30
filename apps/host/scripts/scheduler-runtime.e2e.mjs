@@ -6,15 +6,24 @@
  * Tier: acceptance (real migrated SQLite, local child, 1s tick).
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { EventEmitter, on } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { createHostSchedulerScriptBroker } from '../src/agent/scheduler-script-broker.ts';
 import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
+import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
+import { createHostTouchUserSend } from '../src/agent/touch-user-send.ts';
+import { createHostUsageRecording } from '../src/agent/usage-recording.ts';
+import { createHostToolService } from '../src/agent/host-tools.ts';
+import { createHostRuntimeSelection } from '../src/agent/runtime-selection.ts';
+import { createHostAgentHandoffPending } from '../src/agent/handoff-pending.ts';
+import { createHostConfirmations } from '../src/host-confirmations.ts';
 import { Maker } from '@cindy/maker-core';
-import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createEventHub } from '../src/events.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
@@ -23,22 +32,34 @@ import { applyHostNewMakerDraftPref, resetHostDraftPreferencesReadCacheForTest }
 import { hostRuntimeLayout } from '../src/runtime-layout.mjs';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { getPersistedInputClientIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import {
+  getPersistedInputClientIds,
+  loadAgentInputQueueSnapshotState,
+  saveAgentInputQueueSnapshot,
+} from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
-import { commitVolatileAppSession, getActiveAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
+import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.ts';
+import { applyProjectAutomations, readProjectValues } from '../../desktop/src/main/companion-cloud/project.ts';
+import { ProjectAutomationLoader } from '../../desktop/src/main/scheduler-host/project-automation-loader.ts';
+import { Scheduler } from '@cindy/maker-scheduler';
+import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
+import { createMainI18n } from '../../desktop/src/main/i18n.ts';
 import { DrizzleScheduleStorage } from '../../desktop/src/main/scheduler-host/storage.ts';
 import { MakerScheduleRunner } from '../../desktop/src/main/scheduler-host/runner.ts';
 import { ScriptScheduleRunner } from '../../desktop/src/main/scheduler-host/script-runner.ts';
+import { recordScheduleRunCostDirect } from '../../desktop/src/main/scheduler-host/runCostLedger.ts';
 import { SchedulerScriptCapabilityBroker } from '../../desktop/src/main/scheduler-host/script-capability-broker.ts';
 import { isManagedScheduledTarget } from '../../desktop/src/main/scheduler-host/restore-target.ts';
+import { acquireSendToSessionLock, sendToSessionLocks } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 
 const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-scheduler-e2e-')));
 const inherited = process.env.XDT_OFFICIAL_SHARED_PROFILE;
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 const ownerId = 'scheduler-fixture-owner';
-let database, host, secondHost, hostScheduler, queue, maker;
+let database, host, secondHost, hostScheduler, queue, maker, usageRecording;
 const unexpected = () => { throw new Error('This script fixture must not access a desktop or external service'); };
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '""')}"`
   : `'${value.replaceAll("'", "'\\''")}'`;
@@ -49,11 +70,13 @@ try {
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH || layout.sqliteVecPath });
   database = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => opened.db.close() });
   setCurrentDbClient(database, ownerId);
+  createHostWorktreeLifecycle(profile);
   const file = path.join(profile, 'automation.mjs');
   await fs.writeFile(file, `
 import readline from 'node:readline';
 const protocol = 'cindy-script/1';
 const send = value => process.stdout.write(JSON.stringify({ protocol, ...value }) + '\\n');
+if (process.env.CINDY_HOST_OWNER_TOKEN || process.env.GNOME_KEYRING_CONTROL) process.exit(3);
 send({ type: 'call', id: 'blocked', method: 'jira.get', params: { issue_key: 'TEST-1' } });
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const frame = JSON.parse(line);
@@ -131,17 +154,20 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   // Agent underneath the runner is replaced, so the test runs in CI without an engine or account.
   const storage = new OwnerSessionStorage({ db: () => database });
   const sent = [];
+  let nativeCompletionBarrier;
   const bootstrapped = [];
-  const agent = {
+  const nativeStarts = [];
+  const fixtureAgent = agentKind => ({
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
     async startSession(opts) {
+      nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model, effort: opts.effort });
       const close = Promise.withResolvers();
       const pending = [];
       let wake = null;
       let closed = false;
       return {
-        id: 'fixture-native-' + opts.sessionId, agentKind: 'claude-code', model: opts.model,
+        id: 'fixture-native-' + opts.sessionId, agentKind, model: opts.model,
         async send(prompt) {
           sent.push(prompt);
           pending.push(true);
@@ -155,8 +181,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
               wake = null;
             }
             if (!pending.shift()) continue;
-            yield { type: 'text', source: 'claude-code', data: { text: 'scheduled result', isFinal: true } };
-            yield { type: 'done', source: 'claude-code', data: { result: 'scheduled result' } };
+            if (nativeCompletionBarrier?.sessionId === opts.sessionId) {
+              scheduleEvents.emit('event', { type: 'fixture-native-busy', sessionId: opts.sessionId });
+              await nativeCompletionBarrier.resume.promise;
+            }
+            yield { type: 'text', source: agentKind, data: { text: 'scheduled result', isFinal: true } };
+            yield { type: 'done', source: agentKind, data: {
+              result: 'scheduled result',
+              ...(agentKind === 'codex' ? { usage: { promptTokens: 100, completionTokens: 20, cachedTokens: 10 } } : {}),
+            } };
           }
         },
         async close() { closed = true; close.resolve(); },
@@ -166,15 +199,26 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       };
     },
     async dispose() {},
-  };
+  });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
-  maker = new Maker({ agents: { 'claude-code': agent }, storage, logger });
+  maker = new Maker({ agents: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind, fixtureAgent(kind)])), storage, logger });
   const hub = createEventHub();
   const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
     publish: event => hub.publish(event), commitMediaRefs: async () => {} });
+  usageRecording = createHostUsageRecording({
+    pricing: { getGatewayModelPricing: async () => null, getGatewayModelPricingForModel: async () => null,
+      getGatewayAccountCurrency: () => 'USD' },
+    isOpenAiSubscriptionProviderId: () => false,
+    readGatewayKey: () => null,
+    codexProxyAuthInjection: () => 'env-key',
+    isProfileHeld: () => queue.isHeldForDesktop(),
+  });
   queue = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+    usage: usageRecording,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     getPersistedClientIds: getPersistedInputClientIds,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
     async readSession(id) {
       const meta = await storage.get(id);
       if (!meta) throw new Error('Scheduled fixture task is missing');
@@ -184,31 +228,111 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     hub, persistMessage: createMessage, admitLocalRoute: async () => {},
   });
   const events = [];
+  const scheduleEvents = new EventEmitter();
+  const touchUserSend = createHostTouchUserSend({ getOwner: getCurrentDbClientSnapshot,
+    publish: event => events.push(event), broadcastRecentWorkdirsChanged() {} });
   const providers = [{ id: 'fixture-source', name: 'Fixture source', source: 'user', connected: true,
     auth: { method: 'apiKey' },
-    agents: ['claude-code'], routing: { 'claude-code': { authStrategy: 'api-key' } },
-    models: { 'claude-code': [{ id: 'fixture-model', name: 'Fixture model', efforts: [] }] } },
+    agents: ['claude-code', 'codex', 'pi'], routing: {
+      'claude-code': { authStrategy: 'api-key' }, codex: { authStrategy: 'api-key' }, pi: { authStrategy: 'api-key' },
+    },
+    models: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind,
+      [{ id: 'fixture-model', name: 'Fixture model', efforts: [] }]])) },
   { id: 'chosen-source', name: 'Chosen source', source: 'user', connected: true,
     auth: { method: 'apiKey' },
-    agents: ['claude-code'], routing: { 'claude-code': { authStrategy: 'api-key' } },
-    models: { 'claude-code': [{ id: 'chosen-model', name: 'Chosen model', efforts: [] }] } }];
-  await applyHostNewMakerDraftPref({
-    agent: 'claude-code', modelId: 'chosen-model', providerId: 'chosen-source', active: true,
-  });
+    agents: ['claude-code', 'codex', 'pi'], routing: {
+      'claude-code': { authStrategy: 'api-key' }, codex: { authStrategy: 'api-key' }, pi: { authStrategy: 'api-key' },
+    },
+    models: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind,
+      [{ id: 'chosen-model', name: 'Chosen model', efforts: [] }]])) }];
+  // An unbound run has a different default on every harness. Bound runs below
+  // must use their task's existing model and source even when that default is available.
+  for (const agent of ['claude-code', 'codex', 'pi']) {
+    await applyHostNewMakerDraftPref({
+      agent, modelId: 'chosen-model', providerId: 'chosen-source', active: true,
+    });
+  }
   resetHostDraftPreferencesReadCacheForTest();
   let hold = null;
   let holdAfterClaimRead = 0;
+  let piTransactions = 0;
+  let piSelectionBarrier;
   let providerReads = 0;
+  const buddyId = 'scheduled-buddy';
+  let homeGeneration = 1;
+  let buddyHomeLocal = true;
+  let buddyHomeUnconfirmed = false;
+  let buddyRoute = { harness: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
+  let projectBootstrapBarrier;
+  const groupPreparations = [];
+  const runtimeSelection = createHostRuntimeSelection({
+    getMaker: () => maker, getMakerIfReady: () => maker, publish: event => hub.publish(event),
+    createDbMessage: createMessage, userDataDir: profile, inputQueue: queue,
+    pendingHandoff: createHostAgentHandoffPending({
+      getOwner: getCurrentDbClientSnapshot, publish: event => hub.publish(event), log: logger,
+    }),
+    listProviderViews: async () => providers,
+    resolveConfiguredContextWindow: () => null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    log: logger,
+  });
   hostScheduler = createHostScheduler({
+    prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,
-    schedulerQueue: queue.schedulerQueue(),
+    teammateProjects: {
+      readModelChain: async () => [buddyRoute],
+      async captureHome(id) {
+        assert.equal(id, buddyId);
+        if (buddyHomeUnconfirmed) return null;
+        if (!buddyHomeLocal) return 'elsewhere';
+        const captured = homeGeneration;
+        return { assertCurrent() {
+          if (!buddyHomeLocal || captured !== homeGeneration) throw new Error('Buddy home changed');
+        } };
+      },
+    },
+    schedulerQueue: queue.schedulerQueue,
+    scriptBroker: new SchedulerScriptCapabilityBroker({}, {
+      findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
+      getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
+      getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
+    }),
+    modelGroupStart: {
+      async prepare(groupId) {
+        groupPreparations.push(groupId);
+        return { token: 'fixture-group-token', route: {
+          agentKind: 'claude-code', model: 'fixture-model', providerId: 'fixture-source', agentDeviceId: null,
+        } };
+      },
+      canRoute: async () => true,
+      exists: async () => true,
+    },
+    async applyPiModelSelectionUnderLock(assertWritable, id, model, providerId, previousRoute, options) {
+      piTransactions++;
+      assert.equal((await storage.get(id))?.agentKind, 'pi');
+      assert.equal(options?.refreshPiConfiguration, true);
+      assert.equal(options?.source, 'agent');
+      assert.ok(previousRoute);
+      assert.equal(model, 'fixture-model');
+      assert.equal(providerId, 'fixture-source');
+      if (piSelectionBarrier?.sessionId === id) {
+        scheduleEvents.emit('event', { type: 'fixture-pi-preparing', sessionId: id });
+        await piSelectionBarrier.resume.promise;
+        assertWritable();
+      }
+      return { status: 'applied' };
+    },
+    readAutoReviewHistory: id => queue.readAutoReviewHistory(id),
+    restoreArchivedSessionForSend: async () => {},
     profileHold: () => {
       if (holdAfterClaimRead > 0) {
         holdAfterClaimRead--;
         if (holdAfterClaimRead === 0) hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: availability edge';
       }
-      return hold;
-    }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code'],
+      return hold ?? queue?.profileHoldReason() ?? null;
+    }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code', 'codex', 'pi'],
     quietArchive: {
       lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => queue.schedulerQueue().isSessionBusy(id),
@@ -218,11 +342,19 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     bootstrapSession(opts, signal, assertOwner) {
       assertOwner();
       bootstrapped.push({ model: opts.model, providerId: opts.providerId });
-      return maker.createSession(opts, signal);
+      const started = maker.createSession(opts, signal);
+      const barrier = projectBootstrapBarrier;
+      if (!barrier) return started;
+      return started.then(async session => {
+        barrier.entered.resolve();
+        await barrier.release.promise;
+        return session;
+      });
     },
-    onSessionCreated() {}, broadcastSessionPatched() {}, publish: event => events.push(event),
+    onSessionCreated() {}, broadcastSessionPatched() {},
+    publish(event) { events.push(event); scheduleEvents.emit('event', event); },
     logger: {},
-    createMessage, rewindPersistedUserMessageAfterClear: unexpected, touchUserSendInDb: async () => {},
+    createMessage, rewindPersistedUserMessageAfterClear: unexpected, touchUserSendInDb: touchUserSend,
     wireSessionToIpc: session => queue.wireHostSession(session), isSessionInTurn: queue.isTurnRunning,
     noteSilentStopUserSend: queue.noteSilentStopUserSend, onSilentStopSettled: queue.onSilentStopSettled,
     agentHandoffPending: { peek: async () => null, consume() {} },
@@ -240,12 +372,307 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     workingDir: profile, agentKind: 'claude-code',
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
-  await assert.rejects(invoke('create', { ...input, preRunHook: { command: 'exit 1' } }),
-    { code: 'INVALID_PARAMS' });
+  const hostBroker = createHostSchedulerScriptBroker({ plugins: () => null,
+    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {} });
+  const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
+    new Set(['sessions.dispatch', 'settings.read', 'usage.read']), { schedule: input });
+  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members', 'usage.get_subscription_usage']) {
+    assert.equal(advertised.methods.find(entry => entry.method === method)?.available, false);
+  }
+  const hookFile = path.join(profile, 'schedule-hook.mjs');
+  await fs.writeFile(hookFile, `console.log(JSON.stringify({ hostToken: process.env.CINDY_HOST_OWNER_TOKEN ?? null,
+    keyring: process.env.GNOME_KEYRING_CONTROL ?? null, path: process.env.PATH ? 'present' : 'missing',
+    httpsProxy: process.env.HTTPS_PROXY ?? null, httpProxy: process.env.http_proxy ?? null,
+    malformedProxy: process.env.All_Proxy === undefined ? 'absent' : 'present',
+    databaseUrl: process.env.DATABASE_URL === undefined ? 'absent' : 'present',
+    sentryDsn: process.env.SENTRY_DSN === undefined ? 'absent' : 'present',
+    endpointList: process.env.HOOK_ENDPOINTS === undefined ? 'absent' : 'present',
+    publicUrl: process.env.HOOK_PUBLIC_URL ?? null }));`);
+  const priorHostToken = process.env.CINDY_HOST_OWNER_TOKEN;
+  const priorKeyring = process.env.GNOME_KEYRING_CONTROL;
+  // Real child-process regression: names alone do not identify URL credentials.
+  const hookEnvFixture = {
+    CINDY_HOST_OWNER_TOKEN: 'fixture-not-a-secret',
+    GNOME_KEYRING_CONTROL: '/fixture/keyring/socket',
+    HTTPS_PROXY: 'https://fixture-user:fake-proxy-password@proxy.example.invalid:8443',
+    http_proxy: 'http://fixture-user:fake-proxy-password@proxy.example.invalid:8080',
+    All_Proxy: 'http://fixture-user:fake-proxy-password@[invalid',
+    DATABASE_URL: 'postgresql://fixture-user:fake-db-password@db.example.invalid/db',
+    SENTRY_DSN: 'https://fixture-identifier@errors.example.invalid/1',
+    HOOK_ENDPOINTS: 'https://public.example.invalid https://fixture-user:fake-password@service.example.invalid',
+    HOOK_PUBLIC_URL: 'https://public.example.invalid/path/@fixture',
+  };
+  const priorHookEnv = Object.entries(hookEnvFixture).map(([name]) => [name, process.env[name]]);
+  Object.assign(process.env, hookEnvFixture);
+  let boundTargetSessionId;
+  try {
+    const hookPlan = await invoke('create', {
+      ...input, name: 'Host hook plan',
+      preRunHook: { command: `${quote(process.execPath)} ${quote(hookFile)}` },
+    });
+    const hookFire = await invoke('run-now', hookPlan.id);
+    const hookRun = (await invoke('list-runs', hookPlan.id, 10)).find(row => row.id === hookFire.runId);
+    assert.equal(hookRun?.status, 'success', JSON.stringify(hookRun));
+    assert.deepEqual(JSON.parse(hookRun.preRunHookResult.stdout.trim()), {
+      hostToken: null, keyring: null, path: 'present',
+      httpsProxy: 'https://proxy.example.invalid:8443/', httpProxy: 'http://proxy.example.invalid:8080/',
+      malformedProxy: 'absent', databaseUrl: 'absent', sentryDsn: 'absent', endpointList: 'absent',
+      publicUrl: hookEnvFixture.HOOK_PUBLIC_URL,
+    });
+    boundTargetSessionId = hookRun.sessionId;
+    await invoke('delete', hookPlan.id);
+  } finally {
+    for (const [name, value] of priorHookEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  const noisyHook = path.join(profile, 'noisy-hook.mjs');
+  const privateTail = 'FIXTURE_PRIVATE_TAIL';
+  await fs.writeFile(noisyHook, `process.stderr.write('x'.repeat(10000) + ${JSON.stringify(privateTail)}); process.exit(1);`);
+  const noisyPlan = await invoke('create', { ...input, name: 'Host bounded hook output',
+    preRunHook: { command: `${quote(process.execPath)} ${quote(noisyHook)}` } });
+  await invoke('run-now', noisyPlan.id);
+  const [noisyRun] = await invoke('list-runs', noisyPlan.id, 1);
+  assert.equal(noisyRun.status, 'failed');
+  assert.equal(JSON.stringify(noisyRun).includes(privateTail), false,
+    'a late private tail must not enter the run record or failure summary');
+  assert.equal(noisyRun.preRunHookResult.stderr.length <= 8192, true);
+  await invoke('delete', noisyPlan.id);
   await assert.rejects(invoke('create', { ...input, notify: { desktop: true, feishu: false } }),
+    { code: 'INVALID_PARAMS' });
+  await assert.rejects(invoke('create', { ...input, agentDeviceId: 'other-device',
+    model: 'fixture-model', providerId: 'fixture-source' }),
     { code: 'INVALID_PARAMS' });
   await assert.rejects(invoke('create', { ...input, workingDir: path.join(profile, 'missing') }),
     { code: 'INVALID_PARAMS' });
+  // The cloud acceptance hit SQLite's NOT NULL constraint through the Host save
+  // handler. The older e2e supplied a prompt even though script mode can omit it.
+  const { prompt: _scriptPrompt, ...scriptInput } = input;
+  const scriptPlan = await invoke('create', {
+    ...scriptInput, name: 'Host script plan', workspaceKind: 'project',
+    executionMode: 'script',
+    scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: [] },
+  });
+  assert.equal((await invoke('get', scriptPlan.id)).prompt, '');
+  await assert.rejects(invoke('create', scriptInput), { code: 'INVALID_PARAMS' });
+  process.env.CINDY_HOST_OWNER_TOKEN = 'fixture-not-a-secret';
+  process.env.GNOME_KEYRING_CONTROL = '/fixture/keyring/socket';
+  try {
+    const scriptFire = await invoke('run-now', scriptPlan.id);
+    assert.equal((await invoke('list-runs', scriptPlan.id, 10)).find(row => row.id === scriptFire.runId)?.status, 'success');
+  } finally {
+    if (priorHostToken === undefined) delete process.env.CINDY_HOST_OWNER_TOKEN;
+    else process.env.CINDY_HOST_OWNER_TOKEN = priorHostToken;
+    if (priorKeyring === undefined) delete process.env.GNOME_KEYRING_CONTROL;
+    else process.env.GNOME_KEYRING_CONTROL = priorKeyring;
+  }
+  await invoke('delete', scriptPlan.id);
+  await assert.rejects(invoke('create', { ...input, name: 'Unavailable Host script capability', prompt: '',
+    workspaceKind: 'project', executionMode: 'script',
+    scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: ['sessions.dispatch'] },
+  }), { code: 'INVALID_PARAMS' });
+  // A timed-out Host script or hook must stop its child process as well as the
+  // shell. The grandchild would leave a marker after the parent has timed out.
+  const treeScript = path.join(profile, 'spawn-grandchild.mjs');
+  const startedMarker = path.join(profile, 'spawned-child');
+  const lateMarker = path.join(profile, 'late-child-write');
+  await fs.writeFile(treeScript, `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const child = spawn(process.execPath, ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], "late"), 2500); setInterval(() => {}, 1000)', ${JSON.stringify(lateMarker)}], { stdio: 'ignore' });
+writeFileSync(${JSON.stringify(startedMarker)}, String(child.pid));
+setInterval(() => {}, 1000);
+`);
+  const timedScript = await invoke('create', {
+    ...input, name: 'Host script tree timeout', prompt: '', workspaceKind: 'project',
+    executionMode: 'script', scriptConfig: {
+      command: `${quote(process.execPath)} ${quote(treeScript)}`, capabilities: [], timeoutMs: 1500,
+    },
+  });
+  const timedScriptFire = await invoke('run-now', timedScript.id);
+  assert.equal((await invoke('list-runs', timedScript.id, 1))[0]?.status, 'failed');
+  assert.ok(timedScriptFire.runId);
+  assert.ok((await fs.stat(startedMarker)).isFile(), 'script spawned its grandchild before timing out');
+  await invoke('delete', timedScript.id);
+  await fs.rm(startedMarker);
+  const timedHook = await invoke('create', {
+    ...input, name: 'Host hook tree timeout', preRunHook: {
+      command: `${quote(process.execPath)} ${quote(treeScript)}`, timeoutMs: 1500,
+    },
+  });
+  const timedHookFire = await invoke('run-now', timedHook.id);
+  assert.equal((await invoke('list-runs', timedHook.id, 1))[0]?.status, 'failed');
+  assert.ok(timedHookFire.runId);
+  assert.ok((await fs.stat(startedMarker)).isFile(), 'hook spawned its grandchild before timing out');
+  await invoke('delete', timedHook.id);
+  await delay(1200);
+  await assert.rejects(fs.stat(lateMarker), { code: 'ENOENT' }, 'timed-out descendants cannot write later');
+  const beforeBoundSessions = opened.db.prepare('SELECT count(*) AS n FROM sessions').get().n;
+  const boundPlan = await invoke('create', {
+    ...input, name: 'Bound Host plan', prompt: 'bound followup',
+    targetSessionId: boundTargetSessionId, persistentSession: true,
+  });
+  const boundFire = await invoke('run-now', boundPlan.id);
+  const boundRun = (await invoke('list-runs', boundPlan.id, 10)).find(row => row.id === boundFire.runId);
+  assert.equal(boundRun?.status, 'success', JSON.stringify(boundRun));
+  assert.equal(boundRun.sessionId, boundTargetSessionId);
+  assert.equal(opened.db.prepare('SELECT count(*) AS n FROM sessions').get().n, beforeBoundSessions);
+  assert.equal(opened.db.prepare('SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = ? AND content = ?')
+    .get(boundTargetSessionId, 'user', 'bound followup').n, 1);
+  await invoke('delete', boundPlan.id);
+
+  // #13956 P3-2 (e2e): a bound scheduler send bypasses the ordinary queued
+  // send's existing rename recovery. Use the real Host route writer and Maker.
+  const originalModels = providers[0].models['claude-code'];
+  const boundModels = variants => {
+    providers[0].models['claude-code'] = [
+      ...originalModels,
+      ...variants.map(id => ({ id, name: id, efforts: ['high'] })),
+    ];
+  };
+  try {
+    for (const [kind, variants, expected] of [
+      ['unique', ['xai/renewed'], 'xai/renewed'],
+      ['ambiguous', ['xai/renewed', 'chatgpt/renewed'], 'renewed'],
+      ['pending', ['xai/renewed'], 'fixture-model'],
+    ]) {
+      boundModels(variants);
+      const id = `bound-rename-${kind}`;
+      await storage.create({ id, title: id, agentKind: 'claude-code',
+        model: 'renewed', providerId: 'fixture-source', workDir: profile,
+        ...(kind === 'unique' ? { effort: 'high' } : {}) });
+      if (kind === 'pending') await runtimeSelection.setModel(id, 'fixture-model', 'fixture-source');
+      const before = sent.length;
+      const plan = await invoke('create', { ...input, name: id, prompt: id, targetSessionId: id });
+      const { runId } = await invoke('run-now', plan.id);
+      const [run] = await invoke('list-runs', plan.id, 1);
+      assert.equal(run?.id, runId);
+      const route = opened.db.prepare('SELECT model, provider_id AS providerId, agent_kind AS kind, effort FROM sessions WHERE id = ?').get(id);
+      assert.equal(route.model, expected, JSON.stringify(run));
+      assert.equal(route.providerId, 'fixture-source');
+      assert.equal(route.kind, 'cc');
+      if (kind === 'unique') assert.equal(route.effort, 'high');
+      if (kind !== 'ambiguous') {
+        assert.equal(run.status, 'success', JSON.stringify(run));
+        const native = nativeStarts.find(start => start.sessionId === id);
+        assert.equal(native?.model, expected);
+        if (kind === 'unique') assert.equal(native?.effort, 'high');
+        assert.equal(sent.length, before + 1);
+      }
+      await invoke('delete', plan.id);
+    }
+  } finally {
+    providers[0].models['claude-code'] = originalModels;
+  }
+  const scheduleCountBeforeUnsupportedOverride = (await invoke('list')).length;
+  for (const binding of [{ targetSessionId: boundTargetSessionId }, { persistentSession: true }]) {
+    await assert.rejects(invoke('create', { ...input, name: 'Unsupported bound model override',
+      ...binding, model: 'fixture-model', modelAgentKind: 'pi',
+    }), /SCHEDULE_UNSUPPORTED:bound-model-selection/);
+  }
+  assert.equal((await invoke('list')).length, scheduleCountBeforeUnsupportedOverride,
+    'an unsupported bound model override must fail before a schedule is stored');
+  // Acceptance regression from the cloud: a saved Pi task and a persistent Pi
+  // plan were accepted, then failed at the timed fire because Host omitted the
+  // runner's Pi route transaction. Claude/Codex use the same production entry.
+  for (const agentKind of ['pi', 'claude-code', 'codex']) {
+    const targetId = `bound-${agentKind}-fixture`;
+    const sentBefore = sent.length;
+    await storage.create({ id: targetId, title: targetId, agentKind,
+      model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
+    const plan = await invoke('create', { ...input, name: `Timed bound ${agentKind}`,
+      prompt: `timed bound ${agentKind}`, agentKind, targetSessionId: targetId,
+      manual: false, recurring: false, intervalMs: 150 });
+    let observed;
+    for (let remaining = 100; remaining > 0; remaining--) {
+      [observed] = await invoke('list-runs', plan.id, 1);
+      if (observed?.status === 'success' || observed?.status === 'failed') break;
+      await delay(100);
+    }
+    assert.equal(observed?.status, 'success', `${agentKind}: ${JSON.stringify(observed)}`);
+    await queue.drainHistories();
+    assert.equal(sent.length - sentBefore, 1, `${agentKind}: one native dispatch`);
+    assert.equal(observed.sessionId, targetId);
+    assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'user' AND content = ?")
+      .get(targetId, `timed bound ${agentKind}`).n, 1);
+    assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'assistant'")
+      .get(targetId).n, 1);
+    assert.deepEqual(opened.db.prepare('SELECT model, provider_id AS providerId FROM sessions WHERE id = ?')
+      .get(targetId), { model: 'fixture-model', providerId: 'fixture-source' });
+    assert.ok(nativeStarts.some(start => start.sessionId === targetId && start.agentKind === agentKind
+      && start.model === 'fixture-model'), `${agentKind}: native runtime kept the bound model`);
+    if (agentKind === 'codex') {
+      // A real timed bound run with a single unpriced native receipt must show
+      // its own tokens. A priced-only test cannot catch a missing reply origin.
+      const readReply = opened.db.prepare("SELECT agent_meta FROM messages WHERE session_id = ? AND role = 'assistant'");
+      let reply;
+      for (let remaining = 100; remaining > 0; remaining--) {
+        reply = JSON.parse(readReply.get(targetId)?.agent_meta ?? '{}');
+        if (reply.turnUsageDetails?.totalTokens) break;
+        await delay(25);
+      }
+      assert.equal(reply.turnUsageDetails?.totalTokens, 130);
+      assert.equal(reply.origin?.runId, observed.id, 'the unpriced reply belongs to this run');
+      assert.equal(reply.turnCost, undefined);
+      const [run] = await invoke('list-runs', plan.id, 1);
+      assert.equal(run.totalTokens, 130);
+      assert.equal(run.costAttribution, 'unavailable');
+    }
+    await invoke('delete', plan.id);
+  }
+  const sentBeforePersistent = sent.length;
+  const persistentPi = await invoke('create', { ...input, name: 'Timed persistent Pi',
+    prompt: 'timed persistent pi', agentKind: 'pi', model: 'fixture-model',
+    providerId: 'fixture-source', persistentSession: true,
+    manual: false, recurring: false, intervalMs: 150 });
+  let persistentRun;
+  for (let remaining = 100; remaining > 0; remaining--) {
+    [persistentRun] = await invoke('list-runs', persistentPi.id, 1);
+    if (persistentRun?.status === 'success' || persistentRun?.status === 'failed') break;
+    await delay(100);
+  }
+  assert.equal(persistentRun?.status, 'success', JSON.stringify(persistentRun));
+  await queue.drainHistories();
+  assert.equal(sent.length - sentBeforePersistent, 1, 'persistent Pi: one native dispatch');
+  assert.equal((await invoke('get', persistentPi.id)).targetSessionId, persistentRun.sessionId);
+  assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'user' AND content = ?")
+    .get(persistentRun.sessionId, 'timed persistent pi').n, 1);
+  assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'assistant'")
+    .get(persistentRun.sessionId).n, 1);
+  assert.deepEqual(opened.db.prepare('SELECT model, provider_id AS providerId FROM sessions WHERE id = ?')
+    .get(persistentRun.sessionId), { model: 'fixture-model', providerId: 'fixture-source' });
+  assert.ok(nativeStarts.some(start => start.sessionId === persistentRun.sessionId
+    && start.agentKind === 'pi' && start.model === 'fixture-model'));
+  await invoke('delete', persistentPi.id);
+  const baseRepo = path.join(profile, 'fixture-repo');
+  await fs.mkdir(baseRepo);
+  execFileSync('git', ['init', '-b', 'main', baseRepo]);
+  await fs.writeFile(path.join(baseRepo, 'README.md'), 'scheduler worktree fixture\n');
+  execFileSync('git', ['-C', baseRepo, 'add', 'README.md']);
+  execFileSync('git', ['-C', baseRepo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '-m', 'fixture base']);
+  const worktreePlan = await invoke('create', {
+    ...input, name: 'Host worktree plan', workingDir: baseRepo, useWorktree: true,
+  });
+  const worktreeFire = await invoke('run-now', worktreePlan.id);
+  const worktreeRun = (await invoke('list-runs', worktreePlan.id, 10)).find(row => row.id === worktreeFire.runId);
+  assert.equal(worktreeRun?.status, 'success', JSON.stringify(worktreeRun));
+  const worktreeDir = opened.db.prepare('SELECT working_dir AS dir FROM sessions WHERE id = ?')
+    .get(worktreeRun.sessionId)?.dir;
+  assert.ok(worktreeDir && worktreeDir !== baseRepo && (await fs.stat(worktreeDir)).isDirectory());
+  assert.equal(execFileSync('git', ['-C', worktreeDir, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()
+    .startsWith('cindy/sched-'), true);
+  await invoke('delete', worktreePlan.id);
+  const groupPlan = await invoke('create', { ...input, name: 'Host model group plan', modelGroup: 'fixture-group' });
+  const groupFire = await invoke('run-now', groupPlan.id);
+  const groupRun = (await invoke('list-runs', groupPlan.id, 10)).find(row => row.id === groupFire.runId);
+  assert.equal(groupRun?.status, 'success', JSON.stringify(groupRun));
+  assert.deepEqual(groupPreparations, ['fixture-group']);
+  assert.equal(bootstrapped.at(-1)?.model, 'fixture-model');
+  await invoke('delete', groupPlan.id);
+  sent.length = 0;
+  bootstrapped.length = 0;
   const timer = await invoke('create', input);
   assert.equal((await invoke('list')).filter(row => row.id === timer.id).length, 1);
   await invoke('update', timer.id, { name: 'Updated timer' });
@@ -284,8 +711,23 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     { role: 'assistant', content: 'scheduled result' },
   ]);
   assert.equal(events.filter(event => event.type === 'completed' && event.scheduleId === timer.id).length, 1);
+  assert.equal(await recordScheduleRunCostDirect({ runId: run.id,
+    money: { amount: 0.125, currency: 'USD', approximate: false, kind: 'actual-cost' } }), timer.id);
+  const [costRun] = await invoke('list-runs', timer.id, 1);
+  assert.equal(costRun.costMoney?.amount, 0.125);
+  assert.equal(costRun.costMoney?.currency, 'USD');
+  assert.equal(costRun.costAttribution, 'exact', 'the shared history reader reconciles the direct segment');
 
-  const mcp = createSchedulerMcpServer(hostScheduler.mcp).hostTools;
+  const confirmations = createHostConfirmations({ current: () => true });
+  const localI18n = createMainI18n(() => ['zh-CN']);
+  const tools = createHostToolService({
+    profileDir: profile, ownerId, current: () => true, owner: getActiveDataOwnerPushStamp,
+    getSession: id => maker.getSession(id), getGhost: () => null, confirmations,
+    profileHold: () => hold, scheduler: hostScheduler.mcp, t: localI18n.t,
+    taskActions: { input: () => ({ key: 'fixture-input', ownerInput: true, boundary: 'input' }) },
+  });
+  const mcp = tools.providers.find(provider => provider.name === 'cindy_scheduler')
+    .toHostTools({ agentKind: 'claude-code', workingDir: profile, sessionId: run.sessionId });
   try {
     // A local Agent on the cloud device also uses the target's notification default.
     const { notify: _notify, ...mcpInput } = input;
@@ -295,6 +737,23 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     assert.equal(created.ok, true, JSON.stringify(created));
     assert.equal((await invoke('get', created.data.id)).notify.desktop, false);
     await invoke('delete', created.data.id);
+    // The Host Agent registration and argument parser must accept the same script
+    // without a prompt. The case above only covers Agent-mode notification defaults.
+    const { notify: _scriptNotify, ...localScript } = scriptInput;
+    const localScriptReceipt = JSON.parse((await mcp.call('schedule_create', {
+      ...localScript, name: 'Local Agent script without a prompt', executionMode: 'script',
+      scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: [] },
+    })).content[0].text);
+    assert.equal(localScriptReceipt.ok, true, JSON.stringify(localScriptReceipt));
+    assert.equal((await invoke('get', localScriptReceipt.data.id)).prompt, '');
+    await invoke('delete', localScriptReceipt.data.id);
+    const unsupported = 'Unsupported notification from a local Agent';
+    const rejected = JSON.parse((await mcp.call('schedule_create', {
+      ...mcpInput, name: unsupported, notify: { desktop: true },
+    })).content[0].text);
+    assert.deepEqual(rejected, { ok: false, code: 'INVALID_PARAMS',
+      message: '[SCHEDULE_UNSUPPORTED:desktop-notifications] 这台设备暂不支持桌面通知' });
+    assert.equal(opened.db.prepare('SELECT count(*) AS n FROM schedules WHERE name = ?').get(unsupported).n, 0);
     const readModels = async args => JSON.parse((await mcp.call('schedule_list_models', args)).content[0].text);
     const catalog = await readModels({ agent: 'claude-code' });
     assert.equal(catalog.ok, true, JSON.stringify(catalog));
@@ -302,7 +761,42 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const offered = catalog.data.claude_code.find(entry => entry.id === 'chosen-model');
     assert.equal(offered.defaultProviderId, 'chosen-source');
     assert.equal((await readModels({ agentDeviceId: 'other-device' })).code, 'REMOTE_UNSUPPORTED');
-  } finally { await mcp.close(); }
+    // The actual Host Agent tool must stabilize locally saved hooks before the
+    // ordinary timer can run them. Verify the result with a real subprocess.
+    const mcpEngine = hostScheduler.mcp.getScheduler();
+    const readClock = mcpEngine.clock.now;
+    assert.equal(mcp.list().some(tool => tool.name === 'schedule_set_pre_run_hook'), false);
+    for (const code of [2, 0]) {
+      const filename = `hook-exit-${code}.mjs`;
+      const marker = `hook-runs-${code}`;
+      await fs.writeFile(path.join(profile, filename),
+        `import { appendFileSync } from 'node:fs'; appendFileSync('${marker}', 'ran\\n'); process.exit(${code});`);
+      const response = JSON.parse((await mcp.call('schedule_create', {
+        ...mcpInput, name: `Local Agent hook ${code}`, prompt: `Host hook ${code}`,
+        manual: false, recurring: false, intervalMs: 3600_000,
+        preRunHook: { command: `node ./${filename}` },
+      })).content[0].text);
+      assert.equal(response.ok, true, JSON.stringify(response));
+      const plan = await invoke('get', response.data.id);
+      assert.ok(plan.preRunHook.command.includes(path.join(profile, filename)));
+      const sentBeforeHook = sent.length;
+      mcpEngine.clock.now = () => plan.nextFireAt;
+      try {
+        await mcpEngine.tick();
+      } finally {
+        mcpEngine.clock.now = readClock;
+      }
+      const hookRuns = await invoke('list-runs', plan.id, 5);
+      assert.deepEqual(hookRuns.map(entry => entry.status), [code === 2 ? 'skipped' : 'success']);
+      assert.equal(await fs.readFile(path.join(profile, marker), 'utf8'), 'ran\n');
+      assert.equal(sent.length - sentBeforeHook, code === 2 ? 0 : 1);
+      await invoke('delete', plan.id);
+    }
+  } finally {
+    await mcp.close();
+    tools.close();
+    confirmations.close();
+  }
 
   await hostScheduler.stop();
   await assert.rejects(invoke('list'), { code: 'PRECONDITION_FAILED' });
@@ -319,13 +813,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const { clientId: knownClientId } = opened.db.prepare(
     "SELECT client_id AS clientId FROM messages WHERE session_id = ? AND role = 'user'",
   ).get(run.sessionId);
+  const sentBeforeContinue = sent.length;
   assert.ok(knownClientId);
   await assert.rejects(queue.enqueue(run.sessionId, {
     clientId: knownClientId, text: CONTINUE_AFTER_APP_EXIT_PROMPT,
   }, undefined, {}), { code: 'PRECONDITION_FAILED', message: /Interrupted scheduled continuation was not queued/ });
   assert.equal((await invoke('list-runs', timer.id, 10))[0]?.status, 'interrupted',
     'a duplicate Continue leaves the interrupted run available for an explicit retry');
-  assert.equal(sent.length, 1, 'a duplicate Continue must not dispatch a new instruction');
+  assert.equal(sent.length, sentBeforeContinue, 'a duplicate Continue must not dispatch a new instruction');
   await queue.enqueue(run.sessionId, { clientId: 'host-continue-once', text: CONTINUE_AFTER_APP_EXIT_PROMPT }, undefined, {});
   let continued;
   for (let remaining = 100; remaining > 0; remaining--) {
@@ -411,6 +906,337 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal(opened.db.prepare('SELECT count(*) AS n FROM sessions WHERE title = ?')
     .get('[Schedule] Availability hold timer').n, 0);
   await invoke('delete', availabilityOnce.id);
+  // A bound Once must defer without stamping activity or reporting failure
+  // when Desktop takes the profile during lock acquisition or Pi preparation,
+  // including a queued run whose coordinator is rebuilt on profile release.
+  for (const boundary of ['send-lock', 'live-pi', 'queued-pi']) {
+    const targetId = `bound-pi-hold-${boundary}`;
+    await storage.create({ id: targetId, title: targetId, agentKind: 'pi',
+      model: 'fixture-model', providerId: 'fixture-source', workDir: profile,
+      sdkSessionId: `fixture-native-${targetId}` });
+    if (boundary !== 'send-lock') {
+      await maker.createSession({ id: targetId, agentKind: 'pi',
+        model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
+      assert.ok(maker.getSession(targetId), 'Pi runtime must be live before the fire');
+      piSelectionBarrier = { sessionId: targetId, resume: Promise.withResolvers() };
+    }
+    const releaseLock = boundary === 'send-lock' ? await acquireSendToSessionLock(targetId) : () => {};
+    const firstLockEntry = sendToSessionLocks.get(targetId);
+    const piTransactionsBeforeHold = piTransactions;
+    let sendsBeforeHold = sent.length;
+    const readTask = opened.db.prepare('SELECT * FROM sessions WHERE id = ?');
+    const updateRun = engine.storage.updateRun.bind(engine.storage);
+    const heldRunUpdates = [];
+    engine.storage.updateRun = (runId, patch) => {
+      if (hold) heldRunUpdates.push({ runId, patch });
+      return updateRun(runId, patch);
+    };
+    const signal = AbortSignal.timeout(10_000);
+    const stream = on(scheduleEvents, 'event', { signal });
+    const nextEvent = async match => {
+      for (;;) {
+        const { value: [event] } = await stream.next();
+        if (match(event)) return event;
+      }
+    };
+    let lockReleased = false;
+    try {
+      if (boundary === 'queued-pi') {
+        nativeCompletionBarrier = { sessionId: targetId, resume: Promise.withResolvers() };
+        await queue.enqueue(targetId, { clientId: 'hold-fixture-busy-turn', text: 'fixture busy turn' }, undefined, {});
+        await nextEvent(e => e.type === 'fixture-native-busy' && e.sessionId === targetId);
+        assert.ok(queue.isTurnRunning(targetId));
+        sendsBeforeHold = sent.length;
+      }
+      const plan = await invoke('create', { ...input, name: `Bound Pi hold at ${boundary}`,
+        prompt: `only dispatch after release at ${boundary}`, agentKind: 'pi', targetSessionId: targetId,
+        manual: false, recurring: false, intervalMs: 150 });
+      const fired = await nextEvent(e => e.scheduleId === plan.id && e.type === 'fired');
+      let oldClientId;
+      if (boundary === 'send-lock') {
+        while (sendToSessionLocks.get(targetId) === firstLockEntry) await delay(10, undefined, { signal });
+      } else {
+        if (boundary === 'queued-pi') {
+          while (!oldClientId) {
+            oldClientId = queue.projection(targetId).pendingQueue
+              .find(item => item.origin?.runId === fired.runId)?.clientId;
+            if (!oldClientId) await delay(10, undefined, { signal });
+          }
+          assert.ok(queue.schedulerQueue().isPromptTracked(targetId, oldClientId));
+          nativeCompletionBarrier.resume.resolve();
+          nativeCompletionBarrier = undefined;
+        }
+        await nextEvent(e => e.type === 'fixture-pi-preparing' && e.sessionId === targetId);
+        if (boundary === 'queued-pi') await queue.drainHistories();
+      }
+      const taskBefore = readTask.get(targetId);
+      hold = `HOST_PROFILE_IN_USE_BY_DESKTOP: ${boundary}`;
+      if (boundary === 'queued-pi') queue.holdForDesktop(hold);
+      releaseLock();
+      lockReleased = true;
+      piSelectionBarrier?.resume.resolve();
+      const terminal = await nextEvent(e => e.runId === fired.runId &&
+        ['deferred', 'failed', 'completed', 'skipped'].includes(e.type));
+      assert.deepEqual(readTask.get(targetId), taskBefore, `${boundary}: the task row must not change while held`);
+      assert.equal(sent.length, sendsBeforeHold, `${boundary}: no native dispatch while held`);
+      assert.equal(piTransactions - piTransactionsBeforeHold, boundary === 'send-lock' ? 0 : 1,
+        `${boundary}: no new Pi transaction may start under hold`);
+      assert.equal(terminal.type, 'deferred', JSON.stringify(terminal));
+      assert.equal(terminal.deferReason, 'profile-held');
+      assert.deepEqual(heldRunUpdates.filter(update => update.runId === fired.runId), [],
+        'a deferred fire does not write a run status while held');
+      assert.equal(events.some(e => e.runId === fired.runId && e.type === 'notified'), false);
+      const scheduling = opened.db.prepare(
+        'SELECT status, last_fired_at, next_fire_at FROM schedules WHERE id = ?',
+      ).get(plan.id);
+      assert.equal(scheduling.status, 'active');
+      assert.equal(scheduling.last_fired_at, null);
+      assert.ok(scheduling.next_fire_at > plan.nextFireAt, 'the Once remains scheduled after deferral');
+
+      let retried;
+      if (boundary === 'queued-pi') {
+        while (queue.schedulerQueue().isPromptTracked(targetId, oldClientId)) await delay(10, undefined, { signal });
+        assert.equal((await loadAgentInputQueueSnapshotState(targetId)).items
+          .some(item => item.clientId === oldClientId), false, 'scheduler inputs are not persisted in queue snapshots');
+        assert.equal(await queue.releaseDesktopHold(), true);
+        const projection = await queue.getProjection(targetId);
+        assert.equal(projection.pendingQueue.some(item => item.clientId === oldClientId), false);
+        assert.equal(queue.schedulerQueue().isPromptTracked(targetId, oldClientId), false,
+          'the old input is not restored across the profile boundary');
+        hold = null;
+        piSelectionBarrier = undefined;
+        assert.deepEqual(await invoke('list-runs', plan.id, 5), [], 'the old deferred run is gone');
+        // Advance only the scheduler clock to its persisted retry time.
+        const realNow = engine.clock.now;
+        engine.clock.now = () => Math.max(scheduling.next_fire_at, realNow());
+        try {
+          await engine.tick();
+          const retry = await nextEvent(e => e.scheduleId === plan.id && e.type === 'fired' && e.runId !== fired.runId);
+          await nextEvent(e => e.runId === retry.runId && ['completed', 'failed', 'skipped', 'deferred'].includes(e.type));
+          retried = retry;
+        } finally {
+          engine.clock.now = realNow;
+        }
+        await queue.drainHistories();
+        const userMessages = opened.db.prepare(
+          "SELECT client_id AS clientId FROM messages WHERE session_id = ? AND role = 'user' AND content = ?",
+        ).all(targetId, plan.prompt);
+        assert.equal(userMessages.length, 1, 'the re-claimed prompt is persisted once');
+        assert.notEqual(userMessages[0].clientId, oldClientId);
+      } else {
+        hold = null;
+        piSelectionBarrier = undefined;
+        assert.deepEqual(await invoke('list-runs', plan.id, 5), [], 'a deferred Once has no visible run');
+        retried = await invoke('run-now', plan.id);
+      }
+      const runs = await invoke('list-runs', plan.id, 5);
+      assert.deepEqual(runs.map(run => [run.id, run.status]), [[retried.runId, 'success']],
+        `${boundary}: ${JSON.stringify(runs)}`);
+      assert.equal(sent.length, sendsBeforeHold + 1, 'the prompt is dispatched once after release');
+      await invoke('delete', plan.id);
+    } finally {
+      hold = null;
+      nativeCompletionBarrier?.resume.resolve();
+      nativeCompletionBarrier = undefined;
+      engine.storage.updateRun = updateRun;
+      if (!lockReleased) releaseLock();
+      piSelectionBarrier?.resume.resolve();
+      piSelectionBarrier = undefined;
+      await stream.return();
+    }
+  }
+  // Test value (§3.2): B2's install and the real scheduler tick persist one
+  // turn in the buddy workspace. The base preserves the definition without
+  // running it. Lifecycle races must reject a dispatch already preparing.
+  // Tier: e2e, migrated SQLite, real loader, timer and queue, stub native engine.
+  const buddyDir = teammateWorkspaceDir(ownerScopedUserDataPath(), buddyId);
+  await fs.mkdir(buddyDir, { recursive: true });
+  opened.db.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?)')
+    .run(buddyId, 'Scheduled buddy fixture', Date.now(), Date.now());
+  opened.db.prepare('INSERT INTO bot_profile_versions (id, bot_id, version, capabilities_json, created_at) VALUES (?, ?, 1, ?, ?)')
+    .run('scheduled-buddy-v1', buddyId, JSON.stringify({ projectMode: true }), Date.now());
+  const projectIo = createCompanionProjectIo({
+    async prepareProject(id, assertCurrent) { assertCurrent(); assert.equal(id, buddyId); return buddyDir; },
+    loader: hostScheduler.companionAutomationLoader,
+    scheduler: hostScheduler.companionAutomationScheduler,
+  });
+  const inheritedProject = { id: 'fixture-project-once', name: 'Imported companion automation',
+    prompt: 'imported project automation', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: false, intervalMs: 3_600_000, followTeammateModel: true, silentWhenIdle: true,
+    // Desktop's project form writes the full notification declaration by default.
+    notify: { desktop: true, feishu: false, wecomGroup: false } };
+  const restoreProject = config => applyProjectAutomations({
+    botId: buddyId, rows: [{ id: config.id, value: { config, paused: false } }],
+    io: projectIo, selfDeviceId: 'host-fixture', assertCurrent() {},
+  });
+  await restoreProject(inheritedProject);
+  const [project] = (await invoke('list')).filter(row => row.projectConfigId === inheritedProject.id);
+  assert.ok(project, 'a project saved with Desktop form defaults is imported');
+  await assert.rejects(invoke('create', { ...input, source: 'project', projectConfigId: 'forged-project',
+    workingDir: buddyDir }), /INVALID_PARAMS/);
+  await assert.rejects(invoke('update', project.id, { source: 'user' }), /INVALID_PARAMS/);
+  assert.equal((await invoke('get', project.id)).source, 'project', 'generic RPC cannot remove the project guard');
+  await assert.rejects(invoke('update', project.id, { persistentSession: true }),
+    /SCHEDULE_UNSUPPORTED:bound-model-selection/, 'direct edits also validate the inherited model before saving');
+  assert.equal((await invoke('get', project.id)).persistentSession, false);
+  const projectEngine = hostScheduler.mcp.getScheduler();
+  const projectNow = projectEngine.clock.now;
+  // A returning main computer can have an active, previously supported local
+  // copy. A newer definition it cannot restore must never leave that copy due.
+  assert.deepEqual(await restoreProject({ ...inheritedProject, agentDeviceId: 'other-device', model: 'fixture-model' }),
+    new Map([[inheritedProject.id, 'agent-location']]));
+  assert.equal((await invoke('get', project.id)).status, 'paused');
+  projectEngine.clock.now = () => project.nextFireAt;
+  try {
+    await projectEngine.tick();
+  } finally {
+    projectEngine.clock.now = projectNow;
+  }
+  assert.deepEqual(await invoke('list-runs', project.id, 10), []);
+  await restoreProject(inheritedProject);
+  async function tickProject(id, interrupt) {
+    const { nextFireAt } = await invoke('get', id);
+    assert.ok(nextFireAt, 'the imported schedule has a persisted next fire');
+    const terminalTypes = ['completed', 'failed', 'skipped', 'deferred'];
+    let terminal;
+    const record = event => { if (event.scheduleId === id) terminal = event.type; };
+    for (const type of terminalTypes) projectEngine.on(type, record);
+    let restore;
+    projectEngine.clock.now = () => Math.max(nextFireAt, projectNow());
+    try {
+      if (interrupt) projectBootstrapBarrier = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+      const ticking = projectEngine.tick();
+      if (interrupt) {
+        await Promise.race([projectBootstrapBarrier.entered.promise, ticking.then(() => {
+          assert.fail('the timer settled without reaching session preparation');
+        })]);
+        restore = interrupt();
+        projectBootstrapBarrier.release.resolve();
+      }
+      await ticking;
+      assert.ok(terminal, 'the claimed project automation reached a terminal state');
+      return terminal;
+    } finally {
+      restore?.();
+      projectBootstrapBarrier?.release.resolve();
+      projectBootstrapBarrier = undefined;
+      projectEngine.clock.now = projectNow;
+      for (const type of terminalTypes) projectEngine.off(type, record);
+    }
+  }
+  // P3-1 and P3-d (e2e): prove the Host home guard reaches the engine's bounded
+  // backoff, keeps a Once slot pending and clears the streak on real dispatch.
+  const projectSendsBefore = sent.length;
+  buddyHomeUnconfirmed = true;
+  const delays = [];
+  for (let attempt = 1; attempt <= 12; attempt++) {
+    const before = await invoke('get', project.id);
+    assert.equal(await tickProject(project.id), 'deferred', 'an unknown home leaves a one-shot fire pending');
+    const deferred = await invoke('get', project.id);
+    delays.push(deferred.nextFireAt - before.nextFireAt);
+    assert.equal(deferred.status, 'active');
+    assert.equal(deferred.lastFiredAt, undefined);
+  }
+  assert.deepEqual(delays, [60, 60, 60, 120, 120, 120, 240, 240, 240, 240, 600, 600].map(s => s * 1_000));
+  assert.deepEqual(await invoke('list-runs', project.id, 10), []);
+  assert.equal(sent.length, projectSendsBefore);
+  assert.equal(projectEngine.getRuntimeSnapshot().deferredSchedules[0]?.lastReason, 'buddy-home-unconfirmed');
+  buddyHomeUnconfirmed = false;
+  assert.equal(await tickProject(project.id), 'completed', 'the pending slot runs when the local home is verified');
+  assert.ok(!projectEngine.getRuntimeSnapshot().deferredSchedules?.some(entry => entry.scheduleId === project.id));
+  const projectRuns = await invoke('list-runs', project.id, 10);
+  assert.equal(projectRuns.length, 1);
+  assert.equal(projectRuns[0].status, 'success');
+  assert.equal(sent.length, projectSendsBefore + 1);
+  const projectTask = opened.db.prepare('SELECT working_dir, model, provider_id FROM sessions WHERE id=?').get(projectRuns[0].sessionId);
+  assert.equal(path.resolve(projectTask.working_dir), path.resolve(buddyDir), 'the task runs in the buddy workspace');
+  assert.equal(projectTask.model, 'fixture-model');
+  assert.equal(projectTask.provider_id, 'fixture-source');
+  assert.equal(project.notify.desktop, false, 'the local schedule does not deliver desktop notifications');
+  const entries = await readProjectValues(buddyId, { ...projectIo, projectDir: async () => buddyDir }, 'host-fixture');
+  const portable = entries.find(entry => entry.key.endsWith(`:${inheritedProject.id}`));
+  assert.deepEqual(portable.value.config.notify, inheritedProject.notify, 'the upload keeps the Desktop choice');
+  const desktopDir = path.join(profile, 'hand-back-desktop');
+  await fs.mkdir(desktopDir);
+  const desktopStorage = new DrizzleScheduleStorage(() => database.drizzle, unexpected);
+  const desktopScheduler = new Scheduler({ storage: desktopStorage, runner: { fire: unexpected } });
+  const desktopLoader = new ProjectAutomationLoader({
+    scheduler: desktopScheduler, storage: desktopStorage, getDb: () => database.drizzle, logger: {},
+  });
+  const desktopIo = createCompanionProjectIo({
+    async prepareProject(_id, check) { check(); return desktopDir; },
+    loader: () => desktopLoader, scheduler: () => desktopScheduler,
+  });
+  await applyProjectAutomations({ botId: buddyId, rows: [{ id: inheritedProject.id, value: portable.value }],
+    io: desktopIo, selfDeviceId: 'desktop-fixture', assertCurrent() {} });
+  const restored = (await desktopScheduler.list()).find(row => row.projectConfigId === inheritedProject.id &&
+    row.workingDir && path.resolve(row.workingDir) === path.resolve(desktopDir));
+  assert.equal(restored?.notify.desktop, true, 'Desktop restores its notification setting from the same declaration');
+  await desktopScheduler.delete(restored.id);
+  await invoke('delete', project.id);
+  for (const [id, config, message] of [
+    ['unsupported-persistent', { persistentSession: true }, /SCHEDULE_UNSUPPORTED:bound-model-selection/],
+    ['unsupported-device', { agentDeviceId: 'other-device', model: 'fixture-model' }, /SCHEDULE_UNSUPPORTED:agent-location/],
+  ]) {
+    await assert.rejects(projectIo.upsertAutomation(buddyDir, { ...inheritedProject, ...config, id }), message);
+  }
+  buddyRoute = { ...buddyRoute, agentDeviceId: 'other-device' };
+  await assert.rejects(projectIo.upsertAutomation(buddyDir, { ...inheritedProject, id: 'remote-inheritance' }),
+    /SCHEDULE_UNSUPPORTED:agent-location/);
+  assert.deepEqual((await projectIo.automations(buddyDir)).map(row => row.config.id), [inheritedProject.id],
+    'rejected settings were never written to the project');
+  buddyRoute = { harness: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
+  const manualConfig = { ...inheritedProject, id: 'fixture-project-manual', manual: true, recurring: true };
+  await restoreProject(manualConfig);
+  const [manualProject] = (await invoke('list')).filter(row => row.projectConfigId === manualConfig.id);
+  const beforeManual = sent.length;
+  projectBootstrapBarrier = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  const manualFire = invoke('run-now', manualProject.id);
+  try {
+    await Promise.race([projectBootstrapBarrier.entered.promise, manualFire.then(() => {
+      assert.fail('the manual fire did not reach session preparation');
+    })]);
+    homeGeneration++;
+    projectBootstrapBarrier.release.resolve();
+    const { runId } = await manualFire;
+    assert.equal((await invoke('get', manualProject.id)).nextFireAt, undefined);
+    const [manualRun] = await invoke('list-runs', manualProject.id, 5);
+    assert.equal(manualRun?.id, runId);
+    assert.equal(manualRun?.status, 'skipped', 'manual interruption must be visible without a retry');
+    projectEngine.clock.now = () => projectNow() + 600_000;
+    await projectEngine.tick();
+    assert.equal(sent.length, beforeManual, 'the timer cannot retry a cancelled manual fire');
+  } finally {
+    projectBootstrapBarrier?.release.resolve();
+    projectBootstrapBarrier = undefined;
+    projectEngine.clock.now = projectNow;
+  }
+  await projectIo.removeAutomation(buddyDir, manualConfig.id);
+  const laterConfig = { ...inheritedProject, id: 'fixture-project-late', recurring: true };
+  await projectIo.upsertAutomation(buddyDir, laterConfig);
+  const [later] = (await invoke('list')).filter(row => row.projectConfigId === laterConfig.id);
+  for (const [name, interrupt] of [
+    ['handover', () => { homeGeneration++; buddyHomeLocal = false; }],
+    ['account boundary', () => beginAppSessionBoundary()],
+    ['deletion', () => {
+      opened.db.prepare('DELETE FROM bot_profiles WHERE id=?').run(buddyId);
+    }],
+  ]) {
+    const before = sent.length;
+    assert.equal(await tickProject(later.id, interrupt), 'deferred', name);
+    assert.equal(sent.length, before, `${name}: late preparation did not dispatch`);
+    if (name === 'handover') {
+      assert.equal(await tickProject(later.id), 'skipped');
+      assert.equal(sent.length, before, 'the former main computer skips its next timer');
+      buddyHomeLocal = true;
+      homeGeneration++;
+      assert.equal(await tickProject(later.id), 'completed');
+      assert.equal(sent.length, before + 1, 'the sole current main dispatches after hand-back');
+    }
+  }
+  assert.equal((await invoke('list-runs', later.id, 20)).filter(run => run.status === 'success').length, 1);
+  await projectIo.removeAutomation(buddyDir, laterConfig.id);
+  console.log('PASS companion project automation: imported timer, model restrictions, late authority and hand-back');
   await queue.drainHistories();
   await queue.dispose();
   queue = null;
@@ -434,6 +1260,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 } finally {
   await hostScheduler?.stop();
   await secondHost?.resetScheduler();
+  await usageRecording?.drain();
+  usageRecording?.close();
   await queue?.dispose();
   await maker?.shutdown();
   await host?.resetScheduler();

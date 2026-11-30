@@ -119,6 +119,7 @@ function existingHarness(args = 'target') {
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
     sendInFlightRef: { current: false }, sending: false, setSending: vi.fn((_sending: boolean) => {}), currentSession: session,
+    beginSendHandoff: () => () => false,
     invalidateHistoryRecoveryNavigation: vi.fn(),
     outboxConnectionBlockedNow: () => false, getPendingUploadCount: () => 0,
     outboxRef: { current: [] }, remoteSessionRunning: false, currentTurnStreaming: false,
@@ -258,6 +259,162 @@ describe('existing task /goal send boundary', () => {
       evictDeviceProviders('executor');
     }
   });
+
+  // PR #11841 split (send handoff navigation), unit: on Android the Back event can
+  // precede the WebView snapshot. Exercise the existing task's actual send callback
+  // and return to the list at that boundary.
+  it('hands the visible text to its own outbox before an immediate Back can remove the editor', async () => {
+    const h = existingHarness();
+    const visible = textComposerDocument('final text from the IME');
+    h.bindings.composerDocumentRef.current = textComposerDocument('older text');
+    let finishSnapshot!: () => void;
+    let holding = false;
+    let onLeave: (() => void) | undefined;
+    Object.assign(h.bindings, {
+      beginSendHandoff: () => {
+        holding = true;
+        return () => { holding = false; onLeave?.(); onLeave = undefined; };
+      },
+    });
+    Object.assign(h.bindings.composerInputRef.current, {
+      flushDocument: (current: () => boolean) => new Promise((resolve, reject) => {
+        finishSnapshot = () => current() ? resolve(visible) : reject(new Error('unmounted editor'));
+      }),
+    });
+    const send = h.run();
+    const leave = () => { h.bindings.outboxSessionAliveRef.current = 'task-b'; };
+    if (holding) onLeave = leave;
+    else leave();
+    finishSnapshot();
+    await send;
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      deviceId: 'host', item: expect.objectContaining({ sessionId: 'existing-task', text: 'final text from the IME' }),
+    }));
+    expect(h.bindings.outboxSessionAliveRef.current).toBe('task-b');
+  });
+
+  // Unit, delayed local write: the old ledger can commit after logout. An identical
+  // draft in the newly active account must survive that completion.
+  it('leaves the new account draft intact when the old send commits during an account switch', async () => {
+    const h = existingHarness();
+    const draft = textComposerDocument('identical draft');
+    h.bindings.composerDocumentRef.current = draft;
+    let stored = draft;
+    Object.assign(h.bindings, {
+      readComposerDocumentDraftSync: () => stored,
+      saveComposerDraft: vi.fn(), clearQuotes: vi.fn(),
+      saveComposerDocumentDraft: (_id: string, value: typeof draft) => { stored = value; },
+    });
+    let currentOwner = true;
+    h.bindings.isMobileAuthOwnerCurrent = () => currentOwner;
+    h.bindings.mobileDurableOutbox.add.mockImplementationOnce(async () => { currentOwner = false; });
+    await h.run();
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce();
+    expect(stored).toEqual(draft);
+  });
+
+  // PR #13772 Greptile P1, unit: a slow remote rebalance-decision RPC (auto or post-confirm)
+  // must not hold the navigation guard open; leaving while waiting cancels the send safely.
+  it('releases the navigation guard before remote rebalance RPCs and cancels the send if the user leaves', async () => {
+    const h = existingHarness();
+    h.bindings.composerDocumentRef.current = textComposerDocument('ordinary message');
+    let holding = false;
+    let finishRebalanceRpc!: () => void;
+    Object.assign(h.bindings, {
+      beginSendHandoff: () => {
+        holding = true;
+        return () => { holding = false; return false; };
+      },
+      offerMobileSessionRebalance: vi.fn(async (input: { beforeWait?: () => boolean }) => {
+        expect(holding).toBe(true);
+        expect(input.beforeWait?.()).toBe(true);
+        expect(holding).toBe(false);
+        await new Promise<void>((resolve) => { finishRebalanceRpc = resolve; });
+      }),
+    });
+    const send = h.run();
+    await vi.waitFor(() => expect(finishRebalanceRpc).toBeTypeOf('function'));
+    // Guard is released during the remote RPC, so leaving takes effect immediately.
+    expect(holding).toBe(false);
+    h.bindings.outboxSessionAliveRef.current = 'task-b';
+    finishRebalanceRpc();
+    await send;
+    expect(holding).toBe(false);
+    expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+  });
+
+  // PR #13772 review P1 (discussion_r4730584798 / r4730584801), unit: sends already
+  // released for attachment uploads or paste placeholders must never re-arm the
+  // navigation guard after rebalance or remote session-link hydration.
+  it.each([
+    ['pending-upload', 'rebalance'],
+    ['pending-upload', 'reference-hydration'],
+    ['paste-placeholder', 'rebalance'],
+    ['paste-placeholder', 'reference-hydration'],
+  ] as const)(
+    'does not re-arm navigation guard for %s sends after %s',
+    async (attachmentKind, remoteWaitKind) => {
+      const h = existingHarness();
+      h.bindings.composerDocumentRef.current = remoteWaitKind === 'reference-hydration'
+        ? {
+            version: 1,
+            nodes: [
+              { type: 'text', text: 'check ' },
+              {
+                type: 'session-link',
+                href: 'xdt-maker://session/other-task?message=msg-1',
+                label: 'other-task',
+                titled: false,
+                sessionId: 'other-task',
+                messageClientId: 'msg-1',
+              },
+            ],
+          } as unknown as ReturnType<typeof textComposerDocument>
+        : textComposerDocument('message with attachment');
+      let holding = false;
+      let armCount = 0;
+      let finishAttachmentWait!: () => void;
+      Object.assign(h.bindings, {
+        beginSendHandoff: () => {
+          armCount += 1;
+          holding = true;
+          return () => { holding = false; return false; };
+        },
+        ...(attachmentKind === 'pending-upload'
+          ? { getPendingUploadCount: () => 1 }
+          : {
+              hasPastePlaceholders: () => true,
+              waitForPastePlaceholdersSettled: vi.fn(async () => {
+                expect(holding).toBe(false);
+              }),
+            }),
+        ...(remoteWaitKind === 'rebalance'
+          ? {
+              offerMobileSessionRebalance: vi.fn(async (input: { beforeWait?: () => boolean }) => {
+                expect(holding).toBe(false);
+                expect(input.beforeWait?.()).toBe(true);
+                expect(holding).toBe(false);
+              }),
+            }
+          : {}),
+        beginOutboxAttachmentHandoff: vi.fn(async () => {
+          expect(holding).toBe(false);
+          await new Promise<void>((resolve) => { finishAttachmentWait = resolve; });
+          return { prepare: async () => [], release: vi.fn() };
+        }),
+      });
+      const send = h.run();
+      await vi.waitFor(() => expect(finishAttachmentWait).toBeTypeOf('function'));
+      expect(holding).toBe(false);
+      expect(armCount).toBe(1);
+      h.bindings.outboxSessionAliveRef.current = 'task-b';
+      finishAttachmentWait();
+      await send;
+      expect(holding).toBe(false);
+      expect(armCount).toBe(1);
+      expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+    },
+  );
 
   it('sets the associated task Goal and projects its real status', async () => {
     const h = existingHarness(); await h.run();
