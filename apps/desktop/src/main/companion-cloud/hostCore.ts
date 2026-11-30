@@ -524,9 +524,14 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       const active = input.isTurnActive;
       return !!active && (await Promise.all((await companionSessionIds(botId)).map(active))).some(Boolean);
     } } : {}),
-    ...(input.isTurnActive && input.stopTurn ? { stopBotTurns: async (botId: string) => {
+    ...(input.isTurnActive && input.stopTurn ? { stopBotTurns: async (botId: string, shouldContinue?: () => boolean) => {
+      if (shouldContinue && !shouldContinue()) return;
       await Promise.all((await companionSessionIds(botId)).map(async sessionId => {
-        if (await input.isTurnActive!(sessionId)) await input.stopTurn!(sessionId);
+        if (shouldContinue && !shouldContinue()) return;
+        if (await input.isTurnActive!(sessionId)) {
+          if (shouldContinue && !shouldContinue()) return;
+          await input.stopTurn!(sessionId);
+        }
       }));
     } } : {}),
     ...(input.probeCompanionCloud ? { probeCompanionCloud: input.probeCompanionCloud } : {}),

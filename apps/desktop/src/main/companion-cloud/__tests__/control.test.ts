@@ -2630,6 +2630,169 @@ describe('switch home from any computer', () => {
     expect(t.local.host.updateProfile).not.toHaveBeenCalled();
   });
 
+  // #11999 review (zqchris 2026-11-30 06:10Z, P1), unit tier:
+  // If botId is rebound to a replacement actor while home A is awaiting an asynchronous busy check
+  // (either in settleBusy before stopBotTurns or in handOver before flush), A must recheck the
+  // expected repair actorId and abort with changed without stopping turns on or flushing the new actor.
+  it.each(['during-settleBusy-read', 'during-handOver-turnActive'] as const)(
+    'does not stop turns or flush a replacement actor when actor binding changes %s',
+    async switchPoint => {
+      const oversized = { ...MIA, soul: 'x'.repeat(12001) };
+      const oldActor: CompanionRuntimeActor = { id: 'actor-old', externalId: 'bot_mia', kind: 'bot', name: 'Mia', homeDeviceId: 'laptop', disabled: false };
+      const replacementActor: CompanionRuntimeActor = { id: 'actor-replacement', externalId: 'bot_mia', kind: 'bot', name: 'Mia', homeDeviceId: 'laptop', disabled: false };
+      const aActors: CompanionRuntimeActor[] = [oldActor];
+      const aBots = [{ botId: 'bot_mia', actorId: oldActor.id, name: 'Mia' }];
+      const aState = memoryState();
+      const stopBotTurns = vi.fn(async () => undefined);
+      const readValues = vi.fn(async () => [{ key: 'companion.profile.v1', value: oversized }]);
+
+      let busyEntered!: () => void;
+      let releaseBusy!: (busy: boolean) => void;
+      const busyStarted = new Promise<void>(resolve => { busyEntered = resolve; });
+      const busyGate = new Promise<boolean>(resolve => { releaseBusy = resolve; });
+      let busyCalls = 0;
+
+      const aApi = fakeApi((route, method) => {
+        if (route === '/actors') return aActors.map(actor => ({ ...actor }));
+        if (route === '/preferences' && (!method || method === 'GET')) {
+          return [{ key: 'companion.profile.v1', revision: 1, value: oversized }];
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        return { ok: true };
+      });
+
+      const runtimeA = startCompanionCloud({
+        api: aApi.api, endpoint: 'https://chat.example', humanActorId: 'human', selfDeviceId: 'laptop', current: () => true,
+        bots: () => aBots,
+        actors: () => aActors,
+        host: {
+          homes: createCompanionHomeRegistry(),
+          openState: () => aState.state,
+          rowsAfter: async () => [],
+          latestRows: async () => [],
+          readValues,
+          canonicalSession: async () => 'sess-a',
+          deliverToCanonical: async () => ({ ok: true as const }),
+          isBotBusy: async () => {
+            busyCalls += 1;
+            if (switchPoint === 'during-settleBusy-read' && busyCalls === 1) {
+              busyEntered();
+              return busyGate;
+            }
+            if (switchPoint === 'during-handOver-turnActive' && busyCalls === 2) {
+              busyEntered();
+              return busyGate;
+            }
+            return false;
+          },
+          stopBotTurns,
+          listDevices: async () => [device('desk', { name: 'Desk' })],
+          receiveCompanionVersion: async () => COMPANION_CLOUD_VERSION,
+        },
+        initialKick: false,
+      });
+
+      try {
+        const pending = runtimeA.transfer('bot_mia', 'desk', {
+          whenBusy: 'stop',
+          profileCorrection: { actorId: oldActor.id, version: 'v1', values: { identitySource: 'trimmed on B' } },
+        });
+        await busyStarted;
+
+        // Replace bot_mia on A while the async busy check is suspended.
+        aActors.splice(0, aActors.length, replacementActor);
+        aBots.splice(0, aBots.length, { botId: 'bot_mia', actorId: replacementActor.id, name: 'Mia' });
+        releaseBusy(switchPoint === 'during-settleBusy-read');
+
+        expect(await pending).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+        expect(stopBotTurns).not.toHaveBeenCalled();
+        expect(readValues).not.toHaveBeenCalled();
+        expect(aApi.calls.some(call => call.method === 'PATCH')).toBe(false);
+        expect(replacementActor.homeDeviceId).toBe('laptop');
+      } finally {
+        runtimeA.dispose();
+      }
+    },
+  );
+
+  // #11999 review (zqchris 2026-11-30 06:10Z, P1), unit tier:
+  // When A's hand-over PATCH for an old actor is delayed and reconcile replaces botId with a new
+  // actor (with its own local sync state) before the PATCH response returns, the late success must
+  // still report { ok: true } for the old actor's cloud commit without overwriting or demoting the
+  // replacement actor's local sync state.
+  it('preserves replacement actor local sync state and visibility when a delayed hand-over PATCH succeeds on A', async () => {
+    const oldActor: CompanionRuntimeActor = { id: 'actor-old', externalId: 'bot_mia', kind: 'bot', name: 'Mia', homeDeviceId: 'laptop', disabled: false };
+    const replacementActor: CompanionRuntimeActor = { id: 'actor-replacement', externalId: 'bot_mia', kind: 'bot', name: 'Mia', homeDeviceId: 'laptop', disabled: false };
+    const aActors: CompanionRuntimeActor[] = [oldActor];
+    const aState = memoryState();
+
+    let patchEntered!: () => void;
+    let releasePatch!: () => void;
+    const patchStarted = new Promise<void>(resolve => { patchEntered = resolve; });
+    const patchGate = new Promise<void>(resolve => { releasePatch = resolve; });
+
+    const aApi = fakeApi(async (route, method) => {
+      if (route === '/actors') return aActors.map(actor => ({ ...actor }));
+      if (route === `/actors/${oldActor.id}` && method === 'PATCH') {
+        patchEntered();
+        await patchGate;
+        return { ok: true };
+      }
+      if (route === '/preferences' && (!method || method === 'GET')) {
+        return [{ key: 'companion.profile.v1', revision: 1, value: MIA }];
+      }
+      if (route === '/conversations') return { id: ROOM };
+      if (route.includes('/messages?')) return [];
+      return {};
+    });
+
+    const runtimeA = startCompanionCloud({
+      api: aApi.api, endpoint: 'https://chat.example', humanActorId: 'human', selfDeviceId: 'laptop', current: () => true,
+      bots: () => [{ botId: 'bot_mia', actorId: aActors[0]!.id, name: 'Mia' }],
+      actors: () => aActors,
+      host: {
+        homes: createCompanionHomeRegistry(),
+        openState: () => aState.state,
+        rowsAfter: async () => [],
+        latestRows: async () => [],
+        readValues: async () => [{ key: 'companion.profile.v1', value: MIA }],
+        canonicalSession: async () => 'sess-a',
+        deliverToCanonical: async () => ({ ok: true as const }),
+        listDevices: async () => [device('desk', { name: 'Desk' })],
+        receiveCompanionVersion: async () => COMPANION_CLOUD_VERSION,
+      },
+      initialKick: false,
+    });
+
+    try {
+      const pending = runtimeA.transfer('bot_mia', 'desk');
+      await patchStarted;
+
+      // Replace bot_mia with replacementActor and populate its active local sync record before PATCH returns.
+      aActors.splice(0, aActors.length, replacementActor);
+      await runtimeA.reconcile([]);
+      aState.state.update('bot_mia', replacementActor.id, entry => {
+        entry.roomId = 'room-replacement';
+        entry.prefs['companion.profile.v1'] = { hash: 'hash-replacement', revision: 5, local: true };
+      });
+
+      releasePatch();
+      expect(await pending).toEqual({ ok: true });
+      expect(oldActor.homeDeviceId).toBe('desk');
+      expect(aState.state.isDemoted('bot_mia')).toBe(false);
+      expect(aState.state.bot('bot_mia')).toEqual({
+        actorId: replacementActor.id,
+        roomId: 'room-replacement',
+        prefs: {
+          'companion.profile.v1': { hash: 'hash-replacement', revision: 5, local: true },
+        },
+      });
+    } finally {
+      runtimeA.dispose();
+    }
+  });
+
   // #11999 review (zqchris, P1), unit tier: when A cannot be confirmed on remote profile repair
   // save, keep the repair draft alive, write no ownership PATCH, and require bound force confirmation.
   it('holds remote profile repair save when A is unconfirmed and only takes over with bound force', async () => {

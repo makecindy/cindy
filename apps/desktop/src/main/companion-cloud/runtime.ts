@@ -106,7 +106,7 @@ export interface CompanionCloudHost {
     flush?: (deviceId: string, botId: string) => Promise<CompanionCloudActionResult>;
   };
   /** Stop every running or queued turn of the companion (its main task, group lanes, delegations). */
-  stopBotTurns?: (botId: string) => Promise<void>;
+  stopBotTurns?: (botId: string, shouldContinue?: () => boolean) => Promise<void>;
   /** A turn is running (or queued) in any of the companion's tasks (main task, group lanes, delegations). */
   isBotBusy?: (botId: string) => Promise<boolean>;
   /** Random id of this Cindy installation (per userData); absent disables the install guard. */
@@ -1043,22 +1043,43 @@ export function startCompanionCloud(input: {
 
   class MissingRunnableCopy extends Error {}
 
-  async function flush(botId: string, options: { preferencesOnly?: boolean; validateValues?: (values: CompanionPreferenceValue[]) => void } = {}) {
-    const bot = pick(null).find(candidate => candidate.botId === botId);
-    if (!bot) throw new MissingRunnableCopy('NOT_HOME');
+  async function flush(
+    botId: string,
+    options: {
+      preferencesOnly?: boolean;
+      validateValues?: (values: CompanionPreferenceValue[]) => void;
+      expectedActorId?: string;
+      assertActor?: () => void;
+    } = {},
+  ) {
+    options.assertActor?.();
+    const bot = pick(null).find(candidate => candidate.botId === botId
+      && (!options.expectedActorId || candidate.actorId === options.expectedActorId));
+    if (!bot) {
+      if (options.expectedActorId && actorOf(botId)?.id !== options.expectedActorId) {
+        throw new CompanionProfileRepairError('changed');
+      }
+      throw new MissingRunnableCopy('NOT_HOME');
+    }
     // Reject a known-incompatible target before cloud I/O. The upload checks again for edits during the drain.
-    options.validateValues?.(await input.host.readValues(botId, 'skills'));
+    const skillValues = await input.host.readValues(botId, 'skills');
+    options.assertActor?.();
+    options.validateValues?.(skillValues);
     // The whole conversation backlog first: the old copy stops mirroring once demoted, and a long
     // drain must not leave edits made meanwhile behind.
     await mirror.syncBot(bot.botId, bot.actorId, bot.name, { drain: true });
+    options.assertActor?.();
     // The actor's name and avatar too (once demoted, this copy may no longer publish them). Before
     // the values: an avatar upload takes a while, and an edit made meanwhile must still go up.
     await input.syncProfile?.(bot.botId);
+    options.assertActor?.();
     // Every portable value must reach the server: a skipped one would be lost by the move. Repeat
     // until a pass writes nothing, so the move starts from what is on disk right now; that last pass
     // is the last await before the busy check and the move.
     for (let pass = 0; ; pass += 1) {
+      options.assertActor?.();
       if (await uploader.syncBot(bot.botId, bot.actorId, Number.POSITIVE_INFINITY, { requireAll: true, ...options }) === 0) break;
+      options.assertActor?.();
       if (pass >= 2) throw new Error('COMPANION_STILL_CHANGING');
     }
   }
@@ -1124,20 +1145,37 @@ export function startCompanionCloud(input: {
   }
 
   /** True once the companion has no running or queued turn; `wait` / `stop` give it time to get there. */
-  async function settleBusy(botId: string, whenBusy: CompanionSwitchOptions['whenBusy']): Promise<boolean> {
+  async function settleBusy(
+    botId: string,
+    whenBusy: CompanionSwitchOptions['whenBusy'],
+    isExpectedActor?: () => boolean,
+  ): Promise<'ready' | 'busy' | 'changed'> {
     const busy = async () => !!(await input.host.isBotBusy?.(botId));
-    if (!(await busy())) return true;
-    if (!whenBusy) return false;
-    if (whenBusy === 'stop') await input.host.stopBotTurns?.(botId).catch(error => {
-      input.log?.warn('Companion turns could not be stopped before a move', { code: errorCode(error) });
-    });
+    if (isExpectedActor && !isExpectedActor()) return 'changed';
+    const initiallyBusy = await busy();
+    if (isExpectedActor && !isExpectedActor()) return 'changed';
+    if (!initiallyBusy) return 'ready';
+    if (!whenBusy) return 'busy';
+    if (whenBusy === 'stop') {
+      if (isExpectedActor && !isExpectedActor()) return 'changed';
+      const stopCall = isExpectedActor
+        ? input.host.stopBotTurns?.(botId, isExpectedActor)
+        : input.host.stopBotTurns?.(botId);
+      await stopCall?.catch(error => {
+        input.log?.warn('Companion turns could not be stopped before a move', { code: errorCode(error) });
+      });
+      if (isExpectedActor && !isExpectedActor()) return 'changed';
+    }
     const deadline = Date.now() + (whenBusy === 'stop' ? COMPANION_STOP_SETTLE_MS : COMPANION_BUSY_WAIT_MS);
     while (Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, BUSY_POLL_MS));
-      if (!live()) return false;
-      if (!(await busy())) return true;
+      if (!live()) return 'busy';
+      if (isExpectedActor && !isExpectedActor()) return 'changed';
+      const stillBusy = await busy();
+      if (isExpectedActor && !isExpectedActor()) return 'changed';
+      if (!stillBusy) return 'ready';
     }
-    return false;
+    return isExpectedActor && !isExpectedActor() ? 'changed' : 'busy';
   }
 
   // Legacy hosts assume v4 when the probe is absent or succeeds, and 0 when it fails.
@@ -1231,13 +1269,21 @@ export function startCompanionCloud(input: {
     if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
     // A running turn would keep working here (tools, files, replies) after the target took over.
     const turnActive = async () => !!(await input.host.isBotBusy?.(actor.externalId));
-    if (await turnActive()) return { ok: false, code: 'BUSY' };
+    const activeBeforeFlush = await turnActive();
+    if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
+    if (activeBeforeFlush) return { ok: false, code: 'BUSY' };
     // An older target reads only the preferences: what only the store holds would not arrive, so
     // such a value still refuses the move, as before the store existed.
     try {
       await flush(actor.externalId, {
         preferencesOnly: targetVersion < COMPANION_CLOUD_STORE_READ_VERSION,
         validateValues: targetVersion < COMPANION_CLOUD_SKILL_SOURCE_VERSION ? checkLegacySkillSizes : undefined,
+        ...(expectedRepairActorId ? {
+          expectedActorId: expectedRepairActorId,
+          assertActor: () => {
+            if (!repairActorMatches()) throw new CompanionProfileRepairError('changed');
+          },
+        } : {}),
       });
       if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
       await checkProfileSources(actor, profileCorrection);
@@ -1252,8 +1298,9 @@ export function startCompanionCloud(input: {
         ? actionFailure(error) : syncFailure(error);
     }
     // Checked again right before the move: a turn may have started during the flush.
-    if (await turnActive()) return { ok: false, code: 'BUSY' };
+    const activeAfterFlush = await turnActive();
     if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
+    if (activeAfterFlush) return { ok: false, code: 'BUSY' };
     try {
       await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {
@@ -1263,7 +1310,17 @@ export function startCompanionCloud(input: {
       return failure;
     }
     actor.homeDeviceId = targetDeviceId;
-    state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
+    // Recheck local actor/state ownership before writing demotion: if reconcile replaced botId with
+    // another actor while PATCH was in flight, preserve the replacement actor's local sync record
+    // and visibility while still reporting the old actor's cloud hand-over success (#11999 review).
+    const currentActorNow = actorOf(actor.externalId);
+    const currentStateNow = state.bot(actor.externalId);
+    const stillOwnsLocalSlot = live()
+      && (!currentActorNow || currentActorNow.id === actor.id)
+      && (!currentStateNow || currentStateNow.actorId === actor.id);
+    if (stillOwnsLocalSlot) {
+      state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
+    }
     publish();
     return { ok: true };
   }
@@ -1836,7 +1893,9 @@ export function startCompanionCloud(input: {
       // No background cycle may write in between: one already in flight could carry older values
       // past the flush, or past the move. Background sync resumes after the copy is demoted.
       // Still working: wait for (or stop) the turn first, outside the sync lock so its reply keeps syncing.
-      if (!(await settleBusy(actor.externalId, options?.whenBusy))) return { ok: false, code: 'BUSY' };
+      const settled = await settleBusy(actor.externalId, options?.whenBusy, expectedRepairActorId ? checkRepairActor : undefined);
+      if (settled === 'changed') return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
+      if (settled === 'busy') return { ok: false, code: 'BUSY' };
       return mirrors.exclusive(() => uploads.exclusive(async () => {
         if (!checkRepairActor()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
         return handOver(actor, targetDeviceId, targetVersionNow, options?.profileCorrection);
