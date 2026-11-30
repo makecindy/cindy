@@ -714,6 +714,10 @@
       "idleMinutes": "闲久收回（分钟）",
       "idleHint": "差事闲置满此时长，此机即终其 Agent，名额随释；彼再遣讯时，将自动接回原言谈。方行之差事不收回。填 0 则永不收回。",
       "idleInvalid": "请填 0～{{max}} 之整数。",
+      "guestHomeRetentionEnabled": "按日自动汰除受邀者旧籍",
+      "guestHomeRetentionDays": "留存日数",
+      "guestHomeRetentionHint": "本机 guest-homes 目录中逾此日数之受邀者旧任务录与缓存将自动清除，方行之任务不删。仅效于本机，不传诸电脑组。未勾或填 -1 则不汰除。",
+      "guestHomeRetentionInvalid": "请填 1～{{max}} 之整数。",
       "usage": "今占 {{used}} / {{total}}，出自 {{devices}} 台设备；单台设备至多占 {{largest}} 个。",
       "applyHint": "存后即生效。调低上限不断既有差事，仅限添加。机组转送，按直接连接之设备计数。",
       "save": "存之",
@@ -4246,6 +4250,7 @@
         "disableModel": "停此模型",
         "paymentRequired": "付费",
         "paymentUnlock": "付费解锁",
+        "upstreamApplicationRequired": "需申请",
         "enableModel": "启此模型",
         "capabilityGroupHint": "不见于模型之选；开关定相应功能可用此模型否",
         "accessWriteFailed": "禁用之设未能存，请再试",
@@ -10613,6 +10618,17 @@
         "switching": "易径",
         "cleaning": "清旧备"
       }
+    },
+    "databaseMigration": {
+      "title": "方升本机数据库",
+      "progressLabel": "本机数据库升级之进度",
+      "safetyHint": "升级前先自备份本机资料，请勿强行关闭 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 项",
+      "phase": {
+        "backingUp": "方备份本机数据库",
+        "migrating": "方升数据库结构",
+        "finalizing": "方清旧备份"
+      }
     }
   },
   "welcome": {
@@ -15166,6 +15182,15 @@
         "description": "订阅付费方案，或储值余资，即可用此模型。",
         "action": "览付费之法"
       },
+      "upstreamApplication": {
+        "badge": "需申请",
+        "unlock": "前往申请",
+        "title": "须先申请",
+        "description": "此供方须本人申请使用权限，管理员不能代办。申请获准，即可用之。",
+        "descriptionNoLink": "此供方须本人申请使用权限，管理员不能代办。请询管理员申请之法，获准即可用之。",
+        "action": "前往申请权限",
+        "dismiss": "知道了"
+      },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {
         "chatgpt": "订阅直连之 GPT 模型协议，暂不支持 SSH 远程会话",
@@ -15289,7 +15314,6 @@
         "recommendedConfig": "所荐之设",
         "customized": "已自择",
         "reset": "复所荐",
-        "fastTip": "Fast · 插队加速 · 耗用更多",
         "effortEndFast": "更疾",
         "effortEndSmart": "更慧",
         "railSameEngine": "仅 {{agent}}",
@@ -15315,7 +15339,6 @@
         "unavailableOn": "「{{device}}」之 {{provider}} 今不可用。"
       },
       "preparation": {
-        "pending": "下则消息",
         "preparing": "正备…",
         "failed": "切换未成",
         "usingPrevious": "此则用 {{actual}}，{{target}} 尚未备"
@@ -16360,6 +16383,7 @@
       "codexHelperUnavailable": "此差事已启用 cindy_helper，然今不可用；差事结果或无法回传。",
       "codexHelperUnverified": "未能核实此差事之 cindy_helper 是否可用；差事结果或无法回传。",
       "requestFormatError": "应用程序所发请求格式有谬，此答未能竟。",
+      "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
@@ -23887,6 +23911,10 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登录逾时，请重试。",
+    "pluginLoginBusy": "方登录，请俟其毕。",
+    "pluginLoginUnsupported": "法器不支持此登录之法。",
+    "pluginLoginInvalidSecret": "法器不能用此密钥，请核而重试。",
     "existing": {
       "menu": "更多添加方式",
       "connect": "连接已有登录…",

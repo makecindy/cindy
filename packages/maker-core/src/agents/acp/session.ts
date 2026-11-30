@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { Logger } from '../../interfaces/logger.js';
 import {
+  TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   type AgentDeps,
   type AgentSessionHandle,
@@ -120,6 +121,12 @@ import {
 import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
 
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
+
+function oversizedImagePrompt(): TurnDispatchRejectedError {
+  return new TurnDispatchRejectedError('Send fewer images at once or reduce their size and try again.', {
+    diagnostic: 'acp-image-prompt-too-large',
+  });
+}
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
 /** Matched by the host's no-active-turn handling, which then delivers the message as the next turn. */
 const NO_ACTIVE_TURN_TO_STEER = 'No active turn to steer';
@@ -226,6 +233,7 @@ export interface OpenAcpSessionOptions {
   /** How long a cancelled prompt may take to settle before Cindy ends the turn itself. */
   cancelGraceMs?: number;
   readFile?: (path: string) => Promise<Uint8Array>;
+  imagePromptByteLimit?: number;
   /**
    * Host text sent ahead of the first message of a newly created agent session (for example
    * collaboration role instructions). A resumed or
@@ -549,6 +557,7 @@ interface TurnGate {
 }
 
 interface QueuedPrompt {
+  admission?: { resolve(): void; reject(error: Error): void };
   blocks: AcpContentBlock[];
   gate: TurnGate | null;
   userMessageContent: UserMessage['content'];
@@ -611,27 +620,9 @@ const ACP_FILE_PATH_INPUT_KEYS = [
 ] as const;
 const ACP_MOVE_PATH_INPUT_KEYS = ['source', 'destination', 'from', 'to'] as const;
 
-interface AcpStructuredDiff {
+interface AcpCaptureTarget {
   path: string;
-  beforeExists: boolean;
-  beforeText: string;
-}
-
-function extractAcpStructuredDiffs(content: readonly unknown[] | undefined): AcpStructuredDiff[] {
-  if (!Array.isArray(content) || content.length === 0) return [];
-  const diffs: AcpStructuredDiff[] = [];
-  for (const entry of content) {
-    const item = asRecord(entry);
-    if (item.type !== 'diff') continue;
-    const targetPath = asNonEmptyString(item.path)?.trim();
-    if (!targetPath) continue;
-    if (typeof item.oldText === 'string') {
-      diffs.push({ path: targetPath, beforeExists: true, beforeText: item.oldText });
-    } else if (item.oldText === null) {
-      diffs.push({ path: targetPath, beforeExists: false, beforeText: '' });
-    }
-  }
-  return diffs;
+  created?: boolean;
 }
 
 function extractAcpToolTargetPaths(toolCall: AcpToolCallFields): string[] {
@@ -768,6 +759,7 @@ export class AcpSession {
   private readonly turnChangeCapture: TurnChangeCaptureHooks | undefined;
   private readonly logger: Logger | undefined;
   private readonly readImage: (path: string) => Promise<Uint8Array>;
+  private readonly imagePromptByteLimit?: number;
   private readonly expandSlashInvocation: ((text: string) => Promise<string | null>) | undefined;
   private readonly cancelGraceMs: number;
   private readonly onVendorOptionsChange: ((patch: Record<string, unknown>) => void) | undefined;
@@ -778,6 +770,8 @@ export class AcpSession {
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
   private readonly inFlightCaptures = new Map<string, Promise<void>>();
+  // ACP updates replace content and locations, but a tool can report files in separate batches.
+  private readonly targetsByTool = new Map<string, Map<string, AcpCaptureTarget>>();
   private readonly reliablePathsByTool = new Map<string, Set<string>>();
   private readonly capturedOpaqueTools = new Set<string>();
   private readonly pendingOpaqueTools = new Set<string>();
@@ -845,6 +839,7 @@ export class AcpSession {
 
   constructor(init: AcpSessionInit) {
     this.connection = init.connection;
+    this.imagePromptByteLimit = init.options.imagePromptByteLimit;
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
@@ -1085,12 +1080,19 @@ export class AcpSession {
       // Stop also discards messages that were still being prepared, like queued ones.
       if (generation !== this.stopGeneration) return;
       this.assertOrcaTools();
-      this.pendingPrompts.push({
+      const queued: QueuedPrompt = {
         blocks: prompt,
         gate,
         userMessageContent: message.content,
         ...(opts ? { sendOpts: opts } : {}),
-      });
+      };
+      if (this.imagePromptByteLimit !== undefined && prompt.some(block => block.type === 'image')) {
+        return new Promise<void>((resolve, reject) => {
+          this.pendingPrompts.push({ ...queued, admission: { resolve, reject } });
+          this.pump();
+        });
+      }
+      this.pendingPrompts.push(queued);
       this.pump();
     });
     this.sendChain = accepted.catch(() => {});
@@ -1130,6 +1132,13 @@ export class AcpSession {
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
+    const params = {
+      sessionId: this.id,
+      prompt,
+      // Without this an agent whose turn just ended starts a turn of its own, which Cindy does not track.
+      _meta: { steering: { idleBehavior: 'promptRequired' } },
+    };
+    if (prompt.some(block => block.type === 'image')) this.checkImagePromptSize(ACP_STEERING_METHOD, params);
     // Before the agent can act on the message; a steer that is not taken leaves the turn stricter, never looser.
     if (gate && turn.gate) turn.gate = mergeGates(turn.gate, gate);
     const prevIntent = this.currentAutoReviewIntent;
@@ -1151,12 +1160,7 @@ export class AcpSession {
     };
     let result: AcpRecord;
     try {
-      result = await this.connection.request(ACP_STEERING_METHOD, {
-        sessionId: this.id,
-        prompt,
-        // Without this an agent whose turn just ended starts a turn of its own, which Cindy does not track.
-        _meta: { steering: { idleBehavior: 'promptRequired' } },
-      }, {
+      result = await this.connection.request(ACP_STEERING_METHOD, params, {
         onResult: (reply) => {
           // Finish the old segment before the decoder handles any following update.
           if (reply.outcome === 'injected' && this.turn === turn) this.emit(this.translator.flushPending());
@@ -1198,7 +1202,7 @@ export class AcpSession {
 
   async abort(): Promise<void> {
     this.stopGeneration += 1;
-    this.pendingPrompts.length = 0;
+    this.discardPendingPrompts();
     this.autoReviewDecisionCache.clear();
     const turn = this.turn;
     if (!turn) {
@@ -1716,6 +1720,18 @@ export class AcpSession {
     throw methodNotFound(method);
   }
 
+  private discardPendingPrompts(): void {
+    for (const prompt of this.pendingPrompts.splice(0)) {
+      prompt.admission?.reject(new TurnDispatchRejectedError('Queued image message was not sent.'));
+    }
+  }
+
+  private checkImagePromptSize(method: string, params: AcpRecord): void {
+    if (this.imagePromptByteLimit !== undefined && this.connection.nextRequestBytes(method, params) > this.imagePromptByteLimit) {
+      throw oversizedImagePrompt();
+    }
+  }
+
   private pump(): void {
     if (this.turn || this.ended || this.closing) return;
     let next: QueuedPrompt | undefined;
@@ -1724,6 +1740,10 @@ export class AcpSession {
         this.assertOrcaTools();
         break;
       } catch (err) {
+        if (next.admission) {
+          next.admission.reject(err instanceof Error ? err : new Error(String(err)));
+          continue;
+        }
         this.queue.push({ type: 'error', data: {
           message: (err instanceof Error ? err.message : String(err)) + (err instanceof AcpRequiredMcpUnavailableError ? ' The message was not sent.' : ''),
           isTerminal: true,
@@ -1732,10 +1752,6 @@ export class AcpSession {
       }
     }
     if (!next) return;
-    // Output produced between turns (autonomous agent work) is closed off as background.
-    this.emit(this.translator.flushPending());
-    this.clearBackgroundSegmentClose();
-    this.clearOpenToolCap();
     const turn: ActiveTurn = {
       token: ++this.turnSeq,
       usageReceipts: [],
@@ -1745,11 +1761,6 @@ export class AcpSession {
       cancelTimer: null,
       gate: next.gate,
     };
-    this.turn = turn;
-    this.resetTurnChangeCaptureState();
-    this.backgroundPermission = null;
-    this.usage = { ...this.usage, tokenUsage: 0 };
-    this.emit([{ type: 'status', data: { status: 'running', ...this.usage, isRunning: true } }]);
     const firstText = next.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
     const ordinary = !isLeadingSlashCommand(firstText);
     const roleBriefing = ordinary ? this.readRoleBriefing?.() : undefined;
@@ -1784,6 +1795,25 @@ export class AcpSession {
         ...(next.gate || this.reviewMode ? { scope: ACP_PERMISSION_GATE_SCOPE } : {}),
       } };
     }
+    if (next.admission) {
+      try {
+        this.checkImagePromptSize('session/prompt', params);
+      } catch (error) {
+        next.admission.reject(error instanceof Error ? error : new Error(String(error)));
+        this.pump();
+        return;
+      }
+      next.admission.resolve();
+    }
+    // Only an admitted turn supersedes ongoing background work.
+    this.emit(this.translator.flushPending());
+    this.clearBackgroundSegmentClose();
+    this.clearOpenToolCap();
+    this.turn = turn;
+    this.resetTurnChangeCaptureState();
+    this.backgroundPermission = null;
+    this.usage = { ...this.usage, tokenUsage: 0 };
+    this.emit([{ type: 'status', data: { status: 'running', ...this.usage, isRunning: true } }]);
     const nextAuthority = this.autoReviewContextForPolicy(next.gate?.policy);
     this.setAutoReviewIntent(
       appendAutoReviewUserIntent(
@@ -2450,6 +2480,7 @@ export class AcpSession {
 
   private resetTurnChangeCaptureState(): void {
     this.inFlightCaptures.clear();
+    this.targetsByTool.clear();
     this.reliablePathsByTool.clear();
     this.capturedOpaqueTools.clear();
     this.pendingOpaqueTools.clear();
@@ -2479,22 +2510,21 @@ export class AcpSession {
 
   private notePermissionRejected(toolCallId: string): void {
     if (this.reliablePathsByTool.has(toolCallId) || this.capturedOpaqueTools.has(toolCallId)) return;
+    this.targetsByTool.delete(toolCallId);
     this.rejectedTools.add(toolCallId);
     this.pendingOpaqueTools.delete(toolCallId);
   }
 
-  private isToolReliablyCovered(toolCall: AcpToolCallFields): boolean {
-    const reliable = this.reliablePathsByTool.get(toolCall.toolCallId);
-    if (!reliable || reliable.size === 0) return false;
-    const paths = extractAcpToolTargetPaths(toolCall);
-    return paths.every((targetPath) => reliable.has(this.normalizeCapturePath(targetPath)));
+  private isToolReliablyCovered(toolCallId: string, targets: ReadonlyMap<string, unknown>): boolean {
+    const reliable = this.reliablePathsByTool.get(toolCallId);
+    return targets.size > 0 && !!reliable && [...targets.keys()].every(path => reliable.has(path));
   }
 
-  private startDiffPreimageCapture(toolCallId: string, diff: AcpStructuredDiff): Promise<void> | null {
+  private startCreationCapture(toolCallId: string, targetPath: string): Promise<void> | null {
     const turn = this.turn;
     const capture = this.turnChangeCapture;
     if (!turn || !capture?.recordKnownFilePreimage) return null;
-    const norm = this.normalizeCapturePath(diff.path);
+    const norm = this.normalizeCapturePath(targetPath);
     const key = this.captureKey(toolCallId, norm);
     const existing = this.inFlightCaptures.get(key);
     if (existing) return existing;
@@ -2512,9 +2542,9 @@ export class AcpSession {
         sessionId: this.captureSessionId,
         provider: 'acp',
         cwd: this.cwd,
-        targetPath: diff.path,
-        beforeExists: diff.beforeExists,
-        beforeText: diff.beforeText,
+        targetPath,
+        beforeExists: false,
+        beforeText: '',
       });
     } catch (error) {
       raw = Promise.reject(error);
@@ -2593,35 +2623,59 @@ export class AcpSession {
       this.markToolOpaque(toolCall.toolCallId);
       return;
     }
-    const diffs = extractAcpStructuredDiffs(toolCall.content);
     const isMutation = kind !== undefined && ACP_FILE_MUTATION_KINDS.has(kind);
-    if (!isMutation && diffs.length === 0) return;
-    for (const diff of diffs) {
-      const task = this.startDiffPreimageCapture(toolCall.toolCallId, diff);
-      if (task) {
-        await task;
-      } else {
-        await this.startPermissionPathCapture(toolCall.toolCallId, diff.path);
-      }
-    }
-    const paths = isMutation ? extractAcpToolTargetPaths(toolCall) : [];
-    for (const targetPath of paths) {
-      await this.startPermissionPathCapture(toolCall.toolCallId, targetPath);
+    const current = this.captureTargetsInMessage(toolCall);
+    const targets = this.rememberCaptureTargets(toolCall.toolCallId, current);
+    if (!isMutation && !targets.size) return;
+    // Only snapshot paths in the tool call being authorized. A path seen solely
+    // in an earlier update may already have been edited before this pause.
+    for (const target of current) {
+      await this.startPermissionPathCapture(toolCall.toolCallId, target.path);
     }
     if (this.turn?.token !== turnToken) return;
-    if (isMutation && !this.isToolReliablyCovered(toolCall)) {
+    if (isMutation && !this.isToolReliablyCovered(toolCall.toolCallId, targets)) {
       this.pendingOpaqueTools.add(toolCall.toolCallId);
     } else {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
     }
   }
 
+  private captureTargetsInMessage(toolCall: AcpToolCallFields): AcpCaptureTarget[] {
+    const targets: AcpCaptureTarget[] = toolCall.kind && ACP_FILE_MUTATION_KINDS.has(toolCall.kind)
+      ? extractAcpToolTargetPaths(toolCall).map(path => ({ path }))
+      : [];
+    for (const entry of toolCall.content ?? []) {
+      const item = asRecord(entry);
+      if (item.type !== 'diff') continue;
+      const path = asNonEmptyString(item.path)?.trim();
+      if (path) targets.push({ path, created: item.oldText === null });
+    }
+    return targets;
+  }
+
+  private rememberCaptureTargets(toolCallId: string, current: AcpCaptureTarget[]) {
+    const targets = this.targetsByTool.get(toolCallId) ?? new Map<string, AcpCaptureTarget>();
+    for (const target of current) {
+      const key = this.normalizeCapturePath(target.path);
+      const previous = targets.get(key);
+      // A path alone adds no evidence about prior existence. Conflicting diffs
+      // cannot prove absence, so only consistently declared creations qualify.
+      if (!previous || (target.created !== undefined && previous.created !== false)) {
+        targets.set(key, target);
+      }
+    }
+    if (targets.size) this.targetsByTool.set(toolCallId, targets);
+    return targets;
+  }
+
   private captureFromToolCallUpdate(toolCall: AcpToolCallFields): void {
     if (!this.turn || !this.turnChangeCapture) return;
     if (this.rejectedTools.has(toolCall.toolCallId)) return;
-    const diffs = extractAcpStructuredDiffs(toolCall.content);
-    for (const diff of diffs) {
-      void this.startDiffPreimageCapture(toolCall.toolCallId, diff);
+    const targets = this.rememberCaptureTargets(toolCall.toolCallId, this.captureTargetsInMessage(toolCall));
+    if (toolCall.status === 'completed') {
+      for (const target of targets.values()) {
+        if (target.created) void this.startCreationCapture(toolCall.toolCallId, target.path);
+      }
     }
     const kind = toolCall.kind;
     if (kind === 'execute') {
@@ -2632,12 +2686,9 @@ export class AcpSession {
       }
       return;
     }
-    if (!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) return;
-    // Never read from disk on un-paused notifications: under bypassPermissions or after
-    // a pathless permission approval, the agent may already have mutated the file before
-    // this notification arrives. Only pre-permission snapshots and exact structured diffs
-    // count as reliable preimages; any remaining path or pathless write stays opaque.
-    if (this.isToolReliablyCovered(toolCall)) {
+    if ((!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) && !targets.size) return;
+    // A path alone cannot establish a baseline once execution has started.
+    if (this.isToolReliablyCovered(toolCall.toolCallId, targets)) {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
     } else if (toolCall.status === 'completed' || toolCall.status === 'failed') {
       this.markToolOpaque(toolCall.toolCallId);
@@ -2754,10 +2805,13 @@ export class AcpSession {
     // Only the message's opening text can be a slash invocation: its first text block, the same text
     // the host keeps its notes off (desktop `shouldPrependMobileClientPromptNote`).
     const opening = message.content.findIndex((block) => block.type === 'text');
+    let remainingImageBytes = this.imagePromptByteLimit;
     for (const [index, block] of message.content.entries()) {
-      blocks.push(index === opening && block.type === 'text'
+      const converted: AcpContentBlock = index === opening && block.type === 'text'
         ? { type: 'text', text: await this.expandText(block.text) }
-        : await this.toContentBlock(block));
+        : await this.toContentBlock(block, remainingImageBytes);
+      if (converted.type === 'image' && remainingImageBytes !== undefined) remainingImageBytes -= converted.data.length;
+      blocks.push(converted);
     }
     return blocks;
   }
@@ -2767,7 +2821,7 @@ export class AcpSession {
     return (await this.expandSlashInvocation(text)) ?? text;
   }
 
-  private async toContentBlock(block: UserContentBlock): Promise<AcpContentBlock> {
+  private async toContentBlock(block: UserContentBlock, remainingImageBytes?: number): Promise<AcpContentBlock> {
     switch (block.type) {
       case 'text':
         return { type: 'text', text: block.text };
@@ -2775,7 +2829,10 @@ export class AcpSession {
         const mimeType = block.mimeType ?? IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()];
         if (this.initializeResult.agentCapabilities.promptCapabilities.image && mimeType) {
           const bytes = await this.readImage(block.path);
-          return { type: 'image', data: Buffer.from(bytes).toString('base64'), mimeType };
+          if (remainingImageBytes !== undefined && 4 * Math.ceil(bytes.byteLength / 3) > remainingImageBytes) {
+            throw oversizedImagePrompt();
+          }
+          return { type: 'image', data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), mimeType };
         }
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(mimeType ? { mimeType } : {}) };
       }
@@ -2791,7 +2848,7 @@ export class AcpSession {
     if (info.reason !== 'closed-by-client') {
       this.logger?.warn('acp: agent connection ended', { reason: info.reason, ...(info.detail ? { detail: info.detail } : {}) });
     }
-    this.pendingPrompts.length = 0;
+    this.discardPendingPrompts();
     const turn = this.turn;
     if (turn) {
       this.finishTurn(turn.token, info.reason === 'closed-by-client'
@@ -2823,7 +2880,7 @@ export class AcpSession {
   }
 
   private async doClose(): Promise<void> {
-    this.pendingPrompts.length = 0;
+    this.discardPendingPrompts();
     await this.abort();
     if (this.initializeResult.agentCapabilities.sessionCapabilities.close && !this.connection.closed) {
       try {

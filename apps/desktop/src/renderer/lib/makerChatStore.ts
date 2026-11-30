@@ -597,6 +597,7 @@ export interface ChatMessage {
   isPendingPersist?: boolean;
   /** Renderer-only position; DB acknowledgement does not yet transfer ownership to history. */
   localSendPrecedingClientIds?: readonly string[];
+  awaitingPrecedingAssistantIds?: readonly string[];
   /**
    * 意识拦截(订阅槽①):本条用户消息被某意识钩子拦下(未入库、未起 turn)。
    * 气泡照常显示(未发出),其下渲一条 error 红条,内容 = 意识返回的文本
@@ -13475,6 +13476,7 @@ function createRemoteHistoryView(sessionId: string) {
       let messages = confirmRemoteUsers(
         mergeMessages(borrowed, rawMessages, { addOnly: true }),
         new Set(available.filter((message) => message.role === 'user').map((message) => message.clientId)),
+        new Set(available.map(message => message.clientId)),
       );
       if (!snapshot.stale && !snapshot.error) {
         const availableIds = new Set(available.map(row => row.clientId));
@@ -19643,10 +19645,11 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
  * Called on session delete/archive. Does NOT clear in-memory chat state
  * (the caller navigates away or refreshes the session list).
  */
-function closeSessionQuery(sessionId: string): void {
+function closeSessionQuery(sessionId: string, origin?: string | null): void {
   if (!sessionId) return;
-  makerApiFor(sessionId)
-    .closeSession(sessionId)
+  const maker = origin === undefined ? makerApiFor(sessionId)
+    : origin ? makerApiForDevice(origin) : window.electronAPI.maker;
+  maker.closeSession(sessionId)
     .catch((err) => log.warn('maker.closeSession failed:', err));
 }
 
