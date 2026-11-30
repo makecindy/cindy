@@ -91,7 +91,8 @@ import {
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop';
 import { isDeepLinkProviderConnectId } from '../shared/deepLinkSchemes';
-import { isLocalPluginSnapshotId, isValidPluginResourceId } from '@cindy/plugin-protocol';
+import { GHOST_HARNESS_ID_RE, isLocalPluginSnapshotId, isValidPluginResourceId } from '@cindy/plugin-protocol';
+import { isPluginInstanceKey } from '../shared/pluginIdentity';
 import {
   parseProjectOrderSnapshot,
   SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
@@ -4606,6 +4607,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
         | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+        | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' },
     ) => void,
   ): (() => void) =>
@@ -4614,6 +4616,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const p = payload as {
         type?: unknown;
         target?: unknown;
+        engineKey?: unknown;
         id?: unknown;
         workingDir?: unknown;
         filePath?: unknown;
@@ -4669,6 +4672,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       } else if (p.type === 'settings-navigation') {
         const target = parseSettingsNavigationTarget(p.target);
         if (target) callback({ type: 'settings-navigation', target });
+      } else if (p.type === 'plugin-engine-settings' && typeof p.engineKey === 'string') {
+        // 主进程已从当前插件引擎注册表取出 `<pluginInstance>:<harnessId>`;preload 按纵深防御复核形态并丢弃未知字段。
+        const separator = p.engineKey.indexOf(':');
+        if (
+          separator > 0 &&
+          isPluginInstanceKey(p.engineKey.slice(0, separator)) &&
+          GHOST_HARNESS_ID_RE.test(p.engineKey.slice(separator + 1))
+        ) {
+          callback({ type: 'plugin-engine-settings', engineKey: p.engineKey });
+        }
       } else if (p.type === 'settings' && (p.tab === 'voice-input' || p.tab === 'providers' || p.tab === 'remote-control' || p.tab === 'builtin-tools' || p.tab === 'im-bot')) {
         // connect 只对 providers 页有意义;主进程已做 id 白名单,这里按纵深防御
         // 原样复用同一规则。字段存在但不合法时丢弃整个 payload,不降级成半执行。
@@ -4744,6 +4757,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
     | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+    | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' }
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),

@@ -10,7 +10,7 @@
 
 import { cleanup, fireEvent, act, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsSearchNavigationContext } from '../components/settings/SettingsSearchNavigation';
@@ -1874,6 +1874,58 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
       expect(openedEngine()).toBeNull();
       await act(async () => deliver([dsh, agy]));
       await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+      expect(within(openedEngine()!).getByText('Antigravity')).toBeTruthy();
+    } finally {
+      cleanup();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：ProvidersSection 在「添加供应商」向导弹窗已打开时收到 ?pluginEngine=<key> 导航，收起向导并展示目标插件引擎详情。
+   * - Bug／规则依据：OfficialModelPluginStep 内嵌插件设置页点击「在模型供应商里管理」会原位导航到 ?tab=providers&pluginEngine=<key>，未收起 wizard 会让弹窗继续遮挡目标详情。
+   * - 现有覆盖缺口：上方用例均从空白页进入，未覆盖向导或跨机分享管理子页已打开时的同页跳转。
+   * - 最小失败输入：先通过 ?tab=providers&wizard=1 打开向导，再导航到 ?tab=providers&pluginEngine=_root__cindy-antigravity-acp%3Aagy，wizard-stub 仍挂载在页面上。
+   * - tier：unit（jsdom + 真实 ProvidersSection）。
+   * - 实测耗时：20.32s（整文件 93 条 jsdom 用例启动与页面图导入占大头；新增单条约 0.23s）。
+   */
+  it('closes an open Add Provider wizard when navigating to a plugin engine from its setup step', async () => {
+    const rootAgy = engine('_root__cindy-antigravity-acp:agy', 'Antigravity');
+    providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+    serveEngines(async () => [rootAgy]);
+    function NavigateButton() {
+      const navigate = useNavigate();
+      return (
+        <button
+          type="button"
+          onClick={() => navigate('/settings?tab=providers&pluginEngine=_root__cindy-antigravity-acp%3Aagy')}
+        >
+          open-agy-engine
+        </button>
+      );
+    }
+    try {
+      render(
+        <MemoryRouter initialEntries={['/settings?tab=providers&wizard=1']}>
+          <Routes>
+            <Route
+              path="/settings"
+              element={
+                <>
+                  <ProvidersSection />
+                  <NavigateButton />
+                  <SearchProbe />
+                </>
+              }
+            />
+          </Routes>
+        </MemoryRouter>,
+      );
+      expect(await screen.findByTestId('wizard-stub')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'open-agy-engine' }));
+      await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+      expect(screen.queryByTestId('wizard-stub')).toBeNull();
       expect(within(openedEngine()!).getByText('Antigravity')).toBeTruthy();
     } finally {
       cleanup();

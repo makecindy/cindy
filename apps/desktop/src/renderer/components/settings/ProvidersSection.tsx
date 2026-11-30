@@ -3223,7 +3223,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
     pluginEngineWaitRef.current = null;
     if (!userMoved && pluginEngines.some((engine) => engine.key === target)) {
+      setWizard(null);
       setShareManageProviderId(null);
+      setShareManageRemote(null);
+      setShareManageRemoteEngine(null);
       setFocusedModel(null);
       selectEngine(target);
     }
