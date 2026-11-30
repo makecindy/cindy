@@ -13356,15 +13356,28 @@ describe('automatic LAN connection through platform bridges', () => {
   it('does not let provider-share catalog traffic pin or wake direct slots against an active remote-agent guest', async () => {
     vi.useFakeTimers();
     const relay = new MemoryRelay(true), rtc = new MemoryDirectRuntime();
-    const host = makeRelayClient(relay, 'a-host', undefined, { directRuntime: rtc.createRuntime({ maxPeers: 1 }) });
-    const catalogGuest = makeRelayClient(relay, 'b-catalog', undefined, { directRuntime: rtc.createRuntime() });
-    const activeGuest = makeRelayClient(relay, 'c-active', undefined, { directRuntime: rtc.createRuntime() });
-    const catalogHostPeer = providerShareHostPeer('share-1', 'a-host');
-    const activeHostPeer = providerShareHostPeer('share-2', 'a-host');
-    const catalogGuestPeer = providerShareGuestPeer('share-1', 'member', 'b-catalog');
-    const activeGuestPeer = providerShareGuestPeer('share-2', 'member', 'c-active');
+    const host = makeRelayClient(relay, 'm-host', undefined, { directRuntime: rtc.createRuntime({ maxPeers: 1 }) });
+    // 'a-catalog' < 'm-host' so catalogGuest is the WebRTC offerer and would immediately
+    // re-negotiate on any false activity() (including a late reply after invoke timeout).
+    const catalogGuest = makeRelayClient(relay, 'a-catalog', undefined, { directRuntime: rtc.createRuntime() });
+    const activeGuest = makeRelayClient(relay, 'z-active', undefined, { directRuntime: rtc.createRuntime() });
+    const catalogHostPeer = providerShareHostPeer('share-1', 'm-host');
+    const activeHostPeer = providerShareHostPeer('share-2', 'm-host');
+    const catalogGuestPeer = providerShareGuestPeer('share-1', 'member', 'a-catalog');
+    const activeGuestPeer = providerShareGuestPeer('share-2', 'member', 'z-active');
     const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
-    const off = wireDirectHost(host, 'ok');
+    let holdCatalogReply = false;
+    let delayedReply: (() => void) | null = null;
+    const off = host.onFrame(env => {
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') {
+        if (holdCatalogReply && env.src === catalogGuestPeer) {
+          delayedReply = () => host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'late-ok' });
+          return;
+        }
+        host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'ok' });
+      }
+    });
     try {
       for (const client of [host, catalogGuest, activeGuest]) client.start();
       await pump();
@@ -13397,7 +13410,7 @@ describe('automatic LAN connection through platform bridges', () => {
       expect(host.getPeerPath(catalogGuestPeer)).toBe('relay');
 
       // Subsequent catalog refreshes from catalogGuest stay on relay and do not disturb activeGuest.
-      const relayedBefore = reliableKinds(relay.deliveredTo.get('a-host'), 'invoke', activeGuestPeer);
+      const relayedBefore = reliableKinds(relay.deliveredTo.get('m-host'), 'invoke', activeGuestPeer);
       const listAfter = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] });
       const pollAfter = activeGuest.invoke(activeHostPeer, { channel: 'maker:remote-agent:v1', args: [{ op: 'poll' }] });
       await pump();
@@ -13405,7 +13418,23 @@ describe('automatic LAN connection through platform bridges', () => {
       await expect(pollAfter).resolves.toEqual({ ok: true, result: 'ok' });
       expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
       expect(activeGuest.getPeerPath(activeHostPeer)).toBe('direct');
-      expect(reliableKinds(relay.deliveredTo.get('a-host'), 'invoke', activeGuestPeer)).toBe(relayedBefore);
+      expect(reliableKinds(relay.deliveredTo.get('m-host'), 'invoke', activeGuestPeer)).toBe(relayedBefore);
+
+      // Even after activeGuest leaves (freeing the host slot), a late reply to a timed-out
+      // catalog invoke must NOT wake catalogGuest's retired WebRTC direct path.
+      activeGuest.closeLink(activeHostPeer, 'user');
+      await pump();
+      holdCatalogReply = true;
+      const timedOut = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] }, 500);
+      const timedOutRejection = expect(timedOut).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      await pump();
+      await vi.advanceTimersByTimeAsync(500);
+      await timedOutRejection;
+      expect(delayedReply).not.toBeNull();
+      delayedReply!();
+      await pump();
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('relay');
     } finally {
       off(); for (const client of [host, catalogGuest, activeGuest]) client.stop(); vi.useRealTimers();
     }

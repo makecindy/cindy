@@ -1596,6 +1596,7 @@ export class DeviceLinkClient {
     this.invokeDeltaBases.clear();
     this.inboundInvokeTransfer.clear();
     this.inboundInvokeChannels.clear();
+    this.outboundLightweightShareInvokes.clear();
     this.inboundInvokeDeadlines.clear();
     this.retiredReadInvokes.clear();
     this.clearSystemSuspendHold();
@@ -2894,6 +2895,15 @@ export class DeviceLinkClient {
         pendingRequest.firstWrittenMonotonicAt = () => firstWriteAt;
       }
       this.pending.set(id, pendingRequest);
+      if (
+        env.kind === 'invoke'
+        && env.dst
+        && isProviderSharePeer(env.dst)
+        && invokePayload
+        && SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(invokePayload.channel)
+      ) {
+        this.rememberOutboundLightweightShareInvoke(env.dst, id);
+      }
       lifecycle?.onCreatedControls?.({
         cancel: () => {
           if (this.pending.get(id) === pendingRequest) expire();
@@ -4493,8 +4503,19 @@ export class DeviceLinkClient {
   private readonly invokeDeltaBases = new InvokeDeltaBases();
   /** Channel of each recent inbound invoke, so a queued reply can be labelled. Diagnostics only. */
   private readonly inboundInvokeChannels = new Map<string, string>();
+  /** Bounded IDs of recent outbound lightweight provider-share invokes, so late replies after timeout stay classified. */
+  private readonly outboundLightweightShareInvokes = new Set<string>();
   /** Monotonic expiry ceiling for recent inbound read-only invokes, bounded alongside inboundInvokeChannels. */
   private readonly inboundInvokeDeadlines = new Map<string, number>();
+
+  private rememberOutboundLightweightShareInvoke(dst: string, id: string): void {
+    const key = `${dst}\u0000${id}`;
+    this.outboundLightweightShareInvokes.delete(key);
+    this.outboundLightweightShareInvokes.add(key);
+    while (this.outboundLightweightShareInvokes.size > 512) {
+      this.outboundLightweightShareInvokes.delete(this.outboundLightweightShareInvokes.values().next().value!);
+    }
+  }
   private readonly backlogWarnings = new BacklogWarnLimiter();
   private readonly pushDecodeWarnings = new BacklogWarnLimiter();
   /** transport-ack-v2 的延后 ACK 定时器及其 stream；连接停止时一并清掉，stream 也复位。 */
@@ -4785,8 +4806,9 @@ export class DeviceLinkClient {
       return typeof channel !== 'string' || !SHARE_LIGHTWEIGHT_PUSH_CHANNELS.has(channel);
     }
     if (env.kind === 'invoke-result') {
-      const channel = knownChannel
-        ?? (env.id ? this.inboundInvokeChannels.get(`${peerId}\u0000${env.id}`) : undefined);
+      const key = env.id ? `${peerId}\u0000${env.id}` : undefined;
+      if (key && this.outboundLightweightShareInvokes.has(key)) return false;
+      const channel = knownChannel ?? (key ? this.inboundInvokeChannels.get(key) : undefined);
       return typeof channel !== 'string' || !SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(channel);
     }
     return true;
