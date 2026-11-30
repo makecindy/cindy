@@ -158,6 +158,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
     if (runtime.failAfterCommit) throw new Error('post-commit step failed');
     return installed;
   },
+  hasAdditionalGhostActivity: vi.fn(() => false),
   hasPendingGhostCalls: vi.fn(() => runtime.pendingCalls),
   hasRunningGhostErrand: vi.fn(() => runtime.runningErrand),
   hasRunningGhostCindyWork: vi.fn(() => runtime.cindyWork),
@@ -2442,7 +2443,9 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     const keyId = await currentSourceKeyId();
     // Installed from source A (same key), which the same configuration no longer fetches from.
     const { h, pluginId } = await installedAlphaWithUpdate({
-      binding: (sourceKey, rawManifestSha256) => ({ sourceId: 'AAAAAAAAAAAAAAAAAAAAAA', sourceKey, rawManifestSha256, keyId }),
+      binding: (sourceKey, rawManifestSha256) => ({
+        sourceId: 'AAAAAAAAAAAAAAAAAAAAAA', sourceKey, rawManifestSha256, keyId, approval: APPROVED_INSTALL_TOKEN,
+      }),
     });
 
     // Background: B's higher version without new permissions is not installed; the item waits for the user.
@@ -2482,8 +2485,9 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     ['an installation recorded before source ids', { source: 'git-market' as const }],
     ['a binding made with an earlier key', {
       source: 'git-market' as const,
-      binding: (sourceKey: string, rawManifestSha256: string) =>
-        ({ sourceId: 'AAAAAAAAAAAAAAAAAAAAAA', sourceKey, rawManifestSha256, keyId: 'oldKeyOldKey' }),
+      binding: (sourceKey: string, rawManifestSha256: string) => ({
+        sourceId: 'AAAAAAAAAAAAAAAAAAAAAA', sourceKey, rawManifestSha256, keyId: 'oldKeyOldKey', approval: APPROVED_INSTALL_TOKEN,
+      }),
     }],
     ['the same source', { source: 'local-market' as const, binding: 'current' as const }],
   ])('updates %s in the background and keeps its data', async (_label, input) => {
@@ -2494,7 +2498,9 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
       ...('binding' in input
         ? {
             binding: input.binding === 'current'
-              ? (sourceKey: string, rawManifestSha256: string) => ({ sourceId: currentSourceId, sourceKey, rawManifestSha256, keyId })
+              ? (sourceKey: string, rawManifestSha256: string) => ({
+                  sourceId: currentSourceId, sourceKey, rawManifestSha256, keyId, approval: APPROVED_INSTALL_TOKEN,
+                })
               : input.binding,
           }
         : {}),
@@ -2545,6 +2551,104 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     delete legacy.sourceIdBinding;
     h.ledger.upsertInstallation(legacy);
     expect((await h.service.detail(pluginId)).installedSourceId).toBe(detail.sourceIdentity?.sourceId);
+  });
+
+  /* 测试价值（PR #12731 复审 6117034564 P2-2：市场详情与换源判断必须核对 sourceIdBinding.approval 与当前回执一致）
+   * - 生产入口与可观察结果：PluginMarketService.detail / snapshot / install（含确认前与提交锁内 beforeCommitInLock），
+   *   验证 installedSourceId、updateRequiresConsent 与 sourceChanged。
+   * - 缺口：同清单原位更新但账本写入失败时，rawManifestSha256 不变、批准修订已轮换；先前 installedSourceIdOf 未核对
+   *   approval，导致 detail 继续投影上一安装的 installedSourceId，且换源判断拿旧证明误判同源或换源。
+   * - 最小失败输入：相同 ghost.json 字节但当前实例 approval 修订与账本 sourceIdBinding.approval 不一致；
+   *   对照已对齐回执与无 sourceIdBinding 的旧账本记录。
+   * - tier：unit（临时目录，本地/Git 记录字段模拟，无外网）。
+   */
+  it('ignores stale sourceIdBinding in market detail and source-switch checks when approval revision mismatches under the same manifest', async () => {
+    const keyId = await currentSourceKeyId();
+    const { h, pluginId } = await installedAlphaWithUpdate({
+      source: 'git-market',
+      binding: (sourceKey, rawManifestSha256) => ({
+        sourceId: 'AAAAAAAAAAAAAAAAAAAAAA',
+        sourceKey,
+        rawManifestSha256,
+        keyId,
+        approval: APPROVED_INSTALL_TOKEN,
+      }),
+    });
+
+    // 1. Aligned approval contrast: detail projects installedSourceId and flags source switch.
+    const alignedDetail = await h.service.detail(pluginId);
+    expect(alignedDetail).toMatchObject({
+      installState: 'update-available',
+      installedSourceId: 'AAAAAAAAAAAAAAAAAAAAAA',
+      updateRequiresConsent: true,
+    });
+    const candidateSourceId = alignedDetail.sourceIdentity!.sourceId;
+
+    // 2. Same manifest bytes, but committed approval revision rotated (ledger write failed window):
+    // neither detail nor pre-consent / in-lock source-switch checks may trust the stale sourceIdBinding.
+    const rotatedApproval = { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000002' };
+    const rotatedToken = ghostInstallApprovalToken(rotatedApproval);
+    runtime.ghosts = [{ ...runtime.ghosts[0]!, approval: rotatedApproval }];
+
+    const mismatchedDiffSourceDetail = await h.service.detail(pluginId);
+    expect(mismatchedDiffSourceDetail).toMatchObject({ installState: 'update-available' });
+    expect(mismatchedDiffSourceDetail).not.toHaveProperty('installedSourceId');
+    expect(mismatchedDiffSourceDetail).not.toHaveProperty('updateRequiresConsent');
+
+    // Even when the stale binding happens to match the candidate's sourceId, mismatched approval must not project it.
+    const recordBefore = h.ledger.installationForGhost('alpha')!;
+    h.ledger.upsertInstallation({
+      ...recordBefore,
+      sourceIdBinding: { ...recordBefore.sourceIdBinding!, sourceId: candidateSourceId },
+    });
+    expect(await h.service.detail(pluginId)).not.toHaveProperty('installedSourceId');
+
+    // Missing approval on sourceIdBinding is also rejected (never projects stale source).
+    const bindingWithoutApproval = { ...recordBefore.sourceIdBinding! };
+    delete bindingWithoutApproval.approval;
+    h.ledger.upsertInstallation({ ...recordBefore, sourceIdBinding: bindingWithoutApproval });
+    expect(await h.service.detail(pluginId)).not.toHaveProperty('installedSourceId');
+
+    // Restore mismatched different-source binding and verify pre-consent + in-lock beforeCommitInLock
+    // do not treat the stale binding as a confirmed source switch.
+    h.ledger.upsertInstallation(recordBefore);
+    runtime.install.mockImplementation(async (_filePath: string, options: { beforeCommitInLock?: () => void }) => {
+      options.beforeCommitInLock?.();
+      const upgraded = {
+        ...installedGhost(path.dirname(runtime.ghosts[0]!.dir), 'alpha', '2.0.0'),
+        approval: { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000003' },
+      };
+      runtime.ghosts = [upgraded];
+      return upgraded;
+    });
+    const prompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => true);
+    await h.service.install(
+      pluginId,
+      {
+        expectedReleaseId: mismatchedDiffSourceDetail.releaseId,
+        expectedManifest: mismatchedDiffSourceDetail.manifest,
+        expectedInstalledApproval: rotatedToken,
+      },
+      { consent: { prompt, initiator: 'user' } },
+    );
+    expect(runtime.install).toHaveBeenCalledTimes(1);
+    expect(runtime.install.mock.calls[0]?.[1]).not.toHaveProperty('sourceChanged');
+    expect(prompt).not.toHaveBeenCalled();
+
+    // After the update commits and rewrites the ledger with the new approval, detail projects the aligned sourceId.
+    const afterUpdateDetail = await h.service.detail(pluginId);
+    expect(afterUpdateDetail).toMatchObject({ installState: 'installed', installedSourceId: candidateSourceId });
+
+    // 3. Legacy pre-sourceIdBinding ledger contrast: omitting sourceIdBinding still preserves legacy behavior
+    // (git-market -> no installedSourceId, local-market -> recomputed from sourceKey).
+    const latestRecord = h.ledger.installationForGhost('alpha')!;
+    const legacyGit = { ...latestRecord, source: 'git-market' as const };
+    delete legacyGit.sourceIdBinding;
+    h.ledger.upsertInstallation(legacyGit);
+    expect(await h.service.detail(pluginId)).not.toHaveProperty('installedSourceId');
+
+    h.ledger.upsertInstallation({ ...legacyGit, source: 'local-market' });
+    expect((await h.service.detail(pluginId)).installedSourceId).toBe(candidateSourceId);
   });
 
   it('rejects the install when the source vanishes before the commit point', async () => {

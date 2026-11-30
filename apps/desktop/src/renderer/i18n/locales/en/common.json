@@ -4292,6 +4292,7 @@
         "disableModel": "Disable This Model",
         "paymentRequired": "Paid",
         "paymentUnlock": "Pay to unlock",
+        "upstreamApplicationRequired": "Access needed",
         "enableModel": "Enable This Model",
         "capabilityGroupHint": "Not shown in the model picker. The switch decides whether the relevant feature can use the model.",
         "accessWriteFailed": "Couldn’t save the change. Try again.",
@@ -4757,6 +4758,7 @@
         "source": "Provided by a plugin",
         "declaredName": "Name in the plugin: {{name}}",
         "note": "This provider comes from an installed plugin and runs tasks on the plugin’s own engine. Sign-in and connection are managed in the plugin. If you turn off or uninstall the plugin, it disappears from this list.",
+        "noteAccounts": "This provider comes from an installed plugin and runs tasks on the plugin’s own engine. Sign in and manage its accounts under Subscription accounts below. If you turn off or uninstall the plugin, it disappears from this list.",
         "openPlugin": "Open plugin",
         "resetName": "Restore name from plugin",
         "suspendedBanner": "This provider is disabled, so new tasks and automations no longer use it, and your other computers and people you share with can’t use it either. The plugin itself is unaffected. To only keep it out of the model picker, hide it instead.",
@@ -12296,7 +12298,6 @@
       "defaultModel": "Default model",
       "defaultModelHint": "For buddies, independently of new-task model choices. Each buddy can choose another model.",
       "title": "Buddies",
-      "description": "Settings shared by all buddies. Anything about one buddy lives on their own page.",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
       "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
@@ -12618,6 +12619,12 @@
           "NETWORK_ERROR": "{{name}} could not reply: the network connection failed.\nCheck your network or proxy, then send your message again.",
           "RUNTIME_TIMEOUT": "{{name}} did not reply before the timeout.\nSend your message again, or choose another available model.",
           "RUNTIME_ERROR": "{{name}} could not reply this time.\nSend your message again. If it still fails, check the logs and report the issue."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "View error details",
+          "hide": "Hide error details",
+          "copy": "Copy",
+          "copied": "Copied"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} could not run this tool: group authorization has expired or does not allow this action. The buddy’s owner can make the request again in this group.",
@@ -15246,6 +15253,15 @@
         "description": "Subscribe to a paid plan or top up your balance to use this model.",
         "action": "View Billing Options"
       },
+      "upstreamApplication": {
+        "badge": "Access needed",
+        "unlock": "Request access",
+        "title": "Request access first",
+        "description": "This provider requires you to request access yourself. Your admin can’t do it for you. You can use this model once your request is approved.",
+        "descriptionNoLink": "This provider requires you to request access yourself. Your admin can’t do it for you. Ask your admin how to apply; you can use this model once your request is approved.",
+        "action": "Request access",
+        "dismiss": "Got it"
+      },
       "hidden": "Hidden",
       "modelListAria": "Model list",
       "subscriptionDirectDisabled": {
@@ -15350,6 +15366,7 @@
         "railFavorites": "Favorites",
         "railRecent": "Recent",
         "railAll": "All",
+        "brandTabs": "Filter by maker",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Loading models from that computer…",
         "remoteFavoriteUnavailable": "{{source}} · Can't read that computer's models right now",
@@ -16290,6 +16307,10 @@
       "close": "Close",
       "customAnswer": "Type something else…",
       "answerPlaceholder": "Type your answer…",
+      "addImage": "Add image",
+      "dropImagesHint": "Drop to attach images",
+      "imageOnlyRejection": "Question cards only support image files (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "You can attach up to {{max}} images",
       "validation": {
         "required": "Complete this required field.",
         "choice": "Choose one of the listed options.",
@@ -16484,6 +16505,7 @@
       "codexUsageLimit": "The connected Codex account has reached its usage limit. Wait for the limit to reset, or switch to another available account before retrying.",
       "gatewayQuotaExhausted": "Your Cindy AI balance is used up. Add funds to continue.",
       "viewBalance": "View balance",
+      "pluginEngineSignIn": "Sign in",
       "viewBalanceTitle": "Open Usage and billing to check your balance and add funds",
       "credentialSwitchBusy": "Another Codex task is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those tasks finish.",
       "accountBoundaryPending": "Cindy is still switching account state, so this task can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
@@ -16603,6 +16625,7 @@
       "actionScheduled": "Authorization expired for this action. The next run is still scheduled.",
       "actionExpired": "Task authorization expired for this action. Check the latest automation run.",
       "modelRebuildRetry": "The instruction was not sent. Open the automation on your computer and choose “Run now” to retry.",
+      "modelOverloaded": "The selected model service was temporarily at capacity, so an automatic run could not finish.",
       "actionRecovered": "Authorization expired for this action. A later run of the same automation succeeded.",
       "text": "An automatic run failed.",
       "prCheck_dns": "{{device}} could not resolve {{host}}. Check the network or DNS on that device if this persists. Consecutive failures: {{failures}}. Scheduled checks can retry at or after {{retry}}.",
@@ -19029,6 +19052,8 @@
         "label": "Search criteria",
         "active": "{{count}} filters",
         "reset": "Reset",
+        "pinnedOnly": "Pinned only",
+        "removePinned": "Remove pinned filter",
         "allProjects": "All projects"
       },
       "match": {
@@ -24352,13 +24377,17 @@
       "mapTitle": "How new tasks pick a model",
       "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
-      "columnComputers": "Computers",
       "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
+      "fold": {
+        "collapse": "Hide what is behind {{name}} ({{count}})",
+        "expand": "Show what is behind {{name}} ({{count}})",
+        "collapseAll": "Collapse all",
+        "expandAll": "Expand all"
+      },
       "openRoute": "Open route “{{name}}”",
       "openProvider": "Open {{name}} in Model providers",
       "balance": {
-        "average": "{{percent}}% left on average",
         "left": "Quota left",
         "payg": "Pay as you go",
         "paygNote": "Pay as you go, no subscription quota",
@@ -24436,6 +24465,16 @@
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Task resumed after a long break; re-selected source by route"
+    },
+    "balance": {
+      "current": "In use",
+      "sources": "All sources",
+      "expiringShort": "Expiring",
+      "expiringTitle_one": "{{count}} quota expiring unused",
+      "expiringTitle_other": "{{count}} quotas expiring unused",
+      "expiringMore_one": "{{count}} more",
+      "expiringMore_other": "{{count}} more",
+      "expiringHint": "Unused quota is lost at reset. Use it now."
     }
   },
   "projectSettings": {

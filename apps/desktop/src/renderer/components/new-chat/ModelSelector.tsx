@@ -88,6 +88,7 @@ import { matchPluginModels, PluginModelIcon, PluginModelsSection, type PluginMod
 import { useFavoritePluginModelCount } from '@/features/cc-agent/pluginModelFavorites';
 import { MODEL_GROUPS_DEFAULTS, modelGroupUniformEffort } from '../../../shared/modelGroups';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
+import { MixedBalanceProvider } from './MixedBalance';
 import {
   buildPanelModelGroups,
   resolveModelSelectorDeviceGroups,
@@ -676,6 +677,8 @@ interface RowModel {
   /** 展示图标 id(AI Gateway / 目录设定,SectionModel.icon);flat 列表的 ModelDescriptor 无此字段。 */
   icon?: string;
   availability?: 'available' | 'requires_payment';
+  /** 组织供应商的上游要求本人申请(BYOK v3)；与 requires_payment 同锁，换成申请文案与入口。 */
+  upstreamAccess?: { applyUrl?: string };
 }
 
 type Translate = (key: string, options?: { defaultValue?: string }) => string;
@@ -3450,6 +3453,38 @@ function ModelSelectorContentView({
       });
   };
 
+  // 组织供应商的上游(如账号池)还没批准本人：管理员代开不了，只能引导用户自己去申请。
+  // 链接由服务端校验为 https，仍经 Main 的 shell:open-external(只放行 http/https)打开。
+  const showUpstreamApplicationRequired = (access: { applyUrl?: string } | undefined) => {
+    if (!confirmDialog) return;
+    const applyUrl = access?.applyUrl;
+    void confirmDialog
+      .confirm({
+        title: t('newChat.modelSelector.upstreamApplication.title'),
+        description: t(
+          applyUrl
+            ? 'newChat.modelSelector.upstreamApplication.description'
+            : 'newChat.modelSelector.upstreamApplication.descriptionNoLink',
+        ),
+        ...(applyUrl
+          ? {
+              confirmText: t('newChat.modelSelector.upstreamApplication.action'),
+              cancelText: t('newChat.modelSelector.upstreamApplication.dismiss'),
+            }
+          : {
+              confirmText: t('newChat.modelSelector.upstreamApplication.dismiss'),
+              showCancel: false,
+            }),
+      })
+      .then((accepted) => {
+        if (accepted && applyUrl) void window.electronAPI.openExternal(applyUrl);
+      });
+  };
+  const showLockedModel = (model: Pick<RowModel, 'upstreamAccess'> | undefined) => {
+    if (model?.upstreamAccess) showUpstreamApplicationRequired(model.upstreamAccess);
+    else showPaymentRequired();
+  };
+
   // ── 单个模型行 ───────────────────────────────────────────────────────────
   // provider 非空(分段模式)→ 名字前缀该来源的 mark;null(flat / device-link)→ 无前缀。
   const renderModelItem = (provider: ProviderView | null, model: RowModel) => {
@@ -3482,6 +3517,17 @@ function ModelSelectorContentView({
           }));
     const disabled = interactionDisabled || modelDisabledOf(provider, model.id);
     const paymentRequired = model.availability === 'requires_payment';
+    const upstreamApplication = paymentRequired && !!model.upstreamAccess;
+    const lockedBadgeLabel = t(
+      upstreamApplication
+        ? 'newChat.modelSelector.upstreamApplication.badge'
+        : 'newChat.modelSelector.paymentRequired.badge',
+    );
+    const lockedUnlockLabel = t(
+      upstreamApplication
+        ? 'newChat.modelSelector.upstreamApplication.unlock'
+        : 'newChat.modelSelector.paymentRequired.unlock',
+    );
     const disabledReason = subscriptionDirectDisabledReason(model.id);
     // 只选择模型 id 的入口没有 effort / Fast 语义；继续展示目录默认档会让用户
     // 误以为该值可在当前入口调整。选择事务仍由 handleRowSelect 独立解析 effort，
@@ -3562,7 +3608,7 @@ function ModelSelectorContentView({
             aria-disabled={disabled ? true : undefined}
             aria-label={
               paymentRequired
-                ? [displayName, showModelId ? model.id : null, t('newChat.modelSelector.paymentRequired.unlock')].filter(Boolean).join(' · ')
+                ? [displayName, showModelId ? model.id : null, lockedUnlockLabel].filter(Boolean).join(' · ')
                 : undefined
             }
             title={disabledReason ?? undefined}
@@ -3580,7 +3626,7 @@ function ModelSelectorContentView({
             onClick={() => {
               if (disabled) return;
               if (paymentRequired) {
-                showPaymentRequired();
+                showLockedModel(model);
                 return;
               }
               handleRowSelect(providerId, model.id);
@@ -3589,7 +3635,7 @@ function ModelSelectorContentView({
               if (ev.target !== ev.currentTarget || disabled) return;
               if (paymentRequired && (ev.key === 'Enter' || ev.key === ' ')) {
                 ev.preventDefault();
-                showPaymentRequired();
+                showLockedModel(model);
                 return;
               }
               if (ev.key === 'ArrowLeft' && hasOptions) {
@@ -3666,12 +3712,12 @@ function ModelSelectorContentView({
                           data-payment-required-unlock
                           className="invisible shrink-0 select-none text-11 font-medium text-[var(--text-secondary)] group-hover/row:visible group-focus-within/row:visible"
                         >
-                          {t('newChat.modelSelector.paymentRequired.unlock')}
+                          {lockedUnlockLabel}
                         </span>
                       )}
                       {paymentRequired && (
                         <Badge data-payment-required-badge icon={<Lock size={11} />}>
-                          {t('newChat.modelSelector.paymentRequired.badge')}
+                          {lockedBadgeLabel}
                         </Badge>
                       )}
                       {isHiddenSelectedModel && (
@@ -4108,6 +4154,11 @@ function ModelSelectorContentView({
           </div>
           {localCatalogNotice && <div className="shrink-0 p-2">{localCatalogNotice}</div>}
           {sshCodexNotice && <div className="shrink-0 p-2">{sshCodexNotice}</div>}
+          {/* 任务在本机时，路由和有几个账号的供应商那几格写成员的平均余额(MixedBalance.tsx)；面板关着或任务在别的电脑上时不读。 */}
+          <MixedBalanceProvider
+            config={rawHomeSourceRouteConfig}
+            enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
+          >
           <UnifiedModelPanel
             // The offline note above already explains why this share lists no models; skip the
             // generic "no matching models" line under it (a search still reports no results).
@@ -4310,6 +4361,9 @@ function ModelSelectorContentView({
             paymentRequiredLabel={t('newChat.modelSelector.paymentRequired.badge')}
             paymentRequiredUnlockLabel={t('newChat.modelSelector.paymentRequired.unlock')}
             onPaymentRequired={showPaymentRequired}
+            upstreamApplicationLabel={t('newChat.modelSelector.upstreamApplication.badge')}
+            upstreamApplicationUnlockLabel={t('newChat.modelSelector.upstreamApplication.unlock')}
+            onUpstreamApplicationRequired={showUpstreamApplicationRequired}
             configurationEnabled={configurationEnabled}
             selectionPolicy={unifiedSelectionPolicy}
             recordRecentUsage={recordRecentModelsOnSelect}
@@ -4476,7 +4530,8 @@ function ModelSelectorContentView({
               },
             } : {})}
           />
-          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。对话入口的底栏自带这一入口。 */}
+          </MixedBalanceProvider>
+          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。快速配置底栏自带这一入口。 */}
           {!quickConfig && showProvidersEntry && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--model-dropdown-border)] px-3.5 py-2">
               <button

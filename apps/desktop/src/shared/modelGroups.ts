@@ -553,6 +553,8 @@ export interface ModelGroupResolveRequest {
    * 真正给任务选来源时不传——那时宁可等一下(有上限)也要按新读数选。旧版本不认识这个字段，照常等。
    */
   cachedQuota?: boolean;
+  /** 任务里的辅助余额只看现有快照，不启动或续期整份额度采集。 */
+  passiveQuota?: boolean;
   /**
    * 本轮消息的情况；时间由主进程自己取，不信界面传来的。
    * effort / fastMode = 用户在选择器里给这个模型选的思考深度与 Fast：只对供应商路由展开出来的路由生效(effort 带 taskEffort 时对所有路由生效)

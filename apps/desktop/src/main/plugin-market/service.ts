@@ -37,6 +37,7 @@ import {
   isOfficialGhostId,
   isValidGhostId,
   validateNormalizedGhostManifest,
+  type GhostManifest,
   type InstalledGhost,
 } from '../../shared/ghost.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -79,6 +80,7 @@ import { getAuthState, getCurrentUserId } from '../authManager.js';
 import {
   confirmLegacyLibraryReattach,
   getGhostManager,
+  hasAdditionalGhostActivity,
   hasPendingGhostCalls,
   hasRunningGhostCindyWork,
   hasRunningGhostErrand,
@@ -90,6 +92,13 @@ import {
   republishGhostRoster,
   uninstallGhostAndCleanup,
 } from '../cindy-brain/index.js';
+import {
+  isStatefulPluginForIdleUpdate,
+  PluginIdleUpgradeCoordinator,
+  type PluginIdleSystemState,
+  type PluginIdleUpgradeTarget,
+  type PluginIdleUpgradeTrigger,
+} from './idleUpgradePolicy.js';
 import { hasRunningPluginEngineTurn } from '../cindy-brain/pluginHarnesses.js';
 import {
   hasCindyOfficialTrustMetadata,
@@ -624,20 +633,66 @@ function ghostIdCounts(plugins: readonly VisiblePluginSummary[]): Map<string, nu
   return counts;
 }
 
+function isGhostBusyByRuntimeId(runtimeId: string): boolean {
+  return (
+    hasPendingGhostCalls(runtimeId) ||
+    hasRunningGhostErrand(runtimeId) ||
+    hasRunningGhostCindyWork(runtimeId) ||
+    // 更新会停掉插件全部进程；引擎上有任务回合在跑时延后，不打断正在用的旧版本。
+    hasRunningPluginEngineTurn(runtimeId) ||
+    (typeof hasAdditionalGhostActivity === 'function' && hasAdditionalGhostActivity(runtimeId))
+  );
+}
+
 function isGhostBusy(
   plugin: { ghostId: string; namespace?: string | null },
   ghosts: readonly InstalledGhost[],
 ): boolean {
   const ghost = installedGhostMatchingMarketPlugin(plugin, ghosts);
   const runtimeId = ghost ? installedGhostStoragePart(ghost) : plugin.ghostId;
-  return (
-    hasPendingGhostCalls(runtimeId) ||
-    hasRunningGhostErrand(runtimeId) ||
-    hasRunningGhostCindyWork(runtimeId) ||
-    // 更新会停掉插件全部进程；引擎上有任务回合在跑时延后，不打断正在用的旧版本。
-    hasRunningPluginEngineTurn(runtimeId)
-  );
+  return isGhostBusyByRuntimeId(runtimeId);
 }
+
+export interface PluginIdleUpgradeRuntimeConfig {
+  readSyncGlobalBusy: () => boolean;
+  readAsyncGlobalBusy: () => Promise<boolean>;
+  readPluginLastActivityAt: (runtimeId: string) => number | null;
+  readSystemIdle: (thresholdSeconds: number) => {
+    idleState: PluginIdleSystemState;
+    idleTimeSeconds: number;
+  };
+  now?: () => number;
+  setIntervalFn?: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
+  clearIntervalFn?: (handle: ReturnType<typeof setInterval>) => void;
+  pollIntervalMs?: number;
+  quietPeriodMs?: number;
+  recentUseCooldownMs?: number;
+  resumeCooldownMs?: number;
+  statefulSystemIdleSeconds?: number;
+}
+
+type PendingIdleUpgradeEntry = PluginIdleUpgradeTarget & {
+  owner: ActiveAppSession;
+  pluginId: string;
+} & (
+  | {
+      kind: 'server';
+      summary: VisiblePluginSummary;
+    }
+  | {
+      kind: 'organization-default';
+      summary: VisiblePluginSummary;
+      currentOrganization: PluginCurrentOrganization | null | undefined;
+      uniqueIdentity: boolean;
+    }
+  | {
+      kind: 'custom';
+      marketName: string;
+      ghostId: string;
+      releaseId: string;
+      manifest: GhostManifest;
+    }
+);
 
 /** 自定义市场发现到的单个插件条目（快照投影的原料）。 */
 /**
@@ -694,22 +749,30 @@ function customSourceIdsOf(manager: MarketSourceManager): CustomSourceIds {
 }
 
 /**
- * 已装实例在当前密钥下的来源标识，取自安装记录的 `sourceIdBinding`：绑定的 `sourceKey` 与 raw manifest 摘要
- * 必须仍等于记录当前的值，且 `keyId` 等于当前密钥，否则缺省（防止某条写入保留了旧标识、来源或包却已变；
- * 密钥重建后旧绑定一律无法核实，而不是「来源不同」）。本地来源在绑定缺省或密钥换过时由记录的来源指纹现算
- * （不涉及 git 改写，结果等价）；Git 来源缺省，控制端按未确认处理，换源判断也不成立。
+ * 已装实例在当前密钥下的来源标识，取自安装记录的 `sourceIdBinding`：绑定的 `sourceKey`、raw manifest 摘要
+ * 与批准令牌（`approval`）必须仍等于记录与当前已提交实例回执的值，且 `keyId` 等于当前密钥，否则缺省
+ * （防止同清单原位更新但账本写入失败或某条写入保留旧标识时，把上一安装的来源误用于当前实例的详情投影与换源判断；
+ * 密钥重建后旧绑定一律无法核实，而不是「来源不同」）。本地来源在记录本身未写绑定（升级前旧账本）或有效绑定因密钥
+ * 换过而无法复用时，由记录的来源指纹现算（不涉及 git 改写，结果等价）；Git 来源缺省，控制端按未确认处理，
+ * 换源判断也不成立。
  */
 function installedSourceIdOf(
   record: PluginMarketInstallationRecord,
   sourceIds: CustomSourceIds,
+  installed: Pick<InstalledGhost, 'approval'>,
 ): string | null {
   const binding: unknown = record.sourceIdBinding;
   if (binding !== undefined) {
     if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return null;
     const value = binding as Record<string, unknown>;
+    const currentApproval =
+      installed.approval?.state === 'approved' && installed.approval.revision
+        ? ghostInstallApprovalToken(installed.approval)
+        : null;
     const bound = isPluginMarketSourceId(value.sourceId) &&
       typeof record.sourceKey === 'string' && value.sourceKey === record.sourceKey &&
-      typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256;
+      typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256 &&
+      typeof value.approval === 'string' && currentApproval !== null && value.approval === currentApproval;
     if (!bound) return null;
     if (sourceIds.keyId && value.keyId === sourceIds.keyId) return value.sourceId as string;
   }
@@ -1349,6 +1412,7 @@ export class PluginMarketService {
     { releaseKey: string; contentKey: string }
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
+  private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
   /**
    * Renderer 把 customIconKey 当不可变缓存 generation。每次重新投影市场都换代，
    * 使低精度文件系统上的同长度、同 stat 原地改写也会在刷新后重新按需读取。
@@ -1366,6 +1430,70 @@ export class PluginMarketService {
       ownerScopedUserDataPath('plugin-market', 'sources.v1.json'),
     ),
   ) {}
+
+  /** Configure idle-time automatic upgrade gating and event-driven draining. */
+  configureIdleUpgradeGate(config: PluginIdleUpgradeRuntimeConfig | null): void {
+    this.idleUpgradeCoordinator?.dispose();
+    if (!config) {
+      this.idleUpgradeCoordinator = null;
+      return;
+    }
+    this.idleUpgradeCoordinator = new PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry>({
+      ...config,
+      readPluginBusy: isGhostBusyByRuntimeId,
+      currentOwnerKey: () =>
+        canCaptureMarketOwner() ? marketOwnerKey(getActiveAppSession()) : null,
+      drainReady: (entries) => this.drainIdleAutomaticUpgrades(entries),
+      log,
+    });
+  }
+
+  notifyIdleGlobalBusyActivity(): void {
+    this.idleUpgradeCoordinator?.notifyGlobalBusyActivity();
+  }
+
+  notifyIdleSystemResume(): void {
+    this.idleUpgradeCoordinator?.notifySystemResume();
+  }
+
+  notifyIdleOwnerChanged(): void {
+    this.idleUpgradeCoordinator?.notifyOwnerChanged();
+  }
+
+  pendingIdleUpgradeCount(): number {
+    return this.idleUpgradeCoordinator?.pendingCount() ?? 0;
+  }
+
+  async runIdleUpgradeCheck(): Promise<void> {
+    await this.idleUpgradeCoordinator?.tick();
+  }
+
+  disposeIdleUpgradeGate(): void {
+    this.idleUpgradeCoordinator?.dispose();
+    this.idleUpgradeCoordinator = null;
+  }
+
+  private assertIdleUpgradeAllowedSync(
+    plugin: { ghostId: string; namespace?: string | null },
+    ghosts: readonly InstalledGhost[],
+    installed: InstalledGhost | null | undefined,
+    trigger: PluginIdleUpgradeTrigger,
+  ): void {
+    const resolved = installed ?? installedGhostMatchingMarketPlugin(plugin, ghosts);
+    const runtimeId = resolved ? installedGhostStoragePart(resolved) : plugin.ghostId;
+    if (isGhostBusyByRuntimeId(runtimeId)) {
+      throw new SilentUpgradeBusyError('Plugin is busy');
+    }
+    if (!this.idleUpgradeCoordinator) return;
+    const statefulPlugin = resolved ? isStatefulPluginForIdleUpdate(resolved.manifest) : false;
+    const reason = this.idleUpgradeCoordinator.evaluateSyncForCommit(
+      { runtimeId, statefulPlugin },
+      trigger,
+    );
+    if (reason !== null) {
+      throw new SilentUpgradeBusyError(`Plugin upgrade deferred (${reason})`);
+    }
+  }
 
   private automaticUpgradeRetryKey(
     owner: ActiveAppSession,
@@ -2038,6 +2166,7 @@ export class PluginMarketService {
       if (!options.discoveryOnly) {
         await this.backfillInstalledManifestIdentities(ledger, owner, refresh);
       }
+      const upgradeTrigger: PluginIdleUpgradeTrigger = options.trigger ?? 'background';
       const reconcileCustomUpdates = async (): Promise<'completed' | 'failed'> => {
         const completed = await this.applyAutomaticUpgrades(
           [],
@@ -2045,6 +2174,7 @@ export class PluginMarketService {
           owner,
           ledger,
           refresh,
+          upgradeTrigger,
         );
         const outcome = completed ? 'completed' : 'failed';
         options.onDefaultReconciliationOutcome?.(outcome);
@@ -2180,13 +2310,14 @@ export class PluginMarketService {
     // before its ledger write. Wait for queued ledger mutations before deciding
     // whether a default plugin should be installed again.
     await this.ledgerMutation;
+    const upgradeTrigger: PluginIdleUpgradeTrigger = options.trigger ?? 'background';
     const reconcileMarketInstallations = async (): Promise<'completed' | 'failed'> => {
       // 自定义来源只影响自己的目录发现；暂时不可读的来源不能阻塞官方默认安装。
       // 已经落地的同 id 插件仍由 applyDefaultInstalls → installDetail 的本地事实检查保护。
       let completed = !namespaceReconciliationFailed;
       await yieldMarketReconciliation(owner);
       try {
-        if (!(await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh))) {
+        if (!(await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh, upgradeTrigger))) {
           completed = false;
         }
       } catch (error) {
@@ -2197,7 +2328,7 @@ export class PluginMarketService {
       }
       await yieldMarketReconciliation(owner);
       try {
-        if (!(await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh))) {
+        if (!(await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh, upgradeTrigger))) {
           completed = false;
         }
       } catch (error) {
@@ -2545,7 +2676,11 @@ export class PluginMarketService {
     options: PluginMarketInstallOptions,
     context: PluginMarketInstallContext,
   ): Promise<PluginMarketInstallResult> {
-    if (!context.onProgress) return this.installReviewed(pluginId, options, context);
+    if (!context.onProgress) {
+      const result = await this.installReviewed(pluginId, options, context);
+      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
+      return result;
+    }
     const progress = createPluginInstallProgress(pluginId, context.onProgress);
     try {
       const result = await this.installReviewed(
@@ -2554,6 +2689,7 @@ export class PluginMarketService {
         { ...context, consent: { ...context.consent, prompt: progress.consentPrompt(context.consent.prompt) } },
         progress,
       );
+      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
       progress.settle('completed');
       return result;
     } catch (error) {
@@ -2730,6 +2866,7 @@ export class PluginMarketService {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
       return { ok: true };
     });
   }
@@ -2764,6 +2901,7 @@ export class PluginMarketService {
       await this.withCapturedLedgerMutation(ledger, () => {
         ledger.markRemovedRecordIfUnchanged(record, installSubject);
       });
+      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === record.pluginId);
     };
   }
 
@@ -2900,7 +3038,7 @@ export class PluginMarketService {
    */
   private async customInstall(
     ref: { marketName: string; ghostId: string },
-    options: PluginMarketInstallOptions,
+    options: PluginMarketInstallOptions & { automaticTrigger?: PluginIdleUpgradeTrigger },
     /** 显式安装走 prompt；后台更新走 automatic(需要确认就放弃本轮)。 */
     consent: GhostInstallConsentPolicy,
     owner = captureMarketOwner(),
@@ -2911,6 +3049,7 @@ export class PluginMarketService {
     operationEvidence?: RemoteOperationEvidence | null,
   ): Promise<PluginMarketInstallResult> {
     const automatic = consent.mode === 'automatic';
+    const automaticTrigger: PluginIdleUpgradeTrigger = options.automaticTrigger ?? 'background';
     if (options.expectedManifest === undefined) {
       throwIpcError(
         'INVALID_PARAMS',
@@ -2959,9 +3098,9 @@ export class PluginMarketService {
         if (existing && !matchesSelectedRoute && options.allowSourceReplacement !== true) {
           throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
         }
-        // 同一路由（同一配置）下实际来源是否已变：已装实例的标识取自安装记录，候选取自这份打包所用的缓存版本。
-        const installedSourceIdAtReview = matchesSelectedRoute && currentRecord
-          ? installedSourceIdOf(currentRecord, customSourceIdsOf(manager))
+        // 同一路由（同一配置）下实际来源是否已变：已装实例的标识取自安装记录并核对当前实例回执，候选取自这份打包所用的缓存版本。
+        const installedSourceIdAtReview = matchesSelectedRoute && currentRecord && existing
+          ? installedSourceIdOf(currentRecord, customSourceIdsOf(manager), existing)
           : null;
         const sourceSwitch = isCustomSourceSwitch(installedSourceIdAtReview, discovered.sourceId);
         if (automatic && sourceSwitch) throw new CustomSourceSwitchConsentRequiredError();
@@ -3063,8 +3202,8 @@ export class PluginMarketService {
           beforeCommit: async () => {
             requireSameMarketOwner(owner);
             assertCurrent?.();
-            if (automatic && isGhostBusy(plugin, listMarketInstallations())) {
-              throw new SilentUpgradeBusyError('Plugin is busy');
+            if (automatic) {
+              this.assertIdleUpgradeAllowedSync(plugin, listMarketInstallations(), existing, automaticTrigger);
             }
             // 所选来源必须**仍然存在且仍是同一个来源**:移除来源会先拿
             // SOURCE_MUTATION_KEY 删掉配置,租约只保住了目录字节;没有这道核对,
@@ -3114,10 +3253,10 @@ export class PluginMarketService {
             if (current && !routeStillMatches && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin source changed');
             }
-            // 提交前再按现读的安装记录比较实际来源（同一密钥下两边都可核实且不相等）：后台路径一律不换源；
+            // 提交前再按现读的安装记录与当前实例回执比较实际来源（同一密钥下两边都可核实且不相等）：后台路径一律不换源；
             // 显式路径只放行确认时已提示过的换源。
-            const actualSourceSwitch = Boolean(routeStillMatches && record &&
-              isCustomSourceSwitch(installedSourceIdOf(record, customSourceIdsOf(manager)), sourceId));
+            const actualSourceSwitch = Boolean(routeStillMatches && record && current &&
+              isCustomSourceSwitch(installedSourceIdOf(record, customSourceIdsOf(manager), current), sourceId));
             if (actualSourceSwitch && (automatic || !sourceSwitch)) {
               if (automatic) throw new CustomSourceSwitchConsentRequiredError();
               throwIpcError('PRECONDITION_FAILED', 'The installed Plugin came from another source');
@@ -3137,8 +3276,8 @@ export class PluginMarketService {
           beforePackagePlacement: () => {
             requireSameMarketOwner(owner);
             assertCurrent?.();
-            if (automatic && isGhostBusy(plugin, listMarketInstallations())) {
-              throw new SilentUpgradeBusyError('Plugin is busy');
+            if (automatic) {
+              this.assertIdleUpgradeAllowedSync(plugin, listMarketInstallations(), existing, automaticTrigger);
             }
             const record = ledger.installationForPlugin(plugin);
             const routeStillMatches = Boolean(
@@ -3163,9 +3302,7 @@ export class PluginMarketService {
           },
           ...(automatic ? {
             beforeRuntimeStopInLock: () => {
-              if (isGhostBusy(plugin, listMarketInstallations())) {
-                throw new SilentUpgradeBusyError('Plugin is busy');
-              }
+              this.assertIdleUpgradeAllowedSync(plugin, listMarketInstallations(), existing, automaticTrigger);
             },
           } : {}),
           onPackagePlaced: () => {
@@ -3410,10 +3547,10 @@ export class PluginMarketService {
     const iconKey = entry.iconKey;
     const { sourceIdentity } = entry;
     // 已装实例的来源：取自这份安装记录（落位时写下的来源标识），只在该实例确由本条目的 pluginId 装入、
-    // 且磁盘上的包仍是记录里那份时给出。它只说明来自哪里；回执过期后的核实用 installedOperationId（契约 V2.9）。
+    // 磁盘上的包仍是记录里那份且批准回执一致时给出。它只说明来自哪里；回执过期后的核实用 installedOperationId（契约 V2.9）。
     const installedSourceId = ghost && record?.installed && record.pluginId === pluginId && identity &&
       verifyInstalledMarketManifest(record, identity)
-      ? installedSourceIdOf(record, entry.sourceIds)
+      ? installedSourceIdOf(record, entry.sourceIds, ghost)
       : null;
     // 同一路由下候选的实际来源与已装的不同（两边都可核实）：不作为可静默套用的更新，标成等待用户确认。
     const sourceSwitch = matchesUpdateRoute && isCustomSourceSwitch(installedSourceId, entry.sourceId);
@@ -4740,6 +4877,7 @@ export class PluginMarketService {
     owner: ActiveAppSession,
     ledger: PluginMarketLedger,
     refresh: PluginMarketRefreshContext,
+    trigger: PluginIdleUpgradeTrigger = 'background',
   ): Promise<boolean> {
     let completed = true;
     const installSubject = defaultInstallSubject(owner);
@@ -4779,12 +4917,44 @@ export class PluginMarketService {
         summary.id,
       );
       const releaseKey = summary.currentRelease.id;
-      if (
-        state === 'conflict' &&
-        (isGhostBusy(target, local.ghosts) ||
-          this.shouldDeferAutomaticUpgrade(takeoverRetryKey, releaseKey))
-      ) {
-        continue;
+      const installedTarget = snapshotGhost(local, target);
+      const takeoverRuntimeId = installedTarget
+        ? installedGhostStoragePart(installedTarget)
+        : target.ghostId;
+      const takeoverStateful = installedTarget
+        ? isStatefulPluginForIdleUpdate(installedTarget.manifest)
+        : false;
+      if (state === 'conflict') {
+        if (this.shouldDeferAutomaticUpgrade(takeoverRetryKey, releaseKey)) continue;
+        if (this.idleUpgradeCoordinator) {
+          const reason = await this.idleUpgradeCoordinator.evaluateAsync(
+            { runtimeId: takeoverRuntimeId, statefulPlugin: takeoverStateful },
+            trigger,
+          );
+          if (reason !== null) {
+            this.idleUpgradeCoordinator.defer({
+              key: takeoverRetryKey,
+              ownerKey: marketOwnerKey(owner),
+              owner,
+              runtimeId: takeoverRuntimeId,
+              statefulPlugin: takeoverStateful,
+              kind: 'organization-default',
+              pluginId: summary.id,
+              summary,
+              currentOrganization,
+              uniqueIdentity,
+            });
+            log.debug?.('organization default takeover deferred until idle', {
+              pluginId: summary.id,
+              releaseId: releaseKey,
+              reason,
+              trigger,
+            });
+            continue;
+          }
+        } else if (isGhostBusy(target, local.ghosts)) {
+          continue;
+        }
       }
       try {
         await this.withMutation(summary.id, async () => {
@@ -4849,7 +5019,14 @@ export class PluginMarketService {
                     ? 'organization-default-takeover'
                     : 'preserve-existing-source',
                 beforeRuntimeStopInLock: () => {
-                  if (isGhostBusy(freshSummary, freshLocal.ghosts)) {
+                  if (freshState === 'conflict') {
+                    this.assertIdleUpgradeAllowedSync(
+                      freshSummary,
+                      listMarketInstallations(),
+                      freshInstalled,
+                      trigger,
+                    );
+                  } else if (isGhostBusy(freshSummary, freshLocal.ghosts)) {
                     throw new SilentUpgradeBusyError('Plugin is busy');
                   }
                 },
@@ -4894,6 +5071,12 @@ export class PluginMarketService {
                   const commitOrigin = getGhostManager().readApprovedInstallOriginStrict(
                     installedGhostPhysicalRelId(commitInstalled),
                   );
+                  this.assertIdleUpgradeAllowedSync(
+                    commitSummary,
+                    listMarketInstallations(),
+                    commitInstalled,
+                    trigger,
+                  );
                   const eligibility = organizationDefaultTakeoverEligibility({
                     summary: commitSummary,
                     currentOrganization,
@@ -4933,15 +5116,32 @@ export class PluginMarketService {
         });
         if (state === 'conflict') {
           this.clearAutomaticUpgradeFailure(takeoverRetryKey, releaseKey);
+          this.idleUpgradeCoordinator?.resolve(takeoverRetryKey);
         }
       } catch (error) {
         // 单个默认插件失败不拖垮整个市场；下次同步可重试。
         if (error instanceof SilentOrganizationDefaultTakeoverSupersededError) {
           completed = false;
         } else if (error instanceof SilentUpgradeBusyError) {
-          completed = false;
+          if (state === 'conflict' && this.idleUpgradeCoordinator) {
+            this.idleUpgradeCoordinator.defer({
+              key: takeoverRetryKey,
+              ownerKey: marketOwnerKey(owner),
+              owner,
+              runtimeId: takeoverRuntimeId,
+              statefulPlugin: takeoverStateful,
+              kind: 'organization-default',
+              pluginId: summary.id,
+              summary,
+              currentOrganization,
+              uniqueIdentity,
+            });
+          } else {
+            completed = false;
+          }
         } else if (!(error instanceof SilentDefaultInstallCancelledError)) {
           completed = false;
+          this.idleUpgradeCoordinator?.resolve(takeoverRetryKey);
           const retry =
             state === 'conflict'
               ? this.recordAutomaticUpgradeFailure(takeoverRetryKey, releaseKey)
@@ -4957,6 +5157,8 @@ export class PluginMarketService {
               : {}),
             error: error instanceof Error ? error.message : String(error),
           });
+        } else {
+          this.idleUpgradeCoordinator?.resolve(takeoverRetryKey);
         }
       }
     }
@@ -4969,191 +5171,406 @@ export class PluginMarketService {
     owner: ActiveAppSession,
     ledger: PluginMarketLedger,
     refresh: PluginMarketRefreshContext,
+    trigger: PluginIdleUpgradeTrigger = 'background',
   ): Promise<boolean> {
     let reconciled = true;
     let local = await this.localInstallSnapshotAsync(owner, ledger, refresh);
     requireSameMarketOwner(owner);
     for (const summary of plugins) {
-      const binding = this.serverMarketBinding(summary, local);
-      const { target, record, installState } = binding;
-      const recoverUi = this.needsDefaultUiRecovery(summary, binding, owner, ledger);
-      const retryKey = this.automaticUpgradeRetryKey(owner, 'server', summary.id);
-      const releaseKey = summary.currentRelease.id;
-      // A prior ordinary update may have awaited consent before this plugin
-      // became a default delivery. The current delivery authority supersedes it.
-      if (this.serverDefaultInstallUpdateConsent(owner, ledger, summary).mode === 'exempt') {
-        this.automaticUpgradeConsentHolds.delete(retryKey);
-      }
-      if (
-        (record?.source !== 'market' && record?.source !== 'legacy-adopted') ||
-        (installState !== 'update-available' && !recoverUi) ||
-        isPluginDowngrade(summary.currentRelease.version, binding.ghost) ||
-        isGhostBusy(target, local.ghosts) ||
-        this.shouldDeferAutomaticUpgrade(retryKey, releaseKey) ||
-        this.isAutomaticUpgradeHeldForConsent(retryKey, releaseKey, releaseKey)
-      ) {
-        continue;
-      }
-      try {
-        await this.withMutation(summary.id, async () => {
-          requireSameMarketOwner(owner);
-          const freshLocal = this.localInstallSnapshot(ledger);
-          const fresh = this.serverMarketBinding(summary, freshLocal);
-          if (isGhostBusy(fresh.target, freshLocal.ghosts)) {
-            throw new SilentUpgradeBusyError('Plugin is busy');
-          }
-          if (
-            (fresh.record?.source !== 'market' && fresh.record?.source !== 'legacy-adopted') ||
-            (fresh.installState !== 'update-available' && !this.needsDefaultUiRecovery(summary, fresh, owner, ledger))
-          ) {
-            log.debug?.('Plugin update already reconciled', { pluginId: summary.id });
-            return;
-          }
-          const freshInstalled = fresh.ghost;
-          if (isPluginDowngrade(summary.currentRelease.version, freshInstalled)) return;
-          if (!freshInstalled) {
-            log.warn('default plugin upgrade skipped because the installed record disappeared', {
-              pluginId: summary.id,
-            });
-            return;
-          }
-          // 无有效 receipt 的安装不能被后台更新静默恢复为已批准；保留现状，
-          // 等待用户从明确的手动安装/更新入口重新落位。
-          if (freshInstalled.approval.state !== 'approved') {
-            log.warn('automatic Plugin update skipped for unapproved install', {
-              pluginId: summary.id,
-              ghostId: summary.ghostId,
-              approvalState: freshInstalled.approval.state,
-            });
-            return;
-          }
-          const detail = await this.api.detail(summary.id);
-          requireSameMarketOwner(owner);
-          assertDetailMatchesSummary(summary, detail);
-          const consent = this.serverDefaultInstallUpdateConsent(owner, ledger, detail);
-          // An opt-out may withdraw default entitlement while details are loading.
-          // Same-version recovery cannot fall back to a normal automatic grant.
-          if (fresh.installState === 'installed' && consent.mode !== 'exempt') return;
-          await this.installDetail(
-            detail,
-            {
-              // 只有当前用户仍具备默认下发资格时才免确认；显式重装和维护
-              // 对账会清除符合条件的退订记录，仍有退订时扩权必须确认。
-              consent,
-              expectedInstalled: true,
-              expectedInstalledApproval: ghostInstallApprovalToken(freshInstalled.approval),
-              beforeCommitInLock: () => {
-                if (isGhostBusy(fresh.target, freshLocal.ghosts)) {
-                  throw new SilentUpgradeBusyError('Plugin is busy');
-                }
-              },
-              beforeRuntimeStopInLock: () => {
-                if (isGhostBusy(fresh.target, freshLocal.ghosts)) {
-                  throw new SilentUpgradeBusyError('Plugin is busy');
-                }
-              },
-            },
-            owner,
-            ledger,
-          );
-        });
+      const outcome = await this.applySingleServerAutomaticUpgrade(summary, owner, ledger, trigger, local);
+      if (outcome === 'updated') {
         local = await this.localInstallSnapshotAsync(owner, ledger, refresh);
         requireSameMarketOwner(owner);
-        this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
-      } catch (error) {
-        if (isGhostInstallConsentRequiredError(error)) {
-          // 等用户确认不是失败：不退避、不告警，同一 release 不再重复下载。
-          this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey);
-          log.info('automatic Plugin update awaits user confirmation of new permissions', {
-            pluginId: summary.id,
-            releaseId: releaseKey,
-            addedPermissions:
-              error.facts.kind === 'update' ? error.facts.added.map((item) => item.key) : [],
-          });
-        } else if (error instanceof SilentUpgradeBusyError) {
-          reconciled = false;
-        } else {
-          reconciled = false;
-          const retry = this.recordAutomaticUpgradeFailure(retryKey, releaseKey);
-          log.warn('automatic Plugin update failed', {
-            pluginId: summary.id,
-            releaseId: releaseKey,
-            failures: retry.failures,
-            retryAfter: new Date(retry.retryAfter).toISOString(),
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+      } else if (outcome === 'failed') {
+        reconciled = false;
       }
     }
 
     for (const entry of customEntries) {
-      const projected = this.customToItem(entry, local);
-      const retryKey = this.automaticUpgradeRetryKey(owner, 'custom', projected.pluginId);
-      const releaseKey = projected.releaseId;
-      const contentKey = ghostManifestDigest(entry.plugin.manifest);
-      const installed = snapshotGhost(local, projected);
-      if (
-        projected.installState !== 'update-available' ||
-        // 实际来源已变（见 customToItem）：等用户显式确认换源，后台不尝试。
-        projected.updateRequiresConsent === true ||
-        isPluginDowngrade(entry.plugin.version, installed) ||
-        isGhostBusy(projected, local.ghosts) ||
-        installed?.approval.state !== 'approved' ||
-        this.shouldDeferAutomaticUpgrade(retryKey, releaseKey) ||
-        this.isAutomaticUpgradeHeldForConsent(retryKey, releaseKey, contentKey)
-      ) {
-        continue;
-      }
-      try {
-        requireSameMarketOwner(owner);
-        await this.customInstall(
-          { marketName: entry.config.name, ghostId: entry.plugin.ghostId },
-          {
-            expectedReleaseId: projected.releaseId,
-            expectedManifest: entry.plugin.manifest,
-            expectedInstalledApproval: ghostInstallApprovalToken(installed.approval),
-            allowSourceReplacement: false,
-          },
-          { mode: 'automatic' },
-          owner,
-        );
+      const outcome = await this.applySingleCustomAutomaticUpgrade(entry, owner, ledger, trigger, local);
+      if (outcome === 'updated') {
         local = await this.localInstallSnapshotAsync(owner, ledger, refresh);
         requireSameMarketOwner(owner);
-        this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
-      } catch (error) {
-        if (error instanceof CustomSourceSwitchConsentRequiredError) {
-          this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey);
-          log.info('automatic custom Plugin update awaits user confirmation of a source change', {
-            pluginId: projected.pluginId,
-            market: entry.config.name,
-            releaseId: releaseKey,
-          });
-        } else if (isGhostInstallConsentRequiredError(error)) {
-          this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey);
-          log.info('automatic custom Plugin update awaits user confirmation of new permissions', {
-            pluginId: projected.pluginId,
-            market: entry.config.name,
-            releaseId: releaseKey,
-            addedPermissions:
-              error.facts.kind === 'update' ? error.facts.added.map((item) => item.key) : [],
-          });
-        } else if (error instanceof SilentUpgradeBusyError) {
-          reconciled = false;
-        } else {
-          reconciled = false;
-          const retry = this.recordAutomaticUpgradeFailure(retryKey, releaseKey);
-          log.warn('automatic custom Plugin update failed', {
-            pluginId: projected.pluginId,
-            market: entry.config.name,
-            releaseId: releaseKey,
-            failures: retry.failures,
-            retryAfter: new Date(retry.retryAfter).toISOString(),
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+      } else if (outcome === 'failed') {
+        reconciled = false;
       }
     }
     return reconciled;
+  }
+
+  private async applySingleServerAutomaticUpgrade(
+    summary: VisiblePluginSummary,
+    owner: ActiveAppSession,
+    ledger: PluginMarketLedger,
+    trigger: PluginIdleUpgradeTrigger,
+    local: LocalInstallSnapshot,
+  ): Promise<'updated' | 'skipped' | 'deferred-idle' | 'failed'> {
+    const binding = this.serverMarketBinding(summary, local);
+    const { target, record, installState } = binding;
+    const recoverUi = this.needsDefaultUiRecovery(summary, binding, owner, ledger);
+    const retryKey = this.automaticUpgradeRetryKey(owner, 'server', summary.id);
+    const releaseKey = summary.currentRelease.id;
+    // A prior ordinary update may have awaited consent before this plugin
+    // became a default delivery. The current delivery authority supersedes it.
+    if (this.serverDefaultInstallUpdateConsent(owner, ledger, summary).mode === 'exempt') {
+      this.automaticUpgradeConsentHolds.delete(retryKey);
+    }
+    if (
+      (record?.source !== 'market' && record?.source !== 'legacy-adopted') ||
+      (installState !== 'update-available' && !recoverUi) ||
+      isPluginDowngrade(summary.currentRelease.version, binding.ghost) ||
+      this.shouldDeferAutomaticUpgrade(retryKey, releaseKey) ||
+      this.isAutomaticUpgradeHeldForConsent(retryKey, releaseKey, releaseKey)
+    ) {
+      this.idleUpgradeCoordinator?.resolve(retryKey);
+      return 'skipped';
+    }
+    const runtimeId = binding.ghost ? installedGhostStoragePart(binding.ghost) : target.ghostId;
+    const statefulPlugin = binding.ghost
+      ? isStatefulPluginForIdleUpdate(binding.ghost.manifest)
+      : false;
+    if (this.idleUpgradeCoordinator) {
+      const reason = await this.idleUpgradeCoordinator.evaluateAsync(
+        { runtimeId, statefulPlugin },
+        trigger,
+      );
+      if (reason !== null) {
+        this.idleUpgradeCoordinator.defer({
+          key: retryKey,
+          ownerKey: marketOwnerKey(owner),
+          owner,
+          runtimeId,
+          statefulPlugin,
+          kind: 'server',
+          pluginId: summary.id,
+          summary,
+        });
+        log.debug?.('automatic Plugin update deferred until idle', {
+          pluginId: summary.id,
+          releaseId: releaseKey,
+          reason,
+          trigger,
+        });
+        return 'deferred-idle';
+      }
+    } else if (isGhostBusy(target, local.ghosts)) {
+      return 'skipped';
+    }
+    try {
+      await this.withMutation(summary.id, async () => {
+        requireSameMarketOwner(owner);
+        const freshLocal = this.localInstallSnapshot(ledger);
+        const fresh = this.serverMarketBinding(summary, freshLocal);
+        this.assertIdleUpgradeAllowedSync(fresh.target, freshLocal.ghosts, fresh.ghost, trigger);
+        if (
+          (fresh.record?.source !== 'market' && fresh.record?.source !== 'legacy-adopted') ||
+          (fresh.installState !== 'update-available' && !this.needsDefaultUiRecovery(summary, fresh, owner, ledger))
+        ) {
+          log.debug?.('Plugin update already reconciled', { pluginId: summary.id });
+          return;
+        }
+        const freshInstalled = fresh.ghost;
+        if (isPluginDowngrade(summary.currentRelease.version, freshInstalled)) return;
+        if (!freshInstalled) {
+          log.warn('default plugin upgrade skipped because the installed record disappeared', {
+            pluginId: summary.id,
+          });
+          return;
+        }
+        // 无有效 receipt 的安装不能被后台更新静默恢复为已批准；保留现状，
+        // 等待用户从明确的手动安装/更新入口重新落位。
+        if (freshInstalled.approval.state !== 'approved') {
+          log.warn('automatic Plugin update skipped for unapproved install', {
+            pluginId: summary.id,
+            ghostId: summary.ghostId,
+            approvalState: freshInstalled.approval.state,
+          });
+          return;
+        }
+        const detail = await this.api.detail(summary.id);
+        requireSameMarketOwner(owner);
+        assertDetailMatchesSummary(summary, detail);
+        const consent = this.serverDefaultInstallUpdateConsent(owner, ledger, detail);
+        // An opt-out may withdraw default entitlement while details are loading.
+        // Same-version recovery cannot fall back to a normal automatic grant.
+        if (fresh.installState === 'installed' && consent.mode !== 'exempt') return;
+        await this.installDetail(
+          detail,
+          {
+            // 只有当前用户仍具备默认下发资格时才免确认；显式重装和维护
+            // 对账会清除符合条件的退订记录，仍有退订时扩权必须确认。
+            consent,
+            expectedInstalled: true,
+            expectedInstalledApproval: ghostInstallApprovalToken(freshInstalled.approval),
+            beforeCommitInLock: () => {
+              this.assertIdleUpgradeAllowedSync(
+                fresh.target,
+                listMarketInstallations(),
+                freshInstalled,
+                trigger,
+              );
+            },
+            beforeRuntimeStopInLock: () => {
+              this.assertIdleUpgradeAllowedSync(
+                fresh.target,
+                listMarketInstallations(),
+                freshInstalled,
+                trigger,
+              );
+            },
+          },
+          owner,
+          ledger,
+        );
+      });
+      this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
+      this.idleUpgradeCoordinator?.resolve(retryKey);
+      return 'updated';
+    } catch (error) {
+      if (isGhostInstallConsentRequiredError(error)) {
+        // 等用户确认不是失败：不退避、不告警，同一 release 不再重复下载。
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey);
+        this.idleUpgradeCoordinator?.resolve(retryKey);
+        log.info('automatic Plugin update awaits user confirmation of new permissions', {
+          pluginId: summary.id,
+          releaseId: releaseKey,
+          addedPermissions:
+            error.facts.kind === 'update' ? error.facts.added.map((item) => item.key) : [],
+        });
+        return 'skipped';
+      }
+      if (error instanceof SilentUpgradeBusyError) {
+        if (this.idleUpgradeCoordinator) {
+          this.idleUpgradeCoordinator.defer({
+            key: retryKey,
+            ownerKey: marketOwnerKey(owner),
+            owner,
+            runtimeId,
+            statefulPlugin,
+            kind: 'server',
+            pluginId: summary.id,
+            summary,
+          });
+          return 'deferred-idle';
+        }
+        return 'failed';
+      }
+      this.idleUpgradeCoordinator?.resolve(retryKey);
+      const retry = this.recordAutomaticUpgradeFailure(retryKey, releaseKey);
+      log.warn('automatic Plugin update failed', {
+        pluginId: summary.id,
+        releaseId: releaseKey,
+        failures: retry.failures,
+        retryAfter: new Date(retry.retryAfter).toISOString(),
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 'failed';
+    }
+  }
+
+  private async applySingleCustomAutomaticUpgrade(
+    entry: CustomMarketEntry,
+    owner: ActiveAppSession,
+    ledger: PluginMarketLedger,
+    trigger: PluginIdleUpgradeTrigger,
+    local: LocalInstallSnapshot,
+  ): Promise<'updated' | 'skipped' | 'deferred-idle' | 'failed'> {
+    const projected = this.customToItem(entry, local);
+    const retryKey = this.automaticUpgradeRetryKey(owner, 'custom', projected.pluginId);
+    const releaseKey = projected.releaseId;
+    const contentKey = ghostManifestDigest(entry.plugin.manifest);
+    const installed = snapshotGhost(local, projected);
+    if (
+      projected.installState !== 'update-available' ||
+      // 实际来源已变（见 customToItem）：等用户显式确认换源，后台不尝试。
+      projected.updateRequiresConsent === true ||
+      isPluginDowngrade(entry.plugin.version, installed) ||
+      installed?.approval.state !== 'approved' ||
+      this.shouldDeferAutomaticUpgrade(retryKey, releaseKey) ||
+      this.isAutomaticUpgradeHeldForConsent(retryKey, releaseKey, contentKey)
+    ) {
+      this.idleUpgradeCoordinator?.resolve(retryKey);
+      return 'skipped';
+    }
+    const runtimeId = installedGhostStoragePart(installed);
+    const statefulPlugin = isStatefulPluginForIdleUpdate(installed.manifest);
+    if (this.idleUpgradeCoordinator) {
+      const reason = await this.idleUpgradeCoordinator.evaluateAsync(
+        { runtimeId, statefulPlugin },
+        trigger,
+      );
+      if (reason !== null) {
+        this.idleUpgradeCoordinator.defer({
+          key: retryKey,
+          ownerKey: marketOwnerKey(owner),
+          owner,
+          runtimeId,
+          statefulPlugin,
+          kind: 'custom',
+          pluginId: projected.pluginId,
+          marketName: entry.config.name,
+          ghostId: entry.plugin.ghostId,
+          releaseId: projected.releaseId,
+          manifest: entry.plugin.manifest,
+        });
+        log.debug?.('automatic custom Plugin update deferred until idle', {
+          pluginId: projected.pluginId,
+          market: entry.config.name,
+          releaseId: releaseKey,
+          reason,
+          trigger,
+        });
+        return 'deferred-idle';
+      }
+    } else if (isGhostBusy(projected, local.ghosts)) {
+      return 'skipped';
+    }
+    try {
+      requireSameMarketOwner(owner);
+      await this.customInstall(
+        { marketName: entry.config.name, ghostId: entry.plugin.ghostId },
+        {
+          expectedReleaseId: projected.releaseId,
+          expectedManifest: entry.plugin.manifest,
+          expectedInstalledApproval: ghostInstallApprovalToken(installed.approval),
+          allowSourceReplacement: false,
+          automaticTrigger: trigger,
+        },
+        { mode: 'automatic' },
+        owner,
+      );
+      this.clearAutomaticUpgradeFailure(retryKey, releaseKey);
+      this.idleUpgradeCoordinator?.resolve(retryKey);
+      return 'updated';
+    } catch (error) {
+      if (error instanceof CustomSourceSwitchConsentRequiredError) {
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey);
+        this.idleUpgradeCoordinator?.resolve(retryKey);
+        log.info('automatic custom Plugin update awaits user confirmation of a source change', {
+          pluginId: projected.pluginId,
+          market: entry.config.name,
+          releaseId: releaseKey,
+        });
+        return 'skipped';
+      }
+      if (isGhostInstallConsentRequiredError(error)) {
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey);
+        this.idleUpgradeCoordinator?.resolve(retryKey);
+        log.info('automatic custom Plugin update awaits user confirmation of new permissions', {
+          pluginId: projected.pluginId,
+          market: entry.config.name,
+          releaseId: releaseKey,
+          addedPermissions:
+            error.facts.kind === 'update' ? error.facts.added.map((item) => item.key) : [],
+        });
+        return 'skipped';
+      }
+      if (error instanceof SilentUpgradeBusyError) {
+        if (this.idleUpgradeCoordinator) {
+          this.idleUpgradeCoordinator.defer({
+            key: retryKey,
+            ownerKey: marketOwnerKey(owner),
+            owner,
+            runtimeId,
+            statefulPlugin,
+            kind: 'custom',
+            pluginId: projected.pluginId,
+            marketName: entry.config.name,
+            ghostId: entry.plugin.ghostId,
+            releaseId: projected.releaseId,
+            manifest: entry.plugin.manifest,
+          });
+          return 'deferred-idle';
+        }
+        return 'failed';
+      }
+      this.idleUpgradeCoordinator?.resolve(retryKey);
+      const retry = this.recordAutomaticUpgradeFailure(retryKey, releaseKey);
+      log.warn('automatic custom Plugin update failed', {
+        pluginId: projected.pluginId,
+        market: entry.config.name,
+        releaseId: releaseKey,
+        failures: retry.failures,
+        retryAfter: new Date(retry.retryAfter).toISOString(),
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 'failed';
+    }
+  }
+
+  /**
+   * Apply only previously deferred upgrades that have entered an idle window.
+   * Does not re-poll the full catalog; each entry revalidates under its own lock.
+   */
+  private async drainIdleAutomaticUpgrades(entries: readonly PendingIdleUpgradeEntry[]): Promise<void> {
+    for (const entry of entries) {
+      try {
+        requireSameMarketOwner(entry.owner);
+      } catch {
+        this.idleUpgradeCoordinator?.notifyOwnerChanged();
+        return;
+      }
+      const ledger = this.ledgerForOwner(entry.owner);
+      const local = this.localInstallSnapshot(ledger);
+      if (entry.kind === 'server') {
+        await this.applySingleServerAutomaticUpgrade(
+          entry.summary,
+          entry.owner,
+          ledger,
+          'idle-drain',
+          local,
+        );
+      } else if (entry.kind === 'organization-default') {
+        // Resolve upfront so non-busy early exits (opt-out, downgrade, state change)
+        // never leave a stale entry; applyDefaultInstalls re-defers if still busy/not-idle.
+        this.idleUpgradeCoordinator?.resolve(entry.key);
+        const currentState = this.toItem(entry.summary, local).installState;
+        if (currentState !== 'conflict') {
+          continue;
+        }
+        await this.applyDefaultInstalls(
+          [entry.summary],
+          entry.currentOrganization,
+          entry.owner,
+          ledger,
+          { installed: createMarketBackgroundRefresh() },
+          'idle-drain',
+        );
+      } else {
+        const manager = this.sourceManagerForOwner(entry.owner);
+        let found: CustomMarketEntry | null = null;
+        try {
+          found = await manager.withDiscoveredSource(entry.marketName, async (discovered) => {
+            if (!discovered.result.ok) return null;
+            const plugin = discovered.result.marketplace.plugins.find(
+              (candidate) => candidate.ghostId === entry.ghostId,
+            );
+            if (!plugin) return null;
+            return {
+              config: discovered.config,
+              plugin,
+              iconKey: null,
+              sourceIdentity: discovered.sourceIdentity,
+              sourceId: discovered.sourceId,
+              sourceIds: customSourceIdsOf(manager),
+            };
+          });
+        } catch {
+          found = null;
+        }
+        if (!found) {
+          this.idleUpgradeCoordinator?.resolve(entry.key);
+          continue;
+        }
+        await this.applySingleCustomAutomaticUpgrade(
+          found,
+          entry.owner,
+          ledger,
+          'idle-drain',
+          this.localInstallSnapshot(ledger),
+        );
+      }
+    }
   }
 
   /** Coalesce pending read-only scans; completed approval/installation facts are never cached. */

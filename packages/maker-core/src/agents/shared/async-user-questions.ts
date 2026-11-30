@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement } from '@cindy/maker-shared';
-import type { AskUserQuestionItem, SendOrigin, InteractionDecision, InteractionRequest } from '../../types/events.js';
+import type {
+  AskUserQuestionImageAttachment,
+  AskUserQuestionItem,
+  SendOrigin,
+  InteractionDecision,
+  InteractionRequest,
+} from '../../types/events.js';
 
 interface PendingQuestion {
   origin: SendOrigin | null;
@@ -10,8 +16,29 @@ interface PendingQuestion {
   question: AskUserQuestionItem;
   submission?: Promise<void>;
   delivered?: boolean;
-  submissionText?: string;
-  deliveryMessage?: { answerText: string; text: string; displayText: string };
+  submissionKey?: string;
+  deliveryMessage?: {
+    submissionKey: string;
+    text: string;
+    displayText: string;
+    attachments?: AskUserQuestionImageAttachment[];
+  };
+}
+
+function attachmentSubmissionIdentity(attachments?: readonly AskUserQuestionImageAttachment[]): string {
+  if (!attachments?.length) return '';
+  return JSON.stringify(
+    attachments.map((item) => [
+      item.id,
+      item.url ?? '',
+      item.path,
+      item.name,
+      item.size,
+      item.mimeType,
+      item.annotated === true,
+      item.base64 ? item.base64.length : 0,
+    ]),
+  );
 }
 
 /** Session-owned questions outlive provider turns; each question is independently answerable. */
@@ -25,7 +52,14 @@ export class AsyncUserQuestions {
     isLateAnswer(generation: number): boolean;
     resolve(request: InteractionRequest): Promise<InteractionDecision>;
     /** `text` goes to the model; `displayText` is the same answer as people read it. */
-    deliver(text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null): Promise<void>;
+    deliver(
+      text: string,
+      signal: AbortSignal,
+      requestId: string,
+      displayText: string,
+      origin: SendOrigin | null,
+      attachments?: AskUserQuestionImageAttachment[],
+    ): Promise<void>;
     dismiss(requestId: string, reason: string, withdrawalReason?: string): void;
     reportError(error: unknown): void;
   }) {}
@@ -51,27 +85,41 @@ export class AsyncUserQuestions {
     if (!entry || entry.abort.signal.aborted || decision.kind !== 'ask_user_question') return false;
     if (decision.inProgress) return true;
     if (decision.dismissed) return !entry.submission;
-    const text = formatAsyncQuestionSupplement([entry.question], decision.answers);
-    if (entry.submissionText !== undefined && entry.submissionText !== text) return false;
-    if (!text || entry.delivered) return true;
+    const attachments = decision.attachments?.length
+      ? decision.attachments.map((item) => ({ ...item }))
+      : undefined;
+    const hasAttachments = Boolean(attachments?.length);
+    const text = formatAsyncQuestionSupplement([entry.question], decision.answers, { hasAttachments });
+    const submissionKey = hasAttachments ? `${text}\0${attachmentSubmissionIdentity(attachments)}` : text;
+    if (entry.submissionKey !== undefined && entry.submissionKey !== submissionKey) return false;
+    if ((!text && !hasAttachments) || entry.delivered) return true;
     if (!entry.submission) {
-      entry.submissionText = text;
+      entry.submissionKey = submissionKey;
       const answers = { ...decision.answers };
       entry.submission = this.sendTail.then(async () => {
         if (entry.abort.signal.aborted) throw new Error('Question was dismissed');
         // Retry identity must survive a turn ending after an uncertain receipt.
-        if (entry.deliveryMessage?.answerText !== text) entry.deliveryMessage = {
-          answerText: text, text: formatAsyncQuestionSupplement([entry.question], answers,
-            { late: this.deps.isLateAnswer(entry.generation) }),
-          displayText: formatAsyncQuestionReplyDisplay([entry.question], answers),
+        if (entry.deliveryMessage?.submissionKey !== submissionKey) entry.deliveryMessage = {
+          submissionKey,
+          text: formatAsyncQuestionSupplement([entry.question], answers,
+            { late: this.deps.isLateAnswer(entry.generation), hasAttachments }),
+          displayText: formatAsyncQuestionReplyDisplay([entry.question], answers, { hasAttachments }),
+          ...(attachments ? { attachments } : {}),
         };
-        await this.deps.deliver(entry.deliveryMessage.text, entry.abort.signal, requestId, entry.deliveryMessage.displayText, entry.origin);
+        await this.deps.deliver(
+          entry.deliveryMessage.text,
+          entry.abort.signal,
+          requestId,
+          entry.deliveryMessage.displayText,
+          entry.origin,
+          entry.deliveryMessage.attachments,
+        );
         entry.delivered = true;
       });
       this.sendTail = entry.submission.catch(() => undefined);
     }
     try { await entry.submission; return true; }
-    catch (error) { entry.submission = undefined; entry.submissionText = undefined; throw error; }
+    catch (error) { entry.submission = undefined; entry.submissionKey = undefined; throw error; }
   }
 
   snapshot(): Set<string> { return new Set(this.pending.keys()); }

@@ -4346,6 +4346,7 @@
         "disableModel": "Desativar este modelo",
         "paymentRequired": "Pago",
         "paymentUnlock": "Pagar para desbloquear",
+        "upstreamApplicationRequired": "Requer pedido",
         "enableModel": "Ativar este modelo",
         "capabilityGroupHint": "Não é apresentado no seletor de modelos. O interruptor define se a funcionalidade relevante pode usar o modelo.",
         "accessWriteFailed": "Não foi possível guardar a alteração. Tente novamente.",
@@ -4813,6 +4814,7 @@
         "source": "Fornecido por um plugin",
         "declaredName": "Nome no plugin: {{name}}",
         "note": "Este fornecedor vem de um plugin instalado e executa tarefas com o motor do próprio plugin. O início de sessão e a ligação são geridos no plugin. Se desativar ou desinstalar o plugin, ele desaparece desta lista.",
+        "noteAccounts": "Este fornecedor vem de um plugin instalado e executa tarefas com o motor do próprio plugin. Inicie sessão e faça a gestão das contas abaixo, em «Contas de subscrição». Se desativar ou desinstalar o plugin, ele desaparece desta lista.",
         "openPlugin": "Abrir plugin",
         "resetName": "Repor o nome do plugin",
         "suspendedBanner": "Este fornecedor está desativado: as novas tarefas e as automatizações deixam de o usar, e os seus outros computadores e as pessoas com quem partilha também não o podem usar. O plugin em si não é afetado. Se apenas não o quiser ver no seletor de modelos, oculte-o em vez disso.",
@@ -12390,7 +12392,6 @@
       "defaultModel": "Modelo predefinido",
       "defaultModelHint": "Para os amigos, independentemente dos modelos escolhidos para novas tarefas. Cada amigo pode escolher outro modelo.",
       "title": "Amigos",
-      "description": "Definições partilhadas por todos os amigos. As opções específicas de cada amigo estão na respetiva página.",
       "rosterNote": "A lista incluída cresce a cada versão.",
       "showReplyTarget": "Mostrar a que mensagem responde uma resposta",
       "showReplyTargetHint": "Mostrar, acima da resposta de um amigo, a qual das suas mensagens responde. Não se aplica a respostas antigas."
@@ -12718,6 +12719,12 @@
           "NETWORK_ERROR": "{{name}} não conseguiu responder: a ligação de rede falhou.\nVerifique a rede ou o proxy e volte a enviar a mensagem.",
           "RUNTIME_TIMEOUT": "{{name}} não respondeu dentro do tempo limite.\nVolte a enviar a mensagem ou escolha outro modelo disponível.",
           "RUNTIME_ERROR": "{{name}} não conseguiu responder desta vez.\nVolte a enviar a mensagem. Se continuar a falhar, consulte os registos e comunique o problema."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "Ver detalhes do erro",
+          "hide": "Ocultar detalhes do erro",
+          "copy": "Copiar",
+          "copied": "Copiado"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
@@ -15372,6 +15379,15 @@
         "description": "Subscreva um plano pago ou carregue o seu saldo para usar este modelo.",
         "action": "Ver opções de faturação"
       },
+      "upstreamApplication": {
+        "badge": "Requer pedido",
+        "unlock": "Pedir acesso",
+        "title": "Peça acesso primeiro",
+        "description": "Este fornecedor exige que peça o acesso pessoalmente; o seu administrador não o pode fazer por si. Poderá usar este modelo assim que o pedido for aprovado.",
+        "descriptionNoLink": "Este fornecedor exige que peça o acesso pessoalmente; o seu administrador não o pode fazer por si. Pergunte ao seu administrador como fazer o pedido; poderá usar este modelo assim que o pedido for aprovado.",
+        "action": "Pedir acesso",
+        "dismiss": "Entendi"
+      },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",
       "subscriptionDirectDisabled": {
@@ -15476,6 +15492,7 @@
         "railFavorites": "Favoritos",
         "railRecent": "Recentes",
         "railAll": "Todos",
+        "brandTabs": "Filtrar por fabricante",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "A carregar modelos desse computador…",
         "remoteFavoriteUnavailable": "{{source}} · Não é possível ler os modelos desse computador neste momento",
@@ -16389,6 +16406,10 @@
       "close": "Fechar",
       "customAnswer": "Escreva outra coisa…",
       "answerPlaceholder": "Escreva a sua resposta…",
+      "addImage": "Adicionar imagem",
+      "dropImagesHint": "Largue para anexar imagens",
+      "imageOnlyRejection": "Os cartões de pergunta apenas suportam imagens (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "Pode anexar até {{max}} imagens",
       "validation": {
         "required": "Preencha este campo obrigatório.",
         "choice": "Escolha uma das opções apresentadas.",
@@ -16594,6 +16615,7 @@
       "codexUsageLimit": "A conta Codex ligada atingiu o limite de utilização. Aguarde a reposição do limite ou mude para outra conta disponível antes de tentar novamente.",
       "gatewayQuotaExhausted": "O seu saldo do Cindy AI esgotou-se. Adicione fundos para continuar.",
       "viewBalance": "Ver saldo",
+      "pluginEngineSignIn": "Iniciar sessão",
       "viewBalanceTitle": "Abrir Utilização e faturação para consultar o saldo e adicionar fundos",
       "credentialSwitchBusy": "Ainda está outra tarefa Codex em execução, pelo que ainda não é possível aplicar o fornecedor desta sessão (o processo Codex partilhado precisa de ser reiniciado). Tente novamente quando essas tarefas terminarem.",
       "accountBoundaryPending": "O Cindy ainda está a alterar o estado da conta, pelo que esta tarefa ainda não pode começar. Aguarde um momento e prima Tentar novamente. Se isto persistir, reinicie o Cindy.",
@@ -16718,6 +16740,7 @@
       "actionScheduled": "A autorização para esta ação expirou. A próxima execução continua agendada.",
       "actionExpired": "A autorização da sessão para esta ação expirou. Consulte a execução mais recente da automatização.",
       "modelRebuildRetry": "A instrução não foi enviada. Abra a automatização no computador e selecione «Executar agora» para tentar novamente.",
+      "modelOverloaded": "O serviço do modelo selecionado esteve temporariamente sobrecarregado e uma execução automática não pôde ser concluída.",
       "actionRecovered": "A autorização para esta ação expirou. A mesma automatização foi executada com sucesso mais tarde.",
       "text": "Uma execução automática falhou.",
       "prCheck_dns": "{{device}} não conseguiu resolver {{host}}. Se o problema persistir, verifique a rede ou o DNS nesse dispositivo. Falhas consecutivas: {{failures}}. As verificações agendadas podem ser retomadas a partir de {{retry}}.",
@@ -19224,6 +19247,8 @@
         "label": "Critérios de pesquisa",
         "active": "{{count}} filtros",
         "reset": "Repor",
+        "pinnedOnly": "Apenas itens afixados",
+        "removePinned": "Remover filtro de itens afixados",
         "allProjects": "Todos os projetos"
       },
       "match": {
@@ -24595,13 +24620,17 @@
       "mapTitle": "Como as novas tarefas escolhem um modelo",
       "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue, a fonte onde termina e, quando essa fonte abrange vários computadores ou contas, o computador e a conta que lhe são atribuídos. Clique numa rota para a alterar.",
       "columnSources": "Fontes",
-      "columnComputers": "Computadores",
       "columnAccounts": "Contas",
       "columnEmpty": "Ainda nenhuma",
+      "fold": {
+        "collapse": "Ocultar o que está atrás de {{name}} ({{count}})",
+        "expand": "Mostrar o que está atrás de {{name}} ({{count}})",
+        "collapseAll": "Recolher tudo",
+        "expandAll": "Expandir tudo"
+      },
       "openRoute": "Abrir a rota «{{name}}»",
       "openProvider": "Abrir as definições do fornecedor {{name}}",
       "balance": {
-        "average": "{{percent}}% restante em média",
         "left": "Quota restante",
         "payg": "Por utilização",
         "paygNote": "Pagamento por utilização, sem quota de subscrição",
@@ -24685,6 +24714,18 @@
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
+    },
+    "balance": {
+      "current": "Em utilização",
+      "sources": "Todas as fontes",
+      "expiringShort": "A expirar",
+      "expiringTitle_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
+      "expiringTitle_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringTitle_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringMore_one": "mais {{count}}",
+      "expiringMore_many": "mais {{count}}",
+      "expiringMore_other": "mais {{count}}",
+      "expiringHint": "O que não for utilizado perde-se ao reiniciar. Utilize agora."
     }
   },
   "projectSettings": {
