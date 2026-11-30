@@ -79,13 +79,12 @@ async function checkSidebarSection(page, ui) {
   assert.equal(await followingY(), closedY);
   await toggle.click();
   await frame.waitFor({ state: 'attached' });
-  assert.equal(await panel.evaluate(element => element.getBoundingClientRect().height), loading.before,
-    'A reopened sidebar panel reserves its compact loading area until the new iframe reports its size');
+  assert.equal(await panel.evaluate(element => element.getBoundingClientRect().height), 132);
   await spinner.waitFor();
   await notifyApp('initialized');
   await reportHeight(132);
   await spinner.waitFor({ state: 'detached' });
-  await page.waitForFunction(() => document.querySelector('aside dialog')?.getBoundingClientRect().height === 132);
+  assert.equal(await panel.evaluate(element => element.getBoundingClientRect().height), 132);
 }
 
 export default {
@@ -109,7 +108,7 @@ export default {
     menu: { about: 'Original task menu with an approved plugin action' },
     input: { about: 'Provider completion in the real suggestion panel and processed attachment in the original tray' },
     'attachment-error': { about: 'Localized processing error keeps the original attachment' },
-    'sidebar-section': { about: 'Slow sidebar App, animated resizing and collapse, and compact reopening' },
+    'sidebar-section': { about: 'Slow sidebar App, animated resizing and collapse, and in-memory height reuse' },
   },
   async ready(page) { await page.getByRole('button', { name: '示例摘要 · 插件界面示例', exact: true }).waitFor(); },
   async check(page, ui) {
