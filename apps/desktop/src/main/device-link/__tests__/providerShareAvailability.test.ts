@@ -8,7 +8,7 @@ const f = vi.hoisted(() => ({
   root: '', endpoint: 'https://fake.invalid', usage: null as any, connected: true, scope: 'owner', epoch: 0, self: 'owner-pc', remote: true, budget: false,
   invoke: vi.fn(), netFetch: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }, request: vi.fn(), remember: vi.fn(), reconcile: vi.fn(), apply: vi.fn(), invalidate: vi.fn(),
   members: [] as any[], leases: [] as any[], group: { allowFast: false } as { allowFast: boolean } | undefined,
-  fast: { revision: 7, allowFast: false }, subscription: false,
+  fast: { revision: 7, allowFast: false }, subscription: false, agentNetShares: new Set<string>(),
 }));
 vi.mock('electron', () => ({ net: { fetch: (...args: any[]) => f.netFetch(...args) } }));
 vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'zh-CN' }));
@@ -24,7 +24,8 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: (...args: a
 vi.mock('../../provider-group/managementScope.js', () => ({ captureProviderManagementScope: () => {
   const scope = f.scope; return () => { if (scope !== f.scope) throw new Error('account changed'); };
 } }));
-vi.mock('../providerShareApi.js', () => ({ providerShareOwnerKey: () => f.scope }));
+vi.mock('../providerShareApi.js', () => ({ providerShareOwnerKey: () => f.scope,
+  isAgentNetProviderShare: (shareId: string | undefined) => !!shareId && f.agentNetShares.has(shareId) }));
 vi.mock('../providerShareAvailabilityPolicy.js', () => ({ withAvailabilityPolicyLock: (work: () => unknown) => work(), rememberAvailabilityShare: (...args: any[]) => f.remember(...args) }));
 vi.mock('../providerShareAvailabilityGuests.js', () => ({ knownStandbyGuests: () => realGuests.knownStandbyGuests(), reconcileStandbyGuest: (...args: any[]) => f.reconcile(...args) }));
 vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => f.group }));
@@ -61,7 +62,7 @@ const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group',
   beforeEach(async () => {
   vi.clearAllMocks();
   resetAllStandbySyncBackoff();
-  f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false;
+  f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear();
   realDelegation.clearProviderShareDelegations(); f.apply.mockReset(); f.reconcile.mockReset(); f.invalidate.mockReset();
   f.endpoint = 'https://fake.invalid';
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-availability-'));
@@ -843,5 +844,35 @@ describe('standby client production entry points (all identities/providers are l
       await flushStandbyUsage();
       expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/stale-share/usage-report'))).toHaveLength(360);
     } finally { vi.useRealTimers(); }
+  });
+  // Unit: server-channel-review / follow-up to #14086. #14086 filtered native
+  // Agent-Net shares in queueAvailabilityPublish, but direct executor admission
+  // (prepareShareAvailability / refreshStandbyGuests) and direct publish/usage
+  // callers still hit legacy /api/device-link/provider-shares/availability/* and 404.
+  it('skips legacy availability requests for native Agent-Net shares across prepare, publish, and usage-read', async () => {
+    const agentNetOwned = { ...owned, shareId: 'agent-net-share' };
+    f.agentNetShares.add(agentNetOwned.shareId);
+    const agentNetGuest = providerShareGuestPeer(agentNetOwned.shareId, 'member', 'guest');
+    const legacyGuest = providerShareGuestPeer(owned.shareId, 'member', 'guest');
+    await realGuests.reconcileStandbyGuest(agentNetGuest, 1);
+    await realGuests.reconcileStandbyGuest(legacyGuest, 1);
+    f.request.mockImplementation(async (reqPath: string) => {
+      if (reqPath.endsWith('/policy')) return { revision: 5, executors: [] };
+      if (reqPath.endsWith('/prepare')) return { joinedAt: 1, assignments: [] };
+      return [];
+    });
+
+    await prepareShareAvailability(agentNetGuest);
+    await refreshStandbyGuests();
+    await publishShareAvailability([agentNetOwned, owned]);
+    await importStandbyUsage(agentNetOwned.shareId);
+
+    expect(f.request.mock.calls.map(([reqPath]) => reqPath)).toEqual([
+      '/api/device-link/provider-shares/availability/share/prepare',
+      '/api/device-link/provider-shares/availability/share/policy',
+      '/api/device-link/provider-shares/availability/share/publish',
+    ]);
+    expect(f.remember).toHaveBeenCalledTimes(1);
+    expect(f.remember).toHaveBeenCalledWith('share', 'group');
   });
 });

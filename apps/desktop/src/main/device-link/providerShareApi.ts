@@ -202,6 +202,13 @@ export function providerShareHiddenByEncryptedOnly(shareId: string): boolean {
   return agentNetOnlyEncryptedByUser() && !agentNetSharingRoute('provider-share', shareId);
 }
 
+/** True when the share lives on a native Agent-Net sharing service (V2/V3) rather than legacy Device Link (including linked V1 shares). */
+export function isAgentNetProviderShare(shareId: string | undefined): boolean {
+  if (!shareId) return false;
+  try { return Boolean(agentNetSharingRoute('provider-share', shareId)); }
+  catch { return false; }
+}
+
 /** A V2 invitation carries its public root and service. Validate before pinning;
  * no account token, private root or transport seed is sent to that service. */
 export function resolveAgentNetProviderShareLink(input: string): { invitation: string; identityCard?: string; api: ProviderShareApi } | null {
