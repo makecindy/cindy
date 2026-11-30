@@ -140,3 +140,60 @@ test('retry an ambiguous PUT against one private object and release staging file
     assert.equal(copies.size, 0);
   } finally {delete globalThis.mediaTest;}
 });
+
+// Tier 1. A visible last item can be taller than the viewport. Browsing its top must
+// expose the jump button before a new message arrives, and a keyboard resize must keep the reading position.
+test('browse the last tall message, distinguish incoming messages from history, and jump back to the tail', async () => {
+  const files = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/pages/MessageScroll.ets', import.meta.url))],
+    bundle: true, write: false, format: 'esm', loader: { '.ets': 'ts' },
+    tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
+    banner: { js: "const Observed = type => type, ScrollSource = {DRAG:'drag',SCROLLER:'scroller'}, Edge = {Bottom:'bottom'}, ScrollAlign = {END:'end'};" }
+  });
+  const { MessageScrollPosition } = await import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64'));
+  const viewport = new MessageScrollPosition();
+  let bottom = 600;
+  const jumps = [];
+  const list = {
+    isAtEnd: () => false,
+    getItemRect: () => ({ y: bottom - 1200, height: 1200 }),
+    scrollToIndex: (...args) => jumps.push(args),
+    scrollEdge: edge => jumps.push([edge])
+  };
+  viewport.resize(list, 1, 600);
+  viewport.beforeScroll('drag');
+  bottom = 606; viewport.measure(list, 1, -6);
+  assert.equal(viewport.away, false);
+  bottom = 640; viewport.measure(list, 1, -34);
+  assert.equal(viewport.away, true);
+  viewport.observeTail({ id: 'last' }, [{ id: 'older' }, { id: 'last' }]);
+  assert.equal(viewport.unread, false);
+  viewport.observeTail({ id: 'streaming' }, [{ id: 'final' }]);
+  assert.equal(viewport.unread, true);
+  viewport.resize(list, 2, 360);
+  assert.deepEqual(jumps, []);
+  viewport.jump(list, 2);
+  assert.deepEqual(jumps, [[2, true, 'end']]);
+  assert.equal(viewport.away || viewport.unread, false);
+
+  viewport.resize(list, 2, 600, true);
+  viewport.beforeScroll('drag');
+  bottom = 640; viewport.measure(list, 2, -40, true);
+  assert.equal(viewport.away, false);
+  bottom = 670; viewport.measure(list, 2, -30, true);
+  assert.equal(viewport.away, true);
+  const seen = { id: 'last', seq: '9007199254740992' };
+  const ownMessage = { id: 'own', seq: '9007199254740993', role: 'user' };
+  const notice = { id: 'notice', seq: '9007199254740994', interactive: false };
+  viewport.observeTail(seen, [ownMessage, notice], true);
+  assert.equal(viewport.unread, false);
+  viewport.observeTail(seen, [ownMessage, notice, { id: 'incoming', seq: '9007199254740995', role: 'assistant' }], true);
+  assert.equal(viewport.unread, true);
+  bottom = 615; viewport.measure(list, 2, 55, true);
+  assert.equal(viewport.following, true);
+  bottom = 700; viewport.measure(list, 2, -85, true);
+  viewport.observeTail({ id: 'anchor' }, [{ id: 'older' }, { id: 'anchor' }], true);
+  assert.equal(viewport.unread, false);
+  viewport.observeTail({ id: 'anchor' }, [{ id: 'anchor' }, { id: 'host-reply', role: 'assistant' }], true);
+  assert.equal(viewport.unread, true);
+});

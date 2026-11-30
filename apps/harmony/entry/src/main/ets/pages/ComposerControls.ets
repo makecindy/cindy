@@ -2,6 +2,11 @@ import { MessageActionGlyph } from './CompanionMessageActions';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { PreferenceOption } from '../services/workspace';
 
+export const COMPOSER_BUTTON_SIZE: number = 34;
+// Measured from the outside of the composer, including its border.
+export const COMPOSER_TRAILING_INSET: number = 12;
+export const COMPOSER_BORDER_WIDTH: number = 1;
+
 export function permissionIcon(mode: string): Resource {
   switch (mode) {
     case 'ask': case 'default': return $r('app.media.composer_default');
@@ -42,7 +47,7 @@ export struct ComposerButton {
       } else {
         Rect().width(8).height(8).radius(1).fill($r('app.color.on_action')).accessibilityLevel('no')
       }
-    }.id(this.controlId).width(34).height(34).padding(0)
+    }.id(this.controlId).width(COMPOSER_BUTTON_SIZE).height(COMPOSER_BUTTON_SIZE).padding(0)
       .responseRegion({ x: -5, y: -5, width: 44, height: 44 })
       .backgroundColor(this.prominent ? $r('app.color.action') : $r('app.color.chip'))
       .accessibilityText(typeof this.label === 'string' ? this.label : this.getUIContext().getHostContext()!.resourceManager.getStringSync(this.label.id)).enabled(this.available).onClick(this.onTap)

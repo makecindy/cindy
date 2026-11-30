@@ -19,9 +19,10 @@ import { groupHomeRows, HomeGroup, matchingCompanions } from '../services/homeLi
 import { TaskFilesPage } from './TaskFilesPage';
 import { TaskDesktopPage } from './TaskDesktopPage';
 import { HistorySource } from './HistorySource';
+import { MessageScrollPosition } from './MessageScroll';
 import { HistoryMessage, InteractionPanel, WorkElapsed } from './TaskContent';
-import { ComposerButton, ComposerModelButton, permissionIcon, permissionLabel } from './ComposerControls';
-import { ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow } from './Controls';
+import { COMPOSER_BORDER_WIDTH, COMPOSER_BUTTON_SIZE, COMPOSER_TRAILING_INSET, ComposerButton, ComposerModelButton, permissionIcon, permissionLabel } from './ComposerControls';
+import { JUMP_SIZE, JumpToBottomButton, ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow } from './Controls';
 import { Row as Item, PreferenceOption, Workspace, Companion, ViewState, PendingUpload, Attachment, MediaInfo, Card, FolderList, Question, Choice } from '../services/workspace';
 
 const PRIVACY_URL = 'https://cindy.cn/privacy';
@@ -137,7 +138,7 @@ struct Index {
     this.keyboardShown = height > 0;
     if (closing && this.inputOpen && !this.panel) this.foldComposer();
   };
-  @State unread: boolean = false;
+  @State private historyPosition: MessageScrollPosition = new MessageScrollPosition();
   private dragStart: number = 48;
   @State pathInput: string = '';
   @State project: string = '';
@@ -158,7 +159,6 @@ struct Index {
   private historySource: HistorySource = new HistorySource();
   private scroll: Scroller = new Scroller();
   private pulledHistory: boolean = false;
-  private followEnd: boolean = true;
   private scrollTimer: number = -1;
   private workspace: Workspace = new Workspace((state: ViewState) => {
     if (state.homeIndex !== this.lastHomeIndex) {
@@ -168,7 +168,9 @@ struct Index {
       this.homeTasks = tasks;
     }
     const switched = state.task !== this.view.task;
-    const changed = state.messages.length !== this.view.messages.length || state.live !== this.view.live;
+    const previousTail = this.view.messages[this.view.messages.length - 1];
+    const tailChanged = previousTail?.id !== state.messages[state.messages.length - 1]?.id;
+    const changed = tailChanged || state.messages.length !== this.view.messages.length || state.live !== this.view.live;
     if (state.account !== this.view.account) { this.attachmentSizes = new AttachmentSizes(); this.companionsExpanded = false; this.scope = ''; this.query = ''; this.showSearch = false; this.shareQuery = ''; this.projectFilter = ''; this.sortBy = 'recent'; this.groupProjects = true; this.groupDevices = true; this.collapsed = []; this.projectList = undefined; this.statusFilter = 'active'; }
     if (state.shareVersion !== this.view.shareVersion && state.shareLabel) {
       this.projectList = undefined; this.pickingShareTarget = true; this.shareQuery = ''; this.panel = ''; this.drawerOpen = false;
@@ -176,15 +178,11 @@ struct Index {
     } else if (!state.shareLabel) { this.pickingShareTarget = false; this.shareQuery = ''; }
     if (this.projectList && !state.devices.some((host: Item) => host.id === this.projectList?.host)) this.projectList = undefined;
     if (this.scope && !state.devices.some((d: Item) => d.id === this.scope)) { this.scope = ''; this.projectFilter = ''; }
-    if (!switched && state.task && !this.followEnd && changed) {
-      const last = this.view.messages[this.view.messages.length - 1]?.id;
-      const index = last ? state.messages.findIndex((r: Item) => r.id === last) : -1;
-      if ((index >= 0 && index < state.messages.length - 1) || (!!state.live && state.live !== this.view.live)) this.unread = true;
-    }
+    if (!switched && state.task && tailChanged) this.historyPosition.observeTail(previousTail, state.messages);
     this.historySource.replace(state.messages);
     if (state.device !== this.view.device || switched) this.creating = false;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
-      this.drawerOpen = false; this.panel = ''; this.closePreview(); this.inputOpen = false; this.manualInputHeight = undefined; this.actionRow = undefined; this.cardIndex = 0; this.unread = false; this.engine = ''; this.engineOptions = []; this.choices = [];
+      this.drawerOpen = false; this.panel = ''; this.closePreview(); this.inputOpen = false; this.manualInputHeight = undefined; this.actionRow = undefined; this.cardIndex = 0; this.historyPosition.pin(); this.engine = ''; this.engineOptions = []; this.choices = [];
       this.folders = { path: '', parent: '', rows: [] }; this.project = ''; this.renaming = '';
       this.resetEditorSelection();
     }
@@ -246,11 +244,11 @@ struct Index {
       }));
     } else if (voiceEnded) { this.resumeTyping = false; }
     if (appearanceChanged) this.updateBars();
-    if (switched) { this.pulledHistory = false; this.followEnd = true; this.composing = false; }
-    if (state.task && this.followEnd && (changed || switched)) {
+    if (switched) { this.pulledHistory = false; this.composing = false; }
+    if (state.task && this.historyPosition.following && (changed || switched)) {
       clearTimeout(this.scrollTimer);
       this.scrollTimer = setTimeout(() => {
-        if (this.view.task === state.task && this.followEnd) this.scroll.scrollEdge(Edge.Bottom);
+        if (this.view.task === state.task && this.historyPosition.following) this.scroll.scrollEdge(Edge.Bottom);
       }, 35);
     }
   }, true);
@@ -776,12 +774,16 @@ struct Index {
         }.width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
-      .padding({ left: this.expanded() ? 12 : 8, right: this.expanded() ? 12 : 8, top: this.expanded() ? 4 : 2, bottom: this.expanded() ? 8 : 2 }).constraintSize({ minHeight: 50 }).borderWidth(1)
+      .padding({ left: this.expanded() ? 12 : 8, right: COMPOSER_TRAILING_INSET - COMPOSER_BORDER_WIDTH, top: this.expanded() ? 4 : 2, bottom: this.expanded() ? 8 : 2 }).constraintSize({ minHeight: 50 }).borderWidth(COMPOSER_BORDER_WIDTH)
       .borderColor($r('app.color.line')).borderRadius(this.expanded() ? 12 : 30).backgroundColor($r('app.color.panel'))
   }
 
+  private lastTaskItem(): number {
+    return this.historySource.totalCount() - 1 + (this.view.hasOlder && this.view.linked && this.view.messages.length < 10 ? 1 : 0);
+  }
+
   @Builder
-  taskContent() {
+  taskHistory() {
     List({ space: 14, scroller: this.scroll }) {
       if (this.view.hasOlder && this.view.linked && this.view.messages.length < 10) {
         ListItem() { PillAction({ label: $r('app.string.older'), available: !this.busy,
@@ -800,9 +802,12 @@ struct Index {
                 }
               }
               Column() {
-                HistoryMessage({ item: item, linked: this.view.linked, toggleWork: () => { this.followEnd = false; this.workspace.toggleWork(item.id); }, locateQuote: (clientId: string) => {
+                HistoryMessage({ item: item, linked: this.view.linked, toggleWork: () => { this.historyPosition.following = false; this.workspace.toggleWork(item.id); }, locateQuote: (clientId: string) => {
                   const index = this.view.messages.findIndex((r: Item) => r.clientId === clientId);
-                  if (index >= 0) this.scroll.scrollToIndex(index + (this.view.hasOlder && this.view.linked && this.view.messages.length < 10 ? 1 : 0), true, ScrollAlign.CENTER);
+                  if (index >= 0) {
+                    this.historyPosition.following = false;
+                    this.scroll.scrollToIndex(index + (this.view.hasOlder && this.view.linked && this.view.messages.length < 10 ? 1 : 0), true, ScrollAlign.CENTER);
+                  }
                   else this.getUIContext().getPromptAction().showToast({ message: $r('app.string.room_quote_outside') });
                 }, openLink: (url: string) => this.run(() => this.openPolicy(url)),
               sizes: this.attachmentSizes,
@@ -821,21 +826,33 @@ struct Index {
           }.width('100%')
         }.padding({ left: 16, right: 16 })
       }, (item: Item) => this.historySource.key(item))
-    }.id('history').layoutWeight(1).width('100%').maintainVisibleContentPosition(true)
-      .onScrollFrameBegin((offset: number, state: ScrollState) => {
-        if (state === ScrollState.Scroll && offset < 0) {
-          this.followEnd = false;
-          if (!this.pulledHistory && this.view.hasOlder && this.view.linked && !this.busy && this.scroll.currentOffset().yOffset <= 1) {
-            this.pulledHistory = true;
-            this.run(() => this.workspace.older());
-          }
+    }.id('history').height('100%').width('100%').maintainVisibleContentPosition(true)
+      .onAreaChange((_old: Area, area: Area) => {
+        this.historyPosition.resize(this.scroll, this.lastTaskItem(), Number(area.height));
+      })
+      .onWillScroll((offset: number, state: ScrollState, source: ScrollSource) => {
+        this.historyPosition.beforeScroll(source);
+        if (offset < 0 && state === ScrollState.Scroll && !this.pulledHistory && this.view.hasOlder &&
+          this.view.linked && !this.busy && this.scroll.currentOffset().yOffset <= 1) {
+          this.pulledHistory = true;
+          this.run(() => this.workspace.older());
         }
-        return { offsetRemain: offset };
-      }).onScrollStop(() => { this.pulledHistory = false; }).onReachEnd(() => { this.followEnd = true; this.unread = false; })
-    Column({ space: 6 }) {
-      if (this.unread) {
-        PillAction({ label: $r('app.string.new_messages'), onTap: () => { this.followEnd = true; this.unread = false; this.scroll.scrollEdge(Edge.Bottom); } })
+      }).onDidScroll((delta: number) => { this.historyPosition.measure(this.scroll, this.lastTaskItem(), delta); })
+      .onScrollStop(() => { this.pulledHistory = false; }).onReachEnd(() => { this.historyPosition.pin(); })
+  }
+
+  @Builder
+  taskContent() {
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      this.taskHistory()
+      if (this.historyPosition.away || this.historyPosition.unread) {
+        // The screen already separates history and the composer by 6 vp.
+        JumpToBottomButton({ unread: this.historyPosition.unread, bottomInset: 6,
+          rightInset: this.composerInset + COMPOSER_TRAILING_INSET + (COMPOSER_BUTTON_SIZE - JUMP_SIZE) / 2,
+          onTap: () => { this.historyPosition.jump(this.scroll, this.lastTaskItem()); } })
       }
+    }.width('100%').layoutWeight(1)
+    Column({ space: 6 }) {
       if (this.view.delivery) {
         Column({ space: 4 }) {
           if (this.view.pendingLabel) { Text(this.view.pendingLabel).fontSize(16 * this.messageScale).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }) }
@@ -1479,7 +1496,7 @@ struct Index {
           if (this.view.permission) { this.infoRow($r('app.string.permission_mode'), this.view.permission) }
           if (this.view.hasOlder && this.view.linked) {
             OptionRow({ label: $r('app.string.older'), value: '', action: () => { this.panel = ''; this.run(async () => {
-              this.followEnd = false; this.scroll.scrollEdge(Edge.Top); await this.workspace.older();
+              this.historyPosition.following = false; this.scroll.scrollEdge(Edge.Top); await this.workspace.older();
             }); }, control: 'task-older' })
           }
         }.width('100%').padding({ left: 16, right: 16 })

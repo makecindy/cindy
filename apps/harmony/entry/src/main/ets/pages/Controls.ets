@@ -25,6 +25,36 @@ export struct PillAction {
   }
 }
 
+export const JUMP_SIZE: number = 36;
+
+@Component
+export struct JumpToBottomButton {
+  @Prop unread: boolean = false;
+  @Prop controlId: string = 'jump-to-bottom';
+  @Prop rightInset: number = 16;
+  @Prop bottomInset: number = 12;
+  onTap: () => void = () => {};
+
+  build() {
+    Button({ type: ButtonType.Circle }) {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Row() {
+          MessageActionGlyph({ icon: $r('app.media.message_jump_to_bottom'), glyphSize: 20, tint: $r('app.color.muted') })
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+          .borderRadius(JUMP_SIZE / 2).borderWidth('1px').borderColor($r('app.color.history_floating_border'))
+        if (this.unread) {
+          Circle().id('jump-unread-dot').width(8).height(8).fill($r('app.color.action'))
+            .margin({ top: 3, right: 3 }).accessibilityLevel('no')
+        }
+      }.width('100%').height('100%')
+    }.id(this.controlId).width(JUMP_SIZE).height(JUMP_SIZE).padding(0)
+      .backgroundColor($r('app.color.history_floating_surface'))
+      .responseRegion({ x: -4, y: -4, width: 44, height: 44 })
+      .accessibilityText(this.unread ? $r('app.string.new_messages') : $r('app.string.jump_to_bottom'))
+      .margin({ right: this.rightInset, bottom: this.bottomInset }).onClick(this.onTap)
+  }
+}
+
 @Component
 export struct IconAction {
   @Prop image: Resource | undefined = undefined;

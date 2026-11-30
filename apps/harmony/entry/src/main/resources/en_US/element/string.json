@@ -565,8 +565,12 @@
       "value": "Retry upload"
     },
     {
+      "name": "jump_to_bottom",
+      "value": "Jump to bottom"
+    },
+    {
       "name": "new_messages",
-      "value": "Jump to new messages ↓"
+      "value": "New messages, jump to bottom"
     },
     {
       "name": "no_choices",

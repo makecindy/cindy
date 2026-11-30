@@ -33,6 +33,14 @@
       "value": "#383838"
     },
     {
+      "name": "history_floating_surface",
+      "value": "#C7121212"
+    },
+    {
+      "name": "history_floating_border",
+      "value": "#9E383838"
+    },
+    {
       "name": "action",
       "value": "#EDEDED"
     },

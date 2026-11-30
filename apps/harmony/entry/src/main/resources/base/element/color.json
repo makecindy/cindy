@@ -33,6 +33,14 @@
       "value": "#CCCCC8"
     },
     {
+      "name": "history_floating_surface",
+      "value": "#C7F9F9F6"
+    },
+    {
+      "name": "history_floating_border",
+      "value": "#9ECCCCC8"
+    },
+    {
       "name": "action",
       "value": "#0F0F0F"
     },

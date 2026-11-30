@@ -1,7 +1,8 @@
 import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
-import { IconAction, PillAction } from './Controls';
+import { JumpToBottomButton, IconAction, PillAction } from './Controls';
 import { HistorySource } from './HistorySource';
+import { MessageScrollPosition } from './MessageScroll';
 import { MessageAttachments } from './MessageAttachments';
 import { AttachmentSizes } from '../services/messageAttachments';
 import { MessageBody } from './TaskContent';
@@ -45,16 +46,18 @@ export struct RoomConversation {
   private scroll: Scroller = new Scroller();
   private history: HistorySource = new HistorySource();
   private restoringSend: boolean = false;
-  private lastId: string = '';
-  private following: boolean = true;
+  private lastMessage: Item | undefined = undefined;
+  @State private historyPosition: MessageScrollPosition = new MessageScrollPosition();
   private rowsChanged(): void {
     this.history.replace(this.rows);
-    const firstLoad = !this.lastId;
-    const last = this.rows[this.rows.length - 1]?.id || '';
-    if (last && last !== this.lastId && (!this.lastId || this.following)) {
-      setTimeout(() => { if (this.active && (firstLoad || this.following)) this.scroll.scrollEdge(Edge.Bottom); }, 16);
+    const last = this.rows[this.rows.length - 1];
+    if (last?.id !== this.lastMessage?.id) {
+      this.historyPosition.observeTail(this.lastMessage, this.rows, true);
+      if (last && this.historyPosition.following) {
+        setTimeout(() => { if (this.active && this.historyPosition.following) this.scroll.scrollEdge(Edge.Bottom); }, 16);
+      }
     }
-    this.lastId = last;
+    this.lastMessage = last;
   }
   private remember(): void {
     this.workspace?.saveRoomDraft(this.buddy.key, this.root?.id || '', { text: this.text, tracked: this.tracked, mentionIds: [], files: this.files, quoteId: this.quote });
@@ -92,7 +95,10 @@ export struct RoomConversation {
   }
   private locate(id: string): void {
     const index = this.rows.findIndex((r: Item) => r.id === id);
-    if (index >= 0) this.scroll.scrollToIndex(index + 1, true, ScrollAlign.CENTER);
+    if (index >= 0) {
+      this.historyPosition.following = false;
+      this.scroll.scrollToIndex(index + 1, true, ScrollAlign.CENTER);
+    }
     else this.getUIContext().getPromptAction().showToast({ message: $r('app.string.room_quote_outside') });
   }
   private async pick(images: boolean): Promise<void> {
@@ -102,7 +108,7 @@ export struct RoomConversation {
   private async send(): Promise<void> {
     const mentions = this.pending?.signature ? this.pending.mentionIds : this.workspace!.roomMentionIds(this.text, this.tracked);
     await this.workspace!.sendRoom(this.text, mentions, this.files, this.quote);
-    if (this.active) { this.text = ''; this.tracked = []; this.files = []; this.quote = ''; this.choosing = false; this.remember(); this.following = true; this.scroll.scrollEdge(Edge.Bottom); }
+    if (this.active) { this.text = ''; this.tracked = []; this.files = []; this.quote = ''; this.choosing = false; this.remember(); this.historyPosition.pin(); this.scroll.scrollEdge(Edge.Bottom); }
   }
   private async chooseTarget(): Promise<void> {
     const devices = await this.workspace!.roomTargets();
@@ -269,16 +275,27 @@ export struct RoomConversation {
           }
         }.padding({ left: 16, right: 12 }).width('100%')
       }
-      List({ space: 10, scroller: this.scroll, initialIndex: this.rows.length }) {
-        ListItem() {
-          Column() {
-            if (this.root) { this.body(this.root) }
-            if (this.more) { PillAction({ label: $r('app.string.older'), available: !this.loading, onTap: () => this.run(() => this.workspace!.cloudHistory(true)) }) }
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        List({ space: 10, scroller: this.scroll, initialIndex: this.rows.length }) {
+          ListItem() {
+            Column() {
+              if (this.root) { this.body(this.root) }
+              if (this.more) { PillAction({ label: $r('app.string.older'), available: !this.loading, onTap: () => this.run(() => this.workspace!.cloudHistory(true)) }) }
+            }
           }
+          LazyForEach(this.history, (r: Item) => { ListItem() { this.message(r) } }, (r: Item) => this.history.key(r))
+        }.id('companion-history').width('100%').height('100%').maintainVisibleContentPosition(true)
+          .onAreaChange((_old: Area, area: Area) => {
+            this.historyPosition.resize(this.scroll, this.rows.length, Number(area.height), true);
+          })
+          .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource) => { this.historyPosition.beforeScroll(source); })
+          .onDidScroll((delta: number) => { this.historyPosition.measure(this.scroll, this.rows.length, delta, true); })
+          .onReachEnd(() => { this.historyPosition.pin(); })
+        if (this.historyPosition.away || this.historyPosition.unread) {
+          JumpToBottomButton({ unread: this.historyPosition.unread, controlId: 'room-jump-to-bottom',
+            onTap: () => { this.historyPosition.jump(this.scroll, this.rows.length); } })
         }
-        LazyForEach(this.history, (r: Item) => { ListItem() { this.message(r) } }, (r: Item) => this.history.key(r))
-      }.id('companion-history').width('100%').layoutWeight(1).maintainVisibleContentPosition(true)
-        .onScrollIndex((_first: number, last: number) => { if (this.rows.length) this.following = last >= this.rows.length; })
+      }.width('100%').layoutWeight(1)
       if (this.loading) { LoadingProgress().width(24).height(24) }
       else if (!this.failed && !this.rows.length) { Text($r('app.string.companion_empty')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')) }
       if (this.failed) { PillAction({ label: $r('app.string.companion_history_retry'), onTap: () => this.run(() => this.workspace!.cloudHistory(false)) }) }

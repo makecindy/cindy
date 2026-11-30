@@ -565,8 +565,12 @@
       "value": "重试上传"
     },
     {
+      "name": "jump_to_bottom",
+      "value": "跳到底部"
+    },
+    {
       "name": "new_messages",
-      "value": "查看新消息 ↓"
+      "value": "有新消息，跳到底部"
     },
     {
       "name": "no_choices",
