@@ -619,6 +619,16 @@ export class GhostNodeRuntimeBroker {
     return 'off';
   }
 
+  isRunningInstall(ghost: InstalledGhost): boolean {
+    for (const { ghost: loaded, startupPhase, stoppingStartedAt } of this.workers.values()) {
+      if (!startupPhase && stoppingStartedAt === undefined &&
+          GhostNodeRuntimeBroker.instanceId(loaded) === GhostNodeRuntimeBroker.instanceId(ghost) &&
+          loaded.approval.state === 'approved' && ghost.approval.state === 'approved' &&
+          loaded.approval.revision === ghost.approval.revision) return true;
+    }
+    return false;
+  }
+
   /** resident 档在插件启用/启动时调用；按需档保持零进程。常驻只覆盖主入口。
    *  同时也是 stop() 的对称点:上层完成更新/重启后调用此方法,清除停止标记。 */
   async startResident(ghost: InstalledGhost): Promise<void> {

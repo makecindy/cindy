@@ -9,6 +9,7 @@ import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConse
 import type { HostPermissionRequester } from '../cindy-brain/ghostInstallConsentInteraction.js';
 
 import type { PluginMarketService } from '../plugin-market/service.js';
+import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -203,6 +204,14 @@ export interface GhostGrantLiveSessionState {
 
 export interface CindyGhostsHostDeps {
   pluginMarket?: Pick<PluginMarketService, 'query' | 'detail' | 'install'>;
+  pluginDevices?: {
+    getLocalDeviceId(): string;
+    deviceLabel(id: string): string;
+    captureCaller(context: LiziMcpSessionContext): () => void;
+    captureTarget(id: string): () => void;
+    invoke: Parameters<typeof import('./remotePluginAgent.js').createRemotePluginAgent>[0]['invoke'];
+    withAccountAccess<T>(sessionId: string | undefined, work: () => Promise<T>): Promise<T>;
+  };
   createMediaDownloadContext?: (sessionId: string, sessionInstanceId: string) => MediaDownloadContext | undefined;
   /** 当前 Desktop 版本；Forge scaffold 用它生成具体插件包的默认最低版本。 */
   getAppVersion?: () => string;
@@ -244,6 +253,9 @@ export interface GhostGatewayPorts {
   /** GitHub device login of a managed cloud instance; absent or null keeps Cindy's GitHub sign-in. */
   connectGhostGithubAccount?: typeof import('../cindy-brain/index.js').connectGhostGithubAccount;
   getGhostManager: typeof import('../cindy-brain/index.js').getGhostManager;
+  observeLoadedPluginVersion?: typeof import('../cindy-brain/index.js').observeLoadedPluginVersion;
+  executeAgentPluginOperation?: typeof import('../cindy-brain/index.js').executeAgentPluginOperation;
+  createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   getGhostSetupAssessment: typeof import('../cindy-brain/index.js').getGhostSetupAssessment;
@@ -1981,13 +1993,17 @@ function getCindyGhostsMcpDeps(
       context.workingDir === startupContext.workdir && !context.remoteHostId &&
       hostDeps.isStartupToolSessionCurrent?.(context.sessionId, startupContext.instance, startupContext.workdir) === true;
   };
-  const installConsentPrompt = (publisher?: string | null, context = resolveSessionContext()): GhostInstallConsentPrompt => {
+  const installConsentPrompt = (publisher?: string | null, context = resolveSessionContext(),
+    targetDevice?: string, signal?: AbortSignal,
+  ): GhostInstallConsentPrompt => {
     return requireService('createTaskInstallConsentPrompt')(
       context?.sessionId && context.sessionInstanceId
         ? { sessionId: context.sessionId, sessionInstanceId: context.sessionInstanceId }
         : null,
       hostDeps.requestHostPermission,
       publisher,
+      targetDevice,
+      signal,
     );
   };
   const marketTools = hostDeps.pluginMarket && requireService('createPluginMarketAgentTools')({
@@ -1998,8 +2014,10 @@ function getCindyGhostsMcpDeps(
       return {
         exists: resolved.status === 'unique',
         errorCode: visibility.ok ? null : visibility.errorCode,
+        ...(resolved.status === 'unique' ? { ghost: resolved.ghost } : {}),
       };
     },
+    loadedVersion: ports.observeLoadedPluginVersion,
     captureRead: () => {
       const owner = getActiveAppSession();
       const assertCurrent = () => {
@@ -2033,6 +2051,95 @@ function getCindyGhostsMcpDeps(
       };
     },
   });
+  const pluginDevices = hostDeps.pluginDevices;
+  const runDeviceOperation = async (
+    device: string | undefined,
+    write: boolean,
+    signal: AbortSignal | undefined,
+    work: (
+      remote: ReturnType<NonNullable<GhostGatewayPorts['createRemotePluginAgent']>> | null,
+      assertCurrent: () => void,
+      label: string,
+      targetId: string,
+    ) => Promise<Record<string, unknown>>,
+  ): Promise<Record<string, unknown>> => {
+    if (!pluginDevices || pageCall) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
+    const context = resolveSessionContext();
+    if (!context?.sessionId || !context.sessionInstanceId || context.remoteHostId || context.hostCaller) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED' };
+    }
+    const owner = getActiveAppSession();
+    const from = pluginDevices.getLocalDeviceId();
+    const targetId = !device || device === 'local' ? from : device;
+    const label = pluginDevices.deviceLabel(targetId);
+    try {
+      const callerCurrent = pluginDevices.captureCaller(context);
+      const targetCurrent = targetId !== from ? pluginDevices.captureTarget(targetId) : undefined;
+      const authority = write ? hostDeps.getLiveSessionGrantState?.(context.sessionId, context.sessionInstanceId) : null;
+      const assertAuthority = () => {
+        callerCurrent();
+        const now = getActiveAppSession();
+        if (isAppSessionBoundaryPending() || owner.generation !== now.generation ||
+            owner.mode !== now.mode || owner.dataOwnerId !== now.dataOwnerId ||
+            (write && (!authority?.permissionMode || authority.isCurrent?.() !== true ||
+              workdirWriteVerdict(authority.permissionMode, false) === 'deny'))) {
+          throwIpcError('PERMISSION_DENIED', 'The task or account is no longer authorized');
+        }
+        targetCurrent?.();
+      };
+      const assertCurrent = () => { signal?.throwIfAborted(); assertAuthority(); };
+      return await pluginDevices.withAccountAccess(context.sessionId, async () => {
+        assertCurrent();
+        const remote = targetCurrent
+          ? ports.createRemotePluginAgent?.({ device: targetId, assertCurrent: assertAuthority, signal, invoke: pluginDevices.invoke })
+          : null;
+        if (targetCurrent && !remote) return { ok: false, errorCode: 'REMOTE_UNSUPPORTED' };
+        const result = await work(remote ?? null, assertCurrent, label, targetId);
+        return { ...result, request_device_id: from, execution_device_id: targetId };
+      });
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code : 'PLUGIN_MANAGEMENT_UNAVAILABLE';
+      return { ok: false, errorCode: code, request_device_id: from, execution_device_id: targetId };
+    }
+  };
+  const pluginOperation = (target: { ghostId: string; namespace: string | null; device?: string },
+    request: AgentPluginOperation, signal?: AbortSignal) => {
+    const select = request.kind === 'automation-host' && request.operation.action === 'select' ? request.operation : null;
+    const write = select !== null || (request.kind === 'settings' && request.operation.action === 'update');
+    return runDeviceOperation(target.device, write, signal, async (remote, assertCurrent, label, targetId) => {
+      const { ghostId, namespace } = target;
+      if (select) {
+        const context = resolveSessionContext();
+        if (!context?.sessionId || !context.sessionInstanceId || !hostDeps.requestHostPermission) {
+          return { ok: false, errorCode: 'CONFIRMATION_UNAVAILABLE' };
+        }
+        const decision = await hostDeps.requestHostPermission(context.sessionId, context.sessionInstanceId, {
+          kind: 'permission', requestId: randomUUID(), toolName: 'ghost_automation_host',
+          input: { ghost_id: ghostId, namespace, device: targetId, revision: select.revision },
+          title: t('settings.ghosts.detail.automationHostSelect').replace('{{name}}', ghostId),
+          description: `${label} · ${targetId}`,
+          metadata: { hostOwnedConfirmation: 'ghost-automation-host' },
+        }, signal ?? new AbortController().signal);
+        if (!decision || decision.kind !== 'permission') return { ok: false, errorCode: 'CONFIRMATION_UNAVAILABLE' };
+        if (decision.behavior !== 'allow') return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+        assertCurrent();
+      }
+      if (remote) return remote.plugin({ ghostId, namespace }, request);
+      const resolved = resolveInstalledGhost(getGhostManager().list(), ghostId, namespace);
+      if (resolved.status !== 'unique' || resolved.ghost.namespaceState !== 'confirmed' || resolved.ghost.namespace !== namespace) {
+        return { ok: false, errorCode: resolved.status === 'ambiguous' ? 'GHOST_AMBIGUOUS' : 'GHOST_NOT_FOUND' };
+      }
+      const id = installedGhostStoragePart(resolved.ghost);
+      const workdir = resolveSessionContext()?.workingDir;
+      if (ghostVisibilityDeps.isDisabledForWorkdir(id, workdir ?? null)) {
+        return { ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' };
+      }
+      return ports.executeAgentPluginOperation!(resolved.ghost, request, () => {
+        try { assertCurrent(); return true; } catch { return false; }
+      });
+    });
+  };
   const BUILTIN_MCP_SERVER_HINTS = new Map<string, string>([
     ['cindy', 'Built-in MCP server `cindy` is the plugin gateway itself (ghost_list / ghost_info / ghost_call), not an installed plugin. For Cindy host controls (worktree, session title, send_to_session), call built-in MCP server `cindy_helper` directly instead of ghost_info / ghost_market_search.'],
     ['cindy-helper', 'Built-in MCP server `cindy_helper` is a Cindy host toolset, not an installed plugin. Call `cindy_helper` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
@@ -2087,9 +2194,21 @@ function getCindyGhostsMcpDeps(
   };
   return {
     ...(marketTools ? {
-      searchMarket: (query: string) => marketTools.search(query),
+      searchMarket: (query: string, device?: string, signal?: AbortSignal) =>
+        !device || device === 'local' ? marketTools.search(query)
+          : runDeviceOperation(device, false, signal, remote => remote ? remote.search(query) : marketTools.search(query)),
       installMarket: (request: { pluginId: string; releaseId: string }, signal?: AbortSignal) => marketTools.install(request, signal),
+      updateMarket: (request: Parameters<NonNullable<CindyGhostsMcpDeps['updateMarket']>>[0], signal?: AbortSignal) =>
+        runDeviceOperation(request.device, true, signal, (remote, _current, label, targetId) => {
+          if (!remote) return marketTools.update(request, signal);
+          const target = label === targetId ? label : `${label} (${targetId})`;
+          return remote.update(request, installConsentPrompt(undefined, resolveSessionContext(), target, signal));
+        }),
     } : {}),
+    ...(pluginDevices && ports.executeAgentPluginOperation ? {
+      pluginSettings: (target, operation, signal) => pluginOperation(target, { kind: 'settings', operation } as AgentPluginOperation, signal),
+      pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
+    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost'> : {}),
     async communityContribution(input) {
       try {
         const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));

@@ -32,6 +32,7 @@ import type { GhostInstallConsentPrompt } from './ghostInstallConsent.js';
 import { RemoteResourceRegistryError } from '../device-link/remoteResourceRegistry.js';
 import type { RemotePluginPreferences } from './remotePluginPreferences.js';
 import type { RemotePluginProject } from './remotePluginProjects.js';
+import { agentPluginOperationSchema, type AgentPluginOperation } from './agentPluginManagement.js';
 
 interface Operation {
   peer: string;
@@ -88,6 +89,7 @@ export interface RemotePluginManagementDeps {
   };
   capture(peer: string): () => boolean;
   captureReceipt(peer: string): () => boolean;
+  agentOperation?(ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean): Promise<Record<string, unknown>>;
   market?: {
     snapshot(legacyCatalog?: boolean): Promise<PluginMarketSnapshot>;
     query?(input: PluginMarketQuery): Promise<PluginMarketPage>;
@@ -345,6 +347,7 @@ export class RemotePluginManagement {
       const marketService = this.deps.market;
       if (read === 'capabilities') return result({
         catalogPaging: !!marketService?.query && !!marketService.recommendations,
+        ...(this.deps.agentOperation ? { agentPluginManagement: true } : {}),
       });
       if (read === 'catalog' || read === 'recommendations') {
         const publishers = (input.query as { publishers?: unknown } | undefined)?.publishers;
@@ -447,6 +450,27 @@ export class RemotePluginManagement {
       const detail = await market.detail(str(input.pluginId, 1024));
       if (!current()) return unavailable();
       return result(detail);
+    }
+    if (request.actionId === 'management:agent-plugin') {
+      if (!this.deps.agentOperation) {
+        throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the target computer');
+      }
+      if (Object.keys(input).some(key => !['ghostId', 'namespace', 'request'].includes(key))) return invalid();
+      const id = str(input.ghostId, 32);
+      const namespace = input.namespace === null ? null : str(input.namespace, 128);
+      const parsed = agentPluginOperationSchema.safeParse(input.request);
+      if (!parsed.success) return invalid();
+      const current = this.deps.capture(peer);
+      if (!current()) return unavailable();
+      const matches = (await this.listForRead()).filter(ghost =>
+        ghost.manifest.id === id && ghost.namespace === namespace && ghost.namespaceState === 'confirmed');
+      if (!current() || matches.length !== 1) return unavailable();
+      const ghost = matches[0]!;
+      const reply = await this.deps.agentOperation(ghost, parsed.data, current);
+      if (!current()) return unavailable();
+      return result(parsed.data.kind === 'inspect' && reply.ok === true
+        ? { ...reply, instanceId: installedGhostStoragePart(ghost), approval: ghostInstallApprovalToken(ghost.approval) }
+        : reply);
     }
     if (request.actionId === 'management:operation') {
       if (Object.keys(input).some((k) => k !== 'operationId')) return invalid();

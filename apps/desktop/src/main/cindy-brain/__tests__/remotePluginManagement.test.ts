@@ -1,4 +1,4 @@
-import { sharedTaskGuestPeer, providerShareGuestPeer } from '@cindy/device-link';
+import { parseRemoteActionInvokeRequest, sharedTaskGuestPeer, providerShareGuestPeer } from '@cindy/device-link';
 import type { PluginRecommendationPublishers } from '@cindy/plugin-protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemotePluginManagement, type RemotePluginManagementDeps } from '../remotePluginManagement';
@@ -6,6 +6,13 @@ import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
+import { createRemotePluginAgent } from '../../mcp-integrations/remotePluginAgent';
+import { executePluginSettings } from '../agentPluginManagement';
+
+vi.mock('node:timers/promises', async (load) => ({
+  ...await load<typeof import('node:timers/promises')>(),
+  setTimeout: async () => undefined,
+}));
 
 function fixture() {
   let owner = 'owner-a',
@@ -23,6 +30,7 @@ function fixture() {
     },
     dir: namespace ? '/test/_ns/org-acme/weather' : '/test/weather',
     namespace,
+    namespaceState: 'confirmed',
     enabled: true,
     approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
   }));
@@ -105,6 +113,130 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+it('routes a declared setting to the exact remote instance and reads back the applied value', async () => {
+  const f = fixture();
+  const [localCopy, orgCopy] = f.ghosts;
+  orgCopy.manifest.agentSettings = [{ key: 'digest', scope: 'device', readTool: 'read_digest', updateTool: 'update_digest' }];
+  orgCopy.manifest.tools = [
+    { name: 'read_digest', description: 'Read digest' },
+    { name: 'update_digest', description: 'Update digest' },
+  ];
+  let value = 'initial';
+  const call = vi.fn(async (request: { tool: string; args: Record<string, unknown> }) => {
+    if (request.tool === 'update_digest') {
+      value = String(request.args.value).toUpperCase();
+      return { ok: true as const, result: { ok: true } };
+    }
+    return { ok: true as const, result: { value } };
+  });
+  const execute = vi.fn<NonNullable<RemotePluginManagementDeps['agentOperation']>>(async (ghost, request, current) => {
+    expect(ghost).toBe(orgCopy);
+    if (request.kind !== 'settings') throw new Error('Expected a settings operation');
+    return executePluginSettings(ghost, request.operation, current, call);
+  });
+  f.deps.agentOperation = execute;
+  const transport = vi.fn<Parameters<typeof createRemotePluginAgent>[0]['invoke']>(async (device, _channel, args, options) => {
+    expect(device).toBe('desktop-b');
+    options.preSend();
+    return { ok: true, result: await f.service.invoke('desktop-a', args[0] as Parameters<typeof f.service.invoke>[1]) };
+  });
+  const device = createRemotePluginAgent({ device: 'desktop-b', assertCurrent: () => {}, invoke: transport });
+  const target = { ghostId: 'weather', namespace: 'org-acme' };
+  expect(await device.plugin(target, { kind: 'settings', operation: { action: 'list' } }))
+    .toMatchObject({ ok: true, settings: [{ key: 'digest', writable: true }] });
+  expect(call).not.toHaveBeenCalled();
+  expect(await device.plugin(target, { kind: 'settings', operation: { action: 'update', key: 'undeclared', value: 'new' } }))
+    .toMatchObject({ ok: false, errorCode: 'SETTING_NOT_DECLARED' });
+  expect(call).not.toHaveBeenCalled();
+  expect(await device.plugin(target, { kind: 'settings', operation: { action: 'update', key: 'digest', value: 'new' } }))
+    .toEqual({ ok: true, key: 'digest', scope: 'device', value: 'NEW' });
+  expect(call.mock.calls.map(([request]) => request.args)).toEqual([{ key: 'digest', value: 'new' }, { key: 'digest' }]);
+  expect(localCopy.manifest.agentSettings).toBeUndefined();
+});
+
+it('updates the named remote copy through the existing consent and install transaction', async () => {
+  const f = fixture();
+  const [publicCopy, orgCopy] = f.ghosts;
+  f.deps.agentOperation = async ghost => ({
+    ok: true, installed_version: ghost.manifest.version,
+    loaded_version: ghost.manifest.version === '2.0.0' ? '2.0.0' : null,
+  });
+  f.deps.market.detail = async () => ({
+    pluginId: 'market-org-weather', ghostId: 'weather', namespace: 'org-acme', releaseId: 'release-2',
+    version: '2.0.0', installState: 'update-available', manifest: { ...orgCopy.manifest, version: '2.0.0' },
+  } as Awaited<ReturnType<typeof f.deps.market.detail>>);
+  f.deps.market.install = vi.fn(async (_id, options, prompt, assertCurrent) => {
+    assertCurrent();
+    const accepted = await prompt({
+      initiator: 'user', origin: 'market',
+      facts: { kind: 'update', ghostId: 'weather', name: 'Weather', version: '2.0.0',
+        previousVersion: '1.0.0', added: [], removed: [], unchangedCount: 0, builtinOauthClientChanged: false },
+    });
+    expect(accepted).toBe(true);
+    expect(options.expectedInstalledApproval).toBe(ghostInstallApprovalToken(orgCopy.approval));
+    orgCopy.manifest = { ...orgCopy.manifest, version: '2.0.0' };
+  });
+  const remote = createRemotePluginAgent({
+    device: 'desktop-b', assertCurrent: () => {},
+    invoke: async (device, _channel, args, options) => {
+      expect(device).toBe('desktop-b');
+      options.preSend();
+      return { ok: true, result: await f.service.invoke('desktop-a', args[0] as Parameters<typeof f.service.invoke>[1]) };
+    },
+  });
+  const consent = vi.fn(async () => true);
+  const bound = { ghostId: 'weather', namespace: 'org-acme', pluginId: 'market-org-weather', releaseId: 'release-2' };
+  expect(await remote.update({ ...bound, namespace: null }, consent)).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+  expect(f.deps.market.install).not.toHaveBeenCalled();
+  expect(await remote.update(bound, consent)).toMatchObject({
+    ok: true, previous_version: '1.0.0', installed_version: '2.0.0', loaded_version: '2.0.0',
+  });
+  expect(consent).toHaveBeenCalledOnce();
+  expect(f.deps.market.install).toHaveBeenCalledOnce();
+  expect(publicCopy.manifest.version).toBe('1.0.0');
+});
+
+it('reads back the chosen host and its existing schedule through the device resource protocol', async () => {
+  const f = fixture();
+  const orgCopy = f.ghosts[1];
+  let deviceId = 'desktop-a';
+  let revision = 5;
+  const operation = vi.fn<NonNullable<RemotePluginManagementDeps['agentOperation']>>(async (ghost, request, current) => {
+    expect(ghost).toBe(orgCopy);
+    expect(current()).toBe(true);
+    if (request.kind !== 'automation-host') throw new Error('Expected an automation host operation');
+    if (request.operation.action === 'select') {
+      if (request.operation.revision !== revision) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
+      deviceId = 'desktop-b';
+      revision += 1;
+    }
+    return { ok: true, deviceId, revision, schedules: [{ id: 'morning', status: 'active' }] };
+  });
+  f.deps.agentOperation = operation;
+  const remote = createRemotePluginAgent({
+    device: 'desktop-b', assertCurrent: () => {},
+    invoke: async (target, channel, args, options) => {
+      options.preSend();
+      expect(target).toBe('desktop-b');
+      expect(channel).toBe('maker:remote-resources:invoke');
+      const request = parseRemoteActionInvokeRequest(args[0]);
+      if (!request) throw new Error('Invalid device resource request');
+      return { ok: true, result: await f.service.invoke('desktop-a', request) };
+    },
+  });
+  const target = { ghostId: 'weather', namespace: 'org-acme' };
+  const before = await remote.plugin(target, { kind: 'automation-host', operation: { action: 'read' } });
+  expect(before).toMatchObject({ ok: true, deviceId: 'desktop-a', revision: 5 });
+  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 4 } }))
+    .toMatchObject({ ok: false, errorCode: 'HOST_CHOICE_CHANGED' });
+  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 5 } }))
+    .toMatchObject({ ok: true, deviceId: 'desktop-b', revision: 6, schedules: [{ id: 'morning', status: 'active' }] });
+  f.revoke('desktop-a');
+  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 6 } }))
+    .toMatchObject({ ok: false });
+  expect(operation).toHaveBeenCalledTimes(3);
 });
 // Unit: an older peer can omit the size; a newer Host delivers it through every market read.
 it('keeps the published package size in peer snapshots, pages, recommendations, and details', async () => {

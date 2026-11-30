@@ -440,6 +440,20 @@ UI 保留。检查、字段绑定、保存状态和恢复都在主机
 `minCindyVersion` 声明已验证的最低版本；运行时仍须处理旧版不支持响应，不能把权限拒绝
 或账号失效当成不支持而绕过。
 
+### Agent 可操作的插件设置
+
+用 `agentSettings` 显式声明 Agent 可以发现的设置。每项通过 `key` 标识，`scope` 为 `device` 或 `account`，`readTool` 和可选的 `updateTool` 引用清单中已声明的工具。
+
+```json
+{
+  "agentSettings": [
+    { "key": "digest", "scope": "device", "readTool": "read_digest", "updateTool": "update_digest" }
+  ]
+}
+```
+
+读取工具接收 `{ key }` 并返回 `{ value }`。更新工具接收 `{ key, value }`，复用设置页的业务校验和保存路径，只修改该项，保存成功后返回 `{ ok: true }`。宿主再调用读取工具确认实际生效值。设置值使用 JSON，密码、令牌与连接凭证沿用受保护的连接流程。
+
 ### GitHub Release updates for locally installed plugins
 
 With `settingsHtml` present, set `githubRelease` to the GitHub.com repository in owner/repository form. Publish a GitHub Release tagged `v<version>` with an attached `<plugin-id>-<version>.cindy` asset. The package manifest must retain the plugin ID and repository and declare the same version as the tag. A draft does not appear. A published pre-release is labeled in settings.
