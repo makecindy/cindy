@@ -549,6 +549,52 @@ describe('createOverrideSettingsFile', () => {
       fs.rmSync(first.dir, { recursive: true, force: true });
     }
   });
+
+  // Unit: real atomic writers. Previously updateAtomic/writePatchAtomic invalidated
+  // unconditionally inside the lock (forcing readFileSync + "settings loaded" on every
+  // call) and writePatch rewrote unchanged/empty overrides to disk.
+  it('reuses unchanged cache inside atomic locks, skips no-op writes, and still reloads external updates', async () => {
+    const first = createTempStore();
+    const second = createTempStore({ dir: first.dir, file: first.file });
+    const listener = vi.fn();
+    const unsubscribe = first.store.onChanged(listener);
+    const readFile = vi.spyOn(fs, 'readFileSync');
+    const writeFile = vi.spyOn(fs, 'writeFileSync');
+    try {
+      await first.store.updateAtomic(() => ({ limit: 8 }));
+      expect(listener).toHaveBeenCalledTimes(1);
+      first.log.info.mockClear();
+      listener.mockClear();
+      readFile.mockClear();
+      writeFile.mockClear();
+
+      // Returning null or an unchanged/empty patch with unchanged disk identity must not reload or rewrite.
+      expect(await first.store.updateAtomic(() => null)).toMatchObject({ limit: 8 });
+      expect(await first.store.updateAtomic(() => ({}))).toMatchObject({ limit: 8 });
+      expect(await first.store.updateAtomic(() => ({ limit: 8 }))).toMatchObject({ limit: 8 });
+      await first.store.writePatchAtomic({ limit: 8 });
+      expect(readFile.mock.calls.filter(([target]) => target === first.file)).toEqual([]);
+      expect(writeFile.mock.calls.filter(([target]) => target === `${first.file}.tmp`)).toEqual([]);
+      expect(first.log.info).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+
+      // Another instance's atomic replacement changes file identity and must still be observed under lock.
+      await second.store.writePatchAtomic({ enabled: false });
+      const updated = await first.store.updateAtomic(({ value }) => ({ limit: value.limit + 1 }));
+      expect(updated).toMatchObject({ enabled: false, limit: 9 });
+      expect(JSON.parse(fs.readFileSync(first.file, 'utf-8'))).toEqual({ enabled: false, limit: 9 });
+      expect(first.log.info).toHaveBeenCalledWith(
+        'test settings loaded',
+        expect.objectContaining({ path: first.file, isCustomized: true }),
+      );
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+      readFile.mockRestore();
+      writeFile.mockRestore();
+      fs.rmSync(first.dir, { recursive: true, force: true });
+    }
+  });
 });
 
 /**
