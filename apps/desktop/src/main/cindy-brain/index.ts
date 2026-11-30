@@ -700,6 +700,7 @@ import { getDirDepositVault, getSaveDepositVault, isPathInsideDir } from './dirD
 import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
 import {
   clearStalePluginPageActivityOnKeyChange,
+  resolvePluginSessionCleanupKey,
   resolvePluginSessionInstallationKey,
 } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
@@ -3999,6 +4000,18 @@ function getPluginMarketLedger(): PluginMarketLedger {
 /** Private binding identity for a page task. Reuse the verified installation source and ledger. */
 export function getPluginSessionInstallationKey(ghost: InstalledGhost): string | undefined {
   return resolvePluginSessionInstallationKey(
+    ghost,
+    (target) => getPluginMarketLedger().lookupInstallationForAuthorization(target),
+    (dir) => {
+      const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+      return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
+    },
+  );
+}
+
+/** Host-only cleanup scope for page activity on update/disable/uninstall; never use for access checks. */
+export function getPluginSessionCleanupKey(ghost: InstalledGhost): string | undefined {
+  return resolvePluginSessionCleanupKey(
     ghost,
     (target) => getPluginMarketLedger().lookupInstallationForAuthorization(target),
     (dir) => {
@@ -8505,7 +8518,7 @@ async function updateLocalGhostPackageLocked(
     await stopGhostNodeRuntimeForUpdate(previousGhost);
     // 用户已明确选择了这份本地真实包：同 id 可以原位替换，市场来源不是永久所有权。
     // 替换前先切断旧市场更新路由；用户状态由安装事务隔离归档，落位失败再恢复。
-    const previousPageSourceKey = getPluginSessionInstallationKey(previousGhost);
+    const previousPageSourceKey = getPluginSessionCleanupKey(previousGhost);
     const detachMarketRecord = Boolean(marketRecord?.installed);
     const restoreMarketRecord = (): void => {
       if (!detachMarketRecord || !marketRecord) return;
@@ -9125,7 +9138,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       return installedGhost;
     }
 
-    const previousPageSourceKey = getPluginSessionInstallationKey(installed);
+    const previousPageSourceKey = getPluginSessionCleanupKey(installed);
     const previousStoragePart = installedGhostStoragePart(installed);
     expected.beforeCommitInLock?.();
     if (expected.sourceChanged) assertGhostRelocationIdle(installedGhostStoragePart(installed));
@@ -9369,7 +9382,7 @@ async function uninstallGhostAndCleanupLocked(
     getGhostSubscriptionGateway().dropGhost(storagePart);
     const uninstallTasks = pluginTaskUninstaller;
     if (!uninstallTasks) throw new Error('Plugin task storage is not ready for uninstall');
-    const pageSourceKey = getPluginSessionInstallationKey(ghost);
+    const pageSourceKey = getPluginSessionCleanupKey(ghost);
     await manager.runExclusiveMutation(mutation => uninstallTasks(storagePart, async () => {
       options?.assertCurrent?.();
       const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
@@ -9583,7 +9596,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
         try {
           const ghost = findGhostForPhysicalStoragePart(id);
           if (!ghost) return;
-          const sourceKey = getPluginSessionInstallationKey(ghost);
+          const sourceKey = getPluginSessionCleanupKey(ghost);
           if (!sourceKey || !pluginPageActivityCleaner) return;
           // Hold the installation mutation lane through cleanup so enable cannot
           // race it and lose a fresh report. The disabled receipt already fences calls.

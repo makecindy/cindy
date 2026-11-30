@@ -4,16 +4,12 @@ import { isPluginMarketSourceId } from '../../shared/pluginMarket.js';
 import type { PluginMarketAuthorizationLookup, PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
 import { SOURCE_ID_KEY_ID_PATTERN } from '../plugin-market/sources/sourceId.js';
 
-export function verifiedGitMarketSourceBinding(
+function customGitRecordSourceBinding(
   record: PluginMarketInstallationRecord,
-  installedRawManifestSha256: string | null,
-  currentApprovalToken: string | null,
-): { sourceKey: string; keyId: string; sourceId: string } | null {
+): { sourceKey: string; keyId: string; sourceId: string; approval: unknown } | null {
   if (record.source !== 'git-market') return null;
   if (typeof record.sourceKey !== 'string' || !record.sourceKey) return null;
   if (typeof record.rawManifestSha256 !== 'string' || !record.rawManifestSha256) return null;
-  if (!installedRawManifestSha256 || installedRawManifestSha256 !== record.rawManifestSha256) return null;
-  if (!currentApprovalToken) return null;
   const binding: unknown = record.sourceIdBinding;
   if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return null;
   const value = binding as Record<string, unknown>;
@@ -22,13 +18,24 @@ export function verifiedGitMarketSourceBinding(
     typeof value.keyId !== 'string' ||
     !SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) ||
     value.sourceKey !== record.sourceKey ||
-    value.rawManifestSha256 !== record.rawManifestSha256 ||
-    typeof value.approval !== 'string' ||
-    value.approval !== currentApprovalToken
+    value.rawManifestSha256 !== record.rawManifestSha256
   ) {
     return null;
   }
-  return { sourceKey: record.sourceKey, keyId: value.keyId, sourceId: value.sourceId };
+  return { sourceKey: record.sourceKey, keyId: value.keyId, sourceId: value.sourceId, approval: value.approval };
+}
+
+export function verifiedGitMarketSourceBinding(
+  record: PluginMarketInstallationRecord,
+  installedRawManifestSha256: string | null,
+  currentApprovalToken: string | null,
+): { sourceKey: string; keyId: string; sourceId: string } | null {
+  const binding = customGitRecordSourceBinding(record);
+  if (!binding) return null;
+  if (!installedRawManifestSha256 || installedRawManifestSha256 !== record.rawManifestSha256) return null;
+  if (!currentApprovalToken) return null;
+  if (typeof binding.approval !== 'string' || binding.approval !== currentApprovalToken) return null;
+  return { sourceKey: binding.sourceKey, keyId: binding.keyId, sourceId: binding.sourceId };
 }
 
 /**
@@ -88,6 +95,45 @@ export function resolvePluginSessionInstallationKey(
   }
 }
 
+/**
+ * Host-only cleanup scope for plugin task-page activity (update, disable, uninstall).
+ * NEVER use this key for page open/update/create authorization.
+ *
+ * When a custom Git install's live access key is temporarily suspended (for example, after an
+ * in-place update committed a new receipt before the ledger write succeeded), this retains the
+ * prior verified 6-tuple (so a verified same-source retry matches and keeps activity, while an
+ * unverified retry, disable, or uninstall clears the dead pages) or falls back to a cleanup-only
+ * `market-cleanup` scope key that never matches any live access key.
+ */
+export function resolvePluginSessionCleanupKey(
+  ghost: InstalledGhost,
+  lookupInstallation: (target: { ghostId: string; namespace?: string | null }) => PluginMarketAuthorizationLookup,
+  readRawManifestSha256: (dir: string) => string | null,
+): string | undefined {
+  const accessKey = resolvePluginSessionInstallationKey(ghost, lookupInstallation, readRawManifestSha256);
+  if (accessKey !== undefined) return accessKey;
+  const kind = ghost.installationSource?.kind ?? 'unknown';
+  if (ghost.builtin || kind === 'local' || kind === 'unknown') return undefined;
+  try {
+    const lookup = lookupInstallation({ ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost) });
+    if (lookup.kind !== 'found' || !lookup.record.installed) return undefined;
+    const record = lookup.record;
+    if (record.source !== 'git-market') return undefined;
+    if (typeof record.sourceKey !== 'string' || !record.sourceKey) return undefined;
+    const priorBinding = customGitRecordSourceBinding(record);
+    if (priorBinding) {
+      return JSON.stringify([
+        'market', record.namespace ?? null, record.pluginId, priorBinding.sourceKey, priorBinding.keyId, priorBinding.sourceId,
+      ]);
+    }
+    return JSON.stringify([
+      'market-cleanup', record.namespace ?? null, record.pluginId, record.sourceKey,
+    ]);
+  } catch {
+    return undefined;
+  }
+}
+
 export interface CustomGitPageCleanupScope {
   namespace: string | null;
   marketPluginId: string;
@@ -95,8 +141,9 @@ export interface CustomGitPageCleanupScope {
 }
 
 /**
- * Extract the custom Git market cleanup scope from a verified 6-tuple or unverified
- * 5-tuple installation key. Used only for activity cleanup (never page open/update access).
+ * Extract the custom Git market cleanup scope from a verified 6-tuple, an unverified
+ * 5-tuple, or a host-only `market-cleanup` 4-tuple. Used only for activity cleanup
+ * (never page open/update access).
  */
 export function pluginSessionCustomGitCleanupScope(sourceKey: string): CustomGitPageCleanupScope | null {
   try {
@@ -104,7 +151,8 @@ export function pluginSessionCustomGitCleanupScope(sourceKey: string): CustomGit
     if (
       Array.isArray(parsed) &&
       ((parsed[0] === 'market' && parsed.length === 6) ||
-        (parsed[0] === 'market-installation' && parsed.length === 5)) &&
+        (parsed[0] === 'market-installation' && parsed.length === 5) ||
+        (parsed[0] === 'market-cleanup' && parsed.length === 4)) &&
       (parsed[1] === null || typeof parsed[1] === 'string') &&
       typeof parsed[2] === 'string' &&
       typeof parsed[3] === 'string' &&

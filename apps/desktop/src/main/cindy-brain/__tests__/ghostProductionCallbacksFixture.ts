@@ -56,6 +56,7 @@ const productionIdentityDeps = {
   listInstalledGhostsForOwner,
   libraryRestartRequiredReason: (): string | null => null,
   clearStalePluginPageActivityOnKeyChange,
+  getPluginSessionCleanupKey: (): string | undefined => undefined,
   getPluginSessionInstallationKey: (): string | undefined => undefined,
   pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
 };

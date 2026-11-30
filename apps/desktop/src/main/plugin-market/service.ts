@@ -694,22 +694,30 @@ function customSourceIdsOf(manager: MarketSourceManager): CustomSourceIds {
 }
 
 /**
- * 已装实例在当前密钥下的来源标识，取自安装记录的 `sourceIdBinding`：绑定的 `sourceKey` 与 raw manifest 摘要
- * 必须仍等于记录当前的值，且 `keyId` 等于当前密钥，否则缺省（防止某条写入保留了旧标识、来源或包却已变；
- * 密钥重建后旧绑定一律无法核实，而不是「来源不同」）。本地来源在绑定缺省或密钥换过时由记录的来源指纹现算
- * （不涉及 git 改写，结果等价）；Git 来源缺省，控制端按未确认处理，换源判断也不成立。
+ * 已装实例在当前密钥下的来源标识，取自安装记录的 `sourceIdBinding`：绑定的 `sourceKey`、raw manifest 摘要
+ * 与批准令牌（`approval`）必须仍等于记录与当前已提交实例回执的值，且 `keyId` 等于当前密钥，否则缺省
+ * （防止同清单原位更新但账本写入失败或某条写入保留旧标识时，把上一安装的来源误用于当前实例的详情投影与换源判断；
+ * 密钥重建后旧绑定一律无法核实，而不是「来源不同」）。本地来源在记录本身未写绑定（升级前旧账本）或有效绑定因密钥
+ * 换过而无法复用时，由记录的来源指纹现算（不涉及 git 改写，结果等价）；Git 来源缺省，控制端按未确认处理，
+ * 换源判断也不成立。
  */
 function installedSourceIdOf(
   record: PluginMarketInstallationRecord,
   sourceIds: CustomSourceIds,
+  installed: Pick<InstalledGhost, 'approval'>,
 ): string | null {
   const binding: unknown = record.sourceIdBinding;
   if (binding !== undefined) {
     if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return null;
     const value = binding as Record<string, unknown>;
+    const currentApproval =
+      installed.approval?.state === 'approved' && installed.approval.revision
+        ? ghostInstallApprovalToken(installed.approval)
+        : null;
     const bound = isPluginMarketSourceId(value.sourceId) &&
       typeof record.sourceKey === 'string' && value.sourceKey === record.sourceKey &&
-      typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256;
+      typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256 &&
+      typeof value.approval === 'string' && currentApproval !== null && value.approval === currentApproval;
     if (!bound) return null;
     if (sourceIds.keyId && value.keyId === sourceIds.keyId) return value.sourceId as string;
   }
@@ -2959,9 +2967,9 @@ export class PluginMarketService {
         if (existing && !matchesSelectedRoute && options.allowSourceReplacement !== true) {
           throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
         }
-        // 同一路由（同一配置）下实际来源是否已变：已装实例的标识取自安装记录，候选取自这份打包所用的缓存版本。
-        const installedSourceIdAtReview = matchesSelectedRoute && currentRecord
-          ? installedSourceIdOf(currentRecord, customSourceIdsOf(manager))
+        // 同一路由（同一配置）下实际来源是否已变：已装实例的标识取自安装记录并核对当前实例回执，候选取自这份打包所用的缓存版本。
+        const installedSourceIdAtReview = matchesSelectedRoute && currentRecord && existing
+          ? installedSourceIdOf(currentRecord, customSourceIdsOf(manager), existing)
           : null;
         const sourceSwitch = isCustomSourceSwitch(installedSourceIdAtReview, discovered.sourceId);
         if (automatic && sourceSwitch) throw new CustomSourceSwitchConsentRequiredError();
@@ -3114,10 +3122,10 @@ export class PluginMarketService {
             if (current && !routeStillMatches && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin source changed');
             }
-            // 提交前再按现读的安装记录比较实际来源（同一密钥下两边都可核实且不相等）：后台路径一律不换源；
+            // 提交前再按现读的安装记录与当前实例回执比较实际来源（同一密钥下两边都可核实且不相等）：后台路径一律不换源；
             // 显式路径只放行确认时已提示过的换源。
-            const actualSourceSwitch = Boolean(routeStillMatches && record &&
-              isCustomSourceSwitch(installedSourceIdOf(record, customSourceIdsOf(manager)), sourceId));
+            const actualSourceSwitch = Boolean(routeStillMatches && record && current &&
+              isCustomSourceSwitch(installedSourceIdOf(record, customSourceIdsOf(manager), current), sourceId));
             if (actualSourceSwitch && (automatic || !sourceSwitch)) {
               if (automatic) throw new CustomSourceSwitchConsentRequiredError();
               throwIpcError('PRECONDITION_FAILED', 'The installed Plugin came from another source');
@@ -3410,10 +3418,10 @@ export class PluginMarketService {
     const iconKey = entry.iconKey;
     const { sourceIdentity } = entry;
     // 已装实例的来源：取自这份安装记录（落位时写下的来源标识），只在该实例确由本条目的 pluginId 装入、
-    // 且磁盘上的包仍是记录里那份时给出。它只说明来自哪里；回执过期后的核实用 installedOperationId（契约 V2.9）。
+    // 磁盘上的包仍是记录里那份且批准回执一致时给出。它只说明来自哪里；回执过期后的核实用 installedOperationId（契约 V2.9）。
     const installedSourceId = ghost && record?.installed && record.pluginId === pluginId && identity &&
       verifyInstalledMarketManifest(record, identity)
-      ? installedSourceIdOf(record, entry.sourceIds)
+      ? installedSourceIdOf(record, entry.sourceIds, ghost)
       : null;
     // 同一路由下候选的实际来源与已装的不同（两边都可核实）：不作为可静默套用的更新，标成等待用户确认。
     const sourceSwitch = matchesUpdateRoute && isCustomSourceSwitch(installedSourceId, entry.sourceId);

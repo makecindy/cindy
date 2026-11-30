@@ -494,7 +494,7 @@ describe('market Ghost session boundary', () => {
     const confirmNamespace = body.indexOf('await manager.confirmUpdatedInstanceNamespace(result.ghost,');
     expect(confirmNamespace).toBeGreaterThan(body.indexOf('await expected.afterCommitInLock?.(result.ghost, commitEvidence)'));
     const clearStaleActivity = body.indexOf('await clearStalePluginPageActivityOnKeyChange(');
-    expect(body.indexOf('const previousPageSourceKey = getPluginSessionInstallationKey(installed);'))
+    expect(body.indexOf('const previousPageSourceKey = getPluginSessionCleanupKey(installed);'))
       .toBeLessThan(body.indexOf('expected.beforeCommitInLock?.();', updateIndex - 2000));
     expect(body).toContain('const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};');
     expect(body).toContain('archivedPluginId: archiveUpdateOption.sourceStateArchiveId');

@@ -14,6 +14,7 @@ import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageF
 import { projectPluginInstallationSource } from '../../cindy-brain/pluginPublishingSource';
 import {
   clearStalePluginPageActivityOnKeyChange,
+  resolvePluginSessionCleanupKey,
   resolvePluginSessionInstallationKey,
 } from '../../cindy-brain/pluginSessionInstallationKey';
 import { readInstalledGhostManifestSnapshot } from '../../installedGhostManifest';
@@ -41,6 +42,7 @@ const registry = vi.hoisted(() => ({
   ghost: undefined as { enabled: boolean; origin: string } | undefined,
   manager: undefined as GhostManager | undefined,
   getKey: undefined as ((ghost: InstalledGhost) => string | undefined) | undefined,
+  getCleanupKey: undefined as ((ghost: InstalledGhost) => string | undefined) | undefined,
   activeInstance: 'origin' as string,
   entry: { host: { views: [
     { id: 'page', scope: 'task', title: 'Page', resourceUri: 'ui://fixture' },
@@ -71,6 +73,7 @@ afterEach(() => {
   registry.ghost = undefined;
   registry.manager = undefined;
   registry.getKey = undefined;
+  registry.getCleanupKey = undefined;
   registry.activeInstance = 'origin';
   clearCurrentDbClient();
   for (const dir of tempRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -176,15 +179,22 @@ async function setupCustomGitPageHarness() {
       ),
     }),
   });
+  const readInstalledRawSha = (dir: string) => {
+    const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+    return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
+  };
   registry.manager = manager;
   registry.getKey = (ghost) =>
     resolvePluginSessionInstallationKey(
       ghost,
       (target) => ledger.lookupInstallationForAuthorization(target),
-      (dir) => {
-        const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
-        return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
-      },
+      readInstalledRawSha,
+    );
+  registry.getCleanupKey = (ghost) =>
+    resolvePluginSessionCleanupKey(
+      ghost,
+      (target) => ledger.lookupInstallationForAuthorization(target),
+      readInstalledRawSha,
     );
 
   const ownerSnapshot = { client: db } as unknown as CurrentDbClientSnapshot;
@@ -917,6 +927,7 @@ it('converges archived page activity to idle across post-commit ledger write fai
       getGhostErrandSlot: () => ({ clearGhost: () => {} }),
       getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
       ghostSourceStateArchiveId: () => nextArchiveId,
+      getPluginSessionCleanupKey: (ghost: InstalledGhost) => registry.getCleanupKey!(ghost),
       getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
       pluginPageActivityCleaner: async (pluginId: string, sourceKey: string) => {
         if (!postCommitCleanerAvailable) throw new Error('process interrupted before post-commit cleaner');
@@ -1077,6 +1088,7 @@ it('preserves running and needs-interaction task page activity when a verified s
       getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
       withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
       ghostSourceStateArchiveId: () => { throw new Error('unexpected archive on same-source update'); },
+      getPluginSessionCleanupKey: (ghost: InstalledGhost) => registry.getCleanupKey!(ghost),
       getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
       pluginPageActivityCleaner: (pluginId: string, sourceKey: string) => h.service.clearPageActivity(pluginId, sourceKey),
       spawnIfResident: () => {},
@@ -1226,7 +1238,8 @@ it.each(['same-manifest', 'changed-manifest'] as const)(
         getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
         withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
         ghostSourceStateArchiveId: () => { throw new Error('unexpected archive on same-config update'); },
-        getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
+        getPluginSessionCleanupKey: (ghost: InstalledGhost) => registry.getCleanupKey!(ghost),
+      getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
         pluginPageActivityCleaner: (pluginId: string, sourceKey: string) => h.service.clearPageActivity(pluginId, sourceKey),
         spawnIfResident: () => {},
         bindPluginUsage: async () => {},
@@ -1381,6 +1394,7 @@ it('suspends task page access when a same-manifest in-place update leaves a stal
       getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
       withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
       ghostSourceStateArchiveId: () => { throw new Error('unexpected archive on same-manifest update'); },
+      getPluginSessionCleanupKey: (ghost: InstalledGhost) => registry.getCleanupKey!(ghost),
       getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
       pluginPageActivityCleaner: (pluginId: string, sourceKey: string) => h.service.clearPageActivity(pluginId, sourceKey),
       spawnIfResident: () => {},
@@ -1422,16 +1436,32 @@ it('suspends task page access when a same-manifest in-place update leaves a stal
     expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'running' });
     expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'needs-interaction' });
 
-    // 3. Contrast A (verified same-source ledger aligned with the new committed receipt):
+    // 3. Contrast A (real retry via installOrUpdateMarketGhostPackageLocked with verified same-source ledger alignment):
     // access resumes AND both original active phases remain preserved.
-    h.ledger.upsertInstallation({
-      ...v1.record,
-      sourceIdBinding: {
-        ...v1.record.sourceIdBinding!,
-        approval: ghostInstallApprovalToken(ghostAfter.approval),
+    const consentRetrySameSource = await obtainGhostInstallConsent(
+      { mode: 'prompt', initiator: 'user', origin: 'custom-market', force: true, prompt: async () => true },
+      ghostAfter,
+      inspectedSame.manifest,
+      inspectedSame.packageSha256,
+    );
+    const ghostAligned = await installOrUpdateMarketGhostPackageLocked(pkgSameManifest, {
+      ghostId: 'alpha',
+      version: '1.0.0',
+      namespace: null,
+      sourceChanged: false,
+      expectedInstalledApproval: ghostInstallApprovalToken(ghostAfter.approval),
+      consent: consentRetrySameSource,
+      afterCommitInLock: async (committed: InstalledGhost) => {
+        h.ledger.upsertInstallation({
+          ...v1.record,
+          sourceIdBinding: {
+            ...v1.record.sourceIdBinding!,
+            approval: ghostInstallApprovalToken(committed.approval),
+          },
+        });
       },
     });
-    expect(registry.getKey!(ghostAfter)).toBe(v1Key);
+    expect(registry.getKey!(ghostAligned)).toBe(v1Key);
     expect((await h.openPage(runningPage.taskId)).projectContext?.({})).toMatchObject({
       context: { sessionId: runningPage.taskId, task: { title: 'Receipt Bound Running', status: 'active' } },
     });
@@ -1442,18 +1472,125 @@ it('suspends task page access when a same-manifest in-place update leaves a stal
     expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'needs-interaction' });
     await h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, title: 'Aligned Same-Source Edit' });
 
-    // 4. Contrast B (if this commit had NO verifiable source proof and ledger drops sourceIdBinding):
-    // old 6-tuple pages remain permanently rejected while the new install can create its own page.
-    const withoutProof = { ...v1.record };
-    delete withoutProof.sourceIdBinding;
-    h.ledger.upsertInstallation(withoutProof);
+    // 4. Contrast B: enter the suspended window again (afterCommitInLock fails -> getKey is undefined),
+    // then run a REAL retry via installOrUpdateMarketGhostPackageLocked that succeeds without sourceIdBinding.
+    // Old 6-tuple pages must remain permanently rejected AND their SQLite list activity must reset to idle.
+    const consentFailAgain = await obtainGhostInstallConsent(
+      { mode: 'prompt', initiator: 'user', origin: 'custom-market', force: true, prompt: async () => true },
+      ghostAligned,
+      inspectedSame.manifest,
+      inspectedSame.packageSha256,
+    );
+    await expect(installOrUpdateMarketGhostPackageLocked(pkgSameManifest, {
+      ghostId: 'alpha',
+      version: '1.0.0',
+      namespace: null,
+      sourceChanged: false,
+      expectedInstalledApproval: ghostInstallApprovalToken(ghostAligned.approval),
+      consent: consentFailAgain,
+      afterCommitInLock: async () => { throw new Error('ledger write failed before unverified retry'); },
+    })).rejects.toThrow('ledger write failed before unverified retry');
+
+    const ghostSuspendedAgain = h.manager.findInstalledInstance(v1.instanceId)!;
+    expect(registry.getKey!(ghostSuspendedAgain)).toBeUndefined();
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'running' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'needs-interaction' });
+
+    const consentUnverifiedRetry = await obtainGhostInstallConsent(
+      { mode: 'prompt', initiator: 'user', origin: 'custom-market', force: true, prompt: async () => true },
+      ghostSuspendedAgain,
+      inspectedSame.manifest,
+      inspectedSame.packageSha256,
+    );
+    const ghostUnverified = await installOrUpdateMarketGhostPackageLocked(pkgSameManifest, {
+      ghostId: 'alpha',
+      version: '1.0.0',
+      namespace: null,
+      sourceChanged: false,
+      expectedInstalledApproval: ghostInstallApprovalToken(ghostSuspendedAgain.approval),
+      consent: consentUnverifiedRetry,
+      afterCommitInLock: async () => {
+        const withoutProof = { ...v1.record };
+        delete withoutProof.sourceIdBinding;
+        h.ledger.upsertInstallation(withoutProof);
+      },
+    });
+    expect(registry.getKey!(ghostUnverified)).toContain('market-installation');
     await expect(h.openPage(runningPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.openPage(waitingPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
     await expect(h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, title: 'Unauthorized After Drop' }))
       .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
     const ownPage = await h.service.createPage(v1.instanceId, { requestKey: 'unverified-own', viewId: 'page', title: 'Own Page' });
     expect((await h.openPage(ownPage.taskId)).projectContext?.({})).toMatchObject({
       context: { sessionId: ownPage.taskId, task: { title: 'Own Page', status: 'active' } },
     });
+  } finally {
+    clearCurrentDbClient();
+    await h.db.dispose();
+  }
+});
+
+/* 测试价值（PR #12731 复审 6117034564 P2-1：访问暂停窗口内的停用与卸载也必须清掉旧页活动）
+ * - 生产入口与可观察结果：resolvePluginSessionCleanupKey + clearPageActivity（停用路径）/ withUninstall（卸载路径）+
+ *   PLUGIN_SESSION_SOURCE_SQL，同时校验 resolvePluginSessionInstallationKey 在暂停窗口仍拒绝访问。
+ * - 缺口：停用与卸载此前依赖访问键 getPluginSessionInstallationKey，账本未对齐或 sourceIdBinding 损坏时返回
+ *   undefined，导致停用或卸载后旧页仍留在 running / needs-interaction。
+ * - 最小失败输入：带 sourceIdBinding 的 v1 建页置为 running/needs-interaction，制造回执不对齐或损坏 binding 后
+ *   执行停用与卸载。
+ * - tier：unit（内存 SQLite inline worker + 临时目录真实 GhostManager／账本，无外网或子进程）。
+ */
+it('clears suspended custom Git page activity on disable and uninstall while keeping access blocked', async () => {
+  const h = await setupCustomGitPageHarness();
+  try {
+    const projectPage = async (sessionId: string) => {
+      const [row] = await h.db.drizzle
+        .select({ pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, sessionId));
+      return row?.pluginSessionJson ? JSON.parse(row.pluginSessionJson) as { instanceId: string; phase: string } : null;
+    };
+
+    const v1 = await h.installFromRepo({ version: '1.0.0', actualUrl: 'https://repo-a.example.test/team/market.git' });
+    const runningPage = await h.service.createPage(v1.instanceId, { requestKey: 'suspend-disable-1', viewId: 'page', title: 'Suspended Running' });
+    await h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, phase: 'running' });
+    const waitingPage = await h.service.createPage(v1.instanceId, { requestKey: 'suspend-disable-2', viewId: 'page', title: 'Suspended Waiting' });
+    await h.service.updatePage(v1.instanceId, { taskId: waitingPage.taskId, phase: 'needs-interaction' });
+
+    // Suspend access with a stale approval token on sourceIdBinding (simulating post-commit ledger mismatch).
+    h.ledger.upsertInstallation({
+      ...v1.record,
+      sourceIdBinding: { ...v1.record.sourceIdBinding!, approval: 'approved:00000000-0000-4000-8000-0000000000ff' },
+    });
+    expect(registry.getKey!(v1.ghost)).toBeUndefined();
+    await expect(h.openPage(runningPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+
+    // 1. Disable path uses the host-only cleanup key and clears both active phases to idle.
+    const cleanupKeyOnDisable = registry.getCleanupKey!(v1.ghost);
+    expect(cleanupKeyOnDisable).toBeDefined();
+    await h.service.clearPageActivity(v1.instanceId, cleanupKeyOnDisable!);
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
+
+    // 2. Restore aligned binding, mark active again, then corrupt sourceIdBinding to exercise the
+    // cleanup-only `market-cleanup` scope fallback during uninstall.
+    h.ledger.upsertInstallation(v1.record);
+    await h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, phase: 'running' });
+    await h.service.updatePage(v1.instanceId, { taskId: waitingPage.taskId, phase: 'needs-interaction' });
+    h.ledger.upsertInstallation({
+      ...v1.record,
+      sourceIdBinding: 'broken' as unknown as typeof v1.record.sourceIdBinding,
+    });
+    expect(registry.getKey!(v1.ghost)).toBeUndefined();
+    const cleanupKeyOnUninstall = registry.getCleanupKey!(v1.ghost);
+    expect(cleanupKeyOnUninstall).toContain('market-cleanup');
+    await h.service.withUninstall(v1.instanceId, async () => {
+      const removed = await h.manager.uninstall(installedGhostPhysicalRelId(v1.ghost), { notify: false, cleanupPrivateState: true });
+      if ('rejection' in removed) throw new Error(removed.rejection.reason);
+    }, cleanupKeyOnUninstall);
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
   } finally {
     clearCurrentDbClient();
     await h.db.dispose();

@@ -289,6 +289,8 @@ function harness(
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
     getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: vi.fn() }),
     ghostSourceStateArchiveId: () => '_ns__cindy-archive-test__filo-local',
+    getPluginSessionCleanupKey: (candidate: InstalledGhost) =>
+      candidate === ghost ? 'prev-source-key' : 'next-local-key',
     getPluginSessionInstallationKey: (candidate: InstalledGhost) =>
       candidate === ghost ? 'prev-source-key' : 'next-local-key',
     pluginPageActivityCleaner,
