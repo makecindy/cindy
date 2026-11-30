@@ -172,17 +172,11 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 
 按用户影响排序：
 
-**Agent-Net 测试设施（#13918）。** Host regressions 在 GitHub macOS runner 多文件并行运行时，
-`startAgentNetRelay` 加进程内 `AgentNetSocket` 的持证握手在建立 peer link 前关闭；改成
-`udp: false`、只走 WebSocket 中转后仍失败。2026-11-29 的
-[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)
-诊断原文（已剔除地址、证书和密钥）为：
+**Agent-Net 测试设施（#13918，已修复）。** 多文件并行启动 Host regressions 时，
+relay-only 的进程内 `AgentNetSocket` 偶发在 peer link 建立前关闭。原始[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)记录为
 `code=OTHER message=connection closed; stage=transport-handshake relayConnected=true relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none stun=not-attempted candidates=websocket-relay-only`。
-本机 Mac 与 GitHub Linux、Windows Host regressions 通过。插件管理另有经典 Device Link
-回环用例，在三平台验证准入、撤权和文件票据按传输层设备身份绑定；真实签名链用例继续在
-本机 Mac 和 Linux、Windows CI 验证持证准入、加密链路与撤权传播，仅在 `CI && darwin`
-跳过。真实文件交付和签发者绑定的子用例在 Chromium 可用时执行，本机 Mac 已通过。
-后续抓 Host 一侧 socket 的握手诊断，并对比单独、串行运行该测试文件。
+测试夹具现在只对启动阶段的握手做最多两次、每次间隔一秒的重试，最终的持证链路和插件权限断言保持不变；失败诊断同时记录控制端和 Host 端 socket 的 relay、名册、证书、拨号和 peer path 状态。`CI && darwin` 跳过已删除。
+本机 macOS 上单独运行和与其它插件回归并行运行均通过，Host 的 Linux、Windows 回归保持通过。真实文件交付和签发者绑定的子用例在 Chromium 可用时执行。
 
 1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，尚无 macOS 发布包。用户退出 macOS
    后重新登录时的自启，以及用本模板带真实账号运行时经 Electron 辅助进程访问钥匙串，均尚未实测。

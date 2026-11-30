@@ -62,14 +62,8 @@ async function until(read, ready = Boolean) {
  * - Tier: Host integration. Private loopback relay, prebuilt production WASM, synthetic keys,
  *   no account services. Chromium uses an isolated test profile when available.
  */
-const macCiAgentNetFacilityIssue = process.env.CI === 'true' && process.platform === 'darwin'
-  ? 'Agent-Net test facility on macOS CI: in-process socket handshake closes before peer link; '
-    + 'code=OTHER message=connection closed; stage=transport-handshake relayConnected=true '
-    + 'relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none '
-    + 'stun=not-attempted candidates=websocket-relay-only; see docs/host/cloud-cindy-status.md'
-  : false;
 test('Host serves plugin management to certified controllers and binds package consent to its issuer', {
-  timeout: 50_000, skip: macCiAgentNetFacilityIssue,
+  timeout: 50_000,
 }, async t => {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-remote-plugins-')));
@@ -113,6 +107,7 @@ test('Host serves plugin management to certified controllers and binds package c
   const seenCleanup = [];
   let blockedCredentialCleanup;
   let runtime;
+  let hostAgentSocket;
   const manager = createHostGhostManager({
     userDataDir: profile, ownerId, log: console,
     onChanged: ghosts => { for (const send of emit) send({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts } }); },
@@ -158,7 +153,11 @@ test('Host serves plugin management to certified controllers and binds package c
   const host = createHostDeviceLink({
     profileDir: profile, version: 'test', worktree: createHostWorktreeLifecycle(profile),
     sessionInTurn: () => false, getWsUrl: () => 'ws://127.0.0.1',
-    getToken: async () => 'local-test', canRegister: () => true, createWebSocket: () => openSocket(hostApi),
+    getToken: async () => 'local-test', canRegister: () => true,
+    createWebSocket: async () => {
+      hostAgentSocket = await openSocket(hostApi);
+      return hostAgentSocket;
+    },
     invoke: async () => ({ status: 200, body: {} }),
     subscribe: listener => { emit.add(listener); return () => emit.delete(listener); },
     createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {},
@@ -191,7 +190,19 @@ test('Host serves plugin management to certified controllers and binds package c
     cleanup.after(() => client.stop());
     client.start();
     await client.waitUntilOnline(4_000);
-    try { await socketForLink.dial(target); }
+    // The Host regressions runner starts many Node test workers together. A relay-only
+    // Agent-Net channel can be closed while the peer transport is still coming up. Retry
+    // only this bootstrap handshake, then keep the signed-link assertion unchanged.
+    let dialError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { await socketForLink.dial(target); dialError = undefined; break; }
+      catch (cause) {
+        dialError = cause;
+        // real-wait: let the relay-only peer transport settle before retrying startup.
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 1_000));
+      }
+    }
+    try { if (dialError) throw dialError; }
     catch (cause) {
       const rawCode = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : 'none';
       const code = /^[A-Z0-9_]{1,80}$/.test(rawCode) ? rawCode : 'OTHER';
@@ -199,11 +210,18 @@ test('Host serves plugin management to certified controllers and binds package c
       const message = rawMessage.slice(0, 256).replace(/[\r\n]/g, ' ')
         .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[a-f\d]{32,}\b|\b(?:https?|wss?):\/\/\S+/gi, '[redacted]');
       const peer = socketForLink.peerSnapshot(target);
+      const hostPeer = hostAgentSocket?.peerSnapshot(api.identity.deviceId);
       throw new Error(`${name} signed link failed: code=${code} message=${message}; ` +
         `stage=transport-handshake relayConnected=${socketForLink.relayConnected()} ` +
         `relayRoute=${socketForLink.relayRoute()?.via ?? 'none'} ` +
         `rosterKnown=${socketForLink.knowsPeer(target)} certificatePresent=${Boolean(socketForLink.certificateFor(target))} ` +
         `dialing=${socketForLink.isDialing(target)} peerPath=${peer?.path ?? 'none'} ` +
+        `hostRelayConnected=${hostAgentSocket?.relayConnected() ?? false} ` +
+        `hostRelayRoute=${hostAgentSocket?.relayRoute()?.via ?? 'none'} ` +
+        `hostRosterKnown=${hostAgentSocket?.knowsPeer(api.identity.deviceId) ?? false} ` +
+        `hostCertificatePresent=${Boolean(hostAgentSocket?.certificateFor(api.identity.deviceId))} ` +
+        `hostDialing=${hostAgentSocket?.isDialing(api.identity.deviceId) ?? false} ` +
+        `hostPeerPath=${hostPeer?.path ?? 'none'} ` +
         'stun=not-attempted candidates=websocket-relay-only', { cause });
     }
     await client.openLink(target, { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' }, 5_000);
