@@ -4,7 +4,7 @@ import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import { findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
@@ -2983,6 +2983,11 @@ function CCAgentSessionContent({
     () => findErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
   );
+  // 用户关掉横幅后，这条失败仍是任务结尾：历史卡保留重试入口(见 ErrorMessageCard)。
+  const dismissedErrorTailMsg = useMemo(
+    () => findDismissedErrorTailMessage(messages, disposedErrorPersistId),
+    [disposedErrorPersistId, messages],
+  );
   // 队列里已有合成续跑项 = 用户已点过继续/重试、只是尚未被接受落库(排队被挡 /
   // 凭证切换等待):视为已推进,banner 抑制(review P2)—— 本地 hidden 态在重挂/
   // 重载后丢失,只看 messages 尾部时旧 error 行仍在,banner 会重现并允许对同一
@@ -3249,20 +3254,19 @@ function CCAgentSessionContent({
       setErrorTailBannerHiddenFor(null);
     }
   }, [syntheticContinuationPending, errorTailBannerHiddenFor]);
-  const handleErrorTailContinue = useCallback(async () => {
-    if (!sessionId || !errorTailMsg || isHistoryRecoveryPending()) return;
+  const continueAfterErrorRow = useCallback(async (row: ChatMessage) => {
+    if (!sessionId || isHistoryRecoveryPending()) return;
+    const rowKind = row.errorReason === APP_EXIT_INTERRUPTED_REASON ? 'interrupted' : 'error';
     invalidateHistoryRecoveryNavigation();
-    setErrorTailBannerHiddenFor(errorTailMsg.clientId);
+    setErrorTailBannerHiddenFor(row.clientId);
     try {
       // 隐藏的英文续跑指令([UI_ACTION_TRIGGER] 前缀,消息流不渲染)——用户视角
       // 就是任务继续跑了。transcript 里已有原任务与(可能的)部分进展,模型自查
       // 进度接着做。send 失败恢复红条让用户能重试。
-      await rebuildClaudeSubscriptionSessionBeforeRetry(
-        errorTailKind === 'error' ? errorTailMsg.errorReason : null,
-      );
+      await rebuildClaudeSubscriptionSessionBeforeRetry(rowKind === 'error' ? row.errorReason : null);
       await makerChatStore.sendUiTrigger(
         sessionId,
-        errorTailKind === 'interrupted'
+        rowKind === 'interrupted'
           ? CONTINUE_AFTER_APP_EXIT_PROMPT
           : CONTINUE_AFTER_ERROR_PROMPT,
       );
@@ -3281,14 +3285,18 @@ function CCAgentSessionContent({
       toast.error(err instanceof Error ? err.message : String(err));
     }
   }, [
-    errorTailKind,
-    errorTailMsg,
     invalidateHistoryRecoveryNavigation,
     isHistoryRecoveryPending,
     markCurrentUnreadFailedScheduleRun,
     rebuildClaudeSubscriptionSessionBeforeRetry,
     sessionId,
   ]);
+  const handleErrorTailContinue = useCallback(async () => {
+    if (errorTailMsg) await continueAfterErrorRow(errorTailMsg);
+  }, [continueAfterErrorRow, errorTailMsg]);
+  const handleDismissedErrorRetry = useCallback(async () => {
+    if (dismissedErrorTailMsg) await continueAfterErrorRow(dismissedErrorTailMsg);
+  }, [continueAfterErrorRow, dismissedErrorTailMsg]);
   const handleErrorTailDismiss = useCallback(() => {
     if (!sessionId || !errorTailMsg) return;
     void markCurrentUnreadFailedScheduleRun().then((marked) => {
@@ -6499,6 +6507,14 @@ function CCAgentSessionContent({
   const bannerErrorClientId = showLiveErrorBanner
     ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
     : showErrorTailBanner ? errorTailMsg!.clientId : null;
+  // 与尾部横幅同一组门控：只在任务空闲、没有其它错误或续跑占位时给关掉横幅的结尾失败留重试。
+  const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
+    && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON
+    && errorTailBannerHiddenFor !== dismissedErrorTailMsg.clientId
+    && !syntheticContinuationPending && !error && !credentialSwitchWait
+    && !isStreaming && !agentStatus.isRunning
+    ? dismissedErrorTailMsg.clientId
+    : null;
   const queueNotices = <>
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
@@ -6705,6 +6721,8 @@ function CCAgentSessionContent({
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
       messages={timelineMessages}
       activeErrorClientId={bannerErrorClientId}
+      retryErrorClientId={retryErrorClientId}
+      onRetryError={handleDismissedErrorRetry}
       activeVoiceCallId={activeVoiceCallId}
       historyVisibleAfter={sideChatCreatedAt ? new Date(sideChatCreatedAt).getTime() : undefined}
       onAskInSideChat={!readOnly && sessionId && !sideChatBlockedKey
