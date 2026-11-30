@@ -262,10 +262,15 @@ interface TrackedPrCardCall {
 }
 
 interface TrackedHandoffCall {
+  inputPrKeys: Set<string>;
+  resultPrKeys: Set<string>;
   succeeded: boolean;
   failed: boolean;
   settledFull: boolean;
 }
+
+const GITHUB_PR_SHORTHAND_RE =
+  /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([1-9]\d*)\b/g;
 
 function parsePrCardCall(toolName: string, input: unknown): TrackedPrCardCall | null {
   const lower = toolName.trim().toLowerCase();
@@ -287,15 +292,55 @@ function parsePrCardCall(toolName: string, input: unknown): TrackedPrCardCall | 
   };
 }
 
-function isFollowHandoffOrScheduleTool(toolName: string, input: unknown): boolean {
+function collectGithubPrKeysFromValue(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 6 || value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    for (const ref of extractPrRefs(value)) {
+      if (!ref.provider || ref.provider === 'github') {
+        out.add(prKey(ref.owner, ref.repo, ref.prNumber));
+      }
+    }
+    for (const match of value.matchAll(GITHUB_PR_SHORTHAND_RE)) {
+      const prNumber = Number(match[3]);
+      if (Number.isSafeInteger(prNumber) && prNumber > 0) {
+        out.add(prKey(match[1], match[2].replace(/\.git$/i, ''), prNumber));
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectGithubPrKeysFromValue(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+      collectGithubPrKeysFromValue(entry, out, depth + 1);
+    }
+  }
+}
+
+function parseFollowHandoffOrScheduleCall(toolName: string, input: unknown): TrackedHandoffCall | null {
   const lower = toolName.trim().toLowerCase();
   const tail = lower.split(/(?:__|[:.])/).pop() ?? '';
-  if (tail === 'send_to_session' || tail === 'schedule_create') return true;
-  if (tail === 'call_tool' && input && typeof input === 'object') {
-    const name = (input as Record<string, unknown>).name;
-    if (name === 'send_to_session' || name === 'schedule_create') return true;
+  let payload: unknown = null;
+  if (tail === 'send_to_session' || tail === 'schedule_create') {
+    payload = input;
+  } else if (tail === 'call_tool' && input && typeof input === 'object') {
+    const rec = input as Record<string, unknown>;
+    if (rec.name === 'send_to_session' || rec.name === 'schedule_create') {
+      payload = rec.args ?? rec;
+    }
   }
-  return false;
+  if (payload === null) return null;
+  const inputPrKeys = new Set<string>();
+  collectGithubPrKeysFromValue(payload, inputPrKeys);
+  return {
+    inputPrKeys,
+    resultPrKeys: new Set<string>(),
+    succeeded: false,
+    failed: false,
+    settledFull: false,
+  };
 }
 
 function extractToolResultInfo(event: MinimalAgentEvent): { ids: string[]; text: string; isError: boolean } | null {
@@ -449,8 +494,9 @@ export class TurnPrPublishTracker {
         return;
       }
 
-      if (isFollowHandoffOrScheduleTool(toolName, data.input)) {
-        this.handoffCalls.set(toolUseId, { succeeded: false, failed: false, settledFull: false });
+      const handoffCall = parseFollowHandoffOrScheduleCall(toolName, data.input);
+      if (handoffCall) {
+        this.handoffCalls.set(toolUseId, handoffCall);
       }
       return;
     }
@@ -512,8 +558,10 @@ export class TurnPrPublishTracker {
         if (failed) {
           handoffCall.failed = true;
           handoffCall.succeeded = false;
+          handoffCall.resultPrKeys.clear();
         } else if (!handoffCall.failed) {
           handoffCall.succeeded = true;
+          collectGithubPrKeysFromValue(info.text, handoffCall.resultPrKeys);
         }
       }
     }
@@ -533,25 +581,33 @@ export class TurnPrPublishTracker {
       }
     }
 
-    const hasFollowHandoff = [...this.handoffCalls.values()].some(
-      (call) => call.succeeded && !call.failed,
-    );
+    const handedOffPrKeys = new Set<string>();
+    for (const call of this.handoffCalls.values()) {
+      if (!call.succeeded || call.failed) continue;
+      for (const key of call.inputPrKeys) handedOffPrKeys.add(key);
+      for (const key of call.resultPrKeys) handedOffPrKeys.add(key);
+    }
 
     const handledKeys = new Set<string>();
-    let prCardSucceededAfterCreate = false;
+    let opaquePrCardHandledAfterCreate = false;
     for (const call of this.prCardCalls.values()) {
       if (!call.succeeded || call.failed) continue;
-      // A non-`published: true` pr_card that returned `auto_follow: true` without starting
-      // follow-up, decoupling, or handing off to another session/schedule did not finish
-      // post-publication setup; keep fallback eligible for the newly created PR.
-      if (call.unhandledAutoFollow && !hasFollowHandoff) continue;
-      for (const key of call.handledKeys) handledKeys.add(key);
-      if (call.afterCreateCount > 0 || call.published) {
-        prCardSucceededAfterCreate = true;
+      if (call.handledKeys.size > 0) {
+        for (const key of call.handledKeys) {
+          // A non-`published: true` pr_card that returned `auto_follow: true` without starting
+          // follow-up or decoupling only counts as handled when that exact PR was handed off
+          // to a dedicated session or schedule in the same turn.
+          if (call.unhandledAutoFollow && !handedOffPrKeys.has(key)) continue;
+          handledKeys.add(key);
+        }
+        continue;
+      }
+      if (!call.unhandledAutoFollow && (call.afterCreateCount > 0 || call.published)) {
+        opaquePrCardHandledAfterCreate = true;
       }
     }
 
-    const unhandled = prCardSucceededAfterCreate
+    const unhandled = opaquePrCardHandledAfterCreate
       ? []
       : [...createdPrs.values()].filter(
           (pr) => !handledKeys.has(prKey(pr.owner, pr.repo, pr.prNumber)),

@@ -348,10 +348,16 @@ describe('TurnPrPublishTracker', () => {
       },
     });
 
-    // 1. Handed off via cindy_helper send_to_session or scheduled via cindy_scheduler schedule_create
+    // 1. Handed off via cindy_helper send_to_session or scheduled via cindy_scheduler schedule_create for the same PR
     for (const handoffEvent of [
-      { toolName: 'mcp:cindy_helper:call_tool', input: { name: 'send_to_session', args: { message: 'follow' } } },
-      { toolName: 'mcp:cindy_scheduler:call_tool', input: { name: 'schedule_create', args: { name: 'PR #14054' } } },
+      {
+        toolName: 'mcp:cindy_helper:call_tool',
+        input: { name: 'send_to_session', args: { message: 'Follow https://github.com/makecindy/cindy/pull/14054' } },
+      },
+      {
+        toolName: 'mcp:cindy_scheduler:call_tool',
+        input: { name: 'schedule_create', args: { name: 'PR #14054', prompt: 'Follow makecindy/cindy#14054' } },
+      },
     ]) {
       const tracker = new TurnPrPublishTracker();
       tracker.beginTurn();
@@ -402,6 +408,111 @@ describe('TurnPrPublishTracker', () => {
       });
       expect(tracker.finishTurn(true)).toEqual([]);
     }
+  });
+
+  // 回归依据：同一轮内无关的 send_to_session / schedule_create、指向其他 PR 或失败的交接调用，
+  // 不能抑制当前新创建 PR 的自动跟进兜底；多 PR 同轮创建时也必须按 PR 粒度判定。
+  // 最小失败输入：gh pr create #14054 + unhandled pr_card(published: false) + 无关 send_to_session/schedule_create → finishTurn 仍应返回 #14054。
+  it('does not let unrelated, other-PR, or failed handoffs suppress fallback and scopes multi-PR handling per PR', () => {
+    const unhandledReceipt = (num: number) =>
+      JSON.stringify({
+        ok: true,
+        result: {
+          card_id: `card-${num}`,
+          stage: 'open',
+          settings: { auto_follow: true },
+          pr: {
+            number: num,
+            url: `https://github.com/makecindy/cindy/pull/${num}`,
+            state: 'open',
+            draft: false,
+          },
+        },
+      });
+
+    for (const nonMatchingHandoff of [
+      {
+        toolName: 'mcp:cindy_helper:call_tool',
+        input: { name: 'send_to_session', args: { message: 'Summarize today standup notes' } },
+        result: '{"ok":true}',
+        isError: false,
+      },
+      {
+        toolName: 'mcp:cindy_helper:call_tool',
+        input: { name: 'send_to_session', args: { message: 'Follow https://github.com/makecindy/cindy/pull/99999' } },
+        result: '{"ok":true}',
+        isError: false,
+      },
+      {
+        toolName: 'mcp:cindy_scheduler:call_tool',
+        input: { name: 'schedule_create', args: { name: 'Daily digest', prompt: 'Check inbox' } },
+        result: '{"ok":true}',
+        isError: false,
+      },
+      {
+        toolName: 'mcp:cindy_helper:call_tool',
+        input: { name: 'send_to_session', args: { message: 'Follow https://github.com/makecindy/cindy/pull/14054' } },
+        result: '{"ok":false,"error":"session not found"}',
+        isError: false,
+      },
+    ]) {
+      const tracker = new TurnPrPublishTracker();
+      tracker.beginTurn();
+      tracker.handleEvent({ type: 'tool_use', data: { toolUseId: 'c1', toolName: 'Bash', input: { command: 'gh pr create --fill' } } });
+      tracker.handleEvent({ type: 'tool_result', data: { toolUseIds: ['c1'], summary: 'https://github.com/makecindy/cindy/pull/14054' } });
+      tracker.handleEvent({
+        type: 'tool_use',
+        data: { toolUseId: 'g1', toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'cindy-github', tool: 'pr_card', args: { repo: 'makecindy/cindy', pr: '14054', published: false } } },
+      });
+      tracker.handleEvent({ type: 'tool_result_full', data: { toolUseId: 'g1', fullText: unhandledReceipt(14054), isError: false } });
+      tracker.handleEvent({ type: 'tool_use', data: { toolUseId: 'h1', toolName: nonMatchingHandoff.toolName, input: nonMatchingHandoff.input } });
+      tracker.handleEvent({
+        type: 'tool_result_full',
+        data: { toolUseId: 'h1', fullText: nonMatchingHandoff.result, isError: nonMatchingHandoff.isError },
+      });
+      expect(tracker.finishTurn(true).map((r) => r.prNumber)).toEqual([14054]);
+    }
+
+    // Two PRs created in one turn: handing off #14054 leaves #14055 eligible for fallback.
+    const multiHandoff = new TurnPrPublishTracker();
+    multiHandoff.beginTurn();
+    multiHandoff.handleEvent({ type: 'tool_use', data: { toolUseId: 'c1', toolName: 'Bash', input: { command: 'gh pr create --fill' } } });
+    multiHandoff.handleEvent({ type: 'tool_result', data: { toolUseIds: ['c1'], summary: 'https://github.com/makecindy/cindy/pull/14054' } });
+    multiHandoff.handleEvent({ type: 'tool_use', data: { toolUseId: 'c2', toolName: 'Bash', input: { command: 'gh pr create --fill' } } });
+    multiHandoff.handleEvent({ type: 'tool_result', data: { toolUseIds: ['c2'], summary: 'https://github.com/makecindy/cindy/pull/14055' } });
+    multiHandoff.handleEvent({
+      type: 'tool_use',
+      data: { toolUseId: 'g1', toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'cindy-github', tool: 'pr_card', args: { repo: 'makecindy/cindy', pr: '14054', published: false } } },
+    });
+    multiHandoff.handleEvent({ type: 'tool_result_full', data: { toolUseId: 'g1', fullText: unhandledReceipt(14054), isError: false } });
+    multiHandoff.handleEvent({
+      type: 'tool_use',
+      data: { toolUseId: 'g2', toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'cindy-github', tool: 'pr_card', args: { repo: 'makecindy/cindy', pr: '14055', published: false } } },
+    });
+    multiHandoff.handleEvent({ type: 'tool_result_full', data: { toolUseId: 'g2', fullText: unhandledReceipt(14055), isError: false } });
+    multiHandoff.handleEvent({
+      type: 'tool_use',
+      data: { toolUseId: 'h1', toolName: 'mcp:cindy_helper:call_tool', input: { name: 'send_to_session', args: { message: 'Follow https://github.com/makecindy/cindy/pull/14054' } } },
+    });
+    multiHandoff.handleEvent({ type: 'tool_result_full', data: { toolUseId: 'h1', fullText: '{"ok":true}', isError: false } });
+    expect(multiHandoff.finishTurn(true).map((r) => r.prNumber)).toEqual([14055]);
+
+    // Two PRs created in one turn: calling pr_card(published: true) for #14054 must not hide missed #14055.
+    const multiCard = new TurnPrPublishTracker();
+    multiCard.beginTurn();
+    multiCard.handleEvent({ type: 'tool_use', data: { toolUseId: 'c1', toolName: 'Bash', input: { command: 'gh pr create --fill' } } });
+    multiCard.handleEvent({ type: 'tool_result', data: { toolUseIds: ['c1'], summary: 'https://github.com/makecindy/cindy/pull/14054' } });
+    multiCard.handleEvent({ type: 'tool_use', data: { toolUseId: 'c2', toolName: 'Bash', input: { command: 'gh pr create --fill' } } });
+    multiCard.handleEvent({ type: 'tool_result', data: { toolUseIds: ['c2'], summary: 'https://github.com/makecindy/cindy/pull/14055' } });
+    multiCard.handleEvent({
+      type: 'tool_use',
+      data: { toolUseId: 'g1', toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'cindy-github', tool: 'pr_card', args: { repo: 'makecindy/cindy', pr: '14054', published: true } } },
+    });
+    multiCard.handleEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'g1', fullText: JSON.stringify({ ok: true, result: { card_id: 'card-14054', follow_state: 'active' } }), isError: false },
+    });
+    expect(multiCard.finishTurn(true).map((r) => r.prNumber)).toEqual([14055]);
   });
 });
 
