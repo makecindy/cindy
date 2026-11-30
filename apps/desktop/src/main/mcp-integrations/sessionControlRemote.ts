@@ -55,10 +55,8 @@ type Failure<Code extends string = string> = {
 };
 
 const READ_TARGET_REJECTIONS = new Set([
-  'NOT_FOUND',
   'HOST_NOT_READY',
   'INVALID_ARGS',
-  'UNSUPPORTED_CAPABILITY',
   'TASK_ACTION_AUTHORIZATION_EXPIRED',
 ]);
 
@@ -316,6 +314,10 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       return { ok: false, errorCode: 'REMOTE_UNAVAILABLE', message: '目标电脑返回了无法识别的响应格式。' };
     }
     if (raw.ok === false) {
+      if (raw.errorCode === 'NOT_FOUND') return mapTransportFailure('NOT_FOUND', '', { read: true });
+      if (raw.errorCode === 'UNSUPPORTED_CAPABILITY') {
+        return { ok: false, errorCode: raw.errorCode, message: '目标电脑不支持此查询。' };
+      }
       if (typeof raw.errorCode === 'string' && READ_TARGET_REJECTIONS.has(raw.errorCode)) {
         return {
           ok: false,

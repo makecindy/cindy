@@ -75,7 +75,7 @@ export class MobileTaskSettings {
         v.model.length > 128 ||
         !v.providerId ||
         v.providerId.length > 128 ||
-        (v.agentKind === 'acp' && (!v.providerId.startsWith('acp-plugin:') || v.fastMode !== false || (v.modelGroup !== undefined && v.modelGroup !== null))) ||
+        (v.agentKind === 'acp' && (!v.providerId.startsWith('acp-plugin:') || v.fastMode !== false)) ||
         (v.effort !== undefined &&
           !(PLUGIN_TASK_EFFORTS as readonly unknown[]).includes(v.effort)) ||
         (typeof v.fastMode !== 'boolean' && v.fastMode !== 'ultrafast')
@@ -86,7 +86,7 @@ export class MobileTaskSettings {
       // controllers send null to explicitly choose the Host's same-named model.
       const sameModel = v.agentKind === current.agentKind && v.providerId === current.providerId && v.model === current.model;
       const agentDeviceId = v.agentDeviceId === undefined && sameModel ? current.agentDeviceId : v.agentDeviceId;
-      if (v.agentKind === 'acp' || v.modelGroup === null) {
+      if (v.modelGroup === null) {
         delete next.modelGroup;
       } else if (v.modelGroup === undefined) {
         if (!sameModel) delete next.modelGroup;

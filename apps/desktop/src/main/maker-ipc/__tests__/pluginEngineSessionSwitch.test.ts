@@ -667,6 +667,24 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
+  // #13866: assertions for explicit efforts missed the empty default returned by
+  // ACP admission. The persisted route must clear the old model's effort. Tier: unit.
+  it('replaces the previous effort with the remote plugin engine default at switch commit', async () => {
+    const row = { ...makeRow(), effort: 'high' };
+    const { deps } = makeDeps(row, {
+      admitRemotePluginEngineTarget: async (_deviceId, target) => ({
+        model: target.model, effort: '', permissionMode: 'default', engineName: 'Remote Engine',
+      }),
+    });
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'acp', model: 'default', providerId: ENGINE,
+      agentDeviceId: 'mini', applyNow: true,
+    });
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'acp', agentDeviceId: 'mini', model: 'default', effort: '',
+    }));
+  });
+
   // A saved companion model must switch the existing chat across host, remote and shared plugin engines, discarding the previous SDK session.
   it('runs the chosen host, remote and shared plugins on a companion chat', async () => {
     const OTHER_ENGINE = 'acp-plugin:alternate:engine';

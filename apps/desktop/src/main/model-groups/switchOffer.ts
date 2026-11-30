@@ -16,6 +16,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSwitchOffer,
 } from '../../shared/modelGroups.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from './pick.js';
 import { modelGroupRouteFor } from './routeFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
@@ -63,8 +64,16 @@ export function isModelGroupRecoverySource(source: string | null | undefined): b
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;
   visited: ReadonlySet<string>;
+  coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
   hasImages?: boolean;
+  /**
+   * 用户点了横幅「换到 X 继续」(§6.1)：按横幅提议的同一套顺序挑，并且不看路由的「出问题时自动换来源」开关
+   * (那个开关只管自动接替，用户亲手点的提议照样要换过去)。
+   */
+  manual?: true;
+  /** 见 {@link ModelGroupSwitchOfferHint.providerGroupExhausted}。 */
+  providerGroupExhausted?: true;
   /** 允许在已有独立覆盖选择(如伙伴 profile modelGroup)时无需 sessionBindings 直接解析。 */
   overrideSelection?: ModelGroupSessionBinding['selection'];
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
@@ -78,10 +87,22 @@ export interface ModelGroupRecoveryRequest {
   };
 }
 
+/** 横幅提议的附加事实(旧主机忽略)。 */
+export interface ModelGroupSwitchOfferHint {
+  /**
+   * 任务这次是被供应商组整组拒绝的(`REMOTE_AGENT_GROUP_USAGE_LIMIT`：组里这个模型能用的账号都到了上限)。
+   * 组把自己账号下的各台电脑当成一个来源分配，换到同一个供应商在别的自有电脑上的候选，仍会被这个组接过去、再撞同一个上限
+   * (2026-11-29 用户报告：横幅提议的「Fable 5.2 · Claude」点了换不过去)。所以同一个供应商在任何自有位置上的候选都跳过；
+   * 分享来的同名供应商不是这份额度，保留。
+   */
+  providerGroupExhausted?: boolean;
+}
+
 export async function computeModelGroupSwitchOffer(
   deps: ModelGroupSwitchOfferDeps,
   sessionId: string,
   recovery?: ModelGroupRecoveryRequest,
+  hint?: ModelGroupSwitchOfferHint,
 ): Promise<(ModelGroupSwitchOffer & { effort?: string; fastMode?: true | 'ultrafast'; fromLabel?: string }) | null> {
   const storedBinding = deps.readBinding(sessionId);
   if (!storedBinding && !recovery?.overrideSelection) return null;
@@ -120,13 +141,14 @@ export async function computeModelGroupSwitchOffer(
 
   const now = deps.now();
   const config = deps.config();
-  if (recovery && !modelGroupAutoSwitchFor(config, selection)) return null;
+  if (recovery && !recovery.manual && !modelGroupAutoSwitchFor(config, selection)) return null;
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') return null;
   const { route } = target;
 
   const sshHostId = row.remoteHostId || undefined;
   const accountUnavailable = recovery?.accountUnavailable ?? true;
+  const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   // 同一运行位置上的同一个供应商连接是同一个账号、同一份配额：一并跳过，连同正在用的这个。
   // 不同电脑或不同分享上即使 providerId 同名，也不是同一份额度，保留为可用接替候选。
   // SSH 任务不能跨 agentDeviceId，仅允许本机直传/SSH 原生候选。
@@ -136,7 +158,10 @@ export async function computeModelGroupSwitchOffer(
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
-      const failed = key === currentKey || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
+      const sameGroup = groupExhausted && candidate.providerId === current.providerId
+        && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation);
+      const failed = key === currentKey || sameGroup
+        || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
       if (failed) recovery?.recordUnavailable(candidate);
       const locationBlocked = (!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId;
       return locationBlocked || failed || recovery?.visited.has(key)
@@ -154,18 +179,20 @@ export async function computeModelGroupSwitchOffer(
       ...(recovery?.scheduled ? { scheduled: true } : {}),
       ...(wanted.effort ? { effort: wanted.effort } : {}),
       ...(wanted.fastMode ? { fastMode: wanted.fastMode } : {}),
+      ...(storedBinding?.taskEffort && wanted.effort ? { taskEffort: true as const } : {}),
     } : undefined,
     sshHostId ? { sshHostId } : undefined,
   );
 
+  const needsImage = recovery?.hasImages === true && (
+    !!route.exceptions?.some((item) => item.when.type === 'image')
+    || route.candidates.some((item, index) => !item.off && facts[index]?.acceptsImage === true)
+  );
   // 「轮流」从正在用的这个往后数；不读也不改新任务用的轮流位置。
   const pickFrom = (candidates: ModelGroupRoute) => pickModelGroupCandidate(candidates, facts, {
     now,
     lastPickedKey,
-    needsImage: recovery?.hasImages === true && (
-      !!route.exceptions?.some((item) => item.when.type === 'image')
-      || route.candidates.some((item, index) => !item.off && facts[index]?.acceptsImage === true)
-    ),
+    needsImage,
   });
   // 能用的都撞了上限时 pick 仍会选最早恢复的那个(带 limitedUntilMs)；换过去一样要等，不算选到。
   const usablePick = (pick: ReturnType<typeof pickFrom>) =>
@@ -175,29 +202,46 @@ export async function computeModelGroupSwitchOffer(
     b: { agentKind: ModelGroupAgentKind; providerId: string },
   ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
 
-  const filterRoute = (predicate: (candidate: ModelGroupRoute['candidates'][number]) => boolean): ModelGroupRoute => ({
-    ...eligible,
-    candidates: eligible.candidates.map((candidate) => (predicate(candidate) ? candidate : { ...candidate, off: true })),
+  const filterRoute = (
+    source: ModelGroupRoute,
+    predicate: (candidate: ModelGroupRoute['candidates'][number], index: number) => boolean,
+  ): ModelGroupRoute => ({
+    ...source,
+    candidates: source.candidates.map((candidate, index) =>
+      candidate.off || predicate(candidate, index) ? candidate : { ...candidate, off: true }),
   });
   const tryBucket = (bucket: ModelGroupRoute) =>
     (bucket.candidates.some((candidate) => !candidate.off) ? usablePick(pickFrom(bucket)) : null);
 
   let picked: ReturnType<typeof pickFrom> | null = null;
-  if (recovery) {
+  if (recovery && !recovery.manual) {
     // 自动接替梯度：
     // 1. 同引擎 + 同位置(零上下文损失、免交接；不同插件引擎 providerId 视为跨引擎)
     // 2. 同引擎 + 跨位置(自有电脑可原生迁移历史，分享走有界交接)
     // 3. 跨引擎 + 同位置
     // 4. 跨引擎 + 跨位置
-    picked =
-      tryBucket(filterRoute((c) => isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation))
-      ?? tryBucket(filterRoute((c) => isSameEngine(c, current)))
-      ?? tryBucket(filterRoute((c) => (c.agentDeviceId || undefined) === currentLocation))
-      ?? usablePick(pickFrom(eligible));
+    const pickAutomatic = (source: ModelGroupRoute) =>
+      tryBucket(filterRoute(source, (c) => isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation))
+      ?? tryBucket(filterRoute(source, (c) => isSameEngine(c, current)))
+      ?? tryBucket(filterRoute(source, (c) => (c.agentDeviceId || undefined) === currentLocation))
+      ?? tryBucket(source);
+
+    const cooling = new Set(recovery.coolingRoutes?.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000')));
+    if (cooling.size && eligible.candidates.some((c) => !c.off && cooling.has(modelGroupCandidateKey(c)))) {
+      const withoutCooldown = (source: ModelGroupRoute) =>
+        filterRoute(source, (c) => !cooling.has(modelGroupCandidateKey(c)));
+      if (needsImage) {
+        // Check vision across the full eligible route before falling back to a text-only source.
+        const vision = filterRoute(eligible, (_candidate, index) => facts[index]?.acceptsImage === true);
+        picked = pickAutomatic(withoutCooldown(vision)) ?? pickAutomatic(vision);
+      }
+      picked ??= pickAutomatic(withoutCooldown(eligible));
+    }
+    picked ??= pickAutomatic(eligible);
   } else {
     // 手动横幅提议：按路由自身顺序优先本位置，没有才跨位置，由用户点击确认。
     picked =
-      tryBucket(filterRoute((c) => (c.agentDeviceId || undefined) === currentLocation))
+      tryBucket(filterRoute(eligible, (c) => (c.agentDeviceId || undefined) === currentLocation))
       ?? usablePick(pickFrom(eligible));
   }
   if (!picked || picked.index === null) return null;

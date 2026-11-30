@@ -91,17 +91,30 @@ export async function cacheHomeListSnapshot(userId: string, sessions: readonly R
   for (const perDeviceLimit of SHRINK_STEPS) {
     const devices = normalizeSnapshotDevices(grouped, perDeviceLimit);
     if (devices.length === 0) {
+      lastPersistedContentByUser.delete(userId);
       await AsyncStorage.removeItem(storageKey).catch(() => undefined);
       return;
     }
-    const payload: StoredHomeListCache = { version: 1, updatedAt: Date.now(), devices,
-      displayOrder: displayOrderOwner === userId ? displayOrder : null };
-    const serialized = JSON.stringify(payload);
+    const contentPayload = {
+      version: 1 as const,
+      devices,
+      displayOrder: displayOrderOwner === userId ? displayOrder : null,
+    };
+    const contentSerialized = JSON.stringify(contentPayload);
+    const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;
     if (utf8ByteLength(serialized) > MAX_CACHED_HOME_LIST_BYTES) continue;
     if (epoch !== writeEpoch) return;
-    await AsyncStorage.setItem(storageKey, serialized).catch(() => undefined);
+    if (lastPersistedContentByUser.get(userId) === contentSerialized) return;
+    let wrote = false;
+    await AsyncStorage.setItem(storageKey, serialized).then(
+      () => { wrote = true; },
+      () => undefined,
+    );
     if (epoch !== writeEpoch) {
+      lastPersistedContentByUser.delete(userId);
       await AsyncStorage.removeItem(storageKey).catch(() => undefined);
+    } else if (wrote) {
+      lastPersistedContentByUser.set(userId, contentSerialized);
     }
     return;
   }
@@ -111,6 +124,7 @@ export async function cacheHomeListSnapshot(userId: string, sessions: readonly R
 // Reuse the existing snapshot write/debounce; no additional storage read or timer.
 let displayOrderOwner = '';
 let displayOrder: HomeDisplayOrder | null = null;
+const lastPersistedContentByUser = new Map<string, string>();
 export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder): void {
   displayOrderOwner = userId;
   displayOrder = normalizeHomeDisplayOrder(order);
@@ -151,6 +165,7 @@ export async function clearCachedHomeListSnapshot(): Promise<void> {
   writeEpoch += 1;
   displayOrderOwner = '';
   displayOrder = null;
+  lastPersistedContentByUser.clear();
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;

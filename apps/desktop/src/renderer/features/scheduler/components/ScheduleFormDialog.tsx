@@ -87,6 +87,7 @@ import {
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
 import { TemplateGallery } from './TemplateGallery';
 import { TemplateParamForm } from './TemplateParamForm';
@@ -387,10 +388,17 @@ export function ScheduleFormDialog({
       readRemotePluginCatalogues(activeRemotePluginDeviceId);
     }
   }, [open, activeRemotePluginDeviceListed, activeRemotePluginDeviceId, readRemotePluginCatalogues]);
+  const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
-    const remote = remotePluginEngineChoices(remotePluginSources, remotePluginCatalogues, deviceDisplayName, pluginEngineList);
+    const remote = remotePluginEngineChoices(
+      remotePluginSources,
+      remotePluginCatalogues,
+      deviceDisplayName,
+      pluginEngineList,
+      remoteDisable,
+    );
     return remote.length ? [...pluginEngineList, ...remote] : pluginEngineList;
-  }, [pluginEngineList, remotePluginSources, remotePluginCatalogues]);
+  }, [pluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
   const hasLocalPluginEnginesRef = useRef(false);
   hasLocalPluginEnginesRef.current = pluginEngineList.length > 0;
   const readPluginEngineCatalogues = useCallback(() => {
