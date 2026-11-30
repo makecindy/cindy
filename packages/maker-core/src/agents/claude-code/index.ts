@@ -4693,9 +4693,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       appliedMidConversationSystemFallback = await midConversationSystemFallbackFor(
         currentSdkModel, spawnMidConversationSystemProviderId,
       );
-      const localQueryEnv = appliedMidConversationSystemFallback
-        ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
-        : env;
       const createLocalQueryArgs = (): Parameters<typeof sdkQuery>[0] => ({
         prompt: (requestedHostSkips.length ? selectedInput() : inputQueue) as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -4757,7 +4754,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           enableFileCheckpointing: enableFileCheckpointing && !hosted,
           ...(finalResumeAt ? { resumeSessionAt: finalResumeAt } : {}),
           ...(finalFork ? { forkSession: true } : {}),
-          env: localQueryEnv,
+          // Snapshot the child env only after applyModelOutputEnv has updated
+          // or restored the output limit for this spawn.
+          env: appliedMidConversationSystemFallback
+            ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
+            : env,
           ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {

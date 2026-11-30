@@ -419,12 +419,13 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     } finally { await handle.close(); }
   });
 
-  it('restores the original output environment when a live model switch removes the route limit', async () => {
+  it.each([false, true])('restores the original output environment when a live model switch removes the route limit (Messages fallback %s)', async (fallback) => {
     const original = process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS;
     process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '20000';
     const { handle, firstQuery } = await startRewindableSession({
       providerId: 'connection-a',
       resolveModelMaxOutputTokens: (_provider, model) => model === 'claude-opus-4-6' ? 48_000 : null,
+      needsClaudeMidConversationSystemFallback: () => fallback,
     });
     try {
       void (async () => { for await (const _event of handle.events()) { /* drain */ } })();
