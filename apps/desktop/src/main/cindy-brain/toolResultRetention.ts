@@ -166,12 +166,13 @@ function retainLocally(
   sessionId: string,
   event: ToolLifecycleEvent,
   retention: ToolResultRetention,
+  rootDir: string,
 ): ToolLifecycleEvent {
   // Only engines that can actually hand a replacement back to the model keep an original:
   // writing a file for a verdict that will be rejected would promise a readback nobody needs.
   if (!canRewriteToolResult(event.engine)) return event;
   try {
-    return keepLocally(sessionId, event, retention);
+    return keepLocally(sessionId, event, retention, rootDir);
   } catch {
     // Optimisation only: a shape we cannot preview, or a directory we cannot write, must
     // leave the hook with its old behaviour instead of failing past the callback.
@@ -184,6 +185,7 @@ function keepLocally(
   sessionId: string,
   event: ToolLifecycleEvent,
   retention: ToolResultRetention,
+  rootDir: string,
 ): ToolLifecycleEvent {
   const ready = nativePreview(event.result, NATIVE_PREVIEW_CHARS);
   if (!ready) {
@@ -191,7 +193,7 @@ function keepLocally(
       event as unknown, TOOL_LIFECYCLE_PAYLOAD_LIMIT, sessionId, undefined, TOOL_LIFECYCLE_FRAME_LIMIT,
     );
     if (!payload.retained || payload.keptText === undefined) return event;
-    const file = writeOriginal(payload.retained.token, payload.keptText);
+    const file = writeOriginal(rootDir, payload.retained.token, payload.keptText);
     if (!file) return event;
     retention.put(payload.retained.token, {
       sessionId,
@@ -202,7 +204,7 @@ function keepLocally(
     return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
   }
   const token = randomBytes(8).toString('hex');
-  const file = writeOriginal(token, ready.keptText);
+  const file = writeOriginal(rootDir, token, ready.keptText);
   if (!file) return event;
   retention.put(token, {
     sessionId,
@@ -210,7 +212,8 @@ function keepLocally(
     file,
     chars: ready.keptText.length,
   });
-  return { ...event, result: ready.data, retained: { token, chars: ready.keptText.length, file } } as ToolLifecycleEvent;
+  // The path stays in the table: plugins get a token, never a host path they could read around.
+  return { ...event, result: ready.data, retained: { token, chars: ready.keptText.length } } as ToolLifecycleEvent;
 }
 
 /**
@@ -237,13 +240,17 @@ function nativePreview(
   return { data: { ...(result as Record<string, unknown>), [key]: text.slice(0, keep) }, keptText: text };
 }
 
+/** Where originals live; one directory per process, injectable so tests never touch it. */
+export function defaultRetentionRoot(): string {
+  return join(tmpdir(), 'cindy-tool-retention');
+}
+
 /** Write the original the plugin pages back; `null` when there is no place to keep it. */
-function writeOriginal(token: string, text: string): string | null {
-  const dir = join(tmpdir(), 'cindy-tool-retention');
-  const file = join(dir, token + '.txt');
+function writeOriginal(rootDir: string, token: string, text: string): string | null {
+  const file = join(rootDir, token + '.txt');
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    pruneStaleLatest(dir);
+    mkdirSync(rootDir, { recursive: true, mode: 0o700 });
+    pruneStaleLatest(rootDir);
     // 0o600: raw tool output can hold secrets; only this user's sessions may read it.
     writeFileSync(file, Buffer.from(text, 'utf16le'), { mode: 0o600 });
     return file;
@@ -273,14 +280,16 @@ function pruneStaleLatest(dir: string): void {
 export function withRetainedToolResults(
   base: ToolLifecycleControl,
   retention: ToolResultRetention = getToolResultRetention(),
+  options: { rootDir?: string } = {},
 ): ToolLifecycleControl {
+  const rootDir = options.rootDir ?? defaultRetentionRoot();
   return {
     enabled: (sessionId, phase) => base.enabled(sessionId, phase),
     run: async (sessionId, event, signal) => {
       const transfer = readRetainedTransfer(event as ToolLifecycleEvent & { retained?: unknown });
       if (!transfer) {
         if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
-        return base.run(sessionId, retainLocally(sessionId, event, retention), signal);
+        return base.run(sessionId, retainLocally(sessionId, event, retention, rootDir), signal);
       }
       if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
       let chars = transfer.retained.chars;

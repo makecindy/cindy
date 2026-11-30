@@ -194,6 +194,9 @@ describe('withRetainedToolResults', () => {
     expect(shown.stderr).toBe('warn');
     expect(shown.interrupted).toBe(false);
     expect(shown.isImage).toBe(false);
+    // The handle never carries a filesystem path: plugins address it by token only.
+    expect(JSON.stringify(passed[1])).not.toContain('tool-retention');
+    expect(passed[1].retained).not.toHaveProperty('file');
   });
 
   it('passes an oversized result through untouched when only non-text blocks remain', async () => {
@@ -215,28 +218,26 @@ describe('withRetainedToolResults', () => {
 
   it('keeps the original readable only by this user', async () => {
     const { control } = base(true);
-    const withRetention = withRetainedToolResults(control, createToolResultRetention());
+    const root = mkdtempSync(join(tmpdir(), 'cindy-retention-mode-'));
+    const withRetention = withRetainedToolResults(control, createToolResultRetention(), { rootDir: root });
     await withRetention.run('session-mode', event({
       engine: 'claude-code',
       result: { stdout: 'x'.repeat(2_000_000) },
     } as unknown as ToolLifecycleEvent), undefined);
-    const { readdirSync, statSync, rmSync: rm } = await import('node:fs');
-    const root = join(tmpdir(), 'cindy-tool-retention');
+    const { readdirSync, statSync } = await import('node:fs');
     const file = readdirSync(root).map((name) => join(root, name))
       .filter((path) => statSync(path).size > 1_000_000)
       .map((path) => ({ path, mode: statSync(path).mode & 0o777 }))
       .pop();
     expect(file).toBeDefined();
     if (process.platform !== 'win32') expect(file!.mode).toBe(0o600);
-    rm(file!.path, { force: true });
   });
 
   it('sweeps originals a crashed run left behind before writing a new one', async () => {
     const { control } = base(true);
-    const withRetention = withRetainedToolResults(control, createToolResultRetention());
-    const { mkdirSync, readdirSync, rmSync: rm, utimesSync, writeFileSync: write } = await import('node:fs');
-    const root = join(tmpdir(), 'cindy-tool-retention');
-    mkdirSync(root, { recursive: true });
+    const root = mkdtempSync(join(tmpdir(), 'cindy-retention-crash-'));
+    const withRetention = withRetainedToolResults(control, createToolResultRetention(), { rootDir: root });
+    const { readdirSync, rmSync: rm, utimesSync, writeFileSync: write } = await import('node:fs');
     const crash = join(root, 'stale-crash.txt');
     write(crash, Buffer.from('x'.repeat(10), 'utf16le'));
     const day = 24 * 60 * 60;
@@ -248,10 +249,6 @@ describe('withRetainedToolResults', () => {
     } as unknown as ToolLifecycleEvent), undefined);
 
     expect(readdirSync(root)).not.toContain('stale-crash.txt');
-    for (const name of readdirSync(root)) {
-      const path = join(root, name);
-      const { statSync } = await import('node:fs');
-      if (statSync(path).size > 1_000_000) rm(path, { force: true });
-    }
+    rm(root, { recursive: true, force: true });
   });
 });
