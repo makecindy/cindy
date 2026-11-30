@@ -709,6 +709,54 @@ export function isScheduleActionExpired(message?: string): boolean {
   return detail === 'TASK_ACTION_AUTHORIZATION_EXPIRED';
 }
 
+/** Only classify host/provider overload details, not bare numeric tokens or pre-run hook output. */
+export function isScheduleModelOverloaded(message?: string): boolean {
+  const detail = message?.replace(/^scheduled task auto-resume failed: /, '').trim();
+  if (!detail || /^pre-run hook\b/i.test(detail)) return false;
+  return (
+    /\bat capacity\b/i.test(detail) ||
+    /\bcurrently overloaded\b/i.test(detail) ||
+    /\boverloaded_error\b/i.test(detail) ||
+    /\b(?:HTTP|API\s+Error:?|status(?:\s*code)?\s*[:=]?)\s*529\b/i.test(detail)
+  );
+}
+
+export interface ScheduleSessionProgress {
+  userSendAt?: RemoteTimestamp;
+  activeTurnStartedAt?: RemoteTimestamp;
+  lastTurnEndedAt?: RemoteTimestamp;
+  /** True when the session currently has an unresolved terminal error tail. */
+  hasErrorTail?: boolean;
+}
+
+/**
+ * True when a `scheduled task auto-resume failed` run has already been superseded
+ * by strictly newer progress on its bound session (newer user input, or a newer turn
+ * that started after the failure finished and ended without an active error tail).
+ */
+export function isAutoResumeFailureSupersededBySession(
+  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind'> | null | undefined,
+  session: ScheduleSessionProgress | null | undefined,
+): boolean {
+  if (!run?.finishedAt || !session) return false;
+  if (run.failureKind && run.failureKind !== 'execution') return false;
+  if (!/^scheduled task auto-resume failed(?::|$)/.test(run.errorMsg ?? '')) return false;
+  const detail = (run.errorMsg ?? '').replace(/^scheduled task auto-resume failed: /, '');
+  if (
+    isScheduleActionExpired(run.errorMsg) ||
+    parseAgentErrorCode(detail)?.code === 'MODEL_CATALOG_UNCONFIRMED'
+  ) {
+    return false;
+  }
+  if (session.hasErrorTail === true) return false;
+  const finishedAt = toMillis(run.finishedAt);
+  if (finishedAt <= 0) return false;
+  if (toMillis(session.userSendAt) > finishedAt) return true;
+  const startedAt = toMillis(session.activeTurnStartedAt);
+  const endedAt = toMillis(session.lastTurnEndedAt);
+  return startedAt > finishedAt && endedAt >= startedAt;
+}
+
 /** The run may be gone by the time a diagnosis task is opened. */
 export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
   const date = new Date(run.firedAt);
@@ -789,12 +837,18 @@ export function compareFailedScheduleRuns(a: FailedScheduleRunSnapshot, b: Faile
 export function shouldShowFailedScheduleNotice(state: {
   latestFailedRun?: FailedScheduleRunSnapshot | null;
   userSendAt?: RemoteTimestamp;
+  activeTurnStartedAt?: RemoteTimestamp;
+  lastTurnEndedAt?: RemoteTimestamp;
   readOnly: boolean; tailError: boolean; interrupted: boolean; continuationPending: boolean;
   error: boolean; credentialWait: boolean; streaming: boolean; running: boolean;
 }): boolean {
   const run = state.latestFailedRun;
-  if (run?.finishedAt && toMillis(state.userSendAt) > run.finishedAt
-    && /^scheduled task auto-resume failed(?::|$)/.test(run.errorMsg ?? '')) return false;
+  if (isAutoResumeFailureSupersededBySession(run, {
+    userSendAt: state.userSendAt,
+    activeTurnStartedAt: state.activeTurnStartedAt,
+    lastTurnEndedAt: state.lastTurnEndedAt,
+    hasErrorTail: state.tailError || state.error,
+  })) return false;
   return !!run && !state.readOnly && !state.tailError && !state.interrupted
     && !state.continuationPending && !state.error && !state.credentialWait && !state.streaming && !state.running;
 }

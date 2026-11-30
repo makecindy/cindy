@@ -12021,6 +12021,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                         {shouldShowFailedScheduleNotice({
                           latestFailedRun: scheduleFailure?.source === scheduleNoticeSource ? scheduleFailure.run : null,
                           userSendAt: currentSession?.id === sessionId ? currentSession.userSendAt : undefined,
+                          activeTurnStartedAt: currentSession?.id === sessionId ? currentSession.activeTurnStartedAt : undefined,
+                          lastTurnEndedAt: currentSession?.id === sessionId ? currentSession.lastTurnEndedAt : undefined,
                           readOnly: false,
                           tailError: !!errorTailClientId || !!retryHiddenTailClientId,
                           interrupted: tailBannerState?.kind === 'interrupted',

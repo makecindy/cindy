@@ -6586,6 +6586,8 @@ function CCAgentSessionContent({
             {sessionId && scheduleSessionInfo?.latestFailedRun && shouldShowFailedScheduleNotice({
               latestFailedRun: scheduleSessionInfo.hasFailedRun ? scheduleSessionInfo.latestFailedRun : null,
               userSendAt: session?.id === sessionId ? session?.userSendAt : undefined,
+              activeTurnStartedAt: session?.id === sessionId ? session?.activeTurnStartedAt : undefined,
+              lastTurnEndedAt: session?.id === sessionId ? session?.lastTurnEndedAt : undefined,
               readOnly, tailError: !!errorTailMsg, interrupted: !!interruptedFromSession,
               continuationPending: !!syntheticContinuationPending, error: !!error,
               credentialWait: !!credentialSwitchWait, streaming: isStreaming, running: agentStatus.isRunning,

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { activeScheduleFailures, compareFailedScheduleRuns, scheduleFailureMessageKey, scheduleFailureMessageParams, shouldShowFailedScheduleNotice } from '../scheduleModel';
+import {
+  activeScheduleFailures,
+  compareFailedScheduleRuns,
+  isAutoResumeFailureSupersededBySession,
+  isScheduleModelOverloaded,
+  scheduleFailureMessageKey,
+  scheduleFailureMessageParams,
+  shouldShowFailedScheduleNotice,
+} from '../scheduleModel';
 import { taskInboxSection } from '../liveTaskPriority';
 import { buildSessionScheduleIndex } from '../sessionList';
 import type { RemoteScheduleRun } from '../scheduleTypes';
@@ -89,6 +97,81 @@ describe('historical schedule failure notice', () => {
       expect(shouldShowFailedScheduleNotice({ ...state, latestFailedRun: { ...latestFailedRun, finishedAt: undefined } })).toBe(true);
       expect(shouldShowFailedScheduleNotice({ ...state, latestFailedRun: { ...latestFailedRun, errorMsg: 'pre-run hook failed' } })).toBe(true);
     });
+  // Unit regression: when pre-send account failover recorded an auto-resume failure slightly
+  // after userSendAt and the replacement turn then started and finished cleanly, both in-task
+  // and inbox health views must treat the auto-resume failure as superseded without hiding
+  // errored/crashed turns or persistent authorization/catalog failures.
+  it('supersedes auto-resume failures after a strictly newer clean turn, not errored turns or auth/catalog failures', () => {
+    const overloadRun = {
+      runId: 'fail-1',
+      firedAt: 100,
+      finishedAt: 200,
+      failureKind: 'execution' as const,
+      errorMsg: 'scheduled task auto-resume failed: upstream 503',
+    };
+    // Strictly newer turn started after finishedAt and completed cleanly, even if userSendAt <= finishedAt.
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 170,
+      activeTurnStartedAt: 203,
+      lastTurnEndedAt: 280,
+      hasErrorTail: false,
+    })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({
+      ...visible,
+      latestFailedRun: overloadRun,
+      userSendAt: 170,
+      activeTurnStartedAt: 203,
+      lastTurnEndedAt: 280,
+    })).toBe(false);
+    // Newer turn still running / interrupted (endedAt < startedAt) or ended with an error tail does not supersede.
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 170,
+      activeTurnStartedAt: 203,
+      lastTurnEndedAt: 200,
+      hasErrorTail: false,
+    })).toBe(false);
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 170,
+      activeTurnStartedAt: 203,
+      lastTurnEndedAt: 280,
+      hasErrorTail: true,
+    })).toBe(false);
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 250,
+      activeTurnStartedAt: 251,
+      lastTurnEndedAt: 280,
+      hasErrorTail: true,
+    })).toBe(false);
+    // Late turn-ended write for the failed turn itself (startedAt <= finishedAt) does not supersede.
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 170,
+      activeTurnStartedAt: 150,
+      lastTurnEndedAt: 210,
+      hasErrorTail: false,
+    })).toBe(false);
+    // Persistent authorization / unconfirmed-catalog errors are not superseded by session activity alone.
+    expect(isAutoResumeFailureSupersededBySession(
+      { ...overloadRun, errorMsg: 'scheduled task auto-resume failed: TASK_ACTION_AUTHORIZATION_EXPIRED' },
+      { userSendAt: 300, activeTurnStartedAt: 301, lastTurnEndedAt: 350, hasErrorTail: false },
+    )).toBe(false);
+    expect(isAutoResumeFailureSupersededBySession(
+      { ...overloadRun, errorMsg: 'scheduled task auto-resume failed: [MODEL_CATALOG_UNCONFIRMED] unconfirmed' },
+      { userSendAt: 300, activeTurnStartedAt: 301, lastTurnEndedAt: 350, hasErrorTail: false },
+    )).toBe(false);
+  });
+  it.each([
+    ['Selected model is at capacity. Please try a different model.', true],
+    ['scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.', true],
+    ['scheduled task auto-resume failed: The engine is currently overloaded', true],
+    ['scheduled task auto-resume failed: API Error: 529 {"type":"overloaded_error"}', true],
+    ['HTTP 529 Service Unavailable', true],
+    ['PR #529 failed', false],
+    ['pre-run hook failed: Selected model is at capacity', false],
+    ['pre-run hook failed: HTTP 529', false],
+    ['Subscription provider was disconnected', false],
+  ])('classifies model overload messages strictly: %s -> %s', (message, expected) => {
+    expect(isScheduleModelOverloaded(message)).toBe(expected);
+  });
   // Unit regression: a stored unconfirmed-model failure needs guidance before details
   // expand on both clients; a pre-run script quoting the code remains a precheck failure.
   it('explains an unconfirmed execution catalog without reclassifying prechecks', () => {
