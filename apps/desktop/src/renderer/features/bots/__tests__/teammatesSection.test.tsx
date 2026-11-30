@@ -43,7 +43,6 @@ const mocks = vi.hoisted(() => ({
   params: {} as { botId?: string; deviceId?: string },
   refreshBotProfiles: vi.fn(),
   setBotHidden: vi.fn(async () => undefined),
-  setBotPinned: vi.fn(async () => undefined),
   duplicateBotProfile: vi.fn(async () => ({ id: 'copy' })),
   toastError: vi.fn(),
   logToMain: vi.fn(),
@@ -96,7 +95,6 @@ vi.mock('../botStore', async importOriginal => {
   useBotUnreadCounts: () => mocks.unread,
   refreshBotProfiles: () => mocks.realStore ? actual.refreshBotProfiles() : mocks.refreshBotProfiles(),
   setBotHidden: mocks.setBotHidden,
-  setBotPinned: mocks.setBotPinned,
   duplicateBotProfile: mocks.duplicateBotProfile,
   canonicalBotSessionId: (bot: {
     sessions?: Array<{ id: string; role?: string; kind?: string }>;
@@ -163,10 +161,8 @@ beforeEach(() => {
   mocks.observeSession.mockReset();
   mocks.refreshBotProfiles.mockReset();
   mocks.setBotHidden.mockReset();
-  mocks.setBotPinned.mockReset();
   mocks.duplicateBotProfile.mockReset();
   mocks.setBotHidden.mockResolvedValue(undefined);
-  mocks.setBotPinned.mockResolvedValue(undefined);
   mocks.duplicateBotProfile.mockResolvedValue({ id: 'copy' });
   mocks.toastError.mockReset();
   mocks.logToMain.mockReset();
@@ -440,7 +436,7 @@ describe('teammate host labels', () => {
     expect(screen.queryByText('ccAgent.agentStatus.processing')).toBeNull();
   });
 
-  it('shows only the remote device for same-name teammates and preserves remote routing', async () => {
+  it('distinguishes the computers for same-name teammates and preserves remote routing', async () => {
     mocks.profiles = [bot({ id: 'local-bot', name: 'Cindy', lastMessagePreview: 'Local preview' })];
     mocks.devices = [{ deviceId: 'local-device', name: 'MBP-M5', isSelf: true }];
     mocks.remoteBots = [{ id: 'remote-bot', deviceId: 'remote-device', deviceName: 'Mac-Studio',
@@ -448,7 +444,7 @@ describe('teammate host labels', () => {
       activityAt: 1, sessionId: 'remote-session', online: true }];
     const view = await renderSidebar();
     expect(screen.queryByText('bots.remote.online')).toBeNull();
-    expect(view.container.innerHTML).not.toContain('MBP-M5');
+    expect(screen.getByText('MBP-M5')).toBeTruthy();
     expect(screen.queryByRole('img', { name: /bots.remote.online/ })).toBeNull();
     expect(screen.getByText('Mac-Studio')).toBeTruthy();
     expect(screen.getByText('Local preview')).toBeTruthy();
@@ -1149,14 +1145,14 @@ describe('TeammatesSection rows', () => {
     // On macOS the context menu can open before the original button is released.
     fireEvent(pin, new MouseEvent('pointerup', { bubbles: true, cancelable: true, ...pointer }));
     if (pointer.button !== 0 || pointer.ctrlKey) fireEvent.click(pin, pointer);
-    expect(mocks.setBotPinned).not.toHaveBeenCalled();
+    expect(screen.queryByRole('region', { name: 'bots.folders.pinned' })).toBeNull();
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(screen.getByRole('menuitem', { name: 'bots.list.pin' })).toBeTruthy();
 
     fireEvent(pin, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
     fireEvent(pin, new MouseEvent('pointerup', { bubbles: true, button: 0 }));
     fireEvent.click(pin);
-    expect(mocks.setBotPinned).toHaveBeenCalledExactlyOnceWith('bot-1', true);
+    expect((await screen.findByRole('region', { name: 'bots.folders.pinned' })).textContent).toContain('PR steward');
   });
 
   it('supports keyboard selection and restores row focus when dismissed', async () => {
@@ -1166,20 +1162,19 @@ describe('TeammatesSection rows', () => {
     row.focus();
     fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
     const pin = await screen.findByRole('menuitem', { name: 'bots.list.pin' });
-    expect(mocks.setBotPinned).not.toHaveBeenCalled();
+    expect(screen.queryByRole('region', { name: 'bots.folders.pinned' })).toBeNull();
     fireEvent.keyDown(pin, { key: 'Escape' });
     await waitFor(() => expect(document.activeElement).toBe(row));
     expect(screen.queryByRole('menu')).toBeNull();
 
     fireEvent.keyDown(row, { key: 'ContextMenu' });
     fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.pin' }), { key: 'Enter' });
-    expect(mocks.setBotPinned).toHaveBeenCalledExactlyOnceWith('bot-1', true);
+    expect((await screen.findByRole('region', { name: 'bots.folders.pinned' })).textContent).toContain('PR steward');
   });
 
   // Regression: roster writes are not optimistic, so a rejected pin / hide used to
   // leave the row unchanged with no feedback (an unhandled rejection).
   it.each([
-    { item: 'bots.list.pin', write: () => mocks.setBotPinned, message: 'bots.list.pinFailed' },
     { item: 'bots.list.hide', write: () => mocks.setBotHidden, message: 'bots.list.hideFailed' },
   ])('reports a failed $item instead of silently doing nothing', async ({ item, write, message }) => {
     mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
@@ -1190,6 +1185,20 @@ describe('TeammatesSection rows', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: item }));
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(message));
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('reports when the account-scoped pin cannot be saved', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    await renderSidebar();
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
+    try {
+      fireEvent.contextMenu(screen.getByText('PR steward'));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('bots.folders.saveFailed');
+      expect(screen.queryByRole('region', { name: 'bots.folders.pinned' })).toBeNull();
+    } finally {
+      storage.mockRestore();
+    }
   });
 
   // Regression: duplicating reads the avatar and waits for the new profile with no
@@ -1553,7 +1562,7 @@ it('hides remote companions locally, merges them into the hidden section, opens 
   fireEvent.keyDown(remoteRow, { key: 'F10', shiftKey: true });
   const openItem = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
   expect(screen.getByRole('menuitem', { name: 'bots.list.hide' })).toBeTruthy();
-  expect(screen.queryByRole('menuitem', { name: 'bots.list.pin' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'bots.list.pin' })).toBeTruthy();
   expect(screen.queryByRole('menuitem', { name: 'bots.list.duplicate' })).toBeNull();
   expect(screen.queryByRole('menuitem', { name: 'bots.lifecycle.delete' })).toBeNull();
   fireEvent.keyDown(openItem, { key: 'Escape' });

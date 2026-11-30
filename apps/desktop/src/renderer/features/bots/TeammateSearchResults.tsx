@@ -5,18 +5,21 @@ import {
   preventMiddleClickAutoscroll,
 } from '@/lib/sidebarNewWindowActivation';
 import { Users } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { BotAvatar } from './BotAvatar';
 import { useBotGroupList } from './botGroupStore';
-import { filterBotRoster, sortBotRoster } from './botRosterDisplay';
+import { botDeviceLabel, filterBotRoster, sortBotRoster } from './botRosterDisplay';
 import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
 import { useRemoteBots } from './useRemoteBots';
 import { Badge } from '@/components/ui/badge';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { teammateFolderPath, teammateOrganizationKey } from './teammateOrganization';
+import { useTeammateOrganization } from './useTeammateOrganization';
 
 export interface TeammateSearchMatch {
   key: string;
@@ -40,6 +43,8 @@ export function useTeammateSearchMatches(
   lockedSessionGroupName: string | null,
 ): TeammateSearchMatch[] {
   const cloud = useCompanionCloud();
+  const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const { organization } = useTeammateOrganization(dataOwnerId);
   const allBots = useBotProfiles();
   const rosterRemoteBots = useRemoteBots();
   // 与伙伴段同一份名册:隐藏已交给别的电脑的本机副本,每个云端伙伴只在主力电脑上列一行。
@@ -52,27 +57,31 @@ export function useTeammateSearchMatches(
     if (!query || lockedSessionGroupName !== null) return [];
     const includes = (...values: Array<string | null | undefined>) =>
       values.some((value) => Boolean(value) && value!.toLocaleLowerCase().includes(query));
-    const local = filterBotRoster(
-      sortBotRoster(bots.filter((bot) => bot.status !== 'archived')),
-      query,
-    ).map((bot): TeammateSearchMatch => ({
-      key: `bot:${bot.id}`,
-      kind: 'bot',
-      name: bot.name,
-      detail: bot.description,
-      route: `/bots/${bot.id}`,
-      avatar: bot,
-    }));
-    const remote = remoteBots
-      .filter((bot) => includes(bot.name, bot.description, bot.deviceName))
-      .map((bot): TeammateSearchMatch => ({
-        key: `remote:${bot.deviceId}:${bot.id}`,
-        kind: 'bot',
-        name: bot.name,
-        detail: bot.deviceName,
-        route: `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}`,
-        avatar: bot,
-      }));
+    const folderPathFor = (bot: { id: string; deviceId?: string; templateId?: string }) =>
+      teammateFolderPath(organization.folders, organization.membership[teammateOrganizationKey(bot, cloud)])
+        .map(folder => folder.name).join(' / ');
+    const localBots = sortBotRoster(bots.filter(bot => bot.status !== 'archived'));
+    const localMatches = new Set(filterBotRoster(localBots, query));
+    const local = localBots.flatMap((bot): TeammateSearchMatch[] => {
+      const path = folderPathFor(bot);
+      if (!localMatches.has(bot) && !includes(path)) return [];
+      const device = remoteBots.some(remote => remote.name === bot.name) ? t('bots.devicePicker.local') : '';
+      return [{
+        key: 'bot:' + bot.id, kind: 'bot', name: bot.name,
+        detail: [device, path || bot.description].filter(Boolean).join(' · '),
+        route: '/bots/' + encodeURIComponent(bot.id), avatar: bot,
+      }];
+    });
+    const deviceNames = remoteBots.map(bot => ({ deviceId: bot.deviceId, name: bot.deviceName }));
+    const remote = remoteBots.flatMap((bot): TeammateSearchMatch[] => {
+      const path = folderPathFor(bot);
+      if (!includes(bot.name, bot.description, bot.deviceName, path)) return [];
+      return [{
+        key: 'remote:' + JSON.stringify([bot.deviceId, bot.id]), kind: 'bot', name: bot.name,
+        detail: [botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, deviceNames), path].filter(Boolean).join(' · '),
+        route: '/bots/remote/' + encodeURIComponent(bot.deviceId) + '/' + encodeURIComponent(bot.id), avatar: bot,
+      }];
+    });
     const groupMatches = groups
       .filter((group) => includes(group.name, ...group.members.map((member) => member.name)))
       .map((group): TeammateSearchMatch => ({
@@ -85,7 +94,7 @@ export function useTeammateSearchMatches(
         avatar: group.members[0] ?? null,
       }));
     return [...local, ...remote, ...groupMatches];
-  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t]);
+  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, cloud]);
 }
 
 /** 与会话结果行同几何(rounded-lg、px-3 py-2.5、20px 标记、13 号标题、类型小标签)。 */
@@ -144,7 +153,7 @@ export function TeammateSearchResults({
               </Badge>
             </span>
             {match.detail ? (
-              <span className="mt-1 block truncate text-11 leading-none text-[var(--text-tertiary)]">{match.detail}</span>
+              <span className="mt-1 block truncate text-11 leading-none text-[var(--text-tertiary)]" title={match.detail}>{match.detail}</span>
             ) : null}
           </span>
         </button>
