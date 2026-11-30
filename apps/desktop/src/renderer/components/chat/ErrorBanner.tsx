@@ -920,7 +920,8 @@ export function ErrorBanner({
     if (sharedLinkLoginBusy) return;
     setSharedLinkLoginBusy(true);
     try {
-      const outcome = await triggerCodexLogin('local');
+      const mode = isDefaultCodexDisconnected && !openAiAuthState.oauthWritesBlocked ? 'browser' : 'local';
+      const outcome = await triggerCodexLogin(mode);
       if (outcome === 'authenticated') await refreshOpenAiAuth();
       else if (outcome !== 'cancelled') toast.error(t('chatgptAuthRecovery.verificationFailed'));
     } catch {
