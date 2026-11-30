@@ -11,7 +11,7 @@ import type { ViewInstance, TextInputInstance, ScrollViewInstance } from 'react-
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
 import { ComposerAttachmentPreview } from "@/session/ComposerAttachmentPreview";
 import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
-import { deviceDisplayName } from '@/device-link/deviceName';
+import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import {
   reconcileNewSessionCatalogDraft,
   reconcileNewSessionSubmitDraft,
@@ -680,7 +680,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const waitForLeaveDecision = useConfirmLeaveWhileUploading(creating && createPhase === 'uploading');
   const [error, setError] = useState<NewSessionError | null>(() => {
     const creationError = readRouteString(params.creationError);
-    return creationError ? { creationError } : null;
+    return creationError ? { creationError, deviceName: knownMobileDeviceName(routeDeviceId, routeDeviceName) } : null;
   });
   const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(null);
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(false);
@@ -1025,7 +1025,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         { enabled: record.creation.planModeArm, restorePermissionMode: record.creation.restorePermissionMode },
         record.deviceId);
       if (record.creation.notice) setAttachmentError(record.creation.notice);
-      if (record.error) setError({ creationError: record.error });
+      if (record.error) setError({
+        creationError: record.error,
+        deviceName: knownMobileDeviceName(record.deviceId, record.creation.deviceName),
+      });
       setSelectedDeviceId(record.deviceId);
       setSelectedDeviceName(record.creation.deviceName);
     },
@@ -4954,7 +4957,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       // agent 未鉴权(电脑端没配 key / 没登录)是新任务失败的高频原因。
       // state 保留结构化原文，渲染时再按当前语言生成引导，避免切换语言后缓存旧文案。
       const raw = formatRemoteError(err);
-      setError(raw);
+      setError({
+        creationError: raw,
+        deviceName: knownMobileDeviceName(selectedDeviceId, selectedDeviceName),
+        recovered: false,
+      });
     } finally {
       if (!handedOff && submittedDialogue) {
         // Retract an unhanded-off host-creation record before releasing the lease,
@@ -5761,7 +5768,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           return;
         }
       }
-      setGoalError(humanizeRemoteError(err));
+      setGoalError(humanizeRemoteError(err, knownMobileDeviceName(deviceAtCreate, selectedDeviceName)));
     } finally {
       if (
         isCurrentOwner()

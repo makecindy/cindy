@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
@@ -37,6 +37,8 @@ import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgent
 import { directRoomClientId } from '../../desktop/src/main/companion-cloud/directRoom.ts';
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { createHostMessageStore } from '../src/message-store.ts';
+import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 
 const until = async (check, reason) => {
   const end = Date.now() + 5000;
@@ -115,11 +117,13 @@ test('starts a handed-over companion with its canonical task and fences a move o
     ['companion.install.v1', { key: 'companion.install.v1', value: { installationId: 'old-install', deviceId: 'desktop-fixture' }, revision: 1 }]]);
   const roomId = 'fixture-room', sent = [], settlements = [], failures = [], imported = new Map();
   const mirrorWrites = [];
-  const automations = new Map();
-  let paused = false;
-  const automation = { id: 'fixture-daily', name: 'Fixture daily', cronExpr: '0 9 * * *', prompt: 'Document a fixture' };
+  const automation = { id: 'fixture-daily', name: 'Fixture daily', cronExpr: '0 9 * * *',
+    prompt: 'Document a fixture', preRunHook: { command: 'exit 2' } };
   preferences.set('companion.automation.v1:fixture-daily', {
-    key: 'companion.automation.v1:fixture-daily', value: { config: automation, paused: true }, revision: 1,
+    key: 'companion.automation.v1:fixture-daily', value: { config: automation, paused: true, originDeviceId: 'node-fixture' }, revision: 1,
+  });
+  preferences.set('companion.project-rules.v1', {
+    key: 'companion.project-rules.v1', value: { content: 'Project fixture rules\n' }, revision: 1,
   });
   let executions = [];
   let loseCompletion = false;
@@ -271,6 +275,26 @@ test('starts a handed-over companion with its canonical task and fences a move o
     admitLocalRoute: async () => {},
   });
   let input = buildInput();
+  // B2's real intake must feed the same SQLite scheduler that advances
+  // automatic runs. The restored pre-run check is sufficient to observe a
+  // claimed run without introducing another Agent turn into the room fixture.
+  const scheduler = createHostScheduler({
+    teammateProjects: {
+      readModelChain: config => assembly.local().readEffectiveBotModelChain(config),
+      captureHome: async id => (await assembly?.runtime()?.captureHome(id))?.assertCurrent ?? null,
+    },
+    profileHold: () => input.profileHoldReason(),
+    schedulerQueue: () => input.schedulerQueue(),
+    scriptBroker: { async call() { assert.fail('The companion plan only runs a pre-run check'); } },
+    async bootstrapSession() { assert.fail('The pre-run check must skip before creating a task'); },
+    restoreArchivedSessionForSend: async () => {},
+    listProviders: async () => [],
+    agents: () => ['pi'],
+    quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
+    publish() {}, broadcastSessionPatched() {}, logger: log,
+  });
+  await scheduler.start({ maker, getDb: () => db.drizzle });
+  const engine = scheduler.mcp.getScheduler();
   const enqueueMobile = (id, item, options) => createUserInputEnqueue({ getOwner: getCurrentDbClientSnapshot,
     enqueue: createHostCompanionUserInput({ readSession, runtime: () => assembly?.runtime() ?? null, enqueue: input.enqueue }) })(id, item, options);
   const entry = createHostCompanionEntry({ request, selfDeviceId: () => 'node-fixture',
@@ -331,33 +355,21 @@ test('starts a handed-over companion with its canonical task and fences a move o
           await mkdir(dir, { recursive: true });
           return dir;
         },
-        loader: () => ({
-          async upsertSchedule(dir, config) {
-            automations.set(config.id, config);
-            await mkdir(path.join(dir, '.cindy'), { recursive: true });
-            await writeFile(path.join(dir, '.cindy', 'automations.json'), JSON.stringify([...automations.values()]));
-          },
-          async loadProjectSchedules() { return [...automations.values()]; },
-        }),
-        scheduler: () => ({
-          async list() { return [{ id: 'schedule-fixture', source: 'project',
-            projectConfigId: 'fixture-daily', status: paused ? 'paused' : 'active',
-            workingDir: path.join(botProfileDir(ownerScopedUserDataPath(), actor.externalId), 'workspace') }]; },
-          async pause() { paused = true; },
-          async resume() { paused = false; },
-        }),
+        loader: scheduler.companionAutomationLoader,
+        scheduler: scheduler.companionAutomationScheduler,
       }),
     }),
     coordination: {
       listDevices: deviceLink.listCompanionDevices, receiveVersion: deviceLink.getCompanionReceiveVersion, uploadAvatar: async () => { throw new Error('This fixture uses an emoji avatar'); },
     },
-    supportsProjectAutomation: () => projectAutomation,
+    supportsProjectAutomation: () => projectAutomation && scheduler.supportsProjectAutomation(),
     changed: () => hub.publish({ type: 'companion_roster_changed' }), log,
   });
   t.after(async () => {
     current = false;
     assembly?.stop();
     try {
+      await scheduler.stop();
       await input.dispose();
     } finally {
       controllers.forEach(client => client.stop());
@@ -413,7 +425,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 3 });
   projectAutomation = true;
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 4 });
-  projectAutomation = false;
   const canonical = opened.db.prepare('SELECT canonical_session_id AS id FROM bot_profiles WHERE id=?').get(actor.externalId)?.id;
   assert.ok(canonical);
   assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=? AND session_id=? AND role=?')
@@ -462,8 +473,27 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.equal(claimRequests, 1);
   assert.equal(sent[0].id, canonical);
 
-  assert.deepEqual(automations.get('fixture-daily'), automation, 'restores the v4 project schedule definition');
-  assert.equal(paused, true, 'restores the v4 project schedule pause state');
+  const projectDir = teammateWorkspaceDir(ownerScopedUserDataPath(), actor.externalId);
+  const [plan] = (await engine.list()).filter(row => row.projectConfigId === automation.id);
+  assert.equal(plan?.workingDir, projectDir, 'restores the v4 schedule in the buddy workspace');
+  assert.equal(plan?.status, 'paused', 'restores the v4 project schedule pause state');
+  assert.equal(await readFile(path.join(projectDir, 'AGENTS.md'), 'utf8'), 'Project fixture rules\n');
+  await engine.resume(plan.id);
+  const nextFireAt = (await engine.get(plan.id)).nextFireAt;
+  assert.ok(nextFireAt);
+  const readClock = engine.clock.now;
+  engine.clock.now = () => nextFireAt;
+  try {
+    await engine.tick();
+  } finally {
+    engine.clock.now = readClock;
+  }
+  const projectRuns = await engine.listRuns(plan.id, 5);
+  assert.deepEqual(projectRuns.map(run => run.status), ['skipped']);
+  assert.match(projectRuns[0].resultText, /exit 2|pre.run check/i);
+  assert.equal(sent.length, 1, 'exit 2 skipped the restored plan before dispatch');
+  await engine.pause(plan.id);
+  projectAutomation = false;
   assert.equal((await readSession(canonical, { forHandoff: true })).companionReady, true);
   assert.equal((await readSession(canonical)).agentKind, 'pi');
   const live = maker.getSession(canonical);

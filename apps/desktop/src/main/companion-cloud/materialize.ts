@@ -99,7 +99,8 @@ export interface CompanionMaterializeHost {
    * The project's automations (`companion.automation.v1:<configId>`): each value is upserted by its
    * config id with its paused state, a tombstone (`value: null`) removes it.
    */
-  applyAutomations?: (botId: string, rows: Array<{ id: string; value: unknown }>, fence: CompanionWriteFence) => Promise<void>;
+  /** IDs whose definitions could not be restored on this computer. */
+  applyAutomations?: (botId: string, rows: Array<{ id: string; value: unknown }>, fence: CompanionWriteFence) => Promise<string[] | void>;
   /**
    * Merging a copy: its project rules are added to this teammate's own under a heading naming
    * where they came from; rules already included write nothing.
@@ -287,6 +288,7 @@ export async function materializeCompanion(input: {
   const profileRow = prefs.get(COMPANION_PROFILE_KEY);
   if (profileRow && profile) applied.set(COMPANION_PROFILE_KEY, { hash: valueHash(profileRow.value), revision: profileRow.revision });
   const failedKeys = new Set<string>();
+  const skippedAutomationKeys = new Set<string>();
   const apply = async (kind: string, keys: readonly string[], run: () => Promise<void>) => {
     try { await run(); } catch (error) {
       if (errorCode(error) === 'OWNER_CHANGED') throw error;
@@ -413,8 +415,15 @@ export async function materializeCompanion(input: {
   const automationRows = [...prefs].filter(([key]) => key.startsWith(COMPANION_AUTOMATION_PREFIX));
   if (automationRows.length && host.applyAutomations) {
     await apply('automation', automationRows.map(([key]) => key), async () => {
-      await step(() => host.applyAutomations!(botId, automationRows.map(([key, row]) => ({ id: key.slice(COMPANION_AUTOMATION_PREFIX.length), value: row.value })), fence));
-      for (const [key, row] of automationRows) applied.set(key, { hash: row.value === null ? TOMBSTONE_HASH : valueHash(row.value), revision: row.revision });
+      const skipped = new Set(await step(() => host.applyAutomations!(botId,
+        automationRows.map(([key, row]) => ({ id: key.slice(COMPANION_AUTOMATION_PREFIX.length), value: row.value })), fence)) ?? []);
+      for (const [key, row] of automationRows) {
+        if (skipped.has(key.slice(COMPANION_AUTOMATION_PREFIX.length))) {
+          skippedAutomationKeys.add(key);
+        } else {
+          applied.set(key, { hash: row.value === null ? TOMBSTONE_HASH : valueHash(row.value), revision: row.revision });
+        }
+      }
     });
   }
   // A workbench this computer synced before is the cloud's from back then: the cloud replaces it, so
@@ -469,6 +478,9 @@ export async function materializeCompanion(input: {
     const blocked = new Set(entry.restoreBlockedKeys);
     for (const key of applied.keys()) blocked.delete(key);
     for (const key of failedKeys) blocked.add(key);
+    // A well-formed automation can be unsupported on the new main. Retain its
+    // cloud value for hand-back, even when the rest of the take-over succeeds.
+    for (const key of skippedAutomationKeys) blocked.add(key);
     if (blocked.size) entry.restoreBlockedKeys = [...blocked]; else delete entry.restoreBlockedKeys;
     if (!keepCursor) entry.mirror = { sessionId, ...cursor };
     if (needsRebuild) entry.pendingRebuild = true;

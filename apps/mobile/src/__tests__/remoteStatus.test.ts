@@ -120,6 +120,47 @@ describe('remoteStatus', () => {
     expect(describeNewSessionError(otherPrecondition)).toBe(otherPrecondition);
   });
 
+  // Cloud status gap 5 / unit: both new-task presentations must use the
+  // originating request's target name when a controlled computer has no engine.
+  it('names the originating computer in immediate and recovered engine guidance', async () => {
+    await i18n.changeLanguage('en');
+    try {
+      const failure = { creationError: '[IPC_ERROR] [PRECONDITION_FAILED] binary_not_ready: No engine',
+        deviceName: 'Fixture Tower' };
+      const immediate = describeNewSessionError({ ...failure, recovered: false });
+      const recovered = describeNewSessionError(failure);
+      expect([immediate, recovered].map(message => message.includes('Fixture Tower'))).toEqual([true, true]);
+      expect(recovered).toBe(i18n.t('session.screen.createFailedNotice', { message: immediate }));
+    } finally {
+      await i18n.changeLanguage('zh-CN');
+    }
+  });
+
+  it('guides the user to restore the selected Pi version instead of installing an engine', async () => {
+    await i18n.changeLanguage('en');
+    try {
+      const creationError = '[IPC_ERROR] [PRECONDITION_FAILED] pi_selection_invalid: Could not create the task.';
+      const text = describeNewSessionError({ creationError, deviceName: 'Fixture Tower', recovered: false });
+      expect(text).toContain('The selected Pi version is unavailable on Fixture Tower');
+      expect(text).toContain('Restore a working Pi version');
+      expect(text).not.toContain('Install an engine');
+      expect(describeNewSessionError({ creationError, deviceName: 'Fixture Tower' }))
+        .toBe(i18n.t('session.screen.createFailedNotice', { message: text }));
+      expect(describeNewSessionError(creationError)).toContain('on the remote computer');
+    } finally {
+      await i18n.changeLanguage('zh-CN');
+    }
+  });
+
+  it.each([
+    '[NOT_CONNECTED] offline',
+    '[IPC_ERROR] [PRECONDITION_FAILED] Agent runtime is not ready',
+    '[IPC_ERROR] [PRECONDITION_FAILED] MODEL_VISIBILITY_NOT_READY',
+    '[IPC_ERROR] [PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP',
+  ])('leaves the non-engine refusal unchanged: %s', error => {
+    expect(describeNewSessionError({ creationError: error, deviceName: 'Fixture Tower', recovered: false })).toBe(error);
+  });
+
   it('recognizes a host refusal because the task is still running', () => {
     // 被控端 handler 抛 `[SESSION_RUNNING] ...`,经隧道到手机时外层 code 是 IPC_ERROR。
     expect(isSessionRunningRemoteError(
