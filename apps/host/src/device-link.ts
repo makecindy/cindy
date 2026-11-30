@@ -1462,6 +1462,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     getToken: () => readRelayToken(issue),
     getHello: () => ({ platform: process.platform, deviceName: deviceName(),
       appVersion: deps.version, remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
+      remoteDesktopEnabled: false,
       busy: pending.size > 0, capabilities: [], deviceInfo }),
     transferCodec: desktopTransferCodec,
     peerResetReadRetry: true,

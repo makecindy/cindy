@@ -46,9 +46,21 @@ const NUKE_BACKUP_INFIX = '.bak.nuke-';
  *   - 'NO_DB_TO_BACKUP' —— 首次启动，db 文件还不存在；不算失败
  *   - null    —— 备份失败（磁盘满 / 权限被回收等）
  */
+const BACKUP_PAGES_PER_STEP = 4_096;
+
+export interface BackupDbProgress {
+  totalPages: number;
+  remainingPages: number;
+}
+
+export interface BackupDbOptions {
+  onProgress?: (progress: BackupDbProgress) => void;
+}
+
 export async function backupDb(
   db: Database.Database,
   dbFilePath: string,
+  options?: BackupDbOptions,
 ): Promise<string | 'NO_DB_TO_BACKUP' | null> {
   if (!fs.existsSync(dbFilePath)) return 'NO_DB_TO_BACKUP';
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
@@ -63,7 +75,15 @@ export async function backupDb(
     } catch {
       /* best-effort */
     }
-    await db.backup(backupPath);
+    const finalProgress = await db.backup(backupPath, {
+      progress: (progress) => {
+        options?.onProgress?.(progress);
+        return BACKUP_PAGES_PER_STEP;
+      },
+    });
+    if (finalProgress) {
+      options?.onProgress?.(finalProgress);
+    }
     restrictDbFilePermissions(backupPath);
     return backupPath;
   } catch (err) {

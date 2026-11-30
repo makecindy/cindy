@@ -727,6 +727,10 @@
       "idleMinutes": "Libertar sessões inativas após (minutos)",
       "idleHint": "Quando uma sessão estiver inativa durante este período, este computador para o respetivo Agent e liberta a vaga. A mensagem seguinte volta a ligar à mesma conversa. As sessões em execução nunca são libertadas. Introduza 0 para nunca libertar sessões.",
       "idleInvalid": "Introduza um número inteiro entre 0 e {{max}}.",
+      "guestHomeRetentionEnabled": "Eliminar automaticamente dados expirados de convidados",
+      "guestHomeRetentionDays": "Manter dados de convidados durante (dias)",
+      "guestHomeRetentionHint": "Remove automaticamente registos de tarefas e caches expirados de convidados na pasta guest-homes deste computador após este número de dias. As tarefas em execução nunca são removidas. Aplica-se apenas a este computador e não é sincronizado entre grupos de computadores. Desmarcado ou -1 desativa a limpeza.",
+      "guestHomeRetentionInvalid": "Introduza um número inteiro entre 1 e {{max}}.",
       "usage": "{{used}} / {{total}} sessões ocupadas por {{devices}} dispositivos; o dispositivo mais ocupado tem {{largest}}.",
       "applyHint": "As alterações aplicam-se imediatamente. Reduzir um limite apenas bloqueia novas sessões; as sessões existentes continuam. Os reencaminhamentos de grupo são contabilizados no dispositivo diretamente ligado.",
       "save": "Guardar",
@@ -4342,6 +4346,7 @@
         "disableModel": "Desativar este modelo",
         "paymentRequired": "Pago",
         "paymentUnlock": "Pagar para desbloquear",
+        "upstreamApplicationRequired": "Requer pedido",
         "enableModel": "Ativar este modelo",
         "capabilityGroupHint": "Não é apresentado no seletor de modelos. O interruptor define se a funcionalidade relevante pode usar o modelo.",
         "accessWriteFailed": "Não foi possível guardar a alteração. Tente novamente.",
@@ -10735,6 +10740,17 @@
         "switching": "A trocar localização",
         "cleaning": "A limpar cópia de segurança"
       }
+    },
+    "databaseMigration": {
+      "title": "A atualizar a base de dados local",
+      "progressLabel": "Progresso da atualização da base de dados local",
+      "safetyHint": "A criar uma cópia de segurança local antes de atualizar. Mantenha a Cindy aberta até terminar.",
+      "stepCount": "Passo {{current}} de {{total}}",
+      "phase": {
+        "backingUp": "A criar cópia de segurança da base de dados local",
+        "migrating": "A atualizar a estrutura da base de dados",
+        "finalizing": "A limpar cópias de segurança antigas"
+      }
     }
   },
   "welcome": {
@@ -12369,7 +12385,6 @@
       "defaultModel": "Modelo predefinido",
       "defaultModelHint": "Para os amigos, independentemente dos modelos escolhidos para novas tarefas. Cada amigo pode escolher outro modelo.",
       "title": "Amigos",
-      "description": "Definições partilhadas por todos os amigos. As opções específicas de cada amigo estão na respetiva página.",
       "rosterNote": "A lista incluída cresce a cada versão.",
       "showReplyTarget": "Mostrar a que mensagem responde uma resposta",
       "showReplyTargetHint": "Mostrar, acima da resposta de um amigo, a qual das suas mensagens responde. Não se aplica a respostas antigas."
@@ -12697,6 +12712,12 @@
           "NETWORK_ERROR": "{{name}} não conseguiu responder: a ligação de rede falhou.\nVerifique a rede ou o proxy e volte a enviar a mensagem.",
           "RUNTIME_TIMEOUT": "{{name}} não respondeu dentro do tempo limite.\nVolte a enviar a mensagem ou escolha outro modelo disponível.",
           "RUNTIME_ERROR": "{{name}} não conseguiu responder desta vez.\nVolte a enviar a mensagem. Se continuar a falhar, consulte os registos e comunique o problema."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "Ver detalhes do erro",
+          "hide": "Ocultar detalhes do erro",
+          "copy": "Copiar",
+          "copied": "Copiado"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
@@ -15351,6 +15372,15 @@
         "description": "Subscreva um plano pago ou carregue o seu saldo para usar este modelo.",
         "action": "Ver opções de faturação"
       },
+      "upstreamApplication": {
+        "badge": "Requer pedido",
+        "unlock": "Pedir acesso",
+        "title": "Peça acesso primeiro",
+        "description": "Este fornecedor exige que peça o acesso pessoalmente; o seu administrador não o pode fazer por si. Poderá usar este modelo assim que o pedido for aprovado.",
+        "descriptionNoLink": "Este fornecedor exige que peça o acesso pessoalmente; o seu administrador não o pode fazer por si. Pergunte ao seu administrador como fazer o pedido; poderá usar este modelo assim que o pedido for aprovado.",
+        "action": "Pedir acesso",
+        "dismiss": "Entendi"
+      },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",
       "subscriptionDirectDisabled": {
@@ -15455,6 +15485,7 @@
         "railFavorites": "Favoritos",
         "railRecent": "Recentes",
         "railAll": "Todos",
+        "brandTabs": "Filtrar por fabricante",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "A carregar modelos desse computador…",
         "remoteFavoriteUnavailable": "{{source}} · Não é possível ler os modelos desse computador neste momento",
@@ -15475,7 +15506,6 @@
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizada",
         "reset": "Repor configuração recomendada",
-        "fastTip": "Rápido · velocidade prioritária · usa mais quota",
         "effortEndFast": "Mais rápido",
         "effortEndSmart": "Mais inteligente",
         "railSameEngine": "Apenas {{agent}}",
@@ -15500,7 +15530,6 @@
         "unavailableOn": "{{provider}} em «{{device}}» não está disponível de momento."
       },
       "preparation": {
-        "pending": "Próxima mensagem",
         "preparing": "A preparar…",
         "failed": "Falha ao mudar",
         "usingPrevious": "Esta mensagem usa {{actual}}; {{target}} ainda não está pronto."
@@ -16699,6 +16728,7 @@
       "actionScheduled": "A autorização para esta ação expirou. A próxima execução continua agendada.",
       "actionExpired": "A autorização da sessão para esta ação expirou. Consulte a execução mais recente da automatização.",
       "modelRebuildRetry": "A instrução não foi enviada. Abra a automatização no computador e selecione «Executar agora» para tentar novamente.",
+      "modelOverloaded": "O serviço do modelo selecionado esteve temporariamente sobrecarregado e uma execução automática não pôde ser concluída.",
       "actionRecovered": "A autorização para esta ação expirou. A mesma automatização foi executada com sucesso mais tarde.",
       "text": "Uma execução automática falhou.",
       "prCheck_dns": "{{device}} não conseguiu resolver {{host}}. Se o problema persistir, verifique a rede ou o DNS nesse dispositivo. Falhas consecutivas: {{failures}}. As verificações agendadas podem ser retomadas a partir de {{retry}}.",
@@ -24576,13 +24606,17 @@
       "mapTitle": "Como as novas tarefas escolhem um modelo",
       "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue, a fonte onde termina e, quando essa fonte abrange vários computadores ou contas, o computador e a conta que lhe são atribuídos. Clique numa rota para a alterar.",
       "columnSources": "Fontes",
-      "columnComputers": "Computadores",
       "columnAccounts": "Contas",
       "columnEmpty": "Ainda nenhuma",
+      "fold": {
+        "collapse": "Ocultar o que está atrás de {{name}} ({{count}})",
+        "expand": "Mostrar o que está atrás de {{name}} ({{count}})",
+        "collapseAll": "Recolher tudo",
+        "expandAll": "Expandir tudo"
+      },
       "openRoute": "Abrir a rota «{{name}}»",
       "openProvider": "Abrir as definições do fornecedor {{name}}",
       "balance": {
-        "average": "{{percent}}% restante em média",
         "left": "Quota restante",
         "payg": "Por utilização",
         "paygNote": "Pagamento por utilização, sem quota de subscrição",
@@ -24666,6 +24700,18 @@
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
+    },
+    "balance": {
+      "current": "Em utilização",
+      "sources": "Todas as fontes",
+      "expiringShort": "A expirar",
+      "expiringTitle_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
+      "expiringTitle_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringTitle_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringMore_one": "mais {{count}}",
+      "expiringMore_many": "mais {{count}}",
+      "expiringMore_other": "mais {{count}}",
+      "expiringHint": "O que não for utilizado perde-se ao reiniciar. Utilize agora."
     }
   },
   "projectSettings": {

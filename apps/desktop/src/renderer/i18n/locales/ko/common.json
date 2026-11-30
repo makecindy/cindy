@@ -714,6 +714,10 @@
       "idleMinutes": "유휴 회수(분)",
       "idleHint": "세션이 이 시간 동안 유휴 상태이면 이 컴퓨터가 해당 Agent를 종료하고 점유한 자리를 해제합니다. 다음 메시지를 보내면 같은 대화에 자동으로 다시 연결됩니다. 실행 중인 세션은 회수하지 않습니다. 0으로 설정하면 회수하지 않습니다.",
       "idleInvalid": "0~{{max}} 사이의 정수를 입력하세요.",
+      "guestHomeRetentionEnabled": "만료된 게스트 데이터 자동 정리",
+      "guestHomeRetentionDays": "게스트 데이터 보관 일수",
+      "guestHomeRetentionHint": "지정한 일수가 지난 이 컴퓨터의 guest-homes 폴더 내 게스트 기록과 캐시를 자동으로 삭제합니다. 실행 중인 작업은 삭제되지 않습니다. 이 컴퓨터에만 적용되며 컴퓨터 그룹으로 동기화되지 않습니다. 체크 해제하거나 -1을 입력하면 정리하지 않습니다.",
+      "guestHomeRetentionInvalid": "1~{{max}} 사이의 정수를 입력하세요.",
       "usage": "{{devices}}개 기기에서 {{used}} / {{total}}개 사용 중. 기기 한 대의 최대 사용 수는 {{largest}}개입니다.",
       "applyHint": "저장 즉시 적용됩니다. 한도를 낮춰도 기존 세션은 중단되지 않고 새 세션만 제한됩니다. 그룹 중계는 직접 연결된 기기에 합산됩니다.",
       "save": "저장",
@@ -4246,6 +4250,7 @@
         "disableModel": "이 모델 비활성화",
         "paymentRequired": "유료",
         "paymentUnlock": "유료로 잠금 해제",
+        "upstreamApplicationRequired": "신청 필요",
         "enableModel": "이 모델 활성화",
         "capabilityGroupHint": "모델 선택기에는 표시되지 않습니다. 스위치로 해당 기능에서 이 모델을 사용할지 정합니다.",
         "accessWriteFailed": "변경 사항을 저장하지 못했습니다. 다시 시도해 주세요.",
@@ -10613,6 +10618,17 @@
         "switching": "위치 전환 중",
         "cleaning": "백업 정리 중"
       }
+    },
+    "databaseMigration": {
+      "title": "로컬 데이터베이스 업그레이드 중",
+      "progressLabel": "로컬 데이터베이스 업그레이드 진행률",
+      "safetyHint": "업그레이드 전에 로컬 데이터를 자동으로 백업합니다. 완료될 때까지 Cindy를 닫지 마세요.",
+      "stepCount": "{{current}} / {{total}}단계",
+      "phase": {
+        "backingUp": "로컬 데이터베이스 백업 중",
+        "migrating": "데이터베이스 구조 업그레이드 중",
+        "finalizing": "이전 백업 정리 중"
+      }
     }
   },
   "welcome": {
@@ -12225,7 +12241,6 @@
       "defaultModel": "기본 사용 모델",
       "defaultModelHint": "새 작업의 모델 선택과 별개인 동반자용 모델입니다. 개별 동반자는 다른 모델을 선택할 수 있어요.",
       "title": "동반자",
-      "description": "동반자 전체에 적용되는 설정입니다. 개별 동반자 설정은 각자의 페이지에 있어요.",
       "rosterNote": "기본 제공되는 구성원은 버전마다 늘어납니다.",
       "showReplyTarget": "답장 대상 메시지 표시",
       "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다."
@@ -12547,6 +12562,12 @@
           "NETWORK_ERROR": "{{name}}이(가) 답변하지 못했습니다. 네트워크 연결에 실패했습니다.\n네트워크나 프록시를 확인한 뒤 메시지를 다시 보내세요.",
           "RUNTIME_TIMEOUT": "{{name}}의 답변 시간이 초과되었습니다.\n메시지를 다시 보내거나 다른 사용 가능한 모델을 선택하세요.",
           "RUNTIME_ERROR": "{{name}}이(가) 이번에는 답변하지 못했습니다.\n메시지를 다시 보내세요. 계속 실패하면 로그를 확인하고 문제를 신고하세요."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "오류 세부정보 보기",
+          "hide": "오류 세부정보 숨기기",
+          "copy": "복사",
+          "copied": "복사됨"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}}의 도구가 실행되지 않았습니다. 그룹 권한이 만료되었거나 이 작업을 허용하지 않습니다. 동반자 소유자가 이 그룹에서 다시 요청해 주세요.",
@@ -15166,6 +15187,15 @@
         "description": "유료 플랜을 구독하거나 잔액을 충전하면 이 모델을 사용할 수 있습니다.",
         "action": "결제 방법 보기"
       },
+      "upstreamApplication": {
+        "badge": "신청 필요",
+        "unlock": "신청하기",
+        "title": "먼저 신청이 필요합니다",
+        "description": "이 제공자는 본인이 직접 사용 권한을 신청해야 합니다. 관리자가 대신 신청할 수 없습니다. 승인되면 사용할 수 있습니다.",
+        "descriptionNoLink": "이 제공자는 본인이 직접 사용 권한을 신청해야 합니다. 관리자가 대신 신청할 수 없습니다. 신청 방법은 관리자에게 문의하세요. 승인되면 사용할 수 있습니다.",
+        "action": "사용 권한 신청",
+        "dismiss": "닫기"
+      },
       "hidden": "숨김",
       "modelListAria": "모델 목록",
       "subscriptionDirectDisabled": {
@@ -15270,6 +15300,7 @@
         "railFavorites": "즐겨찾기",
         "railRecent": "최근",
         "railAll": "전체",
+        "brandTabs": "제조사별 필터",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "그 컴퓨터의 모델을 불러오는 중…",
         "remoteFavoriteUnavailable": "{{source}} · 그 컴퓨터의 모델을 불러올 수 없음",
@@ -15290,7 +15321,6 @@
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
-        "fastTip": "Fast · 우선 처리로 빠르게 · 사용량 증가",
         "effortEndFast": "더 빠르게",
         "effortEndSmart": "더 똑똑하게",
         "railSameEngine": "{{agent}} 전용",
@@ -15315,7 +15345,6 @@
         "unavailableOn": "“{{device}}”의 {{provider}}을(를) 지금 사용할 수 없습니다."
       },
       "preparation": {
-        "pending": "다음 메시지",
         "preparing": "준비 중…",
         "failed": "전환 실패",
         "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."
@@ -16511,6 +16540,7 @@
       "actionScheduled": "이 동작에 대한 세션 권한이 만료되었습니다. 다음 실행은 예정대로 진행됩니다.",
       "actionExpired": "이 동작에 대한 세션 권한이 만료되었습니다. 자동화의 최근 실행 결과를 확인하세요.",
       "modelRebuildRetry": "지시가 전송되지 않았습니다. 컴퓨터에서 자동화를 열고 ‘지금 실행’을 선택해 다시 시도하세요.",
+      "modelOverloaded": "선택한 모델 서비스가 일시적으로 혼잡하여 자동 실행을 완료하지 못했습니다.",
       "actionRecovered": "이 동작의 권한이 만료되었습니다. 이후 같은 자동화가 성공적으로 실행되었습니다.",
       "text": "실패한 자동 실행이 있습니다.",
       "prCheck_dns": "{{device}}에서 {{host}}의 주소를 찾을 수 없습니다. 문제가 계속되면 이 기기의 네트워크나 DNS를 확인하세요. 연속 실패 횟수는 {{failures}}회입니다. {{retry}}부터 정기 확인을 다시 시도할 수 있습니다.",
@@ -24230,13 +24260,17 @@
       "mapTitle": "새 작업이 모델을 정하는 방식",
       "mapDescription": "왼쪽에서 오른쪽으로: 새 작업이 거치는 라우트, 도달하는 소스, 그리고 소스가 여러 컴퓨터나 계정에 걸쳐 있을 때 배정되는 컴퓨터와 계정. 라우트를 클릭하면 변경할 수 있습니다.",
       "columnSources": "소스",
-      "columnComputers": "컴퓨터",
       "columnAccounts": "계정",
       "columnEmpty": "아직 없음",
+      "fold": {
+        "collapse": "「{{name}}」 뒤의 {{count}}개 접기",
+        "expand": "「{{name}}」 뒤의 {{count}}개 펼치기",
+        "collapseAll": "모두 접기",
+        "expandAll": "모두 펼치기"
+      },
       "openRoute": "라우트 '{{name}}' 열기",
       "openProvider": "{{name}}의 제공자 설정 열기",
       "balance": {
-        "average": "평균 {{percent}}% 남음",
         "left": "남은 할당량",
         "payg": "종량제",
         "paygNote": "종량제라 구독 잔여량이 없습니다",
@@ -24312,6 +24346,16 @@
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
       "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
+    },
+    "balance": {
+      "current": "사용 중",
+      "sources": "전체 소스",
+      "expiringShort": "곧 만료",
+      "expiringTitle_one": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringMore_one": "{{count}}개 더",
+      "expiringMore_other": "{{count}}개 더",
+      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요."
     }
   },
   "projectSettings": {
