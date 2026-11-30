@@ -9548,17 +9548,20 @@ describe('CodexAgent MCP thread context hooks', () => {
   // Regression (2026-11-22, teammate iMessage lane): a subscription-account session's host key carries
   // the account, the writer check did not, so the session's own host looked like another writer and every
   // explicit route apply closed and relinked an unchanged session (provider-thread-relink, same provider).
-  it('treats the subscription account host of the same session as the target, not another writer', async () => {
+  it.each([['openai', false], ['openai-old', true]] as const)('checks the real subscription writer for %s', async (providerId, transferRequired) => {
     const profile: NativeSubscriptionAccount = { id: 'pooled', configDir: '/fixture/.codex-pooled',
       assertCurrent() {}, readState: async () => ({ authenticated: true }) };
-    const deps = createDeps();
+    const deps = createDeps({}, { isCodexAccountProvider: (id) => id === 'openai-old' });
     deps.auth.getAuthEnv = async options => ({ CODEX_HOME: options?.nativeSubscriptionAccount?.configDir ?? '/fixture/legacy' });
     const agent = new CodexAgent(deps);
     try {
       const handle = await agent.startSession({ sessionId: 'lane', providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo', [NATIVE_SUBSCRIPTION_ACCOUNT]: profile });
       createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [handle.id], nextCursor: null } });
-      const query = { sessionId: 'lane', threadId: handle.id, model: 'gpt-5.4', providerId: 'openai' };
-      expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: profile })).toBe(false);
+      const query = { sessionId: 'lane', threadId: handle.id, model: 'gpt-5.4', providerId };
+      expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: profile })).toBe(transferRequired);
+      // A different subscription account must not be treated as the same writer.
+      const otherProfile = { ...profile, id: 'other-account', configDir: '/fixture/.codex-other' };
+      expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: otherProfile })).toBe(true);
       // A route without that account still has to move the writer.
       expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(true);
       await handle.close();
@@ -13245,6 +13248,95 @@ describe('CodexAgent MCP thread context hooks', () => {
         ).toHaveLength(2);
         expect(handle.getCurrentTurnId?.()).toBe('turn-2');
       });
+      expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
+      await handle.close();
+    });
+
+    it('continues native history with empty input once when unsupported_persisted_item_context occurs after partial output', async () => {
+      const RUSTPONSES_ERROR = JSON.stringify({
+        type: 'error',
+        error: {
+          message: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state that Rustponses cannot replay. Start a new response or use the Python Responses service for this continuation.',
+          type: 'invalid_request_error',
+          param: 'previous_response_id',
+          code: 'unsupported_persisted_item_context',
+        },
+        status: 400,
+      });
+      const armCodexHttpRecovery = vi.fn(() => 'unsupported_persisted_item_context');
+      const agent = new CodexAgent(createDeps({}, { armCodexHttpRecovery }));
+      const host = installRecoveryHost(agent);
+      const handle = await agent.startSession({
+        sessionId: 'session-ws-rustponses-continue',
+        model: 'gpt-6.1-sol',
+        workingDir: '/repo',
+      });
+      const events: AgentEvent[] = [];
+      void (async () => {
+        for await (const event of handle.events()) events.push(event);
+      })();
+
+      await handle.send({ type: 'user', content: '继续排查' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.error || !handlers.turnCompleted || !handlers.agentMessageDelta) {
+        throw new Error('expected handlers');
+      }
+
+      // Simulate Step 1 producing commentary/tool output before Step 2 (previous_response_id) fails.
+      handlers.agentMessageDelta({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        delta: '我查一下前端配置。',
+      });
+      handlers.error({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: {
+          message: RUSTPONSES_ERROR,
+          codexErrorInfo: 'other',
+        },
+      });
+      handlers.turnCompleted({
+        threadId: 'start-thread-id',
+        turn: {
+          id: 'turn-1',
+          status: 'failed',
+          error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+        },
+      });
+
+      await waitForExpectation(() => {
+        const turnStarts = host.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+        expect(turnStarts).toHaveLength(2);
+        // Must continue from persisted native history without replaying the original user prompt.
+        expect(turnStarts[1]?.[1]).toMatchObject({ threadId: 'start-thread-id', input: [] });
+        expect(handle.getCurrentTurnId?.()).toBe('turn-2');
+      });
+      expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
+      expect(events.some((event) => event.type === 'error' && event.data.isTerminal === true)).toBe(false);
+
+      // A second failure in the same logical send must not loop; it surfaces cleanly.
+      handlers.error({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        willRetry: false,
+        error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+      });
+      handlers.turnCompleted({
+        threadId: 'start-thread-id',
+        turn: {
+          id: 'turn-2',
+          status: 'failed',
+          error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+        },
+      });
+
+      await waitForExpectation(() => {
+        expect(events.some((event) => event.type === 'error' && event.data.isTerminal === true)).toBe(true);
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(2);
       expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
       await handle.close();
     });
@@ -21603,7 +21695,15 @@ describe('CodexAgent MCP thread context hooks', () => {
       }],
     }, { requestId: 'req-native-descendant' });
 
-    expect(result).toEqual({ answers: {} });
+    expect(result).toEqual({
+      answers: {
+        direction: {
+          answers: [
+            '[System — not a user answer] User questions are only available to the root agent. Report the question to the parent agent, which can decide whether to ask the user.',
+          ],
+        },
+      },
+    });
     expect(resolveInteraction).not.toHaveBeenCalled();
     await handle.close();
   });
@@ -29372,7 +29472,13 @@ describe('CodexAgent turn lifecycle', () => {
       requestId: 'child-input-request',
     });
     await expect(childInputPromise).resolves.toEqual({
-      answers: {},
+      answers: {
+        continue: {
+          answers: [
+            '[System — not a user answer] User questions are only available to the root agent. Report the question to the parent agent, which can decide whether to ask the user.',
+          ],
+        },
+      },
     });
     await expect(handlers.dynamicToolCall({
       ...child,

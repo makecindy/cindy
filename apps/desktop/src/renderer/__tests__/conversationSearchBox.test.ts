@@ -12,6 +12,8 @@ import type { NavigateFunction } from 'react-router-dom';
 
 import { searchConversations } from '@/lib/conversationSearchService';
 import { ConversationSearchBox } from '@/features/cc-agent/sidebar/ConversationSearchBox';
+import { ConversationSearchProvider, useConversationSearchContext, useSidebarSearchSources } from '@/features/cc-agent/sidebar/conversationSearchContext';
+import { MemoryRouter } from 'react-router-dom';
 import type { ProjectNode as ProjectNodeData } from '@/features/cc-agent/lib/projectGrouping';
 
 vi.mock('react-i18next', () => ({
@@ -26,6 +28,29 @@ vi.mock('react-i18next', () => ({
       return key;
     },
   }),
+}));
+
+const scope = vi.hoisted(() => ({
+  sessions: [], keys: new Set<string>(), devices: [], aliases: new Map(),
+  owner: { dataOwnerId: 'search-fixture' },
+}));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: scope.sessions }) }));
+vi.mock('@/hooks/useRecentWorkdirs', () => ({ useRecentWorkdirs: () => ({ entries: scope.sessions }) }));
+vi.mock('@/features/device-link/useMachineSwitcher', () => ({
+  useEffectiveSelectedMachineId: () => 'all', useSwitcherDevices: () => scope.devices,
+}));
+vi.mock('@/features/device-link/remoteProjectsStore', async original => ({
+  ...await original<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessions: () => scope.sessions,
+}));
+vi.mock('@/features/cc-agent/hooks/useHiddenProjects', () => ({
+  useHiddenProjects: () => ({ hiddenProjectKeys: scope.keys, initialSnapshot: scope.owner }),
+}));
+vi.mock('@/features/cc-agent/hooks/useProjectGroups', () => ({
+  useProjectGroups: () => ({ projects: scope.sessions }),
+}));
+vi.mock('@/features/cc-agent/hooks/useProjectAliases', () => ({
+  useProjectAliases: () => ({ aliases: scope.aliases }),
 }));
 
 vi.mock('@/lib/conversationSearchService', () => ({
@@ -126,6 +151,34 @@ const projectNodeSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'sections', 'ProjectNode.tsx'),
   'utf8',
 );
+// Review P1, unit: the actual expanded provider and source control share filter state.
+it('carries a selected plugin instance into the expanded search', async () => {
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+  });
+  function Input() {
+    const controls = useSidebarSearchSources();
+    const { search } = useConversationSearchContext();
+    return createElement('button', { onClick: () => {
+      controls?.setPluginSources([{ instanceId: 'editor', name: 'Editor' }]);
+      search.setQuery('needle');
+    } }, 'Search Editor');
+  }
+  const view = render(createElement(MemoryRouter, undefined,
+    createElement(ConversationSearchProvider, { children: createElement(Input) }),
+  ));
+  try {
+    fireEvent.click(screen.getByText('Search Editor'));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledWith(
+      expect.objectContaining({ filters: expect.objectContaining({ pluginSource: ['editor'] }) }),
+      expect.anything(),
+    ), { timeout: SEARCH_WAIT_TIMEOUT_MS });
+  } finally {
+    view.unmount();
+    localStorage.removeItem(JSON.stringify(['cc-agent.sidebar.filter.pluginSources', 'search-fixture', 'tasks']));
+  }
+});
+
 const SEARCH_WAIT_TIMEOUT_MS = 1500;
 
 const projects: ProjectNodeData[] = [
@@ -162,6 +215,23 @@ const projects: ProjectNodeData[] = [
 
 const navigate = vi.fn() as unknown as NavigateFunction;
 const hiddenProjectKeys = new Set<string>();
+
+// Review P1, unit: the rail popover forwards the task source to the actual search entry.
+it('carries the sidebar task source into a collapsed search request', async () => {
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+  });
+  render(createElement(ConversationSearchBox, {
+    navigate, allKnownProjects: [], allowedSessionIds: [], hiddenProjectKeys,
+    projectFilterRequest: null, pluginSources: 'ordinary',
+  }));
+  fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'needle' } });
+  await waitFor(() => expect(searchConversations).toHaveBeenCalledWith(
+    expect.objectContaining({ filters: expect.objectContaining({ pluginSource: 'ordinary' }) }),
+    expect.anything(),
+  ), { timeout: SEARCH_WAIT_TIMEOUT_MS });
+});
 
 function renderSearchBox({
   requestId = null,
@@ -782,4 +852,56 @@ it.each(['canonical', 'history', 'channel'] as const)('opens %s companion search
     '/cc-agent/chat',
     { state: { searchJump: { kind: 'conversation-search', sessionId: 'chat', messageId: 'message', messageClientId: 'client' } } },
   ));
+});
+
+it('opens searched sessions and message hits in a new window on primary-mod click and middle click', async () => {
+  const openSessionInNewWindow = vi.fn(async () => undefined);
+  const prevDesc = Object.getOwnPropertyDescriptor(window, 'electronAPI');
+  const prevApi = prevDesc?.value as Record<string, unknown> | undefined;
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      ...prevApi,
+      platform: 'darwin',
+      maker: {
+        ...((prevApi?.maker as Record<string, unknown> | undefined) ?? {}),
+        openSessionInNewWindow,
+      },
+    },
+  });
+  try {
+    const hitA = { messageId: 'm1', messageClientId: 'c1', role: 'assistant' as const,
+      createdAt: '2026-10-20T00:00:00Z', snippet: null, preview: 'first match', score: 1, ftsRank: 1, vectorRank: null };
+    const hitB = { messageId: 'm2', messageClientId: 'c2', role: 'user' as const,
+      createdAt: '2026-10-20T00:01:00Z', snippet: null, preview: 'second match', score: 0.9, ftsRank: 2, vectorRank: null };
+    vi.mocked(searchConversations).mockResolvedValue({ query: 'match', results: [{
+      session: { id: 'remote-chat', title: 'search thread', workingDir: '/repo', workspaceKind: 'project',
+        agentKind: 'cc', status: 'active', deviceLinkDeviceId: 'dev-a',
+        userSendAt: null, updatedAt: '2026-10-20T00:01:00Z', createdAt: '2026-10-20T00:00:00Z', _count: { messages: 2 } },
+      matchKind: 'content', titleMatchIndices: [], titleScore: null, contentHit: hitA, contentHits: [hitA, hitB], rankScore: 1,
+    }], vectorUsed: false, vectorSkipReason: null, poolCapped: false });
+    renderSearchBox();
+    fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+    fireEvent.change(screen.getByLabelText('ccAgent.search.placeholder'), { target: { value: 'match' } });
+
+    const row = await screen.findByRole('button', { name: /search thread/ });
+    fireEvent.click(row, { metaKey: true });
+    await waitFor(() =>
+      expect(openSessionInNewWindow).toHaveBeenCalledWith('remote-chat', 'dev-a', 'c1'),
+    );
+
+    fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+    const secondHit = await screen.findByRole('button', { name: /second match/ });
+    fireEvent(secondHit, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    await waitFor(() =>
+      expect(openSessionInNewWindow).toHaveBeenCalledWith('remote-chat', 'dev-a', 'c2'),
+    );
+    expect(navigate).not.toHaveBeenCalled();
+  } finally {
+    if (prevDesc) {
+      Object.defineProperty(window, 'electronAPI', prevDesc);
+    } else {
+      Reflect.deleteProperty(window, 'electronAPI');
+    }
+  }
 });

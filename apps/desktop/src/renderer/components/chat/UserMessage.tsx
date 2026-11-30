@@ -9,6 +9,8 @@ import { Badge } from '@/components/ui/badge';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 /**
  * UserMessage
@@ -229,6 +231,7 @@ interface UserMessageProps {
   hookSource?: ImMessageSource;
   /** 手机 / 另一台电脑远程发来时的发送设备;查看者就是该设备时不显示标签。 */
   sourceDevice?: MessageSourceDevice;
+  dispatchRoute?: MessageDispatchRoute;
   /** 插件任务派发的消息来源。 */
   sourcePlugin?: MessageSourcePlugin;
   /** /goal 目标设定/更新标记:在气泡上方渲一个「目标 / 目标已更新」徽标。 */
@@ -871,6 +874,7 @@ export function UserMessage({
   automationOrigin,
   hookSource,
   sourceDevice,
+  dispatchRoute,
   sourcePlugin,
   goalBadge,
   blockedByGhost,
@@ -1234,16 +1238,10 @@ export function UserMessage({
     : canRewind && Boolean(isLastUserMessage));
 
   // 中断运行中的 turn——Stop 语义与输入框的 Stop 按钮完全一致
-  // (useCCAgentChat.stopSession):有排队消息时 keepQueue+pauseQueue(停当前 +
-  // 暂停整个队列,防止 stop 落地后队列头在 rewind 之前抢跑新 turn),否则普通 stop。
+  // (useCCAgentChat.stopSession):始终 keepQueue+pauseQueue，保留并暂停任何排队或未发出的消息。
   const stopForEdit = useCallback(() => {
     if (!sessionId) return;
-    const snap = makerChatStore.getSnapshot(sessionId);
-    if (snap.pendingQueue.length > 0) {
-      makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
-    } else {
-      makerChatStore.stopSession(sessionId);
-    }
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
   // 点编辑不中断运行中的 turn(2026-11 产品决策):interrupt 终止性、无恢复
@@ -1431,6 +1429,23 @@ export function UserMessage({
                 : 'max-w-[488px] items-end',
         )}
       >
+        {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected && (
+          <ErrorNotice
+            message={t('newChat.modelSelector.preparation.usingPrevious', {
+              actual: messageDispatchRouteLabel(
+                dispatchRoute,
+                t('newChat.pluginEngines.genericName'),
+                t('newChat.pluginEngines.defaultModel'),
+              ),
+              target: messageDispatchRouteLabel(
+                dispatchRoute.selected,
+                t('newChat.pluginEngines.genericName'),
+                t('newChat.pluginEngines.defaultModel'),
+              ),
+            })}
+            details={dispatchRoute.switchError}
+          />
+        )}
         {sharedAuthorName && (
           <span
             {...{ [SHARE_SOURCE_ATTR]: '' }}

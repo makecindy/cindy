@@ -11,11 +11,14 @@ import * as activeCatalogForHostParity from '../active-catalog.js';
 import { calibrateDraftModel } from '../../../shared/draftModelCalibration.js';
 import { resolveAutomaticImSettings } from '../../../shared/imAutomaticModel.js';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
+import { apiKeyMemberForConnection, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from '../../subscription-accounts/apiKeyMembers.js';
+import { mergeOpenAiPoolConnections } from '../../subscription-accounts/openAiPoolMerge.js';
 import { accountProviderId, readCreatedSubscriptionProviders } from '../../subscription-accounts/placement.js';
 import { remoteAccessProviderId } from '../mergedProviderPool.js';
 import { createHostProviderConfig } from '../../../../../host/src/agent/provider-config.js';
 import { projectSubscriptionPoolCatalog } from '../subscriptionPoolCatalog.js';
 import { createHostModelContext } from '../../../../../host/src/agent/model-context.js';
+import { resolvePiNativeProviders } from '../pi-host.js';
 
 const h = vi.hoisted(() => ({
   endpoint: 'https://model.cn.example',
@@ -234,6 +237,7 @@ vi.mock('../../ownerNamespaceMigration.js', () => ({
 }));
 vi.mock('../auth-adapters.js', () => ({
   readClaudeApiKey: () => null,
+  desktopClaudeAuthAdapter: { ensureSharedGlobalSkills: async () => {} },
   desktopCodexAuthAdapter: {
     hasCodexOAuthLogin: () => false,
     hasCodexOAuthLoginReadOnly: () => false,
@@ -241,6 +245,11 @@ vi.mock('../auth-adapters.js', () => ({
     readAccountPresentationState: async () => ({ authenticated: false }),
   },
 }));
+vi.mock('../anthropic-compat-proxy-host.js', () => ({
+  getClaudeEndpoint: () => 'http://127.0.0.1:18765',
+  isAnthropicCompatProxyHandleReady: () => true,
+}));
+vi.mock('../../agent-binaries/index.js', () => ({ getReadyBinaryPath: () => null }));
 vi.mock('../claude-native-auth.js', () => ({
   hasClaudeNativeLogin: () => false,
   hasClaudeNativeLoginUnbound: () => false,
@@ -734,7 +743,7 @@ describe('provider catalog realm reload', () => {
   // Unit regression: a revoked default login cleared the supplier catalog even
   // after the pool selected a healthy second account. Existing coverage only
   // projected legacy connection aliases, not ordinary pool accounts.
-  it('keeps healthy pooled membership at the guest startup entry after default auth invalidation', async () => {
+  it('keeps healthy pooled membership at guest and Pi startup after default auth invalidation', async () => {
     const previous = getActiveCatalog();
     const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
       id, name: id, contextWindow: 272_000, efforts: [], defaultEffort: null,
@@ -750,6 +759,29 @@ describe('provider catalog realm reload', () => {
         expect(guestProviderModelIds(views, 'openai', 'codex')).toContain('healthy-model');
         expect(guestProviderModelIds(views, 'openai', 'codex')).not.toContain('default-only');
       }
+      // #10327 late P1: the picker/guest catalog was pooled but the actual Pi
+      // startup resolver still read the invalid default account. No real CLI/IO.
+      h.customProviderRead.mockResolvedValue([]);
+      for (const purpose of ['startup', 'live-refresh', 'preview'] as const) {
+        const native = await resolvePiNativeProviders({ workingDir: process.cwd(),
+          providerId: 'openai', model: 'chatgpt/healthy-model', purpose });
+        expect(native.providers.find(p => p.sourceProviderId === 'openai')).toMatchObject({
+          id: 'openai-codex', baseUrl: 'http://127.0.0.1:18765',
+          modelIdAliases: { 'healthy-model': 'chatgpt/healthy-model' },
+          models: expect.arrayContaining([expect.objectContaining({ id: 'chatgpt/healthy-model', wireId: 'healthy-model' })]),
+        });
+      }
+      // A separately named pool must use only its own account membership.
+      setSubscriptionPoolProviders([{ id: 'openai-secondary', kind: 'openai', name: 'Second pool' }]);
+      h.poolModelsByProvider = { 'openai-secondary': [model('secondary-only')] };
+      const named = await resolvePiNativeProviders({ workingDir: process.cwd(),
+        providerId: 'openai-secondary', model: 'chatgpt/secondary-only' });
+      expect(named.providers.find(p => p.sourceProviderId === 'openai-secondary')?.models.map(m => m.wireId))
+        .toContain('secondary-only');
+      expect(named.providers.find(p => p.sourceProviderId === 'openai-secondary')?.models.map(m => m.wireId))
+        .not.toContain('healthy-model');
+      expect(named.providers.find(p => p.sourceProviderId === 'openai')?.models.map(m => m.wireId))
+        .not.toContain('secondary-only');
       h.poolModels = ['healthy-model', 'unshared-model', 'disabled-model', 'other-group-model'].map(model);
       h.disabledModels = { 'openai:disabled-model': true };
       const binder = createGuestProviderRouteBinder({
@@ -776,9 +808,14 @@ describe('provider catalog realm reload', () => {
         .toEqual(['healthy-model', 'gpt-history[1m]']);
       h.poolModels = [];
       expect(guestProviderModelIds(await service.listProviders({ snapshotOnly: true }), 'openai', 'codex')).toEqual([]);
+      expect((await resolvePiNativeProviders({ workingDir: process.cwd(), providerId: 'openai',
+        model: 'chatgpt/healthy-model' })).providers.find(p => p.sourceProviderId === 'openai')?.models
+        .some(m => m.id === 'chatgpt/healthy-model') ?? false).toBe(false);
     } finally {
       h.pool = null;
       h.poolModels = null;
+      h.poolModelsByProvider = {};
+      setSubscriptionPoolProviders([]);
       h.disabledModels = {};
       setDiscoveredCodexModels([]);
       setActiveCatalog(previous);
@@ -854,8 +891,8 @@ describe('provider catalog realm reload', () => {
       const projected = projectSubscriptionPoolCatalog(input, ports, routing);
       expect(ids(projected, 'openai-created')).toEqual(routing ? ['created-base', 'merged-only', 'paused-only'] : ['created-base', 'merged-only']);
       expect(ids(projected, 'borrower')).toEqual(['borrower-base', 'lent-only']);
-      // Host only consumes selectable=false; even in a routing test it must not
-      // absorb the paused historical model into its selectable list.
+      // Pi startup uses full routing, but the picker still excludes bound-only models.
+      expect(ids(host.getRoutingCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only', 'paused-only']);
       expect(ids(host.getSelectableCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only']);
       expect(host.getSelectableCatalog()).toEqual(getDesktopSelectableCatalog());
     } finally {
@@ -1166,6 +1203,73 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
+  // Unit: the real Desktop provider-list projection must distinguish retained historical
+  // membership from current group ownership. Merge/split/remerge the same connection in a temp profile.
+  it('projects an extracted API key like a new standalone connection without discarding its membership identity', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-api-standalone-'));
+    const previousOwner = h.owner;
+    const previousPool = h.pool;
+    const previous = getActiveCatalog();
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    const id = 'key-fixture';
+    const key = buildUserProvider({ id, name: 'OpenAI key', runtimes: { codex: {
+      baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+    } } });
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    const read = async () => (await service.listProviders({ catalog: { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, key] }, snapshotOnly: true })).find(view => view.id === id)!;
+    try {
+      const fresh = await read();
+      expect(fresh.subscriptionAccountPool).toBeUndefined();
+      await saveApiKeyPoolMembers('openai', [{ connectionId: id }], () => {});
+      const merged = apiKeyMemberForConnection(id)!;
+      expect(await read()).toMatchObject({ subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' });
+      await restoreStandaloneApiKeyMember(merged, () => {});
+      const extracted = await read();
+      expect(extracted.subscriptionPoolAlias).toBeUndefined();
+      expect(extracted.subscriptionAccountPool).toBe(fresh.subscriptionAccountPool);
+      expect(apiKeyMemberForConnection(id)).toMatchObject({ id: merged.id, providerId: id });
+      await saveApiKeyPoolMembers('openai', [{ connectionId: id }], () => {}, undefined, undefined, undefined, true);
+      expect(await read()).toMatchObject({ subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' });
+      await restoreStandaloneApiKeyMember(apiKeyMemberForConnection(id)!, () => {});
+      await saveApiKeyPoolMembers(id, [{ connectionId: 'second-key' }], () => {});
+      expect((await read()).subscriptionAccountPool).toBe('openai');
+    } finally {
+      h.pool = previousPool; h.profileRoot = null; h.owner = previousOwner; h.actualPlacement = false;
+      setActiveCatalog(previous); await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // Unit: a destination may become a merged native alias after the probe, before
+  // the account-management lock is acquired. Exercise the real canonical writer
+  // with a temporary owner and prove that it cannot place a Key behind the alias.
+  it('refuses a stale merged native destination at the canonical membership writer', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-merge-destination-'));
+    const previousOwner = h.owner;
+    const previousPool = h.pool;
+    const previous = getActiveCatalog();
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    h.pool = { strategy: 'expiring', accounts: ['default', 'imported'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+      legacyCodexAccounts: { 'legacy-target': 'imported' } };
+    const key = buildUserProvider({ id: 'key-fixture', name: 'OpenAI key', runtimes: { codex: {
+      baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+    } } });
+    const legacy = buildUserProvider({ id: 'legacy-target', name: 'Old OpenAI',
+      auth: { method: 'oauth', native: 'codex' }, runtimes: { codex: {
+        baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+      } } });
+    try {
+      setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, key, legacy] });
+      await expect(mergeOpenAiPoolConnections(key.id, legacy.id, () => {})).rejects.toThrow('Providers cannot be merged');
+      expect(apiKeyMemberForConnection(key.id)).toBeUndefined();
+      await mergeOpenAiPoolConnections(key.id, 'openai', () => {});
+      expect(apiKeyMemberForConnection(key.id)?.providerId).toBe('openai');
+    } finally {
+      h.pool = previousPool; h.profileRoot = null; h.owner = previousOwner; h.actualPlacement = false;
+      setActiveCatalog(previous); await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
   // Unit: real provider-list wiring must retain channel readiness after hiding a
   // standalone model, otherwise the user's OFF switch becomes impossible to re-enable.
   it.each(['evaluation', 'rerank'] as const)('keeps hidden %s models manageable but excludes them from calls', async mode => {

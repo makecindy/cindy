@@ -7,6 +7,37 @@
 > `apps/desktop/src/main/{remote-agent,remote-ssh}/**`、`apps/desktop/src/main/remote-desktop*/**`、
 > `apps/mobile/src/remote-desktop/**`、`apps/desktop/src/preload/preload.ts`
 
+## 被移除的设备：开着时关掉 Agent-Net，打开时先重新加入（2026-11-26）
+
+被删后重新登录的手机 Device Link 照常，但不在账号设备列表里，同账号电脑在 Agent-Net 上都拦它；它打开 Agent-Net 后把这些电脑
+当成在线、请求发出去等不到回应，一台都连不上、干等十几秒。现在手机与电脑打开 Agent-Net 连接时，若成功读到的设备列表里没有
+本机，或官方服务回 `DEVICE_REVOKED`，就不打开这条连接、这次按「被拒」走 Device Link，并把开关关掉、写明重新打开即可重新加入；
+打开开关时同样判断，是就先按「重新加入」接回来。约定与回归见
+[设备移除协议记录](protocol-compatibility/agent-net-device-removal.md)。
+
+故障半径三问：① 证据是官方服务对本机身份的明确回答（`DEVICE_REVOKED`）或一次成功读到、里面没有本机的账号设备列表，只说明
+本机被移除；读不到、超时、断网都不算，不涉及其它设备或连接；② 只关本机的 Agent-Net 开关并让本机主连接改走 Device Link（与人关掉
+开关同一条路），别的账号分享来的连接、其它对端不动；重新加入只在本机的人打开开关时发一轮请求，不重试、不轮询，远程切换不触发；
+「仅使用加密连接」时不关，不会因此改走未加密连接；③ 手机 `agentNetRuntime.test.ts`「turns Agent-Net off as removed …」按列表里没有
+自己／身份被撤销／列表读不到／在列表里／仅加密五格驱动真实 `openMobileAgentNetSocket`，电脑 `agentNetRuntime.test.ts`「reports a
+removal …」与 `selfHostedRelayRuntime.test.ts`「turns Agent-Net off with the removed note …」驱动真实主连接工厂与设置 IPC，修复前前两格
+照样打开连接、开关不变。
+
+## 手机开着 Agent-Net 被拒：签「没开」、写明原因、可重新加入（2026-11-30）
+
+现场：iPhone 开着 Agent-Net 被中转拒绝身份（加密连接连上 0.14 秒即以 1006 关闭），按规则改走 Device Link，签名声明却仍说「开着」：
+Lizi 与 XDMacS 对它每个 Device Link 请求都回「Encrypted transport required」，XDMBP 丢掉它的建链（等满 15 秒），HomeMini 的任务读
+不出；开关照旧开着，界面和手机日志都看不出被拒。现在被拒状态集中在 `agentNetRefusal.ts`：签名声明说「没开」，服务的回答写进手机诊断
+日志，开关下写明并给「重新加入 Agent-Net」，重试走「重新加入」的同一组请求后只重启本机主连接。约定与回归见
+[设备移除协议记录](protocol-compatibility/agent-net-device-removal.md)。
+
+故障半径三问：① 证据是服务对本机身份的明确拒绝（握手 401/403、关闭码 4401/4403/4410、`DEVICE_REVOKED` 等，已有判定不变），只说明
+本机这张证书不被接受，不涉及其它设备或连接；② 声明只改本机签出的「开没开」，不改任何对端的判定；重试只在本机的人点按钮时发一轮
+「重新加入」请求、不重试不轮询，接回后只 `restartConnection` 本机主连接一次（被拒时它在线跑在 Device Link 上），别的账号分享来的连接、
+其它对端不动，接不回就不重启；「仅使用加密连接」与自建中转照旧，不显示；③ 手机 `agentNetRuntime.test.ts`「verifies a failed initial relay
+handshake once via directory」驱动真实 `openMobileAgentNetSocket` 与真实签名声明（修复前被拒两行声明为 `true`），`deviceRejoin.test.ts`
+「brings the main connection back after 「重新加入」 …」驱动真实 `DeviceLinkClient`（修复前在线连接重试后不再建连）。
+
 ## 建连限流的服务端重试期限（2026-11-26，#13041）
 
 分享传输建连（`agentNetSharing.ts` 的 scoped 连接工厂申请租约）收到 429 时，`AgentNetSharingError`
@@ -1865,6 +1896,15 @@ socket 固定限速。最大逻辑消息仍可在排空后原子发送，不改�
 不能误报 `PAYLOAD_TOO_LARGE` 并将原结果压缩或替换成错误。
 实现见 `packages/device-link/src/client.ts` 的 `sendInvokeResult`，多控制端回归见同包
 `src/__tests__/client.test.ts`。
+
+收到明确的对端离线信号时，Host 和 Desktop 使用共享 dispatch 的全量回包 outbox 门禁。
+门禁依据该对端承载连接的当代离线证据，保留原 TTL 和定向建链补发。有可用直连、对端重新建链或
+承载连接换代后，旧证据不再挡住发送。可靠队列入队时先按协商的读截止时间把过期结果改成 skip。
+发送尚未就绪且队头滞留超过 60 秒时，只移除可丢弃前缀。确已断链时，余下帧都已滞留超过阈值且
+没有仍需交付的回包，才允许兜底清空。等待确认的链路保留在途结果，仍靠原确认 ACK 推进。有
+未协商截止时间的回包时，队头年龄不能用来判断它已经过期。裸回包防死锁路径照常可用。
+故障和恢复均限于该 peer，共享 relay 沿用原定时器、预算、帧格式和签名规则。
+Host 的双控制端与全量 outbox 回归见 `apps/host/src/device-link.test.mjs`。
 
 ## 模块通过 Remote Resource 接入移动端
 

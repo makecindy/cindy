@@ -15,6 +15,8 @@ import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activ
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { getSessionInterruptionBootAt } from './sessionInterruptionBoot';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
 import {
@@ -22,6 +24,11 @@ import {
   serializeOrcaRemoteLead,
   type OrcaRemoteLead,
 } from '../../shared/orcaRemoteWorker.js';
+import {
+  parseSessionCreatedBy,
+  serializeSessionCreatedBy,
+  type SessionCreatedBy,
+} from '../../shared/sessionOrigin.js';
 
 import type {
   sessions,
@@ -138,6 +145,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
  */
 export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
+  pluginSessionJson?: string | null;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -278,8 +286,16 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // (device-link v1 / 手机端)在全量 reseed 后才不会丢本构建新增的 USD 花费。
   const legacyUsdProjection =
     row.totalCostUsd + (row.totalCostCurrency === 'USD' ? row.totalCostAmount : 0);
+  const pageMetadata = row.source === 'plugin-page' && row.pluginSessionJson
+    ? JSON.parse(row.pluginSessionJson) as { hoverText?: unknown; phase?: unknown } : null;
+  const pluginSession = parsePluginSessionSource(pageMetadata);
   const base: Session = {
     id: row.id,
+    ...(pluginSession ? { pluginSession } : {}),
+    ...(typeof pageMetadata?.hoverText === 'string' && pageMetadata.hoverText.length <= PLUGIN_PAGE_LIST_TEXT_MAX_CHARS
+      ? { pluginPageHoverText: pageMetadata.hoverText } : {}),
+    ...((PLUGIN_PAGE_ACTIVITY_PHASES as readonly unknown[]).includes(pageMetadata?.phase)
+      ? { pluginPageActivityPhase: pageMetadata?.phase as PluginPageActivityPhase } : {}),
     ...(row.companion ? { companion: row.companion } : {}),
     ...(row.tags ? { tags: row.tags } : {}),
     userId: '', // 本地 db 已按 user 隔离，无需冗余存储
@@ -305,6 +321,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     pinnedAt: msToIso(row.pinnedAt),
     snoozedUntil: msToIso(row.snoozedUntil),
     snoozedAt: msToIso(row.snoozedAt),
+    archivedAt: msToIso(row.archivedAt),
     hiddenAt: msToIso(row.hiddenAt),
     notificationsMuted: !!row.notificationsMuted,
     userSendAt: msToIso(row.userSendAt),
@@ -323,6 +340,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     remoteHostId: row.remoteHostId ?? null,
     agentDeviceId: row.agentDeviceId ?? null,
     orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead ?? null),
+    createdBySession: parseSessionCreatedBy(row.createdBySession ?? null),
     // interrupted-turn-resume:「疑似中断」判定的两个时间戳(unix ms 原样透出,
     // renderer 打开会话时比较 startedAt > endedAt,见 sessionActiveTurn.ts)。
     activeTurnStartedAt: row.activeTurnStartedAt ?? null,
@@ -354,6 +372,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     hasPendingSessionInterruption(candidate)
       ? base.activeTurnStartedAt
       : null;
+  if (row.source === 'plugin-page') return base;
   return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline }) };
 }
 
@@ -456,6 +475,8 @@ export function sessionCreateToRow(
         agentDeviceId?: string | null;
         /** 仅运行设备上的协同远端 Worker 入口写入(见 shared/orcaRemoteWorker.ts)。 */
         orcaRemoteLead?: OrcaRemoteLead | null;
+        /** 仅 send_to_session（create 模式）入口写入（见 shared/sessionOrigin.ts）。 */
+        createdBySession?: SessionCreatedBy | null;
         /**
          * per-session 来源(供应商)显式选择,落盘 sessions.provider_id(与 update 同列)。
          * null/undefined = 不显式选,跟随该 agent 的原生默认路由(no-break)。草稿态首次
@@ -504,6 +525,7 @@ export function sessionCreateToRow(
     // Agent 运行在另一台电脑时与 SSH 远端互斥：两者同时给出时以 SSH 远端为准、不记录设备。
     agentDeviceId: normalizeRemoteHostId(body?.remoteHostId) ? null : normalizeRemoteHostId(body?.agentDeviceId),
     orcaRemoteLead: body?.orcaRemoteLead ? serializeOrcaRemoteLead(body.orcaRemoteLead) : null,
+    createdBySession: body?.createdBySession ? serializeSessionCreatedBy(body.createdBySession) : null,
     // 显式来源:trim 后非空才入库,其余(undefined / null / 空串 / 纯空白)一律落 null,
     // 与 session-provider-store 的 null 语义对齐(null → 回落默认路由,字节级不变)。
     providerId:
@@ -548,7 +570,7 @@ export function sessionPatchToRow(
     extraDirs?: string[];
     writableDirs?: string[];
   },
-  opts?: { bumpUpdatedAt?: boolean; allowEmptyEffort?: boolean },
+  opts?: { bumpUpdatedAt?: boolean; allowEmptyEffort?: boolean; archivedAt?: number | null },
 ): Partial<SessionInsert> {
   const out: Partial<SessionInsert> = {};
   if (patch.title !== undefined) out.title = patch.title;
@@ -588,6 +610,9 @@ export function sessionPatchToRow(
     out.status = patch.status;
     out.snoozedUntil = null;
     out.snoozedAt = null;
+    out.archivedAt = patch.status === 'archived'
+      ? (opts?.archivedAt !== undefined ? opts.archivedAt : Date.now())
+      : null;
   }
   if (patch.orcaRole !== undefined) out.orcaRole = patch.orcaRole;
   if (patch.extraDirs !== undefined) out.extraDirs = safeStringify(patch.extraDirs);
@@ -897,6 +922,7 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
     status: row.status as ScheduleStatus,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    scheduleRevision: row.scheduleRevision,
     lastFiredAt: row.lastFiredAt ?? undefined,
     lastFinishedAt: row.lastFinishedAt ?? undefined,
     nextFireAt: row.nextFireAt ?? undefined,

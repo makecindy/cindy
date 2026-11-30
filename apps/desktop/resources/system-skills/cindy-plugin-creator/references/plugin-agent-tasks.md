@@ -205,6 +205,34 @@ if (role.ok && role.isPrimary && role.localSchedule === 'none') {
 
 `primaryDeviceOnly` 默认关闭。开启后，首次保存必须在选中的执行电脑桌面窗口完成，从手机或另一台电脑发起也会打开执行电脑的桌面编辑器。用户在该电脑选择模型并保存。宿主按已安装插件的身份绑定草稿；修改标题或暂停任务会保留绑定。选主本身不会新建或启用自动化。已有任务的实际启停状态可从 `localSchedule` 获取。主机暂停、离线或无法确认账号归属时，其它电脑继续等待。选主及错误状态见 [同账号电脑间的插件资料同步](./plugin-files-and-library.md#4102-同账号电脑间的插件资料同步)。
 
+## 4.11.2a 新建插件页面任务
+
+声明 `agent.tasks`，并在 `mcpApps.host.views` 中为同一插件声明 `scope: "task"` 的具名页面。页面资源从 `mcpApps.ui.resources` 取得。插件批准后，先用 `cindy.tasks.capabilities()` 检查 `operations` 是否含 `createPage` 和 `updatePage`。
+
+- `createPage({ requestKey, title, viewId })` 登记一个原生任务条目。请求键最多 128 字符，标题最多 100 字符，`viewId` 引用获准的任务视图。用同一组字段和请求键重试会返回同一任务。用同一个模板登记不同对象时，每个对象使用自己的请求键。
+- `updatePage({ taskId, title?, hoverText?, preview?, phase?, unread?: true })` 至少提供一个更新字段。只能更新同一插件所属的页面任务。省略的字段保留现值，`hoverText: null` 和 `preview: null` 清除对应文字。两种操作均返回 `{ taskId, title, status, viewId }`，状态为 `active` 或 `archived`。更新保留归档与置顶结果，已移除任务按任务找不到处理。
+- `hoverText` 是桌面任务行的纯文本悬停提示，最多 500 字符。宿主沿用任务行浮层的样式与换行规则。
+- `preview` 写入任务的原有预览字段，最多 500 字符，按原有预览规则折叠和截断。插件可以在运行时汇报进展，结束后写入结果。等待处理时优先展示宿主的等待提示。此字段随任务同步，并且没有消息或模型调用副作用。上报非空预览或活动阶段会更新任务的最近活动时间；仅修改标题、悬停文字或清除阶段会保留原时间。
+- `phase` 采用 Session 的活动阶段 `running`、`needs-interaction`、`completed`、`error` 和 `idle`。宿主展示插件最近报告的阶段。插件负责何时汇报，使用 `idle` 恢复平常状态。阶段变化遵循现有状态指示优先级。`unread: true` 继续发出未读信号，完成和错误的未读按现有已读与告警规则处理。
+- 用返回的 `taskId` 关联插件自己的业务对象。页面收到同一个 Session ID。业务数据、保存结果、重试和同时编辑由插件处理。
+- 页面任务无需模型、Agent 或工作目录。需要启动 AI 工作时，依照下节创建普通任务并调用已有能力。点击页面任务的列表行、标题搜索结果或独立窗口入口会打开相同对象。
+- 停用或卸载插件时，宿主保留任务入口并说明原因。同一来源恢复后，仍可打开原任务和业务对象。只读访客与获准交互的访客沿现有共享任务权限访问。
+
+```js
+await cindy.tasks.updatePage({
+  taskId, phase: 'running', preview: '正在检查第 2 页', hoverText: '打开页面查看检查进展',
+});
+await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3 页', unread: true });
+```
+
+### 作为任务主页面
+
+使用 [插件页面任务](plugin-agent-tasks.md#4112a-新建插件页面任务) 中的 `cindy.tasks.createPage` 把已获准的 `scope: "task"` 视图绑定到任务。宿主会在已打开任务的页面上下文中提供 `cindy.source.{instanceId,viewId,sessionId}` 和 `cindy.context.{sessionId,task}`，`task` 包含 `title` 与 `status`。标题与归档变化按现有 SDK host-context 事件更新。业务参数请由插件按 Session ID 读取。
+
+纯静态 HTML 可以在该具名视图声明中设置 `readyWhen: "document-load"`。此时实际文档加载完成即就绪，页面无需接入 SDK。省略此字段时，任务主页面以 MCP Apps SDK 初始化成功为就绪，包括加载后稍晚才启动 SDK 的页面。宿主仅在就绪页面处于前台时自动标读。该字段只接受 `scope: "task"` 的视图声明，且只影响任务主页面。
+
+页面在当前设备展示，资源与页面可见工具由原提供端分发。同账号远程访问和获准的共享交互继续走 MCP Apps 的 `tools/list`、`tools/call` 与现有回执。归档任务仍可打开原页面并读取归档状态。旧版宿主缺少页面任务操作时，插件可以通过能力检测保留原工作流。
+
 ## 4.11.3 新建任务与继续任务（普通 Session）
 
 先按业务选择：
@@ -356,7 +384,10 @@ route、permissionMode、callId、isolatedWorkspace。共用配置的插件可�
 
 接续前用 `followImProject({taskId,expectedRevision,imProject:id})`，返回 `{status,task}`，然后以
 返回的 revision 发送新输入。只适用于插件自己空闲的任务，TASK_BUSY 时等待，STALE_REVISION 时重新读取；
-PROJECT_MISMATCH 表示换了项目或任务被移动，应新建任务并保留旧任务。归档后同样新建。
+PROJECT_MISMATCH 表示换了项目、任务被移动，或归档任务的工作目录已不可用，应新建任务并保留旧任务。
+`capabilities().imProjectRestore === true` 时，`followImProject` 会对仍属于所选项目且工作目录仍在的
+已归档任务先恢复为活跃状态再接续，与 Cindy 自带 IM 机器人一致；任务被删除（`TASK_NOT_FOUND`）或目录
+已被回收（`PROJECT_MISMATCH`）时保持原归档状态不变，由插件新建任务。旧 Host 缺少该标记时，归档后仍由插件新建。
 发送已受理或结果不确定时，先按原请求键查回执，不重新选项目或改写原输入。旧 Host 缺能力时提示升级，
 不能改投插件默认模型。权限收紧与项目移除会在派发时再检查，插件不能绕过。项目属于插件宿主电脑，
 远程模型来源不把项目搬到另一台电脑。
@@ -539,7 +570,7 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
   返回 `{tasks:[{id,title,agentKind,archived,status,lastActivityAt}]}`，按最近活动倒序，最多 200 条；包含已归档任务和该项目 worktree 下的任务。
   `status` 为 `running | awaiting | error | done | idle`，与侧边栏右侧状态同源（团队主任务同样带上本机 Worker 的出错/待处理）；`lastActivityAt` 为毫秒时间戳。
   用户拒绝首次确认后，可在插件详情页点「确认任务查看权限」重新允许；插件不要反复调用来触发确认。
-  不含消息、计划、文件或费用；不含对话、伙伴、Worker、隐藏、远程及其他电脑上的任务。未登记或已删除的项目返回 `TARGET_UNAVAILABLE`。
+  不含消息、计划、文件或费用；不含对话、伙伴、Worker、隐藏、SSH 远程及记录在其他电脑上的任务。只把 Agent 执行来源换到其他电脑或供应商分享的本机任务照常列出。未登记或已删除的项目返回 `TARGET_UNAVAILABLE`。
 - `openTask({taskId})`：在主窗口打开该任务；Cindy 未在前台时不抢焦点。只接受 `projectTasks` 能列出的任务，否则返回 `TARGET_UNAVAILABLE`。返回 `{opened:true}`。
 - 只读，不能发送消息、修改、归档或停止任务；需要这些操作请改用 `cindy.tasks` / `cindy.targets` 并声明对应权限。状态变化不推送，插件自行按需刷新。
 

@@ -187,6 +187,7 @@ import {
 } from './version-gates.js';
 import {
   emptyUserInputResponse,
+  rejectedUserInputResponse,
   normalizeRequestUserInputQuestions,
   normalizeDynamicAskUserQuestions,
   questionsToAskUserItems,
@@ -790,6 +791,8 @@ const ASK_USER_DYNAMIC_TOOL_CANONICAL_NAME =
   `${ASK_USER_DYNAMIC_TOOL_NAMESPACE}__${ASK_USER_DYNAMIC_TOOL_NAME}`;
 const CODEX_SUBAGENT_ASK_USER_QUESTION_DENIAL_MESSAGE =
   'User questions are only available to the root agent. Report the question to the parent agent, which can decide whether to ask the user.';
+const CODEX_SUBAGENT_NATIVE_USER_INPUT_DENIAL_MESSAGE =
+  `[System — not a user answer] ${CODEX_SUBAGENT_ASK_USER_QUESTION_DENIAL_MESSAGE}`;
 const DISABLE_ASK_USER_DYNAMIC_TOOL_FALLBACK = process.env.XDT_CODEX_DISABLE_ASK_USER_DYNAMIC_TOOL === '1';
 // xAI rejects Codex namespace dynamic tools in its Responses `tools[]` schema.
 const CODEX_DYNAMIC_TOOL_UNSUPPORTED_PROVIDER_IDS = new Set(['xai']);
@@ -4652,6 +4655,16 @@ assertRouteCurrent();
       if ((item as { type?: unknown } | undefined)?.type !== 'contextCompaction') normalModelWorkTurnIds.add(turnId);
     };
     const SUMMARY_RECOVERY = 'remote-compaction-summary';
+    const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY = 'unsupported_persisted_item_context';
+    const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
+      /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
+    const isUnsupportedPersistedItemContextError = (
+      error: { message?: string; additionalDetails?: unknown } | null | undefined,
+    ): boolean => {
+      const message = typeof error?.message === 'string' ? error.message : '';
+      const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails : '';
+      return UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE.test(details ? `${message}\n${details}` : message);
+    };
     /**
      * 服务过载退避重投状态。`retry` 由 send() 每轮登记，闭包持有该 turn 的
      * turnParams 与响应处理逻辑，因此重投投递的是同一条用户消息、同一套策略，
@@ -6374,6 +6387,9 @@ assertRouteCurrent();
           },
           ...(update.agentPath ? { title: update.agentPath } : {}),
           ...(update.model !== undefined ? { model: update.model } : {}),
+          ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),
+          ...(update.lastToolSummary ? { lastToolSummary: update.lastToolSummary } : {}),
+          ...(update.recentActivities ? { recentActivities: update.recentActivities } : {}),
           usage: {
             ...(update.totalTokens > 0 ? { totalTokens: update.totalTokens } : {}),
             ...(update.toolUses > 0 ? { toolUses: update.toolUses } : {}),
@@ -6963,9 +6979,9 @@ assertRouteCurrent();
         'features.goals': false,
         ...taskShellEnvConfig,
         ...commandRustLogConfig,
-        // Keep companion memory in its own Home. Native delegation uses the
-        // same feature settings and permissions as an ordinary task.
-        ...(isolatedBotProfile(opts.botRuntimeProfile) ? {
+        // Keep companion memory (both V1 and V2 project teammates) in its own Cindy memory
+        // folder rather than Codex's native <CODEX_HOME>/memories/ store.
+        ...(opts.botRuntimeProfile || opts.makerMemorySwitchOwned ? {
           'memories.generate_memories': false,
           'memories.use_memories': false,
         } : {}),
@@ -10894,7 +10910,7 @@ assertRouteCurrent();
           turnId: params.turnId,
           itemId: params.itemId,
         });
-        return { answers: {} };
+        return rejectedUserInputResponse(questions, CODEX_SUBAGENT_NATIVE_USER_INPUT_DENIAL_MESSAGE);
       }
       const hasToolGenerationBoundary =
         activeToolContext?.type === 'mcpToolCall'
@@ -11579,9 +11595,10 @@ assertRouteCurrent();
     };
 
     /**
-     * Continue one logical send after its authoritative failed terminal. HTTP body
-     * recovery may replay only zero-output turns. Summary recovery preserves the
-     * native history and uses empty input after model/tool output, avoiding replay.
+     * Continue one logical send after its authoritative failed terminal. Ordinary HTTP
+     * body recovery may replay only zero-output turns. Summary recovery and Rustponses
+     * `unsupported_persisted_item_context` (`previous_response_id`) recovery preserve
+     * the native history and use empty input after model/tool output, avoiding replay.
      */
     const retryTurnAfterAutomaticRecovery = (deadTurnId: string, reason: string): boolean => {
       const state = overloadRetry;
@@ -11589,9 +11606,24 @@ assertRouteCurrent();
       const origin = turnOriginByTurnId.get(deadTurnId);
       if (origin?.sendGen !== state.sendGen) return false;
       const summaryRecovery = reason === SUMMARY_RECOVERY;
-      const continueHistory = summaryRecovery && normalModelWorkTurnIds.has(deadTurnId);
-      if (!summaryRecovery && producedOutputTurnIds.has(deadTurnId)) {
+      const persistedContextRecovery = reason === UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY;
+      const hasProducedOutput = producedOutputTurnIds.has(deadTurnId);
+      const continueHistory = (summaryRecovery && normalModelWorkTurnIds.has(deadTurnId))
+        || (persistedContextRecovery && (hasProducedOutput || state.inputAcceptedInNativeHistory));
+      if (!summaryRecovery && !persistedContextRecovery && hasProducedOutput) {
         log.info('codex WS body recovery error after partial output — not auto-retrying', {
+          threadId,
+          deadTurnId,
+          reason,
+        });
+        return false;
+      }
+      if (
+        persistedContextRecovery
+        && hasProducedOutput
+        && (activeYieldContinuationClaim() !== null || cellsForCompletedTurn(deadTurnId).length > 0)
+      ) {
+        log.info('codex persisted-context continuation skipped while yield continuation is pending', {
           threadId,
           deadTurnId,
           reason,
@@ -11821,6 +11853,11 @@ assertRouteCurrent();
       if (isCodexAccessRejectedError(error, downshiftRejection)) return false;
       const state = overloadRetry;
       const summaryRecovery = canRecoverRemoteCompaction(deadTurnId, error);
+      const hasProducedOutput = producedOutputTurnIds.has(deadTurnId);
+      const persistedContextRecovery = !summaryRecovery
+        && isUnsupportedPersistedItemContextError(error)
+        && (!hasProducedOutput
+          || (activeYieldContinuationClaim() === null && cellsForCompletedTurn(deadTurnId).length === 0));
       if (
         !deadTurnId
         || !state
@@ -11829,7 +11866,7 @@ assertRouteCurrent();
         || state.isCancelled()
         || state.timer !== null
         || state.deferredCapacityFailure !== null
-        || (!summaryRecovery && producedOutputTurnIds.has(deadTurnId))
+        || (!summaryRecovery && !persistedContextRecovery && hasProducedOutput)
       ) {
         return false;
       }
@@ -11856,6 +11893,9 @@ assertRouteCurrent();
 
       const reason = summaryRecovery ? SUMMARY_RECOVERY : armHttpRecoveryForError(error);
       if (!reason) return false;
+      if (hasProducedOutput && !summaryRecovery && reason !== UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY) {
+        return false;
+      }
       state.pendingAutomaticRecovery = {
         deadTurnId,
         reason,
@@ -13542,6 +13582,8 @@ assertRouteCurrent();
           log,
           onCompactBoundary: handleCompactBoundary,
           onItemBoundary: () => pushItemStatus(translatedItem),
+          resolveCollabTargets: (_tool, receiverThreadIds) =>
+            subagentLiveCards.resolveCollabTargets(receiverThreadIds),
         });
         // 重放帧后发:translator 刚推的 running 帧不得把已重放出的终态盖回去。
         if (replayedSubagentUpdate) emitSubagentCardUpdate(replayedSubagentUpdate);
@@ -13587,6 +13629,8 @@ assertRouteCurrent();
           rt: translatorRt,
           log,
           onCompactBoundary: handleCompactBoundary,
+          resolveCollabTargets: (_tool, receiverThreadIds) =>
+            subagentLiveCards.resolveCollabTargets(receiverThreadIds),
         });
         if (translatedItem.type === 'agentMessage' || translatedItem.type === 'reasoning') maybePushUsageRefresh();
         if (replayedSubagentUpdateOnUpdated) {
@@ -13672,6 +13716,8 @@ assertRouteCurrent();
           approvalDenialReason,
           compactTrigger: manualCompact?.turnId === params.turnId ? 'manual' : 'auto',
           onCompactBoundary: handleCompactBoundary,
+          resolveCollabTargets: (_tool, receiverThreadIds) =>
+            subagentLiveCards.resolveCollabTargets(receiverThreadIds),
         });
         // A late V1 spawn completion is the spawn tool closing, not necessarily
         // the child closing. Reassert a running compact state, or an explicit
