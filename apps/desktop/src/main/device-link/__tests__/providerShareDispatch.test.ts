@@ -51,6 +51,7 @@ function fakeClient() {
     closeLink: vi.fn(),
     getConnectionEpoch: () => 1,
     getPeerLinkGeneration: () => 1,
+    getReliableSendQueueDepth: () => 0,
     getStatus: () => 'online',
     sendInvokeResult: vi.fn(),
     sendPush: vi.fn(),

@@ -31,6 +31,7 @@ import {
   SESSION_SYNC_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
+  MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
@@ -367,7 +368,8 @@ describe('[1] link-accept 发送失败的有限重试', () => {
       // observer and a background Lead do not cause a control banner.
       expect(subscriptions.getControlControllers().map(value => value.deviceId)).toEqual(['older']);
       const before = routed.mock.calls.length;
-      for (const channel of ['maker:provider:changed', 'maker:agents:changed', 'maker:model-catalog:changed', PROVIDER_GROUP_CHANGED_CHANNEL]) {
+      const channels = ['maker:provider:changed', 'maker:agents:changed', 'maker:model-catalog:changed', PROVIDER_GROUP_CHANGED_CHANNEL];
+      for (const channel of channels) {
         pushes.length = subscribedPushes.length = legacyPushes.length = 0;
         const bindBeforeReply = authority.capture();
         const observed = bindBeforeReply('execution');
@@ -396,11 +398,50 @@ describe('[1] link-accept 发送失败的有限重试', () => {
         { ok: true, result: modelResult },
       ]);
 
+      // Withhold the first frame so no cumulative ACK frees the real window.
+      // The subscribed peer can still read models at the soft limit, without proof.
+      const fillWindow = async (peer: string, depth: number) => {
+        relay.holdNext((src, frame) => src === 'execution' && frame.dst === peer && frame.kind === 'push');
+        for (let i = 0; i < depth; i++) target.sendPush(peer, 'maker:status-changed', {});
+        await pump();
+        expect(target.getReliableSendQueueDepth(peer)).toBe(depth);
+        expect(relay.heldCount()).toBe(1);
+      };
+      for (const [stalled, received, healthy, otherReceived] of [
+        [lead, pushes, desktop, subscribedPushes], [desktop, subscribedPushes, lead, pushes],
+      ] as const) {
+        const peer = stalled.getSelfDeviceId()!;
+        const healthyGeneration = healthy.getPeerLinkGeneration('execution');
+        const stalledAuthority = stalled === lead ? authority
+          : createOrcaCatalogAuthority({ readClient: () => stalled, targetAllowed: () => true });
+        const fact = stalledAuthority.capture()('execution');
+        expect(fact?.()).toBe(true);
+        received.length = otherReceived.length = 0;
+        const depth = stalled === lead ? MAX_TRANSPORT_PENDING_MESSAGES : __testing.sessionActivityWindowSoftCap;
+        await fillWindow(peer, depth);
+        const readModels = (client: DeviceLinkClient) =>
+          client.invoke('execution', { channel: ORCA_REMOTE_WORKER_MODELS_CHANNEL, args: [{}] });
+        for (const channel of [...channels, PROVIDER_GROUP_CHANGED_CHANNEL]) tapWindowBroadcast(channel, {});
+        const liveRead = readModels(healthy);
+        const stagedRead = stalled === desktop ? readModels(stalled) : undefined;
+        await pump();
+        await expect(liveRead).resolves.toMatchObject({ ok: true, result: { backgroundCatalogInvalidations: true } });
+        expect(otherReceived.map(push => push.channel)).toEqual([...channels, PROVIDER_GROUP_CHANGED_CHANNEL]);
+        expect(healthy.getPeerLinkGeneration('execution')).toBe(healthyGeneration);
+        relay.releaseHeld();
+        await vi.advanceTimersByTimeAsync(500);
+        if (stagedRead) await expect(stagedRead).resolves.toEqual({ ok: true, result: modelResult });
+        expect(received.filter(push => push.channel !== 'maker:status-changed')).toEqual(channels.map(channel => ({ channel, payload: {} })));
+        expect(fact?.()).toBe(false);
+      }
+
       pushes.length = subscribedPushes.length = 0;
-      deviceLinkSettings.value.revokedControllers = ['lead'];
+      await fillWindow('lead', __testing.sessionActivityWindowSoftCap);
       tapWindowBroadcast(PROVIDER_GROUP_CHANGED_CHANNEL, { providerId: 'local-only' });
-      await pump();
-      expect(pushes).toEqual([]);
+      deviceLinkSettings.value.revokedControllers = ['lead'];
+      relay.releaseHeld();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(pushes.filter(push => push.channel !== 'maker:status-changed')).toEqual([]);
       expect(subscribedPushes).toEqual([{ channel: 'provider-group:changed', payload: {} }]);
       subscribedPushes.length = 0;
       const finishBoundary = beginAppSessionBoundary();
