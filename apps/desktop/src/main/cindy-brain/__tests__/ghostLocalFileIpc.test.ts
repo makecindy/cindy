@@ -216,6 +216,7 @@ function harness(
         : { status: 'error', code: 'verify_failed' };
     },
   );
+  const pluginPageActivityCleaner = vi.fn(async () => {});
   const callbacks = productionCallbacks({
     manager,
     assertTrustedAppRendererEvent: vi.fn(),
@@ -288,6 +289,9 @@ function harness(
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
     getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: vi.fn() }),
     ghostSourceStateArchiveId: () => '_ns__cindy-archive-test__filo-local',
+    getPluginSessionInstallationKey: (candidate: InstalledGhost) =>
+      candidate === ghost ? 'prev-source-key' : 'next-local-key',
+    pluginPageActivityCleaner,
     getLayoutStore: () => ({ getLayout: () => ({}), setLayout: vi.fn() }),
     layoutWithGhostPanel: () => null,
     spawnIfResident: vi.fn(),
@@ -320,6 +324,7 @@ function harness(
     runtime,
     release,
     session,
+    pluginPageActivityCleaner,
     replacePackage: (values: Partial<typeof inspected>) => {
       inspected = { ...inspected, ...values };
     },
@@ -357,6 +362,10 @@ describe('local file recovery and source gates through production IPC callbacks'
       expect(target.manager.update).toHaveBeenCalledWith(
         '/local.cindy',
         expect.objectContaining({ sourceStateArchiveId: '_ns__cindy-archive-test__filo-local' }),
+      );
+      expect(target.pluginPageActivityCleaner).toHaveBeenCalledWith(
+        '_ns__cindy-archive-test__filo-local',
+        'prev-source-key',
       );
       // The operation lease, plus the short owner recheck taken after the browser bridge drains.
       expect(target.release).toHaveBeenCalledTimes(2);

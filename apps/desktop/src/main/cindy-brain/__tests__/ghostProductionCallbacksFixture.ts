@@ -8,6 +8,7 @@ import { ghostInstallTargetContext, resolveForgeInstallTarget } from '../ghostIn
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
 import { isReusableSavedSecret } from '../../../shared/pluginAccountReuse.js';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
+import { clearStalePluginPageActivityOnKeyChange } from '../pluginSessionInstallationKey.js';
 import {
   parsePluginStoragePart,
   parsePluginInstallRelId,
@@ -54,6 +55,9 @@ const productionIdentityDeps = {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
   libraryRestartRequiredReason: (): string | null => null,
+  clearStalePluginPageActivityOnKeyChange,
+  getPluginSessionInstallationKey: (): string | undefined => undefined,
+  pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
 };
 
 /**

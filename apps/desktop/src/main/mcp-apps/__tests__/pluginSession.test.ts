@@ -19,6 +19,8 @@ import {
 import { readInstalledGhostManifestSnapshot } from '../../installedGhostManifest';
 import { createPluginTaskService } from '../../maker-ipc/pluginTaskService';
 import { clearPluginPageActivity, createPluginTaskStore, openPluginPageSession, updatePluginPageSession } from '../../maker-ipc/pluginTaskStore';
+import { PLUGIN_SESSION_SOURCE_SQL } from '../../localDb/sessionQueries';
+import { eq } from 'drizzle-orm';
 import { PluginMarketLedger, type PluginMarketInstallationRecord } from '../../plugin-market/ledger';
 import { createMarketSourceIdOf } from '../../plugin-market/sources/sourceId';
 import { ghostInstallApprovalToken, GHOST_INSTALL_MANIFEST_MAX_BYTES, type InstalledGhost } from '../../../shared/ghost';
@@ -145,10 +147,19 @@ async function setupCustomGitPageHarness() {
   const ledger = new PluginMarketLedger(() => path.join(root, 'ledger.v1.json'));
   const sourceIdOf = createMarketSourceIdOf(path.join(root, 'source-id'));
   await sourceIdOf.prepare!();
+  const db = await createDbClient({ useInlineWorker: true });
+  setCurrentDbClient(db, 'git-page-test');
+  for (const table of [schema.sessions, schema.pluginTaskRequests]) {
+    const columns = Object.values(getTableColumns(table)).map(column =>
+      column.name + (column.name === 'id' ? ' TEXT PRIMARY KEY' : ''));
+    await db.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
+  }
+  const taskStore = createPluginTaskStore(db);
   const manager = new GhostManager({
     getRootDir: () => path.join(root, 'ghosts'),
     getStateDir: () => path.join(root, 'approval'),
     onUninstallSourceState: async () => {},
+    onArchiveSourceState: (from, to) => taskStore.relocatePlugin(from, to),
     sourcesForInstance: (record, receipt) => ({
       installationSource: projectPluginInstallationSource(
         record,
@@ -168,16 +179,9 @@ async function setupCustomGitPageHarness() {
       },
     );
 
-  const db = await createDbClient({ useInlineWorker: true });
-  setCurrentDbClient(db, 'git-page-test');
-  for (const table of [schema.sessions, schema.pluginTaskRequests]) {
-    const columns = Object.values(getTableColumns(table)).map(column =>
-      column.name + (column.name === 'id' ? ' TEXT PRIMARY KEY' : ''));
-    await db.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
-  }
   const ownerSnapshot = { client: db } as unknown as CurrentDbClientSnapshot;
   const service = createPluginTaskService({
-    store: createPluginTaskStore(db),
+    store: taskStore,
     assertCurrent: () => {},
     assertAuthorized: () => {},
     readPermissionMode: () => undefined,
@@ -220,6 +224,9 @@ async function setupCustomGitPageHarness() {
     actualUrl: string | null;
     updateExisting?: boolean;
     omitBinding?: boolean;
+    sourceStateArchiveId?: string;
+    beforePackageCommit?: () => undefined;
+    asLocalReplacement?: boolean;
   }) => {
     const pkg = await writeTestCindyPackage(path.join(root, `alpha-${opts.version}-${Math.random().toString(16).slice(2)}.cindy`), {
       schemaVersion: 2,
@@ -236,6 +243,9 @@ async function setupCustomGitPageHarness() {
       ? await manager.update(pkg, {
         namespace: null,
         expectedInstalledApproval: ghostInstallApprovalToken(existing.approval),
+        ...(opts.sourceStateArchiveId ? { sourceStateArchiveId: opts.sourceStateArchiveId } : {}),
+        ...(opts.beforePackageCommit ? { beforePackageCommit: opts.beforePackageCommit } : {}),
+        ...(opts.asLocalReplacement ? { installOrigin: 'manual' as const } : {}),
       })
       : await manager.install(pkg, { namespace: null, registrySource: 'market', pluginId });
     if ('rejection' in result) throw new Error(`install failed: ${result.rejection.reason}`);
@@ -262,9 +272,13 @@ async function setupCustomGitPageHarness() {
         ? { sourceIdBinding: { sourceId, sourceKey: configSourceKey, rawManifestSha256: manifestSnap.snapshot.rawManifestSha256, keyId } }
         : {}),
     };
-    ledger.upsertInstallation(writtenRecord);
+    if (!opts.asLocalReplacement) {
+      ledger.upsertInstallation(writtenRecord);
+    }
     const ghost = manager.findInstalledInstance(installedGhostStoragePart(result.ghost))!;
-    expect(ghost.installationSource).toEqual({ kind: 'third-party' });
+    if (!opts.asLocalReplacement) {
+      expect(ghost.installationSource).toEqual({ kind: 'third-party' });
+    }
     return { ghost, instanceId: installedGhostStoragePart(ghost), record: writtenRecord };
   };
 
@@ -634,6 +648,105 @@ it('clears stale activity when an unverified custom Git in-place update rotates 
     expect((await h.openPage(verifiedPage.taskId)).projectContext?.({})).toMatchObject({
       context: { sessionId: verifiedPage.taskId, task: { title: 'Verified Active', status: 'active' } },
     });
+  } finally {
+    clearCurrentDbClient();
+    await h.db.dispose();
+  }
+});
+
+/*
+ * 测试价值（PR #12731 复审 6114148618：确认换源归档后必须按本次归档实例键清理旧页活动，回滚须保留原活动）
+ * - 生产入口与可观察结果：GhostManager.update(sourceStateArchiveId + onArchiveSourceState -> relocatePlugin) +
+ *   clearStalePluginPageActivityOnKeyChange + clearPluginPageActivity + PLUGIN_SESSION_SOURCE_SQL（列表投影）+
+ *   bindPluginSessionPage。
+ * - Bug／规则依据：PR #12731 复审 6114148618（换源事务把 A 的 createPage 回执移到归档实例，提交后清理此前仍查更新前
+ *   物理实例键，导致归档旧页在任务列表中残留 running/needs-interaction；本地包替换市场来源同路径）。
+ * - 现有覆盖缺口：既有测试只覆盖同配置无归档原位更新与卸载重装，未覆盖 sourceStateArchiveId 归档迁移与回滚。
+ * - 最小失败输入：A 建页置为 running/needs-interaction，确认换源到 B（归档至 archiveId），检查列表投影 phase。
+ * - tier：unit（内存 SQLite inline worker + 临时目录 GhostManager／账本，无外网或子进程）。
+ */
+it('clears archived plugin page activity on confirmed source change and local replacement while preserving activity on rollback', async () => {
+  const h = await setupCustomGitPageHarness();
+  try {
+    const projectPage = async (sessionId: string) => {
+      const [row] = await h.db.drizzle
+        .select({ pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, sessionId));
+      return row?.pluginSessionJson ? JSON.parse(row.pluginSessionJson) as { instanceId: string; phase: string } : null;
+    };
+
+    // 1. Install repo A and create active pages (running & needs-interaction).
+    const a = await h.installFromRepo({ version: '1.0.0', actualUrl: 'https://repo-a.example.test/team/market.git' });
+    const aKey = registry.getKey!(a.ghost)!;
+    const runningPage = await h.service.createPage(a.instanceId, { requestKey: 'swap-1', viewId: 'page', title: 'Repo A Running' });
+    await h.service.updatePage(a.instanceId, { taskId: runningPage.taskId, phase: 'running' });
+    const waitingPage = await h.service.createPage(a.instanceId, { requestKey: 'swap-2', viewId: 'page', title: 'Repo A Waiting' });
+    await h.service.updatePage(a.instanceId, { taskId: waitingPage.taskId, phase: 'needs-interaction' });
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: a.instanceId, phase: 'running' });
+
+    // 2. Rollback during source-change update must relocate rows back to A and preserve A's active phases.
+    const rollbackArchiveId = '_ns__cindy-archive-00000000-0000-4000-8000-000000000011__alpha';
+    await expect(h.installFromRepo({
+      version: '2.0.0',
+      actualUrl: 'https://repo-b.example.test/team/market.git',
+      updateExisting: true,
+      sourceStateArchiveId: rollbackArchiveId,
+      beforePackageCommit: () => { throw new Error('simulated commit failure'); },
+    })).rejects.toThrow('simulated commit failure');
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: a.instanceId, phase: 'running' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: a.instanceId, phase: 'needs-interaction' });
+    expect((await h.openPage(runningPage.taskId)).projectContext?.({})).toMatchObject({
+      context: { sessionId: runningPage.taskId, task: { title: 'Repo A Running', status: 'active' } },
+    });
+
+    // 3. Confirmed source-change update A -> B archives A's receipts to archiveId; post-commit cleanup clears them to idle.
+    const swapArchiveId = '_ns__cindy-archive-00000000-0000-4000-8000-000000000012__alpha';
+    const b = await h.installFromRepo({
+      version: '2.0.0',
+      actualUrl: 'https://repo-b.example.test/team/market.git',
+      updateExisting: true,
+      sourceStateArchiveId: swapArchiveId,
+    });
+    const bKey = registry.getKey!(b.ghost)!;
+    expect(b.instanceId).toBe(a.instanceId);
+    expect(bKey).not.toBe(aKey);
+    // Before post-commit cleanup runs, rows were archived under swapArchiveId with their original active phase.
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: swapArchiveId, phase: 'running' });
+
+    const clearedSwap = await clearStalePluginPageActivityOnKeyChange(
+      { pluginId: a.instanceId, sourceKey: aKey, archivedPluginId: swapArchiveId },
+      { pluginId: b.instanceId, sourceKey: bKey },
+      (pluginId, sourceKey) => h.service.clearPageActivity(pluginId, sourceKey),
+    );
+    expect(clearedSwap).toBe(true);
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: swapArchiveId, phase: 'idle' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: swapArchiveId, phase: 'idle' });
+    await expect(h.openPage(runningPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.service.updatePage(b.instanceId, { taskId: runningPage.taskId, title: 'Hijacked B' }))
+      .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+
+    // 4. Local package replacing market source B uses the same archive path and clears B's archived page activity.
+    const bPage = await h.service.createPage(b.instanceId, { requestKey: 'swap-3', viewId: 'page', title: 'Repo B Running' });
+    await h.service.updatePage(b.instanceId, { taskId: bPage.taskId, phase: 'running' });
+    const localArchiveId = '_ns__cindy-archive-00000000-0000-4000-8000-000000000013__alpha';
+    h.ledger.markRemovedRecord(b.record, null);
+    const localReplacement = await h.installFromRepo({
+      version: '3.0.0',
+      actualUrl: null,
+      updateExisting: true,
+      sourceStateArchiveId: localArchiveId,
+      asLocalReplacement: true,
+    });
+    const localKey = registry.getKey!(localReplacement.ghost)!;
+    const clearedLocal = await clearStalePluginPageActivityOnKeyChange(
+      { pluginId: b.instanceId, sourceKey: bKey, archivedPluginId: localArchiveId },
+      { pluginId: localReplacement.instanceId, sourceKey: localKey },
+      (pluginId, sourceKey) => h.service.clearPageActivity(pluginId, sourceKey),
+    );
+    expect(clearedLocal).toBe(true);
+    expect(await projectPage(bPage.taskId)).toMatchObject({ instanceId: localArchiveId, phase: 'idle' });
+    await expect(h.openPage(bPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
   } finally {
     clearCurrentDbClient();
     await h.db.dispose();

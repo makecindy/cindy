@@ -8513,6 +8513,7 @@ async function updateLocalGhostPackageLocked(
     }
     getGhostAgentSlot().clearGhost(instanceId);
     getGhostErrandSlot().clearGhost(instanceId);
+    const archiveUpdateOption = sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(previousGhost) } : {};
     let result: Awaited<ReturnType<typeof manager.update>>;
     let packagePlaced = false;
     try {
@@ -8523,7 +8524,7 @@ async function updateLocalGhostPackageLocked(
           expectedInstalledApproval,
           expectedInstalledInstanceId: instanceId,
           installOrigin: installOrigin ?? 'manual',
-          ...(sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(previousGhost) } : {}),
+          ...archiveUpdateOption,
           ...deliveryNamespaceFields(previousGhost),
           beforePackageCommit: () => {
             if (isCurrent?.() === false) throwIpcError('PRECONDITION_FAILED', 'Plugin operation is no longer current');
@@ -8565,12 +8566,18 @@ async function updateLocalGhostPackageLocked(
     }
     try {
       await clearStalePluginPageActivityOnKeyChange(
-        { pluginId: instanceId, sourceKey: previousPageSourceKey },
+        {
+          pluginId: instanceId,
+          sourceKey: previousPageSourceKey,
+          ...(archiveUpdateOption.sourceStateArchiveId
+            ? { archivedPluginId: archiveUpdateOption.sourceStateArchiveId }
+            : {}),
+        },
         { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
         pluginPageActivityCleaner,
       );
     } catch {
-      log.warn('Could not clear stale activity for updated plugin pages', { id: instanceId });
+      log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? instanceId });
     }
     spawnIfResident(result.ghost);
     await bindPluginUsage(result.ghost,
@@ -9112,6 +9119,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       spawnIfResident(installed);
       throw error;
     }
+    const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};
     let result: Awaited<ReturnType<typeof manager.update>>;
     let packagePlaced = false;
     try {
@@ -9139,7 +9147,7 @@ async function installOrUpdateMarketGhostPackageLocked(
           ...(!previousRelId ? { expectedInstalledInstanceId: installedGhostStoragePart(installed) } : {}),
           ...(previousRelId ? { simulatorPreviousRelId: previousRelId } : {}),
           ...(previousRelId ? { simulatorMarketRelease: expected.simulatorMarketRelease } : {}),
-          ...(expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {}),
+          ...archiveUpdateOption,
           ...(trustOverride ? { trustOverride } : {}),
           namespace: marketNamespace,
           beforePackageCommit: () => {
@@ -9187,12 +9195,18 @@ async function installOrUpdateMarketGhostPackageLocked(
       }
       try {
         await clearStalePluginPageActivityOnKeyChange(
-          { pluginId: previousStoragePart, sourceKey: previousPageSourceKey },
+          {
+            pluginId: previousStoragePart,
+            sourceKey: previousPageSourceKey,
+            ...(archiveUpdateOption.sourceStateArchiveId
+              ? { archivedPluginId: archiveUpdateOption.sourceStateArchiveId }
+              : {}),
+          },
           { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
           pluginPageActivityCleaner,
         );
       } catch {
-        log.warn('Could not clear stale activity for updated plugin pages', { id: previousStoragePart });
+        log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? previousStoragePart });
       }
       spawnIfResident(result.ghost);
       resumedAfterCommit = true;
