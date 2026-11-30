@@ -2,12 +2,13 @@ import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activi
 
 import type { WorktreeProvisioningSnapshot } from '../../shared/worktreeProvisioning.js';
 import { getAgentIslandService } from '../agent-island/service.js';
-import { readPersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
+import { readPersistedSessionActivityFacts, type PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
 import { readLatestSessionTerminal } from '../localDb/sessionTerminal.js';
-import { createSessionActivityReader, type PersistedSessionActivityFacts } from './sessionActivityReader.js';
+import { createSessionActivityReader } from './sessionActivityReader.js';
 
+export type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
 export { createSessionActivityReader } from './sessionActivityReader.js';
-export type { PersistedSessionActivityFacts, SessionActivityReaderDeps } from './sessionActivityReader.js';
+export type { SessionActivityReaderDeps } from './sessionActivityReader.js';
 
 type ProvisioningLookup = (sessionId: string) => WorktreeProvisioningSnapshot | null;
 let provisioningSnapshotLookup: ProvisioningLookup | null = null;

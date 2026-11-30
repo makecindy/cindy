@@ -1,8 +1,16 @@
+import type { SessionRecordStatus } from '@cindy/maker-shared/session-activity';
 import { eq } from 'drizzle-orm';
 
-import type { PersistedSessionActivityFacts } from '../maker-ipc/sessionActivityReader.js';
 import { getDbClient } from './client/current.js';
 import { sessions } from './schema.js';
+
+export interface PersistedSessionActivityFacts {
+  status: SessionRecordStatus;
+  title: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  clearedAt: number | null;
+}
 
 export async function readPersistedSessionActivityFacts(
   sessionId: string,

@@ -1,19 +1,8 @@
-import {
-  projectSessionActivity,
-  type SessionActivitySnapshot,
-  type SessionRecordStatus,
-} from '@cindy/maker-shared/session-activity';
+import { projectSessionActivity, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
 import type { WorktreeProvisioningSnapshot } from '../../shared/worktreeProvisioning.js';
+import type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
 import type { SessionTerminalHint } from '../localDb/sessionTerminal.js';
-
-export interface PersistedSessionActivityFacts {
-  status: SessionRecordStatus;
-  title: string | null;
-  startedAt: number | null;
-  endedAt: number | null;
-  clearedAt: number | null;
-}
 
 export interface SessionActivityReaderDeps {
   getLiveSnapshot(sessionId: string): SessionActivitySnapshot | null;
