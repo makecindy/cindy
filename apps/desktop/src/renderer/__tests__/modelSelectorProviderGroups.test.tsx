@@ -1366,29 +1366,37 @@ describe('saved user routes', () => {
     expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe('low');
   });
 
-  // 2026-11-29 用户裁决「只改这一个任务」：草稿选中路由时底栏拉杆改的是这个任务的推理强度，按钮跟着写它，
-  // 路由本身不动。旧代码草稿选路由时底栏没有拉杆。最小失败输入：带 quickConfig 打开选中「大神」的面板。
-  it('lets a route draft set its own effort from the footer and shows it on the button', async () => {
+  // 2026-11-29 用户裁决「只改这一个任务」：草稿选中路由时调的是这个任务的推理强度，按钮跟着写它，路由本身不动。
+  // 2026-11-30 入口从面板底栏的拉杆挪到胶囊右侧的强度按钮（底栏不再放拉杆）。
+  // 最小失败输入：输入框形态（useMorphPopover + showEffortShortcut）选中「大神」，点强度按钮后 ArrowRight。
+  it('lets a route draft set its own effort from the effort button and shows it on the button', async () => {
     const onChange = vi.fn();
-    const view = renderSelector({
+    const routeDraft = (value: string | null, shortcut: boolean) => renderSelector({
       unifiedPanel: true,
       quickConfig: {},
-      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value: null, onChange } },
+      ...(shortcut ? { useMorphPopover: true, showEffortShortcut: true } : {}),
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value, onChange } },
     });
     const effortOf = () => screen.getByRole('button', { name: /大神/ }).querySelector('[data-model-group-trigger-effort]')?.textContent;
+    // 不拆出强度按钮的入口：强度写在胶囊里，记下路由自己的写法。
+    const plain = routeDraft(null, false);
     const routeLabel = effortOf();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: /大神/ })));
+    plain.unmount();
+    const view = routeDraft(null, true);
+    const effortButton = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortButton).toBeTruthy();
+    await act(async () => fireEvent.click(effortButton));
     const slider = await waitFor(() => {
-      const found = document.querySelector('[data-model-quick-config] [data-quick-config-level] [role="slider"]');
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
       expect(found).toBeTruthy();
       return found as HTMLElement;
     });
+    // 路由只有强度，没有速度档。
+    expect(document.querySelector('[data-effort-quick-menu] [role="radio"]')).toBeNull();
     await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
     expect(onChange).toHaveBeenLastCalledWith('xhigh');
     view.unmount();
-    renderSelector({
-      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value: 'low', onChange } },
-    });
+    routeDraft('low', false);
     expect(effortOf()).toBeTruthy();
     expect(effortOf()).not.toBe(routeLabel);
   });

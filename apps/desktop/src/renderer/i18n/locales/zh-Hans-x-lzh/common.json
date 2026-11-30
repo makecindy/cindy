@@ -714,6 +714,10 @@
       "idleMinutes": "闲久收回（分钟）",
       "idleHint": "差事闲置满此时长，此机即终其 Agent，名额随释；彼再遣讯时，将自动接回原言谈。方行之差事不收回。填 0 则永不收回。",
       "idleInvalid": "请填 0～{{max}} 之整数。",
+      "guestHomeRetentionEnabled": "按日自动汰除受邀者旧籍",
+      "guestHomeRetentionDays": "留存日数",
+      "guestHomeRetentionHint": "本机 guest-homes 目录中逾此日数之受邀者旧任务录与缓存将自动清除，方行之任务不删。仅效于本机，不传诸电脑组。未勾或填 -1 则不汰除。",
+      "guestHomeRetentionInvalid": "请填 1～{{max}} 之整数。",
       "usage": "今占 {{used}} / {{total}}，出自 {{devices}} 台设备；单台设备至多占 {{largest}} 个。",
       "applyHint": "存后即生效。调低上限不断既有差事，仅限添加。机组转送，按直接连接之设备计数。",
       "save": "存之",
@@ -2851,7 +2855,7 @@
       "openLogsDirError": "日志目录未能启",
       "autoUpdateLabel": "闲时自装更新",
       "autoUpdateDescription": "更新取下既毕，若此机 10 分钟无操作且无差事方行，则自重启应用以成安装。",
-      "linuxUpdateDescription": "系统 .deb 安装须系统密码，更新于君择重启时生效；用户目录安装则无须密码，可于闲时自行安装。他法所装者，请以相应套件管理器更新。",
+      "linuxUpdateDescription": "系统 .deb 安装更新时须输入系统密码，更新于君择重启时生效。他法所装者，请以相应套件管理器更新。",
       "autoUpdateEnabledToast": "已启闲时自装更新",
       "autoUpdateDisabledToast": "已阖闲时自装更新",
       "autoUpdateSaveFailed": "自更新之设未能存",
@@ -4246,6 +4250,7 @@
         "disableModel": "停此模型",
         "paymentRequired": "付费",
         "paymentUnlock": "付费解锁",
+        "upstreamApplicationRequired": "需申请",
         "enableModel": "启此模型",
         "capabilityGroupHint": "不见于模型之选；开关定相应功能可用此模型否",
         "accessWriteFailed": "禁用之设未能存，请再试",
@@ -9728,6 +9733,8 @@
         "settingsPageUnavailable": "请于 {{device}} 之 Cindy 中启此法器之规制页；目标之机今版尚不能远程显示。",
         "offlineNotice": "「{{device}}」已脱机，暂不可理。俟连接复通，即可续之。",
         "publishOnTarget": "请于「{{device}}」之 Cindy 发布法器，或更新彼机之 Cindy，而后遥发。",
+        "updateRequired": "请于 {{device}} 更新 Cindy，乃可读法器之录。",
+        "fileInstallUnavailable": "{{device}} 暂不得由文件安装法器。既装法器之启用及批准照旧，须用浏览器者暂不能行。",
         "managingTarget": "方理「{{device}}」",
         "managingDescription": "变更将存于此机。",
         "viewingTarget": "「{{device}}」已纳之法器",
@@ -10610,6 +10617,17 @@
         "verifying": "校验诸卷",
         "switching": "易径",
         "cleaning": "清旧备"
+      }
+    },
+    "databaseMigration": {
+      "title": "方升本机数据库",
+      "progressLabel": "本机数据库升级之进度",
+      "safetyHint": "升级前先自备份本机资料，请勿强行关闭 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 项",
+      "phase": {
+        "backingUp": "方备份本机数据库",
+        "migrating": "方升数据库结构",
+        "finalizing": "方清旧备份"
       }
     }
   },
@@ -15165,6 +15183,15 @@
         "description": "订阅付费方案，或储值余资，即可用此模型。",
         "action": "览付费之法"
       },
+      "upstreamApplication": {
+        "badge": "需申请",
+        "unlock": "前往申请",
+        "title": "须先申请",
+        "description": "此供方须本人申请使用权限，管理员不能代办。申请获准，即可用之。",
+        "descriptionNoLink": "此供方须本人申请使用权限，管理员不能代办。请询管理员申请之法，获准即可用之。",
+        "action": "前往申请权限",
+        "dismiss": "知道了"
+      },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {
         "chatgpt": "订阅直连之 GPT 模型协议，暂不支持 SSH 远程会话",
@@ -15288,7 +15315,6 @@
         "recommendedConfig": "所荐之设",
         "customized": "已自择",
         "reset": "复所荐",
-        "fastTip": "Fast · 插队加速 · 耗用更多",
         "effortEndFast": "更疾",
         "effortEndSmart": "更慧",
         "railSameEngine": "仅 {{agent}}",
@@ -15314,7 +15340,6 @@
         "unavailableOn": "「{{device}}」之 {{provider}} 今不可用。"
       },
       "preparation": {
-        "pending": "下则消息",
         "preparing": "正备…",
         "failed": "切换未成",
         "usingPrevious": "此则用 {{actual}}，{{target}} 尚未备"
@@ -16359,6 +16384,7 @@
       "codexHelperUnavailable": "此差事已启用 cindy_helper，然今不可用；差事结果或无法回传。",
       "codexHelperUnverified": "未能核实此差事之 cindy_helper 是否可用；差事结果或无法回传。",
       "requestFormatError": "应用程序所发请求格式有谬，此答未能竟。",
+      "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
@@ -16385,6 +16411,7 @@
       "credentialSwitchBusy": "Codex 方行于他差事，暂不能依此差事所择之模型来源而易（须重启共用之 Codex 后台进程）。俟其毕，点「再试」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权之式已易，此差事不能续 —— 请新开差事，方生效。",
+      "codexTaskLoginDisconnected": "此务所用 Codex 登录已断，请复登 ChatGPT 后重试。",
       "codexSharedAuthLinkUnavailable": "本机之 Codex 已登入，而此差事不能读其登入：指向其之链接建不出来（Windows 常权之下，通常建不了）。请确认此电脑之 {{appName}} 有权建立链接（Windows 上可以管理员之身执行一次，或开启开发人员模式），而后点「再试」。亦可点「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",
       "claudeGatewayOpusPlanMismatch": "此番 Opus 请求实经 XD Gateway，非君之 Claude.ai 订阅；该闸道路由拒此模型。可易为 Claude.ai 订阅再试，或另择模型。",
@@ -18941,6 +18968,7 @@
     "ultra": "穷极"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "所选远端之机，Pi 于此轮报错。请阅彼机 Pi 日志，并查模型连接。",
     "billingWait": "待筹或订阅恢复。恢复后，以此连接发讯成功，定时任务即复行。",
     "prTrigger": {
       "fallback": "GitHub App 消息未通，仍依时查验。",
@@ -23884,6 +23912,10 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登录逾时，请重试。",
+    "pluginLoginBusy": "方登录，请俟其毕。",
+    "pluginLoginUnsupported": "法器不支持此登录之法。",
+    "pluginLoginInvalidSecret": "法器不能用此密钥，请核而重试。",
     "existing": {
       "menu": "更多添加方式",
       "connect": "连接已有登录…",
@@ -24252,8 +24284,9 @@
       "computers_one": "{{count}} 机",
       "computers_other": "{{count}} 机",
       "hiddenTag": "已隐",
-      "show": "择模型时列之",
-      "routedAccounts": "此诸账号于智能路由「{{route}}」中各为一源：此番用谁、孰先孰后，皆于彼处定之。",
+      "show": "择模型时列此路由",
+      "hiddenHint": "已闭。择模型时诸源分列。源及次序皆存，既用此路由之任务仍循之。",
+      "routedAccounts": "择智能路由「{{route}}」时，诸账号各为一源。径用电脑组而择中本机，则仅用本机之账号。",
       "viewInRouting": "于智能路由观之"
     },
     "sources": {

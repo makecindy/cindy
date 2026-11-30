@@ -257,6 +257,7 @@ vi.mock('../permissions', () => ({
       h.permissionDeps = deps;
     }
     dismiss() {}
+    async showIfNeeded() {}
     async read() {
       return {};
     }
@@ -1550,4 +1551,63 @@ it('keeps X11 audio off while session discovery fails and resumes after it succe
   expect(h.audioStart).toHaveBeenCalledOnce();
   expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset', nativeAudio: true });
   h.deps.stopVideo();
+});
+
+// 测试价值：经真实 requestRemoteDesktop 和 DESKTOP_LOCAL.ENABLE 入口验证被控端仅关闭远程桌面时，
+// 只读 capabilities 探测返回结构化 enabled: false 而非抛 DESKTOP_UNAVAILABLE 刷屏，
+// 非 capabilities 操作/未开总远控/已撤销/media 通道仍严格拒绝，且切换开关会同步触发 presence 通知。
+// 最小失败输入：remoteControlEnabled=true、remoteDesktopEnabled=false 时调用 capabilities。tier: unit。
+it('returns structured disabled capabilities for relay probes while keeping non-probe and revoked access rejected', async () => {
+  const settings = await import('../../device-link/settings-store.desktop');
+  const config = {
+    remoteControlEnabled: true,
+    remoteDesktopEnabled: false,
+    revokedControllers: [] as string[],
+  };
+  vi.spyOn(settings, 'readDeviceLinkSettings').mockImplementation(() => config as any);
+  const writeSpy = vi.spyOn(settings, 'writeDeviceLinkSetting').mockResolvedValue(undefined as any);
+  h.controllerRequest.mockClear();
+
+  await expect(requestRemoteDesktop('peer-1', { op: 'capabilities' })).resolves.toEqual({
+    version: 1,
+    enabled: false,
+    canControl: false,
+    platform: process.platform,
+    displays: [],
+  });
+  expect(h.controllerRequest).not.toHaveBeenCalled();
+
+  for (const [req, source] of [
+    [{ op: 'start', displayId: '1' }, 'relay'],
+    [{ op: 'permissions', action: 'read' }, 'relay'],
+    [{ op: 'screens' }, 'relay'],
+    [{ op: 'credential', version: 1, kind: 'status' }, 'relay'],
+    [{ op: 'capabilities' }, 'media'],
+    [null, 'relay'],
+  ] as const) {
+    await expect(requestRemoteDesktop('peer-1', req, source)).rejects.toThrow('DESKTOP_UNAVAILABLE');
+  }
+
+  config.revokedControllers = ['peer-1'];
+  await expect(requestRemoteDesktop('peer-1', { op: 'capabilities' })).rejects.toThrow(
+    'DESKTOP_UNAVAILABLE',
+  );
+  config.revokedControllers = [];
+  config.remoteControlEnabled = false;
+  await expect(requestRemoteDesktop('peer-1', { op: 'capabilities' })).rejects.toThrow(
+    'DESKTOP_UNAVAILABLE',
+  );
+
+  const notifyRemoteDesktopEnabled = vi.fn();
+  registerRemoteDesktopIpc(undefined, {
+    name: () => undefined,
+    revoke: async () => {},
+    notifyRemoteDesktopEnabled,
+  });
+  await h.handlers.get(DESKTOP_LOCAL.ENABLE)(event({ mainFrame: {} }), true);
+  await h.handlers.get(DESKTOP_LOCAL.ENABLE)(event({ mainFrame: {} }), false);
+  expect(writeSpy).toHaveBeenCalledWith('remoteDesktopEnabled', true);
+  expect(writeSpy).toHaveBeenCalledWith('remoteDesktopEnabled', false);
+  expect(notifyRemoteDesktopEnabled).toHaveBeenNthCalledWith(1, true);
+  expect(notifyRemoteDesktopEnabled).toHaveBeenNthCalledWith(2, false);
 });

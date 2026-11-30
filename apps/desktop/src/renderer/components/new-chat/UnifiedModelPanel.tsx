@@ -10,11 +10,8 @@ import {
 import {
   isPluginEngineSelectable,
   isSamePluginEngineChoice,
-  pluginEngineModelRows,
-  resolvePluginEngineEffort,
   visiblePluginEngineChoices,
 } from '@/lib/pluginEngineSelection';
-import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   isPluginEngineFavoriteActive,
@@ -85,6 +82,7 @@ import { ModelConfigFlyout, type ModelConfigFlyoutState } from './ModelConfigFly
 import type { ModelMemoryAccessors } from './ModelSelector';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
+import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
 import { useUnifiedModelWindow } from './useUnifiedModelWindow';
@@ -92,8 +90,6 @@ import { UnifiedModelRow } from './UnifiedModelRow';
 import {
   UnifiedQuickConfigFooter,
   type UnifiedQuickConfigLeading,
-  type UnifiedQuickConfigLevelTarget,
-  type UnifiedQuickConfigTarget,
 } from './UnifiedQuickConfigFooter';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
@@ -291,6 +287,13 @@ export interface UnifiedModelPanelProps {
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
   onPaymentRequired?: () => void;
+  /**
+   * 同一锁定行里组织供应商要求本人申请(entry.upstreamAccess)的那一类：换成申请文案，
+   * 点击交给调用方的申请提示。缺省时这类行只锁定、不显示文案也不响应点击。
+   */
+  upstreamApplicationLabel?: string;
+  upstreamApplicationUnlockLabel?: string;
+  onUpstreamApplicationRequired?: (access: NonNullable<UnifiedModelEntry['upstreamAccess']>) => void;
   /** Settings can pick a Harness without editing model preferences. */
   configurationEnabled?: boolean | 'harness';
   /**
@@ -476,20 +479,12 @@ export interface UnifiedModelPanelProps {
   panelWidthFluid?: boolean;
   readableRows?: boolean;
   /**
-   * 对话入口(composer)的**快速配置底栏**。传了它:
-   *   - 面板底部渲染一条底栏:左侧 `leading`(「配置模型」/ 远程电脑名),右侧在 `controls`
-   *     为真时给**正在用的那一行**放 Harness · 推理强度小拉杆 · 速度,写入与配置浮层同一条链路;
-   *   - 单击模型行 = 选中但面板留着(走 onConfigure / onCrossEngineConfigure),双击或 Enter
-   *     = 选中并收起(走 onSelect;双击时等第一下写完再调 `onClose`)。
-   * 不传 = 既有行为(单击即选中收起),其它入口(定时任务 / IM / 设置…)一律不传。
+   * 对话入口(composer)的面板形态。传了它,面板底部渲染一条底栏,只放左侧 `leading`
+   * (「配置模型」/ 远程电脑名)。推理强度与速度不在底栏调:行尾强度标与配置浮层所有入口都有,
+   * 输入框另有胶囊右侧的强度按钮。其它入口(定时任务 / IM / 设置…)不传。
    */
   quickConfig?: {
-    open: boolean;
     leading: UnifiedQuickConfigLeading | null;
-    controls: boolean;
-    onClose: () => void;
-    /** 正在用的不是一行模型(草稿选中智能路由)时，调用方给的只调档位的那一种；插件引擎的档位优先。 */
-    level?: UnifiedQuickConfigLevelTarget | null;
   };
 }
 
@@ -587,6 +582,9 @@ function UnifiedModelPanelContent({
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
   onPaymentRequired,
+  upstreamApplicationLabel,
+  upstreamApplicationUnlockLabel,
+  onUpstreamApplicationRequired,
   configurationEnabled = true,
   recordRecentUsage = false,
   selectionPolicy = 'personalized',
@@ -698,14 +696,7 @@ function UnifiedModelPanelContent({
   // 记录没有设备字段,本机流水拿到被控端目录会把同 provider+modelId 的条目解析成
   // 远端快捷方式(点去另一台跑、点星改远端收藏)。收藏有远端仹本可同步,最近没有,
   // 所以直接隐藏而非换数据源(2026-10-17 review P1)。
-  const liveRecentModels = selectionPolicy === 'official' || deviceId ? NO_RECENT : storedRecentModels;
-  // 快速配置下单击只选中不收起:「最近」按打开时的顺序固定,否则刚点的那条被记成最新、
-  // 当场跳到列表顶上 —— 双击的第二下会落在另一行上。下次打开再按新顺序排。
-  const openRecentRef = useRef<readonly RecentModelItem[] | null>(null);
-  if (!quickConfig || openRecentRef.current === null || openRecentRef.current.length === 0) {
-    openRecentRef.current = liveRecentModels;
-  }
-  const recentModels = quickConfig ? openRecentRef.current : liveRecentModels;
+  const recentModels = selectionPolicy === 'official' || deviceId ? NO_RECENT : storedRecentModels;
   // 引擎 override / 深度 / Fast 三份 store 的版本号:任一变化都要重算行三元组与浮层
   // (其它窗口的 storage 事件、device-link 推送同样经这两个版本号进来)。远程 Agent 的档位记忆
   // 是另一份 store,版本号并进 memoryVersion。
@@ -726,6 +717,8 @@ function UnifiedModelPanelContent({
   }, [sessionAgent]);
   const [flyAnchor, setFlyAnchor] = useState<UnifiedAnchor | null>(null);
   const [flyAnchorEl, setFlyAnchorEl] = useState<HTMLElement | null>(null);
+  // 行尾强度标点开的小浮层(拉杆 + 速度档):与配置浮层互斥,锚在那枚标上。
+  const [quickMenu, setQuickMenu] = useState<{ anchor: UnifiedAnchor; element: HTMLElement } | null>(null);
   const [justFavorited, setJustFavorited] = useState<string | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -1183,22 +1176,15 @@ function UnifiedModelPanelContent({
     [defaultPluginModelLabel],
   );
 
-  // 已有任务的「推荐」= 当前模型 + 同引擎模型。快速配置下单击只选中不收起,推荐区按**打开时**
-  // 的模型排:否则刚点的那行当场被提到最上面,列表在光标下重排。引擎变了(跨引擎切换)
-  // 才跟着换 —— 那是整张列表的口径变化,视图本来就回到「全部」。
-  const openRecommendationRef = useRef<{ agent: AgentKind; providerId: string | null; modelId: string } | null>(null);
+  // 已有任务的「推荐」= 当前模型 + 同引擎模型。
   const liveRecommendation = scope === 'session' && liveEngineAgent
     ? { agent: liveEngineAgent, providerId: selected.providerId, modelId: selected.modelId }
     : null;
-  if (!quickConfig || !liveRecommendation || openRecommendationRef.current?.agent !== liveRecommendation.agent) {
-    openRecommendationRef.current = liveRecommendation;
-  }
-  const frozenRecommendation = quickConfig ? openRecommendationRef.current : liveRecommendation;
-  const recommendationKey = frozenRecommendation
-    ? `${frozenRecommendation.agent}\n${frozenRecommendation.providerId ?? ''}\n${frozenRecommendation.modelId}`
+  const recommendationKey = liveRecommendation
+    ? `${liveRecommendation.agent}\n${liveRecommendation.providerId ?? ''}\n${liveRecommendation.modelId}`
     : '';
   // biome-ignore lint/correctness/useExhaustiveDependencies: recommendationKey 表达推荐口径的身份。
-  const recommendation = useMemo(() => frozenRecommendation, [recommendationKey]);
+  const recommendation = useMemo(() => liveRecommendation, [recommendationKey]);
 
   const listedSections = useMemo(
     () =>
@@ -1331,7 +1317,6 @@ function UnifiedModelPanelContent({
     addFavorite,
     removeFavorite,
     selectRow,
-    hasPendingActions,
     pending: actionPending,
     optimistic: optimisticConfig,
     runExternal,
@@ -1455,8 +1440,8 @@ function UnifiedModelPanelContent({
             });
           },
           updateFavoriteEffort: (resolved, nextEffort) => {
-            if (nextEffort === resolved.effort) return;
-            void runExternal(async () => {
+            if (nextEffort === resolved.effort) return true;
+            return runExternal(async () => {
               const live = isPluginEngineFavoriteActive(
                 resolved,
                 pluginEngines.active,
@@ -1515,8 +1500,27 @@ function UnifiedModelPanelContent({
     if (flyAnchor && !flyTarget) closeFlyout();
   }, [closeFlyout, flyAnchor, flyTarget]);
 
+  const quickMenuTarget = useMemo(() => {
+    if (!quickMenu) return null;
+    for (const section of sections) {
+      for (const row of section.rows) {
+        if (sameAnchor(row.anchor, quickMenu.anchor)) return row;
+      }
+    }
+    return null;
+  }, [quickMenu, sections]);
+  useEffect(() => {
+    if (quickMenu && !quickMenuTarget) setQuickMenu(null);
+  }, [quickMenu, quickMenuTarget]);
+  const toggleQuickMenu = (anchor: UnifiedAnchor, element: HTMLElement) => {
+    if (configurationEnabled !== true || interactionDisabled) return;
+    closeFlyout();
+    setQuickMenu((current) => (current && sameAnchor(current.anchor, anchor) ? null : { anchor, element }));
+  };
+
   const revealFlyout = (anchor: UnifiedAnchor, element: HTMLElement, toggle = false) => {
     if (!configurationEnabled || interactionDisabled) return;
+    setQuickMenu(null);
     if (toggle && sameAnchor(flyAnchor, anchor)) {
       closeFlyout();
       return;
@@ -1608,6 +1612,25 @@ function UnifiedModelPanelContent({
     if (waitingForWindow && !listRef.current?.contains(document.activeElement)) setWindowed(true);
   }, [waitingForWindow]);
   const windowEnabled = windowed && hasRows && !remoteListPending && !catalogNotice && effectiveRail.kind !== 'model-groups' && effectiveRail.kind !== 'plugin-engine';
+  // Locked rows share one shape; only the copy and the click target depend on why they are locked.
+  const lockedRowLabels = (entry: UnifiedModelEntry) =>
+    entry.upstreamAccess
+      ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
+      : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
+  const lockedRowProps = (entry: UnifiedModelEntry, interactive: boolean) => {
+    const paymentRequired = entry.availability === 'requires_payment';
+    const { label, unlockLabel } = lockedRowLabels(entry);
+    const access = entry.upstreamAccess;
+    const onLocked = access
+      ? onUpstreamApplicationRequired && (() => onUpstreamApplicationRequired(access))
+      : onPaymentRequired;
+    return {
+      paymentRequired,
+      ...(label ? { paymentRequiredLabel: label } : {}),
+      ...(unlockLabel ? { paymentRequiredUnlockLabel: unlockLabel } : {}),
+      ...(interactive && onLocked ? { onPaymentRequired: onLocked } : {}),
+    };
+  };
   const rowIsDisabled = (row: UnifiedListRow, knownConfig?: UnifiedRowConfig) => {
     if (interactionDisabled || actionPending || row.unavailable) return true;
     if (!isRouteDisabled || row.agentDeviceId || row.pluginEngine) return false;
@@ -1620,7 +1643,7 @@ function UnifiedModelPanelContent({
     enabled: windowEnabled,
     sections: listSections,
     listRef,
-    flyAnchor,
+    flyAnchor: flyAnchor ?? quickMenu?.anchor ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
   });
@@ -1873,10 +1896,7 @@ function UnifiedModelPanelContent({
         configurationEnabled={configurationEnabled}
         customizable={false}
         interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable}
-        paymentRequired={row.entry.availability === 'requires_payment'}
-        {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-        {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
-        {...(!sizer && onPaymentRequired ? { onPaymentRequired } : {})}
+        {...lockedRowProps(row.entry, !sizer)}
         effortLabelOf={effortLabelOf}
         providers={rowProviders}
         onReveal={noop}
@@ -2010,9 +2030,12 @@ function UnifiedModelPanelContent({
             ? 8 + widthMeasure((price.symbol ?? '$').repeat(price.tier), 11, 600) + 0.5 * price.tier
               + (price.discountPct !== undefined ? 20 + widthMeasure(`↓${price.discountPct}%`, 10, 500) : 0)
             : 0;
+        const locked = entry.upstreamAccess
+          ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
+          : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
         const payment = entry.availability === 'requires_payment'
-          ? (paymentRequiredLabel ? 38 + widthMeasure(paymentRequiredLabel, 10, 400) : 0)
-            + (paymentRequiredUnlockLabel ? 8 + widthMeasure(paymentRequiredUnlockLabel, 11, 500) : 0)
+          ? (locked.label ? 38 + widthMeasure(locked.label, 10, 400) : 0)
+            + (locked.unlockLabel ? 8 + widthMeasure(locked.unlockLabel, 11, 500) : 0)
           : 0;
         // Rank by the first line's flex slots. The winning row still uses the
         // real CSS to size the panel, including the native scrollbar gutter.
@@ -2031,7 +2054,8 @@ function UnifiedModelPanelContent({
     }
     return { label: widestLabel, row: widestRow };
   }, [widthMeasure, widthSizerSections, sectionLabel, configOf, priceDisplayOf, configurationEnabled,
-    effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel, ownCatalog, providerHeading, t]);
+    effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel,
+    upstreamApplicationLabel, upstreamApplicationUnlockLabel, ownCatalog, providerHeading, t]);
 
   const renderSectionLabel = (section: (typeof sections)[number]) => {
     const label = sectionLabel(section);
@@ -2050,135 +2074,6 @@ function UnifiedModelPanelContent({
       </div>
     );
   };
-  // ── 快速配置底栏调的那一行 = 正在用的模型本体 ─────────────────────────────────
-  // 只在 live 行上给:选中的是插件模型 / 模型组、或这一行此刻不是会话真正在跑的那个引擎时都不给
-  // —— 底栏写的是实时状态,不能落到一行「看起来像」的模型上。正在用的模型在分享来的供应商或另一台
-  // 电脑上时,面板打开就停在那份目录(remoteRail),那一行照样是 live 行:是不是「正在用的那份目录」
-  // 由调用方的 quickConfig.controls 判定(ModelSelector 的 browsingLiveCatalog),这里只等目录到齐。
-  const quickEntry = useMemo(
-    () =>
-      quickConfig?.controls && configurationEnabled === true && !remoteListPending && selected.modelId
-        ? resolvableEntries.find((entry) =>
-            entryMatchesModelId(entry, selected.modelId) &&
-            (selected.providerId === null || selected.providerId === entry.providerId)) ?? null
-        : null,
-    [quickConfig?.controls, configurationEnabled, remoteListPending, resolvableEntries, selected.modelId, selected.providerId],
-  );
-  const quickTarget = (() => {
-    if (!quickEntry) return null;
-    const anchor: UnifiedAnchor = { kind: 'model', providerId: quickEntry.providerId, modelId: quickEntry.modelId };
-    const config = withOptimisticConfig(anchor, configOf(quickEntry, undefined, effectiveRail), optimisticConfig);
-    if (!isLiveRow(quickEntry, config)) return null;
-    const target: UnifiedQuickConfigTarget = {
-      entry: quickEntry,
-      config,
-      disabled:
-        interactionDisabled ||
-        actionPending ||
-        !!isRouteDisabled?.(quickEntry.providerId, config.wireModelId ?? quickEntry.modelId, config.agent),
-      engineLocked: effectiveRail.kind === 'engine',
-    };
-    return { anchor, target };
-  })();
-
-  // ── 插件引擎:底栏只调档位 ─────────────────────────────────────────────────
-  // 正在用(或草稿选中)的是插件引擎的模型时,没有目录行可调,底栏按该引擎给这个模型的档位表画滑杆;
-  // 写入走引擎块里档位菜单同一个出口(onSelectEffort,缺省 onSelect),同一引擎在跑时按任务口径取值。
-  const [pluginLevelPending, setPluginLevelPending] = useState<{
-    key: string;
-    stored: string | null;
-    effort: string;
-  } | null>(null);
-  const pluginLevel = (() => {
-    const picker = pluginEngines;
-    // 选中(含待切换)的引擎优先;没有待切换项时用当前运行的引擎。
-    const selection = picker?.active ?? picker?.running ?? null;
-    if (!quickConfig || configurationEnabled !== true || !picker || !selection) return null;
-    const engine = picker.engines.find((choice) => isSamePluginEngineChoice(choice, selection));
-    if (!engine) return null;
-    const running = isSamePluginEngineChoice(picker.running, engine) ? picker.running : null;
-    const purpose = running ? 'session' as const : 'new-task' as const;
-    const row = pluginEngineModelRows(engine, selection.modelId, purpose).find((item) => item.id === selection.modelId);
-    if (!row || row.efforts.length < 2) return null;
-    const key = `${engine.deviceId ?? ''}\n${engine.providerId}\n${selection.modelId}\n${purpose}`;
-    const stored = resolvePluginEngineEffort(engine, selection.modelId, running ? running.effort : selection.effort, purpose);
-    const effort = pluginLevelPending?.key === key && pluginLevelPending.stored === stored
-      ? pluginLevelPending.effort
-      : stored;
-    const target: UnifiedQuickConfigLevelTarget = {
-      mark: <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} />,
-      title: `${t('newChat.agentSelect.label')} · ${pluginEngineChoiceLabel(engine)}`,
-      efforts: row.efforts,
-      effort,
-      recommended: row.defaultEffort ?? null,
-      labelOf: (value) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
-      disabled: interactionDisabled || actionPending,
-      onChange: (next) => {
-        if (next === effort || !isPluginEngineEffort(next)) return;
-        const pending = { key, stored, effort: next };
-        setPluginLevelPending(pending);
-        const clearPending = () => setPluginLevelPending((current) => current === pending ? null : current);
-        const handler = picker.onSelectEffort ?? picker.onSelect;
-        void Promise.resolve()
-          .then(() => handler({
-            providerId: engine.providerId,
-            modelId: selection.modelId,
-            effort: next,
-            ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-          }))
-          .then((applied) => {
-            if (applied === false) clearPending();
-          }, clearPending);
-      },
-    };
-    return { key, stored, target };
-  })();
-  // 只看底栏当前目标的档位；运行中的其他引擎变化不影响待切换目标。
-  const pluginLevelKey = pluginLevel?.key;
-  const pluginLevelStored = pluginLevel?.stored;
-  useEffect(() => setPluginLevelPending((current) =>
-    current?.key === pluginLevelKey && current?.stored === pluginLevelStored ? current : null,
-  ), [pluginLevelKey, pluginLevelStored]);
-
-  // 双击只等待同一手势的首次点击。Enter 始终重新应用该行显示的配置。
-  const quickPickRef = useRef<{
-    pointerRow: HTMLElement | null;
-    result: Promise<void | boolean>;
-  } | null>(null);
-  useLayoutEffect(() => {
-    if (!quickConfig?.open) quickPickRef.current = null;
-  }, [quickConfig?.open]);
-  const closeAfterPick = (pick: NonNullable<typeof quickPickRef.current>) => {
-    void pick.result.then((applied) => {
-      if (applied !== false && quickPickRef.current === pick && listRef.current && !hasPendingActions()) {
-        quickConfig?.onClose();
-      }
-    });
-  };
-  const pickRow = (
-    row: UnifiedListRow,
-    config: UnifiedRowConfig,
-    favorite: ModelFavoriteItem | undefined,
-    pointerRow: HTMLElement | null,
-    dismiss: boolean,
-  ) => {
-    // 一笔在途的选择可能马上换走当前模型。这时不能把选回它的点击当作无操作。
-    const unchanged = !dismiss && !hasPendingActions() &&
-      row.anchor.kind === 'model' && !favorite && activeFavoriteUid === null && isLiveRow(row.entry, config);
-    const pick = {
-      pointerRow,
-      result: Promise.resolve(unchanged ? true : selectRow(row.anchor, config, favorite, row.entry, true)),
-    };
-    quickPickRef.current = pick;
-    if (dismiss) closeAfterPick(pick);
-  };
-  const finishDoubleClick = (pointerRow: HTMLElement) => {
-    const pick = quickPickRef.current;
-    if (!pick || pick.pointerRow !== pointerRow) return;
-    pick.pointerRow = null;
-    closeAfterPick(pick);
-  };
-
   const renderOption = (row: UnifiedListRow, navigation?: RowNavigationProps) => {
     if (row.pluginEngine) {
       return (
@@ -2198,6 +2093,10 @@ function UnifiedModelPanelContent({
             : {})}
           onReveal={revealFlyout}
           onRevealForKeyboard={revealFlyoutForKeyboard}
+          {...(pluginEngineFavoritesController ? {
+            onQuickConfig: toggleQuickMenu,
+            quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
+          } : {})}
         />
       );
     }
@@ -2264,23 +2163,17 @@ function UnifiedModelPanelContent({
         // 按钮、← 快捷键与右键浮层都由这一个闸门收掉，不宣告存在却无响应。
         customizable={!!configurationEnabled && !recentRow}
         interactionDisabled={rowIsDisabled(row, config)}
-        paymentRequired={row.entry.availability === 'requires_payment'}
-        {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-        {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
-        {...(onPaymentRequired ? { onPaymentRequired } : {})}
+        {...lockedRowProps(row.entry, true)}
         effortLabelOf={effortLabelOf}
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
-        onSelect={() =>
-          quickConfig
-            ? pickRow(row, config, starredFavorite, null, true)
-            : // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
-              selectRow(row.anchor, config, starredFavorite, row.entry)
-        }
-        {...(quickConfig ? {
-          onPick: (pointerRow: HTMLElement | null) => pickRow(row, config, starredFavorite, pointerRow, false),
-          onDoublePick: finishDoubleClick,
+        // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
+        onSelect={() => selectRow(row.anchor, config, starredFavorite, row.entry)}
+        // 行尾强度标的小浮层:凡是能调配置的入口都给(对话、定时任务、IM、Hook、Worker、插件任务等)。
+        {...(configurationEnabled === true && !recentRow ? {
+          onQuickConfig: toggleQuickMenu,
+          quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
         } : {})}
         onStar={
           selectionPolicy === 'personalized'
@@ -2647,9 +2540,7 @@ function UnifiedModelPanelContent({
                       configurationEnabled={configurationEnabled}
                       customizable={!!configurationEnabled && !row.recent}
                       interactionDisabled
-                      paymentRequired={row.entry.availability === 'requires_payment'}
-                      {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-                      {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
+                      {...lockedRowProps(row.entry, false)}
                       effortLabelOf={effortLabelOf}
                       providers={providers}
                       onReveal={noop}
@@ -2782,25 +2673,71 @@ function UnifiedModelPanelContent({
       )}
     </div>
   );
-  const quickFooter = quickConfig ? (
-    <UnifiedQuickConfigFooter
-      leading={quickConfig.leading}
-      target={quickTarget?.target ?? null}
-      levelTarget={pluginLevel?.target ?? quickConfig.level ?? null}
-      effortLabelOf={effortLabelOf}
-      overlayClassName={overlayClassName}
-      onEngineChange={(engine) => {
-        if (!quickTarget || quickTarget.target.engineLocked) return;
-        applyEngine(quickTarget.anchor, quickTarget.target.entry, quickTarget.target.config, engine);
-      }}
-      onEffortChange={(effort) => {
-        if (quickTarget) applyEffort(quickTarget.anchor, quickTarget.target.entry, quickTarget.target.config, effort);
-      }}
-      onFastChange={(enabled) => {
-        if (quickTarget) applyFast(quickTarget.anchor, quickTarget.target.entry, quickTarget.target.config, enabled);
-      }}
-    />
-  ) : null;
+  // 底栏只留左侧入口(「配置模型」/ 远程电脑名);强度与速度由行尾标、配置浮层和输入框旁的强度按钮调。
+  const quickFooter = quickConfig ? <UnifiedQuickConfigFooter leading={quickConfig.leading} /> : null;
+  const quickMenuPopover = quickMenu && quickMenuTarget && !quickMenuTarget.agentDeviceId
+    ? (() => {
+        const target = quickMenuTarget;
+        const close = () => setQuickMenu(null);
+        if (target.pluginEngine) {
+          // 收藏区里插件引擎的一条收藏:只有强度(引擎没有 Fast),改的是这条收藏副本。
+          const pluginTarget = target.pluginEngine;
+          return (
+            <EffortQuickMenuPopover
+              anchor={quickMenu.element}
+              label={`${pluginEngineModelLabel(pluginTarget.row)} ${t('newChat.modelSelector.options')}`}
+              className={overlayClassName}
+              onClose={close}
+            >
+              <EffortQuickMenu
+                efforts={pluginTarget.row.efforts}
+                effort={pluginTarget.effort}
+                recommended={pluginTarget.row.defaultEffort ?? null}
+                labelOf={(effort) => (isPluginEngineEffort(effort) ? pluginEngineEffortLabel(effort) : effort)}
+                onEffortChange={(effort) => isPluginEngineEffort(effort)
+                  ? (pluginEngineFavoritesController?.updateFavoriteEffort(pluginTarget, effort) ?? false)
+                  : false}
+                speed={null}
+                disabled={interactionDisabled || actionPending}
+              />
+            </EffortQuickMenuPopover>
+          );
+        }
+        const config = withOptimisticConfig(
+          target.anchor,
+          configOf(target.entry, target.favorite ?? target.recent, effectiveRail),
+          optimisticConfig,
+        );
+        const thinkingToggle = config.agent === 'pi' && config.capability?.thinkingToggle === true;
+        return (
+          <EffortQuickMenuPopover
+            anchor={quickMenu.element}
+            label={`${localizedModelName(target.entry.displayName, t)} ${t('newChat.modelSelector.options')}`}
+            className={overlayClassName}
+            onClose={close}
+          >
+            <EffortQuickMenu
+              efforts={thinkingToggle ? [] : config.efforts}
+              effort={config.effort}
+              recommended={config.capability?.defaultEffort ?? null}
+              labelOf={(effort) => effortLabelOf(config.agent, effort)}
+              onEffortChange={(effort) => applyEffort(target.anchor, target.entry, config, effort)}
+              speed={config.fastCapable
+                ? {
+                    value: config.fast,
+                    ultrafast: config.capability?.supportsUltrafastMode === true,
+                    onChange: (enabled) => applyFast(target.anchor, target.entry, config, enabled),
+                  }
+                : null}
+              disabled={
+                interactionDisabled ||
+                !!isRouteDisabled?.(target.entry.providerId, config.wireModelId ?? target.entry.modelId, config.agent)
+              }
+            />
+          </EffortQuickMenuPopover>
+        );
+      })()
+    : null;
   return (
     <ModelSourceUsageProvider
       providers={providers}
@@ -2814,6 +2751,7 @@ function UnifiedModelPanelContent({
     >
       {panelContent}
       {quickFooter}
+      {quickMenuPopover}
     </ModelSourceUsageProvider>
   );
 }

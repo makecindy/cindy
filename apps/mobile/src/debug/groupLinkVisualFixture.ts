@@ -23,6 +23,10 @@ export function groupLinkVisualFixture(channel: string, raw: unknown): unknown |
         JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'notes', kind: 'markdown',
           props: { text: '关联 https://github.com/makecindy/cindy/issues/12001' } }) +
         '\n```\n\n还可以看 https://github.com/makecindy/cindy/pull/7671' },
+    { id: 'peer-lines', authorKind: 'user', isSelf: false, authorName: '王悦',
+      content: '一、甲\n二、乙\n\n三、丙\n\n\n**四、丁** [链接](https://example.com/)' },
+    { id: 'self-lines', authorKind: 'user', isSelf: true, authorName: '我',
+      content: '一、甲\n二、乙\n\n三、丙\n\n\n四、丁' },
   ].map((message, index) => ({ sequence: index + 1, kind: 'message', authorBotId: null,
     mentions: { all: false, botIds: [] }, createdAt: now + index * 60_000, ...message }));
   return {

@@ -302,6 +302,8 @@ it('keeps current-epoch evidence through a failed refresh, retries only failures
   await act(async () => vi.advanceTimersByTimeAsync(900));
   expect(h.list.mock.calls.slice(before).map(([, host]) => host.deviceId)).toEqual(['mac']);
   expect(result.items.map(row => row.item.ref.id)).toEqual(['recovered', 'fresh-pc']);
+  expect(result.errorForDevice('mac')).toBeNull();
+  expect(result.error).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(60000));
   expect(h.list).toHaveBeenCalledTimes(before + 1);
 });
@@ -316,10 +318,19 @@ it('retains an unselected computer error across a retry of another computer', as
   });
   await act(async () => { void result.refresh(); });
   await act(async () => vi.advanceTimersByTimeAsync(7750));
+  h.list.mockImplementation(async (_invoke, host) => host.deviceId === 'pc'
+    ? { items: [item('recovered-pc')] } : Promise.reject(new Error('CHANNEL_NOT_ALLOWED')));
   await act(async () => vi.advanceTimersByTimeAsync(900));
   expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(2);
   expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc').length).toBeGreaterThan(2);
   expect(result.errorForDevice('mac')).toContain('CHANNEL_NOT_ALLOWED');
+  expect(result.error).toContain('CHANNEL_NOT_ALLOWED');
+  expect(result.errorForDevice('pc')).toBeNull();
+  // The retry reached only PC. A later focus must recheck the still-failed Mac.
+  const macReads = h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac').length;
+  await render(false);
+  await render(true);
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac').length).toBeGreaterThan(macReads);
 });
 
 it('does not authorize an old epoch while a new read is pending and cancels retry when hidden', async () => {

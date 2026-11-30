@@ -137,4 +137,86 @@ describe('RemoteAgentLimitsSection', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('providerGroup.management.unsupported'));
     expect(screen.queryByTestId('remote-agent-limit-perDevice')).toBeNull();
   });
+
+  // 依据：仅在已勾选「允许被远程调用」且版本支持的电脑上显示受邀者历史数据按天淘汰选项；
+  // 默认不勾选且天数为 -1，勾选后需填写正整数天数才可保存，取消勾选恢复 -1 并提交。
+  it('shows guest-home retention only when remote invocation is enabled and enforces safe -1 defaults', async () => {
+    const withRetention = (
+      enabled = false,
+      days = -1,
+      isCustomized = false,
+    ) => ({
+      ...view(),
+      value: {
+        perDevice: 16,
+        total: 64,
+        idleMinutes: 30,
+        guestHomeRetentionEnabled: enabled,
+        guestHomeRetentionDays: days,
+      },
+      defaults: {
+        perDevice: 16,
+        total: 64,
+        idleMinutes: 30,
+        guestHomeRetentionEnabled: false,
+        guestHomeRetentionDays: -1,
+      },
+      isCustomized,
+      customizedKeys: isCustomized ? ['guestHomeRetentionEnabled', 'guestHomeRetentionDays'] : [],
+    });
+
+    // 未开启「允许被远程调用」的电脑不显示按天淘汰选项。
+    command.mockResolvedValue(withRetention());
+    render(<RemoteAgentLimitsSection remoteInvocationEnabled={false} />);
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    expect(screen.queryByTestId('remote-agent-limit-guestHomeRetentionEnabled')).toBeNull();
+    expect(screen.queryByTestId('remote-agent-limit-guestHomeRetentionDays')).toBeNull();
+    cleanup();
+
+    // 已开启「允许被远程调用」：默认未勾选且填 -1（输入框禁用）。
+    command.mockResolvedValue(withRetention());
+    render(<RemoteAgentLimitsSection remoteInvocationEnabled />);
+    const checkbox = () => screen.getByTestId('remote-agent-limit-guestHomeRetentionEnabled') as HTMLInputElement;
+    const daysInput = () => screen.getByTestId('remote-agent-limit-guestHomeRetentionDays') as HTMLInputElement;
+    await waitFor(() => expect(checkbox().checked).toBe(false));
+    expect(daysInput().value).toBe('-1');
+    expect(daysInput().disabled).toBe(true);
+
+    // 勾选后仍保留 -1，校验不通过且保存按钮保持禁用，直到填写 1~3650 整数。
+    fireEvent.click(checkbox());
+    expect(checkbox().checked).toBe(true);
+    expect(daysInput().disabled).toBe(false);
+    expect(daysInput().value).toBe('-1');
+    expect(button('save').disabled).toBe(true);
+    expect(screen.getByText('providerShare.runLimits.guestHomeRetentionInvalid')).toBeTruthy();
+
+    fireEvent.change(daysInput(), { target: { value: '14' } });
+    expect(button('save').disabled).toBe(false);
+    command.mockResolvedValue(withRetention(true, 14, true));
+    fireEvent.click(button('save'));
+    await waitFor(() => expect(command).toHaveBeenCalledWith(
+      { action: 'set-run-limits', limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 14 } },
+      undefined,
+    ));
+    await waitFor(() => expect(daysInput().value).toBe('14'));
+
+    // 取消勾选自动重置为 -1 并禁用输入，保存时同时提交关闭与 -1。
+    fireEvent.click(checkbox());
+    expect(checkbox().checked).toBe(false);
+    expect(daysInput().disabled).toBe(true);
+    expect(daysInput().value).toBe('-1');
+    command.mockResolvedValue(withRetention(false, -1, true));
+    fireEvent.click(button('save'));
+    await waitFor(() => expect(command).toHaveBeenCalledWith(
+      { action: 'set-run-limits', limits: { guestHomeRetentionEnabled: false, guestHomeRetentionDays: -1 } },
+      undefined,
+    ));
+
+    // 旧版远程电脑不返回 retention 字段时既不显示也不提交。
+    cleanup();
+    command.mockResolvedValue(view());
+    render(<RemoteAgentLimitsSection deviceId="old-computer" remoteInvocationEnabled />);
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    expect(screen.queryByTestId('remote-agent-limit-guestHomeRetentionEnabled')).toBeNull();
+  });
 });

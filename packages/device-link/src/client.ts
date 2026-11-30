@@ -7746,6 +7746,8 @@ function isValidInboundEnvelope(value: Envelope): boolean {
       return isRecord(payload)
         && (payload.remoteControlEnabled === undefined
           || typeof payload.remoteControlEnabled === 'boolean')
+        && (payload.remoteDesktopEnabled === undefined
+          || typeof payload.remoteDesktopEnabled === 'boolean')
         && (payload.busy === undefined || typeof payload.busy === 'boolean');
     case 'notify':
       return isRecord(payload)

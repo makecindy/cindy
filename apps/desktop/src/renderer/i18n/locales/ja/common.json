@@ -714,6 +714,10 @@
       "idleMinutes": "アイドル回収（分）",
       "idleHint": "セッションがこの時間アイドル状態になると、このパソコンはその Agent を終了して枠を解放します。次にメッセージを送ると、同じ会話に自動で再接続されます。実行中のセッションは回収しません。0 にすると回収しません。",
       "idleInvalid": "0～{{max}} の整数を入力してください。",
+      "guestHomeRetentionEnabled": "期限切れのゲストデータを自動で削除",
+      "guestHomeRetentionDays": "ゲストデータの保持日数",
+      "guestHomeRetentionHint": "指定した日数を過ぎたこのコンピューターの guest-homes 配下のゲスト履歴とキャッシュを自動削除します。実行中のタスクは削除されません。このコンピューターのみに適用され、コンピューターグループには同期されません。未チェックまたは -1 で無効になります。",
+      "guestHomeRetentionInvalid": "1～{{max}} の整数を入力してください。",
       "usage": "使用中 {{used}} / {{total}}、{{devices}} 台から接続。1 台あたりの最多使用数は {{largest}} です。",
       "applyHint": "保存後すぐに適用されます。上限を下げても既存のセッションは中断せず、新規作成のみ制限します。グループ経由の接続は直接接続しているデバイスに集計されます。",
       "save": "保存",
@@ -2851,7 +2855,7 @@
       "openLogsDirError": "ログディレクトリを開けませんでした",
       "autoUpdateLabel": "アイドル時に更新をインストール",
       "autoUpdateDescription": "更新のダウンロード完了後、このコンピューターが 10 分間操作されず、実行中のタスクがない場合に、アプリを自動的に再起動してインストールします。",
-      "linuxUpdateDescription": "システムの .deb インストールにはシステムパスワードが必要なため、更新は再起動を選択したときに適用されます。ユーザーインストールはパスワード不要で、アイドル時に自動でインストールできます。それ以外はパッケージマネージャーで更新してください。",
+      "linuxUpdateDescription": "システムの .deb インストールは更新時にシステムパスワードの入力が必要なため、更新は再起動を選択したときに適用されます。その他のインストール方法は、対応するパッケージマネージャーから更新してください。",
       "autoUpdateEnabledToast": "アイドル時の更新インストールを有効にしました",
       "autoUpdateDisabledToast": "アイドル時の更新インストールを無効にしました",
       "autoUpdateSaveFailed": "自動更新設定を保存できませんでした",
@@ -4246,6 +4250,7 @@
         "disableModel": "このモデルを無効にする",
         "paymentRequired": "有料",
         "paymentUnlock": "有料で解放",
+        "upstreamApplicationRequired": "要申請",
         "enableModel": "このモデルを有効にする",
         "capabilityGroupHint": "モデル選択には表示されません。スイッチで、各機能がこのモデルを使えるかどうかを切り替えます。",
         "accessWriteFailed": "変更を保存できませんでした。もう一度お試しください。",
@@ -9060,7 +9065,7 @@
         "hostTools_discovery": "ホストの機能を確認",
         "hostTools_discoveryDetail": "実行するコンピュータのサービスと、このプラグインが宣言し許可されたツール群を読み取ります。他のプラグインのインストール、無効化、権限取り消しはできません。",
         "hostTools_browser": "ブラウザ操作",
-        "hostTools_browserDetail": "Cindy で選択したブラウザのページを読み取り、操作します。「マイブラウザ」に切り替え、ログイン済みのページへアクセスし、ファイルをアップロードできます。",
+        "hostTools_browserDetail": "Cindy で選択したブラウザのページを読み取り、操作します。「自分のブラウザ」に切り替え、ログイン済みのページへアクセスし、ファイルをアップロードできます。",
         "hostTools_computer": "コンピュータ操作",
         "hostTools_computerDetail": "Cindy のツールでウィンドウを表示し、キーボードやマウスを操作します。システム権限、機密入力の保護、ホストのリスク規則が引き続き適用されます。",
         "hostTools_ssh": "SSH 接続",
@@ -9742,6 +9747,8 @@
         "settingsPageUnavailable": "{{device}} の Cindy でこのプラグインの設定ページを開いてください。接続先の現在のバージョンではリモート表示に対応していません。",
         "offlineNotice": "{{device}}はオフラインです。接続が復旧すると管理を再開できます。",
         "publishOnTarget": "プラグインは {{device}} の Cindy で公開するか、その端末の Cindy を更新してリモートで公開してください。",
+        "updateRequired": "{{device}} の Cindy を更新してから、プラグイン一覧を読み込んでください。",
+        "fileInstallUnavailable": "{{device}} では現在、ファイルからプラグインをインストールできません。インストール済みのプラグインの有効化と承認の状態は変わりません。ブラウザーが必要なプラグインは一時的に実行できません。",
         "managingTarget": "管理対象：{{device}}",
         "managingDescription": "変更はこのコンピューターに保存されます。",
         "viewingTarget": "{{device}} にインストール済み",
@@ -10610,6 +10617,17 @@
         "verifying": "ファイルを検証中",
         "switching": "場所を切り替え中",
         "cleaning": "バックアップを整理中"
+      }
+    },
+    "databaseMigration": {
+      "title": "ローカルデータベースをアップグレード中",
+      "progressLabel": "ローカルデータベースのアップグレード進捗",
+      "safetyHint": "アップグレード前にローカルデータを自動でバックアップしています。完了まで Cindy を閉じないでください。",
+      "stepCount": "{{current}} / {{total}} 件目",
+      "phase": {
+        "backingUp": "ローカルデータベースをバックアップ中",
+        "migrating": "データベース構造をアップグレード中",
+        "finalizing": "古いバックアップを整理中"
       }
     }
   },
@@ -15165,6 +15183,15 @@
         "description": "有料プランを購読するか、残高をチャージすると、このモデルを利用できます。",
         "action": "支払い方法を見る"
       },
+      "upstreamApplication": {
+        "badge": "要申請",
+        "unlock": "申請する",
+        "title": "先に申請が必要です",
+        "description": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。承認されると利用できます。",
+        "descriptionNoLink": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。申請方法は管理者に確認してください。承認されると利用できます。",
+        "action": "利用を申請",
+        "dismiss": "閉じる"
+      },
       "hidden": "非表示",
       "modelListAria": "モデル一覧",
       "subscriptionDirectDisabled": {
@@ -15289,7 +15316,6 @@
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
-        "fastTip": "Fast · 優先処理で高速 · 使用量が増えます",
         "effortEndFast": "高速",
         "effortEndSmart": "高精度",
         "railSameEngine": "{{agent}} のみ",
@@ -15314,7 +15340,6 @@
         "unavailableOn": "「{{device}}」の {{provider}} は現在使えません。"
       },
       "preparation": {
-        "pending": "次のメッセージ",
         "preparing": "準備中…",
         "failed": "切り替えに失敗",
         "usingPrevious": "このメッセージは {{actual}} を使用します。{{target}} はまだ準備ができていません。"
@@ -16368,6 +16393,7 @@
       "codexHelperUnavailable": "このタスクでは cindy_helper が有効ですが、利用できません。タスクの結果を報告できない可能性があります。",
       "codexHelperUnverified": "このタスクの cindy_helper が利用可能か確認できませんでした。タスクの結果を報告できない可能性があります。",
       "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
+      "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
@@ -16394,6 +16420,7 @@
       "credentialSwitchBusy": "他の Codex タスクが実行中のため、このセッションで選択したプロバイダーへまだ切り替えられません（共有 Codex プロセスの再起動が必要です）。他のタスクの終了後に「再試行」を押してください。",
       "accountBoundaryPending": "Cindy がアカウント状態を切り替え中のため、まだこのタスクを開始できません。少し待ってから「再試行」を押してください。繰り返し表示される場合は Cindy を再起動してください。",
       "codexThreadStale": "Codex の認証モードが切り替わりました。このセッションは続行できません。新しいセッションを開始してください。",
+      "codexTaskLoginDisconnected": "このタスクで使用する Codex の接続が解除されています。ChatGPT に再度ログインしてから、もう一度お試しください。",
       "codexSharedAuthLinkUnavailable": "このコンピューターでは Codex にログイン済みですが、このセッションはそのログイン情報を読み取れません。そのログイン情報へのリンクを作成できないためです（Windows の標準アカウントでは通常作成できません）。このコンピューターで {{appName}} がリンクを作成できる権限があるか確認してください（Windows では管理者として一度実行するか、開発者モードを有効にしてください）。その後「再試行」を押してください。「ChatGPT に再ログイン」を押して、Cindy がこのセッション用に独自のログイン情報を使うようにすることもできます。",
       "codexResumeNotReady": "Codex は現在このタスクを再開できません。しばらくしてからもう一度お試しください。",
       "claudeGatewayOpusPlanMismatch": "この Opus リクエストは Claude.ai サブスクリプションではなく、XD Gateway 経由で送信され、このモデルが拒否されました。Claude.ai サブスクリプションに切り替えて再試行するか、別のモデルを選択してください。",
@@ -18941,6 +18968,7 @@
     "ultra": "究極"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "選択したリモートコンピューターの Pi セッションが、このターンの実行中にエラーを報告しました。そのコンピューターで Pi のログとモデルの接続を確認してください。",
     "billingWait": "クレジットまたはサブスクリプションの回復を待っています。回復後、この接続でメッセージを送信すると、スケジュールされたタスクが再開します。",
     "prTrigger": {
       "fallback": "GitHub App の通知を受け取れない間も定期チェックは続きます。",
@@ -23884,6 +23912,10 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
+    "pluginLoginBusy": "ログイン中です。完了するまでお待ちください。",
+    "pluginLoginUnsupported": "プラグインはこのログイン方法に対応していません。",
+    "pluginLoginInvalidSecret": "プラグインでこのキーを使用できません。キーを確認して再試行してください。",
     "existing": {
       "menu": "アカウントの追加方法",
       "connect": "既存のログインを接続…",
@@ -24252,8 +24284,9 @@
       "computers_one": "コンピューター {{count}} 台",
       "computers_other": "コンピューター {{count}} 台",
       "hiddenTag": "非表示",
-      "show": "モデル選択に表示する",
-      "routedAccounts": "これらのアカウントは、スマートルーティングのルート「{{route}}」でそれぞれ 1 つのソースになっています。どれを使うか、どの順番かはそちらで設定します。",
+      "show": "モデル選択時にこのルートを表示",
+      "hiddenHint": "オフです。モデル選択時にはソースが個別に表示されます。ソースと順序は保存され、このルートを使用中のタスクはそのまま続行します。",
+      "routedAccounts": "スマートルーティングで「{{route}}」を選ぶと、各アカウントが個別の候補になります。コンピュータグループでこのコンピュータが選ばれた場合は、このコンピュータ上のアカウントだけを使います。",
       "viewInRouting": "スマートルーティングで確認"
     },
     "sources": {

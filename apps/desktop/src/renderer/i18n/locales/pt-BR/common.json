@@ -727,6 +727,10 @@
       "idleMinutes": "Liberar sessões ociosas após (minutos)",
       "idleHint": "Quando uma sessão fica ociosa por esse tempo, este computador interrompe o Agent dela e libera a vaga. A próxima mensagem reconecta à mesma conversa. Sessões em execução nunca são liberadas. Insira 0 para nunca liberar.",
       "idleInvalid": "Insira um número inteiro de 0 a {{max}}.",
+      "guestHomeRetentionEnabled": "Excluir automaticamente dados expirados de convidados",
+      "guestHomeRetentionDays": "Manter dados de convidados por (dias)",
+      "guestHomeRetentionHint": "Remove automaticamente registros de tarefas e caches expirados de convidados no diretório guest-homes deste computador após esse número de dias. Tarefas em execução nunca são removidas. Aplica-se apenas a este computador e não é sincronizado entre grupos de computadores. Desmarcado ou -1 desativa a limpeza.",
+      "guestHomeRetentionInvalid": "Insira um número inteiro de 1 a {{max}}.",
       "usage": "{{used}} / {{total}} sessões ocupadas por {{devices}} dispositivos; o dispositivo mais ocupado mantém {{largest}}.",
       "applyHint": "As alterações são aplicadas imediatamente. Reduzir um limite bloqueia apenas novas sessões; as sessões existentes continuam. Retransmissões do grupo contam para o dispositivo conectado diretamente.",
       "save": "Salvar",
@@ -2919,7 +2923,7 @@
       "openLogsDirError": "Não foi possível abrir o diretório de logs",
       "autoUpdateLabel": "Instalar atualizações durante a inatividade",
       "autoUpdateDescription": "Após o download de uma atualização, reiniciar o aplicativo para instalá-la quando este computador estiver inativo por 10 minutos e não houver tarefas em execução.",
-      "linuxUpdateDescription": "Instalações .deb do sistema solicitam sua senha do sistema, então as atualizações são aplicadas na reinicialização escolhida por você. Instalações gerenciadas por usuário não precisam de senha e podem ser instaladas quando o computador estiver ocioso. Outras instalações usam seu gerenciador de pacotes.",
+      "linuxUpdateDescription": "Instalações .deb do sistema solicitam sua senha do sistema ao atualizar, então as atualizações são aplicadas na reinicialização escolhida por você. Outras instalações são atualizadas pelo gerenciador de pacotes.",
       "autoUpdateEnabledToast": "Instalação de atualizações durante a inatividade ativada",
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível salvar as configurações de atualização automática",
@@ -4342,6 +4346,7 @@
         "disableModel": "Desativar este modelo",
         "paymentRequired": "Pago",
         "paymentUnlock": "Pague para desbloquear",
+        "upstreamApplicationRequired": "Requer solicitação",
         "enableModel": "Ativar este modelo",
         "capabilityGroupHint": "Não exibido no seletor de modelos. A opção define se o recurso correspondente pode usar o modelo.",
         "accessWriteFailed": "Não foi possível salvar a alteração. Tente novamente.",
@@ -9864,6 +9869,8 @@
         "settingsPageUnavailable": "Abra o Cindy em {{device}} para usar a página de configurações deste plugin. Esta versão do computador de destino não pode exibi-la remotamente.",
         "offlineNotice": "{{device}} está offline. O gerenciamento ficará indisponível até a conexão ser restabelecida.",
         "publishOnTarget": "Publique os plugins no Cindy em {{device}} ou atualize o Cindy nesse computador para publicá-los remotamente.",
+        "updateRequired": "Atualize o Cindy em {{device}} para ler os plugins.",
+        "fileInstallUnavailable": "{{device}} não pode instalar plugins de um arquivo no momento. Os plugins instalados mantêm seu estado de ativação e aprovação. Os que precisam de um navegador não podem ser executados por enquanto.",
         "managingTarget": "Gerenciando {{device}}",
         "managingDescription": "As alterações são salvas neste computador.",
         "viewingTarget": "Instalado em {{device}}",
@@ -10732,6 +10739,17 @@
         "verifying": "Verificando arquivos",
         "switching": "Trocando localização",
         "cleaning": "Limpando backup"
+      }
+    },
+    "databaseMigration": {
+      "title": "Atualizando o banco de dados local",
+      "progressLabel": "Progresso da atualização do banco de dados local",
+      "safetyHint": "Fazendo backup automático dos dados locais antes da atualização. Mantenha a Cindy aberta até concluir.",
+      "stepCount": "Etapa {{current}} de {{total}}",
+      "phase": {
+        "backingUp": "Fazendo backup do banco de dados local",
+        "migrating": "Atualizando a estrutura do banco de dados",
+        "finalizing": "Limpando backups antigos"
       }
     }
   },
@@ -15350,6 +15368,15 @@
         "description": "Assine um plano pago ou adicione saldo para usar este modelo.",
         "action": "Ver opções de cobrança"
       },
+      "upstreamApplication": {
+        "badge": "Requer solicitação",
+        "unlock": "Solicitar acesso",
+        "title": "Solicite acesso primeiro",
+        "description": "Este provedor exige que você mesmo solicite o acesso; seu administrador não pode fazer isso por você. Você poderá usar este modelo assim que a solicitação for aprovada.",
+        "descriptionNoLink": "Este provedor exige que você mesmo solicite o acesso; seu administrador não pode fazer isso por você. Pergunte ao seu administrador como solicitar; você poderá usar este modelo assim que a solicitação for aprovada.",
+        "action": "Solicitar acesso",
+        "dismiss": "Entendi"
+      },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",
       "subscriptionDirectDisabled": {
@@ -15474,7 +15501,6 @@
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",
-        "fastTip": "Rápido · velocidade prioritária · usa mais cota",
         "effortEndFast": "Mais rápido",
         "effortEndSmart": "Mais inteligente",
         "railSameEngine": "Somente {{agent}}",
@@ -15499,7 +15525,6 @@
         "unavailableOn": "{{provider}} em “{{device}}” não está disponível agora."
       },
       "preparation": {
-        "pending": "Próxima mensagem",
         "preparing": "Preparando…",
         "failed": "Falha ao mudar",
         "usingPrevious": "Esta mensagem usa {{actual}}; {{target}} ainda não está pronto."
@@ -16551,6 +16576,7 @@
       "codexHelperUnavailable": "cindy_helper está ativado, mas não está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "codexHelperUnverified": "Não foi possível verificar se cindy_helper está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "requestFormatError": "O aplicativo enviou uma solicitação inválida, por isso não foi possível concluir esta resposta.",
+      "acpImagePromptTooLarge": "Sua mensagem não foi enviada. Envie menos imagens de cada vez ou reduza o tamanho delas e tente novamente.",
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou um quadro que excedia o limite local de 16 MiB. Você pode continuar em uma nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
       "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
@@ -16577,6 +16603,7 @@
       "credentialSwitchBusy": "Outra tarefa do Codex ainda está em execução, então o provedor desta sessão ainda não pode ser aplicado (o processo compartilhado do Codex precisa ser reiniciado). Tente novamente quando essas tarefas terminarem.",
       "accountBoundaryPending": "O Cindy ainda está alterando o estado da conta, então esta tarefa ainda não pode começar. Aguarde um momento e pressione Tentar novamente. Se isso persistir, reinicie o Cindy.",
       "codexThreadStale": "O modo de autenticação do Codex mudou — esta sessão não pode continuar. Inicie uma nova sessão para aplicá-lo.",
+      "codexTaskLoginDisconnected": "O login do Codex usado nesta tarefa foi desconectado. Entre novamente no ChatGPT e tente de novo.",
       "codexSharedAuthLinkUnavailable": "Neste computador o Codex já tem um login ativo, mas esta sessão não consegue usá-lo: não é possível criar o vínculo com esse login (com uma conta padrão do Windows, normalmente não é possível). Verifique se o {{appName}} neste computador tem permissão para criar esse vínculo (no Windows, execute-o uma vez como administrador ou ative o modo de desenvolvedor) e clique em “Tentar novamente”. Você também pode clicar em “Entrar novamente no ChatGPT” para que a Cindy use um login próprio para esta sessão.",
       "codexResumeNotReady": "O Codex não pode retomar esta tarefa agora. Tente novamente daqui a pouco.",
       "claudeGatewayOpusPlanMismatch": "Esta solicitação do Opus passou pelo XD Gateway, não pela sua assinatura do Claude.ai. Essa rota do gateway rejeitou o modelo. Mude para sua assinatura do Claude.ai e tente novamente, ou escolha outro modelo.",
@@ -19224,6 +19251,7 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "A sessão do Pi no computador remoto selecionado informou este erro durante o turno. Verifique os registros do Pi e a conexão com o modelo nesse computador.",
     "billingWait": "Aguardando a recuperação dos créditos ou da assinatura. Quando o acesso voltar, envie uma mensagem por esta conexão para retomar as tarefas agendadas.",
     "prTrigger": {
       "fallback": "As verificações agendadas continuam sem notificações do GitHub App.",
@@ -24228,6 +24256,10 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",
+    "pluginLoginBusy": "Já há um login em andamento. Aguarde a conclusão.",
+    "pluginLoginUnsupported": "O plugin não oferece suporte a este método de login.",
+    "pluginLoginInvalidSecret": "O plugin não consegue usar esta chave. Confira a chave e tente novamente.",
     "existing": {
       "menu": "Outras formas de adicionar contas",
       "connect": "Conectar um login existente…",
@@ -24601,8 +24633,9 @@
       "computers_many": "{{count}} computadores",
       "computers_other": "{{count}} computadores",
       "hiddenTag": "Oculta",
-      "show": "Mostrar no seletor de modelos",
-      "routedAccounts": "Cada uma destas contas é uma fonte própria na rota “{{route}}” do roteamento inteligente: qual é usada e em que ordem se define lá.",
+      "show": "Oferecer esta rota ao escolher um modelo",
+      "hiddenHint": "Desativado. As fontes aparecem separadamente ao escolher um modelo. As fontes e sua ordem são mantidas. As tarefas que já usam esta rota continuam usando-a.",
+      "routedAccounts": "Ao escolher a rota inteligente “{{route}}”, cada conta é uma fonte distinta. Quando um grupo de computadores seleciona este computador, apenas as contas dele são usadas.",
       "viewInRouting": "Ver em Roteamento inteligente"
     },
     "sources": {

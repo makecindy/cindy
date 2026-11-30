@@ -202,11 +202,19 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   // A folded paste belongs to the sender's composer. Only the private topic root still
   // reads it here; group messages always show their body (bot-group-chat.md).
   const folded = !clampLongText && !sharing && authorKind !== 'bot' && isLongPasteText(content);
-  const lineCount = useMemo(
-    () => (clampLongText && authorKind !== 'bot' ? countPasteLines(content) : 0),
-    [authorKind, clampLongText, content],
+  const eligible = clampLongText && !sharing && authorKind !== 'bot';
+  const newlineCount = useMemo(
+    () => (eligible ? countPasteLines(content) : 0),
+    [eligible, content],
   );
-  const collapsible = clampLongText && !sharing && authorKind !== 'bot' && lineCount > BOT_GROUP_MESSAGE_VISIBLE_LINES;
+  // 换行符少不代表放得下：一段没有换行的长粘贴在气泡里会折成几十行。
+  // 折叠后量一次真实溢出，把这类「一行超长」也纳入折叠；一旦溢出过就保持可折叠，
+  // 否则展开后（没有高度上限）量不出溢出，按钮会自己消失、收不回去。
+  const [overflows, setOverflows] = useState(false);
+  const collapsible = eligible && (newlineCount > BOT_GROUP_MESSAGE_VISIBLE_LINES || overflows);
+  // capped：只是把高度夹住，用来量「换行符少但实际很长」的段落；clamped：真的在折叠态。
+  // 两者分开，data-collapsed 才不会对每条人类消息都写 true。
+  const capped = eligible && !longTextExpanded;
   const clamped = collapsible && !longTextExpanded;
   const sender = useMemo(() => onRichSend ? { send: onRichSend } : null, [onRichSend]);
   const ref = useRef<HTMLDivElement>(null);
@@ -214,6 +222,22 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingRef = useRef<Range | null>(null);
   const [card, setCard] = useState<{ member: BotGroupMemberView; anchor: { left: number; top: number; width: number; height: number } } | null>(null);
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root || !eligible) { setOverflows(false); return; }
+    // 只在被高度上限裁着的时候量：此时 scrollHeight 才是整段内容的真实高度。
+    if (!capped) return;
+    const measure = () => {
+      // jsdom 没有布局（clientHeight 恒为 0），保持 false，退回换行符计数。
+      if (!root.clientHeight) return;
+      if (root.scrollHeight > root.clientHeight + 1) setOverflows(true);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [eligible, capped, content]);
   const labelsKey = mentionLabels.join('\u0000');
   useLayoutEffect(() => {
     const root = ref.current;
@@ -283,12 +307,12 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
       onPointerLeave={() => { if (ref.current) ref.current.style.cursor = ''; scheduleClose(); }}>
       <div ref={ref} id={bodyId} data-bot-group-message-body="" data-collapsed={clamped ? 'true' : undefined}
         className={cn('min-w-0',
-          clampLongText && authorKind !== 'bot' && 'whitespace-pre-wrap',
-          clamped && 'max-h-[10lh] overflow-hidden')}>
+          eligible && 'whitespace-pre-wrap',
+          capped && 'max-h-[10lh] overflow-hidden')}>
         <SessionQuickSendProvider value={authorKind === 'bot' ? sender : null}>
           {folded ? <InlineReferenceChip icon={<FileText aria-hidden />} label={t('newChat.pastedText.chipLabel', { lines: countPasteLines(content) })}
             onClick={() => setTextPreview(true)} /> : <MarkdownRenderer workingDir="" content={content} allowPrivilegedLinks={false} readableBareLinks={readableLinks}
-            renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
+            preserveGroupMessageLines={authorKind === 'user'} renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
         </SessionQuickSendProvider>
       </div>
       {collapsible ? (
@@ -310,7 +334,7 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
             : t('bots.groupChat.timeline.expandFullMessage', {
                 expand: t('chat.userMessage.expandLongMessage'),
                 unit: t('chat.rewind.dialog.linesSuffix'),
-                lines: lineCount,
+                lines: newlineCount,
               })}
           {longTextExpanded ? <ChevronUp size={13} className="shrink-0" aria-hidden /> : <ChevronDown size={13} className="shrink-0" aria-hidden />}
         </button>
@@ -670,7 +694,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       className="flex flex-col gap-2"
                     >
                       {quote}
-                      {hasText ? <BotGroupMessageText content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} clampLongText={props.clampLongText} readTail={hasReadMark && !hasAttachments} /> : null}
+                      {hasText ? <BotGroupMessageText authorKind={message.authorKind} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} clampLongText={props.clampLongText} readTail={hasReadMark && !hasAttachments} /> : null}
                       <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
                       {hasReadMark && hasAttachments ? <ReadTailRow /> : null}
                       {readMark}

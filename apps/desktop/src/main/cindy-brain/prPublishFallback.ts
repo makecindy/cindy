@@ -255,10 +255,22 @@ interface TrackedPrCardCall {
   published: boolean;
   afterCreateCount: number;
   handledKeys: Set<string>;
+  unhandledAutoFollow: boolean;
   succeeded: boolean;
   failed: boolean;
   settledFull: boolean;
 }
+
+interface TrackedHandoffCall {
+  inputPrKeys: Set<string>;
+  resultPrKeys: Set<string>;
+  succeeded: boolean;
+  failed: boolean;
+  settledFull: boolean;
+}
+
+const GITHUB_PR_SHORTHAND_RE =
+  /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([1-9]\d*)\b/g;
 
 function parsePrCardCall(toolName: string, input: unknown): TrackedPrCardCall | null {
   const lower = toolName.trim().toLowerCase();
@@ -273,6 +285,58 @@ function parsePrCardCall(toolName: string, input: unknown): TrackedPrCardCall | 
     published: args.published === true,
     afterCreateCount: 0,
     handledKeys: new Set<string>(),
+    unhandledAutoFollow: false,
+    succeeded: false,
+    failed: false,
+    settledFull: false,
+  };
+}
+
+function collectGithubPrKeysFromValue(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 6 || value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    for (const ref of extractPrRefs(value)) {
+      if (!ref.provider || ref.provider === 'github') {
+        out.add(prKey(ref.owner, ref.repo, ref.prNumber));
+      }
+    }
+    for (const match of value.matchAll(GITHUB_PR_SHORTHAND_RE)) {
+      const prNumber = Number(match[3]);
+      if (Number.isSafeInteger(prNumber) && prNumber > 0) {
+        out.add(prKey(match[1], match[2].replace(/\.git$/i, ''), prNumber));
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectGithubPrKeysFromValue(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+      collectGithubPrKeysFromValue(entry, out, depth + 1);
+    }
+  }
+}
+
+function parseFollowHandoffOrScheduleCall(toolName: string, input: unknown): TrackedHandoffCall | null {
+  const lower = toolName.trim().toLowerCase();
+  const tail = lower.split(/(?:__|[:.])/).pop() ?? '';
+  let payload: unknown = null;
+  if (tail === 'send_to_session' || tail === 'schedule_create') {
+    payload = input;
+  } else if (tail === 'call_tool' && input && typeof input === 'object') {
+    const rec = input as Record<string, unknown>;
+    if (rec.name === 'send_to_session' || rec.name === 'schedule_create') {
+      payload = rec.args ?? rec;
+    }
+  }
+  if (payload === null) return null;
+  const inputPrKeys = new Set<string>();
+  collectGithubPrKeysFromValue(payload, inputPrKeys);
+  return {
+    inputPrKeys,
+    resultPrKeys: new Set<string>(),
     succeeded: false,
     failed: false,
     settledFull: false,
@@ -303,15 +367,66 @@ function extractToolResultInfo(event: MinimalAgentEvent): { ids: string[]; text:
   return { ids, text, isError };
 }
 
-function isGhostToolErrorPayload(text: string): boolean {
+function parseJsonToolPayload(text: string): Record<string, unknown> | null {
   const trimmed = text.trim();
-  if (!trimmed.startsWith('{')) return false;
+  if (!trimmed) return null;
   try {
-    const parsed = JSON.parse(trimmed) as { ok?: unknown };
-    return parsed.ok === false;
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    if (Array.isArray(parsed)) {
+      for (const block of parsed) {
+        if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
+          const inner = (block as { text?: unknown }).text;
+          if (typeof inner === 'string') {
+            const innerParsed = JSON.parse(inner.trim()) as unknown;
+            if (innerParsed && typeof innerParsed === 'object' && !Array.isArray(innerParsed)) {
+              return innerParsed as Record<string, unknown>;
+            }
+          }
+        }
+      }
+    }
   } catch {
+    return null;
+  }
+  return null;
+}
+
+function isGhostToolErrorPayload(text: string): boolean {
+  const parsed = parseJsonToolPayload(text);
+  return parsed?.ok === false;
+}
+
+/**
+ * Returns true when a succeeding non-`published: true` `pr_card` receipt shows an open,
+ * non-draft PR with `auto_follow: true` where neither card-managed follow-up, decoupling
+ * handoff, existing ownership, nor a follow-up claim/todo was produced.
+ */
+function isUnhandledAutoFollowPrCardPayload(text: string): boolean {
+  const parsed = parseJsonToolPayload(text);
+  if (!parsed || parsed.ok !== true) return false;
+  const result = parsed.result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
+  const rec = result as Record<string, unknown>;
+  if (rec.stage !== 'open') return false;
+  const pr = rec.pr && typeof rec.pr === 'object' && !Array.isArray(rec.pr)
+    ? (rec.pr as Record<string, unknown>)
+    : null;
+  if (pr && (pr.draft === true || (typeof pr.state === 'string' && pr.state !== 'open'))) {
     return false;
   }
+  const settings = rec.settings && typeof rec.settings === 'object' && !Array.isArray(rec.settings)
+    ? (rec.settings as Record<string, unknown>)
+    : null;
+  if (settings?.auto_follow !== true) return false;
+  if (typeof rec.follow_state === 'string' && rec.follow_state.length > 0) return false;
+  if (rec.follow_handoff !== undefined && rec.follow_handoff !== null) return false;
+  if (rec.disposition === 'existing_task') return false;
+  if (rec.follow_claimed === true) return false;
+  if (Array.isArray(rec.todo) && rec.todo.length > 0) return false;
+  return true;
 }
 
 function parseRepoPrKey(repo: string | null, pr: string | null): string | null {
@@ -338,10 +453,12 @@ function parseRepoPrKey(repo: string | null, pr: string | null): string | null {
 export class TurnPrPublishTracker {
   private readonly createCalls = new Map<string, TrackedCreateCall>();
   private readonly prCardCalls = new Map<string, TrackedPrCardCall>();
+  private readonly handoffCalls = new Map<string, TrackedHandoffCall>();
 
   beginTurn(): void {
     this.createCalls.clear();
     this.prCardCalls.clear();
+    this.handoffCalls.clear();
   }
 
   private countCreatedPrs(): number {
@@ -374,6 +491,12 @@ export class TurnPrPublishTracker {
       if (prCardCall) {
         prCardCall.afterCreateCount = this.countCreatedPrs();
         this.prCardCalls.set(toolUseId, prCardCall);
+        return;
+      }
+
+      const handoffCall = parseFollowHandoffOrScheduleCall(toolName, data.input);
+      if (handoffCall) {
+        this.handoffCalls.set(toolUseId, handoffCall);
       }
       return;
     }
@@ -411,9 +534,12 @@ export class TurnPrPublishTracker {
         if (failed) {
           prCardCall.failed = true;
           prCardCall.succeeded = false;
+          prCardCall.unhandledAutoFollow = false;
           prCardCall.handledKeys.clear();
         } else if (!prCardCall.failed) {
           prCardCall.succeeded = true;
+          prCardCall.unhandledAutoFollow =
+            !prCardCall.published && isUnhandledAutoFollowPrCardPayload(info.text);
           const argKey = parseRepoPrKey(prCardCall.repo, prCardCall.pr);
           if (argKey) prCardCall.handledKeys.add(argKey);
           for (const ref of extractPrRefs(info.text)) {
@@ -421,6 +547,21 @@ export class TurnPrPublishTracker {
               prCardCall.handledKeys.add(prKey(ref.owner, ref.repo, ref.prNumber));
             }
           }
+        }
+      }
+
+      const handoffCall = this.handoffCalls.get(id);
+      if (handoffCall) {
+        if (!isFull && handoffCall.settledFull) continue;
+        if (isFull) handoffCall.settledFull = true;
+        const failed = info.isError || isGhostToolErrorPayload(info.text);
+        if (failed) {
+          handoffCall.failed = true;
+          handoffCall.succeeded = false;
+          handoffCall.resultPrKeys.clear();
+        } else if (!handoffCall.failed) {
+          handoffCall.succeeded = true;
+          collectGithubPrKeysFromValue(info.text, handoffCall.resultPrKeys);
         }
       }
     }
@@ -440,17 +581,33 @@ export class TurnPrPublishTracker {
       }
     }
 
+    const handedOffPrKeys = new Set<string>();
+    for (const call of this.handoffCalls.values()) {
+      if (!call.succeeded || call.failed) continue;
+      for (const key of call.inputPrKeys) handedOffPrKeys.add(key);
+      for (const key of call.resultPrKeys) handedOffPrKeys.add(key);
+    }
+
     const handledKeys = new Set<string>();
-    let prCardSucceededAfterCreate = false;
+    let opaquePrCardHandledAfterCreate = false;
     for (const call of this.prCardCalls.values()) {
       if (!call.succeeded || call.failed) continue;
-      for (const key of call.handledKeys) handledKeys.add(key);
-      if (call.afterCreateCount > 0 || call.published) {
-        prCardSucceededAfterCreate = true;
+      if (call.handledKeys.size > 0) {
+        for (const key of call.handledKeys) {
+          // A non-`published: true` pr_card that returned `auto_follow: true` without starting
+          // follow-up or decoupling only counts as handled when that exact PR was handed off
+          // to a dedicated session or schedule in the same turn.
+          if (call.unhandledAutoFollow && !handedOffPrKeys.has(key)) continue;
+          handledKeys.add(key);
+        }
+        continue;
+      }
+      if (!call.unhandledAutoFollow && (call.afterCreateCount > 0 || call.published)) {
+        opaquePrCardHandledAfterCreate = true;
       }
     }
 
-    const unhandled = prCardSucceededAfterCreate
+    const unhandled = opaquePrCardHandledAfterCreate
       ? []
       : [...createdPrs.values()].filter(
           (pr) => !handledKeys.has(prKey(pr.owner, pr.repo, pr.prNumber)),
@@ -470,6 +627,7 @@ export interface PrPublishFallbackSessionSnapshot {
   workingDir: string | null;
   remoteHostId: string | null;
   workdirIsReadOnly: boolean;
+  goalActive?: boolean;
 }
 
 export interface PrPublishFallbackDeps {

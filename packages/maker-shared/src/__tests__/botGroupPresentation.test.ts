@@ -698,11 +698,11 @@ describe('in-group thread index filtering and quiet unread projection', () => {
             taskId: 'task-1',
             deviceId: 'dev-1',
             title: 'Ship fix',
-            state: 'done',
+            state: 'idle',
             requesterName: 'Alice',
             botName: 'Cindy',
             prUrl: 'https://github.com/makecindy/cindy/pull/13097',
-          }, { task: 'Task', untitled: 'Task', states: { running: 'Running', waiting: 'Waiting', done: 'Done', failed: 'Failed', stopped: 'Stopped' } }),
+          }, { task: 'Task', untitled: 'Task', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
         ],
       },
       // Older reply: quoted link is ignored, real older PR & issue are collected.

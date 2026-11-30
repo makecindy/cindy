@@ -399,16 +399,23 @@ export class ProjectAutomationLoader {
     }
   }
 
-  async deleteProjectSchedules(workingDir: string): Promise<number> {
-    return this.serializeProjectMutation(workingDir, () => this.deleteProjectSchedulesUnlocked(workingDir));
-  }
-
-  private async deleteProjectSchedulesUnlocked(workingDir: string): Promise<number> {
-    const existing = await this.projectSchedulesIn(workingDir);
-    for (const schedule of existing) {
-      await this.deps.scheduler.delete(schedule.id);
-    }
-    return existing.length;
+  async deleteProjectSchedules(workingDir: string, cleanup?: {
+    assertCurrent(): void;
+    /** Retire the definition before releasing the same lock used by imports. */
+    finish(): Promise<void>;
+  }): Promise<number> {
+    return this.serializeProjectMutation(workingDir, async () => {
+      cleanup?.assertCurrent();
+      const existing = await this.projectSchedulesIn(workingDir);
+      for (const schedule of existing) {
+        cleanup?.assertCurrent();
+        await this.deps.scheduler.delete(schedule.id);
+      }
+      cleanup?.assertCurrent();
+      await cleanup?.finish();
+      if (cleanup) this.cache.delete(path.resolve(workingDir));
+      return existing.length;
+    });
   }
 
   /** Keep file snapshots, validation, DB writes and deletion in the same project order. */
