@@ -802,13 +802,21 @@ export type GhostMessageHook = (typeof GHOST_MESSAGE_HOOKS)[number];
  * 新增节点 = 在本目录加一项 + 在 Host 对应流程按任务配置调用 screenControlPoint。
  */
 export const GHOST_CONTROL_POINT_FAILURE_ACTIONS = ['allow', 'skip', 'block'] as const;
-export type GhostControlPointFailureAction = (typeof GHOST_CONTROL_POINT_FAILURE_ACTIONS)[number];
-
 /**
  * 只对纯优化类节点开放的第四档：插件超时或报错时按原始结果放行，而不是把已经跑完的
  * 工具判为失败。它不是通用档位，`failureActions` 需逐点声明。
  */
 export const GHOST_OPTIMIZING_FAILURE_ACTIONS = ['allow', 'skip-optimization', 'block'] as const;
+
+/**
+ * 出错处理档位的全集。新增一档只改这里（并入常量与联合类型），
+ * 分档开放仍由每个节点的 `failureActions` 决定——避免"值加了、类型没加"的分叉。
+ */
+export const GHOST_FAILURE_ACTIONS = [
+  ...GHOST_CONTROL_POINT_FAILURE_ACTIONS,
+  ...GHOST_OPTIMIZING_FAILURE_ACTIONS,
+] as const;
+export type GhostControlPointFailureAction = (typeof GHOST_FAILURE_ACTIONS)[number];
 export type GhostOptimizingFailureAction = (typeof GHOST_OPTIMIZING_FAILURE_ACTIONS)[number];
 
 export type GhostControlPointAction = 'allow' | 'skip' | 'block' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
