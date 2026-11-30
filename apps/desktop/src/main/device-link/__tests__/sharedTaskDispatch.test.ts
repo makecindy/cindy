@@ -60,6 +60,28 @@ describe('sharedTask dispatch scope', () => {
     }
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:subscribe', args: [{ topics: ['session:task'] }] })).not.toThrow();
   });
+  // 2026-11-27: a shared page task reuses the verified task membership.
+  // Unit dispatch regression: the same active grant cannot select plugin resources or another task.
+  it('admits a shared primary page and its own wire transport only', () => {
+    const channel = 'maker:mcp-apps:v1';
+    const open = { op: 'open-session', openId: 'attempt', context: {} };
+    expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task', open] })).not.toThrow();
+    expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task',
+      { op: 'message', viewId: 'page-view', message: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }] })).not.toThrow();
+    const readOnly = { ...capture(), authorize: (operation: string) => operation === 'history.read' };
+    const rpc = (method: string) => ({ channel, args: ['task',
+      { op: 'message', viewId: 'page-view', message: { jsonrpc: '2.0', id: 2, method } }] });
+    expect(() => assertSharedTaskInvoke(readOnly, rpc('ui/initialize'))).not.toThrow();
+    expect(() => assertSharedTaskInvoke(readOnly, rpc('tools/call'))).toThrow('PERMISSION_DENIED');
+    for (const args of [
+      ['other', open], ['task', { ...open, deviceId: 'other-host' }],
+      ['task', { op: 'open', clientId: 'legacy-card' }], ['task', { op: 'open-resource', source: { instanceId: 'plugin', viewId: 'editor' } }],
+      ['task', { op: 'mount-remote', document: {} }],
+    ]) expect(() => assertSharedTaskInvoke(capture(), { channel, args })).toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInvoke({ ...capture(), isCurrent: () => false }, { channel, args: ['task', open] }, undefined, 'result'))
+      .toThrow('PERMISSION_DENIED');
+  });
+
   it('allows shared task history and stopping the Agent, rejecting another task', () => {
     for (const channel of ['local-db:messages:list', 'maker:input:stop']) {
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task'] })).not.toThrow();

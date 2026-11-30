@@ -352,6 +352,8 @@ const directory = () => ({
   items: [row],
   loading: false,
   error: false,
+  errorMessage: "plugins.listLoadFailed",
+  retryable: true,
   isOnline: () => true,
   onRefresh: vi.fn(),
   onOpen: vi.fn(),
@@ -595,9 +597,10 @@ it("retains rows and a subdued warning for partial list failures", () => {
   const { container } = mount(PluginDirectoryView, {
     ...directory(),
     error: true,
+    errorMessage: "plugins.partialListUnavailable",
   });
   expect(container.textContent).toContain("Demo");
-  expect(container.textContent).toContain("plugins.listUnavailable");
+  expect(container.textContent).toContain("plugins.partialListUnavailable");
   expect(container.textContent).not.toContain("plugins.noPlugins");
   expect(
     container.querySelector('[data-testid="plugins.retryList"]'),

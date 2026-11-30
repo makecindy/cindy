@@ -43,6 +43,7 @@ export const VENDOR_KEY = 'cc-agent.sidebar.filter.vendor';
 export const GROUP_BY_KEY = 'cc-agent.sidebar.filter.groupBy';
 export const GROUP_DIALOGUE_KEY = 'cc-agent.sidebar.filter.groupDialogue';
 export const GROUP_AUTOMATION_KEY = 'cc-agent.sidebar.filter.groupAutomation';
+export const GROUP_PLUGIN_KEY = 'cc-agent.sidebar.filter.groupPlugin';
 export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
 export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
 export const DIALOGUE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.dialogueGroupCollapsed';
@@ -551,6 +552,24 @@ export function persistGroupAutomation(groupAutomation: boolean): void {
   }
 }
 
+/** 默认开启，与其它任务分组使用相同的显示偏好约定。 */
+export function loadGroupPlugin(): boolean {
+  try {
+    return safeStorage()?.getItem(GROUP_PLUGIN_KEY) !== 'false';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read groupPlugin:', err);
+    return true;
+  }
+}
+
+export function persistGroupPlugin(groupPlugin: boolean): void {
+  try {
+    safeStorage()?.setItem(GROUP_PLUGIN_KEY, String(groupPlugin));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist groupPlugin:', err);
+  }
+}
+
 const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideAutomations',
   inbox: 'cc-agent.sidebar.filter.inbox.hideAutomations',
@@ -595,9 +614,11 @@ export function sidebarContentFilterCount(filter: {
   lastActivity: FilterLastActivity;
   creators: FilterCreators;
   hideAutomations: boolean;
+  pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
 }): number {
   return Number(filter.projects !== 'all') + Number(filter.vendor !== 'all')
+    + Number((filter.pluginSources ?? 'all') !== 'all')
     + Number(filter.lastActivity !== 'all') + Number(filter.creators !== 'all')
     + (filter.hideAutomations ? 1 : 0) + (filter.hideTaskCreated ? 1 : 0);
 }

@@ -58,6 +58,9 @@ export interface HostSchedulerPorts extends TaskPorts {
   modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
+  prepareBoundTaskForSend?(sessionId: string, options: {
+    signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
+  }): Promise<void>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   /** Project scheduling is available only with the companion owner and model ports. */
@@ -210,13 +213,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return result;
           },
           readAutoReviewHistory: ports.readAutoReviewHistory,
-          async acquirePendingAgentSwitch(sessionId, signal, selection) {
+          async acquirePendingAgentSwitch(sessionId, signal, selection, scheduledModelOverride) {
             if (selection) {
               throw new Error('Bound scheduled model selection must be rejected before saving');
             }
             assertFireWritable();
             const release = await acquireSendToSessionLock(sessionId, undefined, () => 'scheduler:bound-send', signal);
             try {
+              assertFireWritable();
+              await ports.prepareBoundTaskForSend?.(sessionId, {
+                signal, modelOverride: scheduledModelOverride === true, assertCurrent: assertFireWritable,
+              });
               assertFireWritable();
               return release;
             } catch (error) {
@@ -269,6 +276,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         }, {
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
+          remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
           shouldApplyExclusiveProviderRerouteLive,
           createMessage: (...args) => {
             assertOwner();
