@@ -14,10 +14,14 @@
 import crypto, { webcrypto } from 'node:crypto';
 import http from 'node:http';
 import { WebSocket } from 'ws';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BrowserExtensionBridge, type BrowserExtensionRelayNotice } from '../bridge';
+import { UserBrowserBackend } from '../../mcp-integrations/browser-backend/user-browser-backend';
+import type { BrowserControlRequest } from '@cindy/browser-control-runtime';
 import {
   checkBrowserExtensionTarget,
   normalizeBrowserExtensionHost,
@@ -50,6 +54,109 @@ afterEach(async () => {
   await Promise.all(bridges.splice(0).map((b) => b.close()));
 });
 
+const TASK_OWNER = 'a'.repeat(32);
+
+// #11275: older extensions still connect and receive ordinary jobs, and losing
+// the new capability cannot turn a conditional close into a generic close.
+it('rejects task tab operations without the negotiated browser capability or host authority', async () => {
+  expect(() => validateBrowserExtensionJob('closeTaskTab', { tabId: 1, taskOwner: 'bad' })).toThrow(/task tab owner/);
+  expect(() => validateBrowserExtensionJob('closeTaskTab', { taskOwner: TASK_OWNER })).toThrow(/tab id/);
+  const { bridge, ready } = await fixture();
+  const old = await ready();
+  const legacyPayload = { browser: old.id, tabId: 1, taskOwner: TASK_OWNER };
+  expect(await bridge.act('closeTaskTab', legacyPayload, () => true)).toMatchObject({ ok: false });
+  expect(await bridge.act('closeTaskTab', legacyPayload)).toMatchObject({ ok: false, error: 'INVALID_ARGS' });
+  const modern = await ready({ taskTabs: true });
+  const pending = bridge.act('closeTaskTab', { ...legacyPayload, browser: modern.id }, () => true);
+  expect((await modern.request('/poll', undefined, { 'X-My-Browser-Task-Tabs': '0' })).job).toBeNull();
+  expect(await pending).toMatchObject({ ok: false, execution: 'not_executed' });
+});
+
+it('withdraws a delivered task close at authorization when another task starts using the tab', async () => {
+  const { bridge, ready } = await fixture();
+  const c = await ready({ taskTabs: true });
+  let owned = true;
+  const pending = bridge.act('closeTaskTab', { browser: c.id, tabId: 2, taskOwner: TASK_OWNER }, () => owned);
+  const { job } = await c.request('/poll');
+  expect(job.action).toBe('closeTaskTab');
+  expect((await c.request('/ack', { id: job.id })).ok).toBe(true);
+  owned = false;
+  expect(await c.request('/authorize', { id: job.id })).toMatchObject({ status: 409, execution: 'not_executed' });
+  expect(await pending).toMatchObject({ ok: false, error: 'TAB_CHANGED', execution: 'not_executed' });
+});
+
+// #11275 cross-repository protocol check. Real authenticated HTTP bridge and
+// production extension job handler, with Chrome APIs and time isolated.
+const pluginsCheckout = process.env.CINDY_OFFICIAL_PLUGINS_CHECKOUT;
+it.runIf(!!pluginsCheckout)('runs task tab ownership across the actual host and extension', async () => {
+  const { bridge, ready, url } = await fixture({ jobTimeout: 1500 });
+  const c = await ready({ taskTabs: true });
+  const extension = createRequire(import.meta.url)(
+    path.join(pluginsCheckout!, '.tests/fixtures/my-browser-runtime.mjs'),
+  ).harness(undefined, undefined, { timers: 'transport' });
+  const backend = new UserBrowserBackend({
+    getPageControl: () => ({ bridge, ghostId: 'my-browser', instanceId: 'fixture', pluginName: 'Cindy Chrome' }),
+    taskTabsEnabled: () => true,
+    logger: { info: vi.fn(), warn: vi.fn() },
+  });
+  let movedTab: number | undefined;
+  let deliveringTab: number | undefined;
+  extension.context.fetch = async (address: string, options: { body?: string }) => {
+    const route = new URL(address).pathname;
+    const reply = await c.request(route, options.body ? JSON.parse(options.body) : undefined);
+    if (route === '/authorize' && movedTab !== undefined && movedTab === deliveringTab) {
+      extension.move(movedTab, 1);
+    }
+    return { ok: reply.status === 200, json: async () => reply };
+  };
+  async function drive<T>(operation: Promise<T>): Promise<T> {
+    let settled = false;
+    const result = operation.finally(() => { settled = true; });
+    while (!settled) {
+      const { job } = await c.request('/poll');
+      if (!job) continue;
+      const ack = await c.request('/ack', { id: job.id });
+      if (!ack.ok) continue;
+      deliveringTab = job.payload.tabId;
+      const receipt = await extension.runJob(job, ack.policy, { base: url, session: 'fixture' });
+      await c.request('/result', { id: job.id, result: receipt });
+    }
+    return result;
+  }
+  async function open(label: string, sessionId?: string) {
+    const result = await drive(backend.call({
+      action: 'open', url: 'https://example.test/' + label, __mcpSessionId: sessionId,
+    } as BrowserControlRequest));
+    expect(result.ok).toBe(true);
+    const entry = [...extension.tabs.values()].find(tab => tab.url === 'https://example.test/' + label);
+    return { targetId: (result.data as { targetId: string }).targetId, tabId: entry.id as number };
+  }
+  const legacy = await open('legacy');
+  const first = await open('round-one', 'task-a');
+  await drive(backend.clearSessionMarks('task-a'));
+  const waiting = await open('waiting-for-login', 'task-a');
+  const handoff = await open('handoff', 'task-a');
+  const moved = await open('moved-at-close', 'task-a');
+  const other = await open('other-task', 'task-b');
+  const focus = await drive(backend.call({
+    action: 'focus', targetId: handoff.targetId, handoff: true, __mcpSessionId: 'task-a',
+  } as BrowserControlRequest));
+  expect(focus.ok).toBe(true);
+  await drive(backend.clearSessionMarks('task-a'));
+  extension.advance(11 * 60_000);
+  await extension.cleanup();
+  expect([...extension.tabs.keys()]).toEqual([1, 2, first.tabId, waiting.tabId, handoff.tabId, moved.tabId, other.tabId]);
+  expect(extension.tabs.has(legacy.tabId)).toBe(false);
+
+  movedTab = moved.tabId;
+  await drive(backend.closeTaskTabs('task-a'));
+  expect([...extension.tabs.keys()]).toEqual([1, 2, handoff.tabId, moved.tabId, other.tabId]);
+  expect(extension.tabs.get(moved.tabId).windowId).toBe(1);
+  extension.advance(11 * 60_000);
+  await extension.cleanup();
+  expect([...extension.tabs.keys()]).toEqual([1, 2, handoff.tabId, moved.tabId, other.tabId]);
+});
+
 async function credential() {
   const pair = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
     'sign',
@@ -75,6 +182,7 @@ interface ClientOptions {
   origin?: string;
   paired?: boolean;
   native?: boolean;
+  taskTabs?: boolean;
 }
 
 async function fixture(
@@ -115,6 +223,11 @@ async function fixture(
       'X-My-Browser-Version': WIRE,
       'X-My-Browser-Family': browser,
       'X-My-Browser-Key': key.publicKey,
+      ...(opts.taskTabs ? {
+        'X-My-Browser-Task-Tabs': '1',
+        'X-My-Browser-Boot': '11111111-1111-4111-8111-111111111111',
+        'X-My-Browser-Installed-Version': '0.4.72',
+      } : {}),
       ...(session ? { 'X-My-Browser-Session': session } : {}),
       ...extra,
     });
@@ -177,8 +290,8 @@ async function fixture(
     return { id, origin, extensionId, request, health, pair, signed, useSession, key };
   }
   /** 配对好的默认客户端:已 health、已 poll 一次(建立长轮询等待)。 */
-  async function ready() {
-    const c = await client({ paired: true });
+  async function ready(opts: ClientOptions = {}) {
+    const c = await client({ paired: true, ...opts });
     await c.health();
     await c.request('/poll');
     return c;
@@ -519,6 +632,23 @@ describe('bridge · 作业生命周期', () => {
     await c.request('/health', undefined, { 'X-My-Browser-Boot': '22222222-2222-2222-2222-222222222222' });
     expect(await pending).toMatchObject({ ok: false, error: 'BROWSER_RESTARTED', execution: 'not_executed' });
     expect((await c.request('/poll')).job ?? null).toBeNull();
+  });
+
+  // #11275: an accepted automatic close can lose ownership before the extension polls.
+  // Existing restart coverage cannot catch a handoff on the same live connection.
+  it('does not deliver a queued automatic close after ownership is withdrawn', async () => {
+    const { bridge, ready } = await fixture();
+    const c = await ready({ taskTabs: true });
+    const admitted = Promise.withResolvers<void>();
+    let owned = true;
+    const closing = bridge.act('closeTaskTab', { browser: c.id, tabId: 1, taskOwner: TASK_OWNER }, () => {
+      admitted.resolve();
+      return owned;
+    });
+    await admitted.promise;
+    owned = false;
+    expect((await c.request('/poll')).job ?? null).toBeNull();
+    expect(await closing).toMatchObject({ ok: false, error: 'TAB_CHANGED', execution: 'not_executed' });
   });
 
   // #9243: this used to run on an 80ms real deadline while /poll and /ack crossed a real socket, so a

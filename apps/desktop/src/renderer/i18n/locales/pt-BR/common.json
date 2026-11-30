@@ -6126,7 +6126,16 @@
         }
       },
       "browserBackend": {
-        "title": "Navegador usado na automação",
+        "autoCloseTaskTabs": {
+          "title": "Fechar automaticamente as novas abas ao concluir a tarefa",
+          "description": "Quando ativado, as abas abertas por esta tarefa fecham após um turno normal, ao arquivar ou ao excluir a tarefa. As abas de transferência e as suas permanecem abertas.",
+          "toggleAria": "Fechar automaticamente as novas abas ao concluir a tarefa",
+          "toast": {
+            "enabled": "Limpeza automática de abas da tarefa ativada",
+            "disabled": "Limpeza automática de abas da tarefa desativada",
+            "failed": "Não foi possível atualizar a limpeza de abas da tarefa"
+          }
+        },        "title": "Navegador usado na automação",
         "defaultTag": "Padrão",
         "resetToDefault": "Restaurar padrão",
         "toggleFailed": "Falha ao trocar o navegador usado",

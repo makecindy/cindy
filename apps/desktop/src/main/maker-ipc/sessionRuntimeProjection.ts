@@ -219,6 +219,7 @@ export interface SessionRuntimeCleanupPorts {
   /** The working-directory recovery's memory of the task (workingDirectoryRecovery.discard). */
   discardWorkingDirectoryRecovery(sessionId: string): void;
   clearDeferredCredentialSelection(sessionId: string): void;
+  closeTaskBrowserTabs?(sessionId: string): void;
   /** createSessionRuntimeProjection's broadcastSessionRuntimeProjection. */
   broadcastSessionRuntimeProjection(sessionId: string): Promise<void>;
   log: { debug(message: string, context?: Record<string, unknown>): void };
@@ -242,6 +243,7 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
     clearSessionProvider(sessionId);
     setSessionEffort(sessionId, null);
     setSessionFastMode(sessionId, false);
+    ports.closeTaskBrowserTabs?.(sessionId);
     void broadcastSessionRuntimeProjection(sessionId).catch((error) => {
       log.debug('session runtime cleanup projection failed', {
         sessionId,

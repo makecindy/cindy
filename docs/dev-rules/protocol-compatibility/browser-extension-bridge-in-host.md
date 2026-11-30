@@ -63,3 +63,22 @@ Origin；首帧校验 `{type: 'auth', clientId, session, ticket}` 后进入长�
 卸载后继续误判在线 35 秒。旧扩展无视 `ws-v1` 照常走 HTTP `/poll` 与 `/health`；新扩展在旧宿主
 （`capabilities` 不含 `ws-v1`）或 WS 握手/断连失败时自动回落到既有 HTTP 长轮询，不要求同步升级。
 实现见 `main/browser-extension/bridge.ts`，回归见 `bridge.test.ts`。
+
+任务标签收尾（#11275）在 v3 内增量协商，宿主设置默认关闭。只有带浏览器启动代次的扩展在 `/health` 声明
+`X-My-Browser-Task-Tabs: 1`，宿主才为任务的新建 `open` 发送一次性归属标识 `taskOwner`
+（32 位小写十六进制）。扩展登记成功后返回 `taskTabOwned: true`。标识不进入 Agent 工具结果，
+不授权操作既有页。显式交接时 `focus` 带同一标识，扩展保留交接状态直到标签关闭或浏览器会话结束。closeTaskTab 关闭失败时，扩展在用户接管、移窗或宿主不再授权（TAB_CHANGED）以及 Chrome 未确认关闭（TAB_CLOSE_FAILED）后释放任务归属并返回 released: true；交接页返回 handoff: true 并保留保护。宿主只在确认关闭、收到 released 或 handoff 时移除本地归属；断连、超时和未知结果保留记录，下个终态边界重试。
+
+仅宿主任务终态，或一轮正常结束且没有待处理输入、没有排队中的后续消息、没有运行中的 Goal 时，可派发 `closeTaskTab`。载荷为同一连接的 `browser`、`tabId` 和 `taskOwner`，不带 URL。
+宿主在 `/poll`、`/ack`、`/authorize` 复核能力和在途归属。扩展在最后一次 `tabs.get` 后马上核对
+标识、受管窗口、移窗及交接状态，然后才请求关闭。扩展从闲置清理排除所有已登记任务页，
+即使原宿主临时离线或扩展 service worker 重启。浏览器重启或扩展更新导致归属记录丢失时保留页面。
+普通标签沿用原闲置规则，Chrome 扩展 API 没有与窗口校验合为单个原生操作的条件删除接口。
+
+新宿主配旧扩展照常发送普通作业，缺少归属证据时不发条件关闭，也不退回无条件 `close`。
+新扩展配旧宿主或插件自带桥接时，普通 `open` 没有归属标识，照常使用原闲置回收。
+配对、端口、清单权限、签名线版本和跨设备通道沿用现有合同。
+
+联合回归使用真实宿主 HTTP 和扩展后台处理函数，Chrome API 和时间由夹具注入。将
+`CINDY_OFFICIAL_PLUGINS_CHECKOUT` 设为官方插件源码目录后，从客户端仓执行
+`pnpm --dir apps/desktop exec vitest run src/main/browser-extension/__tests__/bridge.test.ts`。

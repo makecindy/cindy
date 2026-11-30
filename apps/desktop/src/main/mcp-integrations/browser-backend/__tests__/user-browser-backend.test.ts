@@ -38,7 +38,7 @@ type Tab = {
 };
 
 function fakeControl(
-  options: { clients?: string[]; tabs?: Record<string, Tab[]>; version?: string } = {},
+  options: { clients?: string[]; tabs?: Record<string, Tab[]>; version?: string; boot?: string; taskTabs?: boolean } = {},
 ) {
   const clients = options.clients ?? ['client-aaaaaaaa'];
   const tabs = options.tabs ?? {
@@ -47,7 +47,7 @@ function fakeControl(
   const jobs: Array<[string, Record<string, unknown>]> = [];
   const responses = new Map<
     string,
-    (payload: Record<string, unknown>) => Record<string, unknown>
+    (payload: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>
   >();
   const bridge = {
     connectedClients: () =>
@@ -57,6 +57,8 @@ function fakeControl(
         version: options.version ?? '0.4.23',
         protocolVersion: '0.4.13',
         connected: true,
+        boot: options.boot,
+        taskTabs: options.taskTabs,
       })),
     status: async () => ({
       ok: true,
@@ -96,6 +98,7 @@ function backend(
   return new UserBrowserBackend({
     getPageControl: () => control,
     ...(resolveUploadRoots ? { resolveUploadRoots } : {}),
+    taskTabsEnabled: () => true,
     reconnectWaitMs: 0,
     logger: { info: vi.fn(), warn: vi.fn() },
   });
@@ -103,6 +106,249 @@ function backend(
 
 const call = (b: UserBrowserBackend, req: Record<string, unknown>) =>
   b.call(req as unknown as BrowserControlRequest);
+
+describe('UserBrowserBackend task tab cleanup', () => {
+  function setup() {
+    const tabs: Array<{ id: number; url: string; cindyWindow: boolean; taskOwner?: string }> = [{ id: 7, url: 'https://example.test/original', cindyWindow: false }];
+    const connection = { version: '0.4.68', boot: 'first', taskTabs: true, tabs: { 'client-aaaaaaaa': tabs } };
+    const fake = fakeControl(connection);
+    let next = 7;
+    fake.responses.set('open', ({ url, taskOwner }) => {
+      const tab = { id: ++next, url: String(url), cindyWindow: true, taskOwner: typeof taskOwner === 'string' ? taskOwner : undefined };
+      tabs.push(tab);
+      return { ok: true, tabId: tab.id, url: tab.url, taskTabOwned: Boolean(taskOwner) };
+    });
+    fake.responses.set('closeTaskTab', ({ tabId, taskOwner, release }) => {
+      if (release) return { ok: true, released: true };
+      const index = tabs.findIndex(tab => tab.id === tabId && tab.cindyWindow &&
+        'taskOwner' in tab && tab.taskOwner === taskOwner);
+      if (index < 0) return { ok: false, error: 'TAB_CHANGED' };
+      tabs.splice(index, 1);
+      return { ok: true };
+    });
+    const b = backend(fake.control);
+    async function open(sessionId: string) {
+      const result = await call(b, { action: 'open', __mcpSessionId: sessionId, url: 'https://example.test/new' });
+      expect(result.ok).toBe(true);
+      return (result.data as { targetId: string }).targetId;
+    }
+    return { ...fake, b, tabs, open, connection };
+  }
+
+  // #11275, unit: real backend calls through a browser fixture. The per-turn
+  // highlight tests never proved that a second round shares the first tab's ownership.
+  it('closes both rounds’ temporary tabs, preserving the handoff, user and other task tabs', async () => {
+    const { b, open, tabs } = setup();
+    await open('task');
+    await b.clearSessionMarks('task');
+    const handoff = await open('task');
+    await open('other-task');
+    const borrowed = await open('task');
+    await call(b, { action: 'focus', targetId: borrowed, __mcpSessionId: 'other-task' });
+    await call(b, { action: 'focus', targetId: handoff, handoff: true, __mcpSessionId: 'task' });
+    const login = await open('task');
+    await call(b, { action: 'focus', targetId: login, __mcpSessionId: 'task' });
+    await b.clearSessionMarks('task');
+    expect(tabs.map(tab => tab.id)).toEqual([7, 8, 9, 10, 11, 12]);
+    await b.closeTaskTabs('task');
+    expect(tabs.map(tab => tab.id)).toEqual([7, 9, 10, 11]);
+  });
+
+  it.each(['moved', 'browser restarted', 'extension downgraded', 'failed close'] as const)(
+    'keeps a task-created tab when %s',
+    async cause => {
+      const { b, open, tabs, connection, responses, jobs } = setup();
+      await open('task');
+      if (cause === 'moved') tabs[1].cindyWindow = false;
+      if (cause === 'browser restarted') connection.boot = 'second';
+      if (cause === 'extension downgraded') connection.taskTabs = false;
+      if (cause === 'failed close') responses.set('closeTaskTab', () => ({ ok: false }));
+      await b.closeTaskTabs('task');
+      expect(tabs.map(tab => tab.id)).toEqual([7, 8]);
+      expect(jobs.some(([action]) => action === 'close')).toBe(false);
+      expect(jobs.some(([action]) => action === 'closeTaskTab'))
+        .toBe(cause === 'moved' || cause === 'failed close');
+    },
+  );
+
+  it('opens normally with an older extension without claiming or later closing its tab', async () => {
+    const { b, open, tabs, jobs, connection } = setup();
+    connection.taskTabs = false;
+    await open('task');
+    await b.closeTaskTabs('task');
+    expect(tabs.map(tab => tab.id)).toEqual([7, 8]);
+    expect(jobs).toEqual([['open', { url: 'https://example.test/new', browser: 'client-aaaaaaaa' }]]);
+  });
+
+  it('does not claim a task tab when automatic cleanup is disabled', async () => {
+    const connection = { version: '0.4.68', boot: 'first', taskTabs: true };
+    const fake = fakeControl(connection);
+    fake.responses.set('open', ({ url }) => ({
+      ok: true, tabId: 8, url: String(url), taskTabOwned: false,
+    }));
+    const b = new UserBrowserBackend({
+      getPageControl: () => fake.control,
+      taskTabsEnabled: () => false,
+      reconnectWaitMs: 0,
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    const result = await call(b, {
+      action: 'open', __mcpSessionId: 'task', url: 'https://example.test/new',
+    });
+    expect(result.ok).toBe(true);
+    const openJob = fake.jobs.find(([action]) => action === 'open');
+    expect(openJob?.[1]).not.toHaveProperty('taskOwner');
+    await b.closeTaskTabs('task');
+    expect(fake.jobs.filter(([action]) => action === 'closeTaskTab')).toHaveLength(0);
+  });
+
+  it('keeps a task tab that a follow-up turn starts using while an open is still settling', async () => {
+    const { b, open, tabs, responses, jobs } = setup();
+    const firstTarget = await open('task');
+    const created = responses.get('open')!;
+    const receipt = Promise.withResolvers<Record<string, unknown>>();
+    const accepted = Promise.withResolvers<void>();
+    let openPayload: Record<string, unknown>;
+    responses.set('open', payload => {
+      openPayload = payload;
+      accepted.resolve();
+      return receipt.promise;
+    });
+    const pending = open('task');
+    await accepted.promise;
+    const cleanup = b.closeTaskTabs('task');
+    await call(b, { action: 'focus', targetId: firstTarget, __mcpSessionId: 'task' });
+    receipt.resolve(await created(openPayload!));
+    await Promise.all([pending, cleanup]);
+    expect(tabs.map(tab => tab.id)).toEqual([7, 8]);
+    expect(jobs.filter(([action]) => action === 'closeTaskTab').map(([, payload]) => payload.tabId))
+      .not.toContain(8);
+  });
+
+  it('retries a task tab whose close could not be confirmed', async () => {
+    const { b, open, tabs, responses, jobs } = setup();
+    await open('task');
+    const close = responses.get('closeTaskTab')!;
+    let attempts = 0;
+    responses.set('closeTaskTab', payload => {
+      attempts++;
+      return attempts === 1 ? { ok: false, error: 'BUSY' } : close(payload);
+    });
+    await b.closeTaskTabs('task');
+    expect(tabs.map(tab => tab.id)).toEqual([7, 8]);
+    await b.closeTaskTabs('task');
+    expect(tabs.map(tab => tab.id)).toEqual([7]);
+    expect(jobs.filter(([action]) => action === 'closeTaskTab')).toHaveLength(2);
+  });
+
+  it('releases unkept task ownership before disposing the backend', async () => {
+    const { b, open, tabs, jobs } = setup();
+    await open('task');
+    await b.dispose();
+    expect(tabs.map(tab => tab.id)).toEqual([7, 8]);
+    expect(jobs.some(([action, payload]) => action === 'closeTaskTab' && payload.release === true)).toBe(true);
+  });
+
+  it('drops host ownership when the extension releases a changed tab', async () => {
+    const { b, open, tabs, responses, jobs } = setup();
+    await open('task');
+    responses.set('closeTaskTab', () => ({ ok: false, error: 'TAB_CHANGED', released: true }));
+    await b.closeTaskTabs('task');
+    await b.closeTaskTabs('task');
+    expect(tabs.map(tab => tab.id)).toEqual([7, 8]);
+    expect(jobs.filter(([action]) => action === 'closeTaskTab')).toHaveLength(1);
+  });
+
+  it('keeps task ownership when tabs lists a new tab before open returns', async () => {
+    const { b, tabs, responses, jobs } = setup();
+    const accepted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<Record<string, unknown>>();
+    responses.set('open', payload => {
+      const tab = { id: 8, url: String(payload.url), cindyWindow: true, taskOwner: typeof payload.taskOwner === 'string' ? payload.taskOwner : undefined };
+      tabs.push(tab);
+      accepted.resolve();
+      return receipt.promise;
+    });
+    const pending = b.call({
+      action: 'open', __mcpSessionId: 'task', url: 'https://example.test/new',
+    } as never);
+    await accepted.promise;
+    await call(b, { action: 'tabs', __mcpSessionId: 'task' });
+    receipt.resolve({ ok: true, tabId: 8, url: 'https://example.test/new', taskTabOwned: true });
+    expect((await pending).ok).toBe(true);
+    await b.closeTaskTabs('task');
+    expect(tabs.map(tab => tab.id)).toEqual([7]);
+    expect(jobs.filter(([action]) => action === 'closeTaskTab').map(([, payload]) => payload.tabId))
+      .toContain(8);
+  });
+
+  it('keeps a task tab first used by another task while open is pending', async () => {
+    const { b, tabs, responses, jobs } = setup();
+    const accepted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<Record<string, unknown>>();
+    responses.set('open', payload => {
+      tabs.push({ id: 8, url: String(payload.url), cindyWindow: true, taskOwner: typeof payload.taskOwner === 'string' ? payload.taskOwner : undefined });
+      accepted.resolve();
+      return receipt.promise;
+    });
+    const pending = b.call({
+      action: 'open', __mcpSessionId: 'task-a', url: 'https://example.test/new',
+    } as never);
+    await accepted.promise;
+    const listed = await call(b, { action: 'tabs', __mcpSessionId: 'task-b' });
+    const target = (listed.data as { tabs: Array<{ targetId: string; url?: string }> }).tabs
+      .find(tab => tab.url === 'https://example.test/new')?.targetId;
+    expect(target).toBeTruthy();
+    await call(b, { action: 'focus', targetId: target!, __mcpSessionId: 'task-b' });
+    receipt.resolve({ ok: true, tabId: 8, url: 'https://example.test/new', taskTabOwned: true });
+    expect((await pending).ok).toBe(true);
+    await b.closeTaskTabs('task-a');
+    expect(tabs.map(tab => tab.id)).toEqual([7, 8]);
+    expect(jobs.filter(([action]) => action === 'closeTaskTab')).toHaveLength(0);
+  });
+
+  it('aborts cleanup when a follow-up input arrives while an open is settling', async () => {
+    const { b, open, tabs, responses, jobs } = setup();
+    await open('task');
+    const created = responses.get('open')!;
+    const receipt = Promise.withResolvers<Record<string, unknown>>();
+    const accepted = Promise.withResolvers<void>();
+    let openPayload: Record<string, unknown>;
+    responses.set('open', payload => {
+      openPayload = payload;
+      accepted.resolve();
+      return receipt.promise;
+    });
+    let allowed = true;
+    const pending = open('task');
+    await accepted.promise;
+    const cleanup = b.closeTaskTabs('task', () => allowed);
+    allowed = false;
+    receipt.resolve(await created(openPayload!));
+    await Promise.all([pending, cleanup]);
+    expect(tabs.map(tab => tab.id)).toEqual([7, 8, 9]);
+    expect(jobs.filter(([action]) => action === 'closeTaskTab')).toHaveLength(0);
+  });
+
+  it('drains an open already in flight when the task ends', async () => {
+    const { b, open, tabs, responses } = setup();
+    const created = responses.get('open')!;
+    const receipt = Promise.withResolvers<Record<string, unknown>>();
+    const accepted = Promise.withResolvers<void>();
+    let openPayload: Record<string, unknown>;
+    responses.set('open', payload => {
+      openPayload = payload;
+      accepted.resolve();
+      return receipt.promise;
+    });
+    const pending = open('task');
+    await accepted.promise;
+    const cleanup = b.closeTaskTabs('task');
+    receipt.resolve(await created(openPayload!));
+    await Promise.all([pending, cleanup]);
+    expect(tabs.map(tab => tab.id)).toEqual([7]);
+  });
+});
 
 describe('UserBrowserBackend · 就绪与连接', () => {
   // Actual absence and temporarily unavailable selection must not share the old-plugin advice.

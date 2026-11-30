@@ -35,6 +35,7 @@ export const BROWSER_EXTENSION_INTERACT_ACTIONS = [
   'scroll',
   'focus',
   'close',
+  'closeTaskTab',
   'upload',
   'evaluate',
   'clickCoords',
@@ -44,7 +45,8 @@ export const BROWSER_EXTENSION_INTERACT_ACTIONS = [
   'cdp',
 ] as const;
 /** Actions that address no page: listing tabs, and checking or granting the on-demand debugger. */
-const UNADDRESSED_ACTIONS: readonly unknown[] = ['tabs', 'debuggerAccess', 'unmark'];
+// closeTaskTab is addressed by tab id and an opaque ownership token, without a URL.
+const UNADDRESSED_ACTIONS: readonly unknown[] = ['tabs', 'debuggerAccess', 'unmark', 'closeTaskTab'];
 /** Any attribute may be extracted, as in Cindy's own browser (2026-10-30); only the name is checked. */
 const EXTRACT_ATTRIBUTE_NAME = /^[A-Za-z_:][-A-Za-z0-9_:.]{0,99}$/;
 
@@ -161,12 +163,13 @@ export interface BrowserExtensionJobPayload {
   submit?: boolean;
   /** Tab addressed by id (from tabs / open); the extension resolves the tab's current URL itself. */
   tabId?: number;
+  taskOwner?: string;
   [key: string]: unknown;
 }
 
 const TAB_ADDRESSED_ACTIONS = [
   'focus', 'close', 'screenshot', 'console', 'requests', 'responseBody',
-  'evaluate', 'clickCoords', 'drag', 'dialog', 'resize', 'wait', 'pdf', 'cdp', 'unmark',
+  'evaluate', 'clickCoords', 'drag', 'dialog', 'resize', 'wait', 'pdf', 'cdp', 'unmark', 'closeTaskTab',
 ];
 
 /** 与扩展侧同判据:对齐专用浏览器后新增动作的参数。 */
@@ -178,6 +181,12 @@ function validateParityPayload(action: string, payload: BrowserExtensionJobPaylo
     throw new Error('Invalid tab id.');
   if (TAB_ADDRESSED_ACTIONS.includes(action) && payload.tabId == null)
     throw new Error('This action needs the tab id from tabs or open.');
+  if (action === 'closeTaskTab' || payload.taskOwner !== undefined) {
+    if (!['open', 'focus', 'closeTaskTab'].includes(action) ||
+        typeof payload.taskOwner !== 'string' || !/^[a-f0-9]{32}$/.test(payload.taskOwner)) {
+      throw new Error('Invalid task tab owner.');
+    }
+  }
   if (
     action === 'clickCoords' &&
     !payload.ref &&

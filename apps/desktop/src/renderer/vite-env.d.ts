@@ -5987,6 +5987,7 @@ interface ElectronAPI {
       systemDefault: 'external' | 'rsb-webview' | 'user-browser';
       isOverride: boolean;
       useRealProfile: boolean;
+      autoCloseTaskTabs: boolean;
     }>;
     setKind: (kind: 'external' | 'rsb-webview' | 'user-browser') => Promise<{
       ok: true;
@@ -5996,6 +5997,7 @@ interface ElectronAPI {
     getHealth: () => Promise<BrowserBackendHealth>;
     recover: () => Promise<BrowserBackendRecoveryResult>;
     setUseRealProfile: (enabled: boolean) => Promise<{ ok: true; enabled: boolean }>;
+    setAutoCloseTaskTabs: (enabled: boolean) => Promise<{ ok: true; enabled: boolean }>;
     probeSourceRead: () => Promise<BrowserBackendSourceReadAccess>;
     openExtensionStore?: () => Promise<
       import('../shared/browserBackend').BrowserExtensionStoreOpenResult

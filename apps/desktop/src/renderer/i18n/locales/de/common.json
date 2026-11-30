@@ -6068,7 +6068,16 @@
         }
       },
       "browserBackend": {
-        "title": "Zielbrowser für die Automatisierung",
+        "autoCloseTaskTabs": {
+          "title": "Neue Tabs nach Aufgabenende automatisch schließen",
+          "description": "Wenn aktiviert, werden von dieser Aufgabe geöffnete Tabs nach einem normalen Turn, beim Archivieren oder Löschen geschlossen. Übergabe-Tabs und eigene Tabs bleiben offen.",
+          "toggleAria": "Neue Tabs nach Aufgabenende automatisch schließen",
+          "toast": {
+            "enabled": "Automatisches Schließen von Aufgaben-Tabs aktiviert",
+            "disabled": "Automatisches Schließen von Aufgaben-Tabs deaktiviert",
+            "failed": "Einstellung zum Schließen von Aufgaben-Tabs konnte nicht aktualisiert werden"
+          }
+        },        "title": "Zielbrowser für die Automatisierung",
         "defaultTag": "Standard",
         "resetToDefault": "Auf Standard zurücksetzen",
         "toggleFailed": "Zielbrowser konnte nicht gewechselt werden",

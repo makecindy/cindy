@@ -20,6 +20,7 @@ import {
   hasRestoredCodexQuota,
   readLocalSubscriptionTaskUsageLimit,
   acquirePendingAgentSwitchForDirectSend,
+  closeBrowserTabsForEndedGoal,
   isSessionInTurn,
   ensureGoalInputReady,
   isGoalInputBlocked,
@@ -92,6 +93,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
     beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
     onUndispatchedUserTurn: deps.onUndispatchedUserTurn,
     emitStatus: deps.broadcastStatus,
+    onGoalEnded: closeBrowserTabsForEndedGoal,
     onGoalStopped: (sessionId, atMs) => { void touchSessionActivityInDb(sessionId, atMs); },
     onGoalUserDispatched: (sessionId, atMs) => { void touchSessionActivityInDb(sessionId, atMs); },
     // 护栏默认从 goal-settings-store 读(系统默认 + 用户 override,规则 20);新建 goal

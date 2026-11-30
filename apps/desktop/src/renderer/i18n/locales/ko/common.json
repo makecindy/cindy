@@ -6025,7 +6025,16 @@
         }
       },
       "browserBackend": {
-        "title": "자동화 브라우저 대상",
+        "autoCloseTaskTabs": {
+          "title": "작업 종료 시 새 탭 자동 정리",
+          "description": "사용하면 일반 턴 종료, 작업 보관 또는 삭제 시 이 작업이 연 탭을 닫습니다. 인계 탭과 기존 탭은 열린 상태로 유지됩니다.",
+          "toggleAria": "작업 종료 시 새 탭 자동 정리",
+          "toast": {
+            "enabled": "작업 탭 자동 정리를 켰습니다",
+            "disabled": "작업 탭 자동 정리를 껐습니다",
+            "failed": "작업 탭 정리 설정을 업데이트하지 못했습니다"
+          }
+        },        "title": "자동화 브라우저 대상",
         "defaultTag": "기본",
         "resetToDefault": "기본값으로 재설정",
         "toggleFailed": "브라우저 대상 전환에 실패했습니다",

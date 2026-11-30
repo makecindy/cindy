@@ -1799,6 +1799,23 @@ describe('recipe on-use maintenance', () => {
 describe('browser · backend capability gating (user browser via extension)', () => {
   const caps = () => ({ evaluate: false, screenshot: false, network: false, upload: false, dialog: false, console: false, pdf: false, focus: false, close: false, trustedInput: false });
 
+  // #11275, unit: the public MCP schema must pass a handoff through to the
+  // backend. Existing focus tests did not exercise this additional field.
+  it.each(['user-browser', 'external', 'rsb-webview'] as const)('routes explicit handoff in %s', async backend => {
+    const h = await makeHarness({ getBackendKind: () => backend });
+    try {
+      const args = { action: 'focus', targetId: 't1', handoff: true };
+      const result = await h.client.callTool({ name: 'call_tool', arguments: { name: 'browser', args } });
+      if (backend === 'user-browser') {
+        expect(result.isError).toBeFalsy();
+        expect(h.calls).toEqual([args]);
+      } else {
+        expect(result.isError).toBe(true);
+        expect(h.calls).toEqual([]);
+      }
+    } finally { await h.cleanup(); }
+  });
+
   it.each([
     { action: 'screenshot', targetId: 't1' },
     { action: 'requests', targetId: 't1' },

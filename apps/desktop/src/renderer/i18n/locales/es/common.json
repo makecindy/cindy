@@ -6126,7 +6126,16 @@
         }
       },
       "browserBackend": {
-        "title": "Destino del navegador de automatización",
+        "autoCloseTaskTabs": {
+          "title": "Cerrar automáticamente las pestañas nuevas al terminar la tarea",
+          "description": "Si se activa, las pestañas abiertas por esta tarea se cierran tras un turno normal, al archivar o al eliminar la tarea. Las pestañas de traspaso y las tuyas permanecen abiertas.",
+          "toggleAria": "Cerrar automáticamente las pestañas nuevas al terminar la tarea",
+          "toast": {
+            "enabled": "Limpieza automática de pestañas de la tarea activada",
+            "disabled": "Limpieza automática de pestañas de la tarea desactivada",
+            "failed": "No se pudo actualizar la limpieza de pestañas de la tarea"
+          }
+        },        "title": "Destino del navegador de automatización",
         "defaultTag": "Predeterminado",
         "resetToDefault": "Restaurar predeterminados",
         "toggleFailed": "No se pudo cambiar el destino del navegador",

@@ -33,7 +33,7 @@ const runtime = createBrowserRuntime({ tempDir: () => app.getPath('temp'), setti
   recipes: { ...loader, ...writer }, secretIo: genericOAuthSecretIo,
   createEmbeddedBackend: createDesktopEmbeddedBackend,
 });
-export const { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind } = runtime;
+export const { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, closeUserBrowserTabsForEndedTask, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind } = runtime;
 let registered = false;
 export function registerBrowserBackendIpc() {
   if (registered) return;
@@ -42,6 +42,7 @@ export function registerBrowserBackendIpc() {
   ipcMain.handle('browser-backend:get-state', handlers.getState);
   ipcMain.handle('browser-backend:set-kind', handlers.setKind);
   ipcMain.handle('browser-backend:set-use-real-profile', handlers.setUseRealProfile);
+  ipcMain.handle('browser-backend:set-auto-close-task-tabs', handlers.setAutoCloseTaskTabs);
   ipcMain.handle('browser-backend:reset', handlers.reset);
   ipcMain.handle('browser-backend:get-health', handlers.getHealth);
   ipcMain.handle('browser-backend:recover', handlers.recover);

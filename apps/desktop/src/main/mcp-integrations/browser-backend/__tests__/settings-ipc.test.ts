@@ -15,9 +15,11 @@ function buildHandlers() {
       systemDefault: 'external' as const,
       isOverride: true,
       useRealProfile: false,
+      autoCloseTaskTabs: false,
     })),
     setKind: vi.fn(async (kind: 'external' | 'rsb-webview' | 'user-browser') => kind),
     setUseRealProfile: vi.fn(async (enabled: boolean) => enabled),
+    setAutoCloseTaskTabs: vi.fn((enabled: boolean) => enabled),
     reset: vi.fn(async () => 'external' as const),
     getHealth: vi.fn(async () => ({
       active: 'rsb-webview' as const,
@@ -54,6 +56,9 @@ describe('browser backend Settings IPC handlers', () => {
     await expect(handlers.setUseRealProfile(untrusted, { enabled: true })).rejects.toThrow(
       /untrusted renderer/,
     );
+    expect(() => handlers.setAutoCloseTaskTabs(untrusted, { enabled: true })).toThrow(
+      /untrusted renderer/,
+    );
     await expect(handlers.reset(untrusted)).rejects.toThrow(/untrusted renderer/);
     expect(() => handlers.getHealth(untrusted)).toThrow(/untrusted renderer/);
     expect(() => handlers.recover(untrusted)).toThrow(/untrusted renderer/);
@@ -62,6 +67,7 @@ describe('browser backend Settings IPC handlers', () => {
     expect(deps.getState).not.toHaveBeenCalled();
     expect(deps.setKind).not.toHaveBeenCalled();
     expect(deps.setUseRealProfile).not.toHaveBeenCalled();
+    expect(deps.setAutoCloseTaskTabs).not.toHaveBeenCalled();
     expect(deps.reset).not.toHaveBeenCalled();
     expect(deps.getHealth).not.toHaveBeenCalled();
     expect(deps.recover).not.toHaveBeenCalled();
@@ -76,6 +82,7 @@ describe('browser backend Settings IPC handlers', () => {
       systemDefault: 'external',
       isOverride: true,
       useRealProfile: false,
+      autoCloseTaskTabs: false,
     });
     await expect(handlers.setKind(trustedEvent, { kind: 'external' })).resolves.toEqual({
       ok: true,
@@ -93,6 +100,11 @@ describe('browser backend Settings IPC handlers', () => {
       enabled: true,
     });
     expect(deps.setUseRealProfile).toHaveBeenCalledWith(true);
+    expect(handlers.setAutoCloseTaskTabs(trustedEvent, { enabled: true })).toEqual({
+      ok: true,
+      enabled: true,
+    });
+    expect(deps.setAutoCloseTaskTabs).toHaveBeenCalledWith(true);
     expect(handlers.probeSourceRead(trustedEvent)).toEqual({ readable: true });
     expect(deps.probeSourceRead).toHaveBeenCalledTimes(1);
 

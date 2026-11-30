@@ -105,6 +105,7 @@ import { setSessionRestoreObserver } from '../localDb/sessionRestoreRetention.js
 import { queueSessionWorktreeRecycle } from '../worktree/recycleQueue';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization.js';
 import { configureTaskArchiveRuntime, isTaskBusyForArchive } from '../task-management/service.js';
+import { createSessionRuntimeCleanup } from '../maker-ipc/sessionRuntimeProjection.js';
 
 function setSessionsStatusInDb(
   sessionIds: string[],
@@ -536,7 +537,17 @@ describe('setSessionsStatusInDb', () => {
         },
       ];
     });
-    h.runtimeCleanup.mockImplementationOnce(() => order.push('runtime-cleanup'));
+    // #11275, unit: after a real archive command commits, the production
+    // runtime cleanup forwards the exact task to the browser before unlocking.
+    const closeTaskBrowserTabs = vi.fn(() => order.push('runtime-cleanup'));
+    setSessionRuntimeCleanup(createSessionRuntimeCleanup({
+      closeTaskBrowserTabs,
+      cancelPendingRemoteStart: vi.fn(),
+      discardWorkingDirectoryRecovery: vi.fn(),
+      clearDeferredCredentialSelection: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      log: { debug: vi.fn() },
+    }));
     h.withSendToSessionLock.mockImplementationOnce(async (_sessionId, task) => {
       const result = await task();
       order.push('lock-released');
@@ -549,7 +560,7 @@ describe('setSessionsStatusInDb', () => {
     });
 
     expect(order).toEqual(['status-commit', 'runtime-cleanup', 'lock-released']);
-    expect(h.runtimeCleanup).toHaveBeenCalledWith('s1');
+    expect(closeTaskBrowserTabs).toHaveBeenCalledExactlyOnceWith('s1');
   });
 
   it('rechecks current status before closing a session from a delayed archive task', async () => {

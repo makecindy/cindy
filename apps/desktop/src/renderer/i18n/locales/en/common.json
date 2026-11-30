@@ -6068,7 +6068,16 @@
         }
       },
       "browserBackend": {
-        "title": "Automation browser target",
+        "autoCloseTaskTabs": {
+          "title": "Close task tabs automatically when a turn ends",
+          "description": "When enabled, tabs opened by this task close after a normal turn, when the task is archived, or when it is deleted. Handoff tabs and your own tabs stay open.",
+          "toggleAria": "Close task tabs automatically when a turn ends",
+          "toast": {
+            "enabled": "Task tab cleanup enabled",
+            "disabled": "Task tab cleanup disabled",
+            "failed": "Could not update task tab cleanup"
+          }
+        },        "title": "Automation browser target",
         "defaultTag": "Default",
         "resetToDefault": "Reset to default",
         "toggleFailed": "Failed to switch browser target",

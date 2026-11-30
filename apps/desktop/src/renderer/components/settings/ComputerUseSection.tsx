@@ -462,6 +462,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       return {
         active: state?.active ?? 'external',
         useRealProfile: state?.useRealProfile === true,
+        autoCloseTaskTabs: state?.autoCloseTaskTabs === true,
       };
     }, []),
   );
@@ -484,6 +485,30 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       setBackendConfig((current) => (current ? { ...current, useRealProfile: enabled } : current));
     },
     [setBackendConfig],
+  );
+  const autoCloseTaskTabs = backendConfig?.autoCloseTaskTabs ?? false;
+  const [autoCloseTaskTabsPending, setAutoCloseTaskTabsPending] = useState(false);
+  const handleToggleAutoCloseTaskTabs = useCallback(
+    async (enabled: boolean) => {
+      if (autoCloseTaskTabsPending) return;
+      setAutoCloseTaskTabsPending(true);
+      try {
+        const result = await window.electronAPI.browserBackend.setAutoCloseTaskTabs(enabled);
+        setBackendConfig((current) =>
+          current ? { ...current, autoCloseTaskTabs: result.enabled } : current,
+        );
+        const key = result.enabled
+          ? 'settings.computerUse.browserBackend.autoCloseTaskTabs.toast.enabled'
+          : 'settings.computerUse.browserBackend.autoCloseTaskTabs.toast.disabled';
+        toast.success(t(key));
+      } catch (error) {
+        log.error('browserBackend.setAutoCloseTaskTabs failed', error);
+        toast.error(t('settings.computerUse.browserBackend.autoCloseTaskTabs.toast.failed'));
+      } finally {
+        setAutoCloseTaskTabsPending(false);
+      }
+    },
+    [autoCloseTaskTabsPending, setBackendConfig, t],
   );
   const navigate = useNavigate();
   const installedGhosts = useInstalledGhosts();
@@ -1608,6 +1633,9 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
               userBrowserPluginSupportsControl={userBrowserPlugin?.manifest.browserExtension?.pageControl === true}
               userBrowserSetupBusy={userBrowserSetupBusy}
               onSetUpUserBrowser={() => void handleSetUpUserBrowser()}
+              autoCloseTaskTabs={autoCloseTaskTabs}
+              autoCloseTaskTabsPending={autoCloseTaskTabsPending}
+              onToggleAutoCloseTaskTabs={(next) => void handleToggleAutoCloseTaskTabs(next)}
             />
           ) : null}
           {/* 拷贝登录文件只对独立浏览器有用,其它浏览器下一律隐藏;要删除拷贝时切回独立浏览器再关。 */}

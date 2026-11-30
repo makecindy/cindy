@@ -7143,6 +7143,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       systemDefault: 'external' | 'rsb-webview' | 'user-browser';
       isOverride: boolean;
       useRealProfile: boolean;
+      autoCloseTaskTabs: boolean;
     }> => ipcRenderer.invoke('browser-backend:get-state'),
     /** Swap the active backend AND persist as user override. */
     setKind: (kind: 'external' | 'rsb-webview' | 'user-browser'): Promise<unknown> =>
@@ -7158,6 +7159,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** Consent to copy system Chrome/Edge/Brave logins into the agent browser. */
     setUseRealProfile: (enabled: boolean): Promise<unknown> =>
       ipcRenderer.invoke('browser-backend:set-use-real-profile', { enabled }),
+    /** Close tabs opened by this task after a normal turn or task end. */
+    setAutoCloseTaskTabs: (enabled: boolean): Promise<{ ok: true; enabled: boolean }> =>
+      ipcRenderer.invoke('browser-backend:set-auto-close-task-tabs', { enabled }),
     /** Open-only FDA probe. Returns `{ readable }` — never paths or cookie bytes. */
     probeSourceRead: (): Promise<{ readable: boolean }> =>
       ipcRenderer.invoke('browser-backend:probe-source-read'),
