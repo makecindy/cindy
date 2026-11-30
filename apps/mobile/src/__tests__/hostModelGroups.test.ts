@@ -155,11 +155,11 @@ describe('the host computer\'s model groups over device-link', () => {
   it('sends the existing-task bind request and requires the host acknowledgment', async () => {
     const maker = { bindModelGroupSession: vi.fn(async () => ({ deferred: true })) };
     await expect(stageHostSessionModelGroup(maker, 'task', 'daily', {
-      effort: 'high', location: { agentDeviceId: null },
+      effort: 'high', fastMode: false, location: { agentDeviceId: null },
     })).resolves.toBe(true);
     expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'task', selection: { type: 'route', id: 'daily' },
-      deferSelection: { effort: 'high', location: { agentDeviceId: null } },
+      deferSelection: { effort: 'high', fastMode: false, location: { agentDeviceId: null } },
     });
   });
 

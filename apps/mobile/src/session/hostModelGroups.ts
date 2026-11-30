@@ -516,7 +516,7 @@ export async function stageHostSessionModelGroup(
       selection: { type: 'route', id: groupId },
       deferSelection: {
         ...(options?.effort ? { effort: options.effort } : {}),
-        ...(options?.fastMode ? { fastMode: options.fastMode } : {}),
+        ...(options?.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
         ...(options?.location ? { location: { agentDeviceId: options.location.agentDeviceId } } : {}),
       },
     });

@@ -64,7 +64,7 @@ export function sanitizeModelGroupDeferredChoice(raw: unknown): ModelGroupDeferr
   const agentDeviceId = rawDeviceId === null ? null : modelGroupAgentDeviceId(rawDeviceId);
   return {
     ...(typeof effort === 'string' && /^[a-z]{1,32}$/.test(effort) ? { effort } : {}),
-    ...(fastMode === true || fastMode === 'ultrafast' ? { fastMode } : {}),
+    ...(typeof fastMode === 'boolean' || fastMode === 'ultrafast' ? { fastMode } : {}),
     ...(rawDeviceId === null || agentDeviceId ? { location: { agentDeviceId } } : {}),
   };
 }

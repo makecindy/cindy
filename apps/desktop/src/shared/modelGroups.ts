@@ -48,7 +48,7 @@ export const MODEL_GROUPS_REMOTE_CHANNELS = [
   MODEL_GROUPS_IPC.ROUTE_NOTE,
 ] as const;
 
-export type ModelGroupDeferredChoice = { effort?: string; fastMode?: true | 'ultrafast'; location?: { agentDeviceId: string | null } };
+export type ModelGroupDeferredChoice = { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
 
 export interface ModelGroupBindSessionRequest {
   sessionId: string;

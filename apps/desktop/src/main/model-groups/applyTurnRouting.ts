@@ -198,7 +198,7 @@ export async function runModelGroupBeforeSend(
         context: {
           effort: deferred.options.effort ?? (keepTaskEffort ? current.effort ?? undefined : undefined),
           ...(keepTaskEffort ? { taskEffort: true } : {}),
-          fastMode: deferred.options.fastMode,
+          fastMode: deferred.options.fastMode || undefined,
           ...(options.hasImages ? { hasImages: true } : {}),
         },
       });
@@ -207,13 +207,14 @@ export async function runModelGroupBeforeSend(
         throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route has no available model');
       }
       const target = { ...resolved.route, agentDeviceId: resolved.route.agentDeviceId ?? null };
+      const targetFastMode = deferred.options.fastMode === false ? false : target.fastMode;
       decisionId = resolved.decisionId;
       const currentAccountId = current.providerId ? ports.readTaskAccount?.(sessionId, current.providerId) : undefined;
       const pickedKey = modelGroupCandidateKey(resolved.route);
       if (targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
           (target.accountId ?? null) === (currentAccountId ?? null) &&
           (!target.effort || target.effort === current.effort) &&
-          (!target.fastMode || target.fastMode === current.fastMode)) {
+          (targetFastMode === undefined || targetFastMode === current.fastMode)) {
         await ports.commitUnchangedDeferredChoice?.(sessionId, {
           expected: stored.raw, binding: { selection: deferred.selection, pickedKey },
         });
@@ -246,9 +247,10 @@ export async function runModelGroupBeforeSend(
     let committedModel = decision.target.model;
     let committedProviderId = decision.target.providerId;
     let switched = false;
+    const selectedFastMode = deferred?.options.fastMode === false ? false : decision.target.fastMode;
     const nextFastMode = decision.target.agentKind === 'acp'
       ? false
-      : (decision.target.fastMode ?? row.fastMode ?? false);
+      : (selectedFastMode ?? row.fastMode ?? false);
 
     const useCrossPath = decision.crossEngine || decision.crossLocation || decision.crossAccount === true || decision.requiresHandoffForWindow === true;
     const modelChoiceCommit = deferred && stored ? {
@@ -301,7 +303,7 @@ export async function runModelGroupBeforeSend(
           model: decision.target.model,
           providerId: decision.target.providerId,
           effort: decision.target.effort,
-          fastMode: decision.target.agentKind === 'acp' ? false : decision.target.fastMode,
+          fastMode: decision.target.agentKind === 'acp' ? false : selectedFastMode,
           skipBootstrap: !options.bootstrapAfterSwitch,
           cause: decision.cause,
           ...localRoute,
@@ -321,7 +323,7 @@ export async function runModelGroupBeforeSend(
         model: decision.target.model,
         providerId: decision.target.providerId,
         effort: decision.target.effort,
-        fastMode: decision.target.agentKind === 'acp' ? false : decision.target.fastMode,
+        fastMode: decision.target.agentKind === 'acp' ? false : selectedFastMode,
         skipBootstrap: !options.bootstrapAfterSwitch,
         cause: decision.cause,
         ...localRoute,

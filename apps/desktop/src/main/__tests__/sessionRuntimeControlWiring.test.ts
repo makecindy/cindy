@@ -790,7 +790,7 @@ describe('session runtime control wiring', () => {
     );
     expect(setModel).toContain("allowFixedEffortPlaceholder: internalOptions.source === 'user'");
     expect(axisValidation).toBeLessThan(setModel.indexOf('applyRuntimeSetModelChange({'));
-    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch)'));
+    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'));
   });
 
   it('reconciles deferred route axes before the pending gate can wake input', () => {
@@ -834,7 +834,7 @@ describe('session runtime control wiring', () => {
     const patchEffort = setModel.indexOf('patch.effort = atomicSelection.effort;', applyAxes);
     const patchFast = setModel.indexOf('patch.fastMode = atomicSelection.fastMode;', patchEffort);
     const persistSelection = setModel.indexOf(
-      'await persistSessionFields(sessionId, patch);',
+      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
       patchFast,
     );
     const normalWakeGuard = setModel.indexOf(
@@ -867,7 +867,7 @@ describe('session runtime control wiring', () => {
     const setModel = setModelSource();
     expect(setModel).toContain('persistRenamedSessionModel: true');
     const persistGate = setModel.indexOf('internalOptions.persistRenamedSessionModel === true');
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch);', persistGate);
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit', persistGate);
     expect(persistGate).toBeGreaterThan(-1);
     expect(persist).toBeGreaterThan(persistGate);
   });
@@ -998,7 +998,7 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('resolveModelSwitchContextTokens(runtimeStatus, liveContextTokens)');
     expect(modelSwitchGateInputSource).toContain("typeof runtimeStatus.contextTokens === 'number'");
     expect(modelSwitchGateInputSource).toContain('runtimeStatus.contextTokens >= 0');
-    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch);');
+    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const projectFinalWindow = setModel.indexOf(
       '// commitRebuild first projects zero usage against the still-authoritative',
     );
@@ -1597,7 +1597,7 @@ describe('session runtime control wiring', () => {
       'rehydratedColdPiRuntime = liveSessionBeforeRouteChange;',
       rehydrate,
     );
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch);');
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const persistenceFailure = setModel.indexOf('catch (persistenceError)', persist);
     const persistenceRethrow = setModel.indexOf('throw persistenceError;', persistenceFailure);
     const rollback = setModel.slice(

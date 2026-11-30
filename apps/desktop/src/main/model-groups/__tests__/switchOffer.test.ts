@@ -428,12 +428,12 @@ describe('model group session bindings', () => {
   // Unit, restart regression: existing matching tests keep the in-memory target.
   // Go through the real bind, stored projection, resolver and send-time application
   // with a new switch registry. Disable the previewed source before reopening.
-  it.each(['route-last', 'manual-last'] as const)('keeps the last explicit choice (%s)', async (last) => {
+  it.each(['route-last', 'manual-last', 'route-fast-off'] as const)('keeps the last explicit choice (%s)', async (last) => {
     const sessionId = 'restart-choice';
     const selection = { type: 'route' as const, id: 'r' };
     const a = { agentKind: 'pi', providerId: 'a', model: 'model-a' } as const;
     const b = { agentKind: 'pi', providerId: 'b', model: 'model-b', agentDeviceId: 'computer-b' } as const;
-    const currentRow = { ...a, source: 'desktop', agentDeviceId: null };
+    const currentRow = { ...a, source: 'desktop', agentDeviceId: null, fastMode: last === 'route-fast-off' };
     let bExcluded = false;
     const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const,
       candidates: [{ ...b, ...(bExcluded ? { off: true } : {}) }, a] }] });
@@ -470,7 +470,7 @@ describe('model group session bindings', () => {
     expect(selected).toMatchObject({ outcome: 'routed', route: b, supportsDeferredSessionSelection: true });
     const readConfig = vi.spyOn(modelGroupStore, 'readModelGroupsConfigForSelected').mockImplementation(config);
     try {
-      await expect(handlers.bindSession({ sessionId, selection, deferSelection: {} })).resolves.toEqual({ deferred: true });
+      await expect(handlers.bindSession({ sessionId, selection, deferSelection: last === 'route-fast-off' ? { fastMode: false } : {} })).resolves.toEqual({ deferred: true });
     } finally {
       readConfig.mockRestore();
     }
@@ -517,7 +517,12 @@ describe('model group session bindings', () => {
     expect(await projection()).toMatchObject({ routeName: 'Route', selection, pendingSwitch: true });
     expect(reloaded.get(sessionId)).toBeUndefined();
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
-    const applySameEngineRoute = vi.fn(async () => ({}));
+    const applySameEngineRoute = vi.fn<Parameters<typeof runModelGroupBeforeSend>[0]['applySameEngineRoute']>(
+      async ({ modelChoiceCommit }) => {
+        if (modelChoiceCommit) store.land(sessionId, modelChoiceCommit);
+        return {};
+      },
+    );
     await runModelGroupBeforeSend({
       readSession: async () => currentRow,
       readDeferredChoice: store.read,
@@ -539,7 +544,12 @@ describe('model group session bindings', () => {
     expect(bound).toMatchObject({ selection, pickedKey: modelGroupCandidateKey(a) });
     expect(await store.read(sessionId)).toBeNull();
     expect(performCrossSwitch).not.toHaveBeenCalled();
-    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    if (last === 'route-fast-off') {
+      // #14225: the same model with Fast enabled must apply an explicit off choice.
+      expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fastMode: false }));
+    } else {
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+    }
   });
 
   it('keeps only the newest records', () => {

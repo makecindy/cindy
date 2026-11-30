@@ -13861,7 +13861,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // the ordinary send transaction. Restore under this send lock before
       // reading metadata or dispatching; busy inputs defer to the queued path.
       await scheduledModelScope.restore(targetSessionId);
-      let deferredRouteUntilIdle = deferredBeforeSendUntilIdle;
+      const savedChoice = await modelChoiceStore.read(targetSessionId);
+      let deferredRouteUntilIdle = deferredBeforeSendUntilIdle
+        || savedChoice?.choice.kind === 'manual' || savedChoice?.choice.kind === 'route';
       try {
         await reconcileBotModelRoute(targetSessionId, true);
       } catch (error) {

@@ -534,7 +534,7 @@ export interface MobileMakerTransport {
     sessionId: string;
     selection: { type: 'route'; id: string };
     route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string };
-    deferSelection?: { effort?: string; fastMode?: true | 'ultrafast'; location?: { agentDeviceId: string | null } };
+    deferSelection?: { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
   }): Promise<unknown>;
   /** 解除该任务的智能路由持续托管绑定(保留当前模型)；旧电脑没有该 channel 时返回 { unbound: false }。 */
   unbindModelGroupSession(sessionId: string): Promise<{ unbound: boolean }>;

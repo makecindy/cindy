@@ -718,8 +718,10 @@ export function createPendingAgentSwitchRegistry(
       assertCurrent();
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
-      if (intent?.rememberRemoteSelection && !intent.persistedModelChoice) {
-        intent.persistedModelChoice = await persistence.write(sessionId, { kind: 'manual', intent });
+      if (intent?.rememberRemoteSelection) {
+        intent.persistedModelChoice = await persistence.write(
+          sessionId, { kind: 'manual', intent }, intent.persistedModelChoice,
+        );
       } else if (current?.persistedModelChoice) {
         const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
         if (!cleared && expectedRevision !== undefined) return null;
