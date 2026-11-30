@@ -87,6 +87,9 @@ import { ApiError } from '@/lib/httpClient';
 describe('useForkAtMessage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    requestFork.mockReset();
+    confirm.mockReset();
+    confirmThree.mockReset();
     localStorage.clear();
     forkAtMessage.mockResolvedValue({ id: 'forked-session' });
     getSessionDeviceId.mockReturnValue(undefined);
@@ -98,6 +101,35 @@ describe('useForkAtMessage', () => {
   // Lost replies previously left callers with only a failure toast and an unsafe
   // second fork. These unit cases mount the real hook and observe creation IDs,
   // explicit selection, navigation and stale-result rejection.
+  // Review 6108147671: unit, real action hook. A terminal receipt followed by
+  // cancel/reopen was absent from the pending/unknown navigation cases.
+  it.each(['failed', 'not-sent'])('forgets %s before cancel so the anchor can fork again', async state => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockResolvedValueOnce({ state }).mockResolvedValueOnce({ state: 'complete', session: { id: 'fresh' } });
+    const first = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await first.result.current(); });
+    const initial = requestFork.mock.calls[0]![0];
+    expect(localStorage.length).toBe(0);
+    first.unmount();
+    const reopened = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await reopened.result.current(); });
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(initial.requestId);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/fresh');
+  });
+  it('drops a failed handoff selection on cancel and returns to ordinary native fork', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockResolvedValueOnce({ state: 'failed' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'native' } });
+    confirmThree.mockResolvedValueOnce('tertiary').mockResolvedValueOnce('cancel');
+    const target = { agentKind: 'pi', model: 'chosen', providerId: null, agentDeviceId: null };
+    confirm.mockImplementation(async options => { options.content?.props.onChange(target); return true; });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[1]![0].target).toEqual(target);
+    expect(requestFork.mock.calls[2]![0].target).toBeUndefined();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/native');
+  });
   it('finds a pending fork with the same request and navigates once', async () => {
     getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
     requestFork.mockResolvedValueOnce({ state: 'pending' })
@@ -168,7 +200,20 @@ describe('useForkAtMessage', () => {
     const reopened = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
     await act(async () => { await reopened.result.current(); });
     expect(requestFork.mock.calls[1]![0].requestId).toBe(initial.requestId);
+    expect(requestFork.mock.calls[1]![0].action).toBe('status');
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/found-after-reopen');
+  });
+  it('keeps a saved uncertain request when the task computer no longer supports v1', async () => {
+    getForkCapabilities.mockResolvedValueOnce({ forkRequestVersion: 1 }).mockResolvedValueOnce({});
+    requestFork.mockResolvedValueOnce({ state: 'unknown' });
+    const first = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await first.result.current(); });
+    first.unmount();
+    const reopened = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await reopened.result.current(); });
+    expect(forkAtMessage).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(1);
+    expect(toastError).toHaveBeenCalledWith('chat.forkRecovery.update');
   });
 
   it('forks when the target history message is stable', async () => {

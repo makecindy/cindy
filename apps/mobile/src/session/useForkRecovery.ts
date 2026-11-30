@@ -4,11 +4,14 @@ import { randomUUID } from 'expo-crypto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useTranslation } from 'react-i18next';
-import type { ForkRequest, ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
+import { recoverForkRequest, type ForkRequest, type ForkTarget, type ForkOutcome } from '@cindy/maker-shared/fork-request';
+import { remoteAgentErrorCode } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import type { MobileMessageDraft } from './MessageRenderer';
 import { formatRemoteError } from '@/device-link/remoteStatus';
+import { inputProjectionErrorI18nKey } from './inputProjectionError';
+import { remoteActionErrorI18nKey } from './agentErrorI18n';
 
 /** UI state only. Host receipts own creation and deduplication across lost responses. */
 export function useForkRecovery(input: {
@@ -42,14 +45,19 @@ export function useForkRecovery(input: {
       pickedTarget.current = undefined;
       captured.setPickerOpen(true);
     };
-    const recover = (pending: boolean, supported: boolean, failed = false) => {
+    const forget = async (finished: ForkRequest) => {
       if (!isCurrent()) return;
-      const targetFailure = !pending && request.current?.value.target;
-      Alert.alert(t(pending ? 'session.forkRecovery.pendingTitle' : targetFailure ? 'session.forkRecovery.choose' : 'session.forkRecovery.unavailableTitle'),
-        t(pending ? 'session.forkRecovery.pendingDescription' : targetFailure ? 'session.forkRecovery.handoffDescription' : 'session.forkRecovery.unavailableDescription'), [
+      if (JSON.parse(await AsyncStorage.getItem(storageKey) ?? 'null')?.requestId === finished.requestId) await AsyncStorage.removeItem(storageKey);
+      if (!isCurrent()) return;
+      if (request.current?.value.requestId === finished.requestId) request.current = undefined;
+    };
+    const recover = (pending: boolean, supported: boolean, failedTarget?: ForkTarget, historyUnavailable = true) => {
+      if (!isCurrent()) return;
+      Alert.alert(t(pending ? 'session.forkRecovery.pendingTitle' : failedTarget || !historyUnavailable ? 'session.forkRecovery.choose' : 'session.forkRecovery.unavailableTitle'),
+        t(pending ? 'session.forkRecovery.pendingDescription' : failedTarget ? 'session.forkRecovery.handoffDescription' : historyUnavailable ? 'session.forkRecovery.unavailableDescription' : 'session.screen.createFailedDefault'), [
           { text: t('session.screen.forkCancel'), style: 'cancel' },
-          { text: t(pending && !failed ? 'session.forkRecovery.check' : 'session.forkRecovery.retry'),
-            onPress: () => { if (isCurrent()) void run(clientId, draft, undefined, pending && !failed); } },
+          { text: t(pending ? 'session.forkRecovery.check' : 'session.forkRecovery.retry'),
+            onPress: () => { if (isCurrent()) void run(clientId, draft, failedTarget, pending); } },
           { text: t(supported ? 'session.forkRecovery.choose' : 'session.forkRecovery.update'),
             onPress: supported ? choose : () => captured.onError(t('session.forkRecovery.update')) },
         ]);
@@ -62,12 +70,17 @@ export function useForkRecovery(input: {
       }
       if (!isCurrent()) return;
       if (caps.forkRequestVersion !== 1) {
-        if (target || checkOnly) { captured.onError(t('session.forkRecovery.update')); return; }
+        const saved = await AsyncStorage.getItem(storageKey);
+        if (!isCurrent()) return;
+        if (target || checkOnly || saved || request.current?.scope === captured.scope) { captured.onError(t('session.forkRecovery.update')); return; }
         try {
           const session = await captured.maker.fork(captured.sessionId, clientId);
           if (isCurrent()) captured.onComplete(session, draft);
         }
-        catch { recover(false, false); }
+        catch (error) {
+          if (!remoteAgentErrorCode(formatRemoteError(error))) throw error;
+          recover(false, false);
+        }
         return;
       }
       if (!request.current || request.current.scope !== captured.scope
@@ -87,30 +100,35 @@ export function useForkRecovery(input: {
         if (!isCurrent()) return;
         request.current = { scope: captured.scope, value };
       }
-      const value = { ...request.current.value, action: checkOnly ? 'status' as const : 'create' as const };
-      let receipt;
-      try { receipt = await captured.maker.requestFork(value); }
-      catch (error) {
-        if (!isCurrent()) return;
-        // A transport error does not prove whether creation ran. One read can
-        // find its commit; if that read is unavailable, keep the same request ID.
-        try { receipt = await captured.maker.requestFork({ ...value, action: 'status' }); }
-        catch { recover(true, caps.historyHandoff === true); return; }
-        if (receipt.state === 'failed' || receipt.state === 'not-sent') {
-          recover(false, caps.historyHandoff === true, true); return;
-        }
-      }
+      const value = { ...request.current.value, action: checkOnly ? 'status' as const : request.current.value.action };
+      const receipt = await recoverForkRequest(value, async attempt => {
+        if (!isCurrent()) throw new Error('[PRECONDITION_FAILED] Fork source changed');
+        return captured.maker.requestFork(attempt);
+      });
       if (!isCurrent()) return;
       if (receipt.state === 'complete' && receipt.session) {
-        try {
-          if (JSON.parse(await AsyncStorage.getItem(storageKey) ?? 'null')?.requestId === value.requestId) await AsyncStorage.removeItem(storageKey);
-        } catch { /* The host commit is authoritative; a retained ID remains safe to query. */ }
-        if (!isCurrent()) return;
-        request.current = undefined;
         captured.onComplete(receipt.session, draft, receipt.outcome);
-      } else recover(true, caps.historyHandoff === true, receipt.state === 'failed' || receipt.state === 'not-sent');
+        try {
+          await forget(value);
+        } catch { /* The host commit is authoritative; a retained ID remains safe to query. */ }
+      } else if (receipt.state === 'failed' || receipt.state === 'not-sent') {
+        await forget(value);
+        if (!isCurrent()) return;
+        if (receipt.failure && !value.target && !remoteAgentErrorCode(formatRemoteError(receipt.failure))) throw receipt.failure;
+        recover(false, caps.historyHandoff === true, value.target, Boolean(receipt.failure));
+      } else {
+        const pending = { ...value, action: 'status' as const };
+        await AsyncStorage.setItem(storageKey, JSON.stringify(pending));
+        if (!isCurrent()) return;
+        request.current = { scope: captured.scope, value: pending };
+        recover(true, caps.historyHandoff === true);
+      }
     } catch (error) {
-      if (isCurrent()) captured.onError(formatRemoteError(error));
+      if (isCurrent()) {
+        const message = formatRemoteError(error);
+        const key = inputProjectionErrorI18nKey(message) ?? remoteActionErrorI18nKey(message);
+        captured.onError(key ? t(key) : message);
+      }
     } finally {
       if (active.current === captured.scope) active.current = null;
       if (isCurrent()) captured.onBusy(null);

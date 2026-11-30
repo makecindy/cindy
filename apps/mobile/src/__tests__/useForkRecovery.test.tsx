@@ -14,6 +14,7 @@ vi.mock('react-native', () => ({ Alert: { alert } }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (error: unknown) => String(error) }));
+vi.mock('@/i18n', () => ({ i18n: { exists: () => true, t: (key: string) => key } }));
 
 const capabilities = vi.fn();
 const requestFork = vi.fn();
@@ -40,6 +41,60 @@ describe('phone fork recovery', () => {
     storage.clear();
     capabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
   });
+  // Review 6108147671: real hook + persisted requests, unit tier. Existing
+  // lost-reply cases never returned a definite failure then reopened/retried.
+  // Minimal input: one terminal receipt, cancel, then fork the same anchor.
+  it.each(['failed', 'not-sent'])('forgets a confirmed %s request before cancellation and starts fresh', async state => {
+    requestFork.mockResolvedValueOnce({ state }).mockResolvedValueOnce({ state: 'complete', session: { id: 'fresh' } });
+    const first = renderHook(() => useForkRecovery(input()));
+    await act(async () => first.result.current.run('anchor'));
+    const initial = requestFork.mock.calls[0]![0];
+    expect(storage.size).toBe(0);
+    first.unmount(); // Dismissing the alert must not retain the failed ID.
+    const reopened = renderHook(() => useForkRecovery(input()));
+    await act(async () => reopened.result.current.run('anchor'));
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(initial.requestId);
+    expect(complete).toHaveBeenCalledWith({ id: 'fresh' }, undefined, undefined);
+  });
+  // Real legacy/v1 action errors must preserve localized diagnostics, not
+  // mislabel a never-run/unsupported task as an offline-history recovery.
+  it.each([false, true])('shows business errors without a recovery alert (v1=%s)', async modern => {
+    capabilities.mockResolvedValue(modern ? { forkRequestVersion: 1, historyHandoff: true } : {});
+    const error = new Error('[SOURCE_NEVER_RAN] task has never run');
+    (modern ? requestFork : legacyFork).mockRejectedValueOnce(error);
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor'));
+    expect(onError).toHaveBeenCalledWith(error.toString());
+    expect(alert).not.toHaveBeenCalled();
+    expect(requestFork).toHaveBeenCalledTimes(modern ? 1 : 0);
+  });
+  it('preserves localized input-projection errors on a legacy host', async () => {
+    capabilities.mockResolvedValue({});
+    const { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } = await import('@cindy/maker-shared/agent-input-projection');
+    legacyFork.mockRejectedValueOnce(new Error(CODEX_RESUME_NOT_READY_WIRE_MESSAGE));
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor'));
+    expect(onError).toHaveBeenCalledWith('message.queue.codexResumeNotReady');
+    expect(alert).not.toHaveBeenCalled();
+  });
+  it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'INVALID_PARAMS'])('does not query after an explicit %s rejection', async code => {
+    const error = new Error(`[${code}] rejected`);
+    requestFork.mockRejectedValue(error);
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor'));
+    expect(requestFork).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(error.toString());
+    expect(alert).not.toHaveBeenCalled();
+  });
+  it('keeps an uncertain request but shows a denied lookup instead of inviting repeated queries', async () => {
+    requestFork.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] lost reply'))
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] status denied'));
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor'));
+    expect(storage.size).toBe(1);
+    expect(onError).toHaveBeenCalledWith('Error: [PERMISSION_DENIED] status denied');
+    expect(alert).not.toHaveBeenCalled();
+  });
   it('finds a lost reply through status with the same request ID', async () => {
     requestFork.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ state: 'complete', session: { id: 'child' }, outcome: 'native' });
     const { result } = renderHook(() => useForkRecovery(input()));
@@ -50,7 +105,7 @@ describe('phone fork recovery', () => {
     expect(legacyFork).not.toHaveBeenCalled();
   });
   it('shows a direct provider picker after an offline native history, then confirms the handoff', async () => {
-    requestFork.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ state: 'failed' })
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
       .mockResolvedValueOnce({ state: 'complete', session: { id: 'handoff' }, outcome: 'history-handoff' });
     const { result } = renderHook(() => useForkRecovery(input()));
     await act(async () => result.current.run('anchor'));
@@ -58,12 +113,28 @@ describe('phone fork recovery', () => {
     expect(picker).toHaveBeenCalledWith(true);
     const target = { agentKind: 'pi' as const, model: 'chosen', providerId: 'provider', agentDeviceId: null };
     act(() => { expect(result.current.pick(target)).toBe(true); });
-    expect(requestFork).toHaveBeenCalledTimes(2);
+    expect(requestFork).toHaveBeenCalledTimes(1);
     act(() => result.current.pickerClosed());
     await press('session.forkRecovery.continue');
-    expect(requestFork.mock.calls[2]![0].target).toEqual(target);
-    expect(requestFork.mock.calls[2]![0].requestId).not.toBe(requestFork.mock.calls[0]![0].requestId);
+    expect(requestFork.mock.calls[1]![0].target).toEqual(target);
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(requestFork.mock.calls[0]![0].requestId);
     expect(complete).toHaveBeenCalledWith({ id: 'handoff' }, undefined, 'history-handoff');
+  });
+  it('returns to a native fork after cancelling a definitively failed handoff', async () => {
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] target refused'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'native' }, outcome: 'native' });
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor'));
+    await press('session.forkRecovery.choose');
+    const target = { agentKind: 'pi' as const, model: 'chosen', providerId: null, agentDeviceId: null };
+    act(() => { result.current.pick(target); result.current.pickerClosed(); });
+    await press('session.forkRecovery.continue');
+    expect(storage.size).toBe(0);
+    await act(async () => result.current.run('anchor'));
+    expect(requestFork.mock.calls[1]![0].target).toEqual(target);
+    expect(requestFork.mock.calls[2]![0].target).toBeUndefined();
+    expect(complete).toHaveBeenCalledExactlyOnceWith({ id: 'native' }, undefined, 'native');
   });
   it('checks an unknown result without replaying the native write', async () => {
     requestFork.mockResolvedValueOnce({ state: 'unknown' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'found' }, outcome: 'native' });
@@ -82,11 +153,24 @@ describe('phone fork recovery', () => {
     const reopened = renderHook(() => useForkRecovery(input()));
     await act(async () => reopened.result.current.run('anchor'));
     expect(requestFork.mock.calls[1]![0].requestId).toBe(initial.requestId);
+    expect(requestFork.mock.calls[1]![0].action).toBe('status');
     expect(complete).toHaveBeenCalledExactlyOnceWith({ id: 'found' }, undefined, undefined);
+  });
+  it('does not replace an uncertain v1 request with a legacy native fork after a host downgrade', async () => {
+    capabilities.mockResolvedValueOnce({ forkRequestVersion: 1 }).mockResolvedValueOnce({});
+    requestFork.mockResolvedValueOnce({ state: 'unknown' });
+    const first = renderHook(() => useForkRecovery(input()));
+    await act(async () => first.result.current.run('anchor'));
+    first.unmount();
+    const reopened = renderHook(() => useForkRecovery(input()));
+    await act(async () => reopened.result.current.run('anchor'));
+    expect(legacyFork).not.toHaveBeenCalled();
+    expect(storage.size).toBe(1);
+    expect(onError).toHaveBeenCalledWith('session.forkRecovery.update');
   });
   it('keeps old-host choices explicit and never sends an ignored target', async () => {
     capabilities.mockRejectedValue(new Error('[INVALID_PARAMS] old host'));
-    legacyFork.mockRejectedValueOnce(new Error('offline'));
+    legacyFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'));
     const { result } = renderHook(() => useForkRecovery(input()));
     await act(async () => result.current.run('anchor'));
     await press('session.forkRecovery.update');

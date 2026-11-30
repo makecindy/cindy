@@ -14,7 +14,7 @@ import type {
   WorkspaceKind,
 } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
-import type { ForkRequest, ForkReceipt } from '@cindy/maker-shared/fork-request';
+import { recoverForkRequest, type ForkRequest, type ForkReceipt, type ForkClientReceipt } from '@cindy/maker-shared/fork-request';
 import { extractIpcError } from '@/utils/ipcError';
 // device-link 透明对等:fork / rewind 按 sessionId 来源路由(本机 → 本地 maker,
 // 远程 device-link 会话 → 隧道)。makerApiFor 是 channel 映射的唯一来源(手机版同此契约)。
@@ -367,25 +367,14 @@ export async function getForkCapabilities(sourceSessionId: string): Promise<{ fo
   }
 }
 
-export async function requestFork(request: ForkRequest): Promise<ForkReceipt<Session>> {
-  let result: ForkReceipt<Session>;
-  try {
-    result = await wrap(makerApiFor(request.sourceSessionId).fork(request)) as ForkReceipt<Session>;
-  } catch (error) {
-    if (request.action === 'status') throw error;
-    try {
-      const receipt = await requestFork({ ...request, action: 'status' });
-      if (receipt.state === 'failed' || receipt.state === 'not-sent') throw error;
-      return receipt;
-    } catch (lookupError) {
-      if (lookupError === error) throw error;
-      return { state: 'unknown' };
+export async function requestFork(request: ForkRequest): Promise<ForkClientReceipt<Session>> {
+  return recoverForkRequest(request, async value => {
+    const result = await wrap(makerApiFor(value.sourceSessionId).fork(value)) as ForkReceipt<Session>;
+    if (!result || !['not-sent', 'pending', 'unknown', 'failed', 'complete'].includes(result.state)) {
+      throw new ApiError('UNSUPPORTED_CAPABILITY', 0, 'Update Cindy on the task computer to recover this fork');
     }
-  }
-  if (!result || !['not-sent', 'pending', 'unknown', 'failed', 'complete'].includes(result.state)) {
-    throw new ApiError('UNSUPPORTED_CAPABILITY', 0, 'Update Cindy on the task computer to recover this fork');
-  }
-  return result;
+    return result;
+  });
 }
 
 export async function forkStripEncrypted(sourceSessionId: string): Promise<Session> {

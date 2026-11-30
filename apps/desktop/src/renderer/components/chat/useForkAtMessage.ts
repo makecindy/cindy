@@ -32,6 +32,7 @@ import {
 import { createLogger } from '@/lib/logger';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { remoteAgentErrorCode } from '@cindy/device-link';
+import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 
 const log = createLogger('useForkAtMessage');
@@ -108,6 +109,11 @@ export function useForkAtMessage({
       localStorage.setItem(storageKey, JSON.stringify(next));
       request.current = next;
     };
+    const forget = (finished: ForkRequest) => {
+      if (!current()) return;
+      if (JSON.parse(localStorage.getItem(storageKey) ?? 'null')?.requestId === finished.requestId) localStorage.removeItem(storageKey);
+      if (request.current?.requestId === finished.requestId) request.current = undefined;
+    };
     if (navigationMode === 'sidebar-embedded') {
       log.info('message fork ignored by embedded sidebar view', { sessionId, messageClientId });
       return;
@@ -161,27 +167,36 @@ export function useForkAtMessage({
         }
         if (!request.current) remember({ version: 1, action: 'create', requestId: createForkRequestId(), sourceSessionId: sessionId, messageClientId });
         while (current()) {
+          const attempt = request.current!;
+          let confirmedFailure = false;
           try {
-            const receipt = await requestFork(request.current!);
+            const receipt = await requestFork(attempt);
             if (!current()) return;
             if (receipt.state === 'complete' && receipt.session) {
               newSession = receipt.session; outcome = receipt.outcome;
               completedRequest = request.current;
               break;
             }
-            const choice = await confirmThree({ title: t('chat.forkRecovery.pendingTitle'),
-              description: t('chat.forkRecovery.pendingDescription'),
-              confirmText: t(receipt.state === 'failed' || receipt.state === 'not-sent' ? 'chat.forkRecovery.retry' : 'chat.forkRecovery.check'),
+            const failed = receipt.state === 'failed' || receipt.state === 'not-sent';
+            if (failed) {
+              confirmedFailure = true;
+              forget(attempt);
+              if (receipt.failure) throw receipt.failure;
+            } else remember({ ...attempt, action: 'status' });
+            const choice = await confirmThree({ title: t(failed ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.pendingTitle'),
+              description: t(failed ? 'chat.userMessage.forkErrors.generic' : 'chat.forkRecovery.pendingDescription'),
+              confirmText: t(failed ? 'chat.forkRecovery.retry' : 'chat.forkRecovery.check'),
               tertiaryText: capabilities.historyHandoff ? t('chat.forkRecovery.choose') : t('chat.forkRecovery.update'),
               cancelText: t('chat.messageActionBar.forkCancel') });
             if (!current() || choice === 'cancel') return;
             if (choice === 'tertiary') {
               if (!capabilities.historyHandoff || !await chooseTarget()) return;
-            } else request.current = { ...request.current!, action: receipt.state === 'failed' || receipt.state === 'not-sent' ? 'create' : 'status' };
+            } else remember(failed ? { ...attempt, requestId: createForkRequestId(), action: 'create' } : { ...attempt, action: 'status' });
           } catch (error) {
             if (!current()) return;
-            const targetFailure = Boolean(request.current?.target);
-            if (!targetFailure && !remoteAgentErrorCode(error instanceof Error ? error.message : String(error))) throw error;
+            if (attempt.action === 'status') throw error;
+            const targetFailure = confirmedFailure && Boolean(attempt.target);
+            if (!targetFailure && !remoteAgentErrorCode(formatRemoteError(error))) throw error;
             const choice = await confirmThree({ title: t(targetFailure ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.unavailableTitle'),
               description: t(targetFailure ? 'settings.ghosts.modelPicker.unavailable' : 'chat.forkRecovery.unavailableDescription'), confirmText: t('chat.forkRecovery.retry'),
               tertiaryText: capabilities.historyHandoff ? t('chat.forkRecovery.choose') : t('chat.forkRecovery.update'),
@@ -190,13 +205,19 @@ export function useForkAtMessage({
             if (choice === 'tertiary') {
               if (!capabilities.historyHandoff) { toast.error(t('chat.forkRecovery.update')); return; }
               if (!await chooseTarget()) return;
-            } else request.current = { ...request.current!, action: 'create' };
+            } else remember({ ...attempt, requestId: request.current ? attempt.requestId : createForkRequestId(), action: 'create' });
           }
         }
       } else {
+        // A downgraded host cannot recover a prior v1 write. Never turn its
+        // saved pending/selected-target request into a fresh legacy native fork.
+        if (request.current || localStorage.getItem(storageKey)) {
+          toast.error(t('chat.forkRecovery.update'));
+          return;
+        }
         try { newSession = await forkAtMessage(sessionId, messageClientId); }
         catch (error) {
-          if (remoteAgentErrorCode(error instanceof Error ? error.message : String(error))) {
+          if (remoteAgentErrorCode(formatRemoteError(error))) {
             if (current()) toast.error(t('chat.forkRecovery.update'));
             return;
           }
@@ -242,7 +263,7 @@ export function useForkAtMessage({
       if (!current()) return;
       const code = err instanceof ApiError ? err.code : 'UNKNOWN';
       const detail = err instanceof Error ? err.message : String(err);
-      const remoteCode = remoteAgentErrorCode(detail);
+      const remoteCode = remoteAgentErrorCode(formatRemoteError(err));
       const msg =
         remoteCode
           ? t(`chat.remoteError.${remoteCode}`, { defaultValue: t('chat.userMessage.forkErrors.generic') })
