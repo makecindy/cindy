@@ -123,16 +123,21 @@ export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
 
 /**
  * After an in-place plugin update commits, clear activity on the previous ownership key
- * whenever the binding identity changed (e.g. an unverified custom Git install rotated
- * approval.revision, or switched between unverified 5-tuple and verified 6-tuple).
+ * whenever the update archived old state to a dedicated archive instance or changed the
+ * binding identity (e.g. an unverified custom Git install rotated approval.revision, or
+ * switched between unverified 5-tuple and verified 6-tuple).
  * Verified same-source updates keep the exact same key and preserve active pages.
  */
 export async function clearStalePluginPageActivityOnKeyChange(
-  previous: { pluginId: string; sourceKey: string | undefined },
+  previous: { pluginId: string; sourceKey: string | undefined; archivedPluginId?: string },
   next: { pluginId: string; sourceKey: string | undefined },
   cleaner: ((pluginId: string, sourceKey: string) => Promise<void>) | null | undefined,
 ): Promise<boolean> {
   if (!previous.sourceKey || !cleaner) return false;
+  if (previous.archivedPluginId) {
+    await cleaner(previous.archivedPluginId, previous.sourceKey);
+    return true;
+  }
   if (previous.pluginId === next.pluginId && previous.sourceKey === next.sourceKey) return false;
   await cleaner(previous.pluginId, previous.sourceKey);
   return true;
