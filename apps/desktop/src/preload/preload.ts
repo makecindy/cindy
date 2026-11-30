@@ -282,6 +282,7 @@ import {
   type SidebarSettingsSnapshot,
 } from '../shared/sidebarSettings';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush';
+import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import type { VoiceInputSyncErrorResult } from '../shared/voiceInputData';
 import type { UtilityTextFailure } from '../shared/utilityTextResult';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
@@ -1226,6 +1227,8 @@ const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
 const remoteReads = createRemoteReadBridge(ipcRenderer);
 contextBridge.exposeInMainWorld('electronAPI', {
+  /** Same opaque owner key as owners/<scope>; never persist the raw account id in renderer preferences. */
+  workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   hostConnection: {
     client: 'desktop',
     onStateChanged: (callback: (state: HostConnectionState) => void): (() => void) => {
@@ -2799,10 +2802,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       verificationUrl?: string;
       expiresIn?: number;
       interval?: number;
+      runId?: number;
       error?: string;
     }> => ipcRenderer.invoke('feishuBot:registration-begin', { service }),
-    registrationCancel: (): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('feishuBot:registration-cancel'),
+    registrationCancel: (runId?: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke(
+        'feishuBot:registration-cancel',
+        runId === undefined ? undefined : { runId },
+      ),
     onStatusChange: fanOutFeishuBotStatusChange,
     onConflict: fanOutFeishuBotConflict,
     onRegistrationStatus: fanOutFeishuBotRegistrationStatus,
@@ -3013,6 +3020,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
       payload: import('../shared/botImConnection').BotImAdoptPersonalBotInput,
     ): Promise<import('../shared/botImConnection').BotImConnectionAddResult> =>
       ipcRenderer.invoke('botImConnection:adopt', payload),
+    feishuRegistrationBegin: (payload: {
+      botId: string;
+      service: 'feishu' | 'lark';
+    }): Promise<import('../shared/botImConnection').BotImFeishuRegistrationBeginResult> =>
+      ipcRenderer.invoke('botImConnection:feishu-registration-begin', payload),
+    feishuRegistrationCancel: (runId?: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke(
+        'botImConnection:feishu-registration-cancel',
+        runId === undefined ? undefined : { runId },
+      ),
+    onFeishuRegistrationStatus: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImFeishuRegistrationStatus,
+      ) => void,
+    ): (() => void) => {
+      const wrapped = (
+        _event: unknown,
+        payload: import('../shared/botImConnection').BotImFeishuRegistrationStatus,
+      ) => listener(payload);
+      ipcRenderer.on('botImConnection:feishu-registration-status', wrapped);
+      return () =>
+        ipcRenderer.removeListener('botImConnection:feishu-registration-status', wrapped);
+    },
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ): (() => void) => {
@@ -3222,13 +3252,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     worktreeEnabled: boolean;
   }): void => ipcRenderer.send('maker:sync-new-maker-draft', snapshot),
 
+  /** Read or restore the active owner's default Worker permission. */
+  workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean }) =>
+    ipcRenderer.invoke('maker:worker-permission-preference', request),
   /** Renderer localStorage workerCreationPrefs → main 内存镜像。 */
   syncWorkerCreationPrefs: (snapshot: {
-    workerPermissionMode: 'auto' | 'bypassPermissions';
+    workerPermissionMode: 'auto' | 'bypassPermissions' | null;
     selection?: import('../shared/workerCreationSelection').WorkerCreationSelection | null;
     /** 当前账号的协同角色清单与每个角色的记忆(main 校验后镜像，供手机与远程控制的电脑读取)。 */
     roles?: unknown;
     ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+    resetRequestId?: string;
   }): void => ipcRenderer.send('maker:sync-worker-creation-prefs', snapshot),
 
   /**
@@ -7527,6 +7561,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onLocalModelInstallProgress: fanOutMakerLocalModelInstallProgress,
 
     mcpApps: (sessionId: string | null, input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:mcp-apps:v1', sessionId, input),
+    /** Answer-component button: run a plugin tool for this task under its permissions. */
+    answerPluginCall: (sessionId: string, request: import('@cindy/maker-shared/rich-answer').RichCallRequest): Promise<import('@cindy/maker-shared/rich-answer').RichPluginCallResult> =>
+      ipcRenderer.invoke('maker:answer-plugin-call:v1', sessionId, request),
     redeemComposerAttachmentDrag: (input: { sessionId: string; ticket: string }): Promise<void> =>
       ipcRenderer.invoke('maker:redeem-composer-attachment-drag', input),
     onMcpAppComposerAttachment: (cb: (input: import('../shared/mcpApps').McpAppComposerAttachment) => void) =>
@@ -8363,8 +8400,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     } | null> => ipcRenderer.invoke('maker:get-session-agent-switch-intent', sessionId),
     // effort/mode 透传 string —— 合法值由 maker capabilities 在运行时校验,
     // preload 不重复枚举 (避免 capabilities 加新值时这里也要改)。
-    setEffort: (sessionId: string, effort: string): Promise<void> =>
-      ipcRenderer.invoke('maker:set-effort', sessionId, effort),
+    setEffort: (sessionId: string, effort: string, options?: { taskChoice?: true }): Promise<void> =>
+      options ? ipcRenderer.invoke('maker:set-effort', sessionId, effort, options) : ipcRenderer.invoke('maker:set-effort', sessionId, effort),
     // 输入框开始打字时提前启动 Agent；尽力而为,main 决定是否真的启动。
     prewarmSession: (sessionId: string, createOpts: unknown): Promise<{ accepted: boolean; piRuntimePrepared?: true }> =>
       ipcRenderer.invoke('maker:session:prewarm', sessionId, createOpts),

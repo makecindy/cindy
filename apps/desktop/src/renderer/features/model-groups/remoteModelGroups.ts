@@ -350,19 +350,19 @@ export async function bindDeviceModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
-  deferSelection?: ModelGroupDeferredChoice,
+  options: { taskEffort?: boolean } = {},
 ): Promise<void> {
   const route = !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
   if (!route) return;
   const binding = await invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{
     sessionId,
     selection: modelGroupSelectionForOwner(selection),
-    ...(deferSelection ? { deferSelection } : {}),
     route: {
       agentKind: route.agentKind, providerId: route.providerId, model: route.model,
       ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
+    ...(options.taskEffort ? { taskEffort: true } : {}),
   }]).catch((err: unknown) => log.warn('device model group binding failed', err));
   if (!binding?.deferred && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
 }

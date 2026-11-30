@@ -62,6 +62,7 @@ export async function readHostProcessStatus(profile) {
       // How the running Host finds its outbound proxy (row 28; never an address or a setting).
       ...(health.outboundProxy && typeof health.outboundProxy === 'object' ? { outboundProxy: health.outboundProxy } : {}),
       ...(health.legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals: health.legacyPluginApprovals }),
+      ...(health.pluginChromium === undefined ? {} : { pluginChromium: health.pluginChromium }),
       ...(health.clientProtocol === undefined ? {} : { clientProtocol: health.clientProtocol }) };
   } catch (error) {
     // An unresponsive service is not proof that its process has exited.
@@ -90,4 +91,16 @@ export async function requestHostTelegram(profile, action, input) {
   const endpoint = readHostEndpoint(profile);
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
   return controlRequest(profile, endpoint, '/control/telegram', { action, ...input }, 45_000);
+}
+
+export async function requestHostFeishu(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
+}
+
+export async function requestHostDiscord(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/discord', { action, ...input }, 45_000);
 }

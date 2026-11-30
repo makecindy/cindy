@@ -39,6 +39,7 @@ function harness() {
   const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active' }] };
   const groupCandidate = vi.fn(async (): Promise<{ candidate: typeof candidate; bindCommittedRoute?: (profile: typeof candidate) => void } | null> => null);
   const deps = {
+    getSessionRuntimeControlSnapshot: () => ({ generation, pending: null, visitedRoutes: [] }),
     agentSwitchPending: pending,
     sessionRuntimeGenerationMatches: (_id: string, expected?: number) => expected === undefined || expected === generation,
     captureSessionRuntimeControlOwnerEpoch: () => 'owner',

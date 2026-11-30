@@ -721,6 +721,30 @@ export async function runMessagesListImportSideEffects(
  * { message: 原文 } 保留原始信息。行不存在或 role 不是 'error' 返回 null(调用方转
  * NOT_FOUND);幂等:重复 dismiss 只是重写同值。
  */
+const sessionBroadcastListeners = new Map<string, Set<() => void>>();
+
+/**
+ * Lightweight main-process wakeup hook for observers waiting on assistant/error
+ * message persistence in a specific session (e.g., CompanionCallDialogue).
+ */
+export function subscribeSessionMessageBroadcast(
+  sessionId: string,
+  listener: () => void,
+): () => void {
+  let set = sessionBroadcastListeners.get(sessionId);
+  if (!set) {
+    set = new Set();
+    sessionBroadcastListeners.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = sessionBroadcastListeners.get(sessionId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) sessionBroadcastListeners.delete(sessionId);
+  };
+}
+
 /**
  * 消息行广播:本机全部窗口 + device-link tap 通道(控制端镜像)。renderer 的
  * handleMessageCreatedRaw 对已存在 clientId 走 merge/替换语义,因此**更新**行
@@ -742,6 +766,18 @@ export function broadcastMessageRow(
   if (!localWindowsOnly && (msg.role === 'user' || msg.role === 'assistant')) {
     if (hasTaskChangeListener('message')) publishTaskChange({ kind: 'message', sessionId, message }, ownerStampForBroadcast(ownerScope));
     scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey);
+  }
+  if (msg.role === 'assistant' || msg.role === 'error' || msg.role === 'tool_use') {
+    const listeners = sessionBroadcastListeners.get(sessionId);
+    if (listeners) {
+      for (const listener of [...listeners]) {
+        try {
+          listener();
+        } catch {
+          /* Best-effort wakeup; observers keep their own fallback poll. */
+        }
+      }
+    }
   }
 }
 

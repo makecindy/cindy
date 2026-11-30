@@ -22,11 +22,14 @@ import { setSilencedRunProbe } from './silent-output';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
 import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
+import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
 
 export interface SchedulerHostStartDeps {
   /** Reconcile a timed PR check through this host’s status observer. */
-  refreshSchedulePr?(url: string, schedule?: Schedule): Promise<void>;
+  refreshSchedulePr?(url: string, schedule?: Schedule): Promise<number | null>;
+  /** Merge time of a followed PR/MR from the shared status cache; null while open or unknown. */
+  readPrMergedAt?(url: string): Promise<number | null>;
   maker: Maker;
   getDb: () => SchedulerDrizzleDb;
   logger: Logger;
@@ -56,14 +59,18 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   onStarted(scheduler: Scheduler, deps: Deps, passive: boolean): void;
   /** Wraps the runner, e.g. to skip a teammate project's automations on a computer it was handed away from. */
   wrapRunner?(runner: ScheduleRunner): ScheduleRunner;
+  wrapInterruptedRunner?(runner: ScheduleRunner): ScheduleRunner;
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
   canTick?: () => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  validateScheduleModel?: (schedule: Schedule) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
-  projectAutomations?: boolean;
+  projectAutomations?: boolean | 'explicit';
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
+  supportsProjectDesktopNotification?: boolean;
+  validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
   /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   beforeReset(): Promise<void>;
@@ -127,15 +134,37 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         withScheduleLock(schedule.id, ctx.signal, async () => {
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
-          // A timed reconciliation samples the same observer as App and foreground updates.
-          // GitHub follow scripts already do their own polling. MR timers sample status
-          // even with a pre-run hook; the hook runs when the observer dispatches work.
+          // Reconciliation and the merge decision share the same fresh response.
+          // GitHub follow scripts with an 'any' trigger still run their own gate.
           const trigger = schedule.prTrigger;
-          if (ctx.timed && trigger && (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook)) {
+          const reconciliation = ctx.timed && trigger &&
+            (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook);
+          let refreshedMergedAt: number | null = null;
+          if (reconciliation) {
             if (!deps.refreshSchedulePr) throw new Error('PR status lookup is unavailable on this host');
-            await deps.refreshSchedulePr(trigger.url, schedule);
-            return { sessionId: '', skipped: true };
+            refreshedMergedAt = await deps.refreshSchedulePr(trigger.url, schedule);
           }
+          const readPrMergedAt = deps.readPrMergedAt;
+          if (ctx.timed && (reconciliation || readPrMergedAt)) {
+            const ended = await endMergedPrFollow(schedule, {
+              readPrMergedAt: (url) => reconciliation && url === trigger.url
+                ? Promise.resolve(refreshedMergedAt)
+                : readPrMergedAt?.(url).catch(() => null) ?? Promise.resolve(null),
+              hasSuccessfulRunSince: (id, since) => storage.hasSuccessfulRunSince(id, since),
+              get: (id) => storage.get(id),
+              expire: (id, expireAt, expected) => {
+                ctx.signal.throwIfAborted();
+                ctx.assertFireContext?.();
+                return storage.update(id, { expireAt }, expected, 'pr-follow-expiry');
+              },
+            });
+            if (ended) {
+              deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
+              return { sessionId: '', skipped: true, resultText: ended };
+            }
+            ctx.assertFireContext?.();
+          }
+          if (reconciliation) return { sessionId: '', skipped: true };
           // 所有定时任务(Agent / 脚本)的唯一入口：插件前置检查放在检查脚本、建任务之前。
           const stopped = deps.screenControlPoint
             ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx, (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg))
@@ -176,7 +205,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       // agent 在对话里建任务时常把自己的 cwd 当 workingDir 传入 —— 引擎据此归一成
       // 对话任务,避免任务/会话错误归入项目分组。path.relative 同时兼容两端分隔符。
       resolvePreRunPlugin: deps.resolvePreRunPlugin,
-      validateModelSelection: (schedule, previous) => promptRunner.validateModelSelection(schedule, previous),
+      async validateModelSelection(schedule, previous) {
+        if (runtime.validateScheduleModel) await runtime.validateScheduleModel(schedule);
+        return promptRunner.validateModelSelection(schedule, previous);
+      },
       isManagedWorkspaceDir: (dir) => {
         return runtime.dialogueWorkspaceRoots().some((root) => {
           const rel = path.relative(root, dir);
@@ -256,6 +288,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       getDb: deps.getDb,
       logger: deps.logger,
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
+      supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
+      validateSchedule: runtime.validateProjectSchedule,
     });
     // archived 兜底要 scheduler.pause/update，runner 反向持有 scheduler
     promptRunner.attachScheduler(scheduler);
@@ -278,7 +312,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _loader = loader;
     runtime.onStarted(scheduler, deps, passive);
     deps.logger.info?.(`[scheduler-host] started${passive ? ' (passive: auto-fire disabled)' : ''}`);
-    void loader?.reconcileAll().catch((err) => {
+    if (runtime.projectAutomations !== 'explicit') void loader?.reconcileAll().catch((err) => {
       deps.logger.warn?.(
         `[project-automation] reconcileAll failed (non-fatal): ${String(err)}`,
       );
@@ -293,9 +327,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   ) {
     const runner = _promptRunner;
     if (!_scheduler || !runner) return null;
-    return _scheduler.resumeInterruptedRun(sessionId, withPluginAutomationHost({
+    const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
-    }, runtime.automationAccount));
+    }, runtime.automationAccount);
+    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
   }
 
   /** Cold-start probe for callers that own a durable deferred queue. */

@@ -107,7 +107,6 @@ it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
     const getPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((name) => path.join(root, owner, name!));
     const registry = () => createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
       scopeKey: () => owner,
-      legacyPath: () => path.join(root, owner, 'old-choices.json'),
     }));
     const row = makeRow({ agentKind: 'pi', model: 'model-a', providerId: 'a', agentDeviceId: 'computer-b', sdkSessionId: null });
     let remoteGrant = true;

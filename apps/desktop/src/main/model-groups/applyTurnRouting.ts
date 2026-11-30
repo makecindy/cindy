@@ -142,7 +142,6 @@ export async function runModelGroupBeforeSend(
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
     signal?: AbortSignal;
-    ownerRemoteInput?: true;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
   if (options.signal?.aborted || options.scheduled) return { switched: false };
@@ -183,7 +182,8 @@ export async function runModelGroupBeforeSend(
         ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
         ...(binding.pendingSelection.location ? { location: binding.pendingSelection.location } : {}),
         context: {
-          effort: binding.pendingSelection.effort,
+          effort: binding.pendingSelection.effort ?? (binding.taskEffort ? current.effort ?? undefined : undefined),
+          ...(binding.taskEffort ? { taskEffort: true } : {}),
           fastMode: binding.pendingSelection.fastMode,
           ...(options.hasImages ? { hasImages: true } : {}),
         },

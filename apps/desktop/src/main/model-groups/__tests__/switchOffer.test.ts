@@ -40,6 +40,7 @@ vi.mock('../../ownerContext.js', () => ({
 
 import {
   bindModelGroupSession,
+  markModelGroupSessionTaskEffort,
   clearModelGroupSessionState,
   createPendingModelChoicePersistence,
   isModelGroupSessionDetached,
@@ -55,7 +56,7 @@ import {
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
 import * as modelGroupStore from '../store.js';
-import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import {
@@ -395,33 +396,33 @@ describe('model group session bindings', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  // #13787, unit: the actual resolve handler for a remote new draft need not
-  // receive a renderer flag. Preview and resolve preserve the selected alias
-  // only while its exact remote model grant is open.
-  it('applies the model grant when borrowing a source for work on another computer', async () => {
-    const old = { agentKind: 'codex', providerId: 'old-b', model: 'gpt' } as const;
-    const fallback = { ...old, providerId: 'a' };
-    const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const, candidates: [old, fallback] }] });
+  // 回归 #13787：同账号手机／另一台电脑远程控制这台电脑上的任务属于远程控制，模型仍在这台本机运行，
+  // 选路不看「允许被远程调用」；只有请求显式带 remoteInvocableOnly（Agent 在这台替另一台电脑上的任务运行）
+  // 才收窄到对远程开放的来源。unit，生产 resolve handler + 真实 resolver；最小输入是首选来源未开放远程调用。
+  it('routes a remote-controlled task with local sources; only an explicit remote run needs the grant', async () => {
+    const closed = { agentKind: 'codex', providerId: 'closed', model: 'gpt' } as const;
+    const open = { ...closed, providerId: 'open' };
+    const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const, candidates: [closed, open] }] });
     const view = (id: string) => ({ id, name: id, connected: true, source: 'user',
       agents: ['codex'], routing: { codex: { enabled: true } },
       models: { codex: [{ id: 'gpt', name: 'GPT', efforts: [] }] },
     }) as unknown as ProviderView;
-    let modelAllowed = true;
+    const remoteInvocable = vi.fn((id: string) => id === 'open');
     const resolver = createModelGroupResolver({
-      config, views: async () => [{ ...view('old-b'), subscriptionPoolAlias: true }, view('a')],
+      config, views: async () => [view('closed'), view('open')],
       agents: () => ['codex'], harnessInstalled: async () => true, quotaWindows: async () => new Map(),
-      remoteInvocable: (id, model) => id === 'a' || model !== 'gpt' || modelAllowed,
-      scope: () => 'owner', now: () => NOW,
+      remoteInvocable, scope: () => 'owner', now: () => NOW,
     });
     const handlers = createModelGroupHandlers({
       isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
       runtime: () => ({ resolver }),
     } as Parameters<typeof createModelGroupHandlers>[0]);
-    const send = (dryRun: boolean) => handlers.resolve({ selection: { type: 'route', id: 'r' }, dryRun, remoteInvocableOnly: true });
-    expect(await send(true)).toMatchObject({ outcome: 'routed', route: old });
-    expect(await send(false)).toMatchObject({ outcome: 'routed', route: old });
-    modelAllowed = false;
-    expect(await send(false)).toMatchObject({ outcome: 'routed', route: fallback });
+    const resolve = (dryRun: boolean, remoteInvocableOnly?: true) =>
+      handlers.resolve({ selection: { type: 'route', id: 'r' }, dryRun, ...(remoteInvocableOnly ? { remoteInvocableOnly } : {}) });
+    expect(await resolve(true)).toMatchObject({ outcome: 'routed', route: closed });
+    expect(await resolve(false)).toMatchObject({ outcome: 'routed', route: closed });
+    expect(remoteInvocable).not.toHaveBeenCalled();
+    expect(await resolve(false, true)).toMatchObject({ outcome: 'routed', route: open });
   });
 
   // Unit, restart regression: existing matching tests keep the in-memory target.
@@ -449,7 +450,6 @@ describe('model group session bindings', () => {
     });
     const newRegistry = () => createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
       scopeKey: () => 'owner-1',
-      legacyPath: () => path.join(dir, 'pending.json'),
     }));
     const first = newRegistry();
     const pickB = () => first.set(sessionId, {
@@ -517,7 +517,7 @@ describe('model group session bindings', () => {
       commitDeferredSelection: resolver.commit,
       evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
       performCrossSwitch, applySameEngineRoute,
-    }, sessionId, { ownerRemoteInput: true });
+    }, sessionId);
     const bound = await readActiveModelGroupBindingForDispatch(sessionId, currentRow);
     expect(bound).toMatchObject({ selection, pickedKey: modelGroupCandidateKey(a) });
     expect(bound?.pendingSelection).toBeUndefined();
@@ -534,31 +534,6 @@ describe('model group session bindings', () => {
     expect(Object.keys(saved.bindings)).toHaveLength(MODEL_GROUP_SESSION_BINDINGS_MAX);
     expect(readModelGroupSessionBinding('s0')).toBeNull();
     expect(readModelGroupSessionBinding('new')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 10_000 });
-  });
-
-  it('imports only live legacy choices and does not resurrect a canceled choice or replace a pending route', async () => {
-    const legacyPath = path.join(dir, 'pending-remote-model-choices.json');
-    const choice = { targetAgentKind: 'pi', targetAgentDeviceId: 'computer-b', providerId: 'b', model: 'model-b' };
-    fs.writeFileSync(legacyPath, JSON.stringify({ choices: { canceled: choice, archived: choice, routed: choice } }));
-    const selection = { type: 'route' as const, id: 'r1' };
-    expect(bindModelGroupSession('routed', selection, '', NOW, {})).toBe(true);
-    const registry = () => createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
-      scopeKey: () => 'owner-1',
-      legacyPath: () => legacyPath,
-      canImport: async (id) => id !== 'archived',
-    }));
-    const restored = registry();
-    await restored.restore?.();
-    expect(restored.get('canceled')).toMatchObject(choice);
-    expect(restored.get('archived')).toBeUndefined();
-    expect(restored.get('routed')).toBeUndefined();
-    expect(readModelGroupSessionBinding('routed')).toMatchObject({ selection, pendingSelection: {} });
-
-    await restored.clear('canceled');
-    const restarted = registry();
-    await restarted.restore?.();
-    expect(restarted.get('canceled')).toBeUndefined();
-    expect(fs.existsSync(legacyPath)).toBe(true);
   });
 
   it('reads a damaged file or a record left by an old mode as no record, and overwrites it on the next write', () => {
@@ -582,6 +557,37 @@ describe('model group session bindings', () => {
     paths.owner = 'owner-2';
     paths.file = path.join(dir, 'other-owner.json');
     expect(await readModelGroupBindingForDispatch('other')).toBeNull();
+  });
+
+  // 2026-11-29「只改这一个任务」：新建时调过的推理强度记在绑定上。每轮换来源、出错接替都会重绑同一条路由
+  // (不带标记)，标记要留着；改选别的路由时随之清掉。最小失败输入：带标记绑定后同路由重绑。tier: unit(临时目录)。
+  it('keeps the task-effort mark when the same route rebinds and drops it for another route', () => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 6);
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true });
+    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 7);
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 7 });
+  });
+
+  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记；没有托管绑定时不建绑定。
+  it('marks a managed task when the user changes its effort, and never creates a binding', () => {
+    expect(markModelGroupSessionTaskEffort('none')).toBe(false);
+    expect(readModelGroupSessionBinding('none')).toBeNull();
+    bindModelGroupSession('s2', { type: 'route', id: 'r1' }, CURRENT, 5);
+    expect(markModelGroupSessionTaskEffort('s2')).toBe(true);
+    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true });
+  });
+
+  // 同上：下一轮发前选路把任务此刻的档位当作「任务自己选的」传给选路，换来源也不退回来源 / 路由的推理强度。
+  it.each([true, false])('passes the task effort to the next turn only for a marked binding (marked=%s)', async (marked) => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true } : {});
+    const contexts: unknown[] = [];
+    await evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch, config: () => ({ routes: [route('expiring')] }), now: () => NOW,
+      candidateFacts: async (_route, context) => { contexts.push(context); return FACTS; },
+    }, 's1', { source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', effort: 'high' });
+    expect(contexts[0]).toEqual(marked ? { effort: 'high', taskEffort: true } : { effort: 'high' });
   });
 
   it('neither reads nor writes before an account is signed in', () => {
@@ -840,15 +846,12 @@ describe('model group session bindings', () => {
     }) as unknown as ProviderView;
     let remoteAllowed = true;
     let allowA = true;
-    const readLiveRemoteAccess = vi.fn((providerId: string) => ({
-      allowed: providerId === 'old-b' ? remoteAllowed : allowA,
-      invoke: getDeviceLinkInvokeContext(),
-    }));
+    const readLiveRemoteAccess = vi.fn((providerId: string) => providerId === 'old-b' ? remoteAllowed : allowA);
     const resolver = createModelGroupResolver({
       config,
       views: async () => [view('openai'), { ...view('old-b'), subscriptionPoolAlias: true }],
       agents: () => ['codex'], harnessInstalled: async () => true,
-      remoteInvocable: (providerId) => readLiveRemoteAccess(providerId).allowed,
+      remoteInvocable: (providerId) => readLiveRemoteAccess(providerId),
       localAccount: (_id, accountId) => ({ available: true, label: accountId }),
       // 发前可能读到不同的 cached quota；即使 A 触发预检，也不能以关闭的 B 为后备。
       quotaWindows: async (options) => new Map([
@@ -865,7 +868,7 @@ describe('model group session bindings', () => {
     const applySameEngineRoute = vi.fn(async () => ({ persistedRoute: true }));
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const pinLocalSource = vi.fn();
-    const run = (sessionId: string, row: RunModelGroupBeforeSendSessionRow, ownerRemoteInput?: true) =>
+    const run = (sessionId: string, row: RunModelGroupBeforeSendSessionRow) =>
       runModelGroupBeforeSend({
         runAsOwner: runOutsideDeviceLinkInvokeContext,
         readSession: async () => row,
@@ -876,7 +879,7 @@ describe('model group session bindings', () => {
           now: () => NOW,
         }, sid, current, turn),
         applySameEngineRoute, performCrossSwitch, pinLocalSource,
-      }, sessionId, { ownerRemoteInput });
+      }, sessionId);
     expect(await run('new', { ...a, sdkSessionId: 'bootstrap-without-turn' })).toEqual({ switched: false });
     expect(await readModelGroupRoutedAccount('new', 'openai')).toBe('a');
     expect(pinLocalSource).not.toHaveBeenCalled();
@@ -895,18 +898,20 @@ describe('model group session bindings', () => {
     expect(await evaluateModelGroupBeforeSend(historyDeps, 'old', {
       ...oldB, sdkSessionId: 'bootstrap-without-turn',
     })).toMatchObject({ action: 'switch', target: a });
-    // Same-account control sends use local admission even when sharing is off.
+    // 回归 #13787：在手机或另一台电脑上输入、任务和模型仍在这台运行时，发前选路与本机发送同一套规则：
+    // 不读「允许被远程调用」；已跑过的旧线程照常续用，还没跑过的已归并旧入口照常交给账号池里的 A。
     remoteAllowed = false;
     allowA = false;
-    const firstTurn = { ...oldB, sdkSessionId: 'bootstrap-without-turn' };
-    const selectionAfterRemoteSend = await runDeviceLinkInvokeContext({
-      controllerDeviceId: 'owner-phone', channel: 'maker:send',
-    }, () => run('old', firstTurn, true));
-    expect(selectionAfterRemoteSend).toMatchObject({ switched: true, decision: { target: a } });
-    expect(pinLocalSource).toHaveBeenCalledWith('old', { providerId: 'openai', accountId: 'a' });
-    expect(await readModelGroupRoutedAccount('old', 'openai')).toBe('a');
-    expect(performCrossSwitch).not.toHaveBeenCalled();
+    readLiveRemoteAccess.mockClear();
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'owner-phone', channel: 'maker:send' }, async () => {
+      expect(await run('old', { ...oldB, sdkSessionId: 'existing-thread', lastTurnEndedAt: NOW - 1 })).toEqual({ switched: false });
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+      expect(await run('old', { ...oldB, sdkSessionId: 'bootstrap-without-turn' })).toMatchObject({ switched: true, decision: { target: a } });
+    });
     expect(readLiveRemoteAccess).not.toHaveBeenCalled();
+    expect(pinLocalSource).toHaveBeenCalledWith('old', { providerId: 'openai', accountId: 'a' });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai' }));
+    // 只有 Agent 在这台替另一台电脑上的任务运行时才按远程许可收窄。
     expect(await resolver.resolve({ selection, remoteInvocableOnly: true })).toMatchObject({ outcome: 'unavailable' });
   });
 

@@ -1,4 +1,5 @@
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
+import type { createHostSessionControl } from './session-control.js';
 import { createLiziMcpProviders, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
@@ -12,6 +13,7 @@ import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integr
 import { createProjectToolCallbacks } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
 import { createProject } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
 import { readCurrentSessionProject, renameProject, removeProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { scheduleRefusalLabel } from '../../../desktop/src/main/mcp-integrations/scheduleRefusalLabelsCore.js';
 import { updateProjectInfo } from '../../../desktop/src/main/projectInfoCore.js';
 import { resolveHelperSurface } from '../../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { DeviceLinkError } from '@cindy/device-link';
@@ -43,13 +45,14 @@ interface Options {
   getGhost(id: string): InstalledGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
-  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification'>;
+  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript'>;
   terminal?: HostTerminalService;
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
   orca?: OrcaMcpDeps;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
+  sessionControl?: ReturnType<typeof createHostSessionControl>;
   t(key: string): string;
 }
 
@@ -175,12 +178,26 @@ export function createHostToolService(options: Options) {
   const providers = createLiziMcpProviders({
     ...(options.scheduler ? { scheduler: {
       ...options.scheduler,
+      describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,
       getSessionProject: readCurrentSessionProject,
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, ...projectTools,
+      ...(options.sessionControl ? { sessionControl: options.sessionControl,
+        sessionQueue: {
+          listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),
+          listSessionQueuedCounts: async (ids: string[]) => {
+            const counts: Record<string, number> = {};
+            for (const id of ids) {
+              const result = await options.sessionControl!.listSessionQueue(id);
+              if (result.ok) counts[id] = result.messages.length;
+            }
+            return { ok: true as const, counts };
+          },
+        },
+      } : {}),
       hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
       // The product help the desktop gives get_capabilities({ scope: 'help' }) (mcp-providers.ts productHelpDocs).
       productHelpDocs: HELP_KNOWLEDGE,

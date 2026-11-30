@@ -1341,6 +1341,7 @@
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",
     "DEVICE_LINK_STANDBY": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -2850,7 +2851,7 @@
       "openLogsDirError": "打开日志目录失败",
       "autoUpdateLabel": "空闲时自动安装更新",
       "autoUpdateDescription": "更新下载完成后，当这台电脑 10 分钟无操作且没有任务运行时，自动重启应用完成安装。",
-      "linuxUpdateDescription": "系统 .deb 安装需要系统密码，更新在你选择重启时生效；用户目录安装不需要密码，可在空闲时自动安装。其他安装方式请通过对应包管理器更新。",
+      "linuxUpdateDescription": "系统 .deb 安装更新时需要输入系统密码，更新在你选择重启时生效。其他安装方式请通过对应包管理器更新。",
       "autoUpdateEnabledToast": "已开启空闲时自动安装更新",
       "autoUpdateDisabledToast": "已关闭空闲时自动安装更新",
       "autoUpdateSaveFailed": "保存自动更新设置失败",
@@ -4901,7 +4902,7 @@
       "clearAria": "解绑 IM 机器人",
       "clearConfirm": {
         "title": "解绑 IM 机器人？",
-        "description": "解绑后将断开 WebSocket 连接，并删除本机保存的 App ID / App Secret / 主人 openId。如需重新使用，需要重新创建或重新填写凭证。",
+        "description": "解绑后将断开连接，并删除本机保存的机器人凭证及主人绑定。之后可重新扫码或打开链接授权。",
         "confirm": "解绑",
         "cancel": "取消"
       },
@@ -4916,7 +4917,19 @@
         "hint": "通过已绑定的飞书或 Lark 机器人，向你私聊发送一条消息；仅在窗口失焦时发送。",
         "disabledHint": "需要先配置 Bot 并向它发送一条消息以完成绑定。"
       },
-      "bind": "绑定"
+      "bind": "绑定",
+      "qr": {
+        "description": "使用飞书或 Lark 扫码，或打开授权链接，确认后自动绑定机器人。",
+        "qrAlt": "飞书 / Lark 授权二维码",
+        "expiresIn": "二维码还有 {{seconds}} 秒过期",
+        "openLink": "打开授权链接",
+        "cancel": "取消授权",
+        "begin": "开始授权",
+        "retry": "重新授权",
+        "connecting": "正在连接机器人…",
+        "cardActionHint": "扫码创建的机器人默认只订阅消息事件，卡片按钮需要另外在开放平台添加事件订阅",
+        "cardActionHintAction": "打开开放平台 ↗"
+      }
     },
     "wechatBot": {
       "title": "个人微信",
@@ -9300,6 +9313,7 @@
         "fileInvalid": "不是合法的 .cindy 插件文件",
         "hostUnsupported": "当前 Cindy 无法识别此插件的清单格式。",
         "reinstallCleanupPending": "上次插件卸载未完成，请稍后重试安装",
+        "reinstallStartupCleanupPending": "上次卸载尚未完成。Cindy 会在下次启动时继续清理，清理完成后可重新安装",
         "alreadyInstalled": "这个插件已经安装",
         "commandConflict": "它的指令与已安装的插件冲突。请先卸载另一个插件，或让作者重命名该指令",
         "idReserved": "{{reservedGhostIdPrefixes}} 是官方插件保留前缀，不能通过拖入、选择文件或自定义插件市场装入；请从 Cindy 插件市场安装对应的官方插件",
@@ -9728,6 +9742,8 @@
         "settingsPageUnavailable": "请在 {{device}} 的 Cindy 中打开此插件的设置页，目标电脑当前版本暂不支持远程显示。",
         "offlineNotice": "「{{device}}」已离线，暂时无法管理。连接恢复后可继续。",
         "publishOnTarget": "请在「{{device}}」上的 Cindy 中发布插件，或更新那台电脑上的 Cindy 后远程发布。",
+        "updateRequired": "请在 {{device}} 上更新 Cindy，再读取插件列表。",
+        "fileInstallUnavailable": "{{device}} 暂时不能从文件安装插件。已安装插件的启用和批准状态保持不变，需要浏览器的插件暂时无法运行。",
         "managingTarget": "正在管理「{{device}}」",
         "managingDescription": "更改将保存在这台电脑上。",
         "viewingTarget": "「{{device}}」的已装插件",
@@ -10176,6 +10192,7 @@
         "storage": "请检查磁盘空间和权限",
         "identity": "目录身份需要检查",
         "conflict": "存在未解决的合并冲突",
+        "submodule": "包含已初始化的 Git 子模块",
         "failed": "回收未能完成",
         "pending": "已排队"
       },
@@ -10790,6 +10807,9 @@
       },
       "partial": "部分电脑暂时读不到最新用量，合计可能偏少。可在设备列表中查看各台状态。"
     },
+    "referenceValue": "参考估值",
+    "partialEstimate": "部分用量暂无估值",
+    "estimateUnavailable": "暂无估值",
     "cacheHitTooltip": "缓存读取 ÷（输入 + 缓存读取 + 缓存写入），与消息卡片同口径。",
     "summary": {
       "title": "概览"
@@ -13274,12 +13294,26 @@
       "resumeToMove": "先恢复 {{name}}，再换到另一台电脑",
       "transferBusy": "{{name}} 还在回复，等这一轮结束再换电脑",
       "targetUnavailable": "「{{device}}」现在不可用，它需要在线并开启远程控制",
-      "targetOutdated": "「{{device}}」上的 Cindy 版本较旧，还不能运行「{{name}}」，请先在那台电脑上更新 Cindy",
-      "skillTargetOutdated": "「{{name}}」有技能正文超过 64 KB，「{{device}}」上的旧版 Cindy 无法接收。请先更新那台电脑上的 Cindy，再更换主力电脑。伙伴仍留在原电脑",
-      "skillTargetOutdated_skill": "「{{device}}」上的旧版 Cindy 无法接收技能「{{slug}}」（正文 {{bodyBytes, number}} 字节，超过 64 KB）。「{{name}}」仍在原电脑上运行。请在目标电脑上更新 Cindy，再更换主力电脑。",
+      "projectMoveRefused": "「{{device}}」暂不支持接收「{{name}}」。请选择另一台电脑。",
+      "skillTargetOutdated": "「{{device}}」无法接收正文超过 64 KB 的技能。「{{name}}」仍在原电脑上运行。请选择另一台电脑。",
+      "skillTargetOutdated_skill": "「{{device}}」无法接收技能「{{slug}}」，正文为 {{bodyBytes, number}} 字节，超过 64 KB。「{{name}}」仍在原电脑上运行。请选择另一台电脑。",
+      "projectUnavailableItem": "换到「{{device}}」· 项目功能受限",
+      "projectUnavailableMeta": "项目功能受限",
+      "projectUnavailableNote": "对话记录照常同步。项目规则和自动化暂时不会在「{{device}}」上生效。",
+      "projectDesktopNotificationUnavailable": "项目自动化照常运行。云端不发桌面系统通知，交回桌面后仍沿用原设置。",
+      "projectSchedules": {
+        "title": "项目自动化",
+        "skipped": "有 {{count}} 个计划在这台设备上暂不支持。",
+        "configuration": "计划的配置无法读取，或包含这台设备暂不支持的功能。",
+        "empty": "这台设备暂无可运行的项目计划。",
+        "more": "仅显示前 20 个计划。"
+      },
       "targetOutdatedItem": "换到「{{device}}」· 旧版 Cindy",
       "targetOutdatedMeta": "旧版 Cindy",
-      "olderTargetNote": "「{{device}}」上是旧版 Cindy，{{name}} 在那里按旧方式运行：对话记录照常同步，项目规则和自动化在那里不生效。",
+      "olderTargetNote": "对话记录照常同步。更新「{{device}}」上的 Cindy 后，项目规则和自动化才会生效。",
+      "targetOutdated": "「{{device}}」暂不支持接收「{{name}}」。请先更新那台电脑上的 Cindy，或选择另一台电脑。",
+      "desktopSkillTargetOutdated": "「{{device}}」无法接收正文超过 64 KB 的技能。「{{name}}」仍在原电脑上运行。请先更新那台电脑上的 Cindy，或选择另一台电脑。",
+      "desktopSkillTargetOutdated_skill": "「{{device}}」无法接收技能「{{slug}}」，正文为 {{bodyBytes, number}} 字节，超过 64 KB。「{{name}}」仍在原电脑上运行。请先更新那台电脑上的 Cindy，或选择另一台电脑。",
       "shadowTitle": "这个伙伴已在「{{device}}」上运行",
       "shadowHint": "这里的对话只能查看。",
       "openOnHome": "打开「{{device}}」上的伙伴",
@@ -13524,7 +13558,8 @@
           "label": "连接方式",
           "existing": "使用已在 Cindy 设置的机器人",
           "manual": "填写新的凭证",
-          "moveNote": "这个机器人会从 设置 → IM 机器人 移过来，那里将变为空；原来的私聊和群聊改由 {{name}} 接着回复。"
+          "moveNote": "这个机器人会从 设置 → IM 机器人 移过来，那里将变为空；原来的私聊和群聊改由 {{name}} 接着回复。",
+          "manualFeishu": "扫码新建机器人"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles 服务器",
@@ -13592,7 +13627,11 @@
         "resetReadAloud": "恢复默认朗读设置",
         "title": "实时语音",
         "add": "添加实时语音模型",
-        "off": "使用语音合成"
+        "off": "使用语音合成",
+        "proTitle": "实时语音 Pro",
+        "proCostHint": "进阶档（Pro）提供更强的口语理解和指令遵循能力，单价高于标准档，费用按实际用量由个人或企业额度承担。",
+        "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
+        "manageByok": "自带 API Key"
       },
       "openConversation": "打开对话",
       "inCallWith": "正在与 {{name}} 通话",
@@ -13656,6 +13695,7 @@
       "catalogError": "语音设置读取或保存失败，请重试。",
       "start": "开始说话",
       "resume": "继续",
+      "reconnect": "重新连接",
       "retrySend": "重新连接并发送",
       "mute": "静音",
       "interrupt": "停止朗读",
@@ -13667,11 +13707,12 @@
         "questionElsewhere": "任务里有问题等你回答 · 仍在通话",
         "idle": "准备好就开始",
         "connecting": "正在连接语音识别…",
+        "reconnecting": "连接已断开，正在自动重连（{{attempt}}/{{maxAttempts}}）…",
         "listening": "正在听",
         "thinking": "正在思考…",
         "speaking": "正在朗读…",
         "paused": "已暂停 · 麦克风已关闭",
-        "error": "已暂停 · 麦克风已关闭",
+        "error": "语音连接已断开 · 麦克风已关闭",
         "question": "等待选择 · 可说选项编号或名称",
         "confirmation": "等待你的确认 · 麦克风已关闭",
         "preparing": "正在准备语音…",
@@ -15260,7 +15301,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "当前在 {{device}} 上运行",
         "providerGroupRunningHere": "当前在这台电脑上运行",
-        "providerGroupUnassigned": "开始后由电脑组选一台电脑，用量按那台显示"
+        "providerGroupUnassigned": "开始后由电脑组选一台电脑，用量按那台显示",
+        "routeTaskEffort": "推理强度只对这个任务生效（路由「{{name}}」本身不变）"
       },
       "speed": {
         "label": "速度",
@@ -15828,6 +15870,9 @@
       "carryConfirm": "带着改动切换",
       "stashConfirm": "存起来并切换",
       "startWorktree": "用 worktree 开始",
+      "remoteAutoWorktreeSub": "将在新 worktree 中基于最新代码开始",
+      "autoWorktreeEnabled": "已开启 worktree，将基于 {{branch}} 开始",
+      "autoWorktreeSaveFailed": "未能保存 worktree 设置",
       "showFiles": "查看",
       "hideFiles": "收起",
       "running": "运行中",
@@ -16238,6 +16283,7 @@
     "imageMissing": {
       "title": "图片已丢失",
       "unavailable": "图片暂时无法显示",
+      "remote": "该图片在远程设备上，本端无法显示",
       "loading": "正在加载图片…"
     },
     "newMessageIndicator": {
@@ -16349,6 +16395,7 @@
       "credentialSwitchBusy": "其他 Codex 任务仍在运行，暂时无法应用本任务选择的供应商（共享的 Codex 进程需要重启）。等这些任务结束后再点「重试」。",
       "accountBoundaryPending": "Cindy 正在切换账号状态，暂时无法开始这个任务。稍等片刻后点「重试」；如果一直出现，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权模式已切换，当前任务无法继续。新建任务后即可生效。",
+      "codexTaskLoginDisconnected": "此任务使用的 Codex 登录已断开。请重新登录 ChatGPT，然后重试。",
       "codexSharedAuthLinkUnavailable": "本机的 Codex 已经登录，但这个任务读不到那份登录：指向它的链接建不出来（Windows 上通常是普通权限建不了）。请确认这台电脑上的 {{appName}} 有权限创建链接（Windows 上可以用管理员身份运行一次，或开启开发者模式），然后点「重试」。也可以点「重新登录 ChatGPT」，让 Cindy 用自己的一份登录来跑这个任务。",
       "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试",
       "claudeGatewayOpusPlanMismatch": "这次 Opus 请求实际走的是 XD Gateway，不是你的 Claude.ai 订阅；该网关路由拒绝了此模型。可切换到 Claude.ai 订阅后重试，或换一个模型。",
@@ -16626,7 +16673,7 @@
       "fetching": "正在从远端获取文件…",
       "fetchFailed": "从远端获取文件失败",
       "notFound": "远端文件不存在",
-      "outsideWorkdir": "该文件在任务工作目录之外，远程任务暂不支持访问",
+      "outsideWorkdir": "该文件在任务工作目录之外，远程任务暂不支持访问；可将交付副本放入任务目录后再打开",
       "staleCopy": "远端连接不可用，已显示本地历史副本（可能不是最新版本）",
       "staleBadge": "历史副本",
       "downloadToLocal": "下载到本地",
@@ -18042,6 +18089,7 @@
       "pinFailed": "操作失败",
       "muteNotificationsFailed": "更新通知设置失败",
       "deleteFailed": "删除失败，请重试",
+      "deleteUnconfirmed": "暂未确认删除，请稍后刷新任务列表查看",
       "archiveFailed": "归档失败，请重试",
       "unarchiveFailed": "恢复失败，请重试",
       "archiveBlocked": {
@@ -18388,6 +18436,7 @@
           "automationMultiDesc": "涉及：{{names}}。",
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暂停",
           "worktreeRecycleConflictDesc": "存在未解决的 Git 合并冲突，已暂停自动回收。请解决冲突或选择保留目录。",
+          "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模块，已暂停自动回收。请手动清理或选择保留目录。",
           "worktreeRecycleIdentityDesc": "目录身份需要确认，已暂停自动回收。",
           "worktreeRecycleStorageDesc": "磁盘空间或权限不足，已暂停自动回收。",
           "worktreeRecycleIntegrityDesc": "备份校验失败，已保留原目录等待处理。",
@@ -18894,6 +18943,7 @@
     "ultra": "极致"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "本轮任务在所选远程电脑上运行时，Pi 报告了此错误。请在该电脑上查看 Pi 日志并检查模型连接。",
     "billingWait": "正在等待点数或订阅恢复。恢复后，用此连接成功发送一条消息，即可继续运行定时任务。",
     "prTrigger": {
       "fallback": "未接通 GitHub App 通知，仍会按计划检查。",
@@ -21071,14 +21121,21 @@
     "errors": {
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "远程电脑没有可用的引擎。请在那台电脑上安装引擎并重启 Cindy 后重试。",
+      "remoteEngineMissingOnDevice": "「{{deviceName}}」没有可用的引擎。请在那台电脑上安装引擎并重启 {{appName}} 后重试。",
+      "remotePiSelectionInvalid": "远程电脑上选定的 Pi 版本不可用。请在那台电脑上恢复可用的 Pi 版本。使用桌面版时，入口在「设置 → 关于 → 管理 Pi 版本」。重启 {{appName}} 后重试。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」上选定的 Pi 版本不可用。请在那台电脑上恢复可用的 Pi 版本。使用桌面版时，入口在「设置 → 关于 → 管理 Pi 版本」。重启 {{appName}} 后重试。",
       "remoteCapabilityUnavailable": "当前服务器或电脑暂不支持此操作。",
+      "scheduleRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
       "scheduleDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
+      "scheduleBoundModelSelectionUnsupported": "这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "hostProfileInUseByDesktopAtStart": "这份数据正被单独运行的 Cindy 电脑端使用，Cindy 后台服务没有启动。请先退出它，重新启动 Cindy 后台服务，然后重新打开当前这个 Cindy 窗口。",
       "hostProfileInUseByDesktopRetry": "这份数据正被单独运行的 Cindy 电脑端使用，暂时不能修改。请先退出它，再试一次。",
       "openFileFailed": "无法在系统中打开文件",
       "emptyResponse": "模型没有返回内容。请重试。上下文很长时，也可以换一个模型。",
       "turnFailed": "任务执行失败（模型未返回错误详情），请重试。",
+      "sessionInterrupted": "任务意外中断，本轮未确认完成，请先核对已有结果。",
+      "sessionClosedMidTurn": "任务已关闭，本轮未确认完成，请先核对已有结果。",
       "sendFailed": "发送失败：{{message}}",
       "steerNoActiveTurn": "当前没有正在执行的任务，无法插话",
       "steerRequiresRestart": "插话功能需要重启桌面端后生效；这条消息未被清空",
@@ -21108,7 +21165,8 @@
       "toolUseLoopDetectedWithCount": "模型连续触发了无效的工具调用，Cindy 已在 {{count}} 次失败后停止本轮，以避免无限循环。可以发送新消息继续。",
       "toolUseLoopDetectedConsecutiveWithCount": "模型重复调用同一个工具 {{count}} 次，Cindy 已停止本轮以避免无限循环。可以发送新消息继续。",
       "toolUseLoopDetectedPingPongWithCount": "模型在多个工具调用之间来回循环，Cindy 检测到本轮已有 {{count}} 次调用后停止了本轮。可以发送新消息继续。",
-      "toolUseLoopDetectedRotationWithCount": "模型持续轮转调用多个工具，Cindy 检测到本轮已有 {{count}} 次调用后停止了本轮。可以发送新消息继续。"
+      "toolUseLoopDetectedRotationWithCount": "模型持续轮转调用多个工具，Cindy 检测到本轮已有 {{count}} 次调用后停止了本轮。可以发送新消息继续。",
+      "credentialSaveFailed": "未能保存机器人凭证，请重试"
     },
     "validation": {
       "feishuFieldsRequired": "App ID 和 App Secret 都需要填写",
@@ -21197,6 +21255,10 @@
       "customRolePredefinedError": "自定义角色名不能使用预设角色名",
       "agentLabel": "Agent",
       "permissionLabel": "权限模式",
+      "permissionRestoreDefault": "恢复为跟随默认（{{mode}}）",
+      "permissionFollowingDefault": "跟随默认（{{mode}}）",
+      "permissionRestoreFailed": "未能恢复 Worker 默认权限，请重新打开 Worker 表单后重试",
+      "permissionRestoreWindowUnavailable": "未能恢复 Worker 默认权限，请在任务所在的电脑上打开 Cindy 主窗口后重试",
       "noAvailableModels": "没有可用的 {{agent}} 模型，请在设置中检查供应商连接和凭证。",
       "savedModelUnavailable": "上次选择的模型或来源当前不可用。",
       "pluginEngineNoWorktree": "插件引擎 Worker 不能使用 worktree，取消勾选 worktree 后再创建。",
@@ -23169,6 +23231,14 @@
     "actionFailed": "未能完成这项插件操作，请重试。"
   },
   "mcpApps": {
+    "sessionDisabled": "此任务所属的插件已停用。",
+    "sessionUninstalled": "此任务所属的插件已卸载。",
+    "sessionPluginDetails": "管理插件",
+    "sessionSource": "任务来源",
+    "sessionSource_all": "全部任务",
+    "sessionSource_ordinary": "普通任务",
+    "sessionSource_plugins": "插件任务",
+    "sessionOffline": "提供此页面的电脑当前离线。",
     "composerDragFailed": "未能添加附件，请重新拖动或点击『加到输入框』",
     "composerAttachmentFormat": "支持图片、PDF 和纯文本，单件最多 64 MiB。",
     "composerAttachmentBusy": "请稍后再添加附件。",
@@ -23220,7 +23290,40 @@
     "playVideo": "播放视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",
-    "incomplete": "部分内容未能显示。"
+    "incomplete": "部分内容未能显示。",
+    "run": "执行",
+    "callDone": "已提交",
+    "callUnavailable": "这个按钮的操作无法使用，请让助手检查。",
+    "callFailed": "没有成功，填写内容已保留，可以重试。",
+    "callNeedsDesktopUpdate": "请先更新运行这个任务的电脑上的 Cindy，再使用这个按钮。",
+    "resultTooLarge": "已执行，但结果太大，这里显示不下。",
+    "addRow": "添加一行",
+    "removeRow": "删除这一行",
+    "step": {
+      "done": "已完成",
+      "current": "进行中",
+      "pending": "未开始",
+      "failed": "未通过"
+    },
+    "expand": "全屏查看",
+    "close": "关闭",
+    "showMore": "展开全部",
+    "showLess": "收起",
+    "annotate": {
+      "select": "选择",
+      "pan": "移动画面",
+      "point": "打点",
+      "box": "框选",
+      "brush": "画笔",
+      "arrow": "箭头",
+      "undo": "撤销",
+      "redo": "重做",
+      "remove": "删除标注",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "适应窗口",
+      "imageUnavailable": "这张图片无法显示。"
+    }
   },
   "setupMigration": {
     "title": "迁移助理",
@@ -24113,7 +24216,9 @@
         "sameHour": "开始和结束不能是同一个时刻。",
         "full": "最多 {{count}} 条例外。",
         "needOtherRoute": "再建一个路由，才能按时段改走它。"
-      }
+      },
+      "sourceEffortFollow": "跟随路由",
+      "sourceEffort": "这个来源的推理强度"
     },
     "overview": {
       "mapTitle": "现在怎么走",
@@ -24147,8 +24252,9 @@
       "accounts_other": "{{count}} 个账号",
       "computers_other": "{{count}} 台电脑",
       "hiddenTag": "已隐藏",
-      "show": "选模型时显示",
-      "routedAccounts": "这几个账号在智能路由「{{route}}」里各算一个来源：这次用哪个、谁先谁后都在那里调。",
+      "show": "选模型时提供这条路由",
+      "hiddenHint": "已关闭。选模型时，各个来源会分开显示。来源和顺序已保留，正在使用这条路由的任务会继续使用。",
+      "routedAccounts": "选「{{route}}」智能路由时，这些账号分别参与选择。直接用电脑组时，如果选中了这台电脑，就只用这台电脑上的账号。",
       "viewInRouting": "在智能路由里查看"
     },
     "sources": {

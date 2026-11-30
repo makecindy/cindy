@@ -22,7 +22,7 @@ import {
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
 import type { PendingAgentSwitchIntent } from '../maker-ipc/sessionAgentSwitchHandler.js';
-import { readLegacyPendingRemoteModelChoices, sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
+import { sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
@@ -37,11 +37,16 @@ const PICKED_KEY_MAX = MODEL_GROUP_LIMITS.field * 4 + 32;
 
 export interface ModelGroupSessionBinding {
   selection: ModelGroupSelection;
-  /** This picked source was a preview of an explicit route choice, awaiting the next send. */
+  /** An explicit route choice awaiting resolution on the next send. */
   pendingSelection?: ModelGroupDeferredChoice;
   /** 当前用着的候选：modelGroupCandidateKey。 */
   pickedKey: string;
   at: number;
+  /**
+   * 推理强度按任务自己的(新建时在底栏调过，2026-11-29 用户裁决「只改这一个任务」)：之后每轮换来源都沿用任务此刻的档位，
+   * 不退回来源 / 路由的推理强度。换到同一条路由的另一个来源时保留；改选别的路由或解除托管时随绑定一起清掉。
+   */
+  taskEffort?: true;
 }
 
 function filePath(): string | null {
@@ -77,7 +82,9 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
-  return selection && pickedKey !== null && at !== null ? { selection, pickedKey, at, ...(pendingSelection ? { pendingSelection } : {}) } : null;
+  return selection && pickedKey !== null && at !== null
+    ? { selection, pickedKey, at, ...(pendingSelection ? { pendingSelection } : {}), ...(raw.taskEffort === true ? { taskEffort: true as const } : {}) }
+    : null;
 }
 
 type Bindings = Map<string, ModelGroupSessionBinding>;
@@ -86,11 +93,10 @@ interface BindingsState {
   bindings: Bindings;
   detached: Detached;
   manual: Map<string, PendingAgentSwitchIntent>;
-  manualImported: boolean;
 }
 
 function emptyState(): BindingsState {
-  return { bindings: new Map(), detached: new Map(), manual: new Map(), manualImported: false };
+  return { bindings: new Map(), detached: new Map(), manual: new Map() };
 }
 
 function cloneState(state: BindingsState): BindingsState {
@@ -100,7 +106,7 @@ function cloneState(state: BindingsState): BindingsState {
 function parseState(content: string | null): BindingsState {
   const out = emptyState();
   if (!content) return out;
-  const parsed = JSON.parse(content) as { bindings?: unknown; detached?: unknown; manual?: unknown; manualImported?: unknown };
+  const parsed = JSON.parse(content) as { bindings?: unknown; detached?: unknown; manual?: unknown };
   const rawBindings = parsed?.bindings;
   if (rawBindings && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
     for (const [sessionId, value] of Object.entries(rawBindings)) {
@@ -116,7 +122,6 @@ function parseState(content: string | null): BindingsState {
       }
     }
   }
-  out.manualImported = parsed?.manualImported === true;
   if (parsed?.manual && typeof parsed.manual === 'object' && !Array.isArray(parsed.manual)) {
     for (const [id, raw] of Object.entries(parsed.manual)) {
       const intent = sanitizePendingRemoteModelChoice(raw);
@@ -126,9 +131,9 @@ function parseState(content: string | null): BindingsState {
   return out;
 }
 
-function readFrom(file: string): BindingsState {
+function readFrom(file: string, { repair = true }: { repair?: boolean } = {}): BindingsState {
   try {
-    return parseState(readAtomicFileSync(file));
+    return parseState(readAtomicFileSync(file, { repair }));
   } catch (error) {
     log.warn('model group session bindings unreadable; treating as none', { error: error instanceof Error ? error.name : 'unknown' });
     return emptyState();
@@ -227,7 +232,6 @@ function writeTo(file: string, state: BindingsState): boolean {
     atomicWriteFileSync(file, JSON.stringify({
       bindings: Object.fromEntries(newestBindings),
       ...(state.manual.size ? { manual: Object.fromEntries(state.manual) } : {}),
-      ...(state.manualImported ? { manualImported: true } : {}),
       ...(newestDetached.length > 0 ? { detached: Object.fromEntries(newestDetached) } : {}),
     }));
     dispatchIndex = { file, state: Promise.resolve(cloneState(nextState)) };
@@ -239,21 +243,45 @@ function writeTo(file: string, state: BindingsState): boolean {
   }
 }
 
+function sameModelGroupSelection(a: ModelGroupSelection, b: ModelGroupSelection): boolean {
+  return a.type === b.type && a.id === b.id && (a.deviceId ?? null) === (b.deviceId ?? null);
+}
+
 /** 记下(或改写)这个任务来自哪个组、现在用着哪个候选。写盘失败只记日志。 */
 export function bindModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
-  pendingSelection?: ModelGroupDeferredChoice,
+  options: { taskEffort?: boolean; pendingSelection?: ModelGroupDeferredChoice } = {},
 ): boolean {
   const file = filePath();
-  const entry = binding({ selection, pickedKey, at: now, pendingSelection });
-  if (!file || !validSessionId(sessionId) || !entry) return false;
+  if (!file || !validSessionId(sessionId)) return false;
   const state = readFrom(file);
+  // 没说的时候沿用：同一条路由换来源(每轮选路、出错接替)不丢「按任务自己的推理强度」。
+  const previous = state.bindings.get(sessionId);
+  const keepTaskEffort = options.taskEffort ?? (!!previous?.taskEffort && sameModelGroupSelection(previous.selection, selection));
+  const entry = binding({ selection, pickedKey, at: now, pendingSelection: options.pendingSelection, ...(keepTaskEffort ? { taskEffort: true } : {}) });
+  if (!entry) return false;
   state.bindings.set(sessionId, entry);
   state.manual.delete(sessionId);
   state.detached.delete(sessionId);
+  if (!writeTo(file, state)) return false;
+  notifyBindingChanged(sessionId);
+  return true;
+}
+
+/**
+ * 用户在托管中的任务里自己调了推理强度(输入框面板 / 底栏)：记下「按任务自己的推理强度」，之后换来源沿用它
+ * (2026-11-29「只改这一个任务」)。没有托管绑定或已标记时什么也不做。
+ */
+export function markModelGroupSessionTaskEffort(sessionId: string): boolean {
+  const file = filePath();
+  if (!file || !validSessionId(sessionId)) return false;
+  const state = readFrom(file);
+  const current = state.bindings.get(sessionId);
+  if (!current || current.taskEffort) return false;
+  state.bindings.set(sessionId, { ...current, taskEffort: true });
   if (!writeTo(file, state)) return false;
   notifyBindingChanged(sessionId);
   return true;
@@ -290,36 +318,14 @@ export function clearModelGroupSessionState(sessionId: string): void {
 /** Desktop's explicit hand-picked source and deferred smart route share one durable write. */
 export function createPendingModelChoicePersistence(options: {
   scopeKey(): string | null;
-  legacyPath(): string;
-  canImport?(sessionId: string): Promise<boolean>;
 }) {
   return {
     scopeKey: options.scopeKey,
     async read(): Promise<Record<string, PendingAgentSwitchIntent>> {
       const scope = options.scopeKey();
-      const file = filePath();
-      if (!scope || !file) return {};
-      const cached = await readDispatchState();
-      if (cached?.manualImported) return Object.fromEntries(cached.manual);
-      const legacy = await readLegacyPendingRemoteModelChoices(options.legacyPath());
-      if (scope !== options.scopeKey()) return {};
-      const entries: Array<[string, PendingAgentSwitchIntent]> = [];
-      for (const [id, intent] of Object.entries(legacy)) {
-        if (scope !== options.scopeKey()) return {};
-        if (!options.canImport || await options.canImport(id)) entries.push([id, intent]);
-      }
-      if (scope !== options.scopeKey()) return {};
-      if (!Object.keys(legacy).length) return Object.fromEntries(cached?.manual ?? []);
-      const state = readFrom(file);
-      if (!state.manualImported) {
-        for (const [id, intent] of entries) {
-          if (state.manual.size >= MODEL_GROUP_SESSION_BINDINGS_MAX) break;
-          if (!state.manual.has(id) && !state.bindings.get(id)?.pendingSelection) state.manual.set(id, intent);
-        }
-        state.manualImported = true;
-        if (!writeTo(file, state)) throw new Error('The pending model choices could not be imported');
-      }
-      return Object.fromEntries(state.manual);
+      if (!scope) return {};
+      const state = await readDispatchState();
+      return scope === options.scopeKey() ? Object.fromEntries(state?.manual ?? []) : {};
     },
     write(sessionId: string, intent: PendingAgentSwitchIntent | undefined, assertCurrent: () => void, replaceRoute: boolean): void {
       assertCurrent();
@@ -355,11 +361,11 @@ export function isModelGroupSessionDetached(sessionId: string): boolean {
   return syncCache.state.detached.has(sessionId);
 }
 
-export function readModelGroupSessionBinding(sessionId: string): ModelGroupSessionBinding | null {
+export function readModelGroupSessionBinding(sessionId: string, { repair = true }: { repair?: boolean } = {}): ModelGroupSessionBinding | null {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return null;
-  const state = readFrom(file);
-  syncCache = { file, state };
+  const state = readFrom(file, { repair });
+  if (repair) syncCache = { file, state };
   return state.bindings.get(sessionId) ?? null;
 }
 

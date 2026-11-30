@@ -10,6 +10,11 @@ import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs 
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+  REMOTE_VOICE_CALL_START_TIMEOUT_MS,
+} from './voiceCall.js';
 
 /** These reads may wait behind current-task work. Not a retry or authorization policy.
  * sessions:list also serves initial loading and recovery probes, so it stays foreground.
@@ -91,6 +96,13 @@ const INTERACTIVE_INVOKE_CHANNELS = new Set([
 
 export function isInteractiveInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (INTERACTIVE_INVOKE_CHANNELS.has(channel)) return true;
+  if (channel === DL_VOICE_CALL_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'start' || op === 'audio' || op === 'set-muted'
+      || op === 'interrupt' || op === 'set-question' || op === 'ping' || op === 'end';
+  }
   if (channel !== REMOTE_AGENT_CHANNEL) return false;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -120,6 +132,10 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   const request = payload.args?.[0];
+  if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
+    typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
+    return true;
+  }
   return payload.channel === 'device-link:remote-desktop:v1' && !!request &&
     typeof request === 'object' && 'op' in request && request.op === 'heartbeat';
 }
@@ -228,7 +244,7 @@ export function resolveRemoteInvokeTimeoutMs(
   const projectRequest = args?.[0] as { create?: unknown; repositoryUrl?: unknown } | undefined;
   if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return 6 * 60_000;
   const appRequest = args?.[1] as { op?: unknown } | undefined;
-  if (channel === 'maker:mcp-apps:v1' && appRequest?.op === 'open') return MCP_APP_OPEN_TIMEOUT_MS;
+  if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
   // A file connection's RPC on the invoke channel waits as long as it did on the data channel (up to 1 hour for a
   // large attachment's finish); the request names its own wait, bounded here.
   const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown } | undefined;
@@ -255,6 +271,12 @@ export function resolveRemoteInvokeTimeoutMs(
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   // Renewals must settle before the 12s lease, independently of slow media offers.
   const request = args?.[0];
+  if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
+    const op = (request as { op?: unknown }).op;
+    if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
+    if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
+    return undefined;
+  }
   if (channel === 'device-link:remote-desktop:v1' && request &&
       typeof request === 'object' && 'op' in request && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
   const exact = MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS[channel];

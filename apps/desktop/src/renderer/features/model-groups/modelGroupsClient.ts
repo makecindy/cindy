@@ -199,7 +199,7 @@ export async function bindModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
-  deferSelection?: ModelGroupDeferredChoice,
+  options: { taskEffort?: boolean } = {},
 ): Promise<void> {
   const route: { agentKind: ModelGroupCandidate['agentKind']; providerId: string; model: string; agentDeviceId?: string; accountId?: string } | null =
     !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
@@ -207,13 +207,13 @@ export async function bindModelGroupSession(
   const binding: ModelGroupBindSessionResult = await window.electronAPI.modelGroups.bindSession({
     sessionId,
     selection,
-    ...(deferSelection ? { deferSelection } : {}),
     route: {
       agentKind: route.agentKind, providerId: route.providerId, model: route.model,
       // 记录带上运行位置与本机账号槽位：同一个供应商下的不同电脑或拆平账号是不同来源。
       ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
+    ...(options.taskEffort ? { taskEffort: true as const } : {}),
   }).catch((err: unknown) => log.warn('model group session binding failed', err));
   if (!binding?.deferred && result && 'outcome' in result) commitModelGroupDecision(result);
 }

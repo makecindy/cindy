@@ -24,12 +24,14 @@
  * 不接受 URL、不直接打开系统设置/请求 OS 授权、不修改开关;系统权限按钮仅本机可信
  * Renderer 可调用。它由业务 dispatch 拦截,绝不放行通用 UI / shell IPC。
  */
+import { SESSION_DELETE_STATUS_CHANNEL } from './sessionDeletion.js';
 import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
+import { DL_VOICE_CALL_CHANNEL } from './voiceCall.js';
+import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
@@ -218,6 +220,9 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:send',
   // Task-bound official MCP App bridge. No credentials or arbitrary endpoint selection.
   'maker:mcp-apps:v1',
+  // Answer-component plugin calls: the task's computer resolves the plugin, runs the
+  // task's own permission check and executes; a viewer cannot pick another computer.
+  'maker:answer-plugin-call:v1',
   DL_SESSION_HANDOFF_CHANNEL,
   'maker:steer',
   // 控制端输入框开始打字时，请被控端提前启动该任务的 Agent。被控端只对普通任务、
@@ -336,6 +341,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 无本机 UI 副作用)。老被控端无此 handler → 控制端收 CHANNEL_NOT_ALLOWED → 只显示内置角色、不记忆。
   'maker:worker-roles:get',
   'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   // device-link 草稿「每个模型 effort/fast」写穿(控制端 → 被控端):控制端在远程项目草稿里改
   // 选中 / 非选中模型的 effort/fast 时通知被控端,被控端调它原来的本地 setter(setEffortForModel /
   // setFastModeForModel)写真实草稿;被控端 newMakerDraft 变更自动经既有 maker:sync-new-maker-draft
@@ -390,6 +396,8 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'local-db:sessions:list',
   'local-db:task-tags:execute',
   'local-db:sessions:get',
+  // Only authorized same-account controllers can check a committed deletion.
+  SESSION_DELETE_STATUS_CHANNEL,
   // Bounded metadata reconciliation. Old hosts reject this; controllers fall back to GET.
   'local-db:sessions:get-many',
   // Read-only indexed task search for the remote Composer @ palette and the
@@ -496,6 +504,11 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 手机编辑被控桌面的个人词典（增/改/删词条与别名），由桌面 CRDT 落盘并同步全端；
   // 仅同账号本人，老被控端回 CHANNEL_NOT_ALLOWED，手机降级为只读缓存视图。
   DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
+  // 手机端发起同账号电脑上伙伴的原生实时语音通话(被控端 dispatch 拦截执行，不落通用
+  // voice-conversation:* ipcMain；模型凭证与任务上下文始终留在被控电脑 Main)。
+  // 仅同账号本人；共享任务访客与供应商分享受邀者由 dispatch 拒绝；老被控端回
+  // CHANNEL_NOT_ALLOWED，手机据此提示升级电脑版。
+  DL_VOICE_CALL_CHANNEL,
 ];
 
 /**
@@ -896,6 +909,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   // Device-level runtime Agent roster changes; controllers refresh their local availability cache.
   'maker:agents:changed',
   'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   // Host-owned resource provider 的通用失效通知；payload 只含 collection/ref/revision。
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   'maker:status-changed',
@@ -1043,6 +1057,10 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // Persist drain + credentials refresh + 12s model request + return delivery.
   // Shared by desktop/mobile; only this invoke gets the longer wait, no peer reset.
   'maker:predict-prompt': 45_000,
+  // A component call can wait for the user to confirm on any device, then for the
+  // plugin (the task's computer stops at 5 min); a shorter wait would report a
+  // delivered submission as failed and invite a duplicate click.
+  'maker:answer-plugin-call:v1': 5 * 60_000 + 30_000,
   // 被控端先等 Lead history 最多 30s，再 resume/queue Worker；默认 30s 会与服务端
   // deadline 对撞，把边沿成功误报成 DEVICE_LINK_TIMEOUT。留出派发和回程余量。
   'maker:worker:dispatch-ui-assignment': 65_000,
@@ -1066,6 +1084,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // 不吃满超时),不会误伤首拉重试。
   'local-db:sessions:list': 12_000,
   'local-db:sessions:get': 12_000,
+  [SESSION_DELETE_STATUS_CHANNEL]: 12_000,
   'local-db:sessions:get-many': 12_000,
 };
 

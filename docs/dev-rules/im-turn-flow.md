@@ -36,6 +36,10 @@ Telegram、Discord、钉钉和官方 hook 共用调度器，Telegram 长轮询�
 设置页共用 `ImConnectionRecovery.tsx` 的错误提示、重连按钮和已保存凭据恢复行，避免各渠道
 重复维护文案、加载状态和错误详情展示。
 
+桌面和 Node Host 的官方 hook 在收到 welcome 后立即更新连接状态。连续短连继续累积退避，直到
+某条连接自首个 welcome 起稳定满 30 秒，或收到解析成功的任务、查询、消息等业务帧。
+心跳、重复 welcome 和初始绑定／偏好快照不清除退避。判断以单条连接为范围，不新增定时器或出站请求。
+
 机器人未单独选择模型时，空的模型配置表示自动选择意图。个人渠道、官方 hook 与设置页均经
 `shared/imAutomaticModel.ts` 复用普通新任务的默认组合与目录回退规则，不读取输入框的最近选择。
 解析结果包含来源、引擎、模型和思考强度，只用于执行和展示，不写回 override。自动模式的
@@ -405,6 +409,9 @@ iMessage 伙伴连接可通过当前账号目录的 `imessage/steering.json` 为
 - 项目与模型只读共用那一份（§0），不等并入、不吃服务端便签；Discord 没有 `/model` 卡，不是偏好镜像渠道。
 - 关联只靠一次性关联码（私信或 `/bind`），设置页把它排在动作行之前；`connectUrl` 只是添加应用，
   本机不自动打开。协议约定见 [`protocol-compatibility/official-discord-channel.md`](protocol-compatibility/official-discord-channel.md)。
+- Node Host 复用同一条官方 lane 和 dispatcher，在本机交互终端用 `cindy-host discord official connect`
+  显示添加应用链接和关联码。遇到替换确认即取消这次授权。只有已绑定或正在本机授权时才连接，
+  解绑只接受当前连接确认的绑定 ID。操作与复验步骤见 [Host 验收](../host/discord-official-acceptance.md)。
 
 ### 官方 X 的伙伴路由
 
@@ -419,6 +426,10 @@ Dispatcher 只接受宿主解析的专线 ID 和精确工作目录，忽略入�
 个人 Discord bot 在私聊之外支持白名单内的服务器文字频道与其中已存在的文字 thread。要点（实现见
 `packages/lizi-im/src/discord/{lane,gateway,inbound,index}.ts` 与 `apps/desktop/src/main/im/discord/**`）：
 
+- **一个机器人只在一处启用**。Discord Gateway 可把同一条来信交给使用同一机器人凭据的多个连接，各端会分别执行，
+  可能重复回复。换到云端前，在原桌面的「设置 → IM 机器人 → Discord」卡片中点「解绑」并确认断开后，再在云端执行
+  `cindy-host discord connect <Discord 用户 ID>`。换回桌面时，先在云端执行 `cindy-host discord remove`，
+  核对 `discord list` 返回未配置，再在桌面连接。关闭设置页不会停接收。见[云端个人 Discord 验收](../host/discord-personal-acceptance.md)。
 - **召唤**：网关只多请求标准 `GuildMessages` intent，不请求 `MessageContent`。只有直接 @ 机器人的消息会被处理
   （@everyone / 角色提及不算）；机器人、webhook、系统消息一律忽略。未 @ 消息不触发模型、不后台收集；被 @ 时才用当前连接按同 lane 读取一页最近历史与精确引用。
   REST 正文受应用 MESSAGE_CONTENT 和频道 ViewChannel / ReadMessageHistory 限制，与 Gateway Identify 的 intents 独立；不为 REST 给旧连接追加特权 intent。
@@ -462,7 +473,7 @@ Dispatcher 只接受宿主解析的专线 ID 和精确工作目录，忽略入�
 ## Discord 上下文、工具与文本终稿恢复（2026-11-10）
 
 - 频道入站在附件规范化前捕获本次授权代次，并将同一进程内租约传到上下文、工具作用域与 provider 启动边界。撤权再授权不能复活旧消息；只有租约仍有效的历史读取失败才可降级为原文。归档公开 thread 的 `list_threads` 返回 `nextBefore`，下一页将其作为 `before` 传入（归档时间戳，不是消息/线程 ID）；没有后续页时返回 null。
-- 宿主只掌握已配置 bot 的凭证、身份、白名单、逐轮租约与出站边界；不增加 Token 配置、任意 REST、插件权限旁路或业务流程。`cindy_discord` 在三个 Harness 保持稳定注册，普通账号任务在执行时核实真实任务与账号后使用个人 bot；公开频道/thread 只给当前 lane，伙伴必须有触发轮的 transport，租约释放后不回退个人 bot。成员仍按原 allowMembers 与权限档，不新增本机任务/项目接管能力。
+- 宿主只掌握已配置 bot 的凭证、身份、白名单、逐轮租约与出站边界；不增加 Token 配置、任意 REST、插件权限旁路或业务流程。桌面的 `cindy_discord` 在三个 Harness 保持稳定注册，普通账号任务在执行时核实真实任务与账号后使用个人 bot；公开频道/thread 只给当前 lane，伙伴必须有触发轮的 transport，租约释放后不回退个人 bot。成员仍按原 allowMembers 与权限档，不新增本机任务/项目接管能力。Host 的普通 Discord 轮次沿共用编排自动回复，但未装配 `cindy_discord`，因此渠道说明和逐轮工具作用域均不声明该能力。
 - `status` / `list_tools` 发现连接与范围；`call_tool` 提供缓存频道/已知 thread、公开归档 thread 分页、历史、单条、服务器搜索、发送/回复、自己的表情与消息编辑/撤回、受授权本机文件发送。缓存清单/归档列表不冒充完整私有 thread 清单；私有 thread 仍要求平台可见与成员身份。聚合调用按次使用任务原权限流程，发现授权不成为后续发送授权；修改/撤回自己消息仍要求主人轮次。
 - 历史只在触发时读取同 lane 的最近一页，落入既有 `hook_group_messages` 窗口，受理后提交 `hook_group_context_cursors`。provider 按稳定账号、连接、bot/主人隔离，lane 独立；进程/adapter 重建从同一持久游标恢复，内存缓存另按当前账号代次隔离。未 @ 不启动模型，也不后台扫描全服。
 - 官方 [消息接口](https://docs.discord.com/developers/resources/message) 现已提供 Search Guild Messages；锁定的 discord.js 14.27 没有高级搜索 helper，薄适配使用同一 SDK 的固定 REST 端点与限流队列，始终限定 channel_id 并再次过滤原生 channel_id。`202/code=110000` 返回 `DISCORD_SEARCH_INDEXING` 与 retryAfter，不轮询；`429` 与权限错误结构化报告。MESSAGE_CONTENT 的 [HTTP 与 Gateway 边界](https://docs.discord.com/developers/events/gateway#http-restrictions) 分别检查，不把缺正文误报为完整历史。

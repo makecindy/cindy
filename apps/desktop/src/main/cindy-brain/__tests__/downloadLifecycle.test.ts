@@ -154,6 +154,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     getGhostAgentSlot: () => clear, harnessSlotSingleton: null,
     getGhostErrandSlot: () => clear, getGhostSubscriptionGateway: () => clear,
     ownerScopedUserDataPath: (...parts: string[]) => '/owner/' + parts.join('/'), activeOwnerScopeKey: () => 'owner',
+    getPluginSessionInstallationKey: () => undefined,
     pluginTaskUninstaller: async (_id: string, run: () => Promise<void>) => run(), currentPluginUsageService: () => null,
     log: { warn: noop, info: noop },
     getGhostLibrarySlot: () => { throw new Error('no library'); },
@@ -237,6 +238,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
       getGhostRuntime: () => ({ stop: noop }), pluginDeviceSync: { beginMutation: () => noop },
       stopPluginAppInstance: async () => {}, getGhostNodeRuntimeBroker: () => ({ stopAndWait: async () => {} }),
       getGhostAgentSlot: () => stop, getGhostErrandSlot: () => stop, getGhostSubscriptionGateway: () => stop,
+      getPluginSessionInstallationKey: () => undefined,
       pluginTaskUninstaller: async (_id: string, run: () => Promise<void>) => run(), currentPluginUsageService: () => null,
       getGhostLibrarySlot: () => stop, refreshMivoLibraryExtraDirGrant: async () => {},
       LibraryVault: class { async open() {} async markOrphaned() {} }, ledger: { removeRefs: async () => 0 },
@@ -271,6 +273,24 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
     if (file === blocked) await fs.promises.mkdir(file); // The file-only deletion rejects a directory.
     else await fs.promises.writeFile(file, 'fixture');
   }
+  const installAndDock = createDesktopGhostPackageInstaller({
+    reject: desktop.throwInstallError, rememberAddition: noop, startIfResident: noop,
+    bindUsage: async () => {}, warn: noop,
+  });
+  const prompt = vi.fn(async () => true);
+  const { install } = createDesktopInstall({
+    manager: desktop.manager, installAndDock, obtainGhostInstallConsent,
+    createWindowGhostInstallConsentPrompt: () => prompt,
+    assertTrustedAppRendererEvent: noop, captureGhostMutationOwner: activeOwnerScopeKey,
+    beginGhostMutation: () => noop, rejectReservedGhostId: noop,
+    rejectBrokerWithoutDeclaredRedirectPort: noop, rejectUnauthorizedTokenBroker: noop,
+    throwIpcError, throwInstallError: desktop.throwInstallError, markGhostRecommendationInstalled: noop, log,
+  });
+  const inspected = await desktop.manager.inspect(packageFile);
+  if ('rejection' in inspected) throw new Error(`Plugin fixture inspection failed: ${inspected.rejection.reason}`);
+  const installFixture = () => install({ sender: {} }, packageFile, {
+    enable: true, expectedPackageSha256: inspected.packageSha256,
+  });
 
   const removal = desktop.uninstall({}, part);
   if (blocked === kv) {
@@ -293,7 +313,10 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
     // install still cannot recover an uninstall while its package is present.
     await fs.promises.rmdir(secret);
     await fs.promises.writeFile(secret, 'fixture');
-    await expect(desktop.manager.install(packageFile, { namespace: LOCAL_PLUGIN_NAMESPACE })).resolves.toHaveProperty('rejection');
+    await expect(installFixture()).rejects.toMatchObject({
+      code: 'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING',
+      message: expect.stringContaining('下次启动时继续清理'),
+    });
     expect(await fs.promises.readFile(secret, 'utf8')).toBe('fixture');
     expect(fs.existsSync(ghost.dir)).toBe(true);
   }
@@ -303,25 +326,9 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
   expect(receipts.readPendingMutationSync(relId)).toEqual(pending);
 
   if (scenario === 'reinstall' || scenario === 'reinstall-blocked') {
-    const installAndDock = createDesktopGhostPackageInstaller({
-      reject: desktop.throwInstallError, rememberAddition: noop, startIfResident: noop,
-      bindUsage: async () => {}, warn: noop,
-    });
-    const prompt = vi.fn(async () => true);
-    const { install } = createDesktopInstall({
-      manager: desktop.manager, installAndDock, obtainGhostInstallConsent,
-      createWindowGhostInstallConsentPrompt: () => prompt,
-      assertTrustedAppRendererEvent: noop, captureGhostMutationOwner: activeOwnerScopeKey,
-      beginGhostMutation: () => noop, rejectReservedGhostId: noop,
-      rejectBrokerWithoutDeclaredRedirectPort: noop, rejectUnauthorizedTokenBroker: noop,
-      throwIpcError, throwInstallError: desktop.throwInstallError, markGhostRecommendationInstalled: noop, log,
-    });
-    const inspected = await desktop.manager.inspect(packageFile);
-    if ('rejection' in inspected) throw new Error(`Plugin fixture inspection failed: ${inspected.rejection.reason}`);
-    const options = { enable: true, expectedPackageSha256: inspected.packageSha256 };
     if (scenario === 'reinstall-blocked') {
       warnings.length = 0;
-      await expect(install({ sender: {} }, packageFile, options)).rejects.toMatchObject({
+      await expect(installFixture()).rejects.toMatchObject({
         code: 'GHOST_REINSTALL_CLEANUP_PENDING',
         message: expect.stringContaining('请稍后重试安装'),
       });
@@ -332,7 +339,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
     } else {
       await fs.promises.rmdir(kv);
       await fs.promises.writeFile(kv, 'old-data');
-      const replacement = await install({ sender: {} }, packageFile, options);
+      const replacement = await installFixture();
       expect(replacement.ghost).toMatchObject({ instanceKey: part, enabled: true, approval: { state: 'approved' } });
       expect(replacement.ghost.approval).not.toEqual(ghost.approval);
       expect(receipts.readPendingMutationSync(relId)).toEqual({ state: 'missing' });

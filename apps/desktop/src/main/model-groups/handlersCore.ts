@@ -127,6 +127,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const sshHostId = typeof value.sshHostId === 'string' && value.sshHostId.trim() && value.sshHostId.trim().length <= 256
         ? value.sshHostId.trim()
         : undefined;
+      // 在 await 之前读：调用来源只在同步段里可靠。
       const remote = ports.isDeviceLink();
       const request: ModelGroupResolveRequest = {
         selection,
@@ -136,6 +137,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           ...(context.hasImages === true ? { hasImages: true } : {}),
           ...(typeof context.effort === 'string' && /^[a-z]{1,32}$/.test(context.effort) ? { effort: context.effort } : {}),
           ...(context.fastMode === true || context.fastMode === 'ultrafast' ? { fastMode: context.fastMode } : {}),
+          ...(context.taskEffort === true ? { taskEffort: true } : {}),
         } } : {}),
         ...(rawLocation ? { location: { agentDeviceId: locationId } } : {}),
         ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
@@ -175,7 +177,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route no longer exists');
           }
-          if (!bindModelGroupSession(sessionId, selection, '', undefined, deferredChoice)) {
+          if (!bindModelGroupSession(sessionId, selection, '', undefined, { pendingSelection: deferredChoice })) {
             throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
           }
           await ports.finishDeferredRouteChoice?.(sessionId);
@@ -202,7 +204,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
       return withSelectionLock(sessionId, async (assertCurrent) => {
         assertCurrent();
-        if (bindModelGroupSession(sessionId, selection, pickedKey)) {
+        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, value.taskEffort === true ? { taskEffort: true } : {})) {
           ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         }
         if (!agentDeviceId && ports.pinLocalSource) {

@@ -1,7 +1,11 @@
 import { deferRecycle, recycleFailureReason, recyclePolicy } from './recyclePolicy';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
+import originalFs from 'original-fs';
 import path from 'node:path';
+
+// Electron patches node:fs to treat .asar archives (such as node_modules/electron/.../default_app.asar)
+// as virtual read-only directories. Worktree inspection and fallback removal must target physical files.
+const fs = originalFs.promises;
 
 import {
   captureUnmergedDiscardBaseline, captureWorktreeContent, discardableWorktreePaths,
@@ -20,7 +24,7 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { isManagedWorktreePath } from './safety';
 import {
   assertManagedResourcePath, assertWorktreeGitIdentity, formatDirectoryIdentity,
-  gitMetadataUsable, isSameDirectoryIdentity,
+  gitMetadataUsable, isSameDirectoryIdentity, isUnprovableLegacyDirectoryIdentity,
 } from './resourceSafety';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 import * as store from './worktreeStore';
@@ -77,7 +81,7 @@ export async function checkpointWorktreeForReuse(meta: WorktreeMeta): Promise<vo
 
 async function directoryIdentity(value: string): Promise<string | null> {
   try {
-    const stat = await fs.lstat(value);
+    const stat = await fs.lstat(value, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('worktree directory identity is unsafe');
     return formatDirectoryIdentity(stat);
   } catch (error) {
@@ -337,7 +341,8 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       }
       if (!(await canRemove())) return defer('referenced-or-runtime-unavailable');
       if (record.directoryIdentity && !(await isSameDirectoryIdentity(record.directoryIdentity, identity, meta.baseRepo))) {
-        return defer('directory-replaced');
+        return defer(isUnprovableLegacyDirectoryIdentity(record.directoryIdentity)
+          ? 'legacy-identity-unprovable' : 'directory-replaced');
       }
       if (!isManagedWorktreePath(meta.path, meta.baseRepo, store.getAllPaths())) return defer('unmanaged-path');
       const realParent = await physicalWorktreeKey(path.dirname(meta.path));
@@ -443,7 +448,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
         // Only bytes that existed when removal began (saved, ignored or nested) may be deleted.
         if (!(await verifyResidualFiles())) return defer('residual-files-changed');
         if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
-        await fs.rm(meta.path, { recursive: true, force: true });
+        await fs.rm(meta.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       }
       if (await directoryIdentity(meta.path) !== null) return defer('directory-still-present');
       await gitExec(['worktree', 'prune'], meta.baseRepo);
