@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { createWorkerLabel } from '../workerLabel';
+import * as draftStore from '@/state/newMakerDraft';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { resolveSessionExecutionSelection } from '../../../../main/maker-ipc/sessionExecutionSelection';
 import * as draftEffort from '../newMakerDraftModelPrefs';
@@ -31,10 +32,10 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
-import { isRemoteEngineMissing } from '@/lib/remoteCapabilityNotices';
+import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { extractIpcError } from '@/utils/ipcError';
 import { createIpcError } from '../../../../shared/ipc-errors';
-import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
+import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../../shared/agentKindConversion';
 import { askPluginModelRoute, writePluginModelRouteNote } from '../pluginModelRoute';
 import { recallAgentDeviceSelection } from '../agentDeviceDraftMemory';
 import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../../../../shared/draftModelCalibration';
@@ -90,9 +91,13 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
+    && node.arguments[0]?.getText(source).includes('fallbackUnavailableVendor(')) {
+    callbacks.catalogRefresh = node.arguments[0];
   }
   if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'CreateWorkerPopover') {
     for (const prop of node.attributes.properties) {
@@ -240,6 +245,7 @@ async function submit(options: {
   skills?: AgentSkillCommand[];
   worktreeSkills?: AgentSkillCommand[];
   deviceId?: string;
+  deviceName?: string;
   navigate?: (path: string, options: unknown) => void;
   onPreview?: (params: { remoteSessionId: string }, title: unknown, message: { clientId: string; createdAt: string; content: string }) => void;
   createRemote?: (id: string) => Promise<{ sessionId: string; workDir: string }>;
@@ -475,7 +481,7 @@ async function submit(options: {
     effectiveRemoteHostId: options.remoteHostId, effectiveAgentDeviceId: options.agentDeviceId,
     effectiveWorkingDir: options.workingDir ?? (hasWorktree || options.worktree ? baseRepo : options.remoteHostId ? '/remote/project' : null),
     effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: false,
-    effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceId,
+    effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceName ?? options.deviceId,
     catalogDeviceId: modelCatalogKey(options.agentDeviceId ?? options.deviceId, options.catalogHostDeviceId),
     agentCatalogProviders: providers, deviceProvidersLoading: false, deviceProvidersUnsupported: false,
     deviceModelVisibilityOverrides: undefined, isModelSelectableForNewRoute, isDeviceModelVisible,
@@ -494,7 +500,7 @@ async function submit(options: {
     getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture' }), dataOwnerId: 'fixture',
     isDataOwnerGenerationCurrent: () => currentOwner,
     markSendInFlight: (value: boolean) => { if (value) started = true; else done(); },
-    t: (key: string) => key, authVendor: agentKind,
+    t: (key: string, values?: { deviceName?: string }) => values?.deviceName ? key + ': ' + values.deviceName : key, authVendor: agentKind,
     vendorAuthGate: { checkAndConfirm },
     localDraftSessionIdRef: { current: 'draft-id' },
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
@@ -542,7 +548,7 @@ async function submit(options: {
     // The real two-step precreation, over an in-memory cleanup ledger.
     precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    getRemoteWorkingDirErrorMessage: () => null, isRemoteEngineMissing,
+    getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -646,17 +652,30 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const result = await submit({ entry, deviceId: 'task-computer', rememberedPluginEngineDeviceId: 'engine-computer' });
     expect(result.invokeRemote).toHaveBeenCalledWith('task-computer', 'maker:create-session', [expect.objectContaining({ agentKind: 'pi' })]);
   });
-  // Cloud status gap 6 / unit: a controlled computer refuses create-session
-  // before committing a task. The real submit callbacks must show install guidance.
-  it.each(['send', 'goal'] as const)('localizes the missing remote engine during %s', async (entry) => {
+  // Cloud status gap 5 / unit: real send and goal callbacks receive a create
+  // refusal for a named target. Guidance must name that computer before sending or setting the goal.
+  it.each(['send', 'goal'] as const)('names the computer with no engine during %s', async (entry) => {
     const result = await submit({
-      entry, deviceId: 'task-computer',
+      entry, deviceId: 'task-computer', deviceName: 'Fixture Tower',
       createRemote: async () => { throw new Error('[PRECONDITION_FAILED] binary_not_ready: No Agent engine is available'); },
     });
     expect(result.sendMessage).not.toHaveBeenCalled();
     expect(result.setGoal).not.toHaveBeenCalled();
-    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('logic.errors.remoteEngineMissing');
-    else expect(result.errors.at(-1)).toMatchObject({ message: 'logic.errors.remoteEngineMissing' });
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('logic.errors.remoteEngineMissingOnDevice: Fixture Tower');
+    else expect(result.errors.at(-1)).toMatchObject({ message: 'logic.errors.remoteEngineMissingOnDevice: Fixture Tower' });
+  });
+
+  it.each([
+    { name: 'task-computer', reason: 'binary_not_ready', expected: 'logic.errors.remoteEngineMissing' },
+    { name: 'Fixture Tower', reason: 'pi_selection_invalid', expected: 'logic.errors.remotePiSelectionInvalidOnDevice: Fixture Tower' },
+    { name: 'Fixture Tower', reason: 'MODEL_VISIBILITY_NOT_READY', expected: 'ccAgent.draft.createSessionFailed' },
+  ])('shows the correct send recovery for $reason', async ({ name, reason, expected }) => {
+    const result = await submit({
+      deviceId: 'task-computer', deviceName: name,
+      createRemote: async () => { throw new Error('[PRECONDITION_FAILED] ' + reason + ': Could not create the task.'); },
+    });
+    expect(result.toastError).toHaveBeenCalledWith(expected);
+    expect(result.sendMessage).not.toHaveBeenCalled();
   });
 
   // Choosing a one-task alternate model (for example a built-in model on another
@@ -1392,11 +1411,59 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
   });
-  it('preserves the supported Pi selection and SSH host routing', async () => {
-    const result = await submit({ remoteHostId: 'fixture-host', providers: [provider(providerId, ['medium'])] });
-    expect(result.errors).toEqual([]);
-    expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
-    expect(result.ipcCreate.mock.calls[0][0].remoteHostId).toBe('fixture-host');
+  // #14129: the send fixture alone starts after vendor reconciliation. Exercise the route's
+  // picker and catalog effect with the persistent draft before its first submission (unit).
+  it.each([
+    { target: 'SSH', manual: true, expected: 'pi' },
+    { target: 'SSH', manual: false, expected: 'cc' },
+    { target: 'Device Link', manual: true, expected: 'cc' },
+  ])('reconciles a $target catalog refresh with manual=$manual', async ({ target, manual, expected }) => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', { localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    } });
+    draftStore.__resetForTest();
+    try {
+      if (manual) {
+        runInNewContext(executable('handleUnifiedDraftSelect'), {
+          ...draftStore, normalizeDbAgentKind, isDeviceLinkDraft: false, usesDeviceCatalog: false,
+          effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined, localAlternate: null,
+          localModelIssue: null, setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+          setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
+        })({ vendor: 'pi', modelId, providerId, effort: 'medium', fast: false, favoriteUid: null });
+      } else {
+        draftStore.applySuggestedDefaultTuple({ vendor: 'pi', model: modelId, providerId });
+      }
+      expect(draftStore.getDraft().vendor).toBe('pi');
+      const remoteHostId = target === 'SSH' ? 'fixture-host' : undefined;
+      for (const vendors of [['cc'], ['cc', 'pi']]) {
+        runInNewContext(executable('catalogRefresh'), {
+          availableAgentsLoaded: true, localAlternate: null, availableVendors: new Set(vendors),
+          usesDeviceCatalog: target === 'Device Link', effectiveRemoteHostId: remoteHostId,
+          fallbackUnavailableVendor: draftStore.fallbackUnavailableVendor,
+        })();
+        const saved = JSON.parse(storage.get(draftStore.__STORAGE_KEY)!);
+        expect(saved).toMatchObject({ vendor: expected, lastByVendor: { pi: { model: modelId, providerId } } });
+      }
+      if (target === 'SSH' && manual) {
+        const { vendor, lastByVendor } = draftStore.getDraft();
+        const { model, providerId: sourceId } = lastByVendor[vendor];
+        expect({ model, sourceId }).toEqual({ model: modelId, sourceId: providerId });
+        const dualProvider = provider(providerId, ['medium']);
+        dualProvider.agents.push('claude-code');
+        dualProvider.models['claude-code'] = dualProvider.models.pi;
+        const result = await submit({ remoteHostId, agentKind: dbToMakerAgentKind(vendor),
+          model: model ?? undefined, providerId: sourceId ?? undefined, providers: [dualProvider] });
+        expect(result.errors).toEqual([]);
+        expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentKind: 'pi', remoteHostId, model: modelId, providerId });
+        expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
+      }
+    } finally {
+      draftStore.__resetForTest();
+      vi.unstubAllGlobals();
+    }
   });
   it('blocks a late non-native Codex route before creating an SSH task', async () => {
     const result = await submit({

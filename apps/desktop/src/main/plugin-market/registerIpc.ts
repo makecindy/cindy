@@ -30,6 +30,7 @@ import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
 import {
   getPluginMarketService as service,
+  type PluginIdleUpgradeRuntimeConfig,
   type PluginMarketSnapshotOptions,
 } from './service.js';
 
@@ -136,6 +137,28 @@ export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'f
   }
 }
 
+export function configurePluginIdleUpgradeGate(
+  config: PluginIdleUpgradeRuntimeConfig | null,
+): void {
+  service().configureIdleUpgradeGate(config);
+}
+
+export function notifyPluginIdleGlobalBusyActivity(): void {
+  service().notifyIdleGlobalBusyActivity();
+}
+
+export function notifyPluginIdleSystemResume(): void {
+  service().notifyIdleSystemResume();
+}
+
+export function notifyPluginIdleOwnerChanged(): void {
+  service().notifyIdleOwnerChanged();
+}
+
+export function disposePluginIdleUpgradeGate(): void {
+  service().disposeIdleUpgradeGate();
+}
+
 /**
  * Preserve stable IPC errors and hide internal/network messages from the
  * renderer. Detailed failures stay in main logs; the renderer localizes by
@@ -192,7 +215,7 @@ export function registerPluginMarketIpc(): void {
   });
   ipcMain.handle('plugin-market:recommendations', (event, pluginIds?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().recommendations(pluginIds));
+    return invokePluginMarket(() => service().recommendations(pluginIds, 'public'));
   });
   ipcMain.handle('plugin-market:lookup', (event, ghostIds: unknown) => {
     assertTrustedAppRendererEvent(event);

@@ -30,8 +30,25 @@ type NativeAudioErrorEvent = {
   captureId?: string;
 };
 
+type NativePlaybackLevelEvent = {
+  itemId: string;
+  level: number;
+  playedMs: number;
+};
+
+type NativePlaybackFinishedEvent = {
+  itemId: string;
+  playedMs: number;
+};
+
 type NativeRealtimeAudioModule = {
-  start(options?: { sampleRate?: number; bufferSize?: number; captureId?: string }): Promise<{
+  start(options?: {
+    sampleRate?: number;
+    bufferSize?: number;
+    captureId?: string;
+    voiceProcessing?: boolean;
+    playbackSampleRate?: number;
+  }): Promise<{
     backend?: 'ios-native' | 'android-native';
     inputPortTypes: string[];
     inputSampleRate: number;
@@ -39,15 +56,27 @@ type NativeRealtimeAudioModule = {
     ioBufferDurationMs?: number;
     sessionActivatedAt?: number;
     engineStartedAt?: number;
+    voiceProcessingActive?: boolean;
   } | void>;
   stop(): Promise<void>;
   stopAndDrain?(afterIndex: number, stoppedAt: number): Promise<NativeAudioChunkEvent[]>;
   prewarm(): Promise<void>;
+  enqueuePlayback?(
+    itemId: string,
+    base64Pcm16: string,
+    sampleRate: number,
+    done: boolean,
+  ): Promise<boolean>;
+  stopPlayback?(): Promise<{ itemId?: string | null; playedMs: number }>;
+  setCaptureMuted?(muted: boolean): Promise<void>;
+  playCue?(kind: 'connected' | 'disconnect' | 'reconnected'): Promise<void>;
 };
 
 type NativeRealtimeAudioEvents = {
   onAudioChunk: (event: NativeAudioChunkEvent) => void;
   onAudioError: (event: NativeAudioErrorEvent) => void;
+  onPlaybackLevel: (event: NativePlaybackLevelEvent) => void;
+  onPlaybackFinished: (event: NativePlaybackFinishedEvent) => void;
 };
 
 type ExpoAudioStreamBufferEvent = {
@@ -617,4 +646,187 @@ function startE2eMockRealtimeAudio(options: {
     clearTimeout(firstTimer);
     clearInterval(interval);
   });
+}
+
+export type MobileVoiceCallAudioHandle = {
+  enqueuePlayback(itemId: string, base64Pcm16: string, sampleRate: number, done: boolean): Promise<boolean>;
+  stopPlayback(): Promise<{ itemId: string | null; playedMs: number }>;
+  setCaptureMuted(muted: boolean): Promise<void>;
+  playCue(kind: 'connected' | 'disconnect' | 'reconnected'): Promise<void>;
+  stop(): Promise<void>;
+};
+
+/**
+ * Capability probe for full-duplex companion voice calls (hardware AEC + 24 kHz
+ * streaming PCM playback inside XdtMobileRealtimeAudio). Older native binaries
+ * installed before the cold update return false and degrade gracefully.
+ */
+export function isMobileVoiceCallAudioSupported(): boolean {
+  if (isE2eMockRealtimeAudioEnabled()) return true;
+  const binding = getNativeBinding();
+  return Boolean(
+    binding &&
+    typeof binding.module.enqueuePlayback === 'function' &&
+    typeof binding.module.stopPlayback === 'function',
+  );
+}
+
+/**
+ * Starts full-duplex voice-call audio capture + playback on the shared native
+ * engine (iOS VoiceProcessingIO / Android VOICE_COMMUNICATION + AudioTrack).
+ */
+export async function startMobileVoiceCallAudio(options: {
+  sampleRate?: number;
+  playbackSampleRate?: number;
+  onChunk: (chunk: MobileRealtimeAudioChunk) => void;
+  onError?: (error: Error) => void;
+  onPlaybackLevel?: (event: NativePlaybackLevelEvent) => void;
+  onPlaybackFinished?: (event: NativePlaybackFinishedEvent) => void;
+}): Promise<MobileVoiceCallAudioHandle> {
+  if (isE2eMockRealtimeAudioEnabled()) {
+    const stopMock = await startE2eMockRealtimeAudio({
+      onChunk: options.onChunk,
+      sampleRate: options.sampleRate ?? 16_000,
+    });
+    let currentItemId: string | null = null;
+    return {
+      enqueuePlayback: async (itemId, _base64, _rate, done) => {
+        currentItemId = itemId;
+        options.onPlaybackLevel?.({ itemId, level: 0.4, playedMs: 40 });
+        if (done) {
+          setTimeout(() => {
+            if (currentItemId === itemId) {
+              currentItemId = null;
+              options.onPlaybackFinished?.({ itemId, playedMs: 80 });
+            }
+          }, 20);
+        }
+        return true;
+      },
+      stopPlayback: async () => {
+        const prev = currentItemId;
+        currentItemId = null;
+        return { itemId: prev, playedMs: prev ? 40 : 0 };
+      },
+      setCaptureMuted: async () => undefined,
+      playCue: async () => undefined,
+      stop: stopMock,
+    };
+  }
+  const binding = getNativeBinding();
+  if (
+    !binding ||
+    typeof binding.module.enqueuePlayback !== 'function' ||
+    typeof binding.module.stopPlayback !== 'function'
+  ) {
+    throw new UnavailabilityError('Cindy mobile voice call', 'full-duplex realtime audio');
+  }
+  const previousCapture = customNativeCaptureReleased;
+  let releaseCapture!: () => void;
+  customNativeCaptureReleased = new Promise<void>((resolve) => {
+    releaseCapture = resolve;
+  });
+  await previousCapture;
+
+  const subscriptions: EventSubscription[] = [];
+  const captureId = String(++nextCaptureId);
+  let lastChunkIndex = -1;
+  let stopped = false;
+
+  try {
+    subscriptions.push(
+      binding.module.addListener('onAudioChunk', (event) => {
+        if (stopped) return;
+        if (event.captureId !== undefined && event.captureId !== captureId) return;
+        if (event.chunkIndex <= lastChunkIndex) return;
+        lastChunkIndex = event.chunkIndex;
+        options.onChunk({
+          pcm16: decodeBase64ToArrayBuffer(event.base64Pcm16),
+          trace: {
+            capturedAt: event.capturedAt,
+            convertedAt: Date.now(),
+            chunkIndex: event.chunkIndex,
+            sampleRate: event.sampleRate,
+            durationMs: event.durationMs,
+          },
+          timestampSource: 'hardware',
+        });
+      }),
+    );
+    subscriptions.push(
+      binding.module.addListener('onAudioError', (event) => {
+        if (stopped) return;
+        if (event.captureId !== undefined && event.captureId !== captureId) return;
+        options.onError?.(new Error(event.message));
+      }),
+    );
+    if (options.onPlaybackLevel) {
+      subscriptions.push(
+        binding.module.addListener('onPlaybackLevel', (event) => {
+          if (!stopped) options.onPlaybackLevel?.(event);
+        }),
+      );
+    }
+    if (options.onPlaybackFinished) {
+      subscriptions.push(
+        binding.module.addListener('onPlaybackFinished', (event) => {
+          if (!stopped) options.onPlaybackFinished?.(event);
+        }),
+      );
+    }
+    await binding.module.start({
+      sampleRate: options.sampleRate ?? 16_000,
+      bufferSize: DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
+      captureId,
+      voiceProcessing: true,
+      playbackSampleRate: options.playbackSampleRate ?? 24_000,
+    });
+  } catch (error) {
+    stopped = true;
+    try {
+      subscriptions.forEach((subscription) => subscription.remove());
+    } finally {
+      releaseCapture();
+    }
+    throw error;
+  }
+
+  let stopping: Promise<void> | undefined;
+  return {
+    enqueuePlayback: async (itemId, base64Pcm16, sampleRate, done) => {
+      if (stopped) return false;
+      return (await binding.module.enqueuePlayback?.(itemId, base64Pcm16, sampleRate, done)) ?? false;
+    },
+    stopPlayback: async () => {
+      if (stopped) return { itemId: null, playedMs: 0 };
+      const res = await binding.module.stopPlayback?.();
+      return {
+        itemId: typeof res?.itemId === 'string' ? res.itemId : null,
+        playedMs: typeof res?.playedMs === 'number' && Number.isFinite(res.playedMs) ? res.playedMs : 0,
+      };
+    },
+    setCaptureMuted: async (muted) => {
+      if (stopped) return;
+      await binding.module.setCaptureMuted?.(muted);
+    },
+    playCue: async (kind) => {
+      if (stopped) return;
+      await binding.module.playCue?.(kind);
+    },
+    stop: () => {
+      stopping ??= (async () => {
+        stopped = true;
+        try {
+          try {
+            subscriptions.forEach((subscription) => subscription.remove());
+          } finally {
+            await binding.module.stop().catch(() => undefined);
+          }
+        } finally {
+          releaseCapture();
+        }
+      })();
+      return stopping;
+    },
+  };
 }

@@ -167,6 +167,18 @@ export function readBotGroupRuntimeFailureReason(code: unknown, value: unknown):
   return code === 'RUNTIME_TIMEOUT' && value === 'unclaimed_timeout' ? value : undefined;
 }
 
+export type BotGroupFailureDiagnosticStage = 'dispatch' | 'runtime' | 'runtime-closed' | 'delivery' | 'unknown';
+
+/** Executor-only redacted failure diagnostic; never uploaded to Chat Server or broadcast to other members. */
+export interface BotGroupLocalFailureDiagnostic {
+  stage: BotGroupFailureDiagnosticStage;
+  errorCode?: string;
+  httpStatus?: number;
+  summary: string;
+  sessionId?: string;
+  recordedAt: number;
+}
+
 /** Current execution state, separate from persisted/paginated chat messages. */
 export interface BotGroupExecutionFailureView {
   executionId: string;
@@ -176,6 +188,7 @@ export interface BotGroupExecutionFailureView {
   botName: string;
   code: BotGroupRuntimeFailureCode;
   reason?: BotGroupRuntimeFailureReason;
+  localDiagnostic?: BotGroupLocalFailureDiagnostic;
   planId: string | null;
   updatedAt?: number;
 }
@@ -341,6 +354,8 @@ export interface BotGroupMessageView {
   /** Localized cause and remedy for a failed execution; raw diagnostics stay on the executor. */
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
+  /** Executor-only redacted diagnostic attached on this machine; absent for other members/devices. */
+  runtimeFailureDiagnostic?: BotGroupLocalFailureDiagnostic;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;
   canChooseAssistantDevice?: true;
   /** The plan this message belongs to: the 安排卡, a step hand-off or the plan's end. */
@@ -889,6 +904,8 @@ export interface BotGroupDetail extends BotGroupSummary {
   readSequence?: string;
   /** True while the client is tracing earlier group history or hydrating historical threads. */
   threadsSyncing?: boolean;
+  /** True once historical thread discovery and summary hydration are complete and cached for this room. */
+  threadsReady?: boolean;
 }
 
 export type BotGroupErrorCode =
@@ -1122,6 +1139,8 @@ export const BOT_GROUP_REMOTE_COLLECTION_ID = 'bot-groups';
 export const BOT_GROUP_REMOTE_RESOURCE_KIND = 'bot-group';
 /** Block primitive whose `data` is `BotGroupRemoteChatData`; only sent to controllers declaring it. */
 export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
+/** Controllers declaring this primitive can render a group timeline without offering Agent execution. */
+export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
 /** Collection item link to each member (`teammates` resource), in member order. */
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 
@@ -1168,6 +1187,8 @@ export type BotGroupRemoteActionId =
  */
 export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
+  /** Explicit false means this computer only serves group data and management; older hosts omit it. */
+  supportsGroupExecution?: boolean;
   /** Host forwards a measured main-timeline read to the chat server. Older hosts omit it. */
   supportsReadReceipts?: boolean;
   /**

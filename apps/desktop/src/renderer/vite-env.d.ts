@@ -145,6 +145,7 @@ interface DeviceLinkDeviceView {
   online: boolean;
   busy: boolean;
   remoteControlEnabled: boolean;
+  remoteDesktopEnabled?: boolean;
   /** 本机是否允许主动控制该目标设备(控制端本地偏好)。 */
   controlEnabled: boolean;
   isSelf: boolean;
@@ -172,6 +173,7 @@ interface DeviceLinkPresenceSnapshot {
   appVersion: string;
   lastSeenAt: number;
   remoteControlEnabled: boolean;
+  remoteDesktopEnabled?: boolean;
   busy: boolean;
 }
 
@@ -619,11 +621,15 @@ interface FeishuBotRegistrationBeginResult {
   verificationUrl?: string;
   expiresIn?: number;
   interval?: number;
+  /** main 侧本轮授权的代号; renderer 据此丢弃旧轮次的结果。 */
+  runId?: number;
   error?: string;
 }
 
 interface FeishuBotRegistrationStatusPayload {
   status: 'pending' | 'success' | 'expired' | 'cancelled' | 'error';
+  /** 产生该结果的授权轮次代号; 缺失时按"无法判定归属"处理。 */
+  runId?: number;
   appId?: string;
   ownerOpenId?: string | null;
   verdict?: 'connected' | 'conflict' | 'error' | 'pending';
@@ -1410,12 +1416,7 @@ interface ElectronAPI {
     set: (config: import('../shared/modelGroups').ModelGroupsConfig) => Promise<import('../shared/modelGroups').ModelGroupsConfig>;
     resolve: (request: import('../shared/modelGroups').ModelGroupResolveRequest) => Promise<import('../shared/modelGroups').ModelGroupResolveResult>;
     decisions: () => Promise<import('../shared/modelGroupDecisions').ModelGroupDecision[]>;
-    bindSession: (request: {
-      sessionId: string;
-      selection: import('../shared/modelGroups').ModelGroupSelection;
-      route: Pick<import('../shared/modelGroups').ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId'>;
-      taskEffort?: true;
-    }) => Promise<void>;
+    bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest) => Promise<import('../shared/modelGroups').ModelGroupBindSessionResult>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
     switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
@@ -2531,7 +2532,7 @@ interface ElectronAPI {
     clear: () => Promise<{ ok: true }>;
     setLifecycleAnnouncement: (enabled: boolean) => Promise<{ ok: true }>;
     registrationBegin: (service: 'feishu' | 'lark') => Promise<FeishuBotRegistrationBeginResult>;
-    registrationCancel: () => Promise<{ ok: true }>;
+    registrationCancel: (runId?: number) => Promise<{ ok: true }>;
     onStatusChange: (
       callback: (update: {
         status: FeishuBotStatus;
@@ -2705,6 +2706,16 @@ interface ElectronAPI {
     adopt: (
       payload: import('../shared/botImConnection').BotImAdoptPersonalBotInput,
     ) => Promise<import('../shared/botImConnection').BotImConnectionAddResult>;
+    feishuRegistrationBegin: (payload: {
+      botId: string;
+      service: 'feishu' | 'lark';
+    }) => Promise<import('../shared/botImConnection').BotImFeishuRegistrationBeginResult>;
+    feishuRegistrationCancel: (runId?: number) => Promise<{ ok: true }>;
+    onFeishuRegistrationStatus: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImFeishuRegistrationStatus,
+      ) => void,
+    ) => () => void;
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ) => () => void;
@@ -2826,13 +2837,16 @@ interface ElectronAPI {
     worktreeEnabled: boolean;
   }) => void;
 
+  /** Read or restore the active owner's default Worker permission. */
+  workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => Promise<unknown>;
   /** Renderer localStorage workerCreationPrefs → main 内存镜像。 */
   syncWorkerCreationPrefs: (snapshot: {
-    workerPermissionMode: 'auto' | 'bypassPermissions';
+    workerPermissionMode: 'auto' | 'bypassPermissions' | null;
     selection?: import('../shared/workerCreationSelection').WorkerCreationSelection | null;
     /** 当前账号的协同角色清单与每个角色的记忆，供手机与远程控制的电脑读取。 */
     roles?: import('@cindy/device-link').OrcaWorkerRoles | null;
     ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+    resetRequestId?: string;
   }) => void;
 
   /** 被控端 renderer → 自身 main:providerModelMemory 全量快照镜像(草稿列表行真实读源)。 */
@@ -2892,7 +2906,11 @@ interface ElectronAPI {
 
   /** Orca tool 显式修改 Worker 默认权限后，回写 renderer localStorage。 */
   onWorkerCreationPrefsApply: (
-    cb: (payload: { workerPermissionMode: 'auto' | 'bypassPermissions' }) => void,
+    cb: (payload: {
+      workerPermissionMode: 'auto' | 'bypassPermissions' | null;
+      ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+      resetRequest?: { id: string; confirmedFullAccess: boolean; expiresAt: number };
+    }) => void,
   ) => () => void;
 
   /** 手机或远程控制的电脑改了这台电脑的协同角色清单后，回写 renderer localStorage。 */
@@ -5326,6 +5344,16 @@ interface ElectronAPI {
         ) => void,
       ) => () => void;
     };
+    migration: {
+      getStartupProgress: () => Promise<
+        import('../shared/localDbMigration').DbMigrationStartupProgress | null
+      >;
+      onStartupProgress: (
+        callback: (
+          progress: import('../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void,
+      ) => () => void;
+    };
     sessions: {
       list: {
         (
@@ -6958,8 +6986,8 @@ interface ElectronAPI {
       ) => Promise<string | undefined>;
       remove: (
         sessionId: string,
-        clientId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        clientId: string | null,
+        opts?: { expectedClearBoundaryMs?: number | null; unsentInput?: import('@cindy/device-link').UnsentInputMutation },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       updateText: (
         sessionId: string,
@@ -7598,9 +7626,9 @@ interface ElectronAPI {
     createSideChat: (sourceSessionId: string) => Promise<import('./lib/ccAgent.types').Session>;
     listSideChats: (sourceSessionId: string) => Promise<Array<{ id: string }>>;
     fork: (
-      sourceSessionId: string,
-      messageClientId: string,
-    ) => Promise<import('@/lib/ccAgent.types').Session>;
+      sourceSessionId: string | import('@cindy/maker-shared/fork-request').ForkRequest | { action: 'capabilities' },
+      messageClientId?: string,
+    ) => Promise<unknown>;
 
     /* ── Agent 鉴权 (取代老 codex.auth.*) ── */
     auth: {
@@ -7836,6 +7864,9 @@ interface ElectronAPI {
         lastReceivedAt?: number;
         received: number;
         ignored: number;
+        dispatched?: number;
+        maxRuns?: number;
+        limitReachedAt?: number;
         connected?: boolean;
         problem?: 'limit' | 'failed' | 'unsupported' | 'suspended' | 'quota' | 'released';
         quotaLimit?: number;

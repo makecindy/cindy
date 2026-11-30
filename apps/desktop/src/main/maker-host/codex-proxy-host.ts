@@ -264,6 +264,27 @@ function isFullCodexWebSocketReplay(body: unknown): boolean {
   return isPlainObject(body) && !Object.prototype.hasOwnProperty.call(body, 'previous_response_id');
 }
 
+/**
+ * Drop cross-provider `reasoning` items that lack OpenAI's verifiable `encrypted_content`
+ * on self-contained `CODEX_OAUTH_UPSTREAM` WebSocket replays (no `previous_response_id`).
+ *
+ * Native OpenAI subscription threads attach non-empty `encrypted_content` to every
+ * reasoning item. When a thread forked from another provider (e.g. `cindy_gateway` / GLM)
+ * replays summary-only reasoning items (`encrypted_content: null`) over WebSocket, the
+ * initial full replay succeeds and is persisted, then Rustponses rejects the very next
+ * incremental continuation (`previous_response_id`) with HTTP 400
+ * `unsupported_persisted_item_context` ("unverifiable hidden reasoning state").
+ */
+function stripUnverifiableWebSocketReasoning(body: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(body) || body.previous_response_id || !Array.isArray(body.input)) return null;
+  const input = body.input.filter((item) => !(
+    isPlainObject(item)
+    && item.type === 'reasoning'
+    && (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0)
+  ));
+  return input.length === body.input.length ? null : { ...body, input };
+}
+
 export function shouldCompactCodexWebSocketFrame(message: Buffer, limitBytes = CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES): boolean {
   if (message.length <= limitBytes) return false;
   try {
@@ -745,7 +766,17 @@ function isRepairableToolItemIdError(errorText: string): boolean {
   if (match[1] === 'call' || match[1] === 'msg') return true;
   return ({ fc: 'ctc', fco: 'ctco', ctc: 'fc', ctco: 'fco' } as Record<string, string>)[match[1]!]
     === match[2]!;
-} function armCodexHttpRecovery(args: {
+}
+
+const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_REASON = 'unsupported_persisted_item_context';
+const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
+  /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
+
+function isUnsupportedPersistedItemContextError(errorText: string): boolean {
+  return UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE.test(errorText);
+}
+
+function armCodexHttpRecovery(args: {
   sessionId: string;
   threadId: string;
   message: string;
@@ -761,13 +792,18 @@ function isRepairableToolItemIdError(errorText: string): boolean {
   const rule = CODEX_BODY_RECOVERY_RULES.find(
     (candidate) => candidate.enabled() && candidate.matches(errorText),
   );
-  // The OAuth WS upstream may reject item IDs without naming a specific ID. Use the
-  // existing per-thread HTTP fallback; only a precise HTTP error can authorize stripping.
-  const reason = rule?.id ?? (
-    /this request does not support user-supplied input item IDs\./i.test(errorText)
-      ? 'responses_input_item_ids_unsupported'
-      : isRepairableToolItemIdError(errorText) ? 'tool_item_id' : null
-  );
+  // The OAuth WS upstream may reject item IDs without naming a specific ID, or Rustponses
+  // may refuse `previous_response_id` replay (`unsupported_persisted_item_context`) for
+  // hosted-tool, compaction, or unverifiable reasoning state. Use the existing per-thread
+  // HTTP fallback so Codex switches to stateless HTTP `/responses` without `previous_response_id`;
+  // only a precise HTTP error can authorize body stripping.
+  const reason = isUnsupportedPersistedItemContextError(errorText)
+    ? UNSUPPORTED_PERSISTED_ITEM_CONTEXT_REASON
+    : (rule?.id ?? (
+      /this request does not support user-supplied input item IDs\./i.test(errorText)
+        ? 'responses_input_item_ids_unsupported'
+        : isRepairableToolItemIdError(errorText) ? 'tool_item_id' : null
+    ));
   if (!reason) return null;
 
   const sessionId = args.sessionId.trim();
@@ -4222,7 +4258,8 @@ async function createCodexProxyHandle(
           upstreamCapacityByThread.delete(wsThreadId);
           const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
           const restricted = restrictSubscriptionRequest(body, context.sessionId ?? guestSessionId, context.providerId ?? guestProviderId ?? 'openai');
-          const next = shortenCodexCallIds(restricted ?? body) ?? restricted;
+          const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
+          const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
           const request = next ? Buffer.from(JSON.stringify(next)) : message;
           const fullReplay = isFullCodexWebSocketReplay(body);
           return fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal);

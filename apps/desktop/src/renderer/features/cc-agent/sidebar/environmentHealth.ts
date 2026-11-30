@@ -1,4 +1,9 @@
-import { activeScheduleFailures } from '@cindy/maker-shared/schedule-model';
+import {
+  activeScheduleFailures,
+  isAutoResumeFailureSupersededBySession,
+  isScheduleModelOverloaded,
+  type ScheduleSessionProgress,
+} from '@cindy/maker-shared/schedule-model';
 import type { ScheduleSidebarIndexRun } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 import {
   AUXILIARY_MODEL_SETTINGS_PATH,
@@ -65,12 +70,17 @@ export interface AuxiliaryHealthInput {
   auxiliaryRef?: string;
 }
 
+export interface EnvironmentHealthSessionInput extends ScheduleSessionProgress {
+  id: string;
+}
+
 export interface EnvironmentHealthInputs {
   providers?: readonly ProviderAuthHealthInput[];
   prAuth?: PrAuthAlertSummary;
   auxiliaryHealth?: AuxiliaryModelHealth | null;
   auxiliaryRoutes?: readonly AuxiliaryHealthInput[];
   scheduleRuns?: readonly ScheduleSidebarIndexRun[];
+  scheduleSessions?: readonly EnvironmentHealthSessionInput[];
   scheduleFocusPath?: (scheduleId: string) => string;
   worktreeRecycles?: readonly WorktreeRecycleStatus[];
 }
@@ -85,6 +95,8 @@ function worktreeRecycleDescriptionKey(reason: WorktreeRecycleStatus['reason']):
   switch (reason) {
     case 'conflict':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc';
+    case 'submodule':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc';
     case 'identity':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleIdentityDesc';
     case 'storage':
@@ -106,8 +118,9 @@ function formatNamePreview(names: readonly string[], maxVisible = 2): string {
 
 /**
  * Pure aggregator for Desktop Inbox environment-level health alerts.
- * Only surfaces persistent, user-actionable blockers; transient network/rate-limit
- * errors are intentionally excluded to preserve zero-noise calm.
+ * Only surfaces persistent, user-actionable blockers; transient network/rate-limit/
+ * model-overload errors and superseded auto-resume failures are intentionally excluded
+ * to preserve zero-noise calm.
  */
 export function buildEnvironmentHealthAlerts(
   inputs: EnvironmentHealthInputs,
@@ -234,12 +247,17 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 5. Active automations blocked / failing (exclude transient rate limits, app-restart interruptions, and recovered runs).
+  // 5. Active automations blocked / failing (exclude transient rate limits / model overloads,
+  // app-restart interruptions, superseded auto-resume failures, and recovered runs).
   const scheduleRuns = inputs.scheduleRuns ?? [];
   if (scheduleRuns.length > 0) {
     const activeFailureIds = activeScheduleFailures(
       scheduleRuns.map((run) => ({ ...run, id: run.runId })),
     );
+    const scheduleSessionById =
+      inputs.scheduleSessions && inputs.scheduleSessions.length > 0
+        ? new Map(inputs.scheduleSessions.map((session) => [session.id, session]))
+        : null;
     const brokenBySchedule = new Map<string, ScheduleSidebarIndexRun>();
     for (const run of scheduleRuns) {
       if (run.scheduleStatus !== 'active') continue;
@@ -247,6 +265,20 @@ export function buildEnvironmentHealthAlerts(
       if (!activeFailureIds.has(run.runId)) continue;
       if (run.status === 'interrupted') continue;
       if (run.failureKind === 'rate-limit') continue;
+      if (
+        (!run.failureKind || run.failureKind === 'execution') &&
+        !run.preRunBlocked &&
+        isScheduleModelOverloaded(run.errorMsg)
+      ) {
+        continue;
+      }
+      if (
+        run.sessionId &&
+        scheduleSessionById &&
+        isAutoResumeFailureSupersededBySession(run, scheduleSessionById.get(run.sessionId))
+      ) {
+        continue;
+      }
       const existing = brokenBySchedule.get(run.scheduleId);
       const firedAt = run.firedAt ?? 0;
       const existingFiredAt = existing?.firedAt ?? -1;

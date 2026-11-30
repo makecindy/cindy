@@ -749,6 +749,43 @@ html:lang(ko) {
   45% { transform: scaleY(0.85); }
 }
 
+/* ── Sidebar task list ↔ inbox mode toggle (DESIGN.md §14.4). Both icons stay
+   mounted on HTML wrappers so switching retargets mid-flight on motion tokens. ── */
+.task-mode-toggle [data-mode-icon] {
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    transform var(--motion-fast) var(--motion-ease-in);
+}
+.task-mode-toggle [data-mode-icon='tasks'] {
+  transform: translate(-1.5px, 1.5px) scale(0.66) rotate(-12deg);
+}
+.task-mode-toggle [data-mode-icon='inbox'] {
+  transform: translate(1.5px, -1.5px) scale(0.66) rotate(12deg);
+}
+.task-mode-toggle[data-mode='tasks'] [data-mode-icon='tasks'],
+.task-mode-toggle[data-mode='inbox'] [data-mode-icon='inbox'] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--motion-enter) var(--motion-ease-out) var(--motion-instant),
+    transform var(--motion-enter) var(--motion-ease-out) var(--motion-instant);
+}
+.task-mode-toggle-dot {
+  opacity: 0;
+  transform: scale(0.35);
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    transform var(--motion-fast) var(--motion-ease-in);
+}
+.task-mode-toggle-dot[data-mode-unread='visible'] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--motion-enter) var(--motion-ease-out) var(--motion-instant),
+    transform var(--motion-enter) var(--motion-ease-out) var(--motion-instant);
+}
+
 /* ── Desktop composer send / stop (DESIGN.md §14.4「Desktop composer send / stop」,
    owner-approved Design Lab send-button v5, 2026-11-18). SendButton only sets
    data attributes; every duration here is a motion token. ── */
@@ -1401,6 +1438,11 @@ body.resizing-pane [data-ghost-webview] {
   .first-run-shift {
     animation: none !important;
     will-change: auto;
+  }
+
+  .task-mode-toggle [data-mode-icon],
+  .task-mode-toggle-dot {
+    transition: none;
   }
 }
 
@@ -2300,6 +2342,11 @@ mark.doc-search-mark [class] {
   color: inherit;
 }
 
+/* Keep a lingering Radix wrapper for the display-only quota card from blocking settings navigation. */
+[data-radix-popper-content-wrapper]:has(> [data-smart-routing-quota-tooltip]) {
+  pointer-events: none;
+}
+
 /* Settings search navigation briefly marks the section selected from the
    sidebar. Reuse the existing dual-theme search tokens instead of baking a
    light-only color into the settings surface. */
@@ -2726,8 +2773,12 @@ html[data-wallpaper-active='true'] .wallpaper-composer-fade {
    covering it. CINDY themes only: their text is translucent ink, so the
    contrast floor below holds; other built-in themes use fixed text colors
    calibrated against solid surfaces and keep them. Scoped to page containers, so portaled popovers, menus and
-   dialogs keep their readable surfaces; in-page floating roles and surfaces
-   positioned over other content (absolute / fixed / sticky) stay opaque too.
+   dialogs keep their readable surfaces; in-page floating roles, surfaces
+   positioned over other content (absolute / fixed / sticky), and floating
+   containers opted out via [data-wallpaper-opaque='true'] (used when outer
+   positioning and inner animated surface must live on separate elements — we
+   cannot exclude all `.absolute *` descendants because the composer's bottom
+   overlay is itself `.absolute`) stay opaque too.
    Higher wallpaper visibility raises the opacity to the contrast floor set by
    useWallpaperBackground. Fill only: backdrop-filter would become the
    containing block for the composer's fixed palettes. Keeps base-utility
@@ -2772,6 +2823,7 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 ):where(:not(
   .absolute, .fixed, .sticky,
   :has(.hljs, [class^='hljs-']),
+  [data-wallpaper-opaque='true'], [data-wallpaper-opaque='true'] *,
   [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip'],
   :is([role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip']) *
 )) {

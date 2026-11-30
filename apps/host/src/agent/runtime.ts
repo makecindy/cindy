@@ -32,7 +32,7 @@ import { getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from '../out
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import { removeLegacyCodexAuthAlias } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
 import { codexSharedAuthLinkUnavailableReason } from '../../../desktop/src/shared/codexAuthReason.js';
-import { commitHostCodexDisconnectBoundary, detachSuppressedLegacyCodexHardlink, readHostCodexInvalidation, readHostCodexRecoveryRequirement } from './codex-invalidation.js';
+import { commitHostCodexDisconnectBoundary, detachSuppressedLegacyCodexHardlink, readHostCodexDisconnectReason, readHostCodexInvalidation, readHostCodexRecoveryRequirement } from './codex-invalidation.js';
 import { createHostCodexSystemLogin, detectHostCodexCredentialScope, resolveHostSystemCodexAuthPath } from './codex-system-login.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, isAnthropicWireModel } from '../../../desktop/src/main/maker-host/claude-gateway-config.js';
 import { createPiAuthAdapter } from '../../../desktop/src/main/maker-host/pi-auth.js';
@@ -64,6 +64,8 @@ import { createHostModelContext } from './model-context.js';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
+import type { createHostSessionReader } from './companion-assembly.js';
+import { assertHostTaskExecutionSupported } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
@@ -110,6 +112,7 @@ export interface HostAgentGraphOptions {
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
   companion?: ReturnType<typeof createHostCompanionStart>;
   orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
+  readSessionForRun?: ReturnType<typeof createHostSessionReader>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
   isSessionInTurn?: (id: string) => boolean;
   /** The window's MCP duplicate choices for Claude (mcp-duplicate-choices.ts), as the desktop constructor. */
@@ -519,10 +522,10 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         // The desktop's codexRecoveryRequiredErrorState.
         if (recovery) return { authenticated: false, errorReason: recovery.reason, credentialScope: recovery.credentialScope };
         if (opts?.credentialMode === 'oauth-bearer') {
-          // As the desktop's oauth-bearer readState: the local file's own reason, else the
-          // shared-link reason when the system login is signed in but unreachable, else no_oauth.
           const local = native ?? await readCodexLocalAuthState(codexHome);
-          return { authenticated: false, errorReason: (local.authenticated ? undefined : local.errorReason) ?? sharedLinkReason ?? 'no_oauth' };
+          const localReason = local.authenticated ? undefined
+            : local.errorReason ?? readHostCodexDisconnectReason(codexHome, systemAuthPath);
+          return { authenticated: false, errorReason: localReason ?? sharedLinkReason ?? 'no_oauth' };
         }
         return { authenticated: false, errorReason: native?.errorReason ?? sharedLinkReason ?? 'oauth_not_bound' };
       }
@@ -615,12 +618,14 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose'>,
+  options: Pick<HostAgentGraphOptions, 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun'>,
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: applyProjectDirectoriesForTurn,
     prepareStartOptions: async (id, opts) => {
-      await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+      const row = await options.readSessionForRun?.(id, { allowInactive: true });
+      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady);
+      await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
     },
     onBeforeStart: startOptions.onBeforeStart,

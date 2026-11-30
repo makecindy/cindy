@@ -16,7 +16,7 @@ import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { TASK_TAG_COLORS, type TaskTagRequest, type TaskTagResult } from '@cindy/maker-shared';
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import { ApiError, type ApiFetchOptions } from '@/api/client';
-import { DeviceLinkError, REMOTE_RESOURCE_GET_CHANNEL, type DeviceView, type LinkAcceptPayload, type RemoteResource, type RemoteResourceRef } from '@cindy/device-link';
+import { DeviceLinkError, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE, REMOTE_RESOURCE_GET_CHANNEL, type DeviceView, type LinkAcceptPayload, type RemoteResource, type RemoteResourceRef } from '@cindy/device-link';
 import type { MobileUser } from '@/auth/AuthContext';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { refreshRemoteProjectAliases, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
@@ -49,6 +49,7 @@ export const VISUAL_MOCK_OFFLINE_DEVICE_ID = 'cindy-visual-mock-offline-mac';
 const VISUAL_MOCK_REALDATA_DEVICE_ID = 'cindy-realdata-mac';
 const VISUAL_MOCK_REALDATA_DEVICE_NAME = 'CINDY Real Data Mac';
 export const VISUAL_MOCK_SESSION_ID = 'session-primary';
+const retainedInputSession = 'visual-retained-inputs';
 export const VISUAL_REALDATA_TIMEOUT_MS = 5_000;
 
 interface VisualRealDataSnapshot {
@@ -724,6 +725,9 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:plugins:get-state':
       // 协同插件在模拟电脑上是开着的(项目与对话任务都可用)。
       return (args[0] === 'collab' ? { effectiveEnabled: true, collabWorkspaceKind: args[2] } : {}) as T;
+    case ORCA_WORKER_PERMISSION_PREFERENCE:
+      if (args.length > 0) throw new Error(`[PRECONDITION_FAILED] ${ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE}`);
+      return { defaultMode: 'bypassPermissions', override: 'bypassPermissions', canSkipFullAccessConfirmation: true } as T;
     case 'maker:worker-roles:get':
       return { roles: workerRoles } as T;
     case 'maker:worker-roles:apply': {
@@ -872,6 +876,8 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
   if (statusFilter === 'archived') return catalog.filter((session) => session.status === 'archived');
   const sessions = [
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
+    { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: retainedInputSession,
+      title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
     { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: 'visual-teammate-process', source: 'bot' as const, title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const } },
     ...catalog.filter((session) => statusFilter === 'all' || session.status === 'active'),
     sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.primary, {
@@ -965,6 +971,10 @@ function sessionFromShared(
 }
 
 function visualMockMessages(sessionId: string): RemoteMessage[] {
+  if (sessionId === retainedInputSession) return [
+    message(sessionId, 'new-input', 'user', '先核对今天的交付时间。', -2000),
+    message(sessionId, 'new-reply', 'assistant', '今天下午四点交付。', -1000),
+  ];
   if (sessionId === outboxConfirmationSession) return [...outboxConfirmationRows];
   if (sessionId === outboxRetrySession) return [...outboxRetryRows];
   if (sessionId === outboxFailureSession) return [];
@@ -1182,32 +1192,37 @@ function visualMockPendingInteractions(sessionId: string): PendingInteraction[] 
 }
 
 function visualMockProjection(sessionId: string): InputProjection {
+  const queueExample: QueuedRemoteMessage = {
+    clientId: 'visual-queue-1',
+    text: 'Review the visual baseline queue item before sending.',
+    persistedContent: 'Review the visual baseline queue item before sending.',
+    model: 'claude-sonnet-4-6',
+    effort: 'medium',
+    permissionMode: 'ask',
+    workingDir: '/repo/xdt-maker',
+    createOpts: {
+      agentKind: 'claude-code',
+      workingDir: '/repo/xdt-maker',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'ask',
+    },
+    chatMessage: {
+      clientId: 'visual-queue-1',
+      role: 'user',
+      content: 'Review the visual baseline queue item before sending.',
+      createdAt: ISO_NOW,
+    },
+  };
+  const unsentText = '把评审记录整理成三条待办。';
   return {
     sessionId,
-    pendingQueue: sessionId === 'visual-queue'
-      ? [{
-          clientId: 'visual-queue-1',
-          text: 'Review the visual baseline queue item before sending.',
-          persistedContent: 'Review the visual baseline queue item before sending.',
-          model: 'claude-sonnet-4-6',
-          effort: 'medium',
-          permissionMode: 'ask',
-          workingDir: '/repo/xdt-maker',
-          createOpts: {
-            agentKind: 'claude-code',
-            workingDir: '/repo/xdt-maker',
-            model: 'claude-sonnet-4-6',
-            effort: 'medium',
-            permissionMode: 'ask',
-          },
-          chatMessage: {
-            clientId: 'visual-queue-1',
-            role: 'user',
-            content: 'Review the visual baseline queue item before sending.',
-            createdAt: ISO_NOW,
-          },
-        }]
-      : [],
+    pendingQueue: sessionId === 'visual-queue' ? [queueExample] : [],
+    ...(sessionId === retainedInputSession ? { unsentInputs: [{
+      generation: 'fixture-generation', receivedAt: Date.parse(ISO_NOW) - 4000,
+      item: { ...queueExample, clientId: 'failed-input', text: unsentText, persistedContent: unsentText,
+        chatMessage: { ...queueExample.chatMessage, clientId: 'failed-input', content: unsentText } },
+    }] } : {}),
     steeringQueueClientIds: [],
     queuePaused: false,
     queueExpanded: sessionId === 'visual-queue',

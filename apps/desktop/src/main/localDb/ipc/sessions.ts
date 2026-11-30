@@ -1,3 +1,4 @@
+import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
@@ -152,7 +153,7 @@ import { withSessionRouteLock, withSessionRouteLocks } from '../sessionRouteLock
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL } from '../sessionDeleteTarget.js';
 import { noteSessionsRestoring } from '../sessionRestoreRetention.js';
-import { isTaskListBotLane, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
+import { assertGenericSessionLifecycleAllowed, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
 import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, readLatestAgentSwitchAttribution, type AgentSwitchRowPatch } from '../agentSwitchRows.js';
 import { clearSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../sessionRuntimeCleanup.js';
@@ -851,8 +852,9 @@ function notifyGhostSessionStatusChange(
 export async function applyAgentSwitchToSessionRow(
   sessionId: string,
   patch: AgentSwitchRowPatch,
+  modelChoiceCommit?: SessionModelChoiceCommit,
 ): Promise<void> {
-  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched });
+  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, modelChoiceCommit);
 }
 
 /** resume 停泊失败的原子 DB 回落,提交成功后再把 session 与边界新状态广播。 */
@@ -1256,17 +1258,13 @@ export function registerSessionIpc(
     // Windows that listed before the sweep finished drop the deleted leftover.
     onSwept: (sessionId) => emitSessionListChangedLocally(sessionId),
   });
-  // interrupted-turn-resume 假阳性修复:每次 last_turn_ended_at 真正落库(正常收尾 /
-  // barrier 版收尾 / ack)都广播 lastTurnEndedAt patch —— renderer 的 session 快照可能
-  // 是在 turn 飞行中或「done → ended 落库」空窗里取的(startedAt > endedAt),此前
-  // 只有「忽略」ack 会广播,正常收尾静默写导致快照永不纠正,任务正常结束后切回
-  // 会话仍弹「应用退出中断」。注入而非让 sessionActiveTurn 直接 import,避免
-  // 反向依赖成环(本文件已 import sessionActiveTurn)。
+  // 收尾落库后一次同步开始和结束时间。侧栏快照可能取于静默续跑开始前，
+  // 或取于「done → ended 落库」之间。注入回调避免与 sessionActiveTurn 循环依赖。
   setOnSessionTurnEndedPersisted(
-    (sid, endedAt, capturedOwnerScope) =>
+    (sid, patch, capturedOwnerScope) =>
       broadcastSessionPatched(
         sid,
-        { lastTurnEndedAt: endedAt },
+        patch,
         capturedOwnerScope as OwnerScope | undefined,
       ),
     captureOwnerScope,
@@ -1338,7 +1336,7 @@ export function registerSessionIpc(
         status === 'active' || status === 'archived' ? status : null;
       const loadRows = async () => {
         if (ids?.length === 0) return [];
-        const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids });
+        const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
         scheduleSessionListProjectionBackfill(rows);
         return rows.map((row) =>
           projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
@@ -1552,7 +1550,7 @@ export function registerSessionIpc(
     if (!ids.length) return [];
     const db = getDbClient().drizzle;
     const [rows, attachedIds] = await Promise.all([
-      selectSessionsByIds(db, ids),
+      selectSessionsByIds(db, ids, true),
       selectImAttachedSessionIds(db, ids),
     ]);
     return rows.map((row) => {
@@ -1573,7 +1571,7 @@ export function registerSessionIpc(
     const sid = requireString(id, 'id');
     const dbClient = getDbClient();
     const [row, imAttached] = await Promise.all([
-      selectSessionWithCount(dbClient.drizzle, sid),
+      selectSessionWithCount(dbClient.drizzle, sid, true),
       isSessionImAttachedInDb(dbClient.drizzle, sid),
     ]);
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
@@ -2173,7 +2171,7 @@ export async function updateSessionInDb(
 /** Sending continues an ordinary archived task (archivedTaskRestore.ts), through this status writer. */
 export async function restoreArchivedSessionForSend(
   sessionId: string,
-  options: { routeLockHeld?: boolean; signal?: AbortSignal } = {},
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void } = {},
 ): Promise<void> {
   await restoreArchivedTaskForSend(sessionId, options, { patchSessionMetaInDb, captureOwnerScope, isOwnerScopeCurrent });
 }
@@ -2435,28 +2433,6 @@ export async function patchSessionMetaInDb(
   compactTerminalSessionToolResults(dbClient, sessionId, patch.status);
   if (patch.status === 'deleted' && updated.source !== 'side-chat') await deleteDependentSideChats(sessionId, dbClient, ownerScope, deletedSideChats);
   return options.linkedArchive ? { ...updated, orcaRole: null } : updated;
-}
-
-/**
- * Other Bot tasks are absent from the ordinary task pool, so their active/history/
- * route transitions must go through the Bot lifecycle service. That service
- * updates the Profile pointer and Session projection atomically.
- */
-async function assertGenericSessionLifecycleAllowed(
-  db: DbClient['drizzle'],
-  sessionId: string,
-): Promise<void> {
-  const [target] = await db
-    .select({ source: sessions.source })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (target?.source === 'bot' && !(await isTaskListBotLane(db, sessionId))) {
-    throwIpcError(
-      'PRECONDITION_FAILED',
-      'Bot task lifecycle is managed by teammate recovery and history controls',
-    );
-  }
 }
 
 export interface RenameSessionMetaChange {

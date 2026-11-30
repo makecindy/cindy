@@ -1,8 +1,9 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
-import { parseScheduleUnsupportedReason, type ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
+import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerDevice, SchedulerRemoteDeps, SchedulerRemoteOp } from '@cindy/mcps';
 import { classifyRemoteHistoryError } from './remoteChatHistory.js';
+import { scheduleRefusalLabel } from './scheduleRefusalLabelsCore.js';
 
 /**
  * cindy_scheduler 的跨电脑 adapter。复用用户在远程控制里操作定时任务的同一组
@@ -73,17 +74,6 @@ function unknownOutcome(op: SchedulerRemoteOp): { ok: false; code: string; messa
     : { ok: false, code: 'REMOTE_UNAVAILABLE', message: '暂时无法取得目标电脑的结果' };
 }
 
-const SCHEDULE_REFUSAL_LABELS = {
-  'agent-location': ['logic.errors.scheduleRemoteAgentLocationUnsupported', '这台设备暂不支持在其他设备上运行定时任务的 Agent'],
-  'desktop-notifications': ['logic.errors.scheduleDesktopNotificationUnsupported', '这台设备暂不支持桌面通知'],
-  'bound-model-selection': ['logic.errors.scheduleBoundModelSelectionUnsupported', '这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置'],
-} as const satisfies Record<ScheduleUnsupportedReason, readonly [string, string]>;
-
-function scheduleRefusalLabel(reason: ScheduleUnsupportedReason, translate?: (key: string) => string): string {
-  const [key, fallback] = SCHEDULE_REFUSAL_LABELS[reason];
-  return translate?.(key) ?? fallback;
-}
-
 function failure(code: string, message: string, translate?: (key: string) => string): { ok: false; code: string; message: string } {
   const classified = classifyRemoteHistoryError(code, message);
   // Scheduler 工具沿用 IPC 层的 INVALID_PARAMS 命名。
@@ -133,6 +123,9 @@ export function createSchedulerRemoteDeps(deps: {
         const needsWebhook = input?.webhookTrigger !== undefined;
         // Plugin events are handed over on the target computer itself: no account or receiver needed there.
         const pluginEvents = (input?.webhookTrigger as { source?: { preset?: unknown } } | null | undefined)?.source?.preset === 'plugin';
+        // 设 maxRuns 要对方能存：旧端 normalizeWebhookTrigger 会静默丢掉未知字段，导致熔断上限失效。清除(null)不需要。
+        const webhookMaxRuns = (input?.webhookTrigger as { maxRuns?: unknown } | null | undefined)?.maxRuns;
+        const needsWebhookMaxRuns = webhookMaxRuns !== undefined && webhookMaxRuns !== null;
         // 设模式要对方能存：旧端会丢掉未知字段后照样报成功，任务静默按具体模型运行。清除(null)不需要。
         const needsModelGroup = typeof input?.modelGroup === 'string' && input.modelGroup.trim() !== '';
         const needsModelSelection = patch?.modelAgentKind != null;
@@ -153,6 +146,7 @@ export function createSchedulerRemoteDeps(deps: {
             supportsSchedulePrTrigger?: boolean;
             supportsScheduleWebhookTrigger?: boolean;
             supportsSchedulePluginEventTrigger?: boolean;
+            supportsScheduleWebhookMaxRuns?: boolean;
             supportsScheduleModelGroup?: boolean;
           } | null : null;
           if (requestsDesktopNotification && !capabilities.ok) {
@@ -187,6 +181,9 @@ export function createSchedulerRemoteDeps(deps: {
           }
           if (pluginEvents && supported?.supportsSchedulePluginEventTrigger !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持插件事件触发，请先更新目标电脑' };
+          }
+          if (needsWebhookMaxRuns && supported?.supportsScheduleWebhookMaxRuns !== true) {
+            return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持事件触发次数上限，请先更新目标电脑' };
           }
           if (needsModelGroup && supported?.supportsScheduleModelGroup !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化选择模型组，请先更新目标电脑' };

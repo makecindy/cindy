@@ -1,4 +1,6 @@
 import { encodeInvokeResultTransfer } from '../../packages/device-link/src/invokeTransfer';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from '../../packages/device-link/src/providerGroup';
+import { ORCA_WORKER_PERMISSION_PREFERENCE } from '../../packages/device-link/src/orcaWorkerRoles';
 import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
@@ -170,6 +172,26 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       { timeout: 10_000 },
     );
     expect(controller.client.getSelfDeviceId()).not.toBe(hostId);
+    // A new controller can probe a legacy Host through the signed relay.
+    // The legacy refusal is explicit and does not break later invokes.
+    const legacyPreference = await controller.client.invoke(hostId, {
+      channel: ORCA_WORKER_PERMISSION_PREFERENCE, args: [],
+    });
+    expect(legacyPreference).toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    // The new business channel still uses the existing signed push envelope.
+    const catalogPushes: unknown[] = [];
+    const stopCatalogPushes = controller.client.onFrame(frame => {
+      const payload = frame.payload as { channel?: string } | undefined;
+      if (frame.kind === 'push' && frame.src === hostId &&
+        (payload?.channel === PROVIDER_GROUP_CHANGED_CHANNEL || payload?.channel === 'maker:model-catalog:changed')) {
+        catalogPushes.push(payload);
+      }
+    });
+    try {
+      const channels = [PROVIDER_GROUP_CHANGED_CHANNEL, 'maker:model-catalog:changed'];
+      for (const channel of channels) host.client.sendPush(controller.client.getSelfDeviceId()!, channel, {});
+      await vi.waitFor(() => expect(catalogPushes).toEqual(channels.map(channel => ({ channel, payload: {} }))));
+    } finally { stopCatalogPushes(); }
     // The signed self-hosted relay must pass both companion capability versions
     // and the existing Home command arguments and business results unchanged.
     const moves = [

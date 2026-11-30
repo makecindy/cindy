@@ -124,6 +124,7 @@ export function OneshotModelPinPicker({
     : reserved || !current || current.available === false);
   const remoteDevices = remote?.devices.filter((device) => device.online || device.deviceId === remoteRoute?.deviceId) ?? [];
   return <ModelSelector
+    purpose="model-only"
     data-setting-id={settingId}
     {...(remote ? { remoteAgent: { devices: remoteDevices, selectedDeviceId: remoteRoute?.deviceId ?? null } }
       : { localOnlyReason: 'one-shot-local-request' as const })}

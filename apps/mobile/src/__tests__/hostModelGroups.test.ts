@@ -21,6 +21,7 @@ import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOw
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   applyHostModelGroupResult,
+  stageHostSessionModelGroup,
   applyHostModelGroupRoute,
   buildHostModelGroupRouteNote,
   cachedHostModelGroups,
@@ -147,6 +148,19 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(maker.commitModelGroupDecision).toHaveBeenCalledWith('d2');
     expect(maker.bindModelGroupSession).not.toHaveBeenCalled();
     expect(maker.writeModelGroupRouteNote).toHaveBeenCalledWith({ sessionId: 's1', note: { pluginName: 'Daily', outcome: 'kept' } });
+  });
+
+  // unit: an existing task's picker saves a route for the next send; the preview's
+  // device and model never appear in this write. New tasks still bind concrete sources.
+  it('sends the existing-task bind request and requires the host acknowledgment', async () => {
+    const maker = { bindModelGroupSession: vi.fn(async () => ({ deferred: true })) };
+    await expect(stageHostSessionModelGroup(maker, 'task', 'daily', {
+      effort: 'high', fastMode: false, location: { agentDeviceId: null },
+    })).resolves.toBe(true);
+    expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'task', selection: { type: 'route', id: 'daily' },
+      deferSelection: { effort: 'high', fastMode: false, location: { agentDeviceId: null } },
+    });
   });
 
   it('records which source the task uses when the host picked one', () => {
