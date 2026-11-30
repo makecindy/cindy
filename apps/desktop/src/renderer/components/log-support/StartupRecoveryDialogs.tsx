@@ -38,9 +38,9 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
   }, []);
 
   useEffect(() => {
-    void window.electronAPI.consumeStartupResumeInterruptedTasks()
-      .then(setAutoContinueInterrupted)
-      .catch(() => setAutoContinueInterrupted(false));
+    const consume = window.electronAPI.consumeStartupResumeInterruptedTasks;
+    if (typeof consume !== 'function') return;
+    void consume().then(setAutoContinueInterrupted).catch(() => setAutoContinueInterrupted(false));
   }, []);
 
   const dismiss = () => {
