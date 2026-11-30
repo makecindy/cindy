@@ -12260,9 +12260,7 @@
       "restoreFailed": "Could not restore defaults. Try again.",
       "defaultModel": "Default model",
       "defaultModelHint": "For buddies, independently of new-task model choices. Each buddy can choose another model.",
-      "title": "Buddies",
-      "description": "Settings shared by all buddies. Anything about one buddy lives on their own page.",
-      "rosterNote": "The shipped roster grows with each release.",
+      "title": "Buddies",      "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
       "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
     },

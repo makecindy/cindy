@@ -12355,7 +12355,6 @@
       "defaultModel": "Modelo predeterminado",
       "defaultModelHint": "Para los amigos, independientemente del modelo elegido para las tareas nuevas. Cada amigo puede elegir otro modelo.",
       "title": "Amigos",
-      "description": "Configuración compartida por todos los amigos. Todo lo relacionado con un amigo en particular está en su propia página.",
       "rosterNote": "La lista de amigos incluidos crece con cada versión.",
       "showReplyTarget": "Mostrar a qué mensaje responde cada respuesta",
       "showReplyTargetHint": "Muestra encima de la respuesta de un amigo a cuál de tus mensajes responde. Las respuestas anteriores no lo muestran."

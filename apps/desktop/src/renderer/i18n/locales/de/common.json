@@ -12261,7 +12261,6 @@
       "defaultModel": "Standardmodell",
       "defaultModelHint": "Für Freunde, unabhängig von der Modellwahl für neue Aufgaben. Jeder Freund kann ein anderes Modell wählen.",
       "title": "Freunde",
-      "description": "Gemeinsame Einstellungen für alle Freunde. Einstellungen für einzelne Freunde findest du auf deren eigener Seite.",
       "rosterNote": "Die mitgelieferte Auswahl wächst mit jeder Version.",
       "showReplyTarget": "Anzeigen, auf welche Nachricht sich eine Antwort bezieht",
       "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt."
