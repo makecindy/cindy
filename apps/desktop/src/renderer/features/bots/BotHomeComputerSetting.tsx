@@ -294,7 +294,7 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
       description={t('bots.cloud.switchDescription', { name: bot.name, device })}
       content={state.pending?.outdated
         ? <p className="text-base text-[var(--confirm-desc)]">{t(limitedNote, { device })}</p>
-        : cloudTarget
+        : cloudTarget && state.pending?.projectAutomationNotice
           ? <p className="text-base text-[var(--confirm-desc)]">{t('bots.cloud.projectDesktopNotificationUnavailable')}</p>
           : undefined}
       confirmText={t('bots.cloud.switchAction', { device })}
