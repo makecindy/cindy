@@ -138,6 +138,7 @@ describe('withRetainedToolResults', () => {
     const data = event({ retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100, file: keep('abc') } } as unknown as ToolLifecycleEvent);
     await withRetention.run('session-1', data, undefined);
     expect(retention.stats).toEqual({ chars: 0, entries: 0 });
-    expect(run.mock.calls[0]?.[1]).toBe(data);
+    const seen = run.mock.calls[0] as unknown as [string, unknown];
+    expect(seen[1]).toBe(data);
   });
 });
