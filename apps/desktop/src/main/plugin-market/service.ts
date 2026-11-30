@@ -3215,9 +3215,19 @@ export class PluginMarketService {
                 manifestDigest,
                 rawManifestSha256: evidence.rawManifestSha256,
                 // 这份包取自的来源标识（打包所在租约里的同一份配置与缓存版本）。显式安装、后台自动更新、
-                // 换源都经这里整条重写，标识随新包更新；绑定 sourceKey 与 raw 摘要，投影时对不上即缺省。
+                // 换源都经这里整条重写，标识随新包更新；绑定 sourceKey、raw 摘要与本次已提交安装回执批准令牌。
                 ...(sourceId && sourceIdKeyId
-                  ? { sourceIdBinding: { sourceId, sourceKey, rawManifestSha256: evidence.rawManifestSha256, keyId: sourceIdKeyId } }
+                  ? {
+                      sourceIdBinding: {
+                        sourceId,
+                        sourceKey,
+                        rawManifestSha256: evidence.rawManifestSha256,
+                        keyId: sourceIdKeyId,
+                        ...(_installed.approval?.state === 'approved'
+                          ? { approval: ghostInstallApprovalToken(_installed.approval) }
+                          : {}),
+                      },
+                    }
                   : {}),
               };
               ledger.upsertInstallation(record);

@@ -1,4 +1,4 @@
-import type { InstalledGhost } from '../../shared/ghost.js';
+import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 import { isPluginMarketSourceId } from '../../shared/pluginMarket.js';
 import type { PluginMarketAuthorizationLookup, PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
@@ -7,11 +7,13 @@ import { SOURCE_ID_KEY_ID_PATTERN } from '../plugin-market/sources/sourceId.js';
 export function verifiedGitMarketSourceBinding(
   record: PluginMarketInstallationRecord,
   installedRawManifestSha256: string | null,
+  currentApprovalToken: string | null,
 ): { sourceKey: string; keyId: string; sourceId: string } | null {
   if (record.source !== 'git-market') return null;
   if (typeof record.sourceKey !== 'string' || !record.sourceKey) return null;
   if (typeof record.rawManifestSha256 !== 'string' || !record.rawManifestSha256) return null;
   if (!installedRawManifestSha256 || installedRawManifestSha256 !== record.rawManifestSha256) return null;
+  if (!currentApprovalToken) return null;
   const binding: unknown = record.sourceIdBinding;
   if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return null;
   const value = binding as Record<string, unknown>;
@@ -20,7 +22,9 @@ export function verifiedGitMarketSourceBinding(
     typeof value.keyId !== 'string' ||
     !SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) ||
     value.sourceKey !== record.sourceKey ||
-    value.rawManifestSha256 !== record.rawManifestSha256
+    value.rawManifestSha256 !== record.rawManifestSha256 ||
+    typeof value.approval !== 'string' ||
+    value.approval !== currentApprovalToken
   ) {
     return null;
   }
@@ -54,8 +58,16 @@ export function resolvePluginSessionInstallationKey(
     const record = lookup.record;
     if (record.source === 'git-market') {
       const installedRaw = readRawManifestSha256(ghost.dir);
-      const verified = verifiedGitMarketSourceBinding(record, installedRaw);
-      if (verified) {
+      const currentApprovalToken =
+        ghost.approval?.state === 'approved' && ghost.approval.revision
+          ? ghostInstallApprovalToken(ghost.approval)
+          : null;
+      if (record.sourceIdBinding !== undefined) {
+        // When a proof exists on the ledger record, it must align with the currently committed
+        // install receipt; unaligned or stale proofs suspend access instead of authorizing or
+        // falling back to a per-install key.
+        const verified = verifiedGitMarketSourceBinding(record, installedRaw, currentApprovalToken);
+        if (!verified) return undefined;
         return JSON.stringify([
           'market', record.namespace ?? null, record.pluginId, verified.sourceKey, verified.keyId, verified.sourceId,
         ]);

@@ -69,12 +69,21 @@ export interface PluginMarketInstallationRecord {
    * `sourceKey`、哪份已装 `ghost.json` 字节（`rawManifestSha256`）算的。市场条目投影 `installedSourceId`
    * 时要求两者仍等于本记录当前的值，否则缺省；任何保留了旧值、但来源或包已变的写入都不会让它误配。
    * `keyId` 是算出 sourceId 的那把本机密钥的标识：与当前密钥不同即无法核实（不是换源），见 sourceId.ts。
+   * `approval` 是本次落位提交的安装批准令牌（`approved:<revision>`，每次落位新铸）：任务页来源授权须与当前
+   * 已提交回执一致，避免同清单重装后账本写入失败时把旧证明误授给新安装。
    *
    * 存量兼容：只增可选字段，`validRecord` 不检查它（形状不对在投影时当缺省，绝不因此丢记录）；旧记录
    * 不迁移。降级时旧版本的 `validRecord` 同样只认已知键，读到的记录对象原样写回，所以字段会被保留；
    * 旧版本重写安装记录（重新安装或更新）时写出不含此字段的新记录，结果是缺省（控制端未确认）。
    */
-  sourceIdBinding?: { sourceId: string; sourceKey: string; rawManifestSha256: string; keyId: string };
+  sourceIdBinding?: {
+    sourceId: string;
+    sourceKey: string;
+    rawManifestSha256: string;
+    keyId: string;
+    /** 本次落位提交的安装批准令牌（`approved:<revision>`）；任务页来源授权须与当前已提交回执对齐。 */
+    approval?: string;
+  };
   /**
    * 远程管理操作的安装证据（契约 V2.9，服务端与自定义市场记录都可能带）：这条记录是哪一次远程
    * `management:begin` 安装／更新提交的。`controller` 是发起方设备身份的本机不可逆标识（不存原始设备号），
