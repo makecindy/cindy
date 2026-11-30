@@ -866,8 +866,11 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
      说明上限、已占用、剩余与「既有 Worker 不受影响」，`suggestions` 给出提高上限 / 复用 Worker /
      归档释放三件事（两处共用 `hardLimitSuggestions`），协同提示词要求逐字转告，不要只报错误码。
    实现指针：`orcaWorkerCreationService.ts`、`orcaWorkerResumeScheduler.ts` 的 `request`、
-   `sendToSessionLock.ts` 的 `hasSendToSessionLock`、`packages/lizi-mcps/src/xdt-helper/create_worker.ts`
-   的 `hardLimitUserReport`；回归见 `workerLimitScope.contract.test.ts`、`orcaWorkerResumeScheduler.test.ts`、
+   `sendToSessionLock.ts` 的 `hasSendToSessionLock`；让路依赖有两个装配点，必须都注入
+   `hasActiveSend`：desktop `register.ts` 与 host `apps/host/src/agent/orca.ts`（远程 / 手机控制走
+   host 派发层，那边漏接等于不变量在该面不成立）；`packages/lizi-mcps/src/xdt-helper/create_worker.ts`
+   的 `hardLimitUserReport`；回归见 `workerLimitScope.contract.test.ts`（扫描桌面 main 与
+   `apps/host/src/agent`）、`orcaWorkerResumeScheduler.test.ts`（含两处装配点的 `hasActiveSend` 契约）、
    `createWorkerTool.test.ts`。
 
 4. **worker 状态变更必须广播给 renderer（状态：不变量）**

@@ -16,9 +16,10 @@ import { describe, expect, it } from 'vitest';
  * 并与占用数比较后拒绝发送。
  * tier: guard（跨文件契约）。
  *
- * 扫描边界为何是这三个目录：只有 main 进程能拒绝一次发送（发送锁与 durable 队列都在这里），
- * renderer 只是投影展示，`host-settings` / `shared` 是设置快照与目录声明。所以「读上限并据此
- * 拒绝」只能发生在这三个目录里；它们之外的引用不是发送闸。
+ * 扫描边界为何是这四个目录：能拒绝一次发送的地方只有 desktop main（发送锁与 durable 队列）
+ * 和 host 的派发层（`apps/host/src/agent` 里的 PERMISSION_DENIED / BUSY 拒绝，远程与手机
+ * 控制走这条）；renderer 只是投影展示，`host-settings` / `shared` 是设置快照与目录声明。
+ * 所以「读上限并据此拒绝」只能发生在这四个目录里；它们之外的引用不是发送闸。
  */
 
 const MAIN_DIR = fileURLToPath(new URL('../..', import.meta.url)); // apps/desktop/src/main
@@ -33,7 +34,7 @@ const REPO_ROOT = fileURLToPath(new URL('../../../../../../', import.meta.url));
  */
 const REGISTRY: Record<string, string> = {
   'maker-ipc/orcaWorkerCreationService.ts': '创建闸：上限判定与容量快照的唯一落点',
-  'maker-ipc/register.ts': '接线中心：设置 key 白名单与两条大小关系校验（逐行白名单见下）',
+  'maker-ipc/register.ts': '接线中心：把设置值投影给界面（key 白名单与两条大小关系校验，逐行白名单见下）',
   'maker-host/collaboration-settings-store.ts': '设置存储：默认值、类型校验与上下界钳制',
   'lizi-mcps/src/xdt-helper/create_worker.ts': '只消费快照里的数字用于满载文案，不做判定',
   'lizi-mcps/src/xdt-helper/create_workers.ts': '只消费快照里的数字用于满载文案，不做判定',
@@ -42,6 +43,7 @@ const REGISTRY: Record<string, string> = {
 const SCAN_DIRS = [
   { prefix: 'maker-ipc', dir: join(MAIN_DIR, 'maker-ipc') },
   { prefix: 'maker-host', dir: join(MAIN_DIR, 'maker-host') },
+  { prefix: 'apps/host/src/agent', dir: join(REPO_ROOT, 'apps/host/src/agent') },
   { prefix: 'lizi-mcps/src/xdt-helper', dir: join(REPO_ROOT, 'packages/lizi-mcps/src/xdt-helper') },
 ];
 

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { createOrcaWorkerResumeScheduler } from '../orcaWorkerResumeScheduler';
@@ -307,5 +310,29 @@ describe('createOrcaWorkerResumeScheduler', () => {
     });
     expect(() => scheduler.cancel('worker-1')).not.toThrow();
     expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  /**
+   * 让路依赖必须每个装配点都接。
+   *
+   * Bug 依据：desktop 装配点接入了 `hasActiveSend`，host 装配点（远程/手机控制走这条）漏了，
+   * 预热占锁挡住直发的问题在那一边继续存在。
+   * 覆盖缺口：没有测试固定「装配点都必须注入让路依赖」。
+   * 最小失败输入：新增或保留一个 `createOrcaWorkerResumeScheduler({...})` 调用没有 `hasActiveSend`。
+   * tier: guard（跨文件契约）。
+   */
+  it('wires the send-priority dependency at every assembly point', () => {
+    const sources = [
+      '../../../main/maker-ipc/register.ts',
+      '../../../../../host/src/agent/orca.ts',
+    ];
+    const missing = sources.filter((relativePath) => {
+      const source = readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), 'utf8');
+      const at = source.lastIndexOf('createOrcaWorkerResumeScheduler');
+      if (at < 0) return false; // 该文件不再装配调度器，交由调用点存在性决定
+      return !source.slice(at, at + 2000).includes('hasActiveSend');
+    });
+
+    expect(missing, `装配点缺少 hasActiveSend：${missing.join(', ')}`).toEqual([]);
   });
 });

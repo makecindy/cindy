@@ -244,6 +244,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const hasPendingAgentSwitch = (id: string) => !!ports.selection.pendingSwitches.get(id);
   const resume = createOrcaWorkerResumeScheduler<store.OrcaWorkerRecord>({
     withSessionLock: withSessionRouteLock,
+    hasActiveSend: hasSessionRouteLock,
     async resume({ sessionId }, cancelled, assertCurrent) {
       if (cancelled() || hasPendingAgentSwitch(sessionId) || maker().getSession(sessionId)) return false;
       const opts = await readStartOptions(sessionId);
