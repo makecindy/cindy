@@ -8598,7 +8598,11 @@ async function updateLocalGhostPackageLocked(
             ? { archivedPluginId: archiveUpdateOption.sourceStateArchiveId }
             : {}),
         },
-        { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
+        {
+          pluginId: installedGhostStoragePart(result.ghost),
+          sourceKey: getPluginSessionInstallationKey(result.ghost),
+          approvalRevision: result.ghost.approval.state === 'approved' ? result.ghost.approval.revision : undefined,
+        },
         pluginPageActivityCleaner,
       );
     } catch {
@@ -9211,6 +9215,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     }
     runtime.resetFuse(installedGhostStoragePart(result.ghost));
     let resumedAfterCommit = false;
+    let clearedStaleActivity = false;
     try {
       await expected.afterCommitInLock?.(result.ghost, commitEvidence);
       if (result.ghost.namespaceState === 'unconfirmed') {
@@ -9219,6 +9224,7 @@ async function installOrUpdateMarketGhostPackageLocked(
           expected.sourceChanged && expected.pendingMarketRecord?.source === 'market' ? expected.pluginId : undefined) };
       }
       try {
+        clearedStaleActivity = true;
         await clearStalePluginPageActivityOnKeyChange(
           {
             pluginId: previousStoragePart,
@@ -9227,7 +9233,11 @@ async function installOrUpdateMarketGhostPackageLocked(
               ? { archivedPluginId: archiveUpdateOption.sourceStateArchiveId }
               : {}),
           },
-          { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
+          {
+            pluginId: installedGhostStoragePart(result.ghost),
+            sourceKey: getPluginSessionInstallationKey(result.ghost),
+            approvalRevision: result.ghost.approval.state === 'approved' ? result.ghost.approval.revision : undefined,
+          },
           pluginPageActivityCleaner,
         );
       } catch {
@@ -9238,8 +9248,25 @@ async function installOrUpdateMarketGhostPackageLocked(
       await bindPluginUsage(result.ghost);
       return result.ghost;
     } catch (error) {
-      if (!resumedAfterCommit && result.ghost.namespaceState !== 'unconfirmed' && isSameGhostMutationOwner(mutationOwner)) {
-        spawnIfResident(result.ghost);
+      if (!resumedAfterCommit && isSameGhostMutationOwner(mutationOwner)) {
+        if (!clearedStaleActivity && !archiveUpdateOption.sourceStateArchiveId) {
+          try {
+            await clearStalePluginPageActivityOnKeyChange(
+              { pluginId: previousStoragePart, sourceKey: previousPageSourceKey },
+              {
+                pluginId: installedGhostStoragePart(result.ghost),
+                sourceKey: undefined,
+                approvalRevision: result.ghost.approval.state === 'approved' ? result.ghost.approval.revision : undefined,
+              },
+              pluginPageActivityCleaner,
+            );
+          } catch {
+            log.warn('Could not clear stale activity for updated plugin pages', { id: previousStoragePart });
+          }
+        }
+        if (result.ghost.namespaceState !== 'unconfirmed') {
+          spawnIfResident(result.ghost);
+        }
       }
       throw error;
     }

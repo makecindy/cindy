@@ -1124,3 +1124,158 @@ it('preserves running and needs-interaction task page activity when a verified s
     await h.db.dispose();
   }
 });
+
+/*
+ * 测试价值（PR #12731 复审 P2：无来源证明自定义 Git 原位更新后若 afterCommitInLock 写账本失败，已因修订号轮换失效的旧页仍须清为 idle）
+ * - 生产入口与可观察结果：installOrUpdateMarketGhostPackageLocked + GhostManager.update +
+ *   pluginSessionRevisionBinding / clearStalePluginPageActivityOnKeyChange + PLUGIN_SESSION_SOURCE_SQL +
+ *   bindPluginSessionPage + createPluginTaskService.updatePage。
+ * - Bug／规则依据：PR #12731 复审（无 sourceIdBinding 安装绑定 approval.revision；包提交后 revision 已轮换，
+ *   若 afterCommitInLock 写账本失败，相同清单重装或摘要变化后补写账本两种场景下旧页均已不可打开/更新，此前跳过清理导致列表残留活跃）。
+ * - 现有覆盖缺口：既有测试只覆盖了已核实同源更新写账本失败保活，未覆盖无来源证明的相同清单重装与摘要变化补写账本两条故障路径。
+ * - 最小失败输入：omitBinding: true 的安装建页置为 running/needs-interaction，经真实市场入口原位更新（同摘要/变摘要）并注入 afterCommitInLock 失败。
+ * - tier：unit（内存 SQLite inline worker + 临时目录真实 GhostManager／账本，无外网或子进程）。
+ */
+it.each(['same-manifest', 'changed-manifest'] as const)(
+  'clears invalidated revision-bound pages on afterCommitInLock ledger failure for unverified Git in-place update (%s)',
+  async (scenario) => {
+    const h = await setupCustomGitPageHarness();
+    try {
+      const projectPage = async (sessionId: string) => {
+        const [row] = await h.db.drizzle
+          .select({ pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
+          .from(schema.sessions)
+          .where(eq(schema.sessions.id, sessionId));
+        return row?.pluginSessionJson ? JSON.parse(row.pluginSessionJson) as { instanceId: string; phase: string } : null;
+      };
+
+      // 1. Install unverified custom Git v1 (no sourceIdBinding) and create running & needs-interaction pages.
+      const v1 = await h.installFromRepo({ version: '1.0.0', actualUrl: null, omitBinding: true });
+      expect(v1.record.sourceIdBinding).toBeUndefined();
+      const v1Key = registry.getKey!(v1.ghost)!;
+      const runningPage = await h.service.createPage(v1.instanceId, { requestKey: `unv-${scenario}-1`, viewId: 'page', title: 'Unverified Running' });
+      await h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, phase: 'running' });
+      const waitingPage = await h.service.createPage(v1.instanceId, { requestKey: `unv-${scenario}-2`, viewId: 'page', title: 'Unverified Waiting' });
+      await h.service.updatePage(v1.instanceId, { taskId: waitingPage.taskId, phase: 'needs-interaction' });
+
+      const nextVersion = scenario === 'same-manifest' ? '1.0.0' : '2.0.0';
+      const pkgNext = await writeTestCindyPackage(path.join(h.root, `alpha-unv-${scenario}-${nextVersion}.cindy`), {
+        schemaVersion: 2,
+        id: 'alpha',
+        name: 'Alpha',
+        version: nextVersion,
+        kind: 'chip',
+        entry: 'main.js',
+        slots: ['tool'],
+        tools: [{ name: 'do_thing', description: 'do' }],
+      });
+      const inspectedNext = await h.manager.inspect(pkgNext);
+      if ('rejection' in inspectedNext) throw new Error(inspectedNext.rejection.reason);
+
+      const buildMarketEntry = createGhostProductionCallbacks<{
+        installOrUpdateMarketGhostPackageLocked: (
+          cindyFilePath: string,
+          expected: Record<string, unknown>,
+        ) => Promise<InstalledGhost>;
+      }>({ functions: ['installOrUpdateMarketGhostPackageLocked'] });
+
+      const { installOrUpdateMarketGhostPackageLocked } = buildMarketEntry({
+        getGhostManager: () => h.manager,
+        blockedInstanceRegistryMarketError: () => null,
+        throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+        throwInstallError: (rejection: { reason: string }) => { throw new Error(rejection.reason); },
+        ghostManifestDigest: () => 'digest',
+        rejectReservedPublisherSlug: () => {},
+        requireGhostAvailableForActiveSession: () => {},
+        hasDeliveryNamespace: (value: { namespace?: string | null }) => value.namespace !== undefined,
+        createPluginLogicalIdentity: (namespace: string | null, ghostId: string) => ({ namespace, ghostId }),
+        findInstalledGhostByIdentity: (list: InstalledGhost[], identity: { namespace: string | null; ghostId: string }) =>
+          list.find((item) => item.manifest.id === identity.ghostId && (item.namespace ?? null) === identity.namespace),
+        organizationMarketPlacementError: () => null,
+        rejectUnauthorizedTokenBroker: () => {},
+        captureGhostMutationOwner: () => ({ owner: 'u1' }),
+        beginGhostMutation: () => () => {},
+        isSameGhostMutationOwner: () => true,
+        assertGhostRelocationIdle: () => {},
+        getGhostBrowserExtensionSlot: () => ({ prepareUpdate: async () => () => {} }),
+        getGhostRuntime: () => ({ stop: () => {}, resetFuse: () => {} }),
+        pluginDeviceSync: { beginMutation: () => () => {} },
+        stopGhostNodeRuntimeForUpdate: async () => {},
+        stopPluginAppInstance: async () => {},
+        getGhostAgentSlot: () => ({ clearGhost: () => {} }),
+        getGhostErrandSlot: () => ({ clearGhost: () => {} }),
+        getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
+        withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
+        ghostSourceStateArchiveId: () => { throw new Error('unexpected archive on same-config update'); },
+        getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
+        pluginPageActivityCleaner: (pluginId: string, sourceKey: string) => h.service.clearPageActivity(pluginId, sourceKey),
+        spawnIfResident: () => {},
+        bindPluginUsage: async () => {},
+        broadcastGhostsChanged: () => {},
+        log: { warn: () => {}, info: () => {}, error: () => {} },
+      });
+
+      const consent = await obtainGhostInstallConsent(
+        { mode: 'prompt', initiator: 'user', origin: 'custom-market', force: true, prompt: async () => true },
+        v1.ghost,
+        inspectedNext.manifest,
+        inspectedNext.packageSha256,
+      );
+
+      // 2. Commit package update (rotating approval.revision), then fail ledger write in afterCommitInLock.
+      await expect(installOrUpdateMarketGhostPackageLocked(pkgNext, {
+        ghostId: 'alpha',
+        version: nextVersion,
+        namespace: null,
+        sourceChanged: false,
+        expectedInstalledApproval: ghostInstallApprovalToken(v1.ghost.approval),
+        consent,
+        afterCommitInLock: async () => { throw new Error(`ledger write failed (${scenario})`); },
+      })).rejects.toThrow(`ledger write failed (${scenario})`);
+
+      const ghostAfter = h.manager.findInstalledInstance(v1.instanceId)!;
+      if (v1.ghost.approval.state !== 'approved' || ghostAfter.approval.state !== 'approved') {
+        throw new Error('expected approved ghosts');
+      }
+      expect(ghostAfter.approval.revision).not.toBe(v1.ghost.approval.revision);
+
+      if (scenario === 'same-manifest') {
+        // Same manifest digest: binding key immediately resolves to the new rotated revision key.
+        const nextKey = registry.getKey!(ghostAfter);
+        expect(nextKey).toBeTruthy();
+        expect(nextKey).not.toBe(v1Key);
+      } else {
+        // Changed manifest digest: binding key is temporarily undefined until ledger is backfilled.
+        expect(registry.getKey!(ghostAfter)).toBeUndefined();
+        expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
+        expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
+
+        // Backfill the unverified v2 ledger record -> resolves to a new rotated revision key.
+        const snapNext = readInstalledGhostManifestSnapshot(ghostAfter.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+        if (!snapNext.ok) throw new Error('unreadable updated manifest');
+        h.ledger.upsertInstallation({
+          ...v1.record,
+          releaseId: `custom:team:alpha:${nextVersion}`,
+          version: nextVersion,
+          rawManifestSha256: snapNext.snapshot.rawManifestSha256,
+        });
+        const backfilledKey = registry.getKey!(ghostAfter);
+        expect(backfilledKey).toBeTruthy();
+        expect(backfilledKey).not.toBe(v1Key);
+      }
+
+      // 3. In both scenarios, old pages are idle in list projection and rejected on open & update.
+      expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
+      expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'idle' });
+      await expect(h.openPage(runningPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+      await expect(h.openPage(waitingPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+      await expect(h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, title: 'Hijacked Running' }))
+        .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+      await expect(h.service.updatePage(v1.instanceId, { taskId: waitingPage.taskId, title: 'Hijacked Waiting' }))
+        .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    } finally {
+      clearCurrentDbClient();
+      await h.db.dispose();
+    }
+  },
+);
