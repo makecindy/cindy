@@ -92,7 +92,7 @@ IM 机器人是对话入口：有人找机器人，就开或续一个对话。�
   收到同样的元数据，可据此跳过（例如 `fromSelf`）。
 - **两轮冷却与次数熔断（2026-11-30 裁决）**：
   - 插件来源的两轮最小间隔由 5 分钟调整为 **15 秒**（`SCHEDULE_WEBHOOK_LIMITS.pluginMinGapMs = 15_000`，合批防抖仍为 15 秒），满足飞书等聊天跟进场景的及时响应；普通 Webhook 与 GitHub App 继续保持 5 分钟冷却。
-  - `webhookTrigger.maxRuns`（1–1000，可选）为所有事件触发自动化提供通用次数熔断：累计成功派发满该次数后，队列丢弃积压事件并自动暂停任务（同时停止对应插件监听），`webhookStatus` 保留 `dispatched / maxRuns / limitReachedAt` 供卡片与详情展示；任务被恢复（`resume`）或修改 `maxRuns` 时清零计数重新开始。
+  - `webhookTrigger.maxRuns`（1–1000，可选）为所有事件触发自动化提供通用次数熔断：累计成功派发满该次数后，队列丢弃积压事件并自动暂停任务（同时停止对应插件监听），`webhookStatus` 保留 `dispatched / maxRuns / limitReachedAt` 供卡片与详情展示；任务被恢复（`resume`）或修改 `maxRuns` 时清零计数重新开始。跨电脑写入非空 `maxRuns` 前先检查目标的 `supportsScheduleWebhookMaxRuns`，缺失时拒绝并返回 `REMOTE_UNSUPPORTED`（清空 `null` 不要求）。
 
 ### 界面与 Agent
 

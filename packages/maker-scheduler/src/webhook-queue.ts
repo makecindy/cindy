@@ -49,7 +49,6 @@ type RetryBatch = NonNullable<ScheduleWebhookEndpointState['preparing']> & {
   endpointId?: string;
   previousStartedAt?: number;
   previousDispatched?: number;
-  previousLimitReachedAt?: number;
 };
 
 export interface ScheduleWebhookQueueDeps {
@@ -291,7 +290,8 @@ export class ScheduleWebhookQueue {
   /** Reset the maxRuns counter when a paused schedule resumes or its maxRuns budget is updated. */
   async resetDispatched(id: string): Promise<void> {
     const endpoint = this.state.endpoints[id];
-    if (!endpoint || ((endpoint.dispatched ?? 0) === 0 && endpoint.limitReachedAt === undefined)) return;
+    if (!endpoint && !this.running.has(id)) return;
+    if (!this.running.has(id) && (endpoint?.dispatched ?? 0) === 0 && endpoint?.limitReachedAt === undefined) return;
     await this.mutate(state => {
       const current = state.endpoints[id];
       if (!current) return;
@@ -329,7 +329,6 @@ export class ScheduleWebhookQueue {
         this.restorePreparing(endpoint);
         endpoint.lastStartedAt = batch.previousStartedAt;
         endpoint.dispatched = batch.previousDispatched;
-        endpoint.limitReachedAt = batch.previousLimitReachedAt;
       }
       const result = await change(snapshot);
       await this.deps.save(snapshot);
@@ -412,13 +411,11 @@ export class ScheduleWebhookQueue {
           endpointId: endpoint.endpointId,
           previousStartedAt: endpoint.lastStartedAt,
           previousDispatched: endpoint.dispatched,
-          previousLimitReachedAt: endpoint.limitReachedAt,
         };
       });
       if (!batch || this.stopped || this.cancelled.has(id)) return;
       let handedOff = false;
       let discarded = false;
-      let limitReached: { maxRuns: number; dispatched: number } | null = null;
       try {
         const result = await this.deps.fire(id, { events: batch.events, omitted: batch.omitted }, async () => {
           // Remote refresh and run persistence may outlive the earlier check.
@@ -437,12 +434,6 @@ export class ScheduleWebhookQueue {
             current.preparing = undefined;
             current.lastStartedAt = now;
             current.dispatched = (current.dispatched ?? 0) + 1;
-            const maxRuns = latest.webhookTrigger?.maxRuns;
-            if (maxRuns !== undefined && current.dispatched >= maxRuns) {
-              current.limitReachedAt = now;
-              this.discardPending(current);
-              limitReached = { maxRuns, dispatched: current.dispatched };
-            }
             return true;
           });
           discarded = !accepted || this.cancelled.has(id);
@@ -457,11 +448,14 @@ export class ScheduleWebhookQueue {
       if (retry && !this.stopped) {
         this.retries.set(id, batch);
         await this.mutate(() => undefined);
-      } else if (!this.stopped && handedOff && !discarded && limitReached) {
-        try {
-          await this.deps.onMaxRunsReached?.(id, limitReached);
-        } catch (error) {
-          this.deps.onError?.('schedule webhook maxRuns pause failed', { scheduleId: id, error: String(error) });
+      } else if (!this.stopped && handedOff && !discarded && !this.cancelled.has(id)) {
+        const reached = await this.finalizeMaxRuns(id, batch.endpointId);
+        if (reached && !this.stopped && !this.cancelled.has(id)) {
+          try {
+            await this.deps.onMaxRunsReached?.(id, reached);
+          } catch (error) {
+            this.deps.onError?.('schedule webhook maxRuns pause failed', { scheduleId: id, error: String(error) });
+          }
         }
       }
     } finally {
@@ -469,6 +463,48 @@ export class ScheduleWebhookQueue {
       this.cancelled.delete(id);
       this.arm(id, retry ? SCHEDULE_WEBHOOK_LIMITS.retryMs : 0);
     }
+  }
+
+  /**
+   * Commit limitReachedAt and drop pending events only after fire() confirms non-deferred execution
+   * and live schedule/counter state still satisfies maxRuns (protecting against concurrent
+   * maxRuns edits, resume/resetDispatched, or deferred retries).
+   */
+  private async finalizeMaxRuns(
+    id: string,
+    endpointId: string | undefined,
+  ): Promise<{ maxRuns: number; dispatched: number } | null> {
+    const latest = await this.deps.getSchedule(id);
+    const initialMaxRuns = latest?.webhookTrigger?.maxRuns;
+    if (
+      this.stopped
+      || this.cancelled.has(id)
+      || !latest
+      || latest.status !== 'active'
+      || latest.webhookTrigger?.endpointId !== endpointId
+      || initialMaxRuns === undefined
+      || (this.state.endpoints[id]?.dispatched ?? 0) < initialMaxRuns
+    ) {
+      return null;
+    }
+    return this.mutate(async state => {
+      const current = state.endpoints[id];
+      if (this.stopped || this.cancelled.has(id) || !current || current.endpointId !== endpointId) return null;
+      const refreshed = await this.deps.getSchedule(id);
+      const maxRuns = refreshed?.webhookTrigger?.maxRuns;
+      if (
+        !refreshed
+        || refreshed.status !== 'active'
+        || refreshed.webhookTrigger?.endpointId !== endpointId
+        || maxRuns === undefined
+        || (current.dispatched ?? 0) < maxRuns
+      ) {
+        return null;
+      }
+      current.limitReachedAt = this.deps.now();
+      this.discardPending(current);
+      return { maxRuns, dispatched: current.dispatched! };
+    });
   }
 
   private discardPending(endpoint: ScheduleWebhookEndpointState): void {

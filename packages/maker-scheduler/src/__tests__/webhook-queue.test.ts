@@ -602,6 +602,100 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.fire).toHaveBeenCalledTimes(4);
     h.queue.stop();
   });
+
+  // PR #14096 review r4736488955 (unit): previous maxRuns test deferred with an empty
+  // pending queue. A second event arriving before onRunCreated must survive when the
+  // final-budget run defers, instead of being discarded inside onRunCreated.
+  it('preserves pending events received during preparation when the final maxRuns run is deferred', async () => {
+    const h = setup();
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      webhookTrigger: {
+        endpointId: 'e1',
+        maxRuns: 1,
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    let releasePrep!: () => void;
+    const prep = new Promise<void>((resolve) => { releasePrep = resolve; });
+    h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
+      await prep;
+      await onRunCreated();
+      return { deferred: true };
+    });
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+
+    // Arrives into pending while the first batch is preparing its final maxRuns attempt.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    releasePrep();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+    expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 0, ignored: 0 });
+    expect(h.queue.snapshot('s1').limitReachedAt).toBeUndefined();
+
+    // Retry must include both m1 and m2, then finalize maxRuns once the run actually completes.
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    expect(h.fire.mock.calls[1]![1].events.map((e) => e.deliveryId)).toEqual([
+      'plugin:xd/xd-feishu:m1',
+      'plugin:xd/xd-feishu:m2',
+    ]);
+    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 1, dispatched: 1 });
+    expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 1, limitReachedAt: expect.any(Number) });
+    h.queue.stop();
+  });
+
+  // PR #14096 review r4736488945 (unit): previous maxRuns test resolved fire synchronously.
+  // Raising or clearing maxRuns while the Nth run is executing must not let the stale
+  // closure pause the updated schedule or discard events queued under the new budget.
+  it.each(['raised', 'cleared'] as const)('does not trigger onMaxRunsReached when maxRuns is %s during the final run', async (change) => {
+    const h = setup();
+    const baseTrigger = {
+      endpointId: 'e1',
+      source: { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+    };
+    h.setSchedule({ id: 's1', status: 'active', webhookTrigger: { ...baseTrigger, maxRuns: 1 } } as Schedule);
+    await h.queue.start();
+
+    let finishRun!: () => void;
+    const running = new Promise<void>((resolve) => { finishRun = resolve; });
+    h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
+      await onRunCreated();
+      await running;
+      return {};
+    });
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+
+    // User raises or clears maxRuns while the run is still in progress.
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      webhookTrigger: change === 'raised' ? { ...baseTrigger, maxRuns: 3 } : { ...baseTrigger },
+    } as Schedule);
+    await h.queue.resetDispatched('s1');
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+
+    finishRun();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+    expect(h.queue.snapshot('s1').limitReachedAt).toBeUndefined();
+
+    // The newly accepted m2 must not have been discarded and runs after the 15s plugin cooldown.
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    expect(h.fire.mock.calls[1]![1].events.map((e) => e.deliveryId)).toEqual(['plugin:xd/xd-feishu:m2']);
+    h.queue.stop();
+  });
 });
 
 describe('scheduleWebhookEventMatches', () => {

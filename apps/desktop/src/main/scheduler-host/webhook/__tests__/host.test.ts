@@ -458,4 +458,66 @@ describe('ScheduleWebhookHost', () => {
     expect(host.status(scheduler.schedules[0]!)).toMatchObject({ dispatched: 0, maxRuns: 1 });
     expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
   });
+
+  // PR #14096 review r4736488945 (unit): host refresh calls resetDispatched when maxRuns
+  // changes while the final run is executing. The late completion must not pause the schedule.
+  it('does not auto-pause when maxRuns is raised while the final run is still running', async () => {
+    const stateDir = path.join(dirs.root, 'schedule-webhooks');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({
+      endpoints: {
+        s1: {
+          endpointId: 'plugin-max-runs-live',
+          pending: [],
+          omitted: 0,
+          firstPendingAt: Date.now() - 60_000,
+          received: 0,
+          ignored: 0,
+          receipts: {},
+        },
+      },
+    }));
+    const limited = {
+      id: 's1',
+      status: 'active',
+      webhookTrigger: {
+        endpointId: 'plugin-max-runs-live',
+        maxRuns: 1,
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+      },
+    } as Schedule;
+    let entered!: () => void;
+    let finishRun!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const running = new Promise<void>((resolve) => { finishRun = resolve; });
+    scheduler.runNow.mockImplementationOnce(async (_id, opts) => {
+      await opts?.onRunCreated?.();
+      entered();
+      await running;
+      return { runId: 'r1' };
+    });
+    scheduler.schedules = [limited];
+    await host.start();
+
+    expect(await publishPluginEvent('xd/xd-feishu', {
+      id: 'msg-live-1',
+      type: 'message.received',
+      occurredAt: Date.now(),
+      data: { chatId: 'oc_1' },
+    })).toEqual({ accepted: 1, duplicate: false });
+    await started;
+
+    // Raise maxRuns before the final run finishes.
+    scheduler.change([{
+      ...limited,
+      webhookTrigger: { ...limited.webhookTrigger!, maxRuns: 5 },
+    }]);
+    finishRun();
+    await flush();
+
+    expect(scheduler.pause).not.toHaveBeenCalled();
+    expect(scheduler.schedules[0]?.status).toBe('active');
+    expect(host.status(scheduler.schedules[0]!)).toMatchObject({ dispatched: 0, maxRuns: 5 });
+    expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
+  });
 });

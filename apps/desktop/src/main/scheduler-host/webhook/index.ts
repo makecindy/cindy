@@ -212,7 +212,27 @@ export class ScheduleWebhookHost {
       },
       onMaxRunsReached: async (id, { maxRuns, dispatched }) => {
         if (this.stopped) return;
-        logger.info?.('[schedule-webhook] maxRuns reached, pausing schedule', { scheduleId: id, maxRuns, dispatched });
+        // Wait for any in-flight schedule refresh (e.g. maxRuns raised/cleared or resumed)
+        // before deciding whether the limit is still reached.
+        await this.refreshing;
+        if (this.stopped) return;
+        const current = await scheduler.get(id);
+        const liveMaxRuns = current?.webhookTrigger?.maxRuns;
+        const snapshot = this.queue.snapshot(id);
+        if (
+          !current
+          || current.status !== 'active'
+          || liveMaxRuns === undefined
+          || snapshot.limitReachedAt === undefined
+          || (snapshot.dispatched ?? 0) < liveMaxRuns
+        ) {
+          return;
+        }
+        logger.info?.('[schedule-webhook] maxRuns reached, pausing schedule', {
+          scheduleId: id,
+          maxRuns: liveMaxRuns ?? maxRuns,
+          dispatched: snapshot.dispatched ?? dispatched,
+        });
         try {
           await scheduler.pause(id);
           options.onStatusChanged?.();
