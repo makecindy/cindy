@@ -825,7 +825,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       } } : {}),
       ...(provider.invoke ? { invoke: async (context: any, request: any) => {
         const assertAccess = captureResourceAccess(context.controllerDeviceId, true); assertAccess();
-        const result = await provider.invoke!(context, request); assertAccess(); return result;
+        const result = await provider.invoke!({ ...context, assertWrite: assertAccess }, request); assertAccess(); return result;
       } } : {}),
     });
   }

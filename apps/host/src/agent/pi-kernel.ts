@@ -123,12 +123,12 @@ function item(state: PiKernelState): RemoteCollectionItem {
 export function createHostPiKernelProvider(options: { manager: Pick<HostPiKernelManager, 'state' | 'check' | 'install'>; assertRead?: () => void; assertWrite?: () => void }): RemoteResourceProvider {
   const read = async () => { options.assertRead?.(); return options.manager.state(); };
   const resource = async (): Promise<RemoteResource> => { const state = await read(); const base = item(state); return { ...base, blocks: [{ id: 'state', primitive: 'status', title: localized(COPY.status), fallbackMarkdown: state.error ? COPY.invalid.en : `${state.currentVersion ? `Current version: ${state.currentVersion}` : 'Not installed'}\n\n${state.restartRequired ? 'Restart Host to apply.' : COPY.manage.en}`, data: { state } }] }; };
-  return { collection: { id: 'pi-kernel', resourceKind: 'pi-kernel', title: localized(COPY.collection), placement: 'home-scope', icon: { name: 'settings', fallbackText: 'Pi' } }, list: async () => { const state = await read(); return { collectionId: 'pi-kernel', revision: item(state).revision, items: [item(state)] }; }, get: async () => resource(), invoke: async (_context: RemoteResourceHostContext, request: RemoteActionInvokeRequest): Promise<RemoteActionInvokeResponse> => {
+  return { collection: { id: 'pi-kernel', resourceKind: 'pi-kernel', title: localized(COPY.collection), placement: 'home-scope', icon: { name: 'settings', fallbackText: 'Pi' } }, list: async () => { const state = await read(); return { collectionId: 'pi-kernel', revision: item(state).revision, items: [item(state)] }; }, get: async () => resource(), invoke: async (context: RemoteResourceHostContext, request: RemoteActionInvokeRequest): Promise<RemoteActionInvokeResponse> => {
     options.assertWrite?.();
     if (request.actionId === 'check') { await options.manager.check(); return { effects: [{ kind: 'refresh-resource', ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' } }] }; }
     if (request.actionId !== 'install') throw new RemoteResourceRegistryError('NOT_FOUND', 'Pi action is unavailable');
     const input = request.input ?? {}; const source = input.source; const version = input.version;
     if ((source !== 'official' && source !== 'upstream') || typeof version !== 'string' || !VERSION.test(version)) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'source and version are required');
-    await options.manager.install({ source, version }, options.assertWrite); return { effects: [{ kind: 'refresh-resource', ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' } }] };
+    await options.manager.install({ source, version }, () => { options.assertWrite?.(); context.assertWrite?.(); }); return { effects: [{ kind: 'refresh-resource', ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' } }] };
   } };
 }
