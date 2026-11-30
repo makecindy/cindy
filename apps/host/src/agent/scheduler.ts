@@ -269,6 +269,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         }, {
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
+          remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
           shouldApplyExclusiveProviderRerouteLive,
           createMessage: (...args) => {
             assertOwner();

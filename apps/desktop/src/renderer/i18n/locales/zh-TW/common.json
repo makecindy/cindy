@@ -18933,6 +18933,7 @@
     "ultra": "極致"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "所選遠端電腦上的 Pi 工作階段在本輪執行中回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {
       "fallback": "尚未接通 GitHub App 通知，仍會依排程檢查。",
