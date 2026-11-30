@@ -1332,4 +1332,34 @@ describe('independent V2 relay', () => {
     const mask = Buffer.concat([request.subarray(4, 8), request.subarray(8, 20)]);
     expect([...bytes.subarray(28)].map((x, i) => x ^ mask[i])).toEqual([...Buffer.alloc(15), 1]);
   });
+
+  // 测试价值：验证自建 Agent-Net 中转同步透传可选 remoteDesktopEnabled（presence → roster/directory），
+  // 旧端缺省不伪造 false，且非法类型被 1008 拒绝（protocol-compatibility.md）。tier: integration。
+  it('forwards optional remoteDesktopEnabled in presence and roster while keeping legacy omission and rejecting non-booleans', async () => {
+    const f = await fixture();
+    const a = await f.client.connect(); f.uplinks.push(a);
+    const b = await f.join();
+    const bUp = await b.client.connect(); f.uplinks.push(bUp);
+
+    bUp.presence(true, [], { platform: 'win32', app: 'cindy', appVersion: '0.1.150', remoteDesktopEnabled: false });
+    await vi.waitFor(async () => {
+      const dir = await f.client.directory();
+      expect(dir.find((d) => d.certificate.deviceId === b.identity.deviceId)?.remoteDesktopEnabled).toBe(false);
+    });
+    const dirFalse = await f.client.directory();
+    expect(dirFalse.find((d) => d.certificate.deviceId === f.certificate.deviceId)).not.toHaveProperty('remoteDesktopEnabled');
+
+    bUp.presence(true, [], { platform: 'win32', app: 'cindy', appVersion: '0.1.150', remoteDesktopEnabled: true });
+    await vi.waitFor(async () => {
+      const dir = await f.client.directory();
+      expect(dir.find((d) => d.certificate.deviceId === b.identity.deviceId)?.remoteDesktopEnabled).toBe(true);
+    });
+
+    // Non-boolean remoteDesktopEnabled is rejected with 1008 invalid control.
+    const badClosed = once(bUp, 'close');
+    (bUp as unknown as { ws: { send(data: string): void } }).ws.send(
+      JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [], remoteDesktopEnabled: 'yes' }),
+    );
+    expect(await badClosed).toEqual([1008]);
+  });
 });

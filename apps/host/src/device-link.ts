@@ -310,8 +310,11 @@ export interface HostDeviceLinkPorts {
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
-  /** Owner-bound Chat Server identity projected as a read-only remote teammate collection. */
-  companionEntry?: RemoteResourceProvider & { dispose(): void };
+  /** Owner-bound Chat Server identity and existing settings actions for local teammates. */
+  companionEntry?: RemoteResourceProvider & {
+    dispose(): void;
+    invokeSettingsAction?: ReturnType<typeof import('./agent/companion-entry.js').createHostCompanionEntry>['invokeSettingsAction'];
+  };
   /** Group data and management are assembled by the account owner, never by a controller payload. */
   groupEntry?: (
     captureAccess: (peer: string, write: boolean) => () => void,
@@ -705,6 +708,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     if (!controllerAllowed(peer)) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
   }
+  const invokeCompanionAction: NonNullable<RemoteResourceProvider['invoke']> = (context, request) => {
+    const invoke = deps.companionEntry?.invokeSettingsAction;
+    if (!invoke) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
+    const assertAccess = captureResourceAccess(context.controllerDeviceId, true);
+    assertAccess();
+    return invoke(context, request, assertAccess);
+  };
   const telegram = createTelegramRemoteControl(
     () => current() ? deps.telegram?.source() ?? null : null,
     () => current() ? deps.telegram?.officialStatus?.() : undefined,
@@ -748,14 +758,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       list: (context, request) => deps.companionEntry?.list(context, request)
         ?? Promise.resolve({ collectionId: collection.id, revision: '', items: [] }),
       ...(deps.companionEntry?.get ? { get: (context, request) => deps.companionEntry!.get!(context, request) } : {}),
-      invoke: async (context, request) => {
-        if (request.actionId !== BOT_SETTINGS_ACTION_ID)
-          throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
-        return management.invoke(context, request);
-      },
+      invoke: (context, request) => request.actionId === BOT_SETTINGS_ACTION_ID
+        ? management.invoke(context, request) : invokeCompanionAction(context, request),
     });
   } else if (deps.companionEntry) {
-    resources.register(deps.companionEntry);
+    resources.register({ ...deps.companionEntry,
+      ...(deps.companionEntry.invokeSettingsAction ? { invoke: invokeCompanionAction } : {}),
+    });
   }
 
   function captureControllerAccess(peer: string, write: boolean, assertAccess = assertPeerAccess) {
@@ -1453,6 +1462,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     getToken: () => readRelayToken(issue),
     getHello: () => ({ platform: process.platform, deviceName: deviceName(),
       appVersion: deps.version, remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
+      remoteDesktopEnabled: false,
       busy: pending.size > 0, capabilities: [], deviceInfo }),
     transferCodec: desktopTransferCodec,
     peerResetReadRetry: true,

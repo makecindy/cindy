@@ -56,6 +56,7 @@ export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
   gate: ExecutorGate;
   rgPath: string;
+  compactToolCatalog?: boolean;
   capture?: ExecutorCaptureHooks;
   /** 后台命令输出文件所在目录。 */
   tempDir?: string;
@@ -303,7 +304,14 @@ export class RemoteExecutor {
 
   /** 给 Claude Code 的工具定义(cindy_exec 的 tools/list)。 */
   toolDefinitions(): ReturnType<typeof executorCcToolDefinitions> {
-    return executorCcToolDefinitions(process.platform, { webFetch: this.opts.webFetch !== undefined });
+    const tools = executorCcToolDefinitions(process.platform, { webFetch: this.opts.webFetch !== undefined });
+    if (!this.opts.compactToolCatalog) return tools;
+    return tools.map(tool => {
+      if (tool.name === 'WebFetch') return tool;
+      const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties)
+        .map(([key, { description: _help, ...constraints }]) => [key, constraints]));
+      return { ...tool, description: ANTIGRAVITY_HELP[tool.name], inputSchema: { ...tool.inputSchema, properties } };
+    });
   }
 
   private ensureOpen(): void {
@@ -569,6 +577,16 @@ class ExecutorDenied extends Error {
   }
 }
 
+const ANTIGRAVITY_HELP = {
+  Bash: 'Run a workspace command. Timeout in ms (max 600000).',
+  BashOutput: 'Read new background output; filter is a regex.',
+  KillShell: 'Stop a background command.',
+  Read: 'Read an absolute file path. Offset and limit count lines; pages selects PDF pages.',
+  Write: 'Write complete file contents. Read first if it exists.',
+  Edit: 'Read first. Replace unique exact text; omit Read line numbers.',
+  NotebookEdit: 'Read notebook for cell IDs. Insert needs cell_type.',
+} satisfies Record<Exclude<ExecutorCcToolName, 'WebFetch'>, string>;
+
 /** 给 Claude Code 的工具定义(参数名与自带工具一致；说明是 Cindy 自己写的)。 */
 export function executorCcToolDefinitions(
   platform: NodeJS.Platform = process.platform,
@@ -576,7 +594,7 @@ export function executorCcToolDefinitions(
 ): Array<{
   name: ExecutorCcToolName;
   description: string;
-  inputSchema: Record<string, unknown>;
+  inputSchema: Record<string, unknown> & { properties: Record<string, Record<string, unknown>> };
 }> {
   const where = 'in the current workspace';
   const shellNote = platform === 'win32'
