@@ -503,7 +503,7 @@ export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; clou
           data-testid="bot-glance-button"
           aria-label={label}
           className={cn(
-            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:hover:[--button-face-bg:var(--surface-hover)] enabled:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             open && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
           )}
           style={WINDOW_NO_DRAG_STYLE}

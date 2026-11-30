@@ -87,7 +87,7 @@ export function BotAddToGroupMenu({ botId }: { botId: string }) {
             type="button"
             aria-label={label}
             disabled={busy}
-            className="cindy-button-frame flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:hover:[--button-face-bg:var(--surface-hover)] enabled:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] data-[state=open]:[--button-face-bg:var(--surface-hover)] data-[state=open]:text-[var(--text-primary)]"
+            className="cindy-button-frame flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] data-[state=open]:[--button-face-bg:var(--surface-hover)] data-[state=open]:text-[var(--text-primary)]"
             style={WINDOW_NO_DRAG_STYLE}
           >
             <UserPlus size={15} aria-hidden />
