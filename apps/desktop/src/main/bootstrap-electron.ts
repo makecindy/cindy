@@ -2,7 +2,7 @@ import { createCompanyTokenReporting } from './usage/companyTokenReporting.deskt
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -158,6 +158,10 @@ import {
   readWindowFullscreenState,
   showMainWindowAndRestoreFullscreen,
 } from './mainWindowFullscreenStartup';
+import {
+  createStartupReveal,
+  type StartupRevealTrigger,
+} from './mainWindowStartupReveal';
 import { installMacFullscreenDesyncRecovery } from './macFullscreenRecovery';
 import { readPluginUiRegions } from './mcp-apps/visibility';
 import {
@@ -589,7 +593,12 @@ import {
   getDbSlimmingStartupProgress,
   subscribeDbSlimmingStartupProgress,
 } from './localDb/dbSlimmingStartupState';
+import {
+  getDbMigrationStartupProgress,
+  subscribeDbMigrationStartupProgress,
+} from './localDb/dbMigrationStartupState';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
+import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMigration';
 import { WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/workspaceMigration';
 import { createWorkspaceMigrationIpcHandlers } from './workspace-migration/ipc';
 import {
@@ -771,6 +780,7 @@ import {
   handleDeviceLinkSystemResume,
   handleDeviceLinkSystemSuspend,
   getControllerName,
+  notifyRemoteDesktopEnabledChanged,
   remoteBackgroundInvoke,
   revokeController,
 } from './device-link';
@@ -826,7 +836,7 @@ import {
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
 import { reconcileSavepointRefsForDeletedSessions } from './git-snapshot/savepointCleanup';
 // session-git-pr-context: 会话分支感知 + PR 关联状态 IPC
-import { registerGitContextIpc, disposeGitContext, refreshSchedulePr } from './git-context';
+import { registerGitContextIpc, disposeGitContext, refreshSchedulePr, readPrMergedAt } from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
@@ -943,7 +953,7 @@ import {
   setUserBrowserPageControlProvider,
 } from './mcp-integrations/browser.desktop.js';
 import { setPageControlGhostProvider, setSessionGoalActiveProvider } from './mcp-integrations/ghost.desktop.js';
-import { RsbWindowController } from './right-sidebar-window/controller.js';
+import { broadcastRsbWindowState, RsbWindowController } from './right-sidebar-window/controller.js';
 import { resolveRsbHostContextFromSession } from './right-sidebar-window/resolveHostContext.js';
 import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
@@ -1814,6 +1824,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     if (getGoalTeardownGeneration() !== goalGenBefore) return;
     const scheduler = await startScheduler({
       refreshSchedulePr,
+      readPrMergedAt,
       maker,
       getDb: () => getDbClient().drizzle,
       getMainWindow: () => mainWindowRef,
@@ -1824,7 +1835,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       resolvePreRunPlugin: (pluginId) => resolveGhostControlPointPlugin('will-schedule-run', pluginId),
       diagnosePreRunHookFailure: (command) =>
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
-          (await getPluginMarketService().detail(pluginId)).name || undefined),
+          (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
     });
     // startScheduler fences resets while its async startup is in flight. Keep
     // the boundary check immediately before listener publication as a second
@@ -2928,16 +2939,7 @@ const rsbWindowController = new RsbWindowController({
   settings: { read: readRsbWindowSettings, writePatch: writeRsbWindowSettingsPatch },
   createWindow: () => createRightSidebarWindow(),
   getMainWindow: () => mainWindowRef,
-  broadcastState: (state) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (win.isDestroyed()) continue;
-      try {
-        win.webContents.send(MAKER_PUSH.RSB_WINDOW_STATE_CHANGED, state);
-      } catch {
-        // window torn down mid-broadcast — ignore
-      }
-    }
-  },
+  broadcastState: state => broadcastRsbWindowState(BrowserWindow.getAllWindows(), state),
   sendToWindow: (win, channel, payload) => {
     try {
       win.webContents.send(channel, payload);
@@ -3120,10 +3122,12 @@ setUserBrowserPageControlProvider(
 // The plugin providing "My browser" hides its own page tools from agents: one way to drive the user's browser.
 setPageControlGhostProvider(() => getGhostBrowserExtensionSlot().getPageControl()?.instanceId ?? null);
 // 倒置注入活跃 /goal 只读查询，供插件 session-context 槽按需读取，避免 ghost.desktop.ts 反向 import goal-host。
-setSessionGoalActiveProvider(async (sid) => {
+const isSessionGoalActive = async (sid: string): Promise<boolean> => {
   const status = await getGoalController()?.getStatus(sid).catch(() => null);
   return status?.status === 'active' || status?.status === 'usageLimited';
-});
+};
+setSessionGoalActiveProvider(isSessionGoalActive);
+setPrPublishFallbackGoalActiveProvider(isSessionGoalActive);
 setBrowserSessionUploadRootResolver(async (sessionId) => {
   try {
     const meta = await getMakerCore().getSessionMeta(sessionId);
@@ -3197,7 +3201,7 @@ setRemotePluginManagementServices({
   market: {
     snapshot: legacyCatalog => getPluginMarketService().snapshot({ discoveryOnly: true, legacyCatalog }),
     query: input => getPluginMarketService().query(input),
-    recommendations: () => getPluginMarketService().recommendations(),
+    recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
     detail: id => getPluginMarketService().detail(id),
     install: async (id, options, prompt, assertCurrent, assertScope) => {
       await getPluginMarketService().install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
@@ -3992,7 +3996,16 @@ let windowsTrayMenu: Menu | null = null;
 // 已弹出的菜单在 native callback 前必须保留,即使语言切换清掉了当前缓存。
 const activeWindowsTrayMenus = new Set<Menu>();
 const windowsTrayLog = createLogger('windows-tray');
+const mainWindowRevealLog = createLogger('main-window');
 const CLOSE_BEHAVIOR_PROMPT_FALLBACK_DELAY_MS = 2_000;
+/**
+ * 文档加载完多久之后还没等到 `ready-to-show` 就兜底把主窗口显示出来。
+ *
+ * 正常路径用不到这个值：`ready-to-show`（渲染首帧）总是先到。兜底只兜「窗口从没
+ * 显示过 → 没有首帧 → `ready-to-show` 不来」这一种，见 mainWindowStartupReveal.ts
+ * 与 #13996。
+ */
+const MAIN_WINDOW_REVEAL_FALLBACK_DELAY_MS = 5_000;
 
 function buildDesktopTrayMenu(): Menu {
   return Menu.buildFromTemplate([
@@ -5036,10 +5049,45 @@ const createWindow = () => {
     });
   }
 
-  // Show window only after content is rendered — eliminates theme flash
+  // Show window only after content is rendered — eliminates theme flash.
+  //
+  // `ready-to-show` 是渲染首帧的回声，而窗口从没显示过时可能永远没有首帧（GNOME
+  // Wayland 下合成器不给隐藏窗口发帧）。首帧不来 → `ready-to-show` 不来 → 窗口永远
+  // 不显示，用户只能再点一次图标，让第二个实例的 `show()` 去映射它（#13996）。
+  // 所以呈现除了 `ready-to-show` 还有一条兜底：文档加载完再等一会儿还没等到就照样
+  // 呈现。兜底只在 `ready-to-show` 没来过时才会跑，正常路径的无闪屏行为不变。
+  const startupReveal = createStartupReveal({
+    window: mainWindow,
+    reveal: (trigger) => revealMainWindow(trigger),
+    schedule: (callback, delayMs) => {
+      const handle = setTimeout(callback, delayMs);
+      handle.unref?.();
+      return handle;
+    },
+    cancel: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    fallbackDelayMs: MAIN_WINDOW_REVEAL_FALLBACK_DELAY_MS,
+  });
   mainWindow.once('ready-to-show', () => {
+    startupReveal.onReadyToShow();
+  });
+  mainWindow.webContents.once('did-finish-load', () => {
+    startupReveal.onDidFinishLoad();
+  });
+
+  function revealMainWindow(trigger: StartupRevealTrigger): void {
     showMainWindowAndRestoreFullscreen(mainWindow, {
       restoreFullscreen: shouldRestoreMacFullscreen,
+    });
+    // 呈现结果与显示后端一起落盘：Wayland 首帧不来这类问题只能靠这几行定位
+    // （窗口有没有真的可见、合成器后端是 wayland 还是 x11）。
+    mainWindowRevealLog.info('main window revealed', {
+      trigger,
+      visible: mainWindow.isVisible(),
+      minimized: mainWindow.isMinimized(),
+      focused: mainWindow.isFocused(),
+      ...(process.platform === 'linux'
+        ? { ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') }
+        : {}),
     });
     makeTestWindow.ready();
     refreshWindowsAppBadge();
@@ -5084,7 +5132,7 @@ const createWindow = () => {
     // 通过 IPC 'deep-link:take-pending' 主动拉取消费 (见 deepLink.ts pending
     // buffer 注释)。这样未登录用户冷启动后完成 Feishu OAuth → MainLayout 第一次
     // mount → 同一条 pull 路径消费 payload, 不会因为登录流程跳过而丢失意图。
-  });
+  }
 
   // 装饰动画闸门的兜底信号。主窗在 running turn 期间会关掉 backgroundThrottling,
   // 那之后 Renderer 的 visibilityState 就不再反映真实可见性,细节见模块头注释。
@@ -10248,6 +10296,15 @@ const registerIpcHandlers = () => {
       if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
       target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
     });
+    ipcMain.handle('local-db:migration:startup-progress', (event) => {
+      assertTrustedAppRendererEvent(event);
+      return getDbMigrationStartupProgress();
+    });
+    subscribeDbMigrationStartupProgress((progress) => {
+      const target = mainWindowRef;
+      if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
+      target.webContents.send(DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
+    });
 
     const workspaceMigrationHandlers = createWorkspaceMigrationIpcHandlers({
       captureOwner: () => {
@@ -11495,7 +11552,11 @@ app.on('ready', async () => {
   registerLocalNetworkIpc();
   registerRemoteDesktopIpc(
     isGlobalVoiceInputOverlaySender,
-    { name: getControllerName, revoke: revokeController },
+    {
+      name: getControllerName,
+      revoke: revokeController,
+      notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
+    },
     getLiveScreenHost,
   );
   void startupPurgeDrain

@@ -1,5 +1,5 @@
 /**
- * main/im/discord/adapter.ts
+ * main/im/discord/adapterCore.ts
  * ---------------------------------------------------------------------------
  * Discord 渠道的 ImChannelAdapter — 私聊 + 服务器频道 lane 双形态, 不启用 threadScoped:
  *   - 私聊: userId = Discord 数字 user id, 每 (bot, owner) 一个长期会话(既有路由不变);
@@ -8,18 +8,12 @@
  *     个人 bot 只认主人，伙伴连接可显式允许成员；公共频道不接入本机桌面任务。
  */
 
-import path from 'node:path';
-import fs from 'node:fs';
-import { app } from 'electron';
-import { desktopMakerLogger } from '../../maker-host/logger-adapter';
-import { decodeDiscordLaneUserId, type DiscordIM, type DiscordLane } from '@cindy/im';
+import { decodeDiscordLaneUserId, type DiscordIM } from '@cindy/im';
 
-import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
+import type { ImChannelAdapter, ImOrchestratorConfig, ImUiTextPack } from '../shared/types';
 import type { GroupHistoryAccessScope } from '../shared/groupHistoryAccess';
 import { receivedHistoryScope } from '../shared/receivedImageHistory';
-import { claimLegacyImPath, ownerScopedImUserDataPath } from '../ownerScopedStorage';
 import { createDiscordChannelTurnPermissionPolicy } from './permissionPolicy';
-import { ui, PROCESSING_EMOJI } from './uiText';
 import { createDiscordContext } from './context';
 import { imChannelNoteSourceFromEvent } from '../shared/channelNote';
 
@@ -28,19 +22,17 @@ function pathSafe(value: string): string {
   return value.replace(/\//g, '-');
 }
 
-/** lane 的托管目录叶子: bot 身份 + guild + channel [+ thread], 与私聊目录互不包含。 */
-function laneLeaf(appId: string, lane: DiscordLane): string {
-  return `discord-${appId}-g-${lane.guildId}-${lane.channelId}${lane.threadId ? `-${lane.threadId}` : ''}`;
+/** 私聊和各频道 lane 的托管目录并列。 */
+export function discordWorkingDirectoryLeaf(appId: string, userId?: string): string {
+  const lane = userId ? decodeDiscordLaneUserId(userId) : null;
+  return lane ? `discord-${appId}-g-${lane.guildId}-${lane.channelId}${lane.threadId ? `-${lane.threadId}` : ''}` : `discord-${appId}`;
 }
 
-function ensureWorkingDir(appId: string, userId?: string): string {
-  const lane = userId ? decodeDiscordLaneUserId(userId) : null;
-  const leaf = lane ? laneLeaf(appId, lane) : `discord-${appId}`;
-  const dir = ownerScopedImUserDataPath('im-working-dir', leaf);
-  // 私聊目录有历史位置要认领; lane 目录是新建的, 没有旧位置。
-  if (!lane) claimLegacyImPath(path.join(app.getPath('userData'), 'im-working-dir', leaf), dir);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+export interface DiscordAdapterPorts {
+  ensureWorkingDir(appId: string, userId?: string): string;
+  ui: ImUiTextPack;
+  log: { warn(message: string): void };
+  supportsChannelTools: boolean;
 }
 
 export interface DiscordAdapterOptions {
@@ -50,9 +42,10 @@ export interface DiscordAdapterOptions {
   connectionKey?: string;
 }
 
-export function buildDiscordAdapter(
+export function buildDiscordAdapterCore(
   discordIm: DiscordIM,
   config: ImOrchestratorConfig,
+  ports: DiscordAdapterPorts,
   options: DiscordAdapterOptions = {},
 ): ImChannelAdapter {
   // 交给伙伴与否按每条消息现读: 设置页那份个人机器人可以随时在「谁来回复」里切换。
@@ -77,13 +70,13 @@ export function buildDiscordAdapter(
         try { await media.sendFile(result.userId, file); }
         catch {
           receipt.assertCurrent();
-          desktopMakerLogger.warn('Discord final media upload failed');
+          ports.log.warn('Discord final media upload failed');
         }
       }
       receipt.assertCurrent();
     } },
     config,
-    ui,
+    ui: ports.ui,
     sessions: {
       source: 'discord',
       sessionIdFor: (appId, userId) => `discord_${appId}_${pathSafe(userId)}`,
@@ -100,20 +93,23 @@ export function buildDiscordAdapter(
       // Feishu/Telegram DMs. Keep them in the global "dialogue" bucket instead
       // of making `discord-{appId}` look like a user project.
       workspaceKind: 'dialogue',
-      ensureWorkingDir,
+      ensureWorkingDir: ports.ensureWorkingDir,
       extraInsertColumns: (appId, userId) => ({
         imBotContextId: appId,
         imUserId: userId,
       }),
     },
-    processingEmoji: PROCESSING_EMOJI,
+    processingEmoji: '👩🏻‍💻',
     queuedEmoji: '👀',
     buildVendorOptions: (userId) => ({ discordChatId: userId, source: 'discord' }),
     channelNoteSourceFor: event => ({
       ...imChannelNoteSourceFromEvent(event),
-      toolsHint: '本轮可使用 cindy_discord 的 status / list_tools / call_tool；频道和 thread 工具仅限当前 lane。',
+      ...(ports.supportsChannelTools
+        ? { toolsHint: '本轮可使用 cindy_discord 的 status / list_tools / call_tool；频道和 thread 工具仅限当前 lane。' }
+        : {}),
     }),
     channelToolScopeFor: event => {
+      if (!ports.supportsChannelTools) return undefined;
       const requesterIsOwner = event.speaker ? event.speaker.isOwner : event.senderId === discordIm.getOwnerUserId();
       const origin = discordIm.captureTools(event.senderId, event.assertCurrent, requesterIsOwner);
       return {

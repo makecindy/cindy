@@ -446,6 +446,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   constructor(
     private readonly getDb: () => SchedulerDrizzleDb,
     private readonly broadcastSessionPatched: typeof BroadcastSessionPatched,
+    readonly withReplanRequestLimit?: ScheduleStorage['withReplanRequestLimit'],
   ) {}
 
   private sidebarIndexGeneration = 0;
@@ -543,7 +544,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return inserted;
   }
 
-  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan'): Promise<Schedule | null> {
+  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
     // All ordinary scheduling writes invalidate prior replan receipts, including
     // pause/resume into the same slot. Metadata edits preserve their generation.
@@ -576,6 +577,19 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         eq(schedules.timezone, expected.timezone),
         sql`${schedules.intervalMs} IS ${expected.intervalMs ?? null}`,
         sql`${schedules.expireAt} IS ${expected.expireAt ?? null}`,
+        mode === 'pr-follow-expiry' ? and(
+          eq(schedules.createdAt, expected.createdAt),
+          eq(schedules.updatedAt, expected.updatedAt),
+          sql`${schedules.preRunHookCommand} IS ${expected.preRunHook?.command ?? null}`,
+          sql`CASE WHEN json_valid(${schedules.webhookTrigger})
+            THEN json_extract(${schedules.webhookTrigger}, '$.source.preset') END IS NOT 'github-app'`,
+          expected.prTrigger ? and(
+            sql`CASE WHEN json_valid(${schedules.prTrigger})
+              THEN rtrim(lower(trim(json_extract(${schedules.prTrigger}, '$.url'))), '/') END = ${expected.prTrigger.url}`,
+            sql`CASE WHEN json_valid(${schedules.prTrigger})
+              THEN json_extract(${schedules.prTrigger}, '$.change') END = ${expected.prTrigger.change}`,
+          ) : sql`NULLIF(${schedules.prTrigger}, '') IS NULL`,
+        ) : undefined,
       ) : undefined,
     );
     if (Object.keys(setObj).length === 0) {
@@ -807,6 +821,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
+  /** Any completed run since `since`, whatever started it. */
+  async hasSuccessfulRunSince(scheduleId: string, since: number): Promise<boolean> {
+    const rows = await this.getDb().select({ id: scheduleRuns.id }).from(scheduleRuns).where(and(
+      eq(scheduleRuns.scheduleId, scheduleId), gte(scheduleRuns.firedAt, since),
+      eq(scheduleRuns.status, 'success'),
+    )).limit(1);
+    return rows.length > 0;
+  }
+
   async listRuns(scheduleId: string, limit?: number): Promise<ScheduleRun[]> {
     const db = this.getDb();
     const cap = typeof limit === 'number' && limit > 0 ? Math.floor(limit) : 50;
@@ -890,6 +913,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return runs.map((run) => {
       const persisted = ledger.get(run.id);
       if (!persisted) return run;
+      if (run.costAttribution === 'unavailable' && !persisted.costValues.length && !persisted.estimatedValues.length) {
+        // Attributable tokens can arrive without a quote. Preserve the
+        // unavailable charge so history can display its token fallback.
+        return persisted.totalTokens > 0 ? { ...run, totalTokens: persisted.totalTokens } : run;
+      }
       if (run.costAttribution === 'direct') {
         const costValues = [
           ...(run.costMoney && run.costMoney.amount > 0 ? [run.costMoney] : []),

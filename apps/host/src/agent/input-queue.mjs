@@ -25,8 +25,8 @@ import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
-import { readInputDeliveryReceipts } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
-import { getRemoteOrcaSession } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
+import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { readUnsentInputMutation } from '@cindy/device-link';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
@@ -61,6 +61,12 @@ export function holdTaskForProfile(coordinator, id) {
 }
 const errorText = error => error instanceof Error ? error.message : String(error);
 const NEEDS_ARCHIVE_RESTORE_LOCK = Symbol('needs archive restore lock');
+
+function supportsInputDelivery(stored) {
+  if (!stored) return false;
+  if (stored.source === 'bot' || stored.botId) return stored.companionEligible === true;
+  return !!parseOrcaRemoteLead(stored.orcaRemoteLead);
+}
 
 /** Resolve the Lead from the saved assignment, with the transport's caller. */
 function readRemoteWorkerAssignment(item, stored) {
@@ -179,6 +185,13 @@ export function createInputQueue(deps) {
     const attachmentOwnership = new QueuedAttachmentOwnershipRegistry(({ sessionId, clientId, error }) => {
       attachmentLog.warn('attachment cleanup failed', { sessionId, clientId, error: errorText(error) });
     });
+    function restoreQueueAttachments(id, clientId, receipts) {
+      if (attachmentOwnership.getCurrentOwnerId(id, clientId)) return;
+      const parts = attachments?.restoreQueuedParts?.(id, receipts);
+      if (!parts?.length) return;
+      const ownerId = attachmentOwnership.register(id, clientId, undefined, { parts });
+      if (ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, ownerId);
+    }
     // Discard callbacks precede the coordinator's new snapshot. Wait until
     // that snapshot is queued and durable before releasing recoverable files.
     function afterSnapshot(id, action) {
@@ -251,8 +264,12 @@ export function createInputQueue(deps) {
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
-        admission: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
+        admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
       return states.get(id);
+    }
+    function assertTaskNotBeingRemoved(id) {
+      // Use the existing pre-acceptance refusal so clients can discard an optimistic send.
+      if (states.get(id)?.removalHolds) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
     }
     function project(value) {
       const error = states.get(value.sessionId)?.persistenceError;
@@ -296,6 +313,29 @@ export function createInputQueue(deps) {
         writing = state.writing;
         try { await writing; } catch (error) { if (!state.deleted) throw error; }
       } while (writing !== state.writing);
+    }
+    // Preserve old Host snapshots collected before companion input supported v1. They
+    // already belong to this owner. Keep the original IDs and the restore-only pause.
+    const legacyControllerInput = item => item.fromDeviceLinkClient === true && !item.origin && !item.durableDelivery;
+    const loadQueueSnapshot = deps.loadQueueSnapshot && (async id => {
+      const snapshot = await deps.loadQueueSnapshot(id);
+      const items = Array.isArray(snapshot) ? snapshot : snapshot.items;
+      if (!items.some(legacyControllerInput)) return snapshot;
+      const stored = await deps.readSession(id, { allowInactive: true });
+      assertCurrent();
+      if (!stored?.companionEligible) return snapshot;
+      const upgraded = items.map(item => legacyControllerInput(item) ? { ...item, durableDelivery: true } : item);
+      return Array.isArray(snapshot) ? upgraded : { ...snapshot, items: upgraded };
+    });
+    function sealDiscardedInput(id, item) {
+      if (stateFor(id).deleted || (closing && profileHold && !ownerStopping)) return;
+      assertCurrent();
+      const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
+      // Register cancellation before the coordinator emits the next snapshot. The
+      // shared store writes tombstones before it can forget the removed IDs.
+      for (const clientId of clientIds) {
+        void saveCancelledInputDelivery(id, clientId).catch(error => persistenceFailed(id, error));
+      }
     }
     // Context recovery (context-recovery-assembly.ts): one rollover per runtime, so its memory of
     // continued inputs lasts as long as this owner's runtime; a new owner's runtime gets a new one.
@@ -403,9 +443,11 @@ export function createInputQueue(deps) {
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
     const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
-      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold && deps.mayStartCompanionDispatch?.(id) !== false,
+      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold
+        && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
-      publish, persist, flushed, afterSnapshot, attachmentOwnership, acceptedCallbacks,
+      publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
+      restoreQueueAttachments, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
       markModelGroupInput: (createOpts, mode) => {
         if (mode) modelGroupInputs.set(createOpts, mode);
@@ -466,7 +508,8 @@ export function createInputQueue(deps) {
         }
       },
     });
-    function command(id, fn, { restoreQueue = true } = {}) {
+    async function command(id, fn, { restoreQueue = true } = {}) {
+      assertTaskNotBeingRemoved(id);
       const state = stateFor(id);
       const admission = state.admission;
       const result = state.commands.catch(() => {}).then(async () => {
@@ -476,6 +519,7 @@ export function createInputQueue(deps) {
         if (restoreQueue) await coordinator.ensureQueueRestored(id);
         assertCurrent();
         holdIfHeld(id);
+        assertTaskNotBeingRemoved(id);
         if (state.admission !== admission) throw new Error('input cancelled before acceptance');
         return fn(state, admission);
       });
@@ -531,6 +575,7 @@ export function createInputQueue(deps) {
         noteRebuilt: id => executor.noteRecoveryRebuilt(id),
         coordinator: {
           hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
+          hasInFlightPreSendAutoResume: id => coordinator.hasInFlightPreSendAutoResume(id),
           getInputAbortSignal: id => coordinator.getInputAbortSignal(id),
           skippedOversizedInputClientId: (id, claim) =>
             closing || stateFor(id).closed || !isCurrent() ? undefined : coordinator.skippedOversizedInputClientId(id, claim),
@@ -555,6 +600,7 @@ export function createInputQueue(deps) {
       async beginImTurnUnderSendLock(id) {
         refuseWhileHeld();
         assertCurrent();
+        assertTaskNotBeingRemoved(id);
         if (closing || stateFor(id).closed) throw new Error('session is closed');
         return executor.beginHostTurn(id);
       },
@@ -591,6 +637,17 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      /** No input can enter while companion removal stops the task and commits its final status. */
+      async withTaskInputSuspended(ids, work) {
+        assertCurrent();
+        const targets = ids.map(stateFor);
+        for (const state of targets) {
+          state.removalHolds += 1;
+          state.admission += 1;
+        }
+        try { return await work(); }
+        finally { for (const state of targets) state.removalHolds -= 1; }
+      },
       /** This runtime's context recovery rollover (null when recovery is not assembled). */
       contextRecoveryRollover: () => rollover,
       rebuildCompanionContext: (id, assertHome) => commandWithRouteLock(id, async (_state, _admission, signal) => {
@@ -761,6 +818,7 @@ export function createInputQueue(deps) {
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        assertTaskNotBeingRemoved(id);
         const continuationNotQueued = () => throwIpcError(
           'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
         );
@@ -790,7 +848,9 @@ export function createInputQueue(deps) {
           }
         }
         const admission = stateFor(id).admission;
-        const ordinaryInput = !handoff && userInputOptions !== undefined && !getDeviceLinkInvokeContext()?.sharedTask;
+        const caller = getDeviceLinkInvokeContext();
+        const assertDeliveryAccess = caller?.assertInputDeliveryAccess;
+        const ordinaryInput = !handoff && userInputOptions !== undefined && !caller?.sharedTask;
         const claimsRemoteAssignment = !handoff && item?.origin?.kind === 'orca';
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
         const expectedClearBoundary = readExpectedClearBoundary(userInputOptions);
@@ -798,6 +858,7 @@ export function createInputQueue(deps) {
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
+          assertDeliveryAccess?.();
           if (closing || state.closed || admission !== state.admission
               || (generation !== undefined && !coordinator.isGenerationCurrent(id, generation))) {
             throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
@@ -820,7 +881,20 @@ export function createInputQueue(deps) {
         };
         const enqueue = async (state, routeSignal) => {
           const readOptions = handoff ? { forHandoff: true } : ordinaryInput ? { forUserInput: true } : undefined;
-          const candidate = claimsRemoteAssignment ? await deps.readSession(id, readOptions) : undefined;
+          const candidate = claimsRemoteAssignment || assertCompanionInput ? await deps.readSession(id, readOptions) : undefined;
+          const check = () => assertAdmitted(state);
+          const checkCompanion = stored => {
+            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), stored.companionReady === true);
+            if (!handoff && (ordinaryInput || caller) && !assertCompanionInput)
+              throwIpcError('PRECONDITION_FAILED', 'Companion input authority is missing');
+            assertCompanionInput?.(stored);
+          };
+          const checkCompanionPreflight = () => {
+            if (!assertCompanionInput) return;
+            check();
+            checkCompanion(candidate);
+          };
+          checkCompanionPreflight();
           let remoteAssignment;
           if (claimsRemoteAssignment) {
             assertAdmitted(state);
@@ -833,17 +907,19 @@ export function createInputQueue(deps) {
           if (coordinator.hasKnownClientId(id, item?.clientId)) {
             handoff?.onQueueAcceptanceStarted?.();
             await flushed(id);
+            assertCurrent();
+            checkCompanionPreflight();
             remoteAssignment?.assertAccess();
             return finishEnqueue();
           }
           const known = await deps.getPersistedClientIds?.(id, [item?.clientId]);
           assertCurrent();
+          checkCompanionPreflight();
           remoteAssignment?.assertAccess();
           if (known?.has(item?.clientId)) {
             handoff?.onQueueAcceptanceStarted?.();
             return finishEnqueue();
           }
-          const check = () => assertAdmitted(state);
           check();
           const stored = candidate ?? await deps.readSession(id, readOptions);
           if (handoff && !stored) {
@@ -851,10 +927,7 @@ export function createInputQueue(deps) {
             return { ok: false, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
           }
           if ((handoff || ordinaryInput || assertCompanionInput) && (stored.botId || stored.source === 'bot')) {
-            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), stored.companionReady === true);
-            if (!handoff && !assertCompanionInput)
-              throwIpcError('PRECONDITION_FAILED', 'Companion input authority is missing');
-            assertCompanionInput?.();
+            checkCompanion(stored);
           }
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
@@ -864,6 +937,10 @@ export function createInputQueue(deps) {
             deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
           const queued = composeInput(item, stored, handoff, remoteAssignment);
+          if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
+            if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
+            queued.durableDelivery = true;
+          }
           if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           const prepared = await prepareAttachments(id, queued, admission);
           if (schedulerContinuation) {
@@ -881,9 +958,14 @@ export function createInputQueue(deps) {
           let writeStarted = false;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
-            assertCompanionInput?.();
+            if (assertCompanionInput) checkCompanion(await deps.readSession(id, readOptions));
             check();
             remoteAssignment?.assertAccess();
+            if (queued.durableDelivery && hasInputDeliveryCancellation(id, item.clientId)) {
+              await flushed(id);
+              check();
+              return finishEnqueue();
+            }
             const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
             if (restore) {
               await deps.restoreArchivedSessionForSend(id, {
@@ -902,7 +984,7 @@ export function createInputQueue(deps) {
             // The coordinator may mutate the queue before reporting a failure.
             handoff?.onQueueAcceptanceStarted?.();
             writeStarted = true;
-            coordinator.enqueue(id, prepared.item);
+            coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
@@ -1050,13 +1132,67 @@ export function createInputQueue(deps) {
           }
         });
       },
-      remove: (id, clientId) => mutate(id, () => {
-        const res = coordinator.remove(id, clientId);
-        if (!coordinator.hasPendingQueuedWork(id) && isCurrent()) {
-          deps.hub?.publish({ type: 'queue_emptied', sessionId: id });
+      remove(id, clientId, options) {
+        let mutation;
+        try { mutation = readUnsentInputMutation(clientId, options); }
+        catch { throwIpcError('INVALID_PARAMS', 'Invalid unsent input mutation'); }
+        const caller = getDeviceLinkInvokeContext();
+        if (mutation) {
+          if (caller && (!caller.supportsUnsentInputs || !caller.assertInputDeliveryAccess))
+            throwIpcError('PERMISSION_DENIED', 'Retained input requires a compatible same-account controller');
+          const expected = readExpectedClearBoundary(options);
+          return command(id, async () => {
+            const row = await deps.readSession(id, { forUserInput: true });
+            assertCurrent();
+            refuseWhileHeld();
+            caller?.assertInputDeliveryAccess?.();
+            assertExpectedClearBoundary(id, expected);
+            assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true);
+            if (row.companionReady && deps.mayStartCompanionDispatch?.(id) === false)
+              throwIpcError('PRECONDITION_FAILED', 'Companion changed computers');
+            const result = await coordinator.mutateUnsentInput(id, mutation);
+            caller?.assertInputDeliveryAccess?.();
+            return project(result);
+          });
         }
-        return res;
-      }),
+        const removeInput = () => {
+          const res = coordinator.remove(id, clientId);
+          if (!coordinator.hasPendingQueuedWork(id) && isCurrent()) {
+            deps.hub?.publish({ type: 'queue_emptied', sessionId: id });
+          }
+          return res;
+        };
+        if (options?.durableDelivery !== true) return mutate(id, removeInput);
+        if (caller && !caller.assertInputDeliveryAccess)
+          throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+        const expectedClearBoundary = readExpectedClearBoundary(options);
+        return command(id, async state => {
+          if (!clientId.trim() || clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
+          refuseWhileHeld();
+          const row = await deps.readSession(id, { allowInactive: true });
+          if (!supportsInputDelivery(row)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Input delivery cancellation is unavailable for this task');
+          caller?.assertInputDeliveryAccess?.();
+          await coordinator.ensureQueueRestored(id);
+          assertCurrent();
+          caller?.assertInputDeliveryAccess?.();
+          refuseWhileHeld();
+          assertExpectedClearBoundary(id, expectedClearBoundary);
+          const before = api.projection(id);
+          if (before.steeringQueueClientIds.includes(clientId)
+              || (!before.pendingQueue.some(item => item.clientId === clientId) && coordinator.hasKnownClientId(id, clientId))) {
+            return { ...before, inputDeliveryCancelled: false };
+          }
+          coordinator.setExecutionPaused(id, true);
+          // Claim the client ID even when its enqueue has not arrived yet, just as on Desktop.
+          const cancellation = saveCancelledInputDelivery(id, clientId);
+          removeInput();
+          const cancelled = await cancellation;
+          await flushed(id);
+          if (!state.persistenceError) unpause(id);
+          caller?.assertInputDeliveryAccess?.();
+          return { ...api.projection(id), inputDeliveryCancelled: cancelled };
+        }, { restoreQueue: false });
+      },
       updateText: (id, clientId, text) => mutate(id, () => coordinator.updateText(id, clientId, text)),
       updateContent(id, clientId, item) {
         return command(id, async (state, admission) => {
@@ -1113,14 +1249,16 @@ export function createInputQueue(deps) {
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
       isActiveInputAccountScoped: id => coordinator.isActiveInputAccountScoped(id),
-      async remoteWorkerDelivery(id, deliveryClientIds) {
-        const row = await getRemoteOrcaSession(id);
+      async inputDelivery(id, deliveryClientIds, supportsUnsentInputs) {
+        const row = await deps.readSession(id, { allowInactive: true });
         assertCurrent();
-        if (!row?.orcaRemoteLead) return undefined;
+        if (supportsUnsentInputs) await flushed(id);
+        if (!supportsInputDelivery(row)) return undefined;
+        if (!deliveryClientIds) return { inputDeliveryVersion: 1 };
         await coordinator.ensureQueueRestored(id);
         await flushed(id);
         assertCurrent();
-        const deliveryReceipts = await readInputDeliveryReceipts(id, deliveryClientIds);
+        const deliveryReceipts = await readInputDeliveryReceipts(id, deliveryClientIds, { readOnly: true, supportsUnsentInputs });
         assertCurrent();
         return { inputDeliveryVersion: 1, deliveryReceipts,
           dispatchedInput: coordinator.getDispatchedInput(id, deliveryClientIds) };

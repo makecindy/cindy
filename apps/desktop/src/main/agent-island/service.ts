@@ -1823,6 +1823,17 @@ export class AgentIslandService {
     log.debug(`session read ack: session=${sessionId} source=${source} state=${ack}`);
   }
 
+  handlePageSessionUpdate(sessionId: string, phase: string | null): void {
+    // Run and wait updates cannot acknowledge an existing terminal error.
+    if (phase !== 'completed' && phase !== 'error' &&
+        this.state.remoteUnreadTerminals.get(sessionId)?.phase === 'error') return;
+    const lastActivityAt = Date.now();
+    this.bumpUnreadAttentionGeneration(sessionId);
+    this.state.remoteUnreadTerminals.set(sessionId, { sessionId, phase: phase === 'error' ? 'error' : 'completed', lastActivityAt,
+      completionNotification: 'silent' });
+    this.publish();
+  }
+
   handleSessionAttentionMarked(sessionId: string): void {
     if (!markAgentIslandSessionAttention(this.state, sessionId)) return;
     this.publish();

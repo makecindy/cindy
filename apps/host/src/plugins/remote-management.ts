@@ -105,6 +105,7 @@ export function createHostRemotePluginManagement(options: {
 
   const management = new RemotePluginManagement({
     list, listForRead, find, exposeLocation: false,
+    advertiseFileInstall: true,
     capture: options.capture,
     captureReceipt: options.captureReceipt,
     async setEnabled(id, enabled, approval, check) { await runtime.setEnabled(id, enabled, approval, check); },

@@ -27,6 +27,13 @@ import { controlOwnedSessionExecution, isSameSessionExecution, withdrawOwnedSess
 import { PLUGIN_TEAM_PLAN_MAX_JSON_CHARS, PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
 import { resolveRemotePluginTaskRoute, savedPluginTaskRemoteRoute } from '../pluginTaskModelRoute.js';
 import type { ProviderView } from '@cindy/model-providers';
+import { getTableColumns, getTableName } from 'drizzle-orm';
+import * as schema from '../../localDb/schema.js';
+import { createDbClient } from '../../localDb/client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { clearPluginPageActivity, createPluginTaskStore, openPluginPageSession, updatePluginPageSession } from '../pluginTaskStore.js';
+import { PLUGIN_SESSION_SOURCE_SQL } from '../../localDb/sessionQueries.js';
+import { sessionToCamel } from '../../localDb/mapper.js';
 
 // User contract: plugin IM entrances share project settings. Existing route tests
 // lack project defaults, directory boundaries and permission changes on continuation.
@@ -95,6 +102,95 @@ it('does not move an existing task or override a project configuration changed d
   await expect(f.service.followImProject('p', request)).rejects.toMatchObject({ code: 'STALE_REVISION' });
   expect(f.deps.setModel).not.toHaveBeenCalled();
   expect(await f.service.get('p', task.taskId)).toEqual(task);
+});
+
+// User decision 2026-11-30: archived plugin IM tasks resume on the next message like built-in/hook IM
+// bots instead of opening a new task. Existing followImProject cases only covered active tasks.
+// Minimal inputs: archived task with unchanged settings, archived task whose project model/permission
+// changed while archived, and concurrent user unarchive. Tier: unit, production task service.
+it('restores an archived IM task through followImProject and applies updated project settings', async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  f.deps.assertImProjectDispatch = () => {};
+  const task = await f.create();
+  let revision = task.revision;
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  f.deps.restoreArchived = vi.fn(async (id, assertAllowed, beforeWrite) => {
+    await assertAllowed();
+    beforeWrite();
+    Object.assign(f.tasks.get(id)!, { status: 'active', revision: ++revision });
+    return true;
+  });
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', permissionMode: 'auto', revision: ++revision });
+  const sameResult = await f.service.followImProject('p', { taskId: task.taskId, expectedRevision: revision, imProject: 'chat' });
+  expect(sameResult).toMatchObject({ status: 'unchanged', task: { taskId: task.taskId, status: 'active', revision } });
+  expect(f.deps.restoreArchived).toHaveBeenCalledTimes(1);
+
+  const nextRoute = { ...f.route, effort: 'low', agentDeviceId: 'share:owner' };
+  f.deps.resolveImProject = async () => ({ route: nextRoute, permissionMode: 'ask', assertCurrent: () => {}, matches: () => true });
+  f.deps.setModel = vi.fn(async (id, selected, assertCurrent, permissionMode) => {
+    await assertCurrent();
+    Object.assign(f.tasks.get(id)!, { resolvedConfig: selected, revision: ++revision });
+    await assertCurrent();
+    Object.assign(f.tasks.get(id)!, { permissionMode, revision: ++revision });
+    return { status: 'applied' };
+  });
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', revision: ++revision });
+  const updated = await f.service.followImProject('p', { taskId: task.taskId, expectedRevision: revision, imProject: 'chat' });
+  expect(updated).toMatchObject({ status: 'applied', task: { taskId: task.taskId, status: 'active', resolvedConfig: nextRoute, permissionMode: 'ask', revision } });
+  const run = await f.service.send('p', { taskId: task.taskId, expectedRevision: updated.task.revision, requestKey: 'after-restore', text: 'continue' });
+  expect(run.taskId).toBe(task.taskId);
+  expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+});
+
+// Companion guard test for 2026-11-30 archived IM task restore: never unarchive on project mismatch,
+// missing looser-permission grant, stale revision, or missing/recycled archived directory; keep the
+// task archived and reject with the exact boundary code. Tier: unit.
+it('keeps an archived IM task archived when project, grant, revision or directory checks fail', async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  const task = await f.create();
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', permissionMode: 'auto', revision: 2 });
+  // Without restoreArchived wired, archived tasks still fail with TASK_BUSY.
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'TASK_BUSY' });
+
+  const restoreArchived = vi.fn(async (_id, assertAllowed: () => Promise<void>, beforeWrite: () => void) => {
+    await assertAllowed();
+    beforeWrite();
+    return false;
+  });
+  f.deps.restoreArchived = restoreArchived;
+  // Stale revision rejects before touching restoreArchived.
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 1, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'STALE_REVISION' });
+  // Project mismatch rejects before touching restoreArchived.
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => false });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: '/other' }))
+    .rejects.toMatchObject({ code: 'PROJECT_MISMATCH' });
+  // Unconfirmed looser permission rejects before touching restoreArchived.
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'ask', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat', imOverride: { permissionMode: 'bypassPermissions' } }))
+    .rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+  expect(restoreArchived).not.toHaveBeenCalled();
+
+  // Missing/recycled archived directory returns false -> PROJECT_MISMATCH and leaves task archived.
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'PROJECT_MISMATCH' });
+  expect(restoreArchived).toHaveBeenCalledTimes(1);
+  expect(f.tasks.get(task.taskId)!.status).toBe('archived');
+
+  // Non-status drift during restore fails with STALE_REVISION rather than applying stale assumptions.
+  f.deps.restoreArchived = vi.fn(async (id, assertAllowed, beforeWrite) => {
+    await assertAllowed();
+    beforeWrite();
+    Object.assign(f.tasks.get(id)!, { status: 'active', permissionMode: 'ask', revision: 3 });
+    return true;
+  });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'STALE_REVISION' });
 });
 
 // User decision 2026-11-18: one IM conversation in a plugin may keep its own model and permission on
@@ -359,6 +455,153 @@ it('rejects oversized plans before saving and refuses oversized legacy receipts 
     expect(()=>readPluginTaskPlanReceipt(payload)).toThrow('size');
   f.rows.get(task.taskId)!.payload=JSON.stringify({teamPlan:plan});
   await expect(f.service.setTeamPlan('p',task.taskId,{concurrency:1,items:[]})).rejects.toMatchObject({code:'INVALID_REQUEST'});
+});
+
+// User decision (2026-11-27): pure page tasks are Sessions without AI setup.
+// Exercise the existing plugin pipe plus durable receipt replay. Minimal inputs:
+// two keys for the same title/view and one replay after recreating the service. Tier: unit.
+it('creates and restores two page Sessions through the plugin pipe without resolving an AI route', async () => {
+  const f = fixture();
+  const pages = new Map<string, { taskId: string; title: string; status: 'active' | 'archived' }>();
+  f.deps.readPage = async id => pages.get(id) ?? null;
+  f.deps.resolvePage = (_pluginId, viewId) => ({ viewId, name: 'Test plugin', sourceKey: 'local' });
+  f.deps.createPage = async (receipt, title, beforeWrite) => {
+    beforeWrite();
+    await f.deps.store.insert(receipt);
+    pages.set(receipt.id, { taskId: receipt.id, title, status: 'active' });
+  };
+  const applyUpdate = vi.fn(async (taskId: string, patch: { title?: string }, beforeWrite: () => void) => {
+    beforeWrite();
+    if (patch.title) pages.set(taskId, { ...pages.get(taskId)!, title: patch.title });
+  });
+  f.deps.updatePage = applyUpdate;
+  const ghost = { enabled: true, taskCapabilityApproved: true, approval: { state: 'approved' },
+    manifest: { agent: { tasks: true } } } as InstalledGhost;
+  let service = f.service;
+  const invoke = (pluginId: string, request: Record<string, unknown>) =>
+    handlePluginTaskRequest(pluginId, { type: 'tasks-request', ...request }, {
+      getGhost: () => ghost, isCurrent: () => true,
+      handler: (id, value) => value.kind === 'createPage' ? service.createPage(id, value)
+        : value.kind === 'updatePage' ? service.updatePage(id, value) : Promise.reject(new Error('Unexpected operation')),
+    });
+  const create = { kind: 'createPage', requestKey: 'first', viewId: 'editor', title: 'Work' };
+  const first = await invoke('p', create);
+  const second = await invoke('p', { ...create, requestKey: 'second' });
+  expect(first).toMatchObject({ ok: true, data: { title: 'Work', viewId: 'editor' } });
+  expect(second).toMatchObject({ ok: true, data: { title: 'Work', viewId: 'editor' } });
+  expect(second).not.toEqual(first);
+  expect(pages.size).toBe(2);
+  expect(f.deps.resolveRoute).not.toHaveBeenCalled();
+  expect(f.deps.createSession).not.toHaveBeenCalled();
+  service = createPluginTaskService(f.deps);
+  expect(await invoke('p', create)).toEqual(first);
+  const taskId = [...pages.keys()][0];
+  pages.get(taskId)!.status = 'archived';
+  const update = { kind: 'updatePage', taskId, title: 'Renamed' };
+  expect(await invoke('other', update)).toMatchObject({ ok: false, error: { code: 'TASK_NOT_FOUND' } });
+  expect(await invoke('p', update)).toMatchObject({ ok: true, data: { title: 'Renamed', status: 'archived' } });
+  // The owning plugin's display update uses the same request pipe, including
+  // its field allowlist. Foreign tasks and malformed text never reach the writer.
+  const display = { kind: 'updatePage', taskId, phase: 'running', preview: '  Processing  ', hoverText: 'Example' };
+  expect(await invoke('other', display)).toMatchObject({ ok: false, error: { code: 'TASK_NOT_FOUND' } });
+  expect(await invoke('p', display)).toMatchObject({ ok: true, data: { taskId } });
+  expect(applyUpdate.mock.lastCall?.[1]).toMatchObject({ phase: 'running', preview: 'Processing', hoverText: 'Example' });
+  for (const invalid of [{ phase: 'working' }, { preview: { text: 'Structured' } }, { hoverText: 'x'.repeat(501) }]) {
+    expect(await invoke('p', { ...display, ...invalid })).toMatchObject({ ok: false, error: { code: 'INVALID_REQUEST' } });
+  }
+  expect(applyUpdate).toHaveBeenCalledTimes(2);
+  expect(await invoke('p', { ...create, title: 'Different' })).toMatchObject({ ok: false, error: { code: 'IDEMPOTENCY_CONFLICT' } });
+  await expect(service.get('p', taskId)).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+});
+
+// Production createPage must send both inserts through the SQLite worker atomically.
+// The in-process regression missed a clone failure from Drizzle's worker proxy.
+// One interrupted registration and replay exercise the worker boundary without a full migration replay.
+it('rolls back an interrupted page registration and replays only an existing Session', async () => {
+  const db = await createDbClient({ useInlineWorker: true });
+  setCurrentDbClient(db, 'plugin-page-test');
+  try {
+    for (const table of [schema.sessions, schema.pluginTaskRequests]) {
+      const columns = Object.values(getTableColumns(table)).map(column =>
+        column.name + (column.name === 'id' ? ' TEXT PRIMARY KEY' : ''));
+      await db.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
+    }
+    const f = fixture();
+    f.deps.store = createPluginTaskStore(db);
+    f.deps.resolvePage = (_pluginId, viewId) => ({ viewId, name: 'Editor', sourceKey: 'local' });
+    f.deps.readPage = async taskId => {
+      const row = await db.queryOne<{ title: string; status: 'active' | 'archived' | 'deleted' }>(
+        "SELECT title,status FROM sessions WHERE id=? AND source='plugin-page'", [taskId],
+      );
+      return row && row.status !== 'deleted' ? { taskId, title: row.title, status: row.status } : null;
+    };
+    f.deps.createPage = (receipt, title, assertCurrent) => openPluginPageSession(db, receipt, title, assertCurrent);
+    const request = { requestKey: 'publish-page', viewId: 'editor', title: 'Document' };
+    await db.exec("CREATE TRIGGER interrupted BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'interrupted registration'); END");
+    await expect(createPluginTaskService(f.deps).createPage('p', request)).rejects.toThrow('interrupted registration');
+    expect(await db.query('SELECT id FROM plugin_task_requests')).toEqual([]);
+    expect(await db.query('SELECT id FROM sessions')).toEqual([]);
+
+    await db.exec('DROP TRIGGER interrupted');
+    const created = await createPluginTaskService(f.deps).createPage('p', request);
+    expect(await createPluginTaskService(f.deps).createPage('p', request)).toEqual(created);
+    expect(await db.query('SELECT id FROM plugin_task_requests')).toEqual([{ id: created.taskId }]);
+
+    // The same worker must atomically write native preview and page metadata.
+    // Neither the creation fingerprint nor the bound origin can move with display state.
+    const owner = { pluginId: 'p', viewId: 'editor', name: 'Editor', sourceKey: 'local' };
+    const update = async (patch: Parameters<typeof updatePluginPageSession>[2]) =>
+      updatePluginPageSession(db, created.taskId, patch, () => {}, owner);
+    // An old page reports new activity through the worker; pure display edits and
+    // clearing the phase on shutdown do not make it recent.
+    const previousActivity = 1_700_000_000_000;
+    await db.exec('UPDATE sessions SET updated_at = ?, last_activity_at = ?', [previousActivity, previousActivity]);
+    await update({ hoverText: 'Older tooltip', title: 'Document' });
+    expect(await db.queryOne('SELECT updated_at,last_activity_at FROM sessions')).toEqual({
+      updated_at: previousActivity, last_activity_at: previousActivity,
+    });
+    await db.exec("CREATE TRIGGER interrupted_update BEFORE UPDATE OF payload ON plugin_task_requests BEGIN SELECT RAISE(ABORT, 'interrupted update'); END");
+    await expect(update({ title: 'During run', preview: 'Progress', hoverText: 'Hover', phase: 'running' })).rejects.toThrow('interrupted update');
+    expect(await db.queryOne('SELECT title,list_preview,last_activity_at FROM sessions')).toEqual({
+      title: 'Document', list_preview: null, last_activity_at: previousActivity,
+    });
+    await db.exec('DROP TRIGGER interrupted_update');
+    const progress = await update({ preview: 'Progress', hoverText: 'Hover', phase: 'running' });
+    const read = async () => {
+      const [row] = await db.drizzle.select({ session: schema.sessions, pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
+        .from(schema.sessions);
+      return sessionToCamel({ ...row.session, pluginSessionJson: row.pluginSessionJson, messageCount: 0 });
+    };
+    expect(await read()).toMatchObject({ preview: 'Progress', pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'running', _count: { messages: 0 } });
+    const activity = (await read()).lastActivityAt!;
+    expect(Date.parse(activity)).toBeGreaterThan(previousActivity);
+    expect((await read()).updatedAt).toBe(activity);
+    expect(progress).toMatchObject({ lastActivityAt: Date.parse(activity), updatedAt: Date.parse(activity) });
+    // The shutdown acceptance fixture reproduced this persisted running phase.
+    // Exercise the same database writer and public list projection (inline DB tier).
+    expect(await clearPluginPageActivity(db, 'other', 'local')).toEqual([]);
+    expect(await clearPluginPageActivity(db, 'p', 'other-origin')).toEqual([]);
+    expect((await read()).pluginPageActivityPhase).toBe('running');
+    expect(await clearPluginPageActivity(db, 'p', 'local')).toEqual([{ id: created.taskId }]);
+    expect(await read()).toMatchObject({
+      title: 'Document', preview: 'Progress', pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'idle',
+      lastActivityAt: activity,
+    });
+    expect(await clearPluginPageActivity(db, 'p', 'local')).toEqual([]);
+    await update({ phase: 'completed', preview: '**Result**' });
+    expect(await read()).toMatchObject({ preview: 'Result', pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'completed' });
+    await update({ hoverText: null, preview: null, phase: 'idle' });
+    expect(await read()).toMatchObject({ preview: null, pluginPageActivityPhase: 'idle' });
+    expect((await read()).pluginPageHoverText).toBeUndefined();
+
+    await db.exec("UPDATE sessions SET status='deleted' WHERE id=?", [created.taskId]);
+    await expect(update({ preview: 'Too late' })).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    await expect(createPluginTaskService(f.deps).createPage('p', request)).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    expect(await db.query('SELECT id FROM sessions')).toEqual([{ id: created.taskId }]);
+  } finally {
+    clearCurrentDbClient();
+    await db.dispose();
+  }
 });
 
 function fixture() {

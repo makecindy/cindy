@@ -1472,6 +1472,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         if (accessToken) return this.withCodexRecoveryRequirement(localState);
       }
       if (this.oauthRecoveryRequiredReason) return this.codexRecoveryRequiredErrorState();
+      if (this.suppressSystemCodexReconcile && !localState.authenticated && !localState.errorReason) {
+        const marker = getActiveInvalidatedSystemCodexAuthMarker(
+          this.codexHome, getSystemCodexAuthPath(), path.join(this.codexHome, 'auth.json'),
+        );
+        if (marker?.reason === CODEX_USER_DISCONNECT_REASON) {
+          return { authenticated: false, errorReason: CODEX_USER_DISCONNECT_REASON };
+        }
+      }
       return {
         authenticated: false,
         // 本机凭证在、但取不到可派发的 token(已断开或未绑定当前账号)不等于没登录:

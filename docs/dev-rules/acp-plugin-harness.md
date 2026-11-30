@@ -117,6 +117,11 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
    - 用同一套交接长度算法：窗口的 30%，最多 100,000 估算 token 和 250,000 字符；已知下一条输入长度时额外留出空间。没有可匹配的窗口（包括未报告实际模型或选择默认模型但尚不知实际路由）则保持 16,000 字符。
    - 另一台电脑执行和分享执行的目录不提供这个运行期窗口，继续使用 16,000 字符。不新增远程请求，也不把本机同名模型的窗口当作远端窗口。
 
+5. **手动压缩（2026-11-30）**：
+   - `manualCompact` 只在对端最近一次 `available_commands_update` 含 `compact` 时为支持，随上报变化；同名的 Cindy Skill 不算。
+   - 支持时 `AcpSession.compactSession` 在同一原生会话里发裸 `/compact` 作为宿主回合，不关会话、不写交接；这一轮的回复、思考与工具输出不展示也不保存，事件只有 `turnScope: 'background'` 的压缩状态、`trigger: 'manual'` 的 `compact_boundary` 与收尾状态（与 Pi 空闲手动压缩同形），不发 `done`。聚焦指令一律拒绝（`UNSUPPORTED_CAPABILITY`），不拼到命令后面。
+   - 对端未上报时保持 Desktop 原有交接重建；远程、SSH 与正在运行的任务保持原有拒绝。行为与实测依据见 [ACP 插件桥接「插件引擎原生压缩」](../plans/acp-plugin-bridge.md#插件引擎原生压缩2026-11-30)。
+
 ## 6. Review 清单与最小回归入口
 
 新增或修改任何任务、模型、对话、协作、自动化、IM 或多端功能时，逐条核对：

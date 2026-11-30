@@ -271,7 +271,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         };
         const capture = () =>
           navigator.mediaDevices.getDisplayMedia({
-            audio: command.settings?.audio === true,
+            audio: command.settings?.audio === true && !command.nativeAudio,
             video: {
               frameRate: { ideal: fps, max: fps },
             },
@@ -349,7 +349,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           // cursor-free native video while retaining the normal audio track.
           let audioSource: MediaStream | null = null;
           try {
-            if (command.settings?.audio && command.sourceId) {
+            if (command.settings?.audio && command.sourceId && !command.nativeAudio) {
               try {
                 audioSource = await boundedCapture();
               } catch (error) {

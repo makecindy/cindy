@@ -24,6 +24,8 @@ import {
   getGlobalTabsSnapshot,
   hasPluginPlacementMemory,
   isPluginWindowPlacement,
+  isPluginMaximizedPlacement,
+  rememberPluginMaximized,
   rememberPluginWindowPlacement,
   removeGlobalTab,
   reconcileGlobalPluginTabs,
@@ -131,12 +133,14 @@ describe('globalTabs', () => {
       dismissedInstanceIds: ['x'],
       placedInstanceIds: [],
       windowInstanceIds: [],
+      maximizedInstanceIds: [],
     });
     expect(sanitizeGlobalTabsSnapshot('nope')).toEqual({
       tabs: [],
       dismissedInstanceIds: [],
       placedInstanceIds: [],
       windowInstanceIds: [],
+      maximizedInstanceIds: [],
     });
   });
 
@@ -173,11 +177,13 @@ describe('globalTabs', () => {
     expect(getTabGroup('g_beta')).toBe('top');
     expect(hasPluginPlacementMemory('beta')).toBe(true);
 
-    // 弹过窗口的记忆;恢复默认位置 = 清窗口记忆、回到声明的边。
+    // 弹过窗口、最大化过的记忆;恢复默认位置 = 清窗口与最大化记忆、回到声明的边。
     rememberPluginWindowPlacement('beta', true);
+    rememberPluginMaximized('beta', true);
     expect(isPluginWindowPlacement('beta')).toBe(true);
     resetPluginPlacement('beta', ghost('bottom'));
     expect(isPluginWindowPlacement('beta')).toBe(false);
+    expect(isPluginMaximizedPlacement('beta')).toBe(false);
     expect(getTabGroup('g_beta')).toBe('bottom');
 
     // 缺省 position 的停靠面板 → left(与历史停靠面板一致);mainView.side 优先。
