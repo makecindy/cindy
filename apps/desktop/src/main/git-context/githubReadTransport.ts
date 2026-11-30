@@ -132,7 +132,7 @@ export class GithubReadTransport {
     this.pending.clear();
     this.retryAt.clear();
     this.quota.clear();
-    this.sharedRateLimit?.clearMemoryCache();
+    this.sharedRateLimit?.clearMemoryCache(this.invalidatedAt);
     const waiters = this.waitQueue.splice(0);
     for (const wake of waiters) wake(false);
   }

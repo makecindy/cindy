@@ -248,9 +248,8 @@ export class PrFollowWatch {
     const now = this.now();
     const existing = this.mergedStateByKey.get(key);
     const parsedMergedAt = Date.parse(String(result.metadata?.merged_at ?? ''));
-    const mergedAt = Number.isFinite(parsedMergedAt)
-      ? parsedMergedAt
-      : (existing?.mergedAt ?? now);
+    const mergedAt = Number.isFinite(parsedMergedAt) ? parsedMergedAt : existing?.mergedAt;
+    if (mergedAt === undefined) return;
     this.mergedStateByKey.delete(key);
     this.mergedStateByKey.set(key, {
       mergedAt,
@@ -479,8 +478,9 @@ export class PrFollowWatch {
         continue;
       }
       if (knownMerge) {
-        if (mergedAt !== undefined && schedule.createdAt >= knownMerge.mergedAt) continue;
-        if (mergedAt !== undefined || (schedule.recurring && !schedule.manual)) {
+        const createdAfterMerge = schedule.createdAt >= knownMerge.mergedAt;
+        if (mergedAt !== undefined && createdAfterMerge) continue;
+        if (!createdAfterMerge && (mergedAt !== undefined || (schedule.recurring && !schedule.manual))) {
           if (await this.deps.hasSuccessfulPrRunSince?.(schedule.id, knownMerge.mergedAt)) {
             this.consecutiveDeferrals.delete(schedule.id);
             continue;

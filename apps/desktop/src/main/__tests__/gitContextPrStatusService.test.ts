@@ -1017,6 +1017,20 @@ describe('PR follow watch', () => {
     expect(runNow).toHaveBeenCalledTimes(1);
   });
 
+  // #14157 review: a cached merge may retire an old follower, but a routine
+  // created after that merge must still receive later notifications (unit).
+  it('notifies a routine created after the cached merge', async () => {
+    const url = 'https://github.com/makecindy/cindy/pull/85';
+    const task = schedule('post-merge', url, { createdAt: 21, prTrigger: { url, change: 'any' } });
+    const runNow = vi.fn(async () => null);
+    const watch = new PrFollowWatch({ listActive: async () => [task], inflight: () => 0,
+      autoRunAllowed: () => true, hasCapacity: () => true,
+      hasSuccessfulPrRunSince: async () => true, runNow });
+    watch.observe(Q, { ok: true, status: 'merged', metadata: { merged_at: new Date(20).toISOString() } } as never);
+    await watch.notify(url);
+    expect(runNow).toHaveBeenCalledExactlyOnceWith('post-merge', expect.objectContaining({ detail: url }), task, undefined);
+  });
+
   // #12168: consecutive REST reads of the same head can have a missing GraphQL
   // summary. Losing and regaining detail must not dispatch an otherwise idle task.
   it('observes verified MR changes across missing summaries and resets the summary on a new head', async () => {

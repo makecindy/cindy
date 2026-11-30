@@ -945,7 +945,14 @@ it('syncs bucketed cross-process .rate-limit.json across GraphQL and REST withou
 
     // 4. Another transport observes both buckets after its 5s read cache refreshes, and account invalidate()
     // ignores pre-invalidation external entries.
-    const transportC = new GithubReadTransport(vi.fn(async () => Response.json({ ok: true })) as typeof fetch, () => now, 6, 100, {
+    const transportC = new GithubReadTransport(vi.fn(async () => Response.json({ ok: true }, {
+      headers: {
+        'x-ratelimit-resource': 'graphql',
+        'x-ratelimit-limit': '5000',
+        'x-ratelimit-remaining': '4800',
+        'x-ratelimit-reset': String(afterGql.until / 1000),
+      },
+    })) as typeof fetch, () => now, 6, 100, {
       sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
     });
     await transportC.refreshSharedRateLimit(true);
@@ -955,6 +962,16 @@ it('syncs bucketed cross-process .rate-limit.json across GraphQL and REST withou
     transportC.invalidate();
     await transportC.refreshSharedRateLimit(true);
     expect(transportC.getCombinedRateLimitPressure('acct')).toBe('normal');
+    // #14157: an independent successful read in the same reset window must
+    // not merge the previous account's old deadline back into the new bucket.
+    await transportC.read('new-acct', 'fake-token', '/graphql', { body: { query: '{}' }, ttl: 0 });
+    await transportC.flushSharedRateLimitWrites();
+    await transportC.refreshSharedRateLimit(true);
+    expect(transportC.getCombinedRateLimitPressure('new-acct')).toBe('normal');
+    expect(JSON.parse(await fs.readFile(filePath, 'utf8'))).toMatchObject({
+      until: 0,
+      buckets: { graphql: { until: 0, remaining: 4800 } },
+    });
 
     // 5. Corrupt shared file degrades silently without blocking valid requests.
     await fs.writeFile(filePath, '{corrupt json', 'utf8');
@@ -968,5 +985,27 @@ it('syncs bucketed cross-process .rate-limit.json across GraphQL and REST withou
     expect(okFetcher).toHaveBeenCalledTimes(1);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// #14157 review: two independent store writers must preserve both buckets
+// when recording simultaneously into an empty directory (unit, local I/O).
+it('preserves simultaneous GraphQL and REST observations from two stores', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-writers-'));
+  try {
+    const writerA = createSharedGithubRateLimitStore({ stateDir });
+    const writerB = createSharedGithubRateLimitStore({ stateDir });
+    const now = Date.now();
+    const until = now + 60_000;
+    await Promise.all([
+      writerA.record({ bucket: 'graphql', now, until, immediate: true }),
+      writerB.record({ bucket: 'rest', now, remaining: 4000, immediate: true }),
+    ]);
+    expect(await writerA.refresh(now, true)).toMatchObject({
+      until,
+      buckets: { graphql: { until }, rest: { remaining: 4000 } },
+    });
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
   }
 });

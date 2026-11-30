@@ -18,6 +18,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 
 export type GithubRateLimitBucket = 'graphql' | 'rest';
 
@@ -61,8 +62,8 @@ export interface SharedGithubRateLimitStore {
   record(observation: SharedRateLimitObservation): Promise<void>;
   /** Wait for any queued async writes to settle (useful in tests). */
   flush(): Promise<void>;
-  /** Clear in-memory cached snapshot (e.g. on account invalidation). */
-  clearMemoryCache(): void;
+  /** Drop cached and queued observations; ignore older bucket data when writing. */
+  clearMemoryCache(ignoreBefore: number): void;
 }
 
 export interface SharedGithubRateLimitStoreOptions {
@@ -187,15 +188,13 @@ async function readRateLimitFile(filePath: string, now: number): Promise<SharedR
   }
 }
 
-async function writeRateLimitFileAtomic(filePath: string, payload: Record<string, unknown>): Promise<void> {
+async function writeRateLimitFileAtomic(filePath: string, payload: SharedRateLimitSnapshot): Promise<void> {
   const dir = path.dirname(filePath);
   const tmpFile = path.join(
     dir,
     `${RATE_LIMIT_FILENAME}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
   );
   try {
-    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-    await fs.chmod(dir, 0o700).catch(() => undefined);
     const content = `${JSON.stringify(payload, null, 2)}\n`;
     await fs.writeFile(tmpFile, content, { encoding: 'utf8', mode: 0o600 });
     await fs.chmod(tmpFile, 0o600).catch(() => undefined);
@@ -268,6 +267,8 @@ export function createSharedGithubRateLimitStore(
   let lastReadAt = -Infinity;
   let inFlightRead: Promise<SharedRateLimitSnapshot | null> | null = null;
   let writeQueue: Promise<void> = Promise.resolve();
+  let ignoreBefore = 0;
+  let generation = 0;
   const lastWritten = new Map<GithubRateLimitBucket, { at: number; remaining?: number; resetAt?: number; until: number }>();
 
   const shouldWrite = (obs: SharedRateLimitObservation): boolean => {
@@ -301,8 +302,10 @@ export function createSharedGithubRateLimitStore(
       return cachedSnapshot;
     }
     if (inFlightRead) return inFlightRead;
+    const readGeneration = generation;
     const op = readRateLimitFile(filePath, now)
       .then((snap) => {
+        if (readGeneration !== generation) return null;
         cachedSnapshot = snap;
         lastReadAt = now;
         return snap;
@@ -334,51 +337,58 @@ export function createSharedGithubRateLimitStore(
       until: obs.until ?? 0,
     });
 
+    const writeGeneration = generation;
     const run = async () => {
-      const existing = await readRateLimitFile(filePath, obs.now);
-      const otherBucket: GithubRateLimitBucket = obs.bucket === 'graphql' ? 'rest' : 'graphql';
-      const mergedBuckets: Partial<Record<GithubRateLimitBucket, SharedRateLimitBucketState>> = {};
-      if (existing?.buckets[otherBucket]) {
-        mergedBuckets[otherBucket] = existing.buckets[otherBucket];
-      }
-      const nextBucket = mergeBucketState(existing?.buckets[obs.bucket], obs);
-      mergedBuckets[obs.bucket] = nextBucket;
+      if (writeGeneration !== generation) return;
+      const dir = path.dirname(filePath);
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      await fs.chmod(dir, 0o700).catch(() => undefined);
+      // A full snapshot read/merge/write must share this lock with other writers.
+      // Legacy readers can keep reading atomically without taking the lock.
+      await withCrossProcessLock(`${filePath}.lock`, { label: 'github-rate-limit', waitMs: 500 }, async ({ held }) => {
+        if (!held || writeGeneration !== generation) return;
+        const existing = await readRateLimitFile(filePath, obs.now);
+        if (writeGeneration !== generation) return;
+        const otherBucket: GithubRateLimitBucket = obs.bucket === 'graphql' ? 'rest' : 'graphql';
+        const mergedBuckets: Partial<Record<GithubRateLimitBucket, SharedRateLimitBucketState>> = {};
+        if (existing?.buckets[otherBucket]) {
+          mergedBuckets[otherBucket] = existing.buckets[otherBucket];
+        }
+        const previousBucket = existing?.buckets[obs.bucket];
+        const nextBucket = mergeBucketState(
+          previousBucket && previousBucket.updatedAt >= ignoreBefore ? previousBucket : undefined,
+          obs,
+        );
+        mergedBuckets[obs.bucket] = nextBucket;
 
-      // Keep top-level `until` synced ONLY when GraphQL is actively rate-limited so older
-      // pr-heartbeat-gate.mjs scripts stay compatible without falsely pausing on REST-only limits.
-      const gqlState = mergedBuckets.graphql;
-      const gqlLimited = Boolean(gqlState && gqlState.until > obs.now);
-      const topUntil = gqlLimited ? gqlState!.until : 0;
-      const existingGqlActive = Boolean(existing && existing.until > obs.now);
-      const reportedAt = gqlLimited
-        ? (existingGqlActive && existing?.reportedAt ? existing.reportedAt : obs.now)
-        : undefined;
+        // Keep top-level `until` synced ONLY when GraphQL is actively rate-limited so older
+        // pr-heartbeat-gate.mjs scripts stay compatible without falsely pausing on REST-only limits.
+        const graphqlUntil = mergedBuckets.graphql?.until ?? 0;
+        const topUntil = graphqlUntil > obs.now ? graphqlUntil : 0;
+        const snapshot: SharedRateLimitSnapshot = {
+          until: topUntil,
+          ...(topUntil > 0
+            ? {
+                bucket: 'graphql',
+                reportedAt: existing?.buckets.graphql?.until === topUntil
+                  ? existing?.reportedAt ?? obs.now
+                  : obs.now,
+                reportedBy: 'cindy-desktop',
+                summary: 'GitHub GraphQL API rate limit reached',
+              }
+            : {}),
+          updatedAt: obs.now,
+          buckets: mergedBuckets,
+        };
 
-      const payload: Record<string, unknown> = {
-        until: topUntil,
-        ...(gqlLimited
-          ? {
-              bucket: 'graphql',
-              reportedAt,
-              reportedBy: 'cindy-desktop',
-              summary: 'GitHub GraphQL API rate limit reached',
-            }
-          : {}),
-        updatedAt: obs.now,
-        buckets: mergedBuckets,
-      };
-
-      await writeRateLimitFileAtomic(filePath, payload);
-      cachedSnapshot = {
-        until: topUntil,
-        ...(gqlLimited ? { bucket: 'graphql' as const, reportedAt, reportedBy: 'cindy-desktop', summary: 'GitHub GraphQL API rate limit reached' } : {}),
-        updatedAt: obs.now,
-        buckets: mergedBuckets,
-      };
-      lastReadAt = obs.now;
+        await writeRateLimitFileAtomic(filePath, snapshot);
+        if (writeGeneration !== generation) return;
+        cachedSnapshot = snapshot;
+        lastReadAt = obs.now;
+      });
     };
 
-    writeQueue = writeQueue.then(run, run);
+    writeQueue = writeQueue.then(run).catch(() => undefined);
     return writeQueue;
   };
 
@@ -388,7 +398,10 @@ export function createSharedGithubRateLimitStore(
     refresh,
     record,
     flush: () => writeQueue,
-    clearMemoryCache() {
+    clearMemoryCache(invalidatedAt) {
+      ignoreBefore = invalidatedAt;
+      generation++;
+      inFlightRead = null;
       cachedSnapshot = null;
       lastReadAt = -Infinity;
       lastWritten.clear();

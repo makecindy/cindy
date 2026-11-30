@@ -106,8 +106,8 @@ import { tryFastForwardDefaultBranchAfterMerge } from '../worktree/branchSync.js
 import { gitExec } from '../worktree/gitExec.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 import {
-  isSchedulerTargetSessionBusy,
   isSessionInTurn,
+  isSessionTurnPendingCompletion,
   onSessionDispatchIdle,
 } from '../maker-ipc/register.js';
 
@@ -186,6 +186,10 @@ async function fetchPrRemoteBatch(token: string, queries: readonly PrStatusQuery
 let gitContextService: GitContextService | null = null;
 let prStatusService: PrStatusService | null = null;
 let githubReadService: GithubReadService | null = null;
+// The runner restores the input queue before checking it. The watch only
+// parks a wakeup on an actual turn, whose completion can wake it immediately.
+const isPrWatchTargetInTurn = (sessionId: string) =>
+  isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId);
 /** Runs the schedules that follow a PR as soon as a status refresh sees that PR change. */
 const prFollowWatch = new PrFollowWatch({
   // A passive instance (dev beside a release build on the same data) never starts runs by itself.
@@ -195,7 +199,7 @@ const prFollowWatch = new PrFollowWatch({
   lastSuccessfulMrObservation: async id => (await getScheduleStorageIfInitialized()?.lastSuccessfulMrObservation(id)) ?? null,
   inflight: (id) => getSchedulerIfInitialized()?.getInflightCount(id) ?? 0,
   hasCapacity: () => getSchedulerIfInitialized()?.hasFreeSlot() ?? false,
-  isSessionBusy: (sessionId) => isSessionInTurn(sessionId) || isSchedulerTargetSessionBusy(sessionId),
+  isSessionBusy: isPrWatchTargetInTurn,
   runNow: async (id, trigger, expectedSchedule, mrObservation) => {
     const scheduler = getSchedulerIfInitialized();
     if (!scheduler) return null;
@@ -422,7 +426,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       // any queued user turn first; only wake deferred PR follow-ups when truly idle.
       setImmediate(() => {
         if (!prStatusService) return;
-        if (!isSessionInTurn(sessionId) && !isSchedulerTargetSessionBusy(sessionId)) {
+        if (!isPrWatchTargetInTurn(sessionId)) {
           prFollowWatch.notifySessionIdle(sessionId);
         }
       });
