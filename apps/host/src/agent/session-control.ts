@@ -311,6 +311,10 @@ export function createHostSessionControl(ports: {
       write(params.targetSessionId, check => service.steerQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
     moveQueuedMessage: (params: Parameters<typeof service.moveQueuedMessage>[0]) =>
       write(params.targetSessionId, check => service.moveQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
+    holdQueuedMessage: (params: Parameters<typeof service.holdQueuedMessage>[0]) =>
+      write(params.targetSessionId, check => service.holdQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
+    releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
+      write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
     isSelfDeviceId: ports.isSelfDeviceId,
   };
   return controlled;

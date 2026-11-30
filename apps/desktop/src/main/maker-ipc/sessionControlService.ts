@@ -392,13 +392,14 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       callerSessionId: string;
       targetSessionId: string;
       queuedMessageId: string;
+      beforeMutation?: () => Promise<void>;
     }): Promise<SessionQueuedMessageControlResult | Failure<'NOT_FOUND'>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
       return queueControl.hold({
         sessionId: params.targetSessionId,
         queuedMessageId: params.queuedMessageId,
-        beforeMutation: assertTaskActionCurrent,
+        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent),
         authorize: (item) =>
           authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
       });
@@ -408,6 +409,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     async releaseQueueHold(params: {
       callerSessionId: string;
       targetSessionId: string;
+      beforeMutation?: () => Promise<void>;
     }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
@@ -420,7 +422,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       }
       return queueControl.releaseHold({
         sessionId: params.targetSessionId,
-        beforeMutation: assertTaskActionCurrent,
+        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent),
       });
     },
 
