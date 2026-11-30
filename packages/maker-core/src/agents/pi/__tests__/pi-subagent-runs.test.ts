@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   canHostControlPiSubagentRun,
   controlPiSubagentRuns,
+  hasActivePiSubagentRuns,
   hasActivePiSubagentRunsSync,
   killVerifiedPiSubagentRunner,
   verifyPiSubagentRunnerIdentity,
@@ -321,6 +322,42 @@ describe('PI durable subagent run store', () => {
     })).rejects.toThrow(/parent task was deleted/i);
   });
 
+  /* Test value (engineering-conventions §3.2): resumePiSubagentRun is the
+   * production durable resume entry. A profile hold after the queued record
+   * is written must reject before spawn and remove that new generation. The
+   * existing launch-fence cases only cover quit/update, not Desktop takeover.
+   * Tier: unit with this file's isolated run store and fake runner. */
+  it.each([2, 3])('removes a queued resume and never spawns after the profile owner changes at check %i', async rejectAt => {
+    const agentHome = await makeRoot();
+    const root = piSubagentRunRoot(agentHome, 'session-1');
+    const runId = '123e4567-e89b-42d3-a456-4266141740ac';
+    const sourceDir = path.join(root, runId);
+    const configHome = path.join(sourceDir, 'pi-home');
+    const sessionDir = path.join(sourceDir, 'sessions');
+    await mkdir(configHome, { recursive: true });
+    await mkdir(sessionDir);
+    await writeStatus(root, status(runId, { state: 'completed',
+      tasks: [{ childId: 'child-1', sessionId: 'native-1', agent: 'scout', status: 'completed' }] }));
+    await writeFile(path.join(sourceDir, 'config.json'), JSON.stringify({
+      version: 1, runId, runDir: sourceDir, taskId: 'tool-1', parentSessionId: 'session-1',
+      cwd: root, binary: '/pi', tasks: [{ childId: 'child-1', sessionId: 'native-1',
+        sessionDir, agent: 'scout', task: 'old', tools: 'read', profilePrompt: 'scout', provider: 'cindy' }],
+    }));
+    await writeFile(path.join(configHome, 'models.json'), '{}');
+    await writeFile(path.join(sourceDir, 'cindy-bridge.ts'), 'export {}');
+    await writeFile(path.join(sourceDir, 'runner.cjs'), '');
+    const spawn = vi.fn(noopRunnerLaunch);
+    let checks = 0;
+    await expect(resumePiSubagentRun(root, 'tool-1', 'continue', {
+      launchRunner: spawn, env: {}, runtimeOwnerId: 'owner-a',
+      permissionSnapshot: { mode: 'ask', readOnlyRoots: [] },
+      assertWriteAuthority: () => { if (++checks === rejectAt) throw new Error('profile held'); },
+    })).rejects.toThrow('profile held');
+    expect(checks).toBeGreaterThanOrEqual(rejectAt);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(await readdir(root)).toEqual([runId]);
+  });
+
   it('checks the deleted-task tombstone after publishing queued on host resume', () => {
     const source = readFileSync(new URL('../pi-subagent-runs.ts', import.meta.url), 'utf8')
       .replace(/\r\n/g, '\n');
@@ -459,6 +496,27 @@ describe('PI durable subagent run store', () => {
       action: string;
     };
     expect(control.action).toBe('stop');
+  });
+
+  it('polls completed history without inspecting its owner process', async () => {
+    const agentHome = await makeRoot();
+    const root = piSubagentRunRoot(agentHome, 'session-1');
+    const runId = '123e4567-e89b-42d3-a456-426614174005';
+    const scope = { hostPid: process.pid };
+    await writeStatus(root, status(runId, {
+      state: 'completed',
+      runtimeOwnerId: `${process.ppid}.100:other-window`,
+    }));
+
+    childProcess.spawnSync.mockClear();
+    expect(hasActivePiSubagentRunsSync(agentHome, scope)).toBe(false);
+    expect(childProcess.spawnSync).not.toHaveBeenCalled();
+    await expect(hasActivePiSubagentRuns(agentHome, scope)).resolves.toBe(false);
+    expect(childProcess.spawnSync).not.toHaveBeenCalled();
+
+    // A run directory can exist before the launcher finishes publishing its status.
+    await rm(path.join(root, runId, 'status.json'));
+    await expect(hasActivePiSubagentRuns(agentHome, scope)).resolves.toBe(true);
   });
 
   it('only treats a missing runs directory as idle; other scan failures stay active', () => {
@@ -991,6 +1049,33 @@ describe('PI durable subagent run store', () => {
       // Three runs, one owner pid, one spawn. Without the memo this is a `ps`
       // per run per pass, which shows up as logout latency.
       expect(childProcess.spawnSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('checks a shared live owner asynchronously once per update poll and notices PID reuse', async () => {
+      const ownerPid = nextOwnerPid++;
+      stubAliveOwner(ownerPid);
+      const started = nowSec() - 600;
+      const agentHome = await makeRoot();
+      const root = piSubagentRunRoot(agentHome, 'session-1');
+      for (const runId of ['123e4567-e89b-42d3-a456-4266141740a5', '123e4567-e89b-42d3-a456-4266141740a6']) {
+        await writeStatus(root, status(runId, {
+          runtimeOwnerId: foreignOwnerId(ownerPid, started),
+          updatedAt: Date.now(),
+        }));
+      }
+      let startTimeOutput = process.platform === 'win32' ? String(started) : '10:00';
+      const probe = vi.fn(async () => ({
+        stdout: startTimeOutput,
+        stderr: '',
+      }));
+      childProcess.asyncProbe = probe;
+      const scope = { hostPid: process.pid };
+      await expect(hasActivePiSubagentRuns(agentHome, scope)).resolves.toBe(false);
+      expect(probe).toHaveBeenCalledTimes(1);
+      startTimeOutput = process.platform === 'win32' ? String(nowSec() - 5) : '00:05';
+      await expect(hasActivePiSubagentRuns(agentHome, scope)).resolves.toBe(true);
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(childProcess.spawnSync).not.toHaveBeenCalled();
     });
 
     it('re-probes on the next sweep, so a recycled pid cannot hide behind a memo', async () => {

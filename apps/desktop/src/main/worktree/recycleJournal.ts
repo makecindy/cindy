@@ -30,6 +30,11 @@ export interface WorktreeRecycleRecord {
   directoryIdentity?: string | null;
   /** Release only this verified snapshot after removal succeeds. */
   discardRecovery?: true;
+  /**
+   * Frozen unmerged-index baseline when the user explicitly opted to discard uncommitted
+   * changes in a conflicted worktree. Never treated as restorable recovery evidence.
+   */
+  discardUnmerged?: { head: string; headRef?: string | null; indexHash: string; tree: string };
   /** Keeps a failed Git ref deletion eligible for the startup sweep, without exposing recovery. */
   discardedSnapshot?: Pick<NonNullable<WorktreeRecycleRecord['snapshot']>, 'ref' | 'commit'>;
   /** `untracked` marks a tree that also holds new non-ignored files; older snapshots relied on `archive`. */
@@ -43,6 +48,16 @@ export interface WorktreeRecycleRecord {
   archive?: WorktreeRecoveryArchive;
   /** The one fresh retry budget for a request an older client paused over its archive. */
   legacyArchiveRetry?: true;
+  /**
+   * The one fresh retry budget for a request paused before its snapshot, when Git listings of a
+   * very large repository (~1M files) still exceeded the default output ceiling.
+   */
+  largeListingRetry?: true;
+  /**
+   * The one fresh retry budget for a request paused as `directory-replaced` after a volume
+   * remount/reboot changed only `stat.dev` while inode and birthtime still identify the directory.
+   */
+  deviceIdDriftRetry?: true;
   /** When deletion was first allowed to start; files written since stop a resumed removal. */
   removingSince?: number;
   /** Ignored and nested paths a snapshot left out, captured when removal began. */
@@ -79,6 +94,14 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.restoreCheckoutPath !== undefined
       && (typeof record.restoreCheckoutPath !== 'string' || !path.isAbsolute(record.restoreCheckoutPath)))
     || (record.discardRecovery !== undefined && record.discardRecovery !== true)
+    || (record.discardUnmerged !== undefined && (
+      !record.discardUnmerged
+      || typeof record.discardUnmerged.head !== 'string' || !record.discardUnmerged.head
+      || (record.discardUnmerged.headRef !== undefined && record.discardUnmerged.headRef !== null
+        && (typeof record.discardUnmerged.headRef !== 'string' || !record.discardUnmerged.headRef.startsWith('refs/heads/')))
+      || typeof record.discardUnmerged.indexHash !== 'string' || !record.discardUnmerged.indexHash
+      || typeof record.discardUnmerged.tree !== 'string' || !record.discardUnmerged.tree))
+    || (record.deviceIdDriftRetry !== undefined && record.deviceIdDriftRetry !== true)
     || (record.discardedSnapshot !== undefined && (
       !record.discardedSnapshot || record.phase !== 'removed'
       || typeof record.discardedSnapshot.ref !== 'string'
@@ -95,6 +118,16 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     throw new Error('invalid worktree recycle record');
   }
   return record;
+}
+
+export async function readRecycleRecordById(id: string): Promise<WorktreeRecycleRecord | null> {
+  if (!/^[a-f0-9]{64}$/.test(id)) return null;
+  try {
+    return parseRecord(await fs.readFile(path.join(recycleJournalRoot(), `${id}.json`), 'utf8'), id);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 export async function readRecycleRecord(value: string, sessionId?: string): Promise<WorktreeRecycleRecord | null> {
@@ -178,6 +211,35 @@ export async function newRecycleRecord(meta: WorktreeMeta): Promise<WorktreeRecy
 const archiveNamePattern = /^[a-f0-9-]+\.tar\.gz\.enc$/;
 /** Older clients may still be writing an archive in a shared profile; their writes finish well within this. */
 const ORPHAN_ARCHIVE_MIN_AGE_MS = 2 * 60 * 60_000;
+
+export async function listPresentRecoveryArchives(): Promise<ReadonlySet<string>> {
+  let names: string[];
+  try {
+    names = await fs.readdir(recycleJournalRoot());
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+    throw error;
+  }
+  return new Set(names.filter((name) => archiveNamePattern.test(name)));
+}
+
+/**
+ * Delete a named legacy recovery archive once startup reconciliation proves every referencing
+ * record was restored or belongs exclusively to deleted tasks across all known databases.
+ */
+export async function removeObsoleteRecoveryArchive(fileName: string): Promise<boolean> {
+  if (!archiveNamePattern.test(fileName)) return false;
+  const target = path.join(recycleJournalRoot(), fileName);
+  try {
+    const stat = await fs.lstat(target);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    await fs.rm(target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
 
 /**
  * Delete recovery archives no record points to. Older clients left one per interrupted attempt;

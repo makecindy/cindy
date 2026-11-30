@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { piSubagentRuntimeOwnerId, type PiSubagentRunStatus } from '@cindy/maker-core/pi-subagent-runs';
 
 import { createIpcError } from '../../../shared/ipc-errors';
 import { MAKER_INVOKE } from '../channels';
 import { registerStopAgentTaskHandler } from '../stopAgentTaskHandler';
+import { createPiSubagentControl } from '../piSubagentControlCore';
 import { IpcHarness } from './helpers/ipcHarness';
 
 describe('stop agent task IPC handler', () => {
@@ -134,5 +136,129 @@ describe('stop agent task IPC handler', () => {
     await expect(
       harness.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'session-1', 'task-1'),
     ).rejects.toMatchObject({ code: 'INTERNAL' });
+  });
+});
+
+describe('shared Pi subagent control', () => {
+  const activeRun: PiSubagentRunStatus = {
+    version: 1, runId: 'run-1', taskId: 'task-1', parentSessionId: 'session-1',
+    runnerInstanceId: 'runner-1', state: 'running', startedAt: 1, updatedAt: 1,
+    tasks: [{ childId: 'child-1', sessionId: 'session-1', agent: 'pi', status: 'running' }],
+  };
+
+  it('refuses control and exact stop when another live process owns the run', async () => {
+    const ownedElsewhere = { ...activeRun,
+      runtimeOwnerId: piSubagentRuntimeOwnerId(process.pid, 'other-instance') };
+    const controlRuns = vi.fn(async () => 1);
+    const control = createPiSubagentControl({
+      getUserDataDir: () => '/fixture', getLiveSession: () => undefined,
+      hostPid: -1, listRuns: async () => [ownedElsewhere], controlRuns,
+    });
+    await expect(control.control({ sessionId: 'session-1', taskId: 'task-1',
+      action: 'steer', message: 'continue' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(control.stopDetachedTask('session-1', 'task-1'))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(controlRuns).not.toHaveBeenCalled();
+  });
+
+  /* Test value (engineering-conventions §3.2): control service used by both launchers,
+   * observable mailboxes/resume calls; old code had no shared owner fence. A single
+   * account switch after discovery is the minimal stale-write case. Tier: unit. */
+  it('refuses a mailbox write when the account changes after run discovery', async () => {
+    let owner = 'first';
+    const controlRuns = vi.fn(async () => 1);
+    const control = createPiSubagentControl({
+      getUserDataDir: () => '/fixture', getLiveSession: () => undefined,
+      captureWriteAuthority: () => { const captured = owner; return () => {
+        if (owner !== captured) throw createIpcError('PRECONDITION_FAILED', 'owner changed');
+      }; },
+      listRuns: async () => { owner = 'second'; return [activeRun]; }, controlRuns,
+    });
+    await expect(control.control({ sessionId: 'session-1', taskId: 'task-1',
+      action: 'steer', message: 'continue' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(controlRuns).not.toHaveBeenCalled();
+  });
+
+  it('checks account ownership again beside the mailbox write', async () => {
+    let owner = 'first';
+    let writes = 0;
+    const control = createPiSubagentControl({
+      getUserDataDir: () => '/fixture', getLiveSession: () => undefined,
+      captureWriteAuthority: () => { const captured = owner; return () => {
+        if (owner !== captured) throw createIpcError('PRECONDITION_FAILED', 'owner changed');
+      }; },
+      listRuns: async () => [activeRun],
+      controlRuns: async (_root, _runId, _action, options) => {
+        owner = 'second';
+        if (!options?.beforeMailboxWrite) throw new Error('missing account write fence');
+        options.beforeMailboxWrite();
+        writes++;
+        return 1;
+      },
+    });
+    await expect(control.control({ sessionId: 'session-1', taskId: 'task-1',
+      action: 'follow_up', message: 'continue' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(writes).toBe(0);
+  });
+
+  it('keeps a settled exact-stop receipt if the account changes after the write', async () => {
+    let owner = 'first';
+    const control = createPiSubagentControl({
+      getUserDataDir: () => '/fixture', getLiveSession: () => undefined,
+      captureWriteAuthority: () => { const captured = owner; return () => {
+        if (owner !== captured) throw createIpcError('PRECONDITION_FAILED', 'owner changed');
+      }; },
+      listRuns: async () => [activeRun],
+      controlRuns: async (_root, _runId, _action, options) => {
+        if (!options?.beforeMailboxWrite) throw new Error('missing account write fence');
+        options.beforeMailboxWrite();
+        owner = 'second';
+        return 1;
+      },
+    });
+    await expect(control.stopDetachedTask('session-1', 'task-1')).resolves.toBe(true);
+  });
+
+  it('resumes a terminal child through its loaded Pi parent', async () => {
+    const resumeBackgroundTask = vi.fn(async () => undefined);
+    const controlRuns = vi.fn(async () => 1);
+    const control = createPiSubagentControl({
+      getUserDataDir: () => '/fixture',
+      getLiveSession: () => ({ agentKind: 'pi', resumeBackgroundTask,
+        stopBackgroundTask: vi.fn(async () => undefined) }),
+      listRuns: async () => [{ ...activeRun, state: 'completed' }], controlRuns,
+    });
+    await expect(control.control({ sessionId: 'session-1', taskId: 'task-1',
+      childId: 'child-1', action: 'resume', message: 'continue' }))
+      .resolves.toEqual({ ok: true, controlled: 1 });
+    expect(resumeBackgroundTask).toHaveBeenCalledWith('task-1', 'continue', 'child-1', expect.any(Function));
+    expect(controlRuns).not.toHaveBeenCalled();
+  });
+
+  /* Test value (engineering-conventions §3.2): the shared control entry must
+   * carry the captured profile owner through an async Pi resume. An already
+   * loaded terminal child plus a Desktop hold after dispatch is the minimal
+   * stale-spawn case; the existing mailbox test only covers active runs.
+   * Tier: unit, using the existing in-process control fixture. */
+  it('rejects resume when the profile is taken after control dispatch', async () => {
+    let held = false;
+    let spawned = false;
+    const control = createPiSubagentControl({
+      getUserDataDir: () => '/fixture',
+      getLiveSession: () => ({ agentKind: 'pi', stopBackgroundTask: vi.fn(async () => undefined),
+        resumeBackgroundTask: async (_taskId, _message, _childId, assertCurrent) => {
+          held = true;
+          assertCurrent?.();
+          spawned = true;
+        } }),
+      captureWriteAuthority: () => () => {
+        if (held) throw createIpcError('PRECONDITION_FAILED', 'profile held');
+      },
+      listRuns: async () => [{ ...activeRun, state: 'completed' }],
+    });
+    await expect(control.control({ sessionId: 'session-1', taskId: 'task-1',
+      action: 'resume', message: 'continue' }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(spawned).toBe(false);
   });
 });

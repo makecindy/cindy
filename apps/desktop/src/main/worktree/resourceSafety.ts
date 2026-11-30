@@ -2,9 +2,59 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { gitExec } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { physicalWorktreeKey } from './resourceLock';
 import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths';
 import type { WorktreeMeta } from './types';
+
+export interface DirectoryIdentityParts {
+  dev: string;
+  ino: string;
+  birthtimeMs: number;
+}
+
+export function formatDirectoryIdentity(stat: {
+  dev: number | bigint;
+  ino: number | bigint;
+  birthtimeMs: number;
+}): string {
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+}
+
+export function parseDirectoryIdentity(value: string): DirectoryIdentityParts | null {
+  const parts = value.split(':');
+  if (parts.length !== 3) return null;
+  const [dev, ino, rawBirth] = parts;
+  if (!dev || !ino || !rawBirth) return null;
+  const birthtimeMs = Number(rawBirth);
+  if (!Number.isFinite(birthtimeMs) || birthtimeMs <= 0) return null;
+  return { dev, ino, birthtimeMs };
+}
+
+/**
+ * Accept a changed `dev` component when APFS / external volumes reassign device IDs across
+ * reboots, provided the directory still resides on the same volume as `baseRepo` with the
+ * exact same non-zero inode and sub-millisecond birthtime.
+ */
+export async function isSameDirectoryIdentity(
+  recorded: string,
+  current: string,
+  baseRepo: string,
+): Promise<boolean> {
+  if (recorded === current) return true;
+  const prev = parseDirectoryIdentity(recorded);
+  const next = parseDirectoryIdentity(current);
+  if (!prev || !next) return false;
+  if (prev.dev === next.dev) return false;
+  if (prev.ino === '0' || prev.ino !== next.ino) return false;
+  if (Math.abs(prev.birthtimeMs - next.birthtimeMs) >= 1) return false;
+  try {
+    const baseStat = await fs.stat(baseRepo);
+    return String(baseStat.dev) === next.dev;
+  } catch {
+    return false;
+  }
+}
 
 export async function assertManagedResourcePath(meta: WorktreeMeta, registeredPaths: string[]): Promise<void> {
   await assertManagedResourceLocation(meta, registeredPaths);
@@ -73,7 +123,7 @@ export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<voi
   // A parent snapshot preserves gitlink OIDs, not the submodule's objects/index.
   // worktree remove --force deletes modules/ too, including child-only commits.
   await assertAbsent(path.join(gitDir.trim(), 'modules'));
-  const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path);
+  const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path, { maxBuffer: GIT_LISTING_MAX_BUFFER });
   if (entries.split('\0').some((entry) => entry.startsWith('160000 '))) {
     throw new Error('submodule recovery is not supported; preserving worktree');
   }

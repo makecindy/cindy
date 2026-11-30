@@ -2,7 +2,6 @@
   // Unknown exportable types use their original bytes; new formats normally need
   // no special handler. Add an adapter only when its representation needs decoding.
   private func parseProvider(_ provider: NSItemProvider) async -> SharePayload? {
-    shareDiagnostic("provider", provider)
     if provider.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier),
        let value = await loadShareItem(provider, identifier: UTType.propertyList.identifier) as? [String: Any],
        let page = value[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any],
@@ -13,11 +12,17 @@
     }
     if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
       if let file = await loadSharePayload(provider, identifier: UTType.fileURL.identifier) { return file }
-      // Some hosts expose a URL they never grant read access to. A file representation
-      // still hands over an owned copy inside the callback, so retry there before
-      // failing the whole share.
-      if let file = await loadFileRepresentation(provider, identifier: UTType.fileURL.identifier) { return file }
-      shareDiagnostic("file URL unreadable", provider)
+      // Some source apps vend a sandbox-inaccessible URL from loadItem(public.file-url)
+      // while still providing a readable temporary copy via loadFileRepresentation.
+      let copied: SharePayload? = await withCheckedContinuation { continuation in
+        provider.loadFileRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { url, error in
+          if let error {
+            NSLog("[CindyShare] loadFileRepresentation(public.file-url) failed (%ld)", (error as NSError).code)
+          }
+          continuation.resume(returning: url.flatMap { self.copyAndProcessFile(url: $0, type: self.fileShareType($0)) })
+        }
+      }
+      if let copied { return copied }
     }
     let formats: [(UTType, ShareType)] = [(.movie, .video), (.audio, .audio), (.directory, .file)]
     for (format, kind) in formats where provider.hasItemConformingToTypeIdentifier(format.identifier) {
@@ -40,12 +45,46 @@
     }
     if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier),
        let image = await loadShareFile(provider, format: .image, kind: .image) { return image }
-    if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
-       let value = await loadShareItem(provider, identifier: UTType.plainText.identifier) {
-      let text = (value as? String) ?? (value as? NSAttributedString)?.string
-        ?? (value as? Data).flatMap { String(data: $0, encoding: .utf8) }
-      if let text, !text.isEmpty {
-        return SharePayload(type: .text, value: text, mimeType: "text/plain", metadata: nil)
+    // A generic file-backed public.data export (e.g. unknown binary alongside a
+    // plain-text preview) wins over the preview, without turning text-only blobs into files.
+    if provider.registeredTypeIdentifiers.contains(UTType.data.identifier) {
+      let file: SharePayload? = await withCheckedContinuation { continuation in
+        provider.loadFileRepresentation(forTypeIdentifier: UTType.data.identifier) { url, error in
+          if let error {
+            NSLog("[CindyShare] loadFileRepresentation(public.data) failed (%ld)", (error as NSError).code)
+          }
+          continuation.resume(returning: url.flatMap { self.copyAndProcessFile(url: $0, type: self.fileShareType($0)) })
+        }
+      }
+      if let file { return file }
+    }
+    if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+      enum PlainTextItem { case file(SharePayload); case text(String) }
+      let loaded: PlainTextItem? = await withCheckedContinuation { continuation in
+        provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { value, error in
+          if let error {
+            NSLog("[CindyShare] loadItem(public.plain-text) failed (%ld)", (error as NSError).code)
+          }
+          // Some apps share real .txt files as a file URL under public.plain-text;
+          // keep them as file attachments instead of stuffing megabytes into composer text.
+          if let url = value as? URL, url.isFileURL,
+             let file = self.copyAndProcessFile(url: url, type: .file) {
+            continuation.resume(returning: .file(file))
+            return
+          }
+          let text = (value as? String) ?? (value as? NSAttributedString)?.string
+            ?? (value as? Data).flatMap { String(data: $0, encoding: .utf8) }
+          if let text, !text.isEmpty {
+            continuation.resume(returning: .text(text))
+            return
+          }
+          continuation.resume(returning: nil)
+        }
+      }
+      switch loaded {
+      case .file(let file): return file
+      case .text(let text): return SharePayload(type: .text, value: text, mimeType: "text/plain", metadata: nil)
+      case nil: break
       }
     }
     for identifier in provider.registeredTypeIdentifiers {
@@ -67,9 +106,9 @@
       }
     }
     // PDF, Office, archives, vCard, calendar, HTML/RTF, models and custom exports.
-    let fallback = await loadShareFile(provider, format: .data, kind: .file)
-    if fallback == nil { shareDiagnostic("no representation accepted", provider) }
-    return fallback
+    if let file = await loadShareFile(provider, format: .data, kind: .file) { return file }
+    NSLog("[CindyShare] unhandled provider types=%@", provider.registeredTypeIdentifiers.joined(separator: ","))
+    return nil
   }
 
   private func loadShareItem(_ provider: NSItemProvider, identifier: String) async -> NSSecureCoding? {
@@ -86,41 +125,6 @@
         continuation.resume(returning: data)
       }
     }
-  }
-
-  private func loadFileRepresentation(_ provider: NSItemProvider, identifier: String) async -> SharePayload? {
-    await withCheckedContinuation { continuation in
-      provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, error in
-        if let error { self.shareDiagnostic("file representation failed: \(error.localizedDescription)", provider) }
-        // The host may recover an image (HEIC/TIFF/BMP or an extensionless
-        // original) whose type cannot come from the unreadable source URL.
-        // Classify the copy we actually receive so both copy paths keep the
-        // conversion a readable image URL would have received.
-        continuation.resume(returning: url.flatMap { self.copyShareFile(url: $0, type: self.fileShareType($0)) })
-      }
-    }
-  }
-
-  // Provider-owned URLs may omit resource values, so fall back to their bytes.
-  private func copyShareFile(url: URL, type: ShareType) -> SharePayload? {
-    let access = url.isFileURL && url.startAccessingSecurityScopedResource()
-    defer { if access { url.stopAccessingSecurityScopedResource() } }
-    if let file = copyAndProcessFile(url: url, type: type) { return file }
-    guard url.isFileURL, let data = try? Data(contentsOf: url) else { return nil }
-    let name = url.lastPathComponent.isEmpty ? UUID().uuidString : url.lastPathComponent
-    return saveDataToAppGroup(
-      data: data,
-      fileName: name,
-      type: type,
-      mimeType: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-    )
-  }
-
-  // Console/Xcode only: names the representations a host actually exports, so a
-  // rejected share can be diagnosed without guessing at its provider.
-  private func shareDiagnostic(_ message: String, _ provider: NSItemProvider? = nil) {
-    let types = provider?.registeredTypeIdentifiers.joined(separator: ",") ?? "-"
-    print("[CindyShare] \(message) types=\(types) name=\(provider?.suggestedName ?? "-")")
   }
 
   private func loadShareFile(_ provider: NSItemProvider, format: UTType, kind: ShareType, excludePlainText: Bool = false, excludeImages: Bool = false, includeAbstract: Bool = true) async -> SharePayload? {
@@ -143,7 +147,7 @@
       if identifier != UTType.image.identifier {
         file = await withCheckedContinuation { continuation in
           provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, _ in
-            continuation.resume(returning: url.flatMap { self.copyShareFile(url: $0, type: kind) })
+            continuation.resume(returning: url.flatMap { self.copyAndProcessFile(url: $0, type: kind) })
           }
         }
       }
@@ -153,21 +157,25 @@
     return nil
   }
 
+  private func parseEncodedFileURL(_ raw: String) -> URL? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if let url = URL(string: trimmed), url.isFileURL { return url }
+    if trimmed.hasPrefix("/") { return URL(fileURLWithPath: trimmed) }
+    return nil
+  }
+
   private func loadSharePayload(_ provider: NSItemProvider, identifier: String, kind: ShareType? = nil) async -> SharePayload? {
     func receive(_ value: NSSecureCoding?) -> SharePayload? {
       // URL lifetime belongs to this callback, including loadItem fallbacks.
-      // Only an explicitly advertised file-URL representation grants a data
+      // Only an explicitly advertised file-URL representation grants a string/data
       // value URL semantics; ordinary file/image bytes are never paths.
-      // Hosts export a file URL as NSURL, Data-encoded UTF-8 or a bare path.
-      var declaredURL: URL?
-      if identifier == UTType.fileURL.identifier {
-        let text = (value as? String) ?? (value as? Data).flatMap { String(data: $0, encoding: .utf8) }
-        if let text, !text.isEmpty {
-          declaredURL = text.hasPrefix("file://") ? URL(string: text) : URL(fileURLWithPath: text)
-        }
-      }
-      if let url = (value as? URL) ?? declaredURL {
-        return self.copyShareFile(url: url, type: kind ?? self.fileShareType(url))
+      let encodedURL: URL? = identifier == UTType.fileURL.identifier
+        ? ((value as? String).flatMap(self.parseEncodedFileURL)
+          ?? (value as? Data).flatMap { String(data: $0, encoding: .utf8) }.flatMap(self.parseEncodedFileURL))
+        : nil
+      if let url = (value as? URL) ?? encodedURL {
+        return self.copyAndProcessFile(url: url, type: kind ?? self.fileShareType(url))
       }
       guard let kind, let data = (value as? Data) ?? (value as? UIImage)?.pngData() else {
         return nil
@@ -205,14 +213,73 @@
     guard url.isFileURL else { return .file }
     let access = url.startAccessingSecurityScopedResource()
     defer { if access { url.stopAccessingSecurityScopedResource() } }
-    let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+    let resolved = url.resolvingSymlinksInPath()
+    let type = (try? resolved.resourceValues(forKeys: [.contentTypeKey]))?.contentType
       ?? UTType(filenameExtension: url.pathExtension)
+      ?? UTType(filenameExtension: resolved.pathExtension)
     if type?.conforms(to: .image) == true { return .image }
+    if type?.conforms(to: .movie) == true { return .video }
+    if type?.conforms(to: .audio) == true { return .audio }
     // Inspect only the original's image header, without decoding its pixels.
     // Other representations on the provider may be unrelated thumbnails.
     if url.pathExtension.isEmpty,
-       let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+       let source = CGImageSourceCreateWithURL(resolved as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
        let identifier = CGImageSourceGetType(source),
        UTType(identifier as String)?.conforms(to: .image) == true { return .image }
     return .file
+  }
+
+  nonisolated private func cleanupSharedPayloads(_ payloads: [SharePayload]) {
+    for payload in payloads where payload.type != .text && payload.type != .url && payload.value.hasPrefix("file://") {
+      if let url = URL(string: payload.value), url.deletingLastPathComponent().lastPathComponent.hasPrefix("cindy-share-") {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+      }
+    }
+  }
+
+  private static func copyRegularFile(from url: URL, to destinationURL: URL) throws -> Bool {
+    let resolved = url.resolvingSymlinksInPath()
+    let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+    guard values?.isRegularFile == true else { return false }
+    do {
+      try FileManager.default.copyItem(at: resolved, to: destinationURL)
+    } catch {
+      try streamCopyFile(from: resolved, to: destinationURL)
+    }
+    return true
+  }
+
+  // Stream copy keeps peak extension memory flat (~64 KB) instead of loading
+  // large shared files into RAM with Data(contentsOf:).
+  private static func streamCopyFile(from source: URL, to destination: URL) throws {
+    guard let input = InputStream(url: source),
+          let output = OutputStream(url: destination, append: false) else {
+      throw POSIXError(.EIO)
+    }
+    input.open()
+    output.open()
+    defer {
+      input.close()
+      output.close()
+    }
+    let chunkSize = 64 * 1024
+    let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+    defer { buffer.deallocate() }
+    while input.hasBytesAvailable {
+      let readCount = input.read(buffer, maxLength: chunkSize)
+      if readCount < 0 {
+        throw input.streamError ?? POSIXError(.EIO)
+      }
+      if readCount == 0 { break }
+      var writtenTotal = 0
+      while writtenTotal < readCount {
+        let written = output.write(buffer.advanced(by: writtenTotal), maxLength: readCount - writtenTotal)
+        if written <= 0 {
+          throw output.streamError ?? POSIXError(.EIO)
+        }
+        writtenTotal += written
+      }
+    }
+    if let err = input.streamError { throw err }
+    if let err = output.streamError { throw err }
   }

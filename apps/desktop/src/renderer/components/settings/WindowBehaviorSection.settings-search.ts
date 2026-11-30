@@ -11,7 +11,8 @@ export const windowBehaviorSettings = defineSettings({
     aliases: ['开机启动', '开机自启', '开机自动启动', 'startup', 'launch at login'],
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.loginItem.hint',
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
+    isVisible: ({ platform, managedCloudInstance }) =>
+      platform === 'darwin' || platform === 'win32' || (platform === 'linux' && !managedCloudInstance),
   },
   menubarLabel: {
     id: 'settings.windowBehavior.menubar.label',
@@ -22,6 +23,16 @@ export const windowBehaviorSettings = defineSettings({
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.menubar.hint',
     isVisible: ({ platform }) => platform === 'darwin',
+  },
+  trayCardLabel: {
+    id: 'settings.windowBehavior.trayCard.label',
+    fallbackTargetId: 'settings-window-behavior',
+    tab: 'general',
+    targetId: 'settings-search-tray-card',
+    titleKey: 'settings.windowBehavior.trayCard.label',
+    sectionKey: 'settings.sections.windowBehavior',
+    descriptionKey: 'settings.windowBehavior.trayCard.hint',
+    isVisible: ({ platform }) => platform === 'win32',
   },
   closeBehaviorLabel: {
     id: 'settings.windowBehavior.closeBehavior.label',
@@ -36,7 +47,7 @@ export const windowBehaviorSettings = defineSettings({
       { value: 'minimize', labelKey: 'settings.windowBehavior.closeBehavior.minimize', isVisible: ({ platform }) => platform === 'linux' },
       { value: 'quit', labelKey: 'settings.windowBehavior.closeBehavior.quit' },
     ],
-    isVisible: ({ platform }) => platform === 'linux' || platform === 'win32',
+    isVisible: ({ platform, managedCloudInstance }) => (platform === 'linux' || platform === 'win32') && !managedCloudInstance,
   },
   swallowActivationClickLabel: {
     id: 'settings.windowBehavior.swallowActivationClickLabel',

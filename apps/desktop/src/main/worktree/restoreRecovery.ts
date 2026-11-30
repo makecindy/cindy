@@ -7,12 +7,14 @@ import { randomUUID } from 'node:crypto';
 import { GitExecError, gitExec } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import { buildMultiboxRestoreArgs, isCarriedMultiboxConfig, logMultiboxAddResult, shouldUseMultibox } from './multibox';
+import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { extractRecoveryArchive, inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import {
-  assertManagedResourceLocation, assertManagedResourcePath, assertWorktreeGitIdentity, gitMetadataUsable,
+  assertManagedResourceLocation, assertManagedResourcePath, assertWorktreeGitIdentity,
+  formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
 } from './resourceSafety';
 import * as store from './worktreeStore';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
@@ -74,12 +76,17 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   if (!(await gitMetadataUsable(worktreePath))) {
     if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
     await gitExec(['worktree', 'prune'], record.meta.baseRepo);
-    const { stdout } = await gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo);
+    const { stdout } = await withMultiboxHeavyOpQueue(() =>
+      gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo),
+    );
     logMultiboxAddResult(worktreePath, stdout);
   }
   const identity = await fs.lstat(worktreePath);
   if (!identity.isDirectory() || identity.isSymbolicLink()
-    || `${identity.dev}:${identity.ino}:${identity.birthtimeMs}` !== record.directoryIdentity) return false;
+    || !record.directoryIdentity
+    || !(await isSameDirectoryIdentity(record.directoryIdentity, formatDirectoryIdentity(identity), record.meta.baseRepo))) {
+    return false;
+  }
   await assertWorktreeGitIdentity(record.meta);
   if (!(await recordedFilesMatch(record, worktreePath))) return false;
   let headRef = await readWorktreeHeadRef(worktreePath);
@@ -90,7 +97,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   if (!(await indexIsRestorable(worktreePath, snapshot.indexTree))
     && !(await indexIsRestorable(worktreePath, snapshot.tree))) return false;
   if (!guardHeld()) return false;
-  if (head === snapshot.commit) {
+  if (head === snapshot.commit && snapshot.commit !== snapshot.head) {
     if (headRef !== null || await readWorktreeHeadRef(worktreePath) !== null) return false;
     // Never dereference a branch a user switched to after the probe. CAS rejects a
     // changed commit; --no-deref guarantees this write cannot move any branch ref.
@@ -146,12 +153,18 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     try {
       const stat = await fs.lstat(worktreePath);
       if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-      identity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+      identity = formatDirectoryIdentity(stat);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     const reservedRecoveryDirectory = record.phase === 'restoring' && record.directoryIdentity == null;
-    if (identity !== null && !reservedRecoveryDirectory && identity !== record.directoryIdentity) return false;
+    if (identity !== null && !reservedRecoveryDirectory
+      && (!record.directoryIdentity || !(await isSameDirectoryIdentity(record.directoryIdentity, identity, record.meta.baseRepo)))) {
+      return false;
+    }
+    if (identity !== null && !reservedRecoveryDirectory && record.directoryIdentity && identity !== record.directoryIdentity) {
+      record.directoryIdentity = identity;
+    }
     if (identity !== null && reservedRecoveryDirectory) {
       // A crash may have happened after mkdir and before its identity was journaled.
       // Only an empty directory can be adopted; user bytes always stop recovery.
@@ -203,7 +216,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
       await writeRecycleRecord(record);
       await fs.mkdir(worktreePath, { recursive: false });
       const stat = await fs.lstat(worktreePath);
-      record.directoryIdentity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+      record.directoryIdentity = formatDirectoryIdentity(stat);
     }
     record.phase = 'restoring';
     record.restoredGeneration ??= randomUUID();

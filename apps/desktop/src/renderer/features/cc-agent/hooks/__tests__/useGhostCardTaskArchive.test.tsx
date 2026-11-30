@@ -51,7 +51,10 @@ vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadConfirmedActiveBoundScheduleNames: async (rows: Array<{ id: string }>) =>
     mocks.schedulesKnown ? new Map(mocks.schedules.length ? [[rows[0].id, mocks.schedules]] : []) : null,
 }));
-vi.mock('@/lib/worktreeRemovalWarning', () => ({ resolveWorktreeRemovalPreflight: async () => mocks.preflight }));
+vi.mock('@/lib/worktreeRemovalWarning', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/worktreeRemovalWarning')>()),
+  resolveWorktreeRemovalPreflight: async () => mocks.preflight,
+}));
 vi.mock('../../lib/sessionRemovalNavigation', () => ({ isSessionRemovalRouteCurrent: () => mocks.routeCurrent }));
 vi.mock('../useSessionLifecycleActions', () => ({
   useSessionLifecycleActions: () => ({ runSessionAction: mocks.runSessionAction, unarchiveSession: mocks.unarchiveSession }),

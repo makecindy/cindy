@@ -1,6 +1,8 @@
 # 应用壁纸
 
 > 迁自 `DESIGN.md` §2，规范效力不变。文中未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
+> **读取时机**：改动应用壁纸的显示、切换动效或壁纸设置之前
+> **适用路径**：`apps/desktop/src/renderer/appearance/WallpaperPresenter.ts`、`apps/desktop/src/renderer/components/settings/WallpaperSection.tsx`、`apps/mobile/src/theme/wallpaper.ts`、`apps/mobile/src/theme/customWallpaper.ts`、`apps/mobile/src/theme/Wallpaper*.tsx`
 
 ### Optional application wallpaper (user decision, 2026-10-01)
 
@@ -24,6 +26,10 @@ syntax-highlighted code, such as code blocks and diffs (the fixed syntax palette
 web or editor content keep their readable opaque surfaces. Implementation: the in-page
 glass rule in `globals.css`, scoped to page containers and excluding floating roles and
 absolute / fixed / sticky surfaces; the floor comes from `useWallpaperBackground`.
+A sticky header filled with its own card's token (`.wallpaper-sticky-header`, such as the
+model list toolbar) stays clear over that glass card until it sticks over scrolled content,
+then takes back its opaque fill; elsewhere, and in browsers without `scroll-state` container
+queries, it keeps its fill unchanged.
 Desktop transparency uses this same rule and contrast floor, including its exclusions
 (user decision, 2026-11-08). Do not duplicate per-control styles by background source.
 At zero desktop transparency, keep raised surfaces fully opaque. The sidebar's own
