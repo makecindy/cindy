@@ -1341,6 +1341,7 @@
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -4901,7 +4902,7 @@
       "clearAria": "IM 봇 연동 해제",
       "clearConfirm": {
         "title": "IM 봇 연동을 해제하시겠습니까?",
-        "description": "연동을 해제하면 WebSocket 연결이 끊기고, 로컬에 저장된 App ID / App Secret / 소유자 openId가 삭제됩니다. 다시 사용하려면 재생성하거나 자격 증명을 다시 입력해야 합니다.",
+        "description": "연결을 해제하면 봇 연결이 끊기고 이 기기에 저장된 인증 정보와 소유자 연결이 삭제됩니다. QR 코드나 링크로 다시 인증할 수 있습니다.",
         "confirm": "연동 해제",
         "cancel": "취소"
       },
@@ -4916,7 +4917,19 @@
         "hint": "연동된 Feishu 또는 Lark 봇을 통해 DM을 보냅니다. 창이 비활성 상태일 때만 전송됩니다.",
         "disabledHint": "먼저 봇을 설정한 뒤 봇에게 DM을 한 번 보내 연동을 완료하세요."
       },
-      "bind": "연동"
+      "bind": "연동",
+      "qr": {
+        "description": "Feishu 또는 Lark로 QR 코드를 스캔하거나 인증 링크를 여세요. 승인하면 봇이 자동으로 연결됩니다.",
+        "qrAlt": "Feishu / Lark 인증 QR 코드",
+        "expiresIn": "QR 코드가 {{seconds}}초 후 만료됩니다",
+        "openLink": "인증 링크 열기",
+        "cancel": "인증 취소",
+        "begin": "인증 시작",
+        "retry": "다시 인증",
+        "connecting": "봇에 연결 중…",
+        "cardActionHint": "QR 코드로 만든 봇은 메시지 이벤트만 구독합니다. 카드 버튼을 쓰려면 오픈 플랫폼에서 카드 액션 이벤트를 추가하세요.",
+        "cardActionHintAction": "오픈 플랫폼 열기 ↗"
+      }
     },
     "wechatBot": {
       "title": "개인 WeChat",
@@ -10184,6 +10197,7 @@
         "storage": "디스크 공간과 권한을 확인하세요",
         "identity": "디렉터리 확인 필요",
         "conflict": "해결되지 않은 병합 충돌이 있습니다",
+        "submodule": "초기화된 Git 서브모듈이 포함되어 있습니다",
         "failed": "정리를 완료하지 못함",
         "pending": "대기 중"
       },
@@ -13285,12 +13299,26 @@
       "resumeToMove": "{{name}}을(를) 재개한 뒤 다른 컴퓨터로 옮겨 주세요",
       "transferBusy": "{{name}}이(가) 아직 답장 중입니다. 답장이 끝난 뒤 옮겨 주세요",
       "targetUnavailable": "“{{device}}”은(는) 지금 사용할 수 없습니다. 온라인 상태이고 원격 제어가 켜져 있어야 합니다",
-      "targetOutdated": "“{{device}}”의 Cindy가 이전 버전이라 아직 “{{name}}”을(를) 실행할 수 없습니다. 먼저 그 컴퓨터에서 Cindy를 업데이트하세요",
-      "skillTargetOutdated": "“{{name}}”에 본문이 64 KB를 초과하는 스킬이 있어 “{{device}}”의 이전 버전 Cindy가 받을 수 없습니다. 해당 컴퓨터의 Cindy를 업데이트한 후 동반자를 옮기세요. 동반자는 기존 컴퓨터에 그대로 있습니다",
-      "skillTargetOutdated_skill": "“{{device}}”의 이전 버전 Cindy는 “{{slug}}” 스킬을 받을 수 없습니다. 본문이 {{bodyBytes, number}}바이트로 64 KB 제한을 초과합니다. “{{name}}”은 기존 컴퓨터에서 계속 실행 중입니다. 대상 컴퓨터에서 Cindy를 업데이트한 후 다시 시도하세요.",
-      "targetOutdatedItem": "“{{device}}”(으)로 옮기기 · 이전 버전 Cindy",
-      "targetOutdatedMeta": "이전 버전 Cindy",
-      "olderTargetNote": "“{{device}}”의 Cindy가 이전 버전이라 {{name}}은(는) 그곳에서 기존 방식으로 동작합니다. 채팅 기록은 계속 동기화되지만 프로젝트 규칙과 자동화는 그곳에서 적용되지 않습니다.",
+      "projectMoveRefused": "“{{device}}”에서는 아직 “{{name}}”을(를) 받아올 수 없습니다. 다른 컴퓨터를 선택하세요.",
+      "skillTargetOutdated": "“{{device}}”에서는 본문이 64 KB를 넘는 스킬을 받아올 수 없습니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
+      "skillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
+      "projectUnavailableItem": "“{{device}}”(으)로 옮기기 · 프로젝트 기능 제한",
+      "projectUnavailableMeta": "프로젝트 기능 제한",
+      "projectUnavailableNote": "채팅 기록은 계속 동기화됩니다. “{{device}}”에서는 프로젝트 규칙과 자동화가 적용되지 않습니다.",
+      "projectDesktopNotificationUnavailable": "프로젝트 자동화는 평소대로 실행됩니다. 클라우드에서는 데스크톱 알림을 보내지 않습니다. 데스크톱으로 돌아가면 기존 알림 설정이 다시 적용됩니다.",
+      "projectSchedules": {
+        "title": "프로젝트 자동화",
+        "skipped": "이 기기에서 사용할 수 없는 일정({{count}}개)",
+        "configuration": "설정을 읽을 수 없거나 이 기기에서 지원하지 않는 기능이 포함되어 있습니다.",
+        "empty": "이 기기에서 사용할 수 있는 프로젝트 일정이 없습니다.",
+        "more": "처음 20개의 일정만 표시합니다."
+      },
+      "targetOutdatedItem": "“{{device}}”(으)로 옮기기 · 이전 버전의 Cindy",
+      "targetOutdatedMeta": "이전 버전의 Cindy",
+      "olderTargetNote": "채팅 기록은 계속 동기화됩니다. “{{device}}”에서 Cindy를 업데이트하면 프로젝트 규칙과 자동화가 적용됩니다.",
+      "targetOutdated": "“{{device}}”에서는 아직 “{{name}}”을(를) 받아올 수 없습니다. 해당 컴퓨터에서 Cindy를 업데이트하거나 다른 컴퓨터를 선택하세요.",
+      "desktopSkillTargetOutdated": "“{{device}}”에서는 본문이 64 KB를 넘는 스킬을 받아올 수 없습니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 해당 컴퓨터에서 Cindy를 업데이트하거나 다른 컴퓨터를 선택하세요.",
+      "desktopSkillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 해당 컴퓨터에서 Cindy를 업데이트하거나 다른 컴퓨터를 선택하세요.",
       "shadowTitle": "이 동반자는 '{{device}}'에서 실행 중입니다",
       "shadowHint": "여기 대화는 보기만 할 수 있습니다.",
       "openOnHome": "“{{device}}”에서 열기",
@@ -13544,7 +13572,8 @@
           "label": "연결 방법",
           "existing": "Cindy에 설정된 봇 사용",
           "manual": "새 인증 정보 입력",
-          "moveNote": "이 봇은 설정 → IM 봇에서 옮겨지며 그곳은 비게 됩니다. 기존 개인 채팅과 그룹 채팅은 {{name}}이(가) 이어서 답합니다."
+          "moveNote": "이 봇은 설정 → IM 봇에서 옮겨지며 그곳은 비게 됩니다. 기존 개인 채팅과 그룹 채팅은 {{name}}이(가) 이어서 답합니다.",
+          "manualFeishu": "QR 코드로 새 봇 만들기"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles 서버",
@@ -15840,6 +15869,9 @@
       "carryConfirm": "변경 사항과 함께 전환",
       "stashConfirm": "저장하고 전환",
       "startWorktree": "worktree로 시작",
+      "remoteAutoWorktreeSub": "최신 병합 코드에서 새 worktree로 시작",
+      "autoWorktreeEnabled": "worktree를 켰습니다({{branch}}에서 시작)",
+      "autoWorktreeSaveFailed": "worktree 설정을 저장하지 못했습니다",
       "showFiles": "보기",
       "hideFiles": "접기",
       "running": "실행 중",
@@ -18054,6 +18086,7 @@
       "pinFailed": "작업 실패",
       "muteNotificationsFailed": "알림 설정 변경 실패",
       "deleteFailed": "삭제 실패, 다시 시도하세요",
+      "deleteUnconfirmed": "아직 삭제를 확인하지 못했어요. 잠시 후 세션 목록을 새로고침해 확인해 주세요.",
       "archiveFailed": "보관 실패, 다시 시도하세요",
       "unarchiveFailed": "복원 실패, 다시 시도하세요",
       "archiveBlocked": {
@@ -18400,6 +18433,7 @@
           "automationMultiDesc": "대상: {{names}}.",
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” 정리가 일시 중지됨",
           "worktreeRecycleConflictDesc": "해결되지 않은 Git 병합 충돌로 인해 자동 정리가 중지되었습니다. 충돌을 해결하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleSubmoduleDesc": "초기화된 Git 서브모듈로 인해 자동 정리가 중지되었습니다. 직접 정리하거나 디렉터리를 유지하세요.",
           "worktreeRecycleIdentityDesc": "자동 정리를 계속하기 전에 디렉터리 확인이 필요합니다.",
           "worktreeRecycleStorageDesc": "디스크 공간 또는 권한 문제로 자동 정리가 중단되었습니다.",
           "worktreeRecycleIntegrityDesc": "백업 검증에 실패하여 디렉터리를 그대로 유지했습니다.",
@@ -21083,6 +21117,9 @@
     "errors": {
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
+      "remoteEngineMissingOnDevice": "「{{deviceName}}」에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
+      "remotePiSelectionInvalid": "원격 컴퓨터에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
       "scheduleRemoteAgentLocationUnsupported": "이 기기에서는 예약된 작업의 Agent를 다른 기기에서 실행할 수 없습니다.",
       "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",
@@ -21122,7 +21159,8 @@
       "toolUseLoopDetectedWithCount": "모델이 잘못된 도구 호출을 반복하여 무한 루프를 방지하기 위해 {{count}}회 실패 후 이번 턴을 중지했습니다. 새 메시지를 보내 계속할 수 있습니다.",
       "toolUseLoopDetectedConsecutiveWithCount": "모델이 동일한 도구 호출을 {{count}}회 반복하여 무한 루프를 막기 위해 이번 턴을 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
       "toolUseLoopDetectedPingPongWithCount": "모델이 여러 도구 호출 사이를 오가며 반복하여 이번 턴에서 {{count}}회의 호출을 감지한 뒤 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
-      "toolUseLoopDetectedRotationWithCount": "모델이 여러 도구 호출을 계속 순환하여 이번 턴에서 {{count}}회의 호출을 감지한 뒤 중단했습니다. 새 메시지를 보내 계속할 수 있습니다."
+      "toolUseLoopDetectedRotationWithCount": "모델이 여러 도구 호출을 계속 순환하여 이번 턴에서 {{count}}회의 호출을 감지한 뒤 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
+      "credentialSaveFailed": "봇 자격 증명을 저장하지 못했습니다. 다시 시도하세요."
     },
     "validation": {
       "feishuFieldsRequired": "App ID와 App Secret 둘 다 입력해야 합니다",
@@ -21211,6 +21249,10 @@
       "customRolePredefinedError": "사용자 지정 역할 이름에는 기본 역할 이름을 사용할 수 없습니다",
       "agentLabel": "Agent",
       "permissionLabel": "권한 모드",
+      "permissionRestoreDefault": "기본 권한으로 되돌리기({{mode}})",
+      "permissionFollowingDefault": "기본 권한 따르기({{mode}})",
+      "permissionRestoreFailed": "Worker 권한을 기본값으로 되돌리지 못했습니다. Worker 양식을 다시 열고 다시 시도하세요",
+      "permissionRestoreWindowUnavailable": "Worker 권한을 기본값으로 되돌리지 못했습니다. 작업이 있는 컴퓨터에서 Cindy 기본 창을 열고 다시 시도하세요",
       "noAvailableModels": "사용 가능한 {{agent}} 모델이 없습니다. 설정에서 제공자 연결과 자격 증명을 확인하세요.",
       "savedModelUnavailable": "이전에 선택한 모델 또는 연결 소스를 사용할 수 없습니다.",
       "pluginEngineNoWorktree": "플러그인 엔진 Worker는 worktree를 사용할 수 없습니다. worktree 옵션을 끄고 Worker를 만드세요.",
@@ -23183,6 +23225,14 @@
     "actionFailed": "플러그인 작업을 완료하지 못했습니다. 다시 시도해 주세요."
   },
   "mcpApps": {
+    "sessionDisabled": "이 작업의 플러그인이 비활성화되어 있습니다.",
+    "sessionUninstalled": "이 작업의 플러그인이 제거되었습니다.",
+    "sessionPluginDetails": "플러그인 관리",
+    "sessionSource": "작업 출처",
+    "sessionSource_all": "모든 작업",
+    "sessionSource_ordinary": "일반 작업",
+    "sessionSource_plugins": "플러그인 작업",
+    "sessionOffline": "이 페이지를 제공하는 컴퓨터가 오프라인입니다.",
     "composerDragFailed": "첨부하지 못했습니다. 다시 드래그하거나 ‘입력창에 추가’를 선택하세요.",
     "composerAttachmentFormat": "이미지, PDF, 일반 텍스트 파일을 각각 최대 64 MiB까지 첨부할 수 있습니다.",
     "composerAttachmentBusy": "잠시 후 첨부 파일을 추가해 주세요.",

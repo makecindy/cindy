@@ -13251,6 +13251,95 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
       await handle.close();
     });
+
+    it('continues native history with empty input once when unsupported_persisted_item_context occurs after partial output', async () => {
+      const RUSTPONSES_ERROR = JSON.stringify({
+        type: 'error',
+        error: {
+          message: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state that Rustponses cannot replay. Start a new response or use the Python Responses service for this continuation.',
+          type: 'invalid_request_error',
+          param: 'previous_response_id',
+          code: 'unsupported_persisted_item_context',
+        },
+        status: 400,
+      });
+      const armCodexHttpRecovery = vi.fn(() => 'unsupported_persisted_item_context');
+      const agent = new CodexAgent(createDeps({}, { armCodexHttpRecovery }));
+      const host = installRecoveryHost(agent);
+      const handle = await agent.startSession({
+        sessionId: 'session-ws-rustponses-continue',
+        model: 'gpt-6.1-sol',
+        workingDir: '/repo',
+      });
+      const events: AgentEvent[] = [];
+      void (async () => {
+        for await (const event of handle.events()) events.push(event);
+      })();
+
+      await handle.send({ type: 'user', content: '继续排查' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.error || !handlers.turnCompleted || !handlers.agentMessageDelta) {
+        throw new Error('expected handlers');
+      }
+
+      // Simulate Step 1 producing commentary/tool output before Step 2 (previous_response_id) fails.
+      handlers.agentMessageDelta({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        delta: '我查一下前端配置。',
+      });
+      handlers.error({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: {
+          message: RUSTPONSES_ERROR,
+          codexErrorInfo: 'other',
+        },
+      });
+      handlers.turnCompleted({
+        threadId: 'start-thread-id',
+        turn: {
+          id: 'turn-1',
+          status: 'failed',
+          error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+        },
+      });
+
+      await waitForExpectation(() => {
+        const turnStarts = host.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+        expect(turnStarts).toHaveLength(2);
+        // Must continue from persisted native history without replaying the original user prompt.
+        expect(turnStarts[1]?.[1]).toMatchObject({ threadId: 'start-thread-id', input: [] });
+        expect(handle.getCurrentTurnId?.()).toBe('turn-2');
+      });
+      expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
+      expect(events.some((event) => event.type === 'error' && event.data.isTerminal === true)).toBe(false);
+
+      // A second failure in the same logical send must not loop; it surfaces cleanly.
+      handlers.error({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        willRetry: false,
+        error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+      });
+      handlers.turnCompleted({
+        threadId: 'start-thread-id',
+        turn: {
+          id: 'turn-2',
+          status: 'failed',
+          error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+        },
+      });
+
+      await waitForExpectation(() => {
+        expect(events.some((event) => event.type === 'error' && event.data.isTerminal === true)).toBe(true);
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(2);
+      expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
+      await handle.close();
+    });
   });
 
   // ── 服务过载（模型容量不足）退避重投 ──────────────────────────────────────

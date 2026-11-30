@@ -345,7 +345,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
             agentDeviceId: id === 'local-group' ? null : 'ios' } };
         },
       }, assertProviderExecutionSupported() {}, admitLocalRoute: async () => {}, publish: hub.publish }, request),
-      remoteWorkerDelivery: input.remoteWorkerDelivery,
+      inputDelivery: input.inputDelivery,
       listAccountDeviceViews: async () => ({ devices: ['host', 'desktop', 'ios'].map(id => ({
         deviceId: id, name: id, platform: id === 'ios' ? 'ios' : 'darwin', appVersion: 'test',
         lastSeenAt: new Date().toISOString(), online: true, busy: false, remoteControlEnabled: true, isSelf: id === 'host',
@@ -678,6 +678,29 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   assert.equal((await approval).ok, true);
   assert.equal(JSON.parse(await fs.readFile(path.join(profile, 'orca-worker-creation.json'), 'utf8')), 'bypassPermissions');
 
+  // O1 integration: only an authorized controller may clear the saved
+  // override. Read the effective state through the real Device Link registry.
+  const preferenceChannel = 'maker:worker-permission-preference';
+  const preferencePath = path.join(profile, 'orca-worker-creation.json');
+  const resetPreference = { kind: 'reset', confirmedFullAccess: true };
+  assert.deepEqual(await call(phone, preferenceChannel), {
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: 'bypassPermissions',
+  });
+  const preferenceGuest = await open('guest', []);
+  assert.equal((await preferenceGuest.invoke(preferenceChannel, resetPreference)).error?.code, 'ACCESS_REVOKED');
+  assert.deepEqual(await call(phone, preferenceChannel, { kind: 'reset', confirmedFullAccess: false }), {
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: null,
+  });
+  await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+  assert.equal((await fromAgent(runtime.mcp, 'unattended', 'start_team', { worker_permission_mode: 'auto' })).ok, true);
+  const missingConfirmation = await phone.invoke(preferenceChannel, { kind: 'reset', confirmedFullAccess: false });
+  assert.equal(missingConfirmation.ok, false);
+  assert.equal(JSON.parse(await fs.readFile(preferencePath, 'utf8')), 'auto');
+  assert.deepEqual(await call(desktop, preferenceChannel, resetPreference), {
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: null,
+  });
+  await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+
   await runtime.input.closeRuntime(second.workerSessionId);
   const selected = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', {
     worker_id: second.workerId, agent: 'codex', model: replacementModel.id, provider_id: provider.id,
@@ -766,7 +789,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   await until(() => sql.prepare('SELECT count(*) AS count FROM messages WHERE client_id = ?').get(reportClientId).count === 1);
   assert.equal(runtime.maker.getSession('lead').sent.length, 1);
   assert.equal(runtime.maker.getSession('lead').options.vendorOptions.orcaRole, 'lead');
-  assert.equal(JSON.parse(await fs.readFile(path.join(profile, 'orca-worker-creation.json'), 'utf8')), 'bypassPermissions');
+  assert.deepEqual(await call(phone, preferenceChannel), { defaultMode: 'bypassPermissions', override: null, canSkipFullAccessConfirmation: true });
+  await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
   // Real registry calls remain readable while a desktop holds the profile.
   runtime.input.holdForDesktop('Fixture desktop owns the profile');
@@ -794,6 +818,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   // impersonate the desktop execution identity on the reverse bridge.
   const tablet = await open('tablet', ['session:lead']);
   const desktopWorker = { sessionId: null, input: null, openCount: 0, enqueueCount: 0, inTurn: false, released: false, runtimeClosed: false };
+  let completeCatalogNotifications = false;
   const stopExecutionPeer = desktop.client.onFrame(frame => {
     if (frame.kind === 'link-open') {
       desktop.client.sendLinkAccept(frame.src, frame.id, { appVersion: 'test', allowlistHash: '' });
@@ -807,7 +832,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         case ORCA_REMOTE_WORKER_CAPS_CHANNEL:
           result = { version: 1, workerBridge: true, modelGroup: true, pluginEngines: true }; break;
         case ORCA_REMOTE_WORKER_MODELS_CHANNEL:
-          result = { agentDeviceId: null, modelCatalogInvalidations: true, codex: [{ id: model.id, label: model.name,
+          result = { agentDeviceId: null, modelCatalogInvalidations: true,
+            ...(completeCatalogNotifications ? { backgroundCatalogInvalidations: true } : {}),
+            codex: [{ id: model.id, label: model.name,
             providers: [{ id: provider.id, name: provider.name }] }] }; break;
         case ORCA_REMOTE_WORKER_OPEN_CHANNEL:
           desktopWorker.sessionId = args[0].sessionId;
@@ -863,17 +890,28 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         assert.equal(runtime.input.acceptedInputProvenance(id)?.clientId, inputId);
         const directory = await fromAgent(runtime.mcp, id, 'get_workspace_info', {});
         assert.ok(directory.execution_devices.some(device => device.device_id === 'desktop' && device.supported));
-        const catalog = await fromAgent(runtime.mcp, id, 'list_available_models', {
+        const readCatalog = () => fromAgent(runtime.mcp, id, 'list_available_models', {
           execution_device_id: 'desktop', agent_device_id: 'local', agent: 'codex',
         });
-        assert.equal(catalog.codex[0].providers[0].provider_id, provider.id);
-        const invokes = server.invokes.length;
-        const prepared = await runtime.prepareReview({ sessionId: id, agentKind: 'pi', userIntent: intent,
+        const prepare = () => runtime.prepareReview({ sessionId: id, agentKind: 'pi', userIntent: intent,
           workspaceRoots: [profile], action: toolAutoReviewAction('mcp__cindy_orca__create_worker', {
             execution_device_id: 'desktop', agent_device_id: 'local', agent: 'codex',
             model: model.id, provider_id: provider.id, role: 'tester', label: 'verify',
           }),
         });
+        // A legacy executor can return choices without proving that every
+        // directory change will reach the Lead. Ordinary approval stays local.
+        assert.equal((await readCatalog()).codex[0].providers[0].provider_id, provider.id);
+        const beforeOrdinary = server.invokes.length;
+        assert.equal((await prepare()).verifiedOrcaWorkerRoute, undefined);
+        assert.equal(server.invokes.length, beforeOrdinary);
+
+        completeCatalogNotifications = true;
+        const catalog = await readCatalog();
+        assert.equal(catalog.codex[0].providers[0].provider_id, provider.id);
+        assert.equal(Object.hasOwn(catalog, 'backgroundCatalogInvalidations'), false);
+        const invokes = server.invokes.length;
+        const prepared = await prepare();
         assert.equal(prepared.verifiedOrcaWorkerRoute?.executionDeviceConfirmed, true);
         assert.equal(prepared.verifiedOrcaWorkerRoute?.modelSourceConfirmed, true);
         assert.equal(server.invokes.length, invokes);

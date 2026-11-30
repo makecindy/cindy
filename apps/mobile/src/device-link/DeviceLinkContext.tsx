@@ -19,7 +19,11 @@ import {
   createDirectRuntimeBridge,
   isSharedTaskPeer,
   isScopedPeer,
+  confirmRemoteSessionDeletion,
+  remoteSessionDeleteTarget,
+  SESSION_DELETE_STATUS_CHANNEL,
   probeSharedTaskHost,
+  isBotGroupViewTopic,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
   DeviceLinkError,
@@ -83,7 +87,7 @@ import { mobileAgentNetTransportProof } from './agentNetMode';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
 import { MobileAgentNetEngine } from './agentNetNative';
-import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice } from './deviceRejoin';
+import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice, restartMobileConnectionAfterRejoin } from './deviceRejoin';
 import { currentSelfHostedRelayFrameAuth } from './selfHostedRelayFrameAuth';
 import {
   getActiveSelfHostedRelay,
@@ -1281,7 +1285,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [runPeerRecovery]);
 
   // 「重新加入」 for this phone after it was removed on the official network (deviceRejoin.ts): one tap runs one attempt.
-  // Turning the Agent-Net switch on runs it too (`agentNet`), when the service says this phone's identity was revoked.
+  // Turning the Agent-Net switch on runs it too (`agentNet`), when the service says this phone's identity was revoked, and so
+  // does 「重新加入 Agent-Net」 under the switch while Agent-Net refuses this phone (`reconnect`).
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.deviceId) return;
     const deviceId = auth.deviceId, getAccessToken = auth.getAccessToken, apiFetch = auth.apiFetch;
@@ -1306,8 +1311,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         clearAgentNetRefusal: clearMobileAgentNetIdentityRefusal,
         // A 4410 stopped only the main connection (connectNow ignores it while 'device-removed'). start() brings that one
         // back and is a no-op for the connections of tasks shared from other accounts, which keep running (2026-11-23 review:
-        // rebuilding the whole provider effect would close them too).
-        restartConnection: () => { if (isMobileAuthOwnerCurrent(owner)) routedRef.current?.start(); },
+        // rebuilding the whole provider effect would close them too). After a refusal the main connection is up on Device
+        // Link instead: the retry under the switch rebuilds only it, so it opens Agent-Net now that the refusal is cleared.
+        restartConnection: (agentNetRejoined) => {
+          const routed = routedRef.current;
+          if (routed && isMobileAuthOwnerCurrent(owner)) {
+            restartMobileConnectionAfterRejoin(routed, options?.reconnect === true && agentNetRejoined);
+          }
+        },
       });
     });
   }, [auth.isAuthenticated, auth.deviceId, auth.getAccessToken, auth.apiFetch]);
@@ -2379,8 +2390,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
     preSend();
     const client = requireClient(clientRef.current);
-    const send = () => invokeWithHistoryViewCapability(
-      channel,
+    const send = (requestChannel = channel, requestArgs = args, check = preSend) => invokeWithHistoryViewCapability(
+      requestChannel,
       async () => {
         // Reuse the existing peer-scoped handshake cache and its invalidation.
         // A late accept from an obsolete link must not declare a downgrade.
@@ -2389,31 +2400,54 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (clientRef.current !== client || !isCurrentOpenLink(deviceId, tracked)) {
           throw new DeviceLinkError('NOT_CONNECTED', 'history link was superseded');
         }
-        preSend();
+        check();
         return accepted;
       },
       async () => {
         if (!isSharedTaskPeer(deviceId)) {
-          const result = await tryMobilePeerInvoke(deviceId, channel, args);
-          preSend();
+          const result = await tryMobilePeerInvoke(deviceId, requestChannel, requestArgs);
+          check();
           if (clientRef.current !== client) throw new DeviceLinkError('NOT_CONNECTED', 'link changed');
           if (result) {
-            return withAccessRevokedHandling(deviceId, async () => unwrapInvoke<T>(result, channel));
+            return withAccessRevokedHandling(deviceId, async () => unwrapInvoke<T>(result, requestChannel));
           }
         }
         // File cleanup is best effort over the existing link, as on Desktop: a late
         // file answer must not reopen the link just to dispose its allocation.
-        if (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close') {
+        if (requestChannel === FILE_PEER_CHANNEL && (requestArgs[0] as { action?: unknown } | null)?.action === 'close') {
           if (client.needsLinkRecovery(deviceId)) {
             throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
           }
         } else {
-          await recoverLinkBeforeSend(client, deviceId, preSend);
+          await recoverLinkBeforeSend(client, deviceId, check);
         }
-        return sendInvokeWithAccessHandling<T>(client, deviceId, channel, args, { preSend, background: opts?.background, noResultCache: opts?.noResultCache });
+        return sendInvokeWithAccessHandling<T>(client, deviceId, requestChannel, requestArgs, {
+          preSend: check, background: opts?.background, noResultCache: opts?.noResultCache,
+        });
       },
       opts?.legacyHistoryConfirmation,
     );
+    const deletionId = remoteSessionDeleteTarget(channel, args);
+    if (deletionId && !isScopedPeer(deviceId)) {
+      const owner = getMobileAuthOwner();
+      const closeEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
+      const revocation = revokedDevicesStore.getRevocationToken(deviceId);
+      const assertCurrent = () => {
+        preSend();
+        if (!isMobileAuthOwnerCurrent(owner) || clientRef.current !== client ||
+            (userCloseEpochsRef.current.get(deviceId) ?? 0) !== closeEpoch) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'Remote task link changed');
+        }
+        if (revokedDevicesStore.has(deviceId) || revokedDevicesStore.getRevocationToken(deviceId) !== revocation) {
+          throw new DeviceLinkError('ACCESS_REVOKED', 'Remote control authorization changed');
+        }
+      };
+      return await confirmRemoteSessionDeletion(deletionId, {
+        write: () => send(channel, args, assertCurrent),
+        readStatus: () => send(SESSION_DELETE_STATUS_CHANNEL, [deletionId], assertCurrent),
+        assertCurrent,
+      }) as T;
+    }
     const result = isLowPriorityRead(channel)
       // A caller's own preSend can cancel only its own read, so it must not share one.
       ? await lowPriorityReadGateFor(client).run(
@@ -3250,7 +3284,7 @@ function scheduleUnavailableDeviceMirrorWipe(
 }
 
 function isDeviceLinkTopic(topic: string): boolean {
-  return topic === 'sessions' || topic.startsWith('session:');
+  return topic === 'sessions' || topic.startsWith('session:') || isBotGroupViewTopic(topic);
 }
 
 function mobileDeviceName(): string {

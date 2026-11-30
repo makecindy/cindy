@@ -4,6 +4,8 @@ import { useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
+import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -1152,6 +1154,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     sessionEntry?: string;
     notificationResponse?: string;
     resourceKind?: string;
+    resourceHistorySessionId?: string;
     resourceCollectionId?: string;
     resourceId?: string;
     deviceId?: string;
@@ -2268,6 +2271,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     (targetDeviceId: string) => createMobileMakerTransport({ deviceId: targetDeviceId, invoke }),
     [invoke],
   );
+  const collabAvailable = !isSharedTaskPeer(deviceId) && readRouteParam(params.resourceHistorySessionId) !== sessionId;
   const collab = useSessionOrcaCollab({
     maker,
     executionMakerForDevice,
@@ -2279,7 +2283,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     connectionEpoch,
     getProviders: () => collabProvidersRef.current,
     // 插件引擎任务同样可以作为协同 Lead（对齐 Desktop PR #13001；旧被控端报错由 describeOrcaError 兜底）。
-    enabled: !isSharedTaskPeer(deviceId) && !sessionManagedByHost,
+    enabled: collabAvailable && !sessionManagedByHost,
+    browseCompanionTeam: collabAvailable && sessionManagedByHost,
     sheetView: contextSheetView === 'collab' || contextSheetView === 'collab-create' ? contextSheetView : null,
     sheetOpen: contextSheetOpen,
     setSheetView: setContextSheetView,
@@ -3753,11 +3758,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     if (!sessionManagedByHost) return;
     setSettingsOpen(false);
-    if (contextSheetView !== 'main') {
+    if (contextSheetView !== 'main' && !(contextSheetView === 'collab' && collab.isLead)) {
       setContextSheetView('main');
       setContextSheetOpen(false);
     }
-  }, [contextSheetView, sessionManagedByHost]);
+  }, [collab.isLead, contextSheetView, sessionManagedByHost]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -8028,7 +8033,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     setStopPending(true);
-    void runQueueAction(() => maker.input.stop(sessionId, stopOptionsForProjection(inputProjection)))
+    void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
   };
 
@@ -10574,6 +10579,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
     const leavesDetailScreen = patch.status === 'deleted';
+    const deletionCurrent = leavesDetailScreen ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
+    if (!deletionCurrent()) return;
     const deleteTarget = leavesDetailScreen
       ? session.sideChatPromoted ? 'task' : session.source === 'side-chat' ? 'side-chat' : undefined
       : undefined;
@@ -10593,7 +10600,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       try {
         const updated = await withNewSessionCreationRemoval(sessionId, rpcDeviceId, patch.status,
           () => sessionMetaWriteQueue.enqueue(sessionId, fields, () => retryPatchWhileLatest(
-          write.isLatest,
+          () => write.isLatest() && deletionCurrent(),
           // preSend:重连等待(最长 1.5s)之后、真正出网之前再查一次让位——本页同
           // 字段连续两次操作时,前笔在等待中被取代不得再发出(review P2)。
           (assertStillLatest) => patchSessionWithDeleteTarget(patch, deleteTarget, body => invoke<RemoteSession>(
@@ -10602,9 +10609,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             [sessionId, body],
             { preSend: assertStillLatest },
           )),
-          deleteTarget ? 1 : undefined,
-        )), write.isLatest);
-        if (updated && write.isLatest()) {
+          patch.status === 'deleted' ? 1 : undefined,
+        )), () => write.isLatest() && deletionCurrent());
+        if (updated && write.isLatest() && deletionCurrent()) {
           // 字段级对账 + updatedAt 单调下限(同首页):整对象覆盖会冲掉其它字段
           // 上并发写的乐观值。
           const currentUpdatedAt = remoteSessionStore.getSessions()
@@ -10616,13 +10623,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           );
           // 与首页成功分支同口径(review P1):在途期间被遮的同字段外部更新可能晚于
           // 本机写落库——回包是旧值,命中遮蔽留痕即 reseed 收敛。
-          if (sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
+          if (sessionPendingWrites.consumeMaskedPush(sessionId, fields) && patch.status !== 'deleted') {
             remoteSessionStore.requestReseed(shardId);
           }
         }
       } catch (err) {
+        if (!deletionCurrent()) return;
         if (write.isLatest()) {
-          if (fields.includes('status') && isExplicitRemoteNotFoundError(err)) {
+          if (fields.includes('status') && patch.status !== 'deleted' && isExplicitRemoteNotFoundError(err)) {
             // A cached mobile row can outlive its desktop session. An exact
             // NOT_FOUND proves that the remote row is gone, so retire the
             // local mirror instead of restoring a row that can never sync.
@@ -10654,9 +10662,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         // 无论是否最新写都 reseed:回滚可能吞并行结果 / 被遮的外部值 / 被让位前笔
         // 污染的快照值(与首页失败分支同口径);离线时 reseed 失败无害。
-        remoteSessionStore.requestReseed(shardId);
-        // 与首页同款人话文案(review P2):不把 [NOT_CONNECTED] 原始错误码怼给用户。
-        Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
+        if (patch.status === 'deleted' && isRemoteSessionDeletionUnknown(err)) {
+          Alert.alert(t('session.screen.deleteUnconfirmed'));
+        } else {
+          remoteSessionStore.requestReseed(shardId);
+          Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
+        }
       } finally {
         releasePending();
       }
@@ -11522,6 +11533,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             </>
           ) : contextSheetView === 'collab' && collab.isLead ? (
             <OrcaTeamPanelView
+              readOnly={!collab.eligible}
               busy={collab.busy}
               deviceId={deviceId}
               error={collab.error ?? collab.team.error}
@@ -11549,6 +11561,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onAgentChange={collab.workerForm.changeAgent}
               onChange={collab.workerForm.patch}
               onPermissionChange={(mode) => void collab.workerForm.changePermission(mode)}
+              permissionPreference={collab.workerForm.permissionPreference}
+              onRestoreDefaultPermission={() => void collab.workerForm.restoreDefaultPermission()}
               onRemoveRole={collab.workerForm.removeRole}
               onSelectRole={collab.workerForm.selectRole}
               roles={collab.workerForm.roles}
@@ -12314,7 +12328,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 </Pressable>
               ) : null}
               {/* 协同状态条:Lead 显示 Worker 概况并打开协同面板;Worker 回到所属 Lead。 */}
-              {!companionChat && !shareSelectionActive
+              {!shareSelectionActive
                 && (collab.isLead || (collab.isWorker && collab.workerLeadSessionId)) ? (
                 <Pressable
                   accessibilityRole="button"

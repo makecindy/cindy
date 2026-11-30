@@ -1053,6 +1053,29 @@ it('loads official hook logic without its desktop assembly', async () => {
 }, 60_000);
 
 /**
+ * Personal IM transports share the Host's IM boundary. If profile release moves
+ * worktree reconciliation back into releaseDesktopHold, a write failure skips
+ * IM resume (and other release callbacks). The smallest failure is that single
+ * moved call; this guard complements the profile release integration test.
+ * Tier: source contract for the main.ts composition root.
+ */
+it('keeps Host IM pause and resume wired outside worktree reconciliation', async () => {
+  const main = read(path.join(hostSrc, 'main.ts'));
+  const monitor = between(main, 'async function startProfileCoexistence(', '\nconst eventHub = createEventHub();');
+  const release = between(main, 'async releaseDesktopHold() {', '\n      },');
+  expect(release).toContain('await telegramPausing;');
+  expect(release).toContain('inputQueue.releaseDesktopHold()');
+  expect(release).not.toContain('reconcileForCurrentOwner');
+  expect(monitor).toContain('reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner()');
+  expect(monitor).toContain('telegram?.start();');
+  expect(main).toContain('await attempt(() => telegram?.close());');
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/im/feishu/adapterCore.ts');
+  expect(graph).toContain('apps/desktop/src/main/im/discord/adapterCore.ts');
+  expect(graph.filter(file => /\/im\/(?:feishu|discord)\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
+
+/**
  * Rule: a shared module may keep a port in a module variable that the desktop fills once at startup
  * (setX(impl)). Unlike a factory port it fails nothing when unbound: the module falls back to null, a
  * no-op, an empty table or a refusal, so a port the Host never binds goes unnoticed (甲 5 found

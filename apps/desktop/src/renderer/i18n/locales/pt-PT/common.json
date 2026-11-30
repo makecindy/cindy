@@ -1372,6 +1372,7 @@
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -5000,7 +5001,7 @@
       "clearAria": "Desassociar bot de mensagens instantâneas",
       "clearConfirm": {
         "title": "Desassociar bot de mensagens instantâneas?",
-        "description": "A desassociação fechará a ligação WebSocket e removerá o App ID / App Secret / openId do proprietário guardados localmente. Para voltar a ativar, terá de recriar ou reintroduzir as credenciais.",
+        "description": "Ao desvincular, a ligação é terminada e as credenciais locais e a associação ao proprietário são eliminadas. Pode voltar a autorizar com um código QR ou uma ligação.",
         "confirm": "Desassociar",
         "cancel": "Cancelar"
       },
@@ -5015,7 +5016,19 @@
         "hint": "Envia uma mensagem privada através do bot Feishu ou Lark associado; apenas quando a janela não está em foco.",
         "disabledHint": "Configure primeiro o bot e envie-lhe uma mensagem privada para concluir a associação."
       },
-      "bind": "Associar"
+      "bind": "Associar",
+      "qr": {
+        "description": "Leia o código com o Feishu ou Lark, ou abra a ligação de autorização. Confirme para ligar o bot automaticamente.",
+        "qrAlt": "Código QR de autorização do Feishu / Lark",
+        "expiresIn": "O código QR expira em {{seconds}} segundos",
+        "openLink": "Abrir ligação de autorização",
+        "cancel": "Cancelar autorização",
+        "begin": "Autorizar bot",
+        "retry": "Autorizar novamente",
+        "connecting": "A ligar o bot…",
+        "cardActionHint": "Um bot criado por código QR apenas subscreve eventos de mensagem. Adiciona o evento de ação de cartão na plataforma aberta para usar os botões.",
+        "cardActionHintAction": "Abrir a plataforma aberta ↗"
+      }
     },
     "wechatBot": {
       "title": "WeChat pessoal",
@@ -10306,6 +10319,7 @@
         "storage": "Verificar o espaço em disco e as permissões",
         "identity": "A identidade do diretório precisa de revisão",
         "conflict": "Conflitos de fusão por resolver",
+        "submodule": "Contém submódulos do Git inicializados",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Em fila"
       },
@@ -13445,12 +13459,26 @@
       "resumeToMove": "Retome {{name}} antes de o transferir para outro computador",
       "transferBusy": "{{name}} ainda está a preparar uma resposta. Mova-o quando a resposta terminar",
       "targetUnavailable": "“{{device}}” não está disponível. Tem de estar online com o controlo remoto ativado",
-      "targetOutdated": "«{{device}}» tem uma versão antiga do Cindy que ainda não consegue executar {{name}}. Atualize primeiro o Cindy nesse computador",
-      "skillTargetOutdated": "Uma Skill de {{name}} tem um corpo de texto superior a 64 KB que a versão antiga do Cindy em «{{device}}» não consegue receber. Atualize o Cindy nesse computador antes de mover o seu amigo. O amigo permanece no computador original",
-      "skillTargetOutdated_skill": "A versão antiga do Cindy em «{{device}}» não consegue receber a Skill «{{slug}}». O texto tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua no computador original. Atualize o Cindy no computador de destino e tente novamente.",
-      "targetOutdatedItem": "Mover para «{{device}}» · Cindy antigo",
-      "targetOutdatedMeta": "Cindy antigo",
-      "olderTargetNote": "«{{device}}» tem uma versão antiga do Cindy, por isso {{name}} funcionará aí como antes: o histórico da conversa continua sincronizado, mas as regras e automatizações do projeto não se aplicam aí.",
+      "projectMoveRefused": "«{{device}}» ainda não pode receber {{name}}. Escolha outro computador.",
+      "skillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
+      "skillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
+      "projectUnavailableItem": "Mover para «{{device}}» · funcionalidades de projeto limitadas",
+      "projectUnavailableMeta": "Funcionalidades de projeto limitadas",
+      "projectUnavailableNote": "O histórico da conversa continua sincronizado. As regras e automatizações do projeto não se aplicam em «{{device}}».",
+      "projectDesktopNotificationUnavailable": "As automatizações do projeto são executadas normalmente. A nuvem não envia notificações de ambiente de trabalho. As definições originais são aplicadas ao regressar a um computador com interface gráfica.",
+      "projectSchedules": {
+        "title": "Automatizações do projeto",
+        "skipped": "Agendamentos indisponíveis neste dispositivo ({{count}})",
+        "configuration": "Não foi possível ler as definições ou estas usam funcionalidades indisponíveis neste dispositivo.",
+        "empty": "Não existem agendamentos do projeto disponíveis neste dispositivo.",
+        "more": "São apresentados apenas os primeiros 20 agendamentos."
+      },
+      "targetOutdatedItem": "Mover para «{{device}}» · versão anterior do Cindy",
+      "targetOutdatedMeta": "Versão anterior do Cindy",
+      "olderTargetNote": "O histórico da conversa continua sincronizado. As regras e automatizações do projeto ficam disponíveis quando atualizar o Cindy em «{{device}}».",
+      "targetOutdated": "«{{device}}» ainda não pode receber {{name}}. Atualize o Cindy nesse computador ou escolha outro.",
+      "desktopSkillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
+      "desktopSkillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
       "shadowTitle": "Este amigo é agora executado em “{{device}}”",
       "shadowHint": "A conversa aqui é só de leitura.",
       "openOnHome": "Abrir em “{{device}}”",
@@ -13706,7 +13734,8 @@
           "label": "Como ligar",
           "existing": "Usar o bot já configurado no Cindy",
           "manual": "Introduzir novas credenciais",
-          "moveNote": "O bot sai de Definições → Bots de mensagens instantâneas, que ficará vazio. As conversas continuam com {{name}}."
+          "moveNote": "O bot sai de Definições → Bots de mensagens instantâneas, que ficará vazio. As conversas continuam com {{name}}.",
+          "manualFeishu": "Criar um novo bot por código QR"
         },
         "imessage": {
           "serverUrlLabel": "Servidor BlueBubbles",
@@ -16044,6 +16073,9 @@
       "carryConfirm": "Mudar com as alterações",
       "stashConfirm": "Guardar e mudar",
       "startWorktree": "Começar com worktree",
+      "remoteAutoWorktreeSub": "Inicia um novo worktree a partir do código mais recente",
+      "autoWorktreeEnabled": "Worktree ativado — a iniciar a partir de {{branch}}",
+      "autoWorktreeSaveFailed": "Não foi possível guardar as definições do worktree",
       "showFiles": "Ver",
       "hideFiles": "Recolher",
       "running": "Em execução",
@@ -18312,6 +18344,7 @@
       "pinFailed": "Falha na operação",
       "muteNotificationsFailed": "Falha ao atualizar as definições de notificações",
       "deleteFailed": "Falha ao eliminar. Tente novamente.",
+      "deleteUnconfirmed": "A eliminação ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
       "archiveFailed": "Falha ao arquivar. Tente novamente.",
       "unarchiveFailed": "Falha ao restaurar. Tente novamente.",
       "archiveBlocked": {
@@ -18678,6 +18711,7 @@
           "automationMultiDesc": "Afetadas: {{names}}.",
           "worktreeRecycleSingleTitle": "Limpeza do worktree «{{name}}» em pausa",
           "worktreeRecycleConflictDesc": "Conflitos de fusão do Git por resolver interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
+          "worktreeRecycleSubmoduleDesc": "Submódulos do Git inicializados interromperam a limpeza automática. Remova-os ou mantenha o diretório.",
           "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
           "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
           "worktreeRecycleIntegrityDesc": "A verificação da cópia de segurança falhou; o diretório foi mantido intacto.",
@@ -21384,6 +21418,9 @@
     "errors": {
       "piStartupCloudFile": "Um ficheiro de instruções disponível apenas na nuvem pode estar a atrasar o arranque do Pi: {{path}}. Descarrega este ficheiro no Finder, espera até estar disponível localmente e tenta novamente. O tempo limite excedido pode ter outra causa.",
       "remoteEngineMissing": "O computador remoto não tem nenhum motor disponível. Instala um motor nesse computador, reinicia a Cindy e tenta novamente.",
+      "remoteEngineMissingOnDevice": "Não há nenhum motor disponível em {{deviceName}}. Instala um motor nesse computador, reinicia a {{appName}} e tenta novamente.",
+      "remotePiSelectionInvalid": "A versão selecionada do Pi não está disponível no computador remoto. Restaura uma versão funcional do Pi nesse computador. Na aplicação para computador, usa Definições → Acerca de → Gerir versão do Pi. Reinicia {{appName}} e tenta novamente.",
+      "remotePiSelectionInvalidOnDevice": "A versão selecionada do Pi não está disponível em {{deviceName}}. Restaura uma versão funcional do Pi nesse computador. Na aplicação para computador, usa Definições → Acerca de → Gerir versão do Pi. Reinicia {{appName}} e tenta novamente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não suporta esta ação.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada noutro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não suporta notificações no ambiente de trabalho",
@@ -21423,7 +21460,8 @@
       "toolUseLoopDetectedWithCount": "O modelo continuou a repetir chamadas de ferramenta inválidas, pelo que o Cindy interrompeu este turno após {{count}} falhas para evitar um ciclo infinito. Envie uma nova mensagem para continuar.",
       "toolUseLoopDetectedConsecutiveWithCount": "O modelo repetiu a mesma chamada de ferramenta {{count}} vezes, pelo que o Cindy interrompeu este turno para evitar um ciclo infinito. Envie uma nova mensagem para continuar.",
       "toolUseLoopDetectedPingPongWithCount": "O modelo continuou a alternar entre chamadas de ferramenta, pelo que o Cindy interrompeu este turno após detetar {{count}} chamadas no ciclo. Envie uma nova mensagem para continuar.",
-      "toolUseLoopDetectedRotationWithCount": "O modelo continuou a percorrer chamadas de ferramenta em ciclo, pelo que o Cindy interrompeu este turno após detetar {{count}} chamadas no ciclo. Envie uma nova mensagem para continuar."
+      "toolUseLoopDetectedRotationWithCount": "O modelo continuou a percorrer chamadas de ferramenta em ciclo, pelo que o Cindy interrompeu este turno após detetar {{count}} chamadas no ciclo. Envie uma nova mensagem para continuar.",
+      "credentialSaveFailed": "Não foi possível guardar as credenciais do bot. Tente novamente."
     },
     "validation": {
       "feishuFieldsRequired": "App ID e App Secret são ambos obrigatórios",
@@ -21512,6 +21550,10 @@
       "customRolePredefinedError": "O nome de função personalizado não pode usar um nome de função predefinido",
       "agentLabel": "Agent",
       "permissionLabel": "Modo de permissões",
+      "permissionRestoreDefault": "Repor permissão predefinida ({{mode}})",
+      "permissionFollowingDefault": "Permissão predefinida ({{mode}})",
+      "permissionRestoreFailed": "Não foi possível repor a permissão predefinida do Worker. Volta a abrir o formulário do Worker e tenta novamente",
+      "permissionRestoreWindowUnavailable": "Não foi possível repor a permissão predefinida do Worker. Abre a janela principal do Cindy no computador da tarefa e tenta novamente",
       "noAvailableModels": "Nenhum modelo {{agent}} disponível. Verifique a ligação ao fornecedor e as credenciais nas Definições.",
       "savedModelUnavailable": "O modelo guardado ou a sua origem não está disponível.",
       "pluginEngineNoWorktree": "Os Workers com motor de plugin não podem usar um worktree. Desative a opção de worktree para criar este Worker.",
@@ -23511,6 +23553,14 @@
     "actionFailed": "Não foi possível concluir a ação do plugin. Tente novamente."
   },
   "mcpApps": {
+    "sessionDisabled": "O plug-in desta tarefa está desativado.",
+    "sessionUninstalled": "O plug-in desta tarefa foi desinstalado.",
+    "sessionPluginDetails": "Gerir plug-in",
+    "sessionSource": "Origem da tarefa",
+    "sessionSource_all": "Todas as tarefas",
+    "sessionSource_ordinary": "Tarefas comuns",
+    "sessionSource_plugins": "Tarefas de plug-ins",
+    "sessionOffline": "O computador que fornece esta página está offline.",
     "composerDragFailed": "Não foi possível adicionar o anexo. Arraste-o novamente ou selecione «Adicionar à caixa de texto».",
     "composerAttachmentFormat": "Utilize uma imagem, um PDF ou um ficheiro de texto simples até 64 MiB.",
     "composerAttachmentBusy": "Aguarde um momento antes de adicionar outro anexo.",

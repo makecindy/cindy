@@ -1341,6 +1341,7 @@
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -4901,7 +4902,7 @@
       "clearAria": "解綁 IM 機器人",
       "clearConfirm": {
         "title": "解綁 IM 機器人？",
-        "description": "解綁後將斷開 WebSocket 連線，並刪除本機儲存的 App ID / App Secret / 主人 openId。如需重新使用，需要重新建立或重新填寫憑證。",
+        "description": "解除連結後將中斷連線，並刪除本機儲存的機器人憑證及主人連結。之後可重新掃碼或開啟連結授權。",
         "confirm": "解綁",
         "cancel": "取消"
       },
@@ -4916,7 +4917,19 @@
         "hint": "透過已繫結的飛書或 Lark 機器人私訊你一則訊息；僅在視窗失焦時傳送。",
         "disabledHint": "需要先設定 Bot 並傳送一則訊息給它，以完成繫結。"
       },
-      "bind": "繫結"
+      "bind": "繫結",
+      "qr": {
+        "description": "使用飛書或 Lark 掃碼，或開啟授權連結，確認後自動連結機器人。",
+        "qrAlt": "飛書 / Lark 授權 QR Code",
+        "expiresIn": "QR Code 將於 {{seconds}} 秒後到期",
+        "openLink": "開啟授權連結",
+        "cancel": "取消授權",
+        "begin": "開始授權",
+        "retry": "重新授權",
+        "connecting": "正在連線機器人…",
+        "cardActionHint": "掃碼建立的機器人預設只訂閱訊息事件，卡片按鈕需要另外在開放平台新增事件訂閱",
+        "cardActionHintAction": "開啟開放平台 ↗"
+      }
     },
     "wechatBot": {
       "title": "個人微信",
@@ -10184,6 +10197,7 @@
         "storage": "請檢查磁碟空間和權限",
         "identity": "目錄身分需要檢查",
         "conflict": "存在未解決的合併衝突",
+        "submodule": "包含已初始化的 Git 子模組",
         "failed": "回收未能完成",
         "pending": "已排入佇列"
       },
@@ -13285,12 +13299,26 @@
       "resumeToMove": "先恢復 {{name}}，再換到另一台電腦",
       "transferBusy": "{{name}} 還在回覆，等這一輪結束再換電腦",
       "targetUnavailable": "「{{device}}」現在無法使用，它需要上線並開啟遠端控制",
-      "targetOutdated": "「{{device}}」上的 Cindy 版本較舊，還不能執行「{{name}}」，請先在那台電腦上更新 Cindy",
-      "skillTargetOutdated": "「{{name}}」有技能正文超過 64 KB，「{{device}}」上的舊版 Cindy 無法接收。請先更新那台電腦上的 Cindy，再更換主力電腦。夥伴仍留在原電腦",
-      "skillTargetOutdated_skill": "「{{device}}」上的舊版 Cindy 無法接收技能「{{slug}}」（正文 {{bodyBytes, number}} 位元組，超過 64 KB）。「{{name}}」仍在原電腦上執行。請在目標電腦上更新 Cindy，再更換主力電腦。",
+      "projectMoveRefused": "「{{device}}」暫不支援接收「{{name}}」。請選擇另一台電腦。",
+      "skillTargetOutdated": "「{{device}}」無法接收正文超過 64 KB 的技能。「{{name}}」仍在原電腦上執行。請選擇另一台電腦。",
+      "skillTargetOutdated_skill": "「{{device}}」無法接收技能「{{slug}}」，正文為 {{bodyBytes, number}} 位元組，超過 64 KB。「{{name}}」仍在原電腦上執行。請選擇另一台電腦。",
+      "projectUnavailableItem": "換到「{{device}}」· 專案功能受限",
+      "projectUnavailableMeta": "專案功能受限",
+      "projectUnavailableNote": "對話記錄照常同步。專案規則和自動化暫時不會在「{{device}}」上生效。",
+      "projectDesktopNotificationUnavailable": "專案自動化照常執行。雲端不會傳送桌面系統通知，交回桌面後仍會沿用原本的設定。",
+      "projectSchedules": {
+        "title": "專案自動化",
+        "skipped": "這台裝置暫不支援 {{count}} 個排程。",
+        "configuration": "無法讀取排程設定，或設定包含這台裝置暫不支援的功能。",
+        "empty": "這台裝置目前沒有可執行的專案排程。",
+        "more": "僅顯示前 20 個排程。"
+      },
       "targetOutdatedItem": "換到「{{device}}」· 舊版 Cindy",
       "targetOutdatedMeta": "舊版 Cindy",
-      "olderTargetNote": "「{{device}}」上是舊版 Cindy，{{name}} 在那裡按舊方式執行：對話記錄照常同步，專案規則和自動化在那裡不生效。",
+      "olderTargetNote": "對話記錄照常同步。更新「{{device}}」上的 Cindy 後，專案規則和自動化才會生效。",
+      "targetOutdated": "「{{device}}」暫不支援接收「{{name}}」。請先更新那台電腦上的 Cindy，或選擇另一台電腦。",
+      "desktopSkillTargetOutdated": "「{{device}}」無法接收正文超過 64 KB 的技能。「{{name}}」仍在原電腦上執行。請先更新那台電腦上的 Cindy，或選擇另一台電腦。",
+      "desktopSkillTargetOutdated_skill": "「{{device}}」無法接收技能「{{slug}}」，正文為 {{bodyBytes, number}} 位元組，超過 64 KB。「{{name}}」仍在原電腦上執行。請先更新那台電腦上的 Cindy，或選擇另一台電腦。",
       "shadowTitle": "這個夥伴已在「{{device}}」上執行",
       "shadowHint": "這裡的對話只能檢視。",
       "openOnHome": "開啟「{{device}}」上的夥伴",
@@ -13535,7 +13563,8 @@
           "label": "連線方式",
           "existing": "使用已在 Cindy 設定的機器人",
           "manual": "填寫新的憑證",
-          "moveNote": "這個機器人會從 設定 → IM 機器人 移過來，那裡將變為空；原本的私訊和群組改由 {{name}} 接著回覆。"
+          "moveNote": "這個機器人會從 設定 → IM 機器人 移過來，那裡將變為空；原本的私訊和群組改由 {{name}} 接著回覆。",
+          "manualFeishu": "掃碼建立新機器人"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles 伺服器",
@@ -15840,6 +15869,9 @@
       "carryConfirm": "帶著變更切換",
       "stashConfirm": "儲存後切換",
       "startWorktree": "用 worktree 開始",
+      "remoteAutoWorktreeSub": "將在新 worktree 中基於最新程式碼開始",
+      "autoWorktreeEnabled": "已開啟 worktree，將基於 {{branch}} 開始",
+      "autoWorktreeSaveFailed": "未能儲存 worktree 設定",
       "showFiles": "查看",
       "hideFiles": "收起",
       "running": "執行中",
@@ -18054,6 +18086,7 @@
       "pinFailed": "操作失敗",
       "muteNotificationsFailed": "設定訊息免打擾失敗",
       "deleteFailed": "刪除失敗，請重試",
+      "deleteUnconfirmed": "暫未確認刪除，請稍後重新整理任務列表查看",
       "archiveFailed": "歸檔失敗，請重試",
       "unarchiveFailed": "恢復失敗，請重試",
       "archiveBlocked": {
@@ -18400,6 +18433,7 @@
           "automationMultiDesc": "涉及：{{names}}。",
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暫停",
           "worktreeRecycleConflictDesc": "存在未解決的 Git 合併衝突，已暫停自動回收。請解決衝突或選擇保留目錄。",
+          "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模組，已暫停自動回收。請手動清理或選擇保留目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需要確認，已暫停自動回收。",
           "worktreeRecycleStorageDesc": "磁碟空間或權限不足，已暫停自動回收。",
           "worktreeRecycleIntegrityDesc": "備份驗證失敗，已保留原目錄等待處理。",
@@ -21083,6 +21117,9 @@
     "errors": {
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "遠端電腦沒有可用的引擎。請在那台電腦上安裝引擎並重新啟動 Cindy 後再試一次。",
+      "remoteEngineMissingOnDevice": "「{{deviceName}}」沒有可用的引擎。請在那台電腦上安裝引擎，重新啟動 {{appName}} 後再試。",
+      "remotePiSelectionInvalid": "遠端電腦上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。",
       "remoteCapabilityUnavailable": "目前伺服器或電腦尚不支援此操作。",
       "scheduleRemoteAgentLocationUnsupported": "這台裝置暫不支援在其他裝置上執行排程任務的 Agent",
       "scheduleDesktopNotificationUnsupported": "這台裝置暫不支援桌面通知",
@@ -21122,7 +21159,8 @@
       "toolUseLoopDetectedWithCount": "模型連續觸發無效的工具呼叫，Cindy 已在 {{count}} 次失敗後停止本輪，以避免無限迴圈。可以傳送新訊息繼續。",
       "toolUseLoopDetectedConsecutiveWithCount": "模型重複呼叫同一個工具 {{count}} 次，Cindy 已停止本輪以避免無限迴圈。可以傳送新訊息繼續。",
       "toolUseLoopDetectedPingPongWithCount": "模型在多個工具呼叫之間來回循環，Cindy 偵測到本輪已有 {{count}} 次呼叫後停止了本輪。可以傳送新訊息繼續。",
-      "toolUseLoopDetectedRotationWithCount": "模型持續輪轉呼叫多個工具，Cindy 偵測到本輪已有 {{count}} 次呼叫後停止了本輪。可以傳送新訊息繼續。"
+      "toolUseLoopDetectedRotationWithCount": "模型持續輪轉呼叫多個工具，Cindy 偵測到本輪已有 {{count}} 次呼叫後停止了本輪。可以傳送新訊息繼續。",
+      "credentialSaveFailed": "未能儲存機器人憑證，請重試"
     },
     "validation": {
       "feishuFieldsRequired": "App ID 和 App Secret 都需要填寫",
@@ -21211,6 +21249,10 @@
       "customRolePredefinedError": "自訂角色名不能使用預設角色名",
       "agentLabel": "Agent",
       "permissionLabel": "權限模式",
+      "permissionRestoreDefault": "恢復為跟隨預設（{{mode}}）",
+      "permissionFollowingDefault": "跟隨預設（{{mode}}）",
+      "permissionRestoreFailed": "未能恢復 Worker 預設權限，請重新開啟 Worker 表單後再試",
+      "permissionRestoreWindowUnavailable": "未能恢復 Worker 預設權限，請在任務所在的電腦上開啟 Cindy 主視窗後再試",
       "noAvailableModels": "沒有可用的 {{agent}} 模型，請在設定中檢查供應商連線和憑證。",
       "savedModelUnavailable": "上次選擇的模型或來源目前無法使用。",
       "pluginEngineNoWorktree": "插件引擎 Worker 不能使用 worktree，取消勾選 worktree 後再建立。",
@@ -23183,6 +23225,14 @@
     "actionFailed": "此插件操作未完成。請重試。"
   },
   "mcpApps": {
+    "sessionDisabled": "此任務所屬的插件已停用。",
+    "sessionUninstalled": "此任務所屬的插件已解除安裝。",
+    "sessionPluginDetails": "管理插件",
+    "sessionSource": "任務來源",
+    "sessionSource_all": "所有任務",
+    "sessionSource_ordinary": "一般任務",
+    "sessionSource_plugins": "插件任務",
+    "sessionOffline": "提供此頁面的電腦目前離線。",
     "composerDragFailed": "未能加入附件，請重新拖曳或點選「加到輸入框」。",
     "composerAttachmentFormat": "支援圖片、PDF 與純文字，單件最多 64 MiB。",
     "composerAttachmentBusy": "請稍後再加入附件。",

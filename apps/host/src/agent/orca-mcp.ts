@@ -125,7 +125,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
         if (await orca.remoteWorkers.isRemoteWorker(found.sessionId))
           return { ok: false as const, errorCode: 'REMOTE_WORKER_NOT_SUPPORTED' as const,
             message: 'This Worker runs on another computer; change its model on that computer.' };
-        await orca.assertLocalExecution(found.sessionId, row);
+        await orca.assertOrcaTaskExecution(found.sessionId, row);
         if (row.agentKind === 'acp') return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const,
           message: "Change the plugin engine's model in the Worker's own task" };
         orca.assertWorkerOptions(patch);

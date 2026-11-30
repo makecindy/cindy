@@ -24,12 +24,13 @@
  * 不接受 URL、不直接打开系统设置/请求 OS 授权、不修改开关;系统权限按钮仅本机可信
  * Renderer 可调用。它由业务 dispatch 拦截,绝不放行通用 UI / shell IPC。
  */
+import { SESSION_DELETE_STATUS_CHANNEL } from './sessionDeletion.js';
 import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
+import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
@@ -339,6 +340,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 无本机 UI 副作用)。老被控端无此 handler → 控制端收 CHANNEL_NOT_ALLOWED → 只显示内置角色、不记忆。
   'maker:worker-roles:get',
   'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   // device-link 草稿「每个模型 effort/fast」写穿(控制端 → 被控端):控制端在远程项目草稿里改
   // 选中 / 非选中模型的 effort/fast 时通知被控端,被控端调它原来的本地 setter(setEffortForModel /
   // setFastModeForModel)写真实草稿;被控端 newMakerDraft 变更自动经既有 maker:sync-new-maker-draft
@@ -393,6 +395,8 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'local-db:sessions:list',
   'local-db:task-tags:execute',
   'local-db:sessions:get',
+  // Only authorized same-account controllers can check a committed deletion.
+  SESSION_DELETE_STATUS_CHANNEL,
   // Bounded metadata reconciliation. Old hosts reject this; controllers fall back to GET.
   'local-db:sessions:get-many',
   // Read-only indexed task search for the remote Composer @ palette and the
@@ -899,6 +903,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   // Device-level runtime Agent roster changes; controllers refresh their local availability cache.
   'maker:agents:changed',
   'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   // Host-owned resource provider 的通用失效通知；payload 只含 collection/ref/revision。
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   'maker:status-changed',
@@ -1073,6 +1078,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // 不吃满超时),不会误伤首拉重试。
   'local-db:sessions:list': 12_000,
   'local-db:sessions:get': 12_000,
+  [SESSION_DELETE_STATUS_CHANNEL]: 12_000,
   'local-db:sessions:get-many': 12_000,
 };
 

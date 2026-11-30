@@ -350,7 +350,7 @@ export interface AutoReviewRequest {
   verifiedOrcaWorkerRoute?: {
     executionDeviceConfirmed: true;
     modelSourceConfirmed: true;
-    /** Local fence for the decision cache and the post-review scope check. */
+    /** Part of the withAutoReviewContext fingerprint rechecked after the model returns. */
     revision: string;
   };
   /** Host-resolved plugin delegation, distinct from user-authored intent. */

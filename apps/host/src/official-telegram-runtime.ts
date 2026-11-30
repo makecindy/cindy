@@ -56,9 +56,9 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
 }
 
 export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntimePorts) {
-  const localLog = createLogger('host:official-telegram-dispatch');
+  const localLog = createLogger('host:official-hook-dispatch');
   // The relay receives protocol outcomes. Channel text and credentials stay out of diagnostics.
-  const log = { info() {}, warn() { localLog.warn('Official Telegram dispatch operation failed'); } };
+  const log = { info() {}, warn() { localLog.warn('Official hook dispatch operation failed'); } };
   const assertCurrent = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
     ports.assertWritable();
@@ -89,8 +89,11 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
     listAgentModels: listHookAgentModels,
     assemble: store => {
       const currentStore = () => {
-        try { assertCurrent(); return store.get().telegramEnabled ? store : null; }
-        catch { return null; }
+        try {
+          assertCurrent();
+          const config = store.get();
+          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled ? store : null;
+        } catch { return null; }
       };
       const workspaceSync = createProjectWorkspaceSync({
         getStore: currentStore,
@@ -106,11 +109,20 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
         dispatcher: createHookDispatcher({
           getConnection: id => {
-            if (!ports.isCurrent() || !id.endsWith(':telegram')) return null;
+            if (!ports.isCurrent()) return null;
             const config = store.get();
+            let channel: { name: string; url: string; enabled: boolean };
+            if (id.endsWith(':discord')) {
+              channel = { name: 'Discord', url: ports.getDiscordUrl?.() ?? '', enabled: config.discordEnabled };
+            } else if (id.endsWith(':feishu')) {
+              channel = { name: 'Feishu', url: ports.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
+            } else if (id.endsWith(':telegram')) {
+              channel = { name: 'Telegram', url: ports.getTelegramUrl(), enabled: config.telegramEnabled };
+            } else {
+              return null;
+            }
             return {
-              id, name: `${BRAND_NAME} Telegram`, url: ports.getTelegramUrl(),
-              enabled: config.telegramEnabled,
+              id, ...channel, name: `${BRAND_NAME} ${channel.name}`,
               workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
               retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
                 name => !Object.hasOwn(config.workspaces, name),

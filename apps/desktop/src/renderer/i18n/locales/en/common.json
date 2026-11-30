@@ -1354,6 +1354,7 @@
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -4944,7 +4945,7 @@
       "clearAria": "Unbind IM bot",
       "clearConfirm": {
         "title": "Unbind IM bot?",
-        "description": "Unbinding will close the WebSocket connection and remove the locally stored App ID / App Secret / owner openId. To re-enable, you'll need to recreate or re-enter the credentials.",
+        "description": "Unlinking disconnects the bot and removes its locally saved credentials and owner binding. You can authorize again by scanning a QR code or opening a link.",
         "confirm": "Unbind",
         "cancel": "Cancel"
       },
@@ -4959,7 +4960,19 @@
         "hint": "Sends a private message via the linked Feishu or Lark bot; only when the window is unfocused.",
         "disabledHint": "First set up the bot and DM it once to complete binding."
       },
-      "bind": "Bind"
+      "bind": "Bind",
+      "qr": {
+        "description": "Scan with Feishu or Lark, or open the authorization link. Confirm to connect your bot automatically.",
+        "qrAlt": "Feishu / Lark authorization QR code",
+        "expiresIn": "QR code expires in {{seconds}} seconds",
+        "openLink": "Open authorization link",
+        "cancel": "Cancel authorization",
+        "begin": "Authorize bot",
+        "retry": "Authorize again",
+        "connecting": "Connecting your bot…",
+        "cardActionHint": "A bot created by scanning only subscribes to message events. Add the card action event in the open platform to use card buttons.",
+        "cardActionHintAction": "Open the open platform ↗"
+      }
     },
     "wechatBot": {
       "title": "Personal WeChat",
@@ -10228,6 +10241,7 @@
         "storage": "Check disk space and permissions",
         "identity": "Directory identity needs review",
         "conflict": "Unresolved merge conflicts",
+        "submodule": "Contains initialized Git submodules",
         "failed": "Cleanup could not finish",
         "pending": "Queued"
       },
@@ -13335,12 +13349,26 @@
       "resumeToMove": "Resume {{name}} before moving it to another computer",
       "transferBusy": "{{name}} is still working on a reply. Move it after the reply finishes",
       "targetUnavailable": "“{{device}}” isn’t available. It must be online with remote control turned on",
-      "targetOutdated": "“{{device}}” runs an older Cindy that can’t run {{name}} yet. Update Cindy there first",
-      "skillTargetOutdated": "A Skill in {{name}} has a body larger than 64 KB, which the older Cindy on “{{device}}” cannot receive. Update Cindy on that computer before moving your buddy. Your buddy remains on the original computer",
-      "skillTargetOutdated_skill": "The older Cindy on “{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Update Cindy on the target computer and try again.",
-      "targetOutdatedItem": "Move to “{{device}}” · older Cindy",
-      "targetOutdatedMeta": "Older Cindy",
-      "olderTargetNote": "“{{device}}” runs an older Cindy, so {{name}} works the older way there: the chat history still syncs, but project rules and automations don’t apply there.",
+      "projectMoveRefused": "“{{device}}” can’t receive {{name}} yet. Choose another computer.",
+      "skillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Choose another computer.",
+      "skillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Choose another computer.",
+      "projectUnavailableItem": "Move to “{{device}}” · limited project support",
+      "projectUnavailableMeta": "Limited project support",
+      "projectUnavailableNote": "Chat history still syncs. Project rules and automations don’t apply on “{{device}}”.",
+      "projectDesktopNotificationUnavailable": "Project automations run as usual. The cloud cannot send desktop notifications. Your notification settings apply again when you move back to a desktop.",
+      "projectSchedules": {
+        "title": "Project automations",
+        "skipped": "Schedules unavailable on this device ({{count}})",
+        "configuration": "The settings could not be read or use features unavailable on this device.",
+        "empty": "No project schedules are available on this device.",
+        "more": "Showing the first 20 schedules."
+      },
+      "targetOutdatedItem": "Move to “{{device}}” · older version of Cindy",
+      "targetOutdatedMeta": "Older version of Cindy",
+      "olderTargetNote": "Chat history still syncs. Project rules and automations apply after you update Cindy on “{{device}}”.",
+      "targetOutdated": "“{{device}}” can’t receive {{name}} yet. Update Cindy on that computer or choose another computer.",
+      "desktopSkillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
+      "desktopSkillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
       "shadowTitle": "This buddy now runs on “{{device}}”",
       "shadowHint": "The conversation here is read only.",
       "openOnHome": "Open on “{{device}}”",
@@ -13586,7 +13614,8 @@
           "label": "How to connect",
           "existing": "Use the bot already set up in Cindy",
           "manual": "Enter new credentials",
-          "moveNote": "The bot moves out of Settings → IM bots, which will be left empty. Its chats continue with {{name}}."
+          "moveNote": "The bot moves out of Settings → IM bots, which will be left empty. Its chats continue with {{name}}.",
+          "manualFeishu": "Create a new bot by QR code"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles server",
@@ -15908,6 +15937,9 @@
       "carryConfirm": "Switch with changes",
       "stashConfirm": "Save and switch",
       "startWorktree": "Start with worktree",
+      "remoteAutoWorktreeSub": "Starts a new worktree from the latest merged code",
+      "autoWorktreeEnabled": "Worktree enabled — starting from {{branch}}",
+      "autoWorktreeSaveFailed": "Could not save worktree settings",
       "showFiles": "View",
       "hideFiles": "Hide",
       "running": "Running",
@@ -18136,6 +18168,7 @@
       "pinFailed": "Operation failed",
       "muteNotificationsFailed": "Failed to update notification settings",
       "deleteFailed": "Delete failed. Try again.",
+      "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the task list later to check.",
       "archiveFailed": "Archive failed. Try again.",
       "unarchiveFailed": "Restore failed. Try again.",
       "archiveBlocked": {
@@ -18487,6 +18520,7 @@
           "automationMultiDesc": "Affected: {{names}}.",
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” cleanup paused",
           "worktreeRecycleConflictDesc": "Unresolved Git merge conflicts stopped automatic cleanup. Resolve them or keep the directory.",
+          "worktreeRecycleSubmoduleDesc": "Initialized Git submodules stopped automatic cleanup. Remove them or keep the directory.",
           "worktreeRecycleIdentityDesc": "Directory identity needs review before automatic cleanup can continue.",
           "worktreeRecycleStorageDesc": "Disk space or permissions blocked automatic cleanup.",
           "worktreeRecycleIntegrityDesc": "Backup verification failed; the directory was kept intact.",
@@ -21172,6 +21206,9 @@
     "errors": {
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
+      "remoteEngineMissingOnDevice": "No engine is available on {{deviceName}}. Install an engine on that computer, restart {{appName}}, and try again.",
+      "remotePiSelectionInvalid": "The selected Pi version is unavailable on the remote computer. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
+      "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
@@ -21211,7 +21248,8 @@
       "toolUseLoopDetectedWithCount": "The model kept repeating invalid tool calls, so Cindy stopped this turn after {{count}} failures to prevent an infinite loop. Send a new message to continue.",
       "toolUseLoopDetectedConsecutiveWithCount": "The model repeated the same tool call {{count}} times, so Cindy stopped this turn to prevent an infinite loop. Send a new message to continue.",
       "toolUseLoopDetectedPingPongWithCount": "The model kept cycling between tool calls, so Cindy stopped this turn after detecting {{count}} calls in the loop. Send a new message to continue.",
-      "toolUseLoopDetectedRotationWithCount": "The model kept rotating through tool calls, so Cindy stopped this turn after detecting {{count}} calls in the loop. Send a new message to continue."
+      "toolUseLoopDetectedRotationWithCount": "The model kept rotating through tool calls, so Cindy stopped this turn after detecting {{count}} calls in the loop. Send a new message to continue.",
+      "credentialSaveFailed": "Could not save the bot credentials. Retry."
     },
     "validation": {
       "feishuFieldsRequired": "App ID and App Secret are both required",
@@ -21300,6 +21338,10 @@
       "customRolePredefinedError": "Custom role name cannot use a predefined role name",
       "agentLabel": "Agent",
       "permissionLabel": "Permission Mode",
+      "permissionRestoreDefault": "Restore default ({{mode}})",
+      "permissionFollowingDefault": "Following default ({{mode}})",
+      "permissionRestoreFailed": "Could not restore the default Worker permission. Reopen the Worker form and try again",
+      "permissionRestoreWindowUnavailable": "Could not restore the default Worker permission. Open the Cindy main window on the task’s computer and try again",
       "noAvailableModels": "No available {{agent}} model. Check the provider connection and credentials in Settings.",
       "savedModelUnavailable": "The saved model or its source is unavailable.",
       "pluginEngineNoWorktree": "Plugin engine Workers can't use a worktree. Turn off the worktree option to create this Worker.",
@@ -23284,6 +23326,14 @@
     "actionFailed": "This plugin action could not be completed. Try again."
   },
   "mcpApps": {
+    "sessionDisabled": "This task’s plugin is disabled.",
+    "sessionUninstalled": "This task’s plugin is uninstalled.",
+    "sessionPluginDetails": "Manage plugin",
+    "sessionSource": "Task source",
+    "sessionSource_all": "All tasks",
+    "sessionSource_ordinary": "Regular tasks",
+    "sessionSource_plugins": "Plugin tasks",
+    "sessionOffline": "The computer that provides this page is offline.",
     "composerDragFailed": "Couldn’t add the attachment. Drag it again or select “Add to composer”.",
     "composerAttachmentFormat": "Use an image, PDF or plain text file up to 64 MiB.",
     "composerAttachmentBusy": "Wait a moment, then add the attachment again.",
