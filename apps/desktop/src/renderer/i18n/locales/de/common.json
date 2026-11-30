@@ -8706,7 +8706,7 @@
             "structureLabelEntry": "Plugin-Eintrag",
             "structureNote": "Das Manifest kann sich an einem dieser Speicherorte befinden:",
             "manifestTitle": "Manifest-Format",
-            "manifestBody": "name ist die eindeutige Kennung des Marktplatzes (nach dem Hinzufügen verwaltest du ihn unter diesem Namen). Jeder source-Eintrag im plugins-Array verweist als relativer Pfad auf ein Plugin-Verzeichnis innerhalb des Repositorys. Die Objektform {\"source\": \"local\", \"path\": „…“} wird ebenfalls unterstützt.",
+            "manifestBody": "name ist die eindeutige Kennung des Marktplatzes (nach dem Hinzufügen verwaltest du ihn unter diesem Namen). Jeder source-Eintrag im plugins-Array verweist als relativer Pfad auf ein Plugin-Verzeichnis innerhalb des Repositorys. Die Objektform {\"source\": \"local\", \"path\": \"…\"} wird ebenfalls unterstützt.",
             "sourceTitle": "Quellformate",
             "sourceBody": "Zulässige Quellen: GitHub-Kurzform owner/repo, vollständige Git-URLs (https / ssh / git@) und lokale Verzeichnispfade (~ wird unterstützt). Als Git-Referenz ist ein Branch, Tag oder Commit möglich. Lass das Feld für den Standardbranch leer. Sparse-Pfade (einer pro Zeile) checken nur die aufgeführten Unterverzeichnisse aus – hilfreich bei großen Repositorys.",
             "authTitle": "Private Repositorys",

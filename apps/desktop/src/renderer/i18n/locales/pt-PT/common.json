@@ -8778,7 +8778,7 @@
             "structureLabelEntry": "Entrada do plugin",
             "structureNote": "O manifesto pode estar numa destas localizações:",
             "manifestTitle": "Formato do manifesto",
-            "manifestBody": "name é a identidade única do mercado (após o adicionar, é gerido por este nome). Cada source na matriz plugins aponta para um diretório de plugin dentro do repositório através de um caminho relativo; o formato de objeto {\"source\": \"local\", \"path\": «…»} também é suportado.",
+            "manifestBody": "name é a identidade única do mercado (após o adicionar, é gerido por este nome). Cada source na matriz plugins aponta para um diretório de plugin dentro do repositório através de um caminho relativo; o formato de objeto {\"source\": \"local\", \"path\": \"…\"} também é suportado.",
             "sourceTitle": "Formatos de fonte",
             "sourceBody": "Fontes aceites: formato abreviado GitHub owner/repo, URLs Git completos (https / ssh / git@) e caminhos de pastas locais (~ suportado). A referência Git aceita uma branch, etiqueta ou commit; deixe em branco para a branch predefinida. Os caminhos esparsos (um por linha) extraem apenas os subdiretórios listados — útil para repositórios grandes.",
             "authTitle": "Repositórios privados",
@@ -19542,7 +19542,7 @@
           "filterOperator": "Condição",
           "filterValue": "Valor",
           "filterRemove": "Remover condição",
-          "filterAdd": "Adicionar condição \"apenas\"",
+          "filterAdd": "Adicionar condição «apenas»",
           "operators": {
             "equals": "é igual a",
             "contains": "contém",

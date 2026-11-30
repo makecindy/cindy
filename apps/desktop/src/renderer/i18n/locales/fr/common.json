@@ -8778,7 +8778,7 @@
             "structureLabelEntry": "Entrée du plugin",
             "structureNote": "Le manifeste peut se trouver à l'un de ces emplacements :",
             "manifestTitle": "Format du manifeste",
-            "manifestBody": "name est l'identifiant unique du marketplace (c'est par ce nom que vous le gérez après l'avoir ajouté). Chaque source du tableau plugins pointe vers un répertoire de plugin du dépôt, sous forme de chemin relatif ; la forme objet {\"source\": \"local\", \"path\": « … »} est également prise en charge.",
+            "manifestBody": "name est l'identifiant unique du marketplace (c'est par ce nom que vous le gérez après l'avoir ajouté). Chaque source du tableau plugins pointe vers un répertoire de plugin du dépôt, sous forme de chemin relatif ; la forme objet {\"source\": \"local\", \"path\": \"…\"} est également prise en charge.",
             "sourceTitle": "Formats de source",
             "sourceBody": "Sources acceptées : raccourci GitHub owner/repo, URL Git complètes (https / ssh / git@) et chemins de dossiers locaux (~ pris en charge). La réf. Git accepte une branche, un tag ou un commit ; laissez vide pour la branche par défaut. Les chemins sparse (un par ligne) n'extraient que les sous-répertoires listés, ce qui est pratique pour les dépôts volumineux.",
             "authTitle": "Dépôts privés",

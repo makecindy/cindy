@@ -8778,7 +8778,7 @@
             "structureLabelEntry": "Entrada del complemento",
             "structureNote": "El manifiesto puede estar en una de estas ubicaciones:",
             "manifestTitle": "Formato del manifiesto",
-            "manifestBody": "name es la identidad única del mercado (lo administras con este nombre después de agregarlo). Cada source del arreglo plugins apunta a un directorio de complemento dentro del repositorio mediante una ruta relativa; también se admite el formato de objeto {\"source\": \"local\", \"path\": “…”}.",
+            "manifestBody": "name es la identidad única del mercado (lo administras con este nombre después de agregarlo). Cada source del arreglo plugins apunta a un directorio de complemento dentro del repositorio mediante una ruta relativa; también se admite el formato de objeto {\"source\": \"local\", \"path\": \"…\"}.",
             "sourceTitle": "Formatos de fuente",
             "sourceBody": "Fuentes admitidas: formato abreviado owner/repo de GitHub, URL completas de Git (https / ssh / git@) y rutas de carpetas locales (se admite ~). La referencia de Git acepta una rama, etiqueta o commit; déjala vacía para usar la rama predeterminada. Las rutas de extracción parcial (una por línea) extraen solo los subdirectorios indicados, lo que resulta útil para repositorios grandes.",
             "authTitle": "Repositorios privados",

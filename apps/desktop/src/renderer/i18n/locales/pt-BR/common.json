@@ -8778,7 +8778,7 @@
             "structureLabelEntry": "Entrada do plugin",
             "structureNote": "O manifesto pode estar em um destes locais:",
             "manifestTitle": "Formato do manifesto",
-            "manifestBody": "name é a identidade única do marketplace (você o gerencia por esse nome após adicioná-lo). Cada source no array plugins aponta para um diretório de plugin dentro do repositório como caminho relativo; o formato de objeto {\"source\": \"local\", \"path\": “…”} também é compatível.",
+            "manifestBody": "name é a identidade única do marketplace (você o gerencia por esse nome após adicioná-lo). Cada source no array plugins aponta para um diretório de plugin dentro do repositório como caminho relativo; o formato de objeto {\"source\": \"local\", \"path\": \"…\"} também é compatível.",
             "sourceTitle": "Formatos de fonte",
             "sourceBody": "Fontes aceitas: formato abreviado owner/repo do GitHub, URLs Git completas (https / ssh / git@) e caminhos de pastas locais (com suporte a ~). A ref Git aceita uma branch, tag ou commit; deixe em branco para usar a branch padrão. Caminhos esparsos (um por linha) fazem checkout apenas dos subdiretórios listados — útil para repositórios grandes.",
             "authTitle": "Repositórios privados",
@@ -19542,7 +19542,7 @@
           "filterOperator": "Condição",
           "filterValue": "Valor",
           "filterRemove": "Remover condição",
-          "filterAdd": "Adicionar condição \"somente\"",
+          "filterAdd": "Adicionar condição “somente”",
           "operators": {
             "equals": "é igual a",
             "contains": "contém",
