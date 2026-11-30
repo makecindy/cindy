@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Ellipsis } from 'lucide-react-native';
 import { Stack } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { AppState, StyleSheet, View } from 'react-native';
@@ -9,9 +10,16 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useSharedTaskAccess } from '@/device-link/useSharedTaskAccess';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { SimpleStackHeader, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
+import { useGuardedBack } from '@/utils/useGuardedBack';
 import { useGuardedPush } from '@/utils/useGuardedPush';
-import { useTheme } from '@/theme';
+import { iconSize, iconStroke, useTheme } from '@/theme';
+import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
 import { McpAppCard } from './McpAppCard';
+import { MountOnFirstOpen } from './MountOnFirstOpen';
+import { RenameSessionModal } from './RenameSessionModal';
+import { SessionOptionsPresenter } from './SessionOptionsExpoSheet';
+import { useSessionListActions } from './useSessionListActions';
 import { remoteSessionStore } from './remoteSessionStore';
 import { SessionEntryStatus } from './SessionEntryRecovery';
 import type { RemoteSession } from './types';
@@ -21,6 +29,18 @@ export function PluginSessionPage({ session, deviceId }: { session: RemoteSessio
   const { t } = useTranslation();
   const focused = useIsFocused();
   const push = useGuardedPush();
+  const back = useGuardedBack('/devices');
+  const taskActions = useSessionListActions({ preferredRpcDeviceId: deviceId });
+  const sharingPending = useRef(false);
+  const showOptions = () => taskActions.showSessionOptions(session);
+  const closeOptions = () => taskActions.setActionSheetSession(null);
+  const openSharing = () => { sharingPending.current = true; closeOptions(); };
+  const afterOptionsClose = () => {
+    taskActions.handleSessionSheetClosed();
+    if (!sharingPending.current) return;
+    sharingPending.current = false;
+    push({ pathname: '/shared-session', params: { sessionId: session.id, deviceId } });
+  };
   const managePlugin = useCallback(() => push('/plugins'), [push]);
   const [ready, setReady] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
@@ -57,13 +77,35 @@ export function PluginSessionPage({ session, deviceId }: { session: RemoteSessio
     return () => { current = false; clearTimeout(timer); };
   }, [attention, connectionEpoch, deviceId, focused, foreground, maker, online, ready, session.id, shared]);
 
+  const detailsLabel = t('session.menu.details');
+  const nativeHeader = usesNativeStackHeader();
+  const optionsVisible = taskActions.actionSheetSession !== null;
+  const renameVisible = taskActions.renameSessionTarget !== null;
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    <Stack.Screen options={{ headerShown: true, title: session.title }} />
+    <SimpleStackHeader title={session.title} onBack={back} rightToolbar={nativeHeader ? (
+      <Stack.Toolbar placement="right"><Stack.Toolbar.Button icon="ellipsis"
+        accessibilityLabel={detailsLabel} onPress={showOptions} /></Stack.Toolbar>
+    ) : undefined} right={nativeHeader ? undefined : (
+      <HomeHeaderGlassButton accessibilityLabel={detailsLabel} testID="session.pluginPageActions" onPress={showOptions}>
+        <Ellipsis color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+      </HomeHeaderGlassButton>
+    )} />
     {online
       ? <McpAppCard pageSession key={connectionEpoch} active={focused && foreground} onPageReady={setReady}
           onManagePlugin={shared ? undefined : managePlugin}
           title={session.pluginSession?.name ?? session.title} sessionId={session.id} deviceId={deviceId} clientId="session-page" />
       : <SessionEntryStatus title={session.title} copy={t('mcpApps.sessionOffline')} />}
+    <MountOnFirstOpen open={optionsVisible}>{() => <SessionOptionsPresenter
+      session={taskActions.actionSheetSession}
+      sharingOnly={shared} onOpenSharing={openSharing}
+      onAction={taskActions.handleSessionSheetAction} onClose={closeOptions} onClosed={afterOptionsClose}
+      pinnedAt={session.pinnedAt} status={session.status} visible={optionsVisible}
+    />}</MountOnFirstOpen>
+    <MountOnFirstOpen open={renameVisible}>{() => <RenameSessionModal
+      draft={taskActions.renameSessionDraft} onChangeDraft={taskActions.setRenameSessionDraft}
+      onCancel={taskActions.closeRenameSession} onConfirm={taskActions.confirmRenameSession}
+      saving={false} visible={renameVisible}
+    />}</MountOnFirstOpen>
   </View>;
 }
 const styles = StyleSheet.create({ page: { flex: 1 } });

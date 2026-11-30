@@ -552,17 +552,31 @@ it('rolls back an interrupted page registration and replays only an existing Ses
     const owner = { pluginId: 'p', viewId: 'editor', name: 'Editor', sourceKey: 'local' };
     const update = async (patch: Parameters<typeof updatePluginPageSession>[2]) =>
       updatePluginPageSession(db, created.taskId, patch, () => {}, owner);
+    // An old page reports new activity through the worker; pure display edits and
+    // clearing the phase on shutdown do not make it recent.
+    const previousActivity = 1_700_000_000_000;
+    await db.exec('UPDATE sessions SET updated_at = ?, last_activity_at = ?', [previousActivity, previousActivity]);
+    await update({ hoverText: 'Older tooltip', title: 'Document' });
+    expect(await db.queryOne('SELECT updated_at,last_activity_at FROM sessions')).toEqual({
+      updated_at: previousActivity, last_activity_at: previousActivity,
+    });
     await db.exec("CREATE TRIGGER interrupted_update BEFORE UPDATE OF payload ON plugin_task_requests BEGIN SELECT RAISE(ABORT, 'interrupted update'); END");
     await expect(update({ title: 'During run', preview: 'Progress', hoverText: 'Hover', phase: 'running' })).rejects.toThrow('interrupted update');
-    expect(await db.queryOne('SELECT title,list_preview FROM sessions')).toEqual({ title: 'Document', list_preview: null });
+    expect(await db.queryOne('SELECT title,list_preview,last_activity_at FROM sessions')).toEqual({
+      title: 'Document', list_preview: null, last_activity_at: previousActivity,
+    });
     await db.exec('DROP TRIGGER interrupted_update');
-    await update({ preview: 'Progress', hoverText: 'Hover', phase: 'running' });
+    const progress = await update({ preview: 'Progress', hoverText: 'Hover', phase: 'running' });
     const read = async () => {
       const [row] = await db.drizzle.select({ session: schema.sessions, pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
         .from(schema.sessions);
       return sessionToCamel({ ...row.session, pluginSessionJson: row.pluginSessionJson, messageCount: 0 });
     };
     expect(await read()).toMatchObject({ preview: 'Progress', pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'running', _count: { messages: 0 } });
+    const activity = (await read()).lastActivityAt!;
+    expect(Date.parse(activity)).toBeGreaterThan(previousActivity);
+    expect((await read()).updatedAt).toBe(activity);
+    expect(progress).toMatchObject({ lastActivityAt: Date.parse(activity), updatedAt: Date.parse(activity) });
     // The shutdown acceptance fixture reproduced this persisted running phase.
     // Exercise the same database writer and public list projection (inline DB tier).
     expect(await clearPluginPageActivity(db, 'other', 'local')).toEqual([]);
@@ -571,6 +585,7 @@ it('rolls back an interrupted page registration and replays only an existing Ses
     expect(await clearPluginPageActivity(db, 'p', 'local')).toEqual([{ id: created.taskId }]);
     expect(await read()).toMatchObject({
       title: 'Document', preview: 'Progress', pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'idle',
+      lastActivityAt: activity,
     });
     expect(await clearPluginPageActivity(db, 'p', 'local')).toEqual([]);
     await update({ phase: 'completed', preview: '**Result**' });

@@ -127,6 +127,10 @@ const state = vi.hoisted(() => ({
   subscribeSession: vi.fn(async () => {}),
   unsubscribeSession: vi.fn(async () => {}),
   maker: { clearSessionAttention: vi.fn(async () => {}) },
+  back: vi.fn(),
+  push: vi.fn(),
+  showSessionOptions: vi.fn(),
+  taskAction: vi.fn(),
   pageActivity: { attention: true },
   mode: 'light',
   platform: 'android',
@@ -180,6 +184,7 @@ vi.mock('react-native', () => ({
     },
   },
 }));
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null }));
 vi.mock('react-native-webview', () => ({
   WebView: ({ ref, ...props }: any) => {
     const index = useRef<number | undefined>(undefined);
@@ -215,11 +220,57 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     subscribe: state.subscribeSession, unsubscribe: state.unsubscribeSession,
   }),
 }));
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
+vi.mock('expo-router', () => ({
+  Stack: {
+    Screen: () => null,
+    Toolbar: Object.assign(({ children }: { children: React.ReactNode }) => <>{children}</>, {
+      Button: ({ onPress, accessibilityLabel }: { onPress(): void; accessibilityLabel: string }) =>
+        <button type="button" onClick={onPress}>{accessibilityLabel}</button>,
+    }),
+  },
+}));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('@/device-link/useSharedTaskAccess', () => ({ useSharedTaskAccess: () => {} }));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => state.maker }));
-vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => () => {} }));
+vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => state.push }));
+vi.mock('@/utils/useGuardedBack', () => ({ useGuardedBack: () => state.back }));
+vi.mock('@/platform/chrome/SimpleStackHeader', () => ({
+  usesNativeStackHeader: () => state.platform === 'ios',
+  SimpleStackHeader: ({ onBack, title, right, rightToolbar }: {
+    onBack(): void; title: string; right?: React.ReactNode; rightToolbar?: React.ReactNode;
+  }) => <header><button type="button" onClick={onBack}>Back</button>{title}{right}{rightToolbar}</header>,
+}));
+vi.mock('../session/HomeHeaderGlassButton', () => ({
+  HomeHeaderGlassButton: ({ onPress, accessibilityLabel }: { onPress(): void; accessibilityLabel: string }) =>
+    <button type="button" onClick={onPress}>{accessibilityLabel}</button>,
+}));
+vi.mock('../session/useSessionListActions', async () => {
+  const { useState } = await import('react');
+  return { useSessionListActions: ({ preferredRpcDeviceId }: { preferredRpcDeviceId: string }) => {
+    const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
+    return {
+      actionSheetSession, setActionSheetSession, handleSessionSheetClosed: () => {}, renameSessionTarget: null,
+      showSessionOptions: (session: RemoteSession) => {
+        state.showSessionOptions(session.id, preferredRpcDeviceId);
+        setActionSheetSession(session);
+      },
+      handleSessionSheetAction: (action: 'archive') => {
+        state.taskAction(action);
+        setActionSheetSession(null);
+      },
+    };
+  } };
+});
+vi.mock('../session/SessionOptionsExpoSheet', () => ({
+  SessionOptionsPresenter: ({ visible, onOpenSharing, sharingOnly, onAction, onClosed }: {
+    visible: boolean; onOpenSharing(): void; sharingOnly: boolean; onAction(action: 'archive'): void; onClosed(): void;
+  }) => <>
+    {visible && <><button type="button" onClick={onOpenSharing}>Sharing</button>
+      {!sharingOnly && <button type="button" onClick={() => onAction('archive')}>Archive</button>}</>}
+    {!visible && <button type="button" onClick={onClosed}>Finish dismissal</button>}
+  </>,
+}));
+vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
 vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: { subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity },
@@ -235,6 +286,8 @@ vi.mock('@/theme', () => {
   };
   return {
     useTheme: () => ({ colors, mode: state.mode }),
+    iconSize: { action: 18 },
+    iconStroke: { regular: 2 },
     textStyles: {},
     fontWeight: {},
     radius: {},
@@ -919,6 +972,39 @@ it('marks a loaded static Session only in the foreground and fences its released
   await act(async () => pageMessage('ui/initialize', {}, 1));
   expect(container.textContent).toContain('mcpApps.loadFailed');
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
+});
+
+// Unit: the page route bypasses the chat header. Use its real chrome, with the
+// platform controls as boundaries, and exercise owner and shared action dispatch.
+it.each([
+  ['ios', false], ['ios', true], ['android', false], ['android', true],
+])('keeps back and the correct task actions on %s (guest=%s)', async (platform, guest) => {
+  state.platform = platform;
+  const deviceId = guest ? sharedTaskHostPeer('shared-task', 'provider') : 'provider';
+  state.back.mockClear();
+  state.push.mockClear();
+  state.showSessionOptions.mockClear();
+  state.taskAction.mockClear();
+  await act(async () => render(<PluginSessionPage deviceId={deviceId}
+    session={{ id: 'page-task', title: 'Checks', source: 'plugin-page' } as RemoteSession} />));
+  const button = (text: string) => [...container.querySelectorAll('button')].find(item => item.textContent === text);
+  await act(async () => button('Back')!.click());
+  expect(state.back).toHaveBeenCalledOnce();
+  await act(async () => button('session.menu.details')!.click());
+  expect(state.showSessionOptions).toHaveBeenCalledExactlyOnceWith('page-task', deviceId);
+  if (guest) expect(button('Archive')).toBeUndefined();
+  else {
+    await act(async () => button('Archive')!.click());
+    expect(state.taskAction).toHaveBeenCalledExactlyOnceWith('archive');
+    await act(async () => button('Finish dismissal')!.click());
+    await act(async () => button('session.menu.details')!.click());
+  }
+  await act(async () => button('Sharing')!.click());
+  expect(state.push).not.toHaveBeenCalled();
+  await act(async () => button('Finish dismissal')!.click());
+  expect(state.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/shared-session', params: { sessionId: 'page-task', deviceId },
+  });
 });
 
 it.each(['Disabled', 'Uninstalled'])('shows the specific provider status (%s) without marking the page ready', async stateName => {

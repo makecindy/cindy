@@ -45,7 +45,6 @@ import { getAppCapabilities } from '../appCapabilities.js';
 import { McpAppsHost, appServerRevision, validateComposerAttachment, type McpAppsHostDeps } from './host.js';
 import { readAppServer, setMcpAppsHost } from './runtime.js';
 import { MCP_APPS_INVOKE, MCP_APP_COMPOSER_ATTACHMENT_EVENT, parseMcpAppRecord, type McpAppComposerAttachment } from '../../shared/mcpApps.js';
-import { bindPluginSessionPage } from './pluginSession.js';
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from './operations.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
@@ -421,11 +420,15 @@ export function registerMcpAppsIpc(
                       },
                     ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
               },
-          id => bindPluginSessionPage(id, { currentOwner, revision: config => host.serverRevision(config),
-            ...(shared ? { assertViewer: () => {
-              if (!shared.isCurrent() || shared.author.sessionId !== id || !shared.authorize('history.read'))
-                throw new Error('MCP_APP_VIEW_UNAVAILABLE');
-            } } : {}) }),
+          async id => {
+            // Only a page open needs the plugin runtime and its config.
+            const { bindPluginSessionPage } = await import('./pluginSession.js');
+            return bindPluginSessionPage(id, { currentOwner, revision: config => host.serverRevision(config),
+              ...(shared ? { assertViewer: () => {
+                if (!shared.isCurrent() || shared.author.sessionId !== id || !shared.authorize('history.read'))
+                  throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+              } } : {}) });
+          },
         );
       };
       // Slot waits belong to the viewer's process, including detached windows.

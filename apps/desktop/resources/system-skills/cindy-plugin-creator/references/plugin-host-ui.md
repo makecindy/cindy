@@ -44,13 +44,7 @@
 `task` 页面只能从真实本机任务打开。已安装并启用插件声明的页面和命令可从插件详情、任务标题栏菜单进入。
 同实例、视图和任务再次打开会聚焦已有页签；更新输入不重建页面。
 
-### 作为任务主页面
-
-使用 [插件页面任务](plugin-agent-tasks.md#4112a-新建插件页面任务) 中的 `cindy.tasks.createPage` 把已获准的 `scope: "task"` 视图绑定到任务。宿主会在已打开任务的页面上下文中提供 `cindy.source.{instanceId,viewId,sessionId}` 和 `cindy.context.{sessionId,task}`，`task` 包含 `title` 与 `status`。标题与归档变化按现有 SDK host-context 事件更新。业务参数请由插件按 Session ID 读取。
-
-纯静态 HTML 可以在该具名视图声明中设置 `readyWhen: "document-load"`。此时实际文档加载完成即就绪，页面无需接入 SDK。省略此字段时，任务主页面以 MCP Apps SDK 初始化成功为就绪，包括加载后稍晚才启动 SDK 的页面。宿主仅在就绪页面处于前台时自动标读。该字段只接受 `scope: "task"` 的视图声明，且只影响任务主页面。
-
-页面在当前设备展示，资源与页面可见工具由原提供端分发。同账号远程访问和获准的共享交互继续走 MCP Apps 的 `tools/list`、`tools/call` 与现有回执。归档任务仍可打开原页面并读取归档状态。旧版宿主缺少页面任务操作时，插件可以通过能力检测保留原工作流。
+页面也可成为 [插件任务的主页面](plugin-agent-tasks.md#4112a-新建插件页面任务)。
 
 原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一 MCP App 资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；

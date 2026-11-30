@@ -15990,8 +15990,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       updatePage: async (taskId, { unread, ...patch }, assertAllowed, owner) => {
         const ownerScope = captureDataOwnerBroadcastScope();
-        const { phase } = await updatePluginPageSession(snapshot.client, taskId, patch, assertAllowed, owner);
+        const { phase, lastActivityAt, updatedAt } = await updatePluginPageSession(snapshot.client, taskId, patch, assertAllowed, owner);
         const displayPatch = {
+          ...(lastActivityAt !== undefined && updatedAt !== undefined && {
+            lastActivityAt: new Date(lastActivityAt).toISOString(),
+            updatedAt: new Date(updatedAt).toISOString(),
+          }),
           ...(patch.title !== undefined && { title: patch.title }),
           ...(patch.preview !== undefined && { preview: finalizePlainPreview(patch.preview, null) }),
           ...(patch.hoverText !== undefined && { pluginPageHoverText: patch.hoverText }),
