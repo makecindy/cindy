@@ -10600,11 +10600,17 @@ export type GhostToolCallErrorCode =
   | 'TOOL_NOT_FOUND'
   | 'GHOST_CRASHED'
   | 'TIMEOUT'
-  | 'ATTACHMENT_INVALID'
-  | 'DIR_INVALID'
-  | 'INTERNAL';
+  | 'ATTACHMENT_INVALID' // attachments 里的媒体地址无法过户(格式/找不到/超数)
+  | 'DIR_INVALID' // dir 目录无法过户(不存在/不在会话 workdir 内/超限额)
+  /**
+   * 插件已执行并交卷失败，但没给出可用的业务 errorCode（缺省、格式不合法或
+   * 冒用宿主保留码）。message 是插件原话，常见为参数名/取值不对；按 message
+   * 修正后重试，不要当成宿主故障。
+   */
+  | 'PLUGIN_TOOL_ERROR'
+  | 'INTERNAL'; // 宿主自身故障（沙箱、载荷、解析）；插件交卷不会产生此码
 
-/** 主机错误码不能被插件结果覆盖；其余格式合法的码作为业务错误码透传。 */
+/** 主机保留码不能被插件结果覆盖；其余格式合法的码作为业务错误码透传。 */
 const GHOST_HOST_ERROR_CODES: ReadonlySet<string> = new Set([
   'GHOST_NOT_FOUND',
   'GHOST_NAMESPACE_MISMATCH',

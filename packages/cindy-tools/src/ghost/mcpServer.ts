@@ -120,7 +120,9 @@ const D_GHOST_CALL = [
   "GHOST_DISABLED_IN_WORKDIR(用户在当前工作目录停用了该插件——不要重试,改用其它方式完成)/",
   "TOOL_NOT_FOUND(常见是把二级分派操作名当成了顶层 tool,按上文 call_tool 形态改写后重试)/ GHOST_CRASHED /",
   "TIMEOUT / ATTACHMENT_INVALID(附件过户失败,查 message)/",
-  "DIR_INVALID(目录过户失败,查 message)/ INTERNAL。缺失插件时按宿主返回的恢复动作呈现安装确认；其它错误按具体原因处理。",
+  "DIR_INVALID(目录过户失败,查 message)/",
+  "PLUGIN_TOOL_ERROR(插件已执行并交卷失败,但没给可用错误码;message 是插件原话,常见为参数名/取值不对,按 message 修正后重试,不要当成插件没执行或宿主故障)/",
+  "INTERNAL(宿主自身故障,不是插件结论)。缺失插件时按宿主返回的恢复动作呈现安装确认；其它错误按具体原因处理。",
 ].join("\n");
 
 const D_MEDIA = [

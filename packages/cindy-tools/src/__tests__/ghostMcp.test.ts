@@ -889,7 +889,7 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
     expect(JSON.stringify(payload)).not.toMatch(/externalLink|storageKey|console\.example\.com/);
   });
 
-  it("host 回调抛错 → INTERNAL,不抛穿", async () => {
+  it("宿主故障（回调抛错）→ INTERNAL,不抛穿", async () => {
     const result = await handleGhostCall(
       fakeDeps({
         callGhostTool: async () => Promise.reject(new Error("pipe broke")),
@@ -2000,6 +2000,9 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     // ghost_call 仍保留自身基线描述(去重不等于把描述删空)。
     expect(callDesc).toContain("调用某个插件(Ghost)提供的工具。");
     expect(callDesc).toContain("ghost_info 或 ghost_list");
+    // 插件交卷失败与宿主故障是两个码：模型必须能按 message 自纠，不能笼统当成系统故障。
+    expect(callDesc).toContain("PLUGIN_TOOL_ERROR");
+    expect(callDesc).toContain("插件已执行并交卷失败");
     // PR #6731 权限协议：原生审核读取真实注册的工具/参数说明；不能因
     // “之后还有确认卡”的错误承诺放行。旧测试只覆盖 Full Access 总说明，
     // 漏掉 Auto 与四个参数入口。unit：核验模型可见协议，而非扫描源码。

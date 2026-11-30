@@ -156,6 +156,19 @@ export function toolNotFoundMessage(
   return `插件 ${ghostId} 没有工具 ${tool};可用工具: ${names.length > 0 ? names.join(', ') : '(未声明任何工具)'}`;
 }
 
+const LOG_MESSAGE_PREVIEW_MAX_CHARS = 200;
+
+/**
+ * 失败日志里的 message 预览：折叠成单行并限长。`brain` scope 不上传日志，
+ * 本机日志仍不铺整段插件或上游响应。
+ */
+function ghostFailureLogMessage(message: string): string {
+  const oneLine = message.replace(/\s+/g, ' ').trim();
+  return oneLine.length > LOG_MESSAGE_PREVIEW_MAX_CHARS
+    ? `${oneLine.slice(0, LOG_MESSAGE_PREVIEW_MAX_CHARS)}…`
+    : oneLine;
+}
+
 export class GhostPipeDispatcher {
   private readonly pending = new Map<string, PendingCall>();
   private readonly sessionCalls = new Map<string, Set<AbortController>>();
@@ -623,7 +636,9 @@ export class GhostPipeDispatcher {
       ? { ok: true, result: p.result ?? null, ...(shown.images.length ? { images: shown.images } : {}) }
       : {
           ok: false,
-          errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'INTERNAL',
+          // 已经交卷说明插件执行过；这是插件侧失败（参数/校验/业务拒绝），不是宿主故障。
+          // 没给可用码时不能落 INTERNAL，否则 agent 会把可自纠的 message 当成传输层坏了。
+          errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'PLUGIN_TOOL_ERROR',
           message: typeof p.message === 'string' ? p.message : '插件执行失败',
         };
     this.settle(p.callId, result);
@@ -661,7 +676,7 @@ export class GhostPipeDispatcher {
       tool: entry.tool,
       callId,
       ok: result.ok,
-      ...(result.ok ? {} : { errorCode: result.errorCode }),
+      ...(result.ok ? {} : { errorCode: result.errorCode, message: ghostFailureLogMessage(result.message) }),
       totalMs: Date.now() - entry.startedAt,
     });
     entry.resolve(result);
