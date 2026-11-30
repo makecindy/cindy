@@ -173,6 +173,15 @@ void mountPage({
             status: 'limited', running: 0, limit: 2, limitSet: true, weight: 1, paused: false, usage: pluginUsage(0, 44) },
         ],
       };
+    let retryCount = 0;
+    if (ctx.case === 'plugin-engine-retry') {
+      view.accounts = [{ ...view.accounts[0], status: 'unavailable', running: 0, usage: undefined }];
+      view.pluginEngine!.methods = [];
+    }
+    // 2026-11-29: the second account signed in, but its provider wants it verified in a browser first.
+    if (ctx.case.startsWith('plugin-engine-verification'))
+      view.accounts[1] = { ...view.accounts[1], identity: 'new.account@example.com', plan: undefined, usage: undefined,
+        status: 'unavailable', authIssue: 'verification-required', verificationUrl: 'https://accounts.example.test/verify' };
     if (ctx.case === 'expiry-past')
       view.accounts[1].loginExpiresAt = new Date(now - 86_400_000).toISOString();
     // Two accounts moved onto a long-lived token: one checked with its ordinary sign-in still
@@ -224,6 +233,9 @@ void mountPage({
         command: async (command: SubscriptionAccountCommand) => {
           if (ctx.case === 'plugin-engine-invalid-key' && command.action === 'add')
             throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] login_invalid_secret');
+          if (ctx.case === 'plugin-engine-retry' && command.action === 'read' && command.retryStatus === 'default') {
+            if (++retryCount === 2) view = { ...view, accounts: [{ ...view.accounts[0], status: 'ready' }] };
+          }
           if (ctx.case === 'error') throw new Error('Fixture read failure');
           // The first read never lands, so the placeholder stays for the capture.
           if (ctx.case === 'loading' && command.action === 'read') return new Promise<never>(() => {});
@@ -259,6 +271,8 @@ void mountPage({
           else if (command.action === 'login') {
             view = { ...view, accounts: view.accounts.map(account => account.id === command.accountId
               ? { ...account, loginExpiresAt: new Date(now + 30 * 86_400_000).toISOString() } : account) };
+          } else if (command.action === 'reorder') {
+            view = { ...view, accounts: command.accountIds.map(id => view.accounts.find(account => account.id === id)!) };
           } else if (command.action !== 'read')
             throw new Error('Fixture does not authenticate real accounts');
           return view;

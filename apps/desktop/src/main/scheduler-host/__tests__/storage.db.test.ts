@@ -693,7 +693,7 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
-  it('retains only the latest read failure per session alongside unread runs and latest ownership', async () => {
+  it('retains the latest read interruption and real failure per session alongside unread runs and latest ownership', async () => {
     const harness = createStorageHarness();
     const schedule = baseSchedule({ id: 'sch-failure-history' });
     try {
@@ -729,24 +729,42 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect((await harness.storage.listSidebarIndexRuns()).map((run) => run.runId)).toEqual([
         'old-unread',
         'latest-failure',
+        'old-read',
         'latest-success',
       ]);
 
       await harness.storage.updateRun('latest-failure', { readAt: 60 });
       await harness.storage.updateRun('old-unread', { readAt: 60 });
       const afterRead = await harness.storage.listSidebarIndexRuns();
-      expect(afterRead.map((run) => run.runId)).toEqual(['latest-failure', 'latest-success']);
+      expect(afterRead.map((run) => run.runId)).toEqual(['latest-failure', 'old-read', 'latest-success']);
       expect(afterRead[0]).toMatchObject({
         status: 'interrupted',
         readAt: 60,
         sessionId: 'sess-failure-history',
       });
-      expect(afterRead[1]).toMatchObject({ scheduleId: 'sch-latest-owner' });
+      expect(afterRead[1]).toMatchObject({ status: 'failed', runId: 'old-read' });
+      expect(afterRead[2]).toMatchObject({ scheduleId: 'sch-latest-owner' });
       // 独立重查仍保留失败记录，已读并未删除历史。
       expect(await harness.storage.listSidebarIndexRuns()).toEqual(afterRead);
     } finally {
       harness.close();
     }
+  });
+
+  it('keeps a read execution failure when a newer restart interruption shares its session', async () => {
+    const harness = createStorageHarness();
+    try {
+      harness.db.run(sql`INSERT INTO sessions (id, title, source, workspace_kind, created_at, updated_at)
+        VALUES ('restart-session', 'Restart', 'desktop', 'dialogue', 1, 1)`);
+      await harness.storage.insert(baseSchedule({ id: 'restart-schedule' }));
+      await harness.storage.insertRun({ id: 'real-failure', scheduleId: 'restart-schedule',
+        sessionId: 'restart-session', firedAt: 10, status: 'failed', readAt: 11 });
+      await harness.storage.insertRun({ id: 'restart-interruption', scheduleId: 'restart-schedule',
+        sessionId: 'restart-session', firedAt: 20, status: 'interrupted', readAt: 21,
+        errorMsg: 'app restarted' });
+      expect((await harness.storage.listSidebarIndexRuns()).map((run) => run.runId))
+        .toEqual(['real-failure', 'restart-interruption']);
+    } finally { harness.close(); }
   });
 
   it('caps unread terminal runs so the sidebar index stays bounded', async () => {
@@ -997,6 +1015,18 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
         .toEqual({ ...previousFailure, laterRunSucceeded: true });
       await insert('new-a', 'recovery-a', 9, 'failed');
       expect((await harness.storage.listSidebarIndexRuns()).find((r) => r.runId === 'new-a')).toMatchObject({ failureRecovered: false, failureKind: 'execution' });
+      // Only an unbound agent interrupted before hook completion recovers from a healthy check.
+      await harness.storage.insertRun({ id: 'restart-pre-session', scheduleId: 'recovery-b', firedAt: 10, status: 'interrupted', errorMsg: 'app restarted', costAttribution: 'unavailable' });
+      await harness.storage.insertRun({ id: 'restart-script', scheduleId: 'recovery-b', firedAt: 10, status: 'interrupted', errorMsg: 'app restarted', costAttribution: 'zero' });
+      await harness.storage.insertRun({ id: 'restart-post-check', scheduleId: 'recovery-b', firedAt: 10, status: 'interrupted', errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: { ...hook, decision: 'run', checkSucceeded: true } });
+      await harness.storage.insertRun({ id: 'restart-in-session', scheduleId: 'recovery-b', sessionId: 'recovery-session', firedAt: 10, status: 'interrupted', errorMsg: 'app restarted' });
+      await harness.storage.insertRun({ id: 'healthy-after-restart', scheduleId: 'recovery-b', firedAt: 11, status: 'skipped',
+        preRunHookResult: { ...hook, status: 'skipped', decision: 'skip', exitCode: 2, checkSucceeded: true } });
+      const afterRestartCheck = await harness.storage.listSidebarIndexRuns();
+      expect(afterRestartCheck.find((r) => r.runId === 'restart-pre-session')).toMatchObject({ status: 'interrupted', failureRecovered: true });
+      expect(afterRestartCheck.find((r) => r.runId === 'restart-script')).toMatchObject({ status: 'interrupted', failureRecovered: false });
+      expect(afterRestartCheck.find((r) => r.runId === 'restart-post-check')).toMatchObject({ status: 'interrupted', failureRecovered: false });
+      expect(afterRestartCheck.find((r) => r.runId === 'restart-in-session')).toMatchObject({ status: 'interrupted', failureRecovered: false });
     } finally { harness.close(); }
   });
 
@@ -1220,6 +1250,26 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     } finally { harness.close(); }
   });
 
+  // DB, PR #14017: PR edits can preserve timing and happen in the same clock tick.
+  // The expiry CAS test above covers edited deadlines, not an edited PR binding.
+  it('rejects a PR expiry write after the PR binding changed', async () => {
+    const harness = createStorageHarness();
+    try {
+      const original = await harness.storage.insert(baseSchedule({
+        prTrigger: { url: 'https://github.com/owner/repo/pull/7', change: 'any' },
+      }));
+      const replacement = { url: 'https://github.com/owner/repo/pull/8', change: 'any' } as const;
+      await harness.storage.update(original.id, { prTrigger: replacement });
+      expect(await harness.storage.update(original.id, { expireAt: 1_800_000_000_000 },
+        original, 'pr-follow-expiry')).toBeNull();
+      const current = await harness.storage.get(original.id);
+      expect(current).toMatchObject({ prTrigger: replacement, status: 'active', expireAt: undefined });
+      const expireAt = 1_800_000_000_000;
+      expect(await harness.storage.update(original.id, { expireAt }, current!, 'pr-follow-expiry'))
+        .toMatchObject({ prTrigger: replacement, expireAt });
+    } finally { harness.close(); }
+  });
+
   it('claimDueFire: CAS 命中时置空 next_fire_at 并返回行;不命中不动行', async () => {
     const harness = createStorageHarness();
     const due = 1_700_000_060_000;
@@ -1228,6 +1278,14 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
 
       // 期望值对不上(模拟另一进程已改期/已认领)→ 输,行原样
       expect(await harness.storage.claimDueFire('sch-claim', due + 1)).toBeNull();
+      expect((await harness.storage.get('sch-claim'))?.nextFireAt).toBe(due);
+
+      // An execution edit retains the slot but invalidates the Host's prior capability check.
+      const beforeEdit = await harness.storage.get('sch-claim');
+      await harness.storage.update('sch-claim', {
+        preRunHook: { command: 'exit 1' }, updatedAt: beforeEdit!.updatedAt + 1,
+      });
+      expect(await harness.storage.claimDueFire('sch-claim', due, beforeEdit!.updatedAt)).toBeNull();
       expect((await harness.storage.get('sch-claim'))?.nextFireAt).toBe(due);
 
       // 期望值精确匹配 → 赢,next_fire_at 被置空
@@ -2386,7 +2444,7 @@ it('excludes internal routine rows in SQLite before materializing the public sid
     const indexQueries = queries.filter(({ query }) =>
       query.startsWith('select "schedule_runs"."id", "schedules"."id",'),
     );
-    expect(indexQueries).toHaveLength(4);
+    expect(indexQueries).toHaveLength(5);
     for (const { query, params } of indexQueries) {
       const rows = harness.sqlite.prepare(query).all(...params) as { source: string | null }[];
       expect(rows.every((row) => row.source !== 'bot')).toBe(true);

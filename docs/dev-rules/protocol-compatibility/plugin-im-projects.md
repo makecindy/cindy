@@ -47,6 +47,19 @@
 - 创建键签名不含 `imOverride`：同一键改了覆盖后重试返回原任务，不报 `IDEMPOTENCY_CONFLICT`，
   之后用 `followImProject` 应用新覆盖。
 
+## 归档任务续接（2026-11-30 增量）
+
+`tasks.capabilities().imProjectRestore === true` 时，`tasks.followImProject` 允许接续本插件已归档的空闲任务，
+与自带个人 IM、官方 Hook Bot 及伙伴 IM 专线的「归档只是收起，来新消息恢复原任务」语义对齐：
+
+- 先完成账号/插件批准、项目匹配（`PROJECT_MISMATCH`）、模型路由解析、权限上限与放宽授权（`CONFIRMATION_REQUIRED`）
+  校验；任一不通过直接返回原错误，不解除归档。
+- 校验通过后在会话路由锁（`withSessionRouteLock`）内复核状态与工作目录存活，再经 `restoreArchivedSessionForSend`
+  恢复为 `active` 并同步模型与权限，返回最新的 `task`（含恢复后的 `revision`）。
+- 归档清理已回收工作目录（如独立 worktree）或目录不存在时，不恢复任务，返回 `PROJECT_MISMATCH`，由插件保留原归档
+  任务并新建替代任务。普通非 IM `tasks.send` 仍拒绝直接向已归档任务派发（`TASK_BUSY`）。
+- 无新增权限项、无新增请求字段、无数据库 migration。旧 Host 不宣告 `imProjectRestore` 时，插件保持原有的归档后新建行为。
+
 ## IM 入口声明 `imEntrance`
 
 manifest 顶层 `imEntrance: true`（需同时声明 `agent.tasks` 与 `agent.targets`；桌面与

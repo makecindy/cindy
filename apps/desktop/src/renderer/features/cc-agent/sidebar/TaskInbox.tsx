@@ -18,11 +18,16 @@ import {
   useOfflineInboxIntentsRevision,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import type { Session } from '@/lib/ccAgent.types';
+import { forgetInboxDisposition, markInboxDisposition, recordInboxKeyboard, recordInboxPointer, settleInboxDisposition, subscribeInboxDispositions, takeInboxClear, type InboxClearOrigin } from './inboxClearCelebration';
+import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
 import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
 import { freezeInboxLayout, snapshotInboxLayout, type FrozenInboxLayout } from './taskInboxPlacement';
+import { EnvironmentHealthStrip } from './EnvironmentHealthStrip';
+import type { EnvironmentHealthAction, EnvironmentHealthAlert } from './environmentHealth';
 import {
   sessionNaturalPriorityRank,
   sessionPriorityRank,
@@ -38,6 +43,11 @@ export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries'> & {
   priorityContext: MainListPriorityContext;
   /** A teammate's task is listed only while it needs the user or runs. */
   isTeammateTask?: (session: Session) => boolean;
+  /** Aggregated environment-level health alerts; omitted or empty renders zero vertical footprint. */
+  healthAlerts?: readonly EnvironmentHealthAlert[];
+  onHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
+  onDismissHealthAlert?: (fingerprint: string) => void;
+  healthAlertsDefaultExpanded?: boolean;
 };
 const SECTIONS: TaskInboxSection[] = ['inbox', 'working', 'snoozed', 'archived'];
 
@@ -61,7 +71,18 @@ const InboxSessionRow = memo(function InboxSessionRow({ session, onSessionAction
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
 
-export function TaskInbox({ sessions, now = Date.now(), contentFiltered, priorityContext, isTeammateTask, ...rows }: TaskInboxProps) {
+export function TaskInbox({
+  sessions,
+  now = Date.now(),
+  contentFiltered,
+  priorityContext,
+  isTeammateTask,
+  healthAlerts,
+  onHealthAlertAction,
+  onDismissHealthAlert,
+  healthAlertsDefaultExpanded,
+  ...rows
+}: TaskInboxProps) {
   const { t, i18n } = useTranslation();
   const followingSessions = useActiveFollowUpSessions(sessions);
   // The inbox spans more tasks than the regular list (e.g. outside its status filter), so remote
@@ -91,11 +112,15 @@ export function TaskInbox({ sessions, now = Date.now(), contentFiltered, priorit
   const handleAction = useCallback(async (session: Session, action: InboxRowAction) => {
     const input = actionInputs.current;
     const id = session.id;
-    if (action !== 'complete') return input.onAction(id, action);
     const key = sessionRowKey(session);
-    setCompleting(previous => new Set(previous).add(key));
+    // Only the user's own Done / archive counts toward the clear celebration.
+    const isDisposition = action === 'complete' || action === 'archive' || action === 'archive-now';
+    const attempt = isDisposition ? markInboxDisposition(key) : null;
+    if (action === 'complete') setCompleting(previous => new Set(previous).add(key));
+    let succeeded = false;
     try {
       const result = await input.onAction(id, action);
+      succeeded = result === 'handled' || result === 'marked-read';
       if (result === 'marked-read') {
         if (actionInputs.current.viewedId === input.viewedId) {
           setSettlement(previous => ({
@@ -107,11 +132,14 @@ export function TaskInbox({ sessions, now = Date.now(), contentFiltered, priorit
       }
       return result;
     } finally {
-      setCompleting(previous => {
-        const next = new Set(previous);
-        next.delete(key);
-        return next;
-      });
+      if (attempt) settleInboxDisposition(key, attempt, succeeded);
+      if (action === 'complete') {
+        setCompleting(previous => {
+          const next = new Set(previous);
+          next.delete(key);
+          return next;
+        });
+      }
     }
   }, []);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
@@ -150,6 +178,64 @@ export function TaskInbox({ sessions, now = Date.now(), contentFiltered, priorit
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return result;
   }, [sortedSessions, inboxContext, now, followingSessions, isTeammateTask, settledWhileOpen]);
+  // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
+  // cancelled at the archive confirmation or blocked remotely must not celebrate.
+  const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
+  const lastPendingKeys = useRef(pendingKeys);
+  const departedPendingKeys = useRef<string[]>([]);
+  const pendingHeaderRef = useRef<HTMLButtonElement>(null);
+  const [celebration, setCelebration] = useState<{ nonce: number; origin: InboxClearOrigin } | null>(null);
+  const [dispositionRevision, setDispositionRevision] = useState(0);
+  const [clearedMood, setClearedMood] = useState(randomClearedMood);
+  useEffect(() => {
+    // Input modality comes from the actual press/keystroke, including an archive confirmation dialog.
+    const onPointerDown = (event: PointerEvent) => recordInboxPointer(event.clientX, event.clientY);
+    const onKeyDown = () => recordInboxKeyboard();
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, []);
+  useEffect(() => {
+    return subscribeInboxDispositions(() => setDispositionRevision(value => value + 1));
+  }, []);
+  useEffect(() => {
+    if (contentFiltered) {
+      lastPendingKeys.current = pendingKeys;
+      departedPendingKeys.current = [];
+      return;
+    }
+    for (const key of lastPendingKeys.current) {
+      if (!pendingKeys.includes(key) && !departedPendingKeys.current.includes(key)) departedPendingKeys.current.push(key);
+    }
+    if (pendingKeys.length > 0) {
+      for (const key of pendingKeys) {
+        if (!lastPendingKeys.current.includes(key)) {
+          forgetInboxDisposition(key);
+          departedPendingKeys.current = departedPendingKeys.current.filter(departed => departed !== key);
+        }
+      }
+      lastPendingKeys.current = pendingKeys;
+      return;
+    }
+    lastPendingKeys.current = [];
+    // Keep all departures in this clearing cycle, including earlier partial moves. An unrelated
+    // background move among them makes the whole cycle ineligible for a celebration.
+    const clear = takeInboxClear(departedPendingKeys.current);
+    if (clear.status === 'waiting') return;
+    departedPendingKeys.current = [];
+    if (clear.status !== 'success') return;
+    let origin = clear.origin;
+    if (!origin) {
+      const rect = pendingHeaderRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+    setClearedMood(randomClearedMood());
+    setCelebration(previous => ({ nonce: (previous?.nonce ?? 0) + 1, origin }));
+  }, [pendingKeys, contentFiltered, dispositionRevision]);
   const rootRef = useRef<HTMLDivElement>(null);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);
@@ -205,6 +291,14 @@ export function TaskInbox({ sessions, now = Date.now(), contentFiltered, priorit
         }
       }}
     >
+      {healthAlerts && healthAlerts.length > 0 && onHealthAlertAction && onDismissHealthAlert && (
+        <EnvironmentHealthStrip
+          alerts={healthAlerts}
+          onAction={onHealthAlertAction}
+          onDismiss={onDismissHealthAlert}
+          defaultExpanded={healthAlertsDefaultExpanded}
+        />
+      )}
       {SECTIONS.map((section) => {
         // Counts stay live; only the rows hold still while hovering Done.
         const live = groups.get(section)!;
@@ -217,6 +311,7 @@ export function TaskInbox({ sessions, now = Date.now(), contentFiltered, priorit
         return (
           <section key={section} data-task-inbox-section={section}>
             <button
+              ref={section === 'inbox' ? pendingHeaderRef : undefined}
               type="button"
               aria-expanded={!closed}
               className="flex h-8 w-full items-center gap-1.5 rounded-full px-2 text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
@@ -235,9 +330,11 @@ export function TaskInbox({ sessions, now = Date.now(), contentFiltered, priorit
             </button>
             <SectionCollapse collapsed={closed}>
               {section === 'inbox' && items.length === 0 && (
-                <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">
-                  {t(contentFiltered ? 'ccAgent.search.noResults' : 'ccAgent.sidebar.inbox.empty')}
-                </p>
+                contentFiltered ? (
+                  <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
+                ) : (
+                  <TaskInboxClearedState moodId={clearedMood} />
+                )
               )}
               {visible.map((session) => (
                 <div key={sessionRowKey(session)} className="w-full">
@@ -274,6 +371,9 @@ export function TaskInbox({ sessions, now = Date.now(), contentFiltered, priorit
           </section>
         );
       })}
+      {celebration && (
+        <ConfettiBurst key={celebration.nonce} origin={celebration.origin} onDone={() => setCelebration(null)} />
+      )}
     </div>
   );
 }

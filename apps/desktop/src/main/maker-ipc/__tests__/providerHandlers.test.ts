@@ -1187,9 +1187,10 @@ describe('provider:models-rediscover handler', () => {
     await vi.waitFor(() => expect(deps.refreshBuiltinModels).toHaveBeenCalledWith('anthropic'));
     expect(settled).toBe(false);
     finish();
-    expect(await result).toMatchObject({ providers: [{ models: {
-      'claude-code': [{ id: 'claude-fable-5-2' }],
-    } }] });
+    // Agent-facing mutation receipts now return the affected provider's compact model page.
+    // The newly discovered model must be visible there after the SDK discovery completes.
+    expect(await result).toMatchObject({ providers: [{ models: { 'claude-code': 1 } }],
+      models: [{ agent: 'claude-code', id: 'claude-fable-5-2' }] });
     expect(deps.rediscoverModels).not.toHaveBeenCalled();
   });
 
@@ -7166,5 +7167,27 @@ describe('receiving-client remote provider disable', () => {
     expect(deps.setProviderDisabled).not.toHaveBeenCalled();
     await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { ...command, disabled: false });
     expect(deps.setProviderDisabled).toHaveBeenCalledWith(remoteProviderDisableKey('peer', 'missing'), false);
+  });
+  // 测试价值(2026-11-27)：同账号另一台电脑的插件引擎在设置页提供隐藏／停用菜单，此前 MODEL_DISABLE_SET 只查
+  // listRemoteProviders 会以 unknown providerId 拒绝 acp-plugin:*。生产入口：真实 registerProviderHandlers +
+  // MODEL_DISABLE_SET。最小失败输入：peer 上存在一个 acp-plugin:* 引擎、listRemoteProviders 为空。tier: unit。
+  it('validates hiding and disabling a remote plugin engine against listRemotePluginEngines', async () => {
+    const harness = new IpcHarness();
+    const setProviderHidden = vi.fn();
+    const providerId = 'acp-plugin:agy:antigravity';
+    const deps = makeDeps({
+      listRemoteProviders: vi.fn(async () => []),
+      listRemotePluginEngines: vi.fn(async () => [{ providerId }]),
+      setProviderHidden,
+    });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider-hidden', providerId, remoteDeviceId: 'peer', hidden: true });
+    expect(setProviderHidden).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', providerId), true);
+    await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId, remoteDeviceId: 'peer', disabled: true });
+    expect(deps.setProviderDisabled).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', providerId), true);
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'provider', providerId: 'acp-plugin:agy:missing', remoteDeviceId: 'peer', disabled: true,
+    })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(deps.listRemoteProviders).not.toHaveBeenCalled();
   });
 });
