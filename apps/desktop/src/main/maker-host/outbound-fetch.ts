@@ -815,6 +815,12 @@ const outboundFetch = (async (
     beforeDispatch?.();
     return globalThis.fetch(input, init);
   }
+  // A single-hop stream needs no replay buffer. WHATWG byte streams are
+  // accepted directly by undici; the proxy dispatcher belongs to this version.
+  if (typeof input === 'string' && init?.body instanceof ReadableStream && init.redirect === 'error') {
+    beforeDispatch?.();
+    return undiciFetch(input, { ...init, dispatcher } as Parameters<typeof undiciFetch>[1]);
+  }
   const request = await normalizeForUndici(input, init);
   if (request.init.redirect !== 'follow') {
     // 调用方要 manual / error 语义(插件 network 槽靠 manual 逐跳守门),原样交给 undici。

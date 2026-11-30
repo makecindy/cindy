@@ -15,7 +15,7 @@ export type { MediaFetch, MediaFetchResult, ChatThumbnailRenderer } from './medi
 export const { resolveAuthorizedMedia, fetchLocalMediaToOss, __testing } = createMediaFetch({
   imageCacheStore,
   videoCacheStore,
-  cindyMediaBlobStore,
+  resolveBlob: cindyMediaBlobStore.resolveSafe,
   materializeSshRemoteMedia,
   getSessionFsSnapshot,
   assertSharedTaskMedia,

@@ -53,12 +53,16 @@ export interface MediaFetchResult {
 /** 缩略图渲染实现(可注入,单测用假实现避免触碰 sharp);null = 放弃走原图路径。 */
 export type ChatThumbnailRenderer = (absPath: string) => Promise<Buffer | null>;
 
+type ResolvedBlob = { absPath: string; mimeType: string };
+
 export interface MediaFetchPorts {
   /** xdt-image:// cache; a platform without one refuses those URLs. */
   imageCacheStore: Pick<ReturnType<typeof import('../imageCacheStore.js').createImageCacheStore>, 'resolveSafe'>;
   /** xdt-video:// cache; a platform without one refuses those URLs. */
   videoCacheStore: Pick<typeof import('../videoCacheStore.js'), 'resolveSafe'>;
-  cindyMediaBlobStore: Pick<ReturnType<typeof import('../cindy-media/blobStore.js').createBlobStore>, 'resolveSafe'>;
+  resolveBlob(url: string): ResolvedBlob | Promise<ResolvedBlob>;
+  /** Launcher-specific authorization of canonical local file/audio paths. */
+  assertLocalMediaPath?(absPath: string): Promise<void>;
   // Structural, not `typeof import(...)`: the bundler follows type-only imports, and the desktop
   // session/SSH modules behind them would drag their UI graph into the Host bundle.
   materializeSshRemoteMedia: (...args: any[]) => Promise<
@@ -76,7 +80,7 @@ export interface MediaFetchPorts {
 
 /** One media fetch per launcher; the desktop and the Host bind their own ports. */
 export function createMediaFetch(ports: MediaFetchPorts) {
-const { imageCacheStore, videoCacheStore, cindyMediaBlobStore, materializeSshRemoteMedia,
+const { imageCacheStore, videoCacheStore, resolveBlob, materializeSshRemoteMedia,
   getSessionFsSnapshot, assertSharedTaskMedia, uploadLocalFile, ownerScopeKey, mediaCacheScope } = ports;
 const log = createLogger('device-link:mediaFetch');
 
@@ -281,12 +285,12 @@ async function parseSshMediaOrigin(
 }
 
 /** 原始媒体 URL → { absPath, mimeType? }(按 scheme 选解析器)。 */
-function resolveLocalMedia(url: string): { absPath: string; mimeType?: string } {
+async function resolveLocalMedia(url: string): Promise<{ absPath: string; mimeType?: string }> {
   if (url.startsWith('xdt-image://')) return imageCacheStore.resolveSafe(url);
   if (url.startsWith('xdt-video://')) return videoCacheStore.resolveSafe(url);
   // cindy-media 内容寻址 blob(统一媒体仓):resolveSafe 自带指纹校验
   // 与仓内前缀双保险,mime 由扩展名白名单定死。
-  if (url.startsWith('cindy-media://')) return cindyMediaBlobStore.resolveSafe(url);
+  if (url.startsWith('cindy-media://')) return resolveBlob(url);
   // file/audio 是 ?path= 直引本机文件,mime 交给 uploadLocalFile 按 ext 推断。
   if (url.startsWith('xdt-file://') || url.startsWith('xdt-audio://')) {
     return { absPath: parsePathQuery(url) };
@@ -372,7 +376,7 @@ async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
     sourceVersion = materialized.sourceVersion;
     mimeType = materialized.mime;
   } else {
-    ({ absPath, mimeType } = resolveLocalMedia(url));
+    ({ absPath, mimeType } = await resolveLocalMedia(url));
     if (!isPathMedia && mimeType?.startsWith('image/')) {
       try {
         const source = await stat(absPath);
@@ -420,6 +424,7 @@ async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
       log.warn(`media:fetch blocked sensitive realpath ${url.slice(0, 60)}`);
       throw new Error('该路径位于敏感目录,已阻止远程取件');
     }
+    await ports.assertLocalMediaPath?.(real);
     // baseDir 包含判定(review P1 security):blocklist 只挡"敏感目录",挡不住"产物目录里
     // 一个指向别的普通用户目录的软链"。两侧都取 realpath 后比较,才是真正的同目录约束。
     if (constraints.baseDir) {

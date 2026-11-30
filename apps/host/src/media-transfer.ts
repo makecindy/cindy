@@ -3,6 +3,13 @@ import { createOfficialDeviceLinkApiFetch } from '../../desktop/src/main/device-
 import { requireAppCapability } from '../../desktop/src/main/appCapabilities.js';
 import { hostOutbound } from './outbound.mjs';
 
+// Each streaming PUT uses a presigned destination. Pass the original stream to
+// the proxy transport and let the media client reopen it when retrying a signed route.
+function fetchMediaBytes(url: string, init: RequestInit): Promise<Response> {
+  if (init.method !== 'PUT' || !(init.body instanceof ReadableStream)) return hostOutbound.outboundFetch(url, init);
+  return hostOutbound.outboundFetch(url, { ...init, redirect: 'error' });
+}
+
 /**
  * The desktop's relay media client over the Host's own transport: presigning and
  * reclamation go to the signed-in account's Device Link endpoint through
@@ -22,8 +29,8 @@ export function createHostMediaTransfer(deps: {
     serverApiFetch: deps.serverApiFetch,
   });
   return createMediaTransfer({
-    fetch: (url, init) => hostOutbound.outboundFetch(url, init),
-    uploadFetch: (url, init) => hostOutbound.outboundFetch(url, init),
+    fetch: fetchMediaBytes,
+    uploadFetch: fetchMediaBytes,
     deviceLinkApiFetch: officialDeviceLinkApiFetch,
     officialDeviceLinkApiFetch,
     requireAppCapability,

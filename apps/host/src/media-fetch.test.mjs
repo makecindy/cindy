@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { hostBlobStore } from './media-store.ts';
+import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { createHostMediaFetch } from './media-fetch.ts';
@@ -31,14 +36,14 @@ test('Host uploads a referenced local file for a controller', async t => {
   assert.equal(result.ossKey, 'cindy/device-link/owner-a/blob.png');
   assert.equal(result.size, 3);
   assert.equal(uploads.length, 1);
-  assert.equal(uploads[0].absPath, file);
+  assert.equal(uploads[0].absPath, realpathSync(file));
 });
 
 test('Host refuses media schemes and paths it does not serve', async t => {
   const { root, uploads, media } = fixture(t);
   await assert.rejects(media.fetchLocalMediaToOss({ url: 'xdt-video://sess/v.mp4' }), /xdt-video/);
   await assert.rejects(
-    media.fetchLocalMediaToOss({ url: `xdt-file://local/?path=${encodeURIComponent('/etc/passwd')}` }),
+    media.fetchLocalMediaToOss({ url: `xdt-file://local/?path=${encodeURIComponent(path.join(os.homedir(), '.ssh', 'config'))}` }),
     /敏感目录/,
   );
   await assert.rejects(media.fetchLocalMediaToOss({ url: 'xdt-file://local/?path=relative.txt' }), /绝对路径/);
@@ -49,4 +54,42 @@ test('Host refuses media schemes and paths it does not serve', async t => {
     /大小上限/,
   );
   assert.equal(uploads.length, 0);
+});
+
+// Unit, #14043: fetchLocalMediaToOss must reject the same shared-store blob
+// after an account switch, even for cached/inline reads or local file/audio paths.
+test('Host serves a shared-store blob only to its ledger owner', async t => {
+  const { uploads, media } = fixture(t);
+  const blob = await hostBlobStore.writeBlob({ buffer: Buffer.from('abc'), mimeType: 'image/png' });
+  const url = blob.url;
+  const { absPath } = hostBlobStore.resolveSafe(url);
+  const localUrls = ['xdt-file', 'xdt-audio'].map(scheme =>
+    `${scheme}://local/?path=${encodeURIComponent(absPath)}`,
+  );
+  function signIn(id) {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE media_blobs (hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER)');
+    t.after(() => db.close());
+    commitVolatileAppSession('cloud', id);
+    setCurrentDbClient({ drizzle: drizzle(db) }, id);
+    return db;
+  }
+  t.after(() => { clearCurrentDbClient(); commitVolatileAppSession('signed-out'); });
+  signIn('a').prepare('INSERT INTO media_blobs VALUES (?, ?, ?, ?)').run(blob.hash, '.png', 'image/png', 3);
+  assert.ok((await media.fetchLocalMediaToOss({ url })).ossKey);
+  for (const localUrl of localUrls) {
+    const prepared = await media.fetchLocalMediaToOss({ url: localUrl, prepareOnly: true });
+    assert.equal(prepared.inlineBase64, Buffer.from('abc').toString('base64'));
+  }
+  signIn('b');
+  for (const opts of [{}, { thumbnail: true }, { prepareOnly: true }]) {
+    await assert.rejects(media.fetchLocalMediaToOss({ url, ...opts }), /not available in this account/);
+  }
+  for (const localUrl of localUrls) {
+    await assert.rejects(
+      media.fetchLocalMediaToOss({ url: localUrl, prepareOnly: true }),
+      /not available in this account/,
+    );
+  }
+  assert.equal(uploads.length, 1);
 });
