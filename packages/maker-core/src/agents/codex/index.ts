@@ -1767,7 +1767,7 @@ function composeTurnDiffBlocks(
 const isLikelyValidThreadId = (id: string | undefined): id is string =>
   typeof id === 'string' && id.length > 0 && !id.startsWith('<') && /^[0-9a-fA-F-]+$/.test(id);
 
-export interface CodexUsageSegmentCounts {
+export interface CodexUsageSegmentCounts extends Pick<UsageSegment, 'requestBoundaryUnknown'> {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -1803,7 +1803,7 @@ function cloneCodexUsageBreakdown(breakdown: TokenUsageBreakdown): TokenUsageBre
  *   - Normal single-step (`delta === last`): emit `[last]` to preserve exact
  *     per-request boundaries for long-context pricing.
  *   - Dropped/out-of-order intermediate frame (`delta > last`): emit `[gap, last]`
- *     so zero tokens are lost AND `last` stays last for the context-window gauge.
+ *     with an unknown request boundary on the gap; only `last` updates the context gauge.
  *   - Duplicate/stale frame (`delta === 0` and `totalTokens <= previous.totalTokens`):
  *     ignore without double-counting.
  */
@@ -1908,6 +1908,7 @@ export function reconcileCodexUsageBreakdown(
         deltaCacheWrite >= lastCacheWrite
       ) {
         const gapSegment: CodexUsageSegmentCounts = {
+          requestBoundaryUnknown: true,
           inputTokens: deltaUncached - lastUncached,
           outputTokens: deltaOutput - lastOutput,
           cacheReadTokens: deltaCached - lastCached,
@@ -1928,6 +1929,7 @@ export function reconcileCodexUsageBreakdown(
     }
     return {
       segments: [{
+        requestBoundaryUnknown: true,
         inputTokens: deltaUncached,
         outputTokens: deltaOutput,
         cacheReadTokens: deltaCached,
@@ -1941,6 +1943,7 @@ export function reconcileCodexUsageBreakdown(
   if (deltaReasoning > 0) {
     return {
       segments: [{
+        requestBoundaryUnknown: true,
         inputTokens: 0,
         outputTokens: 0,
         cacheReadTokens: 0,
@@ -6971,11 +6974,7 @@ assertRouteCurrent();
                     : 'standard');
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
-                inputTokens: seg.inputTokens,
-                outputTokens: seg.outputTokens,
-                cacheReadTokens: seg.cacheReadTokens,
-                cacheCreateTokens: seg.cacheCreateTokens,
-                reasoningTokens: seg.reasoningTokens,
+                ...seg,
                 ...(childModel ? { model: childModel } : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
@@ -13835,11 +13834,7 @@ assertRouteCurrent();
                   : 'standard');
             const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
               id: nextCodexUsageReceiptId('codex'),
-              inputTokens: seg.inputTokens,
-              outputTokens: seg.outputTokens,
-              cacheReadTokens: seg.cacheReadTokens,
-              cacheCreateTokens: seg.cacheCreateTokens,
-              reasoningTokens: seg.reasoningTokens,
+              ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
               modelConfirmed,
               priceVariant,
@@ -13913,11 +13908,7 @@ assertRouteCurrent();
                 : 'standard');
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
             id: nextCodexUsageReceiptId('codex'),
-            inputTokens: seg.inputTokens,
-            outputTokens: seg.outputTokens,
-            cacheReadTokens: seg.cacheReadTokens,
-            cacheCreateTokens: seg.cacheCreateTokens,
-            reasoningTokens: seg.reasoningTokens,
+            ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
             modelConfirmed,
             priceVariant,

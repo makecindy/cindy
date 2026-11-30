@@ -1727,7 +1727,7 @@ describe('pi translator', () => {
   });
 
   it('keeps idle compact_boundary background after a new turn starts mid-compact', () => {
-    const ctx = createPiTranslateContext(noopLogger);
+    const ctx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
     ctx.isStreaming = false;
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
@@ -1736,12 +1736,18 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     expect(ctx.isStreaming).toBe(true);
     ctx.contextTokens = 50_000;
+    ctx.currentModel = 'gpt-5.4';
+    ctx.replyPhase = 'delivered';
 
     translatePiEvent(
       ev({
         type: 'compaction_end',
         reason: 'threshold',
-        result: { tokensBefore: 150000, estimatedTokensAfter: 32000 },
+        result: {
+          tokensBefore: 150000,
+          estimatedTokensAfter: 32000,
+          usage: { input: 900, output: 100, cost: { total: 0.05 } },
+        },
       }),
       queue,
       ctx,
@@ -1750,11 +1756,27 @@ describe('pi translator', () => {
     expect(boundary?.turnScope).toBe('background');
     expect(ctx.contextTokens).toBe(50_000);
     expect(boundary?.data).not.toHaveProperty('postTokens');
+    // PR #14194 (unit): only the standalone receipt owns the delayed usage.
+    expect(events.filter((e) => e.type === 'account_usage')).toMatchObject([{
+      turnScope: 'background',
+      data: {
+        usage: {
+          settlementId: expect.stringMatching(/^pi-compact:/),
+          receipts: [{ model: 'claude-sonnet-4-6', inputTokens: 900, outputTokens: 100, costUsd: 0.05 }],
+        },
+      },
+    }]);
+    expect(ctx.costUsd).toBe(0);
+    expect(ctx.replyPhase).toBe('delivered');
     expect(
       events.filter(
         (e) => e.type === 'status' && (e.data as { status?: string }).status === 'Done',
       ),
     ).toHaveLength(0);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find((e) => e.type === 'done')?.data).toMatchObject({
+      usage: { inputTokens: 0, outputTokens: 0, segments: [], receipts: [] },
+    });
   });
 
   it('does not relabel an in-turn compact_boundary as background if streaming later stops', () => {

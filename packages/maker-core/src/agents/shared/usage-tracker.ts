@@ -57,6 +57,8 @@ export interface UsageSegment {
   reasoningTokens?: number;
   /** Provider-reported request cost, used only on routes where that value is authoritative. */
   costUsd?: number;
+  /** Cumulative usage recovered without a reliable individual request boundary. */
+  requestBoundaryUnknown?: true;
   /** Upstream emitted a terminal request usage frame covering every token bucket. */
   complete?: boolean;
 }
@@ -255,7 +257,7 @@ export class UsageTracker {
     if (normalized.id)
       this.currentTurnSegmentIndex.set(normalized.id, this.currentTurnSegments.length);
     this.currentTurnSegments.push(normalized);
-    this.applyUsageDelta(normalized, true, updateContext);
+    this.applyUsageDelta(normalized, !normalized.requestBoundaryUnknown, updateContext);
     this.requestMeter.ingest(normalized);
   }
 
