@@ -415,6 +415,11 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
    不传入。root 仍回装 Cindy 自有 bridge/subagent 与 pinned plan-mode；按普通任务装配的伙伴会话另挂伙伴自有技能（`ownSkills`）。Review、Bot、子代理、
    离线 `forkSdkSession` 克隆进程与远端会话不带这些项目资源。随后以 `resumeSessionId`
    恢复的本地根任务（含 fork 之后的恢复）与普通本地任务相同，加载项目资源。
+   插件随包的 Pi 扩展受同一口径约束：加载集合在运行时创建时确定，禁用插件、替换扩展文件、撤销审批只影响
+   新建或刷新的运行时，已运行的任务继续使用启动时的代码（与 Pi 包安装的 `runtimeConvergence: 'partial'` 一致）。
+   需要立即撤销时结束该任务或重启宿主；不要在这里加“每次发送重新对账”的旁路，那属于运行时对账 + 上下文恢复，
+   是独立改动。
+
    插件随包的 Pi 扩展（`manifest.piExtensions`）在同一段参数里追加：路径由宿主在每个插件安装
    目录内解成绝对路径（`apps/desktop/src/main/maker-host/pluginPiExtensions.ts`），仍是重复的
    `--extension`，不写用户 Pi 目录、不进项目 `.pi/extensions` 发现路径；只在本机、非 Review、

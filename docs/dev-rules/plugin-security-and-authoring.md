@@ -188,6 +188,9 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   新增或替换文件按指纹重新审批；Review、受邀访客、SSH、远程与 `hostToolsOnly` 会话不加载；
   文件缺失就跳过而不阻碍任务启动。扩展代码在 agent 进程内以当前用户权限运行，与内置
   bridge/plan-mode 同层，所以不写入用户 Pi 目录，也不进入项目 `.pi/extensions` 发现链。
+- **撤销的作用范围**：加载集合在运行时创建时确定。禁用/卸载、替换文件内容、撤销审批都只对之后新建或
+  刷新的运行时生效，已在运行的任务继续执行启动时那份代码，直到运行时刷新（新建任务、切换模型、
+  重启宿主）。这与 Pi 包安装的 `runtimeConvergence: partial` 同一口径；需要立即停止时结束该任务或重启。
 - `browserExtension` 是宿主承接随包浏览器扩展连接的直接字段（2026-10-27 由 Cindy Chrome
   插件自带接线进程迁入宿主）：`protocol` 必须是当前宿主实现的 `cindy-browser-extension/3`，
   `extensionIds` 是允许连接的扩展 id（装入时逐条展示并钉死），可选 `nativeHost{name,binary}`
