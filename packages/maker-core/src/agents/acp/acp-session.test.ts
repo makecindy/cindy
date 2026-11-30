@@ -974,7 +974,12 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
 
   // Unit: after a resume the product Session must not refuse before the agent's command list
   // arrives (agy sends it right after session/resume). Minimal failure input: compact right after open.
-  it('waits for the command list that follows a resume, and keeps the saved usage when none was reported', async () => {
+  // PR #14071 review: a window reported during that compaction (agy reports the summarizing request)
+  // must not turn the unknown usage into a saved zero.
+  it.each([
+    { name: 'none was reported', reading: undefined },
+    { name: 'only the compaction reported a window', reading: { used: 11_816, size: 1_048_576 } },
+  ])('waits for the command list that follows a resume, and keeps the saved usage when $name', async ({ reading }) => {
     const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
     const handle = await openAcpSession({
       transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
@@ -987,10 +992,11 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
       advertise(agent, COMMANDS, 'old-1');
       await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
       expect(agent.prompts[0]!.params).toEqual({ sessionId: 'old-1', prompt: [{ type: 'text', text: '/compact' }] });
+      if (reading) agent.update({ sessionUpdate: 'usage_update', ...reading }, 'old-1');
       agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
       await expect(compact).resolves.toEqual({});
       await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
-      // No window was reported since the resume: the statuses carry no usage, so the saved one stays.
+      // No usage was known since the resume: the statuses carry none, so the saved one stays.
       expect(events.map((event) => event.data)).toEqual([
         { status: 'Compacting context…', isRunning: true, manualCompact: true },
         { trigger: 'manual' },

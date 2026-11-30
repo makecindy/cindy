@@ -1563,8 +1563,10 @@ export class AcpSession {
         status: running ? COMPACTING_STATUS : 'Done',
         isRunning: running,
         ...(running ? { manualCompact: true } : {}),
-        // Without a reported window the task keeps its saved usage instead of being set to zero.
-        ...(contextWindow > 0 ? { contextTokens, contextWindow } : {}),
+        // Only a usage the session knows: after a resume nothing is known until a turn reports it,
+        // and a window from the compaction itself comes without one (settleCompaction). The task
+        // keeps its saved usage instead of being set to zero.
+        ...(contextWindow > 0 && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
       },
     };
   }
