@@ -8597,7 +8597,7 @@ export function ChatInput({
             setPendingRemoteSwitch(optimisticSwitch);
             if (lockSelector) setRemoteSwitchInFlight(true);
             try {
-              await makerApiForDevice(remoteDeviceId).setEffort(sessionId, newEffort);
+              await makerApiForDevice(remoteDeviceId).setEffort(sessionId, newEffort, { taskChoice: true });
             } catch (err) {
               if (isSessionScopeCurrent(sessionId, currentSessionIdRef.current)) {
                 // 之后又调过档时,乐观显示已是那一笔的目标,不能被这笔的失败撤掉。
@@ -8625,7 +8625,7 @@ export function ChatInput({
             // 提交当前路由。Renderer 不提前把目标档位写到旧模型的 DB 行上。
             await enqueueEffortChange(effortChangeCoordinatorRef.current, sessionId, newEffort, {
               persist: (targetSessionId, effort) =>
-                window.electronAPI.maker.setEffort(targetSessionId, effort),
+                window.electronAPI.maker.setEffort(targetSessionId, effort, { taskChoice: true }),
               onCommitted: (targetSessionId, effort) => {
                 if (activeModel)
                   syncSessionDraftModelPrefs(activeModel, { effort, fast: fastMode });

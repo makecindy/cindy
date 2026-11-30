@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import type { WorktreeMeta } from '../worktree/types';
+import { formatDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 
 const state = vi.hoisted(() => ({ root: '', userData: '', refs: [] as LocalWorktreeReference[], runtimes: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
@@ -418,6 +419,16 @@ describe('shared worktree recycling', () => {
     expect(await recycle()).toBe(false);
     expect((await readRecycleRecord(meta.path))?.reason).toBe('directory-replaced');
   });
+  it('pauses and preserves a directory when the old inode was rounded', async () => {
+    await requestWorktreeRecycle(meta.sessionId);
+    const record = (await readRecycleRecord(meta.path))!;
+    await writeRecycleRecord({ ...record, directoryIdentity: '1:19140298416496220:1700000000000' });
+    expect(await recycle()).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      reason: 'legacy-identity-unprovable', retryPolicy: { state: 'paused' },
+    });
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('uncommitted contents');
+  });
   it('partial EBUSY deletion retries unchanged surviving bytes', async () => {
     const actual = await vi.importActual<typeof import('../worktree/runtimeLeases')>('../worktree/runtimeLeases');
     vi.mocked(readWorktreeRuntimePaths).mockImplementation(actual.readWorktreeRuntimePaths);
@@ -490,19 +501,52 @@ describe('shared worktree recycling', () => {
     expect(await recycle()).toBe(false);
     expect(snapshot).not.toHaveBeenCalled();
   });
-  it('preserves indexed submodules before creating incomplete recovery evidence', async () => {
+  // Submodule boundary (unit): initialized/non-empty gitlinks and gitdir/modules must pause
+  // immediately as submodule-unsupported without snapshotting or retrying, while empty
+  // placeholder directories of uninitialized submodules recycle cleanly.
+  it('pauses immediately as submodule-unsupported when an indexed submodule directory is non-empty', async () => {
     const originalGit = git.getMockImplementation()!;
     git.mockImplementation(async (args: string[]) => args.includes('--stage')
       ? { stdout: `160000 ${'a'.repeat(40)} 0\tchild\0` } : originalGit(args));
+    await fs.mkdir(path.join(meta.path, 'child'), { recursive: true });
+    await fs.writeFile(path.join(meta.path, 'child', '.git'), 'gitdir: ../modules/child\n');
+    expect(await recycle()).toBe(false);
     expect(await recycle()).toBe(false);
     expect(snapshot).not.toHaveBeenCalled();
     expect(state.registry.has(meta.sessionId)).toBe(true);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-unsupported');
+    expect(paused.retryPolicy?.state).toBe('paused');
+    expect(paused.attempts).toBe(1);
+  });
+  it('recycles worktrees whose indexed submodule placeholder directory is uninitialized and empty', async () => {
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => args.includes('--stage')
+      ? { stdout: `160000 ${'a'.repeat(40)} 0\tchild\0` } : originalGit(args));
+    await fs.mkdir(path.join(meta.path, 'child'), { recursive: true });
+    expect(await recycle()).toBe(true);
+    expect(snapshot).toHaveBeenCalledOnce();
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+  });
+  it('pauses as submodule-unsupported when an indexed submodule path is a regular file or symlink', async () => {
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => args.includes('--stage')
+      ? { stdout: `160000 ${'a'.repeat(40)} 0\tchild\0` } : originalGit(args));
+    await fs.writeFile(path.join(meta.path, 'child'), 'not a directory');
+    expect(await recycle()).toBe(false);
+    expect(snapshot).not.toHaveBeenCalled();
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-unsupported');
+    expect(paused.retryPolicy?.state).toBe('paused');
   });
   it('preserves submodule metadata even after its gitlink was removed from the index', async () => {
     await fs.mkdir(path.join(meta.baseRepo, '.git', 'worktrees', 'one', 'modules', 'child'), { recursive: true });
     expect(await recycle()).toBe(false);
     expect(snapshot).not.toHaveBeenCalled();
     expect(state.registry.has(meta.sessionId)).toBe(true);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-unsupported');
+    expect(paused.retryPolicy?.state).toBe('paused');
   });
   it('rejects a Git link pointing at another repository', async () => {
     const originalGit = git.getMockImplementation()!;
@@ -514,10 +558,10 @@ describe('shared worktree recycling', () => {
 
   it('tolerates cross-reboot stat.dev drift on the same volume when inode and birthtime match', async () => {
     await requestWorktreeRecycle(meta.sessionId);
-    const stat = await fs.lstat(meta.path);
+    const stat = await fs.lstat(meta.path, { bigint: true });
     const record = (await readRecycleRecord(meta.path))!;
     // Simulate a prior boot whose APFS volume had a different numeric dev ID.
-    await writeRecycleRecord({ ...record, directoryIdentity: `${Number(stat.dev) + 77}:${stat.ino}:${stat.birthtimeMs}` });
+    await writeRecycleRecord({ ...record, directoryIdentity: formatDirectoryIdentity({ ...stat, dev: stat.dev + 77n }) });
     expect(await recycle()).toBe(true);
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
   });

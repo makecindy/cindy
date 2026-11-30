@@ -17,9 +17,9 @@ const waitingReasons = new Set([
   'git-baseline-changed-before-removal', 'residual-files-changed',
 ]);
 const permanentReasons = new Set([
-  'legacy-quarantine-needs-review', 'directory-replaced', 'unmanaged-path',
+  'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path',
   'redirected-worktree-parent', 'recovery-evidence-missing', 'archive-integrity',
-  'unmerged-conflict', 'ENOSPC', 'EACCES', 'EPERM',
+  'unmerged-conflict', 'submodule-unsupported', 'ENOSPC', 'EACCES', 'EPERM',
 ]);
 const integrityMessages = new Set([
   'archive content does not match worktree inventory',
@@ -37,6 +37,7 @@ export function recycleFailureReason(error: unknown): string {
   if (error instanceof Error && integrityMessages.has(error.message)) return 'archive-integrity';
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (code === 'WORKTREE_UNMERGED_INDEX') return 'unmerged-conflict';
+  if (code === 'WORKTREE_SUBMODULE_UNSUPPORTED') return 'submodule-unsupported';
   // GitExecError keeps the spawn error as `cause`; name it so it is not lost as a generic failure.
   if ((error as { cause?: { code?: unknown } } | null)?.cause?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
     return 'git-output-too-large';

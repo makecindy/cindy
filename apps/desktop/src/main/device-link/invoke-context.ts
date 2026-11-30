@@ -50,6 +50,8 @@ export interface DeviceLinkInvokeContext {
   historyView?: ReturnType<typeof subscriptions.prepareHistoryView>;
   /** In-process check captured by the Worker input handler before async queue preparation. */
   assertWorkerAssignmentAccess?: () => void;
+  /** In-process authorization for this delete, rechecked just before its transaction. */
+  assertSessionDeleteAccess?: () => void;
 }
 
 const storage = new AsyncLocalStorage<DeviceLinkInvokeContext>();

@@ -10,6 +10,8 @@ const captured = vi.hoisted(() => ({
   listItems: [] as Captured[],
   pressables: [] as Captured[],
   texts: [] as { children: unknown; style: Captured }[],
+  official: undefined as Record<string, unknown> | undefined,
+  readDeviceSettings: vi.fn(),
 }));
 
 function flatten(style: unknown): Captured {
@@ -58,6 +60,7 @@ vi.mock("@expo/ui", () => ({
     return createElement("div", null, props.children as ReactNode);
   },
   Host: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  List: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   Text: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
 }));
 vi.mock("@expo/ui/swift-ui", () => {
@@ -73,7 +76,10 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => {
 });
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
-  useTranslation: () => ({ t: (key: string, options?: { name?: string }) => options?.name ? `${key}: ${options.name}` : key }),
+  useTranslation: () => ({
+    t: (key: string, options?: { name?: string }) => options?.name ? `${key}: ${options.name}` : key,
+    i18n: { language: 'zh-CN' },
+  }),
 }));
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
@@ -84,6 +90,29 @@ vi.mock("@/theme", async () => {
   };
 });
 vi.mock("@/components/MobilePrimitives", () => ({ StatusDot: () => null }));
+vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
+vi.mock("expo-router", () => ({
+  useIsFocused: () => true, useLocalSearchParams: () => ({ deviceId: 'target' }), useRouter: () => ({}),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+}));
+vi.mock("@/device-link/DeviceManagementDialogs", () => ({ DeviceManagementDialogs: () => null }));
+vi.mock("@/device-link/useDeviceManagement", () => ({
+  useDeviceManagement: () => ({
+    devices: [{ deviceId: 'target', name: 'Test computer', online: true, platform: 'linux', remoteControlEnabled: true }],
+  }),
+}));
+vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => new Set() }));
+vi.mock("@/session/useRemoteCompanionQuery", () => ({
+  useRemoteCompanionQuery: (...args: unknown[]) => {
+    captured.readDeviceSettings(...args);
+    return { online: true, error: false, value: { result: { value: { officialTelegram: captured.official } } } };
+  },
+}));
+vi.mock("@/utils/useGuardedPush", () => ({ useGuardedPush: () => vi.fn() }));
+vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
+vi.mock("@/platform/chrome", () => ({ SimpleStackHeader: () => null, simpleScreenSafeAreaEdges: () => [] }));
 vi.mock("@/session/SettingsGroupRows", () => ({
   SettingsGroup: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   useSettingsRowStyles: () => ({}),
@@ -93,6 +122,7 @@ import { DeviceInformationFields } from "@/device-link/DeviceInformationFields";
 import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
 import i18n from "@/i18n";
+import DeviceInformationScreen from "../../app/devices/manage/[deviceId]";
 
 function device(id: string, online: boolean): DeviceView {
   return { deviceId: id, name: `Mac ${id}`, online, lastSeenAt: null } as DeviceView;
@@ -185,6 +215,24 @@ describe("Android device management follows iOS interactions", () => {
     expect(trailing.props.textStyle).toMatchObject({
       color: lightColors.textSecondary,
       textAlign: "right",
+    });
+  });
+
+  // Unit: the actual device route must render the declared status and keep the native
+  // details unchanged for a target whose existing settings reply omits the new field.
+  it('shows official Telegram status when the target declares it', () => {
+    captured.official = undefined;
+    expect(renderToStaticMarkup(createElement(DeviceInformationScreen))).not.toContain('channelPlatforms.telegram');
+    captured.official = { status: 'connected', bindingState: 'confirmed', available: true,
+      managementLabel: 'Cindy 官方 · 跟随本机启停' };
+    expect(renderToStaticMarkup(createElement(DeviceInformationScreen))).toContain('channelPlatforms.telegram');
+    expect(captured.readDeviceSettings).toHaveBeenLastCalledWith(
+      'target', 'maker:remote-resources:invoke', [expect.objectContaining({ input: { v: 1, op: 'caps' } })],
+      { enabled: true },
+    );
+    const row = captured.listItems.find(item => item.testID === 'deviceInformation.field.officialTelegram');
+    expect(row?.trailing).toMatchObject({
+      props: { children: 'Cindy 官方 · 跟随本机启停 · devices.management.currentlyOnline' },
     });
   });
 
