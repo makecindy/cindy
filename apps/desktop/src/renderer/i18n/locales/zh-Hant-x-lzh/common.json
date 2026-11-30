@@ -2851,7 +2851,7 @@
       "openLogsDirError": "日誌目錄未能啟",
       "autoUpdateLabel": "閒時自裝更新",
       "autoUpdateDescription": "更新取下既畢，若此機 10 分鐘無操作且無差事方行，則自重啟應用以成安裝。",
-      "linuxUpdateDescription": "系統 .deb 安裝須系統密碼，更新於君擇重啟時生效；使用者目錄安裝則無須密碼，可於閒時自行安裝。他法所裝者，請以相應套件管理器更新。",
+      "linuxUpdateDescription": "系統 .deb 安裝更新時須輸入系統密碼，更新於君擇重啟時生效。他法所裝者，請以相應套件管理器更新。",
       "autoUpdateEnabledToast": "已啟閒時自裝更新",
       "autoUpdateDisabledToast": "已闔閒時自裝更新",
       "autoUpdateSaveFailed": "自更新之設未能存",
@@ -24255,8 +24255,9 @@
       "computers_one": "{{count}} 機",
       "computers_other": "{{count}} 機",
       "hiddenTag": "已隱",
-      "show": "擇模型時列之",
-      "routedAccounts": "此諸帳號於智能路由「{{route}}」中各為一源：此番用誰、孰先孰後，皆於彼處定之。",
+      "show": "擇模型時列此路由",
+      "hiddenHint": "已閉。擇模型時諸源分列。源及次序皆存，既用此路由之任務仍循之。",
+      "routedAccounts": "擇智能路由「{{route}}」時，諸帳號各為一源。徑用電腦組而擇中本機，則僅用本機之帳號。",
       "viewInRouting": "於智慧路由觀之"
     },
     "sources": {

@@ -2919,7 +2919,7 @@
       "openLogsDirError": "Não foi possível abrir o diretório de registos",
       "autoUpdateLabel": "Instalar atualizações durante a inatividade",
       "autoUpdateDescription": "Após concluir a transferência de uma atualização, reiniciar a aplicação para a instalar quando este computador estiver inativo há 10 minutos e não houver tarefas em execução.",
-      "linuxUpdateDescription": "As instalações .deb de sistema pedem a palavra-passe do sistema, por isso as atualizações são aplicadas no reinício escolhido por si. As instalações geridas ao nível do utilizador não precisam de palavra-passe e podem ser instaladas quando o computador está inativo. Outras instalações utilizam o respetivo gestor de pacotes.",
+      "linuxUpdateDescription": "As instalações .deb de sistema pedem a palavra-passe do sistema ao atualizar, por isso as atualizações são aplicadas no reinício escolhido por si. Outras instalações são atualizadas através do respetivo gestor de pacotes.",
       "autoUpdateEnabledToast": "Instalação de atualizações durante a inatividade ativada",
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível guardar as definições de atualização automática",
@@ -24603,8 +24603,9 @@
       "computers_many": "{{count}} computadores",
       "computers_other": "{{count}} computadores",
       "hiddenTag": "Oculta",
-      "show": "Mostrar no seletor de modelos",
-      "routedAccounts": "Cada uma destas contas é uma fonte própria na rota «{{route}}» do encaminhamento inteligente: qual é usada e por que ordem define-se lá.",
+      "show": "Disponibilizar esta rota ao escolher um modelo",
+      "hiddenHint": "Desativado. As fontes aparecem separadamente ao escolher um modelo. As fontes e a sua ordem são mantidas. As tarefas que já utilizam esta rota continuam a utilizá-la.",
+      "routedAccounts": "Ao escolher a rota inteligente «{{route}}», cada conta é uma fonte distinta. Quando um grupo de computadores escolhe este computador, são utilizadas apenas as contas deste computador.",
       "viewInRouting": "Ver em Roteamento inteligente"
     },
     "sources": {

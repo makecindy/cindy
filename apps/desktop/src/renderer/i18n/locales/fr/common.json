@@ -2919,7 +2919,7 @@
       "openLogsDirError": "Impossible d'ouvrir le répertoire des journaux",
       "autoUpdateLabel": "Installer les mises à jour en période d'inactivité",
       "autoUpdateDescription": "Une fois une mise à jour téléchargée, l'application redémarre pour l'installer lorsque cet ordinateur est inactif depuis 10 minutes et qu'aucune tâche n'est en cours d'exécution.",
-      "linuxUpdateDescription": "Les installations .deb système demandent votre mot de passe système : les mises à jour s’appliquent donc au redémarrage que vous déclenchez. Les installations utilisateur gérées n’ont pas besoin de mot de passe et peuvent s’installer pendant l’inactivité. Les autres installations utilisent leur gestionnaire de paquets.",
+      "linuxUpdateDescription": "Les installations .deb système demandent votre mot de passe système lors de la mise à jour : les mises à jour s’appliquent donc au redémarrage que vous déclenchez. Les autres installations se mettent à jour via leur gestionnaire de paquets.",
       "autoUpdateEnabledToast": "Installation des mises à jour en période d'inactivité activée",
       "autoUpdateDisabledToast": "Installation des mises à jour en période d'inactivité désactivée",
       "autoUpdateSaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
@@ -24603,8 +24603,9 @@
       "computers_many": "{{count}} ordinateurs",
       "computers_other": "{{count}} ordinateurs",
       "hiddenTag": "Masqué",
-      "show": "Afficher dans le sélecteur de modèles",
-      "routedAccounts": "Chacun de ces comptes est une source à part entière dans la route « {{route}} » du routage intelligent : lequel est utilisé et dans quel ordre se règle là-bas.",
+      "show": "Proposer cette route lors du choix du modèle",
+      "hiddenHint": "Désactivé. Les sources apparaissent séparément lors du choix du modèle. Les sources et leur ordre sont conservés. Les tâches qui utilisent déjà cette route continuent de la suivre.",
+      "routedAccounts": "Si vous choisissez la route intelligente « {{route}} », chaque compte est une source distincte. Si un groupe d’ordinateurs choisit cet ordinateur, seuls ses comptes sont utilisés.",
       "viewInRouting": "Voir dans Routage intelligent"
     },
     "sources": {

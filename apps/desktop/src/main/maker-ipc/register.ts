@@ -24,7 +24,7 @@ import { markCindyOfficialSkills } from '../maker-host/managed-skills.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
-import { accountIdValid } from '../subscription-accounts/store.js';
+import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMembers.js';
 import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } from '../plugin-engine-accounts/failover.js';
@@ -1552,7 +1552,6 @@ import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   evaluateDesktopModelGroupBeforeSend,
-  isDesktopRemoteModelSourceAllowed,
   pickModelGroupRoute,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
@@ -1568,7 +1567,6 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
-  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
@@ -12400,26 +12398,40 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const device = selection.agentDeviceId === undefined ? current?.agentDeviceId : selection.agentDeviceId;
     // Repeated fires and baseline restoration must not re-pin the former account after handoff.
     // Check the original model grant as well as the canonical destination's ordinary admission.
-    if (!current?.providerId || !selection.providerId || selection.providerId === current.providerId
-      || current.remoteHostId || dbToMakerEngineKind(current.agentKind) !== selection.agentKind
-      || (device ?? null) !== (current.agentDeviceId ?? null) || isProviderShareAgentDeviceId(device)) return selection;
-    let admittedAlias: boolean;
+    if (!current?.providerId || !selection.providerId || current.remoteHostId || isProviderShareAgentDeviceId(device)) return selection;
     if (device) {
+      if (selection.providerId === current.providerId || dbToMakerEngineKind(current.agentKind) !== selection.agentKind
+        || device !== (current.agentDeviceId ?? null)) return selection;
       const providers = await readDeviceProviderViews(remoteBackgroundInvoke, device, { live: true });
       const alias = providers.find(view => view.id === selection.providerId && view.subscriptionPoolAlias === true);
       const model = findCatalogModel(alias, selection.model, selection.agentKind, { exact: true });
       // Old hosts could only merge into OpenAI. A newer named destination must be
       // explicitly echoed by the executor; alias=true alone cannot authorize it.
-      admittedAlias = !!alias && (alias.subscriptionPoolTarget ?? 'openai') === current.providerId
+      const admittedAlias = !!alias && (alias.subscriptionPoolTarget ?? 'openai') === current.providerId
         && !!model && isModelSelectableForNewRoute(model, { userProvider: alias.source === 'user' });
-    } else {
-      // A connection restored to its own account is an ordinary provider again: the saved choice runs there.
-      const account = readMergedProviderAccount(selection.providerId);
-      const ref = resolveSubscriptionPoolProviderRef(selection.providerId);
-      admittedAlias = !!account && !!ref && accountProviderId(ref.kind, account) === current.providerId
-        && legacyCodexAccountCanRun(selection.providerId, selection.model, { remote: false, newRoute: false, modelSwitch: true });
+      return admittedAlias ? { ...selection, providerId: current.providerId } : selection;
     }
-    return admittedAlias ? { ...selection, providerId: current.providerId } : selection;
+    // A connection restored to its own account is an ordinary provider again: the saved choice runs there.
+    const account = readMergedProviderAccount(selection.providerId);
+    const ref = resolveSubscriptionPoolProviderRef(selection.providerId);
+    if (!account || !ref) return selection;
+    const target = accountProviderId(ref.kind, account);
+    if (target === selection.providerId) return selection;
+    const sameRouteMigrated = current.providerId === target
+      && dbToMakerEngineKind(current.agentKind) === selection.agentKind
+      && !current.agentDeviceId;
+    const binding = (ref.kind === 'openai' || selection.agentKind === 'claude-code')
+      ? readAccountBinding(`task:${sessionId}`, ref.kind)
+      : undefined;
+    // A migrated task may return to its baseline engine/provider between fires (or stay on the
+    // alias after a failed fire), so check its local task binding as well as the session row.
+    const taskMigrated = !!binding && (binding.via ?? ref.kind) === target
+      && accountProviderId(ref.kind, binding.accountId) === target;
+    if ((!sameRouteMigrated && !taskMigrated)
+      || !legacyCodexAccountCanRun(selection.providerId, selection.model, { remote: false, newRoute: false, modelSwitch: true })) {
+      return selection;
+    }
+    return { ...selection, providerId: target };
   };
   const applyScheduledProfile = async (
     sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal,
@@ -20107,23 +20119,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       enqueueDurableWrite(`pi-entry-link:${sessionId}:${clientId}`, () =>
         patchMessageAgentMeta(sessionId, clientId, { piEntryId }),
       ),
-    prepareRemoteDispatchGuard: async (session) => {
-      // Do not infer authorization from a route's selected key, the old native
-      // thread, or the original preview. Check the source that will run now.
-      if (!await readModelGroupBindingForDispatch(session.id)) return undefined;
-      return () => {
-        if (maker.getSession(session.id) !== session) {
-          throwIpcError('PRECONDITION_FAILED', 'The task route changed before dispatch');
-        }
-        // Another execution device checks its live grant in the remote agent
-        // service. SSH providers use their own catalog, not this computer's.
-        if (session.agentDeviceId || session.remoteHostId) return;
-        const providerId = getSessionProvider(session.id);
-        if (!providerId || !session.model || !isDesktopRemoteModelSourceAllowed(providerId, session.model)) {
-          throwIpcError('PERMISSION_DENIED', 'The model source is not available for remote use');
-        }
-      };
-    },
     beforeDispatchDirectUserTurn: async (sessionId, signal) => {
       await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
@@ -20276,7 +20271,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await runDesktopModelGroupBeforeSend(sessionId, {
           hasImages: options?.hasImages === true,
           autoResume: options?.autoResume === true,
-          ownerRemoteInput: options?.ownerRemoteInput,
           bootstrapAfterSwitch: false,
           signal: options?.signal,
         });
@@ -20844,7 +20838,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
     {
-      isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
       sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
         if (handoffProvisioningHolder?.isBlocked(sessionId)) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
@@ -22187,7 +22180,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     item = stampSharedTaskInput(item, sharedTask, item.createOpts);
     item = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(), readDeviceLinkModelSelectionOrigin() === 'owner',
+      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
     );
     assertCurrent();
     const channelAnswer = !sharedTask && hasTelegramQuestionRoute(origin);
@@ -22996,7 +22989,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
-            readDeviceLinkModelSelectionOrigin() === 'owner',
           ),
           {
             remote: deviceLinkInvoke,
@@ -23331,7 +23323,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
-            readDeviceLinkModelSelectionOrigin() === 'owner',
           ),
           {
             remote: deviceLinkInvoke,
@@ -23609,13 +23600,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   function readQueuedEditorProvenance(): {
     sourceDevice: ReturnType<typeof readDeviceLinkInvokeSourceDevice>;
     isMobile: boolean;
-    ownerRemoteInput: boolean;
   } {
-    return {
-      sourceDevice: readDeviceLinkInvokeSourceDevice(),
-      isMobile: isMobileControllerInvoke(),
-      ownerRemoteInput: readDeviceLinkModelSelectionOrigin() === 'owner',
-    };
+    return { sourceDevice: readDeviceLinkInvokeSourceDevice(), isMobile: isMobileControllerInvoke() };
   }
   function stampQueuedEditProvenance(
     sessionId: string,
@@ -23638,7 +23624,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
       remote,
       editor.sourceDevice,
-      editor.ownerRemoteInput,
     );
   }
 

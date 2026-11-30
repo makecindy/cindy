@@ -2919,7 +2919,7 @@
       "openLogsDirError": "Não foi possível abrir o diretório de logs",
       "autoUpdateLabel": "Instalar atualizações durante a inatividade",
       "autoUpdateDescription": "Após o download de uma atualização, reiniciar o aplicativo para instalá-la quando este computador estiver inativo por 10 minutos e não houver tarefas em execução.",
-      "linuxUpdateDescription": "Instalações .deb do sistema solicitam sua senha do sistema, então as atualizações são aplicadas na reinicialização escolhida por você. Instalações gerenciadas por usuário não precisam de senha e podem ser instaladas quando o computador estiver ocioso. Outras instalações usam seu gerenciador de pacotes.",
+      "linuxUpdateDescription": "Instalações .deb do sistema solicitam sua senha do sistema ao atualizar, então as atualizações são aplicadas na reinicialização escolhida por você. Outras instalações são atualizadas pelo gerenciador de pacotes.",
       "autoUpdateEnabledToast": "Instalação de atualizações durante a inatividade ativada",
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível salvar as configurações de atualização automática",
@@ -24604,8 +24604,9 @@
       "computers_many": "{{count}} computadores",
       "computers_other": "{{count}} computadores",
       "hiddenTag": "Oculta",
-      "show": "Mostrar no seletor de modelos",
-      "routedAccounts": "Cada uma destas contas é uma fonte própria na rota “{{route}}” do roteamento inteligente: qual é usada e em que ordem se define lá.",
+      "show": "Oferecer esta rota ao escolher um modelo",
+      "hiddenHint": "Desativado. As fontes aparecem separadamente ao escolher um modelo. As fontes e sua ordem são mantidas. As tarefas que já usam esta rota continuam usando-a.",
+      "routedAccounts": "Ao escolher a rota inteligente “{{route}}”, cada conta é uma fonte distinta. Quando um grupo de computadores seleciona este computador, apenas as contas dele são usadas.",
       "viewInRouting": "Ver em Roteamento inteligente"
     },
     "sources": {

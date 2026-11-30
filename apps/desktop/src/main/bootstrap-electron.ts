@@ -2,7 +2,7 @@ import { createCompanyTokenReporting } from './usage/companyTokenReporting.deskt
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -3116,10 +3116,12 @@ setUserBrowserPageControlProvider(
 // The plugin providing "My browser" hides its own page tools from agents: one way to drive the user's browser.
 setPageControlGhostProvider(() => getGhostBrowserExtensionSlot().getPageControl()?.instanceId ?? null);
 // 倒置注入活跃 /goal 只读查询，供插件 session-context 槽按需读取，避免 ghost.desktop.ts 反向 import goal-host。
-setSessionGoalActiveProvider(async (sid) => {
+const isSessionGoalActive = async (sid: string): Promise<boolean> => {
   const status = await getGoalController()?.getStatus(sid).catch(() => null);
   return status?.status === 'active' || status?.status === 'usageLimited';
-});
+};
+setSessionGoalActiveProvider(isSessionGoalActive);
+setPrPublishFallbackGoalActiveProvider(isSessionGoalActive);
 setBrowserSessionUploadRootResolver(async (sessionId) => {
   try {
     const meta = await getMakerCore().getSessionMeta(sessionId);

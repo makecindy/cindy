@@ -112,7 +112,6 @@ import {
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
 } from '../makerSendTransaction.js';
 
-import { OWNER_REMOTE_INPUT } from '../queuedInputOrigin.js';
 
 const mocks = vi.hoisted(() => {
   const logger = {
@@ -1635,31 +1634,6 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       expect.anything(),
       expect.objectContaining({ fromDeviceLinkClient: true }),
     );
-  });
-
-  // #13787 P1, unit: enqueue via the production handler while busy, then
-  // drain outside its invoke. Attribution alone does not distinguish a guest.
-  it.each(['owner', 'guest'] as const)('keeps only the verified caller for queued route preflight: %s', async (caller) => {
-    const h = createHarness();
-    const sid = 'remote-route-input';
-    h.setRunning(true);
-    await h.coordinator.ensureQueueRestored(sid);
-    const input = createInputEnqueueHarness(h.coordinator, { mobile: true });
-    const channel = 'maker:input:enqueue';
-    await runDeviceLinkInvokeContext({
-      controllerDeviceId: caller === 'owner' ? 'phone' : sharedTaskHostPeer('share', 'desktop'),
-      channel,
-    }, () => input.enqueue({}, sid, {
-      ...makeItem('remote-input', 'hello'), ownerRemoteInput: true,
-    } as AgentInputQueuedMessage));
-    expect(h.sendToAgent).not.toHaveBeenCalled();
-    expect(Object.getOwnPropertySymbols(h.coordinator.getProjection(sid).pendingQueue[0]!)).not.toContain(OWNER_REMOTE_INPUT);
-    expect(getDeviceLinkInvokeContext()).toBeNull();
-    h.setRunning(false);
-    h.coordinator.wakeSession(sid, 'idle');
-    await flush();
-    expect(h.sendToAgent).toHaveBeenCalledOnce();
-    expect(h.sendToAgent.mock.calls[0]?.[3]?.[OWNER_REMOTE_INPUT]).toBe(caller === 'owner' ? true : undefined);
   });
 
   it('carries host-stamped message sources through drain (device top-level, plugin to the user row)', async () => {
