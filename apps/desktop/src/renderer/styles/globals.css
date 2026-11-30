@@ -2300,6 +2300,11 @@ mark.doc-search-mark [class] {
   color: inherit;
 }
 
+/* Keep a lingering Radix wrapper for the display-only quota card from blocking settings navigation. */
+[data-radix-popper-content-wrapper]:has(> [data-smart-routing-quota-tooltip]) {
+  pointer-events: none;
+}
+
 /* Settings search navigation briefly marks the section selected from the
    sidebar. Reuse the existing dual-theme search tokens instead of baking a
    light-only color into the settings surface. */
