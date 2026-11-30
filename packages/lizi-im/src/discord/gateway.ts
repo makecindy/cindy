@@ -6,8 +6,9 @@ import {
   GatewayIntentBits,
   MessageType,
   Partials,
+  SimpleShardingStrategy,
 } from 'discord.js';
-import type { ButtonInteraction, Message } from 'discord.js';
+import type { ButtonInteraction, Message, WebSocketFactory } from 'discord.js';
 
 import { defaultLogger } from '../logger.js';
 import type { IMStatus } from '../types.js';
@@ -45,6 +46,7 @@ export interface DiscordGateway {
 
 export interface DiscordGatewayOptions {
   makeRequest?: typeof DefaultRestOptions.makeRequest;
+  createWebSocket?: (...args: [...Parameters<WebSocketFactory>, isCurrent: () => boolean]) => ReturnType<WebSocketFactory>;
   /** A headless host can record the fixed event label without SDK error text. */
   warn?: (label: string) => void;
 }
@@ -139,7 +141,8 @@ class DiscordJsGateway implements DiscordGateway {
     if (this.#client?.isReady()) return;
 
     this.ev.onStatus({ kind: 'connecting' });
-    const client = new Client({
+    const createWebSocket = this.options.createWebSocket;
+    const client: Client = new Client({
       // GuildMessages 是标准 intent（不要 MessageContent 特权 intent）：服务器里只有
       // @ 到机器人的消息才带正文，正好对应「@ 召唤」，其余消息不会被收集。
       intents: [
@@ -151,6 +154,13 @@ class DiscordJsGateway implements DiscordGateway {
       // 频道里是公共场合：模型或用户文本里的 @everyone / @here / 角色 / 用户都不得真的提醒别人。
       allowedMentions: { parse: [], repliedUser: false },
       rest: { makeRequest: makeDiscordRequest(this.options.makeRequest ?? ((url, init) => DefaultRestOptions.makeRequest(url, init))) },
+      ...(createWebSocket && { ws: {
+        buildStrategy: manager => {
+          // discord.js forwards buildStrategy but filters custom options before constructing its manager.
+          manager.options.createWebSocket = (url, options) => createWebSocket(url, options, () => this.#client === client);
+          return new SimpleShardingStrategy(manager);
+        },
+      } }),
     });
     this.#client = client;
     this.#dedup = createDedup(DEDUP_CAPACITY);

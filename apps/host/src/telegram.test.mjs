@@ -781,10 +781,16 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(invalid.configured, false);
     assert.equal(notice, '');
     assert.ok(hasNoCanary(invalid));
+
+    // The real Host SDK must CONNECT to both the advertised gateway and the
+    // resume host without any local DNS lookup for either (PR #14000).
+    const proxy = await platform.useProxiedGateway(t);
     const linked = await discord(['connect', platform.ownerUserId], platform.token);
     assert.equal(linked.status.kind, 'connected');
     assert.equal(linked.appId, platform.appId);
     assert.equal(platform.connected, 1);
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial], directLookups: [] });
     assert.match(notice, /^Enable the same Discord bot on only one computer\..*disable it on the other computer first, then enable it here\.\n$/);
     assert.ok(hasNoCanary({ linked, notice }));
     const files = await fs.readdir(path.join(profile, 'safe-storage'));
@@ -824,6 +830,13 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await until(() => platform.connected === 1 && discordRemote.readStatus().status.kind === 'connected');
     assert.throws(() => discordRemote.listChannels(linked.connectionId), /Discord connection changed/);
 
+    const beforeResume = platform.opens;
+    platform.dropGateway();
+    await until(() => platform.resumes === 1 && discordRemote.readStatus().status.kind === 'connected', readTestLog);
+    assert.equal(platform.opens, beforeResume);
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial, proxy.initial, proxy.resume], directLookups: [] });
+
     const request = 'Discord receiver switch proof';
     platform.push('Unconfigured Discord user', { id: '999999999999999999', username: 'Other', discriminator: '0', avatar: null });
     platform.push(request);
@@ -850,8 +863,11 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await shutdownRuntime();
     await until(() => platform.connected === 0);
     const previousOpens = platform.opens;
+    proxy.useDirect();
     await boot();
     await until(() => platform.opens === previousOpens + 1);
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial, proxy.initial, proxy.resume], directLookups: [proxy.initial.split(':')[0]] });
     assert.equal((await discord(['list'])).configured, true);
     assert.equal((await discord(['remove'])).configured, false);
     await until(() => platform.connected === 0);

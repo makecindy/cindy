@@ -1,7 +1,88 @@
 import assert from 'node:assert/strict';
+import dns from 'node:dns';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
+import { connect } from 'node:net';
+import tls from 'node:tls';
 import { WebSocketServer } from 'ws';
+import { createLoopbackCertificate } from '../../../../packages/anthropic-compat-proxy/src/test-loopback-server.ts';
+
+const initialHost = 'discord-gateway-fixture.invalid';
+const resumeHost = 'discord-resume-fixture.invalid';
+const gatewayHosts = [initialHost, resumeHost];
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+async function stop(server) {
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+}
+
+async function startGatewayProxy(t, acceptUpgrade) {
+  const certificate = await createLoopbackCertificate(gatewayHosts);
+  const target = createTlsServer(certificate);
+  target.on('upgrade', acceptUpgrade);
+  const targetPort = await listen(target);
+  const initial = `${initialHost}:${targetPort}`;
+  const resume = `${resumeHost}:${targetPort}`;
+  const connects = [];
+  const directLookups = [];
+  const tunnels = new Set();
+  const proxy = createServer();
+  proxy.on('connect', (request, client, head) => {
+    connects.push(request.url);
+    if (![initial, resume].includes(request.url)) { client.destroy(); return; }
+    const upstream = connect(targetPort, '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      upstream.pipe(client).pipe(upstream);
+    });
+    tunnels.add(client);
+    client.once('close', () => { tunnels.delete(client); upstream.destroy(); });
+    client.once('error', () => upstream.destroy());
+    upstream.once('error', () => client.destroy());
+  });
+  const proxyPort = await listen(proxy);
+
+  const dial = tls.connect;
+  t.mock.method(tls, 'connect', (...args) => {
+    const [options] = args;
+    if (gatewayHosts.includes(options?.servername)) args[0] = { ...options, ca: certificate.cert };
+    return dial(...args);
+  });
+  const lookup = dns.lookup;
+  t.mock.method(dns, 'lookup', (host, options, callback) => {
+    if (!gatewayHosts.includes(host)) return lookup(host, options, callback);
+    // Observe direct attempts without sending DNS or TCP traffic outside this fixture.
+    directLookups.push(host);
+    queueMicrotask(() => options.all
+      ? callback(null, [{ address: '127.0.0.1', family: 4 }])
+      : callback(null, '127.0.0.1', 4));
+  });
+
+  const keys = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];
+  const saved = new Map(keys.map(key => [key, process.env[key]]));
+  const useDirect = () => keys.forEach(key => delete process.env[key]);
+  t.after(() => {
+    useDirect();
+    for (const [key, value] of saved) if (value !== undefined) process.env[key] = value;
+  });
+  useDirect();
+  process.env.HTTPS_PROXY = `http://127.0.0.1:${proxyPort}`;
+
+  return {
+    initial, resume, connects, directLookups, useDirect,
+    async close() {
+      for (const client of tunnels) client.destroy();
+      await Promise.all([stop(proxy), stop(target)]);
+    },
+  };
+}
 
 export async function createDiscordPlatformFixture() {
   const token = 'synthetic-discord-bot-canary.0000.connection';
@@ -19,6 +100,9 @@ export async function createDiscordPlatformFixture() {
   const terminal = [];
   const unexpected = [];
   let opens = 0;
+  let resumes = 0;
+  let proxy;
+  let previousSerial = 0;
   let nextId = 444444444444444444n;
 
   function message(id, author, content, channel = dm, mentioned = false) {
@@ -71,25 +155,33 @@ export async function createDiscordPlatformFixture() {
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify(body));
   });
-  const gateway = new WebSocketServer({ server: rest, path: '/gateway' });
-  rest.listen(0, '127.0.0.1');
-  await once(rest, 'listening');
-  const address = '127.0.0.1:' + rest.address().port;
-  const gatewayUrl = 'ws://' + address + '/gateway';
+  const gateway = new WebSocketServer({ noServer: true, path: '/gateway' });
+  const acceptUpgrade = (req, socket, head) => gateway.handleUpgrade(req, socket, head,
+    connection => gateway.emit('connection', connection));
+  rest.on('upgrade', acceptUpgrade);
+  const address = '127.0.0.1:' + await listen(rest);
+  const directUrl = 'ws://' + address + '/gateway';
+  let gatewayUrl = directUrl;
+  let resumeUrl = directUrl;
 
   gateway.on('connection', socket => {
-    let serial = 0;
+    const dispatch = (t, d) => socket.send(JSON.stringify({ op: 0, t, s: ++previousSerial, d }));
     socket.once('close', () => sockets.delete(socket));
     socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 30_000 } }));
     socket.on('message', raw => {
       const frame = JSON.parse(raw);
       if (frame.op === 1) socket.send(JSON.stringify({ op: 11, d: null }));
-      if (frame.op !== 2) return;
+      if (frame.op !== 2 && frame.op !== 6) return;
       assert.equal(frame.d.token === token, true, 'fixture accepts only its synthetic credential');
-      opens++;
-      const dispatch = (t, d) => socket.send(JSON.stringify({ op: 0, t, s: ++serial, d }));
       sockets.set(socket, dispatch);
-      dispatch('READY', { v: 10, session_id: 'fixture-' + opens, resume_gateway_url: gatewayUrl,
+      if (frame.op === 6) {
+        assert.equal(frame.d.session_id, 'fixture-' + opens);
+        resumes++;
+        dispatch('RESUMED', {});
+        return;
+      }
+      opens++;
+      dispatch('READY', { v: 10, session_id: 'fixture-' + opens, resume_gateway_url: resumeUrl,
         application: { id: bot.id, flags: 0 }, user: bot, guilds: [{ id: guildId, unavailable: true }] });
       dispatch('GUILD_CREATE', { id: guildId, name: 'Fixture Guild', unavailable: false, owner_id: owner.id,
         roles: [{ id: guildId, name: '@everyone', permissions: '8', position: 0 }],
@@ -103,7 +195,17 @@ export async function createDiscordPlatformFixture() {
     guildId, allowedChannelId: allowed.id, blockedChannelId: blocked.id,
     terminal, unexpected,
     get opens() { return opens; },
+    get resumes() { return resumes; },
     get connected() { return sockets.size; },
+    async useProxiedGateway(t) {
+      proxy = await startGatewayProxy(t, acceptUpgrade);
+      gatewayUrl = 'wss://' + proxy.initial + '/gateway';
+      resumeUrl = 'wss://' + proxy.resume + '/gateway';
+      return proxy;
+    },
+    dropGateway() {
+      for (const socket of sockets.keys()) socket.terminate();
+    },
     push(text, user = owner) {
       const nativeId = String(nextId++);
       for (const dispatch of sockets.values()) dispatch('MESSAGE_CREATE', message(nativeId, user, text));
@@ -125,8 +227,7 @@ export async function createDiscordPlatformFixture() {
     async close() {
       for (const socket of gateway.clients) socket.terminate();
       await new Promise(resolve => gateway.close(resolve));
-      rest.closeAllConnections();
-      await new Promise(resolve => rest.close(resolve));
+      await Promise.all([stop(rest), proxy?.close()]);
     },
   };
 }
