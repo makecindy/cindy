@@ -305,6 +305,8 @@ export interface RecoveryCheckpoint {
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
 export interface AgentInputQueuedMessage {
+  /** A recovered direct agent message retains the original turn's lack of account authority. */
+  directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
   /** Rejection marker only. The positive authorization is a Main-only, non-persisted guard. */
   taskActionRequiresAuthorization?: true;

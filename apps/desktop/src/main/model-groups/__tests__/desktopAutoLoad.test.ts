@@ -32,6 +32,7 @@ vi.mock('../../agent-island/service.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'load-test-owner' }));
 vi.mock('../../device-link/index.js', () => ({}));
+vi.mock('../../device-link/remoteModelAccess.js', () => ({}));
 vi.mock('../../goal-host/index.js', () => ({}));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({}));

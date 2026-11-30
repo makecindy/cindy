@@ -542,6 +542,17 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 
 describe('group timeline', () => {
+  // G1 keeps the real group reader while the cloud computer has no group Agent runtime.
+  // A visible composer would promise a reply that the Host cannot yet produce.
+  it('shows a cloud group timeline without offering a send or run control before group execution is installed', async () => {
+    await render(group({ serverBacked: true, supportsGroupExecution: false,
+      plans: [], round: { status: 'idle', speakers: [], canContinue: false, canStop: false },
+      messages: [message('read-only', 1, { content: 'Visible history' })] }));
+    expect(byId('botGroup.row.read-only')).not.toBeNull();
+    expect(byId('botGroup.executionUnavailable')).not.toBeNull();
+    expect(byId('botGroup.composerContainer')).toBeNull();
+    expect(byId('botGroup.plan.start')).toBeNull();
+  });
   // Unit / A04：从生产群页面打开图表，关闭或离开群后不应保留查看器；仅替换原生弹层边界。
   it('opens the group diagram source and dismisses its viewer on close or blur', async () => {
     const source = 'flowchart LR\nA --> B';

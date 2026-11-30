@@ -20,7 +20,7 @@ import type { TelegramIM } from '@cindy/im';
 import { decodeTelegramLaneUserId, decodeTelegramMessageId } from '@cindy/im';
 
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import {
   buildTelegramGroupContextPrefix,
   buildTelegramHistoryMediaNote,
