@@ -469,6 +469,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const groupWrites = [];
   const groupReads = [];
   let beforeGroupSnapshot = async () => {};
+  let canRegister = true;
   const groupRequest = async (route, _signal, method = 'GET', body, actorId) => {
     if (method !== 'GET') { groupWrites.push({ route, method, body, actorId });
       return route === '/conversations' ? { id: groupId } : {}; }
@@ -493,7 +494,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     groupEntry: captureAccess => createHostGroupEntry({ captureAccess, request: groupRequest,
       profileHoldGeneration: () => companionProfileHoldGeneration, profileHeld: () => held !== null,
       changed: groupId => hub.publish({ type: 'group_resource_changed', groupId }) }),
-    getToken: async () => 'synthetic-host', canRegister: () => true,
+    getToken: async () => 'synthetic-host', canRegister: () => canRegister,
     telegram: {
       source: () => ({
         getStatus: () => telegramStatus,
@@ -891,6 +892,29 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'send', resourceRef: ref,
         input: { text: 'Must not run', clientId: randomUUID() } }] });
     assert.equal(send.ok, false, 'G1 never advertises group execution before G2');
+    for (const actionId of ['hide', 'set-assistant']) {
+      const result = await action(actionId, {});
+      assert.equal(result.ok, false);
+      assert.match(result.error.message, /^\[UNSUPPORTED_CAPABILITY\]/);
+    }
+
+    // A same-account link can still be open when the Host loses its login authority.
+    // Both collections must return the stable resource error, including after an admitted read.
+    let snapshotStarted, unblockSnapshot;
+    const reading = new Promise(resolve => { snapshotStarted = resolve; });
+    beforeGroupSnapshot = () => { snapshotStarted(); return new Promise(resolve => { unblockSnapshot = resolve; }); };
+    const staleGroup = clients[2].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL, args: [{ client, ref }] });
+    await reading;
+    canRegister = false;
+    try {
+      unblockSnapshot();
+      const teammates = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+        args: [{ client, collectionId: 'teammates' }] });
+      for (const denied of [await staleGroup, teammates]) {
+        assert.equal(denied.ok, false);
+        assert.match(denied.error.message, /^\[PERMISSION_DENIED\]/);
+      }
+    } finally { canRegister = true; beforeGroupSnapshot = async () => {}; }
     const oldClient = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [BOT_GROUP_CHAT_PRIMITIVE] };
     const oldManifest = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client: oldClient }] });
     assert.equal(oldManifest.result.collections.some(item => item.id === BOT_GROUP_REMOTE_COLLECTION_ID), false,

@@ -2968,6 +2968,7 @@ function startDeviceLink(): void {
     return known;
   };
   const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
+  const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
     try {
       return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
@@ -3086,6 +3087,7 @@ function startDeviceLink(): void {
     companionEntry,
     groupEntry: captureAccess => createHostGroupEntry({
       captureAccess,
+      untitledAttachment: () => groupI18n.t('bots.groupChat.files.untitled'),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
       profileHeld: inputQueue.isHeldForDesktop,
       endpoint: chatEndpoint,

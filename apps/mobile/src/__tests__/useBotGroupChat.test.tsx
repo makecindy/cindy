@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  disk: new Map<string, unknown>(),
+  disk: new Map<string, unknown>(), media: vi.fn(),
   accountGeneration: 1, focused: true,
   appState: { currentState: 'active', listeners: new Set<(state: string) => void>() },
   listeners: new Set<(deviceId: string, payload: { collectionId: string; resourceRefs?: { id: string; kind: string; collectionId: string }[] }) => void>(),
@@ -21,7 +21,7 @@ vi.mock('expo-router', async () => { const { useEffect } = await import('react')
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' }, accountGeneration: h.accountGeneration }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
-vi.mock('@/chat/useChatServer', () => ({ useChatServerGroup: () => ({ isListHidden: () => false, acceptListState: async () => {} }) }));
+vi.mock('@/chat/useChatServer', () => ({ useChatServerGroup: () => ({ isListHidden: () => false, acceptListState: async () => {}, media: h.media }) }));
 vi.mock('@/auth/authOwnerGeneration', () => ({
   getMobileAuthOwner: () => ({ accountId: 'owner', generation: h.accountGeneration }),
   isMobileAuthOwnerCurrent: (owner: { generation: number }) => owner.generation === h.accountGeneration,
@@ -93,6 +93,27 @@ it('reads the group with the chat primitive and follows its change pushes', asyn
   });
   expect(reads()).toHaveLength(2);
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '新名字' } });
+});
+
+// G1 media stays on the authorized Chat Server path. A cached group or an offline link
+// cannot opt into that path, and opening a group alone must not fetch any attachment (unit).
+it('exposes server media only after a current read-only group detail is verified', async () => {
+  let resolveRead!: (snapshot: unknown) => void;
+  h.link.invoke.mockImplementation((_, channel) => channel === 'maker:remote-resources:get'
+    ? new Promise(resolve => { resolveRead = resolve; }) : Promise.resolve({ effects: [] }));
+  await render();
+  expect(result.media).toBeUndefined();
+  expect(h.media).not.toHaveBeenCalled();
+  const snapshot = resource('Cloud group');
+  snapshot.blocks[0]!.primitive = 'bot-group-chat-read-only';
+  Object.assign(snapshot.blocks[0]!.data, { serverBacked: true, supportsGroupExecution: false });
+  await act(async () => { resolveRead(snapshot); });
+  expect(result.media).toBe(h.media);
+  expect(result.verified).toBe(true);
+  expect(h.media).not.toHaveBeenCalled();
+  h.link.getPresenceAvailability.mockReturnValue(false);
+  await render();
+  expect(result.media).toBeUndefined();
 });
 
 // #13127 (integration): the same computer and group supply the state after a switch change.

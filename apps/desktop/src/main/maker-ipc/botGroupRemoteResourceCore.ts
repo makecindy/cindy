@@ -346,7 +346,7 @@ async function visibleGroups<T extends Pick<BotGroupSummary, 'members' | 'server
   return groups.filter(group => localMembers(group).every(member => (group.serverBacked && !visibility.has(member.botId)) || visibility.get(member.botId) === true));
 }
 
-async function assertBotsVisible(botIds: readonly string[], remoteVisibility: (botIds: readonly string[]) => Promise<Map<string, boolean>>, server?: BotGroupChatService['chatServer']): Promise<void> {
+async function assertBotsVisible(botIds: readonly string[], remoteVisibility: (botIds: readonly string[]) => Promise<Map<string, boolean>>, server?: BotGroupRemoteService['chatServer']): Promise<void> {
   const visibility = await remoteVisibility(botIds);
   // Only absent local rows can be resolved account-wide. A hidden local row is
   // never made remotely visible by also appearing in the cloud directory.
@@ -377,7 +377,10 @@ export interface BotGroupRemoteResourcePorts {
 
 /** G1 only needs server-backed data and management; Desktop also supplies execution methods. */
 export type BotGroupRemoteService = Pick<BotGroupChatService,
-  'listGroups' | 'getGroup' | 'createGroup' | 'updateGroup' | 'setMembers' | 'deleteGroup' | 'chatServer'>;
+  'listGroups' | 'getGroup' | 'createGroup' | 'updateGroup' | 'setMembers' | 'deleteGroup'> & {
+  chatServer?: Pick<NonNullable<BotGroupChatService['chatServer']>, 'manage' | 'ownedBots'>
+    & Partial<Pick<NonNullable<BotGroupChatService['chatServer']>, 'readers' | 'mask' | 'mentions'>>;
+};
 
 /** Shared controller projection and action rules; Desktop and Node Host supply their own service. */
 export function createBotGroupRemoteResourceProvider(
@@ -468,8 +471,8 @@ export function createBotGroupRemoteResourceProvider(
       };
       const actionId = request.actionId as BotGroupRemoteActionId;
       if (ports.executionAvailable === false && ![
-        'create', 'update', 'set-members', 'add-member', 'remove-member', 'delete', 'dissolve', 'leave', 'hide',
-        'read', 'readers', 'notifications', 'set-assistant',
+        'create', 'update', 'set-members', 'add-member', 'remove-member', 'delete', 'dissolve', 'leave',
+        'read', 'readers', 'notifications',
       ].includes(actionId)) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Group execution is unavailable');
       const input = recordOf(request.input);
       const botIdsInput = (): string[] =>

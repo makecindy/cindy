@@ -4,10 +4,14 @@ const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
 const PING_MS = 30_000;
 const CHANGE_COALESCE_MS = 150;
-const MAX_ROOM_SCOPES = 200;
+const VIEW_IDLE_MS = 2 * 60_000;
+const SCOPE_SPACING_MS = 250;
+const MAX_ROOM_SCOPES = 4;
 const MAX_TARGETED_CHANGES = 32;
 
-/** One socket follows account and bounded group scopes; controllers own the subsequent reads. */
+interface RoomInterest { until: number; cursor: string; reset: boolean }
+
+/** A controller read leases the account feed; only a detail read also leases a room feed. */
 export function createHostGroupChanges(ports: {
   endpoint(): string | null | undefined;
   token(): string | null;
@@ -22,44 +26,122 @@ export function createHostGroupChanges(ports: {
   let connecting = false;
   let cursor = '0';
   let retryDelay = RECONNECT_MIN_MS;
+  let retryNotBefore = 0;
   let identityBlocked = false;
   let generation = 0;
   let ready = false;
-  const rooms = new Map<string, string>();
+  let reconnecting = false;
+  let listUntil = 0;
+  let listRooms = new Set<string>();
+  const rooms = new Map<string, RoomInterest>();
+  const subscribedRooms = new Set<string>();
+  let nextScopeAt = 0;
   const pendingRooms = new Set<string>();
   let allChanged = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let change: ReturnType<typeof setTimeout> | undefined;
+  let reconcile: ReturnType<typeof setTimeout> | undefined;
+  let expire: ReturnType<typeof setTimeout> | undefined;
   const current = () => !disposed && ports.current();
-  const queueChange = (groupId = '') => {
+  const interested = () => listUntil > Date.now() || [...rooms.values()].some(room => room.until > Date.now());
+
+  function after(run: () => void, ms: number) {
+    const timer = setTimeout(run, ms);
+    timer.unref?.();
+    return timer;
+  }
+  function queueChange(groupId = '') {
+    if (!current() || !interested()) return;
     if (!groupId) { allChanged = true; pendingRooms.clear(); }
     else if (!allChanged) {
       pendingRooms.add(groupId);
       if (pendingRooms.size > MAX_TARGETED_CHANGES) { allChanged = true; pendingRooms.clear(); }
     }
-    if (change || !current()) return;
-    change = setTimeout(() => {
+    change ??= after(() => {
       change = undefined;
-      if (current()) {
+      if (current() && interested()) {
         if (allChanged) ports.changed('');
         else for (const id of pendingRooms) ports.changed(id);
       }
       allChanged = false; pendingRooms.clear();
     }, CHANGE_COALESCE_MS);
-    change.unref?.();
-  };
-  const scheduleRetry = () => {
-    if (!current() || !actorId || identityBlocked || retry) return;
-    const delay = retryDelay + Math.floor(Math.random() * retryDelay / 4);
+  }
+  function scheduleRetry() {
+    if (!current() || !actorId || !interested() || identityBlocked || retry) return;
+    const delay = Math.max(retryNotBefore - Date.now(), retryDelay + Math.floor(Math.random() * retryDelay / 4));
     retryDelay = Math.min(RECONNECT_MAX_MS, retryDelay * 2);
-    retry = setTimeout(() => { retry = undefined; void connect(); }, delay);
-    retry.unref?.();
-  };
-  const send = (ws: WebSocket, value: object) => {
+    // Large Retry-After values must not overflow Node's timer. connect checks the deadline again.
+    retry = after(() => { retry = undefined; void connect(); }, Math.min(delay, VIEW_IDLE_MS));
+  }
+  function send(ws: WebSocket, value: object) {
     if (socket === ws && ws.readyState === ws.OPEN && current()) ws.send(JSON.stringify(value));
-  };
+  }
+
+  // Reconcile only the latest interests. A rapid sequence of detail opens never queues a command per view.
+  // Use the existing unsubscribe frame so reaching the room cap never reconnects the account feed.
+  function scheduleScopes() {
+    if (reconcile || !ready || !socket || !interested()) return;
+    const drop = [...subscribedRooms].find(id => !rooms.has(id));
+    const add = [...rooms.keys()].find(id => !subscribedRooms.has(id));
+    if (!drop && !add) return;
+    reconcile = after(() => {
+      reconcile = undefined;
+      if (!socket || !ready || !current() || !interested()) return;
+      const drop = [...subscribedRooms].find(id => !rooms.has(id));
+      const add = [...rooms].find(([id, room]) => room.until > Date.now() && !subscribedRooms.has(id));
+      if (drop) {
+        subscribedRooms.delete(drop);
+        send(socket, { type: 'unsubscribe', scope: `conversation:${drop}` });
+      } else if (add) {
+        const [id, room] = add;
+        subscribedRooms.add(id);
+        send(socket, { type: 'subscribe', scope: `conversation:${id}`, after: room.cursor });
+      } else return;
+      nextScopeAt = Date.now() + SCOPE_SPACING_MS;
+      scheduleScopes();
+    }, Math.max(0, nextScopeAt - Date.now()));
+  }
+  function resetConnection() {
+    generation++;
+    clearTimeout(retry); retry = undefined;
+    clearTimeout(change); change = undefined;
+    clearTimeout(reconcile); reconcile = undefined;
+    subscribedRooms.clear();
+    pendingRooms.clear(); allChanged = false;
+    const old = socket; socket = null; ready = false;
+    old?.terminate();
+    retryDelay = RECONNECT_MIN_MS;
+    reconnecting = false;
+  }
+  function expireInterests() {
+    clearTimeout(expire); expire = undefined;
+    const now = Date.now();
+    if (listUntil <= now) { listUntil = 0; listRooms.clear(); }
+    for (const [id, room] of rooms) if (room.until <= now) rooms.delete(id);
+    const until = Math.min(listUntil || Infinity, ...[...rooms.values()].map(room => room.until));
+    if (!Number.isFinite(until)) {
+      if (socket || retry || connecting) resetConnection();
+      return;
+    }
+    expire = after(expireInterests, until - now);
+    scheduleScopes();
+  }
+  function resetInterests() {
+    clearTimeout(expire); expire = undefined;
+    listUntil = 0; listRooms.clear(); rooms.clear();
+    cursor = '0'; retryNotBefore = 0;
+    resetConnection();
+  }
+  function watchActor(id: string): boolean {
+    if (!current() || !id) return false;
+    if (actorId === id) return true;
+    resetInterests(); actorId = id;
+    return true;
+  }
+
   async function connect() {
-    if (!current() || !actorId || identityBlocked || socket || connecting) return;
+    if (!current() || !actorId || !interested() || identityBlocked || retry || socket || connecting) return;
+    if (Date.now() < retryNotBefore) { scheduleRetry(); return; }
     const startingGeneration = generation;
     const startingActorId = actorId;
     const endpoint = ports.endpoint(), token = ports.token();
@@ -69,84 +151,112 @@ export function createHostGroupChanges(ports: {
       const url = new URL(`${endpoint}/v1/ws`);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = await ports.openSocket(url);
-      if (!current() || generation !== startingGeneration || actorId !== startingActorId) { ws.terminate(); return; }
+      ws.on('error', () => { if (socket === ws) ws.terminate(); });
+      if (!current() || !interested() || generation !== startingGeneration || actorId !== startingActorId) {
+        ws.terminate(); return;
+      }
       socket = ws;
       let authorized = false;
-      let subscribed = false;
       let awaitingPong = false;
       const scope = `actor:${startingActorId}`;
+      let actorReset = false;
+      const denyIdentity = () => {
+        identityBlocked = true;
+        ports.identityDenied?.();
+        resetInterests();
+      };
       const ping = setInterval(() => {
-        if (!current() || socket !== ws) { ws.terminate(); return; }
+        if (!current() || !interested() || socket !== ws) { ws.terminate(); return; }
         if (ws.readyState !== ws.OPEN) return;
         if (!authorized || awaitingPong) { ws.terminate(); return; }
         awaitingPong = true;
         ws.ping();
       }, PING_MS);
       ping.unref?.();
-      ws.on('pong', () => { awaitingPong = false; if (subscribed) retryDelay = RECONNECT_MIN_MS; });
+      ws.on('pong', () => { awaitingPong = false; if (authorized) retryDelay = RECONNECT_MIN_MS; });
       ws.on('open', () => send(ws, { type: 'auth', token }));
-      ws.on('error', () => { if (socket === ws) ws.terminate(); });
+      ws.on('unexpected-response', (_request, response) => {
+        response.resume();
+        if (socket !== ws) return;
+        const retryAfter = response.headers['retry-after'];
+        if (typeof retryAfter === 'string') {
+          const deadline = /^\d+$/.test(retryAfter) ? Date.now() + 1_000 * Number(retryAfter) : Date.parse(retryAfter);
+          if (Number.isFinite(deadline)) retryNotBefore = deadline;
+        }
+        ws.terminate();
+      });
       ws.on('close', () => {
         clearInterval(ping);
         if (socket !== ws) return;
         socket = null; ready = false;
+        clearTimeout(reconcile); reconcile = undefined;
+        subscribedRooms.clear();
         scheduleRetry();
       });
       ws.on('message', raw => {
-        if (!current() || socket !== ws) return;
+        if (!current() || !interested() || socket !== ws) return;
         try {
           const event = JSON.parse(String(raw));
           if (event.type === 'ready' && !authorized) {
+            if (event.actorId !== undefined && event.actorId !== startingActorId) { denyIdentity(); return; }
             authorized = true; ready = true;
-            queueChange(); // A disconnected interval may have missed group changes.
+            if (reconnecting) queueChange(); // Re-read after a lost interval, without replaying writes.
+            reconnecting = true;
             send(ws, { type: 'subscribe', scope, after: cursor });
-            for (const [id, after] of rooms) send(ws, { type: 'subscribe', scope: `conversation:${id}`, after });
+            nextScopeAt = Date.now() + SCOPE_SPACING_MS;
+            scheduleScopes();
             return;
           }
           if ((event.type === 'error' || event.type === 'scope_error')
-            && (event.error?.code ?? event.code) === 'IDENTITY_MISMATCH') {
-            identityBlocked = true;
-            ports.identityDenied?.();
-            ws.terminate();
-            return;
-          }
+            && (event.error?.code ?? event.code) === 'IDENTITY_MISMATCH') { denyIdentity(); return; }
           const roomId = typeof event.scope === 'string' && event.scope.startsWith('conversation:')
             ? event.scope.slice('conversation:'.length) : null;
-          if (event.scope !== scope && (!roomId || !rooms.has(roomId))) {
-            if (event.type === 'changes' || event.type === 'scope_error') ws.terminate();
+          if (event.scope !== scope && (!roomId || !subscribedRooms.has(roomId))) {
+            // An in-flight room frame may cross its unsubscribe. It owns no current view.
+            if (!roomId && (event.type === 'changes' || event.type === 'scope_error')) ws.terminate();
             return;
           }
           if (event.type === 'scope_error') {
+            const code = event.error?.code;
             const head = event.error?.details?.head;
-            let next: string;
-            if (event.error?.code === 'CURSOR_AHEAD') next = '0';
-            else if (event.error?.code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head)) next = head;
-            else if (roomId) { rooms.delete(roomId); queueChange(roomId); return; }
-            else { ws.terminate(); return; }
-            if (roomId) rooms.set(roomId, next);
-            else cursor = next;
-            queueChange(roomId ?? '');
-            send(ws, { type: 'subscribe', scope: event.scope, after: next });
+            const next = code === 'CURSOR_AHEAD' ? '0'
+              : code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head) ? head : undefined;
+            if (roomId) {
+              subscribedRooms.delete(roomId);
+              const interest = rooms.get(roomId);
+              if (next !== undefined && interest && !interest.reset) {
+                interest.cursor = next;
+                interest.reset = true;
+              } else rooms.delete(roomId);
+              queueChange(roomId);
+              expireInterests();
+            } else if (next !== undefined && !actorReset) {
+              actorReset = true;
+              cursor = next;
+              queueChange();
+              send(ws, { type: 'subscribe', scope, after: cursor });
+            } else ws.terminate();
             return;
           }
-          if (event.type === 'subscribed') { subscribed = true; return; }
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
             || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { ws.terminate(); return; }
-          subscribed = true;
           retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
-            rooms.set(roomId, event.cursor);
-            if (event.changes.some((row: { type: string }) => row.type === 'conversation.updated'
-              || row.type === 'membership.changed')) queueChange();
-            else if (event.changes.length) queueChange(roomId);
+            const interest = rooms.get(roomId);
+            if (interest && interest.until > Date.now()) {
+              interest.cursor = event.cursor;
+              interest.reset = false;
+              if (event.changes.length) queueChange(roomId);
+            }
           } else {
+            actorReset = false;
             cursor = event.cursor;
             for (const row of event.changes as { type: string; entityId?: unknown }[]) {
-              if (row.type === 'conversation.list.changed' || row.type === 'conversation.updated'
-                || row.type === 'membership.changed') queueChange();
-              else if (row.type === 'read.changed' && typeof row.entityId === 'string' && rooms.has(row.entityId))
-                queueChange(row.entityId);
+              if (row.type === 'conversation.list.changed' || row.type === 'membership.changed') queueChange();
+              else if (row.type === 'conversation.updated' || row.type === 'read.changed') {
+                if (typeof row.entityId === 'string' && (rooms.has(row.entityId) || listRooms.has(row.entityId))) queueChange(row.entityId);
+              }
             }
           }
           send(ws, { type: 'ack', scope: event.scope, cursor: event.cursor });
@@ -155,37 +265,31 @@ export function createHostGroupChanges(ports: {
     } catch { if (generation === startingGeneration) scheduleRetry(); }
     finally {
       connecting = false;
-      // A new account may have started watching while the old socket was still opening.
-      if (generation !== startingGeneration && actorId && current()) void connect();
+      // A new account or read may have arrived while an expired connection was still opening.
+      if (generation !== startingGeneration) void connect();
     }
   }
-  const reset = () => {
-    generation++;
-    clearTimeout(retry); retry = undefined;
-    clearTimeout(change); change = undefined;
-    pendingRooms.clear(); allChanged = false;
-    socket?.terminate(); socket = null; ready = false;
-    cursor = '0';
-    retryDelay = RECONNECT_MIN_MS;
-  };
+
   return {
-    watch(id: string) {
-      if (!current() || !id) return;
-      if (actorId !== id) { reset(); rooms.clear(); actorId = id; }
+    watchList(id: string, knownRooms: readonly string[]) {
+      if (!watchActor(id)) return;
+      listRooms = new Set(knownRooms);
+      listUntil = Date.now() + VIEW_IDLE_MS;
+      expireInterests();
       void connect();
     },
-    watchRoom(id: string, after: string) {
-      if (!current() || !actorId || !/^[0-9a-f-]{36}$/i.test(id) || rooms.has(id)) return;
-      if (rooms.size >= MAX_ROOM_SCOPES) {
-        rooms.delete(rooms.keys().next().value!);
-        // Reconnect to drop the old scope without depending on an unsubscribe frame.
-        if (socket) { const previous = socket; socket = null; ready = false; previous.terminate(); scheduleRetry(); }
-      }
-      const cursor = /^\d+$/.test(after) ? after : '0';
-      rooms.set(id, cursor);
-      if (ready && socket) send(socket, { type: 'subscribe', scope: `conversation:${id}`, after: cursor });
+    watchRoom(actor: string, id: string, afterCursor: string) {
+      if (!watchActor(actor)) return;
+      const old = rooms.get(id);
+      rooms.delete(id); // Oldest detail read is evicted first; existing scopes retain their acknowledged cursor.
+      if (rooms.size >= MAX_ROOM_SCOPES) rooms.delete(rooms.keys().next().value!);
+      const now = Date.now();
+      rooms.set(id, old && old.until > now ? { ...old, until: now + VIEW_IDLE_MS }
+        : { until: now + VIEW_IDLE_MS, cursor: /^\d+$/.test(afterCursor) ? afterCursor : '0', reset: false });
+      expireInterests();
+      void connect();
     },
-    ownerChanged() { reset(); actorId = null; rooms.clear(); identityBlocked = false; },
-    dispose() { disposed = true; reset(); actorId = null; rooms.clear(); },
+    ownerChanged() { resetInterests(); actorId = null; identityBlocked = false; },
+    dispose() { disposed = true; resetInterests(); actorId = null; },
   };
 }

@@ -96,6 +96,7 @@ import type { DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIp
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import { createHostRemotePluginManagement } from './plugins/remote-management.js';
 import type { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostPackageFilePeer } from './plugins/package-file-peer.js';
@@ -372,13 +373,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const source = getDeviceLinkInvokeContext();
     if (!source || source.channel !== channel || source.sharedTask || isScopedPeer(source.controllerDeviceId))
       throwIpcError('PERMISSION_DENIED', 'An authorized same-account device link is required');
-    assertPeerAccess(source.controllerDeviceId);
+    assertResourceAccess(source.controllerDeviceId);
     return { controllerDeviceId: source.controllerDeviceId };
   };
   const resourceResult = async <T>(run: () => Promise<T>): Promise<T> => {
     let result: T;
     try { result = await run(); }
     catch (error) {
+      if (isIpcError(error) && (error.code === 'PERMISSION_DENIED' || error.code === 'PRECONDITION_FAILED')) throw error;
       if (error instanceof RemoteResourceRegistryError && error.code !== 'INTERNAL')
         throwIpcError(error.code, error.message);
       log.warn('remote resource provider failed', { error: error instanceof Error ? error.name : typeof error });
@@ -404,7 +406,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const source = getDeviceLinkInvokeContext();
       if (!source) return null;
       const write = source.channel === COMPANION_CLOUD_HAND_OVER_CHANNEL || source.channel === COMPANION_CLOUD_FLUSH_CHANNEL;
-      const access = captureControllerAccess(source.controllerDeviceId, write);
+      const access = captureResourceAccess(source.controllerDeviceId, write);
       const generation = companionControl.holdGeneration();
       const assertAccess = () => {
         access();
@@ -673,10 +675,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   function assertPeerAccess(peer: string) {
     assertCurrent();
-    if (!deps.canRegister() || isScopedPeer(peer) || !settings.readDeviceLinkSettings().remoteControlEnabled ||
-        !access.isControllerAccessAllowed(peer)) {
-      throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
-    }
+    if (!controllerAllowed(peer)) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  }
+  function assertResourceAccess(peer: string) {
+    assertCurrent();
+    if (!controllerAllowed(peer)) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
   }
   const telegram = createTelegramRemoteControl(
     () => current() ? deps.telegram?.source() ?? null : null,
@@ -709,28 +712,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     resources.register(deps.companionEntry);
   }
 
-  function captureControllerAccess(peer: string, write: boolean) {
+  function captureControllerAccess(peer: string, write: boolean, assertAccess = assertPeerAccess) {
     const generation = access.remoteControlAccessGeneration();
     const deviceGeneration = access.deviceAccessGeneration(peer);
     return () => {
-      assertPeerAccess(peer);
+      assertAccess(peer);
       if (write) refuseWhileHeld();
       if (access.remoteControlAccessGeneration() !== generation || access.deviceAccessGeneration(peer) !== deviceGeneration)
         throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
     };
   }
-  const groupEntry = deps.groupEntry?.(captureControllerAccess);
+  const captureResourceAccess = (peer: string, write: boolean) => captureControllerAccess(peer, write, assertResourceAccess);
+  const groupEntry = deps.groupEntry?.(captureResourceAccess);
   if (groupEntry) resources.register({
     collection: groupEntry.collection,
     async list(context, request) {
-      const assertAccess = captureControllerAccess(context.controllerDeviceId, false);
+      const assertAccess = captureResourceAccess(context.controllerDeviceId, false);
       assertAccess();
       const result = await groupEntry.list(context, request);
       assertAccess();
       return result;
     },
     async get(context, request) {
-      const assertAccess = captureControllerAccess(context.controllerDeviceId, false);
+      const assertAccess = captureResourceAccess(context.controllerDeviceId, false);
       assertAccess();
       if (!groupEntry.get) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Group detail is unavailable');
       const result = await groupEntry.get(context, request);
@@ -738,7 +742,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     },
     async invoke(context, request) {
-      const assertAccess = captureControllerAccess(context.controllerDeviceId, true);
+      const assertAccess = captureResourceAccess(context.controllerDeviceId, true);
       assertAccess();
       if (!groupEntry.invoke) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Group management is unavailable');
       const result = await groupEntry.invoke(context, request);
