@@ -1495,8 +1495,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     catalogFailed: deviceProviders.error !== null,
     modelRowCount: modelRows.length,
   });
+  // A recovered plugin choice is separate from the draft and cannot be validated until
+  // the plugin catalog returns. Never submit the draft's built-in fallback in that gap.
+  const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true && !activePluginEngineRaw;
+  const creationPending = runtimePending || recoveredPluginEnginePending;
   const runtimePendingRef = useRef(runtimePending);
-  runtimePendingRef.current = runtimePending;
+  runtimePendingRef.current = creationPending;
   useEffect(() => {
     if (!runtimeSettledDeviceId) return;
     // 诊断用:新建页的模型经哪条路径、多久后落定(只记 agent 与模型 id,不含正文)。
@@ -1537,7 +1541,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         composerModelLabel(remoteAgentPick.model, remoteAgentModelName),
         effortLabelFromRuntime({ currentModel: null, effortOptions: runtimeOptions.effortOptions }, remoteAgentPick.effort),
       ].filter(Boolean).join(' · ')
-    : runtimePending
+    : creationPending
       ? t('session.new.modelLoading')
       : draft.model.trim()
         ? runtimeSummary.modelSummary
@@ -1777,9 +1781,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   ]);
   const selectedDraft = useMemo(() => applyPluginEnginePick(draft, pluginEnginePick), [draft, pluginEnginePick]);
   const createValidation = useMemo(() => {
-    if (runtimePending) return t('session.new.modelLoading');
+    if (creationPending) return t('session.new.modelLoading');
     return validateNewSessionDraft(selectedDraft, draftContent);
-  }, [selectedDraft, draftContent, runtimePending, t]);
+  }, [selectedDraft, draftContent, creationPending, t]);
   const composerHasMessage = draft.firstMessage.trim().length > 0;
   // 「按下即录」的乐观反馈(与会话页/桌面同款,详见 [sessionId].tsx 同名状态注释)。
   const voiceStartPendingSeqRef = useRef(0);
@@ -1818,7 +1822,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [selectedDraft, draftContent],
   );
   const canCreate = (!createValidation || (voiceIsListening && createValidationIsMissingPayload))
-    && !runtimePending
+    && !creationPending
     && !creating
     && !voiceIsProcessing
     && !worktreeCreateBlocked;
@@ -6696,8 +6700,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ) : (
           <ContextSheetGoalCreateForm
             busy={goalBusy}
-            disabled={worktreeCreateBlocked || runtimePending}
-            disabledHint={runtimePending
+            disabled={worktreeCreateBlocked || creationPending}
+            disabledHint={creationPending
               ? t('session.new.modelLoading')
               : worktreeCreateBlocked && worktreeControlCaptionKey
                 ? t(worktreeControlCaptionKey)

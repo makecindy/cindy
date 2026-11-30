@@ -101,6 +101,7 @@ it('splits a saved remote or local plugin engine into pluginEngineChoice without
       deviceId: 'mac-studio',
     },
     permissionMode: 'bypassPermissions',
+    recoveryPending: true,
   });
   // 恢复后若用户切回内置模型(pluginEnginePick = null)，发出参数必须走内置模型，不能残留旧 acp。
   expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(f.state.draft, null))).toMatchObject({
@@ -123,6 +124,7 @@ it('splits a saved remote or local plugin engine into pluginEngineChoice without
     controlledDeviceId: 'mbp-16',
     selection: { providerId: 'acp-plugin:acme:engine', modelId: 'default' },
     permissionMode: 'default',
+    recoveryPending: true,
   });
 
   const legacySmartRoutedRemoteAcp = {
@@ -146,6 +148,7 @@ it('splits a saved remote or local plugin engine into pluginEngineChoice without
       deviceId: 'mac-studio',
     },
     permissionMode: 'default',
+    recoveryPending: true,
   });
 
   // 损坏的 pluginEngine 不得退化成远程内置模型，两个状态都清空。

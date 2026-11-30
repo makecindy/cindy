@@ -66,6 +66,8 @@ export type NewSessionPluginEngineChoice = {
   selection: MobilePluginEngineSelection;
   permissionMode: string | null;
   restored?: true;
+  /** A failed creation recovery must wait for the engine catalog before allowing submit. */
+  recoveryPending?: true;
 } | null;
 
 export interface NewSessionDraftRestoreTarget {
@@ -133,6 +135,7 @@ export function restoreNewSessionDraft(
             ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
           },
           permissionMode: pluginPermissionMode,
+          recoveryPending: true,
         }
       : null,
   );
