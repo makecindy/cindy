@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   setBotPinned: vi.fn(async () => undefined),
   duplicateBotProfile: vi.fn(async () => ({ id: 'copy' })),
   toastError: vi.fn(),
+  logToMain: vi.fn(),
   /** 灵动岛活动镜像:sessionId -> phase。侧栏据此显示「正在输入…」。 */
   islandActivity: new Map<string, { sessionId: string; phase: string; compactDetail?: string }>(),
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
@@ -167,6 +168,7 @@ beforeEach(() => {
   mocks.setBotPinned.mockResolvedValue(undefined);
   mocks.duplicateBotProfile.mockResolvedValue({ id: 'copy' });
   mocks.toastError.mockReset();
+  mocks.logToMain.mockReset();
   mocks.health = new Map();
   mocks.unread = {};
   mocks.groupMessages = new Map();
@@ -192,6 +194,7 @@ beforeEach(() => {
           },
         },
       },
+      logToMain: mocks.logToMain,
     },
   });
 });
@@ -894,6 +897,90 @@ describe('TeammatesSection rows', () => {
 
     expect(screen.getByText('Delivery steward')).toBeTruthy();
     expect(screen.getByText('bots.list.startChat')).toBeTruthy();
+  });
+
+  // 远程行的第二行曾直接写 `bot.preview || bot.description || t(...)`：空白或零宽字符串是
+  // truthy，于是整行渲染成一条空行。下面三例是修复前会渲染空行的最小输入；第四例守住
+  // 正常预览不被兑底替换。
+  //
+  // 测试价值
+  // - 生产入口与可观察结果：`TeammatesSection` 的远程行与跨设备 Cindy 行；用户看到的是
+  //   「开始对话」而不是一条空行。
+  // - Bug 依据：远程行旧写法把空白/零宽当内容（2026-11 用户反馈；同机数据里该伙伴预览
+  //   有 140 字，说明不是取数问题）。
+  // - 现有覆盖缺口：相邻用例只覆盖本机 profile 的 preview/description，没覆盖远程行的
+  //   空白预览、属性缺失与空白描述。
+  // - 最小失败输入：远程行 `{ preview: '   ', description: '' }`（修复前整行空白）。
+  // - tier：unit（jsdom，真实组件入口）；单文件实测约 7.8s，主体是既有 84 条用例的收集
+  //   成本，本次新增 5 条用例执行约 0.3s。
+  const remoteRow = (extra: Record<string, unknown> = {}) => ({
+    id: 'remote-bot', deviceId: 'studio', deviceName: 'Studio', name: 'Remote steward',
+    avatar: '🤖', avatarColor: 'violet', description: '', preview: 'Remote reply',
+    activityAt: 1, sessionId: 'remote-session', online: true, ...extra,
+  });
+
+  it('uses the start-chat prompt when a remote preview is only whitespace', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '   ' })];
+
+    await renderSidebar();
+
+    const row = screen.getByText('Remote steward').closest('button')!;
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('uses the start-chat prompt when a remote description is only whitespace', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '', description: ' \n\t ' })];
+
+    await renderSidebar();
+
+    const row = screen.getByText('Remote steward').closest('button')!;
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('uses the start-chat prompt when the selected remote Cindy row has no preview field', async () => {
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
+    // 旧写法 `'preview' in bot ? bot.preview || bot.description || t(...) : ''` 在属性缺失时
+    // 直接给空串。RemoteBot 类型上 `preview` 必须有，这里刻意用一条残缺名册行做输入
+    // （旧宿主/异常投影），断言这种行也不再渲染空白。
+    const remoteCindy: Record<string, unknown> = {
+      id: 'cindy-default', deviceId: 'cloud', deviceName: 'Cloud', name: 'Cindy',
+      avatar: '🤖', avatarColor: 'violet', description: '',
+      activityAt: 1, sessionId: 'cloud-chat', online: true,
+    };
+    mocks.remoteBots = [remoteCindy as unknown as import('../remoteBotRoster').RemoteBot];
+    mocks.params = { deviceId: 'cloud', botId: 'cindy-default' };
+
+    await renderSidebar();
+
+    const row = screen.getByTestId('cindy-device-row');
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('keeps a real remote preview instead of the fallback', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '  Remote reply  ', description: 'Remote steward' })];
+
+    await renderSidebar();
+
+    expect(screen.getByText('Remote reply')).toBeTruthy();
+    expect(screen.queryByText('bots.list.startChat')).toBeNull();
+  });
+
+  // 降级诊断：第二行空了要能一眼区分「取到空」还是「没渲染」，同时日志里不能出现正文。
+  // 生产入口同上是 TeammatesSection；可观察结果是 `teammateRowPreview` 这条日志的形状。
+  it('logs the preview shape for a blank row without leaking its text', async () => {
+    mocks.profiles = [
+      bot({ id: 'log-bot', name: 'Quiet steward', lastMessagePreview: '   ', description: 'Delivery steward' }),
+    ];
+
+    await renderSidebar();
+
+    const rows = mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateRowPreview')
+      .map(([, , message]) => String(message));
+    expect(rows).toContain(`row preview ${JSON.stringify({
+      botId: 'log-bot', previewLen: 3, previewFirstChar: ' ', source: 'local',
+    })}`);
+    expect(JSON.stringify(rows)).not.toContain('Delivery steward');
   });
 
   it('never marks a row with the hands-on ⚠ badge', async () => {

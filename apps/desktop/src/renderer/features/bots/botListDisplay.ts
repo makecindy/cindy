@@ -4,6 +4,7 @@
  * fallback chain and the timestamp format are unit-testable without a DOM.
  */
 import { formatSidebarTime } from '../cc-agent/lib/formatSidebarTime';
+import { createLogger } from '@/lib/logger';
 
 /**
  * 行上该显示哪一刻。
@@ -59,17 +60,75 @@ export interface BotListSubtitle {
 }
 
 /**
+ * A teammate row's second-line source. Local profiles store the latest message as
+ * `lastMessagePreview`; the remote roster calls the same thing `preview`.
+ */
+export interface BotListSubtitleSource {
+  /** Row identity for the degraded-row diagnostic; optional so pure callers stay simple. */
+  id?: string;
+  /** Remote roster rows are scoped to a computer; local profiles have none. */
+  deviceId?: string | null;
+  lastMessagePreview?: string | null;
+  preview?: string | null;
+  description?: string | null;
+}
+
+/** Whitespace and zero-width marks only render as an empty line, but `||` treats them as truthy. */
+const BLANK_EDGES = /^[\s\u200B-\u200D\u2060\uFEFF]+|[\s\u200B-\u200D\u2060\uFEFF]+$/g;
+const INVISIBLE_ONLY = /^[\s\u200B-\u200D\u2060\uFEFF]*$/;
+
+/**
+ * One rendered line: collapse whitespace, drop blank edges, and treat an invisible-only value as
+ * no value at all. Interior U+200D stays so emoji sequences keep their glyph.
+ */
+function oneLine(value: string | null | undefined): string {
+  const text = (value ?? '').replace(/\s+/g, ' ').trim().replace(BLANK_EDGES, '');
+  return INVISIBLE_ONLY.test(text) ? '' : text;
+}
+
+/**
  * Second-line fallback chain: latest message → Bot description → "start the
  * conversation" prompt. The channel label deliberately does not appear here;
  * a chat list shows conversation content, not transport metadata.
  */
-export function botListSubtitle(bot: {
-  lastMessagePreview?: string | null;
-  description?: string | null;
-}): BotListSubtitle {
-  const preview = (bot.lastMessagePreview ?? '').replace(/\s+/g, ' ').trim();
+export function botListSubtitle(bot: BotListSubtitleSource): BotListSubtitle {
+  const preview = oneLine(bot.lastMessagePreview ?? bot.preview);
   if (preview) return { kind: 'message', text: preview };
-  const description = (bot.description ?? '').replace(/\s+/g, ' ').trim();
+  const description = oneLine(bot.description);
   if (description) return { kind: 'description', text: description };
   return { kind: 'placeholder', text: '' };
+}
+
+const log = createLogger('teammateRowPreview');
+
+/** Last logged shape per row: re-renders must not repeat the same line. Bounded by the roster. */
+const loggedPreviewShapes = new Map<string, string>();
+
+/**
+ * Degraded-row diagnosis, never the text itself. When a second line comes out blank this shape
+ * separates "the row received nothing" (previewLen 0) from "the row was not rendered" (no line
+ * at all); whitespace-only input shows previewLen > 0 with an invisible first character.
+ */
+function logRowPreview(bot: BotListSubtitleSource): void {
+  if (!bot.id) return;
+  const source = typeof bot.deviceId === 'string' && bot.deviceId ? 'remote' : 'local';
+  const preview = bot.lastMessagePreview ?? bot.preview ?? '';
+  const first = preview.codePointAt(0);
+  const previewFirstChar = first === undefined ? '' : String.fromCodePoint(first);
+  const shape = `${preview.length}:${previewFirstChar}`;
+  const key = `${source}:${bot.id}`;
+  if (loggedPreviewShapes.get(key) === shape) return;
+  if (loggedPreviewShapes.size > 512) loggedPreviewShapes.clear();
+  loggedPreviewShapes.set(key, shape);
+  log.info('row preview', { botId: bot.id, previewLen: preview.length, previewFirstChar, source });
+}
+
+/**
+ * The string a row actually renders. Local, remote and merged-device rows and the island card
+ * all resolve through here, so no branch can hand the UI a blank second line.
+ */
+export function botListSubtitleText(bot: BotListSubtitleSource, placeholder: string): string {
+  const subtitle = botListSubtitle(bot);
+  logRowPreview(bot);
+  return subtitle.kind === 'placeholder' ? placeholder : subtitle.text;
 }
