@@ -135,7 +135,7 @@ export function ContextBreakdownSection({
             return (
               <div
                 key={cat.key}
-                className="h-full rounded-[1px] transition-[width]"
+                className="h-full rounded-[2px] transition-[width]"
                 style={{
                   width: `${Math.max(0.5, cat.share * 100)}%`,
                   backgroundColor: meta.colorVar,
@@ -202,7 +202,7 @@ export function ContextBreakdownSection({
                     onJumpToMessage?.();
                   }}
                   title={t('ccAgent.contextRingPanel.breakdownJumpHint')}
-                  className="w-full rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--sidebar-item-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="w-full rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[hsl(var(--sidebar-item-hover))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="flex min-w-0 items-center gap-1 text-12 font-medium text-[var(--text-primary)]">
