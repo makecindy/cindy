@@ -2206,7 +2206,7 @@ function UnifiedModelPanelContent({
   const closeAfterPick = (pick: NonNullable<typeof quickPickRef.current>) => {
     void pick.result.then((applied) => {
       if (applied !== false && quickPickRef.current === pick && listRef.current && !actionPending) {
-        quickConfig?.onClose();
+        quickConfig?.onClose?.();
       }
     });
   };
