@@ -56,6 +56,8 @@ const ENTRY_PURPOSES: Record<string, string[]> = {
   // 能建任务的插件存完整配置；只有快问快答的插件只选模型。
   'cindy-brain/PluginTaskPrefs.tsx': ['model-only', 'task-config'],
   'components/chat/GhostCardModelSelect.tsx': ['one-shot'],
+  // Fork recovery chooses the complete route for a newly created child session.
+  'components/chat/ForkTargetPicker.tsx': ['chat'],
   'components/new-chat/ChatInput.tsx': ['chat'],
   'components/settings/HookWorkspacePrefsEditor.tsx': ['im-config'],
   'components/settings/ImChatSettingsSection.tsx': ['im-config'],

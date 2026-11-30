@@ -30,7 +30,7 @@ export function ForkTargetPicker({ deviceId, onChange }: {
     },
   });
   return <ModelRouteSelectorContent
-    fluidWidth
+    purpose="chat"
     deviceId={deviceId} agentDeviceId={route?.agentDeviceId}
     preferenceStore={preferences} unifiedAgents={agents} pluginEngines={pluginEngines}
     modelId={route?.model ?? ''} currentProviderId={route?.providerId ?? null}
