@@ -1887,6 +1887,34 @@ it('keeps pure Portal Wayland without system audio, PipeWire capture, or loopbac
   }
 });
 
+// Production entry: remoteDesktop capabilities().displayModes & resolution settle on GNOME Wayland.
+// Basis: GNOME Wayland hosts enumerate Mutter monitors and switch modes via org.gnome.Mutter.DisplayConfig;
+// generic portal-only Wayland desktops have no connector layout and must keep displayModes: false.
+// Gap: capabilities().displayModes previously checked only darwin and Hyprland linuxDisplays.
+// Minimal failing input: Linux GNOME Wayland with gnomeReady=true calling capabilities().
+// Tier: unit.
+it.each([
+  { mode: 'gnome-wayland', gnome: true, expected: true },
+  { mode: 'portal-wayland', gnome: false, expected: false },
+])('advertises displayModes on Linux $mode: $expected', async ({ gnome, expected }) => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = true;
+    h.hyprland = false;
+    h.gnomeSession = gnome;
+    h.gnomeReady = gnome;
+    const settings = await import('../../device-link/settings-store.desktop');
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+    expect((await h.deps.capabilities()).displayModes).toBe(expected);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
 // Production entry: remoteDesktop capabilities().privacyScreen & privacyScreen(true) on Linux X11.
 // Basis: Linux X11 privacy screen requires all three runtime layers (X11 capture, XComposite
 // local-only rebuild, and XInput2 physical-input isolation) and fails closed if any is absent.

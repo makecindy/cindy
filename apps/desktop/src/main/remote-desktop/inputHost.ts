@@ -16,7 +16,11 @@ import type {
 import { createLogger } from '../logger';
 import { HumanDesktopInput } from './inputOwnership';
 import { resolveLinuxInputBinary, isX11Desktop, x11InputGeometry, x11PhysicalBounds } from './linuxInput';
-import { GNOME_DISPLAY } from './gnomeDesktop';
+import {
+  GNOME_DISPLAY,
+  readGnomeDisplayModes,
+  setGnomeDisplayMode,
+} from './gnomeDesktop';
 import { readLinuxUnlockState } from './linuxCredentials';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
 import {
@@ -737,6 +741,7 @@ export async function readDesktopDisplayModes(
   displayId: string,
 ): Promise<RemoteDesktopDisplayMode[]> {
   if (process.platform === 'linux') {
+    if (GNOME_DISPLAY.test(displayId)) return readGnomeDisplayModes(displayId);
     const displays = screen.getAllDisplays();
     if (isX11Desktop() && displays.some(({ id }) => String(id) === displayId))
       return linuxX11Modes.read(x11ModeBounds(displays, displayId));
@@ -778,6 +783,8 @@ export async function setDesktopDisplayMode(
   changingResolution = true;
   try {
     if (process.platform === 'linux') {
+      if (GNOME_DISPLAY.test(displayId))
+        return await setGnomeDisplayMode(displayId, modeId, beforeChange);
       const displays = screen.getAllDisplays();
       return await (isX11Desktop() && displays.some(({ id }) => String(id) === displayId)
         ? linuxX11Modes.set(x11ModeBounds(displays, displayId), modeId, beforeChange)

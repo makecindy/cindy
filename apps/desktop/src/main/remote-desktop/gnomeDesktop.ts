@@ -1,5 +1,7 @@
+import type { RemoteDesktopDisplayMode } from '@cindy/device-link';
 import { app } from 'electron';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveLinuxCaptureBinary } from './linuxCapture';
@@ -115,4 +117,127 @@ export async function gnomeMonitor(displayId: string): Promise<GnomeMonitor> {
     : undefined;
   if (!monitor) throw new Error('DESKTOP_DISPLAY_MISSING');
   return monitor;
+}
+
+const DISPLAY_SCRIPT = 'linux-gnome-display.py';
+const MUTTER_MODE_ID = /^[A-Za-z0-9_.@:+-]{1,128}$/;
+
+export type GnomeDisplayModeEntry = RemoteDesktopDisplayMode & { mutterModeId: string };
+
+export function resolveGnomeDisplayScript(options?: {
+  isPackaged?: boolean;
+  resourcesPath?: string;
+  appPath?: string;
+}): string {
+  const packaged = options?.isPackaged ?? app.isPackaged;
+  return packaged
+    ? path.join(options?.resourcesPath ?? process.resourcesPath, 'tools', 'remote-desktop', DISPLAY_SCRIPT)
+    : path.join(options?.appPath ?? app.getAppPath(), 'native', 'remote-desktop', DISPLAY_SCRIPT);
+}
+
+export function parseGnomeModeEntries(connector: string, text: string): GnomeDisplayModeEntry[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+  }
+  if (!Array.isArray(value) || value.length > 256)
+    throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+  const entries: GnomeDisplayModeEntry[] = [];
+  for (const item of value) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof (item as { modeId?: unknown }).modeId !== 'string' ||
+      !MUTTER_MODE_ID.test((item as { modeId: string }).modeId) ||
+      !Number.isInteger((item as { width?: unknown }).width) ||
+      (item as { width: number }).width <= 0 ||
+      (item as { width: number }).width > 16384 ||
+      !Number.isInteger((item as { height?: unknown }).height) ||
+      (item as { height: number }).height <= 0 ||
+      (item as { height: number }).height > 16384 ||
+      typeof (item as { current?: unknown }).current !== 'boolean' ||
+      ((item as { native?: unknown }).native !== undefined &&
+        typeof (item as { native?: unknown }).native !== 'boolean')
+    )
+      throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    const mode = item as {
+      modeId: string;
+      width: number;
+      height: number;
+      current: boolean;
+      native?: boolean;
+    };
+    entries.push({
+      id: String(createHash('sha256').update(`${connector}:${mode.modeId}`).digest().readUInt32BE(0)),
+      width: mode.width,
+      height: mode.height,
+      current: mode.current,
+      ...(mode.native !== undefined ? { native: mode.native } : {}),
+      mutterModeId: mode.modeId,
+    });
+  }
+  return entries;
+}
+
+async function readGnomeModeEntries(displayId: string): Promise<{
+  connector: string;
+  entries: GnomeDisplayModeEntry[];
+}> {
+  if (!GNOME_DISPLAY.test(displayId)) throw new Error('DESKTOP_DISPLAY_MISSING');
+  const connector = displayId.slice('gnome:'.length);
+  const { stdout } = await exec(
+    '/usr/bin/python3',
+    ['-I', '-u', resolveGnomeDisplayScript(), '--modes', connector],
+    { timeout: 3000, maxBuffer: 128_000 },
+  );
+  return { connector, entries: parseGnomeModeEntries(connector, stdout) };
+}
+
+export async function readGnomeDisplayModes(
+  displayId: string,
+): Promise<RemoteDesktopDisplayMode[]> {
+  const { entries } = await readGnomeModeEntries(displayId);
+  return entries.map(({ id, width, height, current, native }) => ({
+    id,
+    width,
+    height,
+    current,
+    ...(native !== undefined ? { native } : {}),
+  }));
+}
+
+export async function setGnomeDisplayMode(
+  displayId: string,
+  modeId: string,
+  beforeChange: () => void,
+): Promise<void> {
+  if (!/^[0-9]{1,10}$/.test(modeId)) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+  const { connector, entries } = await readGnomeModeEntries(displayId);
+  const selected = entries.find((entry) => entry.id === modeId);
+  if (!selected) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+  beforeChange();
+  const { stdout } = await exec(
+    '/usr/bin/python3',
+    ['-I', '-u', resolveGnomeDisplayScript(), '--set-mode', connector, selected.mutterModeId],
+    { timeout: 5000, maxBuffer: 1024 },
+  );
+  if (stdout.trim() !== 'ok') throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+}
+
+export async function waitForGnomeDisplay(
+  displayId: string,
+  expected: { width: number; height: number } | undefined,
+  current: () => void,
+): Promise<void> {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    current();
+    const monitor = await gnomeMonitor(displayId);
+    current();
+    if (!expected || (monitor.width === expected.width && monitor.height === expected.height))
+      return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
 }
