@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind } from '@cindy/model-providers/types';
-import { parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
+import { isOrcaWorkerPrefsWindowUnavailable, parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
 import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
@@ -948,11 +948,13 @@ export function useOrcaWorkerForm(params: {
     resettingPermission.current = true;
     setRestoringPermission(true);
     try {
-      const confirmed = await confirmFullAccessChange('auto', permissionState.defaultMode);
+      const alreadyFull = permissionState.canSkipFullAccessConfirmation === true &&
+        permissionState.override === 'bypassPermissions';
+      const confirmed = await confirmFullAccessChange(alreadyFull ? permissionState.override : 'auto', permissionState.defaultMode);
       if (!confirmed || !isCurrent()) return;
       permissionReadRevision.current += 1;
       const value = permissionState.override === null ? permissionState : parseOrcaWorkerPermissionPreference(await maker.orca.workerPermissionPreference({
-        kind: 'reset', confirmedFullAccess: permissionState.defaultMode === 'bypassPermissions',
+        kind: 'reset', confirmedFullAccess: !alreadyFull && permissionState.defaultMode === 'bypassPermissions',
       }));
       if (!sameScope()) return;
       if (value?.override !== null) throw new Error('Worker permission reset was not confirmed');
@@ -962,8 +964,12 @@ export function useOrcaWorkerForm(params: {
       touchedRef.current = true;
       setForm(current => ({ ...current, permissionMode: value.defaultMode, followPermissionDefault: true }));
       setPermissionChosen(false);
-    } catch {
-      if (isCurrent()) Alert.alert(t('session.collab.permissionRestoreFailed'));
+    } catch (error) {
+      if (isCurrent()) {
+        Alert.alert(t(isOrcaWorkerPrefsWindowUnavailable(error)
+          ? 'session.collab.permissionRestoreWindowUnavailable'
+          : 'session.collab.permissionRestoreFailed'));
+      }
     } finally {
       resettingPermission.current = false;
       setRestoringPermission(false);
