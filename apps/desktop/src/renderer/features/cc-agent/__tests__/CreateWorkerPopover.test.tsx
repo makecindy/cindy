@@ -1,4 +1,5 @@
 import { readLocalWorkerCreationSelection } from '../../../state/workerCreationPrefs';
+import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 // @vitest-environment jsdom
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
 import type { WorkerProjectContext } from '../../../../shared/orca-worker-project';
@@ -21,6 +22,8 @@ import { Tooltip } from '@/components/ui/tooltip';
 import userEvent from '@testing-library/user-event';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+
+const workerPrefsOwnerScopeKey = dataOwnerStorageKey;
 
 import {
   __resetForTest as resetProviderModelMemoryForTest,
@@ -332,13 +335,14 @@ function installRemoteHost(kind: 'memoryHost' | 'oldHost', initial: WorkerCreati
     return { ok: true };
   });
   const host = window as unknown as { electronAPI?: unknown };
-  host.electronAPI = { deviceLink: { invoke } };
+  host.electronAPI = { workerPrefsOwnerScopeKey, deviceLink: { invoke } };
   onTestFinished(() => { delete host.electronAPI; });
   return { invoke, prefs: () => prefs };
 }
 
 describe('CreateWorkerPopover', () => {
   beforeEach(() => {
+    (window as unknown as { electronAPI: unknown }).electronAPI = { workerPrefsOwnerScopeKey };
     window.localStorage.clear();
     // providerModelMemory 有进程内 cache,只清 localStorage 会把记忆泄漏到后续用例。
     resetProviderModelMemoryForTest();
@@ -363,6 +367,7 @@ describe('CreateWorkerPopover', () => {
     cleanup();
     window.localStorage.clear();
     resetProviderModelMemoryForTest();
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
   // 第二期「协作」(docs/plans/acp-plugin-bridge.md)：本机 Lead 的 Worker 可以放在插件引擎上。生产入口
@@ -548,7 +553,7 @@ describe('CreateWorkerPopover', () => {
     // 已有任务里的本机 Lead 会读取项目目录;给出一个普通仓库,让表单处于可提交状态。
     const repo = { directory: '/repo', baseRepo: '/repo', branch: 'main', exists: true, dirty: false, isWorktree: false };
     const host = window as unknown as { electronAPI?: unknown };
-    host.electronAPI = { localDb: { orcaWorkflows: { projectContext: vi.fn().mockResolvedValue({
+    host.electronAPI = { workerPrefsOwnerScopeKey, localDb: { orcaWorkflows: { projectContext: vi.fn().mockResolvedValue({
       recordedDirectory: '/repo', inherited: repo, selected: repo, dialogue: false, projects: [],
     }) } } };
     onTestFinished(() => { delete host.electronAPI; });
@@ -726,7 +731,7 @@ describe('CreateWorkerPopover', () => {
     const task = () =>
       screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }) as HTMLTextAreaElement;
     const useRemote = (invoke: ReturnType<typeof vi.fn>) => {
-      host.electronAPI = { deviceLink: { invoke } };
+      host.electronAPI = { workerPrefsOwnerScopeKey, deviceLink: { invoke } };
       onTestFinished(() => { delete host.electronAPI; });
       // 那台电脑支持为 Worker 单独选权限。
       mocks.capabilitiesByAgent['claude-code'] = {
@@ -2439,6 +2444,7 @@ describe('CreateWorkerPopover execution device', () => {
       ],
     });
     (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
       localDb: { orcaWorkflows: { listExecutionDevices, projectContext } },
     };
   });
@@ -2703,6 +2709,7 @@ describe('CreateWorkerPopover remote providers', () => {
   const submit = () => fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
 
   beforeEach(() => {
+    (window as unknown as { electronAPI: unknown }).electronAPI = { workerPrefsOwnerScopeKey };
     window.localStorage.clear();
     resetProviderModelMemoryForTest();
     mocks.modelsByAgent.codex = [model('codex/gpt-5.5')];
@@ -2714,7 +2721,7 @@ describe('CreateWorkerPopover remote providers', () => {
     mocks.deviceProvidersFor = undefined;
   });
 
-  afterEach(() => cleanup());
+  afterEach(() => { cleanup(); delete (window as unknown as { electronAPI?: unknown }).electronAPI; });
 
   // #8010 / unit: create through the real Worker form, then return to the task host.
   // Existing cases lacked catalogHostDeviceId, so a cache key could accidentally
@@ -3022,7 +3029,7 @@ describe('local Worker project selection', () => {
     });
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
     projectContext.mockReset().mockResolvedValue(context);
-    (window as unknown as {electronAPI: unknown}).electronAPI = {localDb: {orcaWorkflows: {projectContext}}, worktreeListBranches: vi.fn().mockResolvedValue({branches: ['main']})};
+    (window as unknown as {electronAPI: unknown}).electronAPI = {workerPrefsOwnerScopeKey, localDb: {orcaWorkflows: {projectContext}}, worktreeListBranches: vi.fn().mockResolvedValue({branches: ['main']})};
   });
   afterEach(() => {cleanup(); vi.unstubAllGlobals(); Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); delete (window as unknown as {electronAPI?: unknown}).electronAPI;});
   // Native picker cancellation does not select a project. Rejected IPC must also leave
@@ -3256,6 +3263,8 @@ describe('local Worker project selection', () => {
 
 // Unit: only submitted local host routes count, never synthetic or legacy per-agent defaults.
 it('exports only the current owner local route for tool defaults', () => {
+  (window as unknown as {electronAPI: unknown}).electronAPI = {workerPrefsOwnerScopeKey};
+  onTestFinished(() => { delete (window as unknown as {electronAPI?: unknown}).electronAPI; });
   const route = { agent: 'pi', model: 'test-model', providerId: 'provider', agentDeviceId: null, effort: '', fast: false };
   localStorage.setItem('workerCreationPrefs', JSON.stringify({ lastAgent: 'pi', pi: route }));
   expect(readLocalWorkerCreationSelection('owner')).toBeNull();

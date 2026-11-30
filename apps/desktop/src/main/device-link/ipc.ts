@@ -13,6 +13,11 @@ import { openRemotePluginSettings, closeRemotePluginSettings, answerRemotePlugin
 import { REMOTE_PLUGIN_SETTINGS_OPEN, REMOTE_PLUGIN_SETTINGS_CLOSE, REMOTE_PLUGIN_SETTINGS_DIRECTORY_ANSWER, REMOTE_PLUGIN_SETTINGS_MODEL_ANSWER } from '../../shared/remotePluginSettings.js';
 import {
   decodeModelSpeedPayload,
+  confirmRemoteSessionDeletion,
+  isScopedPeer,
+  remoteSessionDeleteTarget,
+  SESSION_DELETE_STATUS_CHANNEL,
+  unwrapSessionDeletionInvoke,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
@@ -105,6 +110,7 @@ import {
   readControllerDisplayNameFreshnessSince,
   waitForNewerControllerDisplayNameDirectoryRefresh,
   getDeviceLinkPeerLinks,
+  captureRemoteControlTargetAccess,
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
@@ -210,7 +216,8 @@ export interface DeviceLinkIpcDeps {
   closeLink(deviceId: string): void;
   /** 设备身份冲突时用户确认换身份；只在已确认冲突时成功，随后应用重启。 */
   replaceDeviceIdentity?(): { restarting: true };
-  invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer' }): Promise<InvokeResultPayload>;
+  invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer'; preSend?: () => void }): Promise<InvokeResultPayload>;
+  captureRemoteControlTargetAccess?(target: string): () => void;
   /** 分享者电脑的只读请求：先建后台链路再发(relay 只在建链时登记受邀者的电脑)。缺省时用 invoke。 */
   invokeProviderShareHost?(target: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
@@ -257,6 +264,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     isDeviceDataPathAvailable,
     isPeerControlAvailable,
     getPeerControlState,
+    captureRemoteControlTargetAccess,
     isPresenceFreshAfterRequest,
     getState: () => {
       const s = readDeviceLinkSettings();
@@ -984,6 +992,29 @@ export async function handleInvoke(
     || channel === INPUT_HANDOFF_REMOTE_PICTURE_ANSWER_CHANNEL)
     throwIpcError('PERMISSION_DENIED', 'Authorization transport is Host-only');
   let callArgs = Array.isArray(args) ? args : [];
+  const deletionId = remoteSessionDeleteTarget(channel, callArgs);
+  if (deletionId && !isScopedPeer(normalizedDeviceId)) {
+    const owner = activeOwnerScopeKey();
+    const assertTargetCurrent = deps.captureRemoteControlTargetAccess?.(normalizedDeviceId);
+    const assertCurrent = () => {
+      assertControlTargetEnabled(deps, normalizedDeviceId);
+      if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) {
+        throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Remote task account changed');
+      }
+      assertTargetCurrent?.();
+    };
+    const invoke = async (requestChannel: string, requestArgs: unknown[]) =>
+      unwrapSessionDeletionInvoke(await deps.invoke(normalizedDeviceId, requestChannel, requestArgs, { preSend: assertCurrent }));
+    try {
+      return await confirmRemoteSessionDeletion(deletionId, {
+        write: () => invoke(channel, callArgs),
+        readStatus: () => invoke(SESSION_DELETE_STATUS_CHANNEL, [deletionId]),
+        assertCurrent,
+      });
+    } catch (error) {
+      rethrowDeviceLinkError(error);
+    }
+  }
 
   // Resolve controller-relative references first. If the source session is
   // foreign or unavailable, the rewrite drops only the optional reference
@@ -1935,7 +1966,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const stat = await pluginFileFs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES) throwIpcError('GHOST_FILE_INVALID', 'Invalid plugin file');
     assertCurrent();
-    const attachment = await tryUploadPeerAttachment(deviceId, file, 'application/octet-stream', deps.invoke);
+    const attachment = await tryUploadPeerAttachment(deviceId, file, 'application/octet-stream', deps.invoke, undefined, undefined, 'plugin-package');
     assertCurrent();
     if (!attachment) throwIpcError('UNSUPPORTED_CAPABILITY', 'Secure plugin file transfer is unavailable');
     return { attachment };

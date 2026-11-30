@@ -4679,6 +4679,29 @@ describe('Bot canonical Session lifecycle', () => {
       expect(soul(created.id)).toBe(expected);
     });
 
+    // §3.2 db/integration: restore through the fenced profile writer with a
+    // real ENOTDIR. A failed Home write must not cancel restoration or prevent
+    // opening the task; switching owners still rejects before deriving a version.
+    it('keeps a restored profile usable without Home I/O and still fences an owner change', async () => {
+      const id = 'unwritable-restored-home';
+      const dir = home(id);
+      mkdirSync(join(dir, '..'), { recursive: true });
+      writeFileSync(dir, 'a fixture file prevents creating a directory here');
+      const restored = await createBotProfile({ id, name: 'Restored fixture', identitySource: 'Cloud identity' },
+        { assertCurrent: () => {} });
+      expect(restored.identitySource).toBe('Cloud identity');
+      expect(await reconcileBotProfileFolder(id)).toBeNull();
+      expect(latestIdentity(id)).toBe('Cloud identity');
+      h.ownerBoundaryPending = true;
+      try {
+        await expect(reconcileBotProfileFolder(id)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(createBotProfile({ id: 'switching-profile', name: 'Switching fixture' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('账号正在切换，请稍后重试') });
+      } finally {
+        h.ownerBoundaryPending = false;
+      }
+    });
+
     it('rebuilds the generated default SOUL on consecutive renames', async () => {
       const created = await createDefaultBuddy('multiple-renames');
       await invoke('local-db:bots:update', { id: created.id, name: 'NewName' });

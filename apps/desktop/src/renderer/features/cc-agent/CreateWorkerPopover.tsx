@@ -73,6 +73,7 @@ import {
   fromRemoteWorkerRoles,
   listedWorkerRoles,
   readWorkerCreationPrefs,
+  workerModelSelectionScope,
   readWorkerRolePrefs,
   rememberWorkerRoleSubmission,
   workerRoleMemory,
@@ -285,7 +286,7 @@ export function CreateWorkerPopover({
   // Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑。没有手动记忆时跟 Lead。
   const [agentDeviceId, setAgentDeviceId] = useState<string | null>(null);
   const dataOwnerId = getDataOwnerGeneration().dataOwnerId;
-  const modelSelectionScope = JSON.stringify([dataOwnerId, leadDeviceId ?? 'local']);
+  const modelSelectionScope = workerModelSelectionScope(dataOwnerId, leadDeviceId ?? 'local');
   // 模型、供应商与能力按 Worker 的 Agent 实际运行的电脑读取：选了远程供应商读那台(或分享)，
   // 远程控制的 Lead 读它所在的电脑，选了运行设备则读运行设备。权限档始终跟 Lead 所在电脑走。
   const workerHostDeviceId = executionDeviceId ?? leadDeviceId;
