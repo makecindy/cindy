@@ -1,15 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { GeneratedFilesCard } from '../GeneratedFilesCard';
 import { _clearRemotePathVerdictCache } from '@/lib/remoteFileOpen';
 
-vi.mock('../useFileChipContextMenu', () => ({
-  useFileChipContextMenu: () => ({ menu: null, onContextMenu: vi.fn(),
-    onActivate: (_event: unknown, openDefault: () => void) => openDefault(),
-  }),
-}));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
@@ -25,11 +20,14 @@ describe('remote generated files', () => {
   it('shows a command artifact after remote verification and never stats the controller filesystem', async () => {
     const chatStat = vi.fn().mockResolvedValue({ verdict: 'file' });
     const statPath = vi.fn();
+    const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
+    const chatDownload = vi.fn().mockResolvedValue({ ok: true, path: '/downloads/report.zip', stale: false, skipped: 0 });
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
-        fileBrowser: { chatStat },
+        fileBrowser: { chatStat, chatDownload, onTransferProgress: () => () => {} },
         fsBrowse: { statPath },
+        showItemInFolder,
       },
     });
     render(
@@ -58,6 +56,13 @@ describe('remote generated files', () => {
       modifiedWindow: { startMs: 80_000, endMs: 300_000 },
     });
     expect(statPath).not.toHaveBeenCalled();
+    // #14085: the visible action downloads the remote file before revealing it locally;
+    // the existing verification test did not exercise the file action (unit tier).
+    fireEvent.click(screen.getByRole('button', { name: 'chat.remoteFile.downloadToLocal: report.zip' }));
+    await waitFor(() => expect(showItemInFolder).toHaveBeenCalledWith({ filePath: '/downloads/report.zip' }));
+    expect(chatDownload).toHaveBeenCalledWith(expect.objectContaining({
+      origin: { kind: 'device', deviceId: 'host' }, workdir: '/remote', absPath: '/remote/report.zip',
+    }));
   });
   it('keeps SSH tool artifacts without applying the Desktop clock to SSH command artifacts', async () => {
     const chatStat = vi.fn().mockResolvedValue({ verdict: 'file' });
