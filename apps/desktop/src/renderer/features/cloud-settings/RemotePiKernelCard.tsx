@@ -95,7 +95,7 @@ export function RemotePiKernelCard({ deviceId, online }: Props) {
         <Select label={t('cloudSettings.piKernel.source')} value={source} width="full" disabled={!online || busy || operationBusy} onValueChange={chooseSource} options={[{ value: 'official', label: t('cloudSettings.piKernel.official') }, { value: 'upstream', label: t('cloudSettings.piKernel.upstream') }]} />
         <label className="flex min-w-0 flex-col gap-1 text-11 text-[var(--text-secondary)]">
           {t('cloudSettings.piKernel.version')}
-          <Input aria-label={t('cloudSettings.piKernel.version')} value={version} placeholder={t('cloudSettings.piKernel.versionPlaceholder')} disabled={!online || busy || operationBusy} onChange={(event) => setVersion(event.target.value)} />
+          <Input aria-label={t('cloudSettings.piKernel.version')} value={version} placeholder={t('cloudSettings.piKernel.versionPlaceholder')} disabled={!online || busy || operationBusy} onChange={setVersion} />
         </label>
         <Button disabled={!online || busy || operationBusy || !/^\d+\.\d+\.\d+$/.test(version)} loading={pending === 'install'} onClick={() => void invoke('install', { source, version })}>
           {t('cloudSettings.piKernel.install')}
