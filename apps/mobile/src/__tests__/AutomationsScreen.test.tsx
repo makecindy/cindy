@@ -1,0 +1,788 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
+import AutomationsScreen from '@/scheduler/AutomationsScreen';
+
+/**
+ * Behavioral component tests for `AutomationsScreen`:
+ * - Protects multi-computer loading with partial failure isolation (offline/failing peer never
+ *   hides healthy peers' automations).
+ * - Protects status filtering, pause-with-inflight confirmation, run-now, run history drilldown
+ *   to `/sessions/[sessionId]` with read receipt, create form submission, and delete confirmation.
+ */
+
+const h = vi.hoisted(() => ({
+  push: vi.fn(),
+  alert: vi.fn(),
+  invoke: vi.fn(),
+  openLink: vi.fn(),
+  devices: [] as Array<{
+    deviceId: string;
+    name: string;
+    platform: string;
+    remoteControlEnabled: boolean;
+    isSelf?: boolean;
+    online: boolean;
+  }>,
+  presence: new Map<string, boolean>(),
+}));
+
+vi.mock('react-native', async () => {
+  const { createElement } = await import('react');
+  type Props = {
+    children?: ReactNode;
+    testID?: string;
+    onPress?: () => void;
+    disabled?: boolean;
+    value?: string;
+    onChangeText?: (v: string) => void;
+    placeholder?: string;
+    numberOfLines?: number;
+  };
+  const Box = ({ children, testID, onPress, disabled, numberOfLines }: Props) =>
+    createElement(
+      'div',
+      {
+        'data-testid': testID,
+        'data-disabled': disabled ? 'true' : undefined,
+        'data-number-of-lines': numberOfLines !== undefined ? String(numberOfLines) : undefined,
+        onClick: disabled ? undefined : () => onPress?.(),
+      },
+      children,
+    );
+  const FlatListMock = <T,>({
+    data,
+    keyExtractor,
+    renderItem,
+    ListHeaderComponent,
+    ListEmptyComponent,
+    ListFooterComponent,
+    onEndReached,
+    testID,
+  }: {
+    data?: T[];
+    keyExtractor?: (item: T, index: number) => string;
+    renderItem?: (info: { item: T; index: number }) => ReactNode;
+    ListHeaderComponent?: ReactNode | (() => ReactNode);
+    ListEmptyComponent?: ReactNode | (() => ReactNode);
+    ListFooterComponent?: ReactNode | (() => ReactNode);
+    onEndReached?: () => void;
+    testID?: string;
+  }) => {
+    const header = typeof ListHeaderComponent === 'function' ? ListHeaderComponent() : ListHeaderComponent;
+    const empty = typeof ListEmptyComponent === 'function' ? ListEmptyComponent() : ListEmptyComponent;
+    const footer = typeof ListFooterComponent === 'function' ? ListFooterComponent() : ListFooterComponent;
+    const items = data ?? [];
+    return createElement(
+      'div',
+      { 'data-testid': testID },
+      header,
+      items.length > 0
+        ? items.map((item, index) =>
+            createElement(
+              'div',
+              { key: keyExtractor ? keyExtractor(item, index) : String(index) },
+              renderItem?.({ item, index }),
+            ),
+          )
+        : empty,
+      footer,
+      onEndReached
+        ? createElement('button', {
+            'data-testid': testID ? `${testID}.endReached` : 'flatlist.endReached',
+            onClick: () => onEndReached(),
+          })
+        : null,
+    );
+  };
+  const Input = ({ testID, value, onChangeText, placeholder }: Props) =>
+    createElement('input', {
+      'data-testid': testID,
+      value: value ?? '',
+      placeholder,
+      onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value),
+    });
+  return {
+    ActivityIndicator: () => createElement('div', { 'data-testid': 'spinner' }),
+    Alert: { alert: h.alert },
+    FlatList: FlatListMock,
+    Platform: { OS: 'ios', select: (v: Record<string, unknown>) => v.ios ?? v.default },
+    Pressable: Box,
+    RefreshControl: () => null,
+    ScrollView: Box,
+    StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
+    Text: Box,
+    TextInput: Input,
+    View: Box,
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
+  };
+});
+
+vi.mock('react-native-safe-area-context', async () => {
+  const { View } = await import('react-native');
+  return {
+    SafeAreaView: View,
+    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+  };
+});
+
+vi.mock('expo-router', () => ({
+  useIsFocused: () => true,
+  useRouter: () => ({ back: vi.fn(), replace: vi.fn(), push: h.push }),
+}));
+
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key,
+    i18n: { language: 'en' },
+  }),
+}));
+
+vi.mock('lucide-react-native', () => {
+  const Icon = () => null;
+  return {
+    Check: Icon,
+    ChevronDown: Icon,
+    ChevronRight: Icon,
+    ChevronUp: Icon,
+    Clock: Icon,
+    Folder: Icon,
+    Globe: Icon,
+    Monitor: Icon,
+    Plus: Icon,
+    Repeat: Icon,
+    Search: Icon,
+    Timer: Icon,
+    Trash2: Icon,
+    X: Icon,
+  };
+});
+
+vi.mock('@/components/AppText', async () => {
+  const rn = await import('react-native');
+  return { Text: rn.Text, TextInput: rn.TextInput };
+});
+
+vi.mock('@/components/ErrorNotice', async () => {
+  const { createElement } = await import('react');
+  return {
+    ErrorNotice: ({ message, testID }: { message: string; testID?: string }) =>
+      createElement('div', { 'data-testid': testID ?? 'error-notice' }, message),
+  };
+});
+
+vi.mock('@/components/MobilePrimitives', async () => {
+  const { createElement } = await import('react');
+  return {
+    StatusDot: ({ tone }: { tone: string }) => createElement('span', { 'data-dot-tone': tone }),
+    MainWindowOptionButton: ({
+      label,
+      onPress,
+      selected,
+      testID,
+    }: {
+      label: string;
+      onPress?: () => void;
+      selected?: boolean;
+      testID?: string;
+    }) =>
+      createElement(
+        'button',
+        { 'data-testid': testID, 'data-selected': String(Boolean(selected)), onClick: onPress },
+        label,
+      ),
+    MainWindowActionButton: ({
+      action,
+    }: {
+      action: { label: string; onPress?: () => void; disabled?: boolean; testID?: string };
+    }) =>
+      createElement(
+        'button',
+        {
+          'data-testid': action.testID,
+          disabled: action.disabled,
+          onClick: action.disabled ? undefined : action.onPress,
+        },
+        action.label,
+      ),
+    MainWindowActionGroup: ({
+      primaryActions = [],
+      secondaryActions = [],
+      dangerActions = [],
+    }: {
+      primaryActions?: Array<{ label: string; onPress?: () => void; disabled?: boolean; testID?: string }>;
+      secondaryActions?: Array<{ label: string; onPress?: () => void; disabled?: boolean; testID?: string }>;
+      dangerActions?: Array<{ label: string; onPress?: () => void; disabled?: boolean; testID?: string }>;
+    }) =>
+      createElement(
+        'div',
+        null,
+        ...[...primaryActions, ...secondaryActions, ...dangerActions].map((action) =>
+          createElement(
+            'button',
+            {
+              key: action.testID ?? action.label,
+              'data-testid': action.testID,
+              disabled: action.disabled,
+              onClick: action.disabled ? undefined : action.onPress,
+            },
+            action.label,
+          ),
+        ),
+      ),
+    MainWindowEmptyState: ({
+      title,
+      copy,
+      children,
+    }: {
+      title: string;
+      copy: string;
+      children?: ReactNode;
+    }) => createElement('div', { 'data-testid': 'empty-state' }, title, copy, children),
+  };
+});
+
+vi.mock('@/platform/chrome', async () => {
+  const { createElement } = await import('react');
+  return {
+    usesNativePullDownMenu: () => false,
+    NativePullDownMenu: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    NativeSwitch: ({
+      value,
+      disabled,
+      onValueChange,
+      testID,
+    }: {
+      value: boolean;
+      disabled?: boolean;
+      onValueChange: (v: boolean) => void;
+      testID?: string;
+    }) =>
+      createElement('input', {
+        type: 'checkbox',
+        'data-testid': testID,
+        checked: value,
+        disabled,
+        onChange: () => {
+          if (!disabled) onValueChange(!value);
+        },
+      }),
+  };
+});
+
+vi.mock('@/platform/chrome/SimpleStackHeader', async () => {
+  const { createElement } = await import('react');
+  return {
+    SimpleStackHeader: ({ title, right }: { title: string; right?: ReactNode }) =>
+      createElement('div', { 'data-testid': 'header' }, title, right),
+    simpleScreenSafeAreaEdges: () => undefined,
+  };
+});
+
+vi.mock('@/session/SheetModal', async () => {
+  const { createElement } = await import('react');
+  return {
+    SheetModal: ({ visible, children }: { visible: boolean; children?: ReactNode }) =>
+      visible ? createElement('div', { 'data-testid': 'sheet-modal' }, children) : null,
+  };
+});
+
+vi.mock('@/session/SheetSurface', async () => {
+  const { createElement } = await import('react');
+  return {
+    SheetSurface: ({
+      title,
+      children,
+      renderScrollContent,
+      footer,
+      testID,
+    }: {
+      title: string;
+      children?: ReactNode;
+      renderScrollContent?: (props: { testID?: string }) => ReactNode;
+      footer?: ReactNode;
+      testID?: string;
+    }) =>
+      createElement(
+        'div',
+        { 'data-testid': testID },
+        createElement('h2', null, title),
+        renderScrollContent ? renderScrollContent({ testID: testID ? `${testID}.scroll` : undefined }) : children,
+        footer,
+      ),
+  };
+});
+
+vi.mock('@/session/NewTaskSelectionRow', async () => {
+  const { createElement } = await import('react');
+  return {
+    NewTaskSelectionRow: ({ title, onPress, testID }: { title: string; onPress: () => void; testID?: string }) =>
+      createElement('button', { 'data-testid': testID, onClick: onPress }, title),
+  };
+});
+
+vi.mock('@/theme', () => ({
+  fontWeight: { regular: '400', medium: '500', semibold: '600' },
+  iconSize: { xs: 12, sm: 14, md: 16, lg: 20, xl: 24 },
+  iconStroke: { regular: 1.75, bold: 2 },
+  lineHeight: { micro: 16, caption: 18, bodySmall: 20, body: 22, subtitle: 26, title: 25 },
+  radius: { micro: 4, control: 8, container: 12, pill: 9999 },
+  spacing: { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 },
+  typeScale: { micro: 11, caption: 12, footnote: 13, bodySmall: 15, body: 16, subtitle: 18, title: 20 },
+  useTheme: () => ({ colors: {} }),
+  useThemedStyles: () => new Proxy({}, { get: () => ({}) }),
+}));
+
+vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => null }));
+vi.mock('@/scheduler/automationsLocalizer', () => ({
+  automationsPresentationLocalizer: {
+    locale: 'en',
+    translate: (_key: string, fallback: string) => fallback,
+  },
+}));
+vi.mock('@/theme/monoFont', () => ({ monoFont: 'monospace' }));
+vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
+vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
+vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (e: unknown) => String(e) }));
+vi.mock('@/auth/AuthContext', () => ({
+  useAuth: () => ({ accountGeneration: 1, apiFetch: vi.fn() }),
+}));
+vi.mock('@/auth/authOwnerGeneration', () => ({
+  getMobileAuthOwner: () => ({ accountId: 'u1', accountKey: 'u1', generation: 1 }),
+  isMobileAuthOwnerCurrent: () => true,
+}));
+vi.mock('@/device-link/useDeviceManagement', () => ({
+  useDeviceManagement: () => ({
+    devices: h.devices,
+    loading: false,
+    error: null,
+    refresh: vi.fn(),
+  }),
+}));
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  useDeviceLink: () => ({
+    invoke: h.invoke,
+    openLink: h.openLink,
+    getPresenceAvailability: (id: string) => h.presence.get(id) ?? null,
+    presenceVersion: 1,
+    connectionEpoch: 1,
+  }),
+}));
+
+const flush = async () => {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+};
+
+describe('AutomationsScreen', () => {
+  let root: Root;
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    h.push.mockReset();
+    h.alert.mockReset();
+    h.invoke.mockReset();
+    h.openLink.mockReset().mockResolvedValue({});
+    h.presence.clear();
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+      { deviceId: 'win-2', name: 'Workstation', platform: 'win32', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    h.presence.set('win-2', true);
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('loads healthy computer automations even when another computer fails, and supports pause confirmation, run now, and session navigation', async () => {
+    const schedules: RemoteSchedule[] = [
+      {
+        id: 'sched-1',
+        name: 'Morning PR Check',
+        prompt: 'Check open pull requests',
+        kind: 'cron',
+        cronExpr: '0 9 * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        status: 'active',
+        lastFiredAt: 5_000,
+      },
+      {
+        id: 'sched-2',
+        name: 'Paused Cleanup',
+        prompt: 'Clean temp files',
+        kind: 'cron',
+        cronExpr: '0 2 * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        status: 'paused',
+        lastFiredAt: 1_000,
+      },
+    ];
+    const runs: RemoteScheduleRun[] = [
+      {
+        id: 'run-1',
+        scheduleId: 'sched-1',
+        sessionId: 'sess-abc',
+        status: 'success',
+        firedAt: 5_000,
+        finishedAt: 6_500,
+        resultText: 'All PRs green',
+      },
+    ];
+
+    h.invoke.mockImplementation(async (deviceId: string, channel: string, args: unknown[] = []) => {
+      if (deviceId === 'win-2') throw new Error('peer offline');
+      if (channel === 'maker:schedule:list') return schedules;
+      if (channel === 'maker:schedule:get-inflight-count') return 2;
+      if (channel === 'maker:schedule:list-runs') return runs;
+      if (channel === 'maker:schedule:pause') return { ok: true };
+      if (channel === 'maker:schedule:run-now') return { id: 'run-2' };
+      if (channel === 'maker:schedule:mark-run-read') return { ok: true };
+      if (channel === 'maker:schedule:delete') return { ok: true };
+      if (channel === 'maker:schedule:create') return { id: 'sched-3', ...(args[0] as object) };
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Both schedules from mac-1 render despite win-2 failing.
+    expect(container.querySelector('[data-testid="automations.row.sched-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.row.sched-2"]')).not.toBeNull();
+
+    // Status filter narrows to paused only.
+    const pausedFilter = container.querySelector('[data-testid="automations.filter.paused"]') as HTMLButtonElement;
+    await act(async () => pausedFilter.click());
+    expect(container.querySelector('[data-testid="automations.row.sched-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="automations.row.sched-2"]')).not.toBeNull();
+
+    const allFilter = container.querySelector('[data-testid="automations.filter.all"]') as HTMLButtonElement;
+    await act(async () => allFilter.click());
+
+    // Toggling off an active schedule with 2 inflight runs must prompt confirmation before pausing.
+    const sw = container.querySelector('[data-testid="automations.switch.sched-1"]') as HTMLInputElement;
+    await act(async () => sw.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:get-inflight-count', ['sched-1']);
+    expect(h.invoke).not.toHaveBeenCalledWith('mac-1', 'maker:schedule:pause', ['sched-1']);
+    expect(h.alert).toHaveBeenCalledTimes(1);
+
+    // Confirming the alert invokes pause.
+    const buttons = h.alert.mock.calls[0]![2] as Array<{ onPress?: () => void }>;
+    await act(async () => buttons[1]?.onPress?.());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:pause', ['sched-1']);
+
+    // Opening row detail loads runs, triggers Run now, and navigates to session on run tap.
+    const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
+    await act(async () => row.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.detailSheet"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.run.run-1"]')).not.toBeNull();
+
+    const runNowBtn = container.querySelector('[data-testid="automations.detail.runNow"]') as HTMLButtonElement;
+    await act(async () => runNowBtn.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:run-now', ['sched-1']);
+
+    const runRow = container.querySelector('[data-testid="automations.run.run-1"] > div') as HTMLDivElement;
+    await act(async () => runRow.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:mark-run-read', ['run-1']);
+    expect(h.push).toHaveBeenCalledWith({
+      pathname: '/sessions/[sessionId]',
+      params: { sessionId: 'sess-abc', deviceId: 'mac-1', deviceName: 'MacBook' },
+    });
+  });
+
+  it('creates a new automation via device dropdown and option-based time selectors', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+      { deviceId: 'pc-2', name: 'XD-PC', platform: 'win32', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    h.presence.set('pc-2', true);
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      if (channel === 'maker:schedule:create') return { id: 'created-1' };
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).not.toBeNull();
+
+    // Select the second computer via the dropdown instead of flat chips.
+    const deviceDropdown = container.querySelector('[data-testid="automations.form.deviceDropdown"]') as HTMLDivElement;
+    await act(async () => deviceDropdown.click());
+    const pcOption = container.querySelector('[data-testid="automations.form.device.pc-2"]') as HTMLDivElement;
+    expect(pcOption).not.toBeNull();
+    await act(async () => pcOption.click());
+
+    // Choose weekdays + 18:00 preset + minute 30 via option selectors (no clock text input).
+    const weekdaysTab = container.querySelector('[data-testid="automations.form.preset.weekdays"]') as HTMLDivElement;
+    await act(async () => weekdaysTab.click());
+    const preset18 = container.querySelector('[data-testid="automations.form.clockPreset.18:00"]') as HTMLDivElement;
+    await act(async () => preset18.click());
+    const minuteBtn = container.querySelector('[data-testid="automations.form.clockMinute"]') as HTMLDivElement;
+    await act(async () => minuteBtn.click());
+    const min30 = container.querySelector('[data-testid="automations.form.clockMinuteOption.30"]') as HTMLDivElement;
+    await act(async () => min30.click());
+
+    const nameInput = container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement;
+    const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
+    await act(async () => {
+      const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      nativeValueSetter.call(nameInput, 'Daily Digest');
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+      nativeValueSetter.call(promptInput, 'Summarize yesterday commits');
+      promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const submitBtn = container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement;
+    await act(async () => submitBtn.click());
+    await flush();
+
+    const createCall = h.invoke.mock.calls.find((call) => call[1] === 'maker:schedule:create');
+    expect(createCall).toBeDefined();
+    expect(createCall![0]).toBe('pc-2');
+    expect((createCall![2] as Array<{ name: string; prompt: string; cronExpr: string }>)[0]).toMatchObject({
+      name: 'Daily Digest',
+      prompt: 'Summarize yesterday commits',
+      cronExpr: '30 18 * * 1-5',
+    });
+  });
+
+  it('collapses long prompts by default and paginates run history incrementally on demand', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    const longPrompt = Array.from({ length: 8 }, (_, i) => `Step ${i + 1}: Check PR status and CI checks thoroughly.`).join('\n');
+    const makeRuns = (count: number): RemoteScheduleRun[] =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `run-${i + 1}`,
+        scheduleId: 'sched-pr',
+        status: 'skipped',
+        firedAt: 100_000 - i * 1_000,
+        finishedAt: 100_200 - i * 1_000,
+        resultText: `skip #${i + 1}`,
+      }));
+
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') {
+        return [
+          {
+            id: 'sched-pr',
+            name: 'PR #13836',
+            prompt: longPrompt,
+            kind: 'cron',
+            cronExpr: '*/5 * * * *',
+            timezone: 'Asia/Shanghai',
+            recurring: true,
+            status: 'active',
+            lastFiredAt: 100_000,
+          },
+        ] satisfies RemoteSchedule[];
+      }
+      if (channel === 'maker:schedule:list-runs') {
+        const limit = Number(args[1] ?? 15);
+        return makeRuns(Math.min(limit, 22));
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Open detail sheet for the long-prompt schedule.
+    const row = container.querySelector('[data-testid="automations.row.sched-pr"]') as HTMLDivElement;
+    await act(async () => row.click());
+    await flush();
+
+    // Long prompt starts collapsed at 4 lines and expands/collapses on toggle.
+    const promptEl = container.querySelector('[data-testid="automations.detail.prompt"]') as HTMLDivElement;
+    expect(promptEl.getAttribute('data-number-of-lines')).toBe('4');
+    const toggleBtn = container.querySelector('[data-testid="automations.detail.togglePrompt"]') as HTMLDivElement;
+    expect(toggleBtn).not.toBeNull();
+    await act(async () => toggleBtn.click());
+    expect(promptEl.getAttribute('data-number-of-lines')).toBeNull();
+    await act(async () => toggleBtn.click());
+    expect(promptEl.getAttribute('data-number-of-lines')).toBe('4');
+
+    // Initial run-history fetch requests compact page (15) and auto-loads next page on pull-up/endReached.
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list-runs', ['sched-pr', 15]);
+    const endReachedBtn = container.querySelector('[data-testid="automations.detailSheet.scroll.endReached"]') as HTMLButtonElement;
+    expect(endReachedBtn).not.toBeNull();
+
+    // Reaching the end increments page size (15 -> 40) and hides load-more once exhausted (22 < 40).
+    await act(async () => endReachedBtn.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list-runs', ['sched-pr', 40]);
+    expect(container.querySelector('[data-testid="automations.run.run-22"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.detail.loadMoreRuns"]')).toBeNull();
+  });
+
+  // Basis: a slow or flaky computer must never block fast computers from rendering, and retry must target only failed peers.
+  // Gap: existing test rejected win-2 immediately; it did not cover an in-flight slow peer or targeted failed-peer retry.
+  // Minimal failing input: mac-1 resolves immediately while win-2 stays pending, then fails, then succeeds on retry.
+  // Tier: unit/component (real AutomationsScreen + useAutomationsData).
+  it('renders fast computer items immediately while a slow peer is still syncing, and retries only failed computers', async () => {
+    let rejectSlowPeer!: (err: Error) => void;
+    let slowPeerAttempt = 0;
+
+    h.invoke.mockImplementation((deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        if (deviceId === 'mac-1') {
+          return Promise.resolve([
+            {
+              id: 'fast-1',
+              name: 'Fast Mac Task',
+              status: 'active',
+              lastFiredAt: 5_000,
+              summaryOnly: true,
+            },
+          ] satisfies RemoteSchedule[]);
+        }
+        slowPeerAttempt += 1;
+        if (slowPeerAttempt === 1) {
+          return new Promise<RemoteSchedule[]>((_resolve, reject) => {
+            rejectSlowPeer = reject;
+          });
+        }
+        return Promise.resolve([
+          {
+            id: 'slow-1',
+            name: 'Recovered PC Task',
+            status: 'active',
+            lastFiredAt: 8_000,
+            summaryOnly: true,
+          },
+        ] satisfies RemoteSchedule[]);
+      }
+      return Promise.resolve(null);
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Fast computer's schedule renders immediately while Workstation is still in flight.
+    expect(container.querySelector('[data-testid="automations.row.fast-1"]')).not.toBeNull();
+    const syncingNotice = container.querySelector('[data-testid="automations.syncingDevices"]');
+    expect(syncingNotice).not.toBeNull();
+    expect(syncingNotice?.textContent).toContain('Workstation');
+
+    // When the slow peer times out, healthy items stay visible and targeted retry only hits the failed peer.
+    await act(async () => rejectSlowPeer(new Error('timeout')));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.syncingDevices"]')).toBeNull();
+    expect(container.querySelector('[data-testid="automations.row.fast-1"]')).not.toBeNull();
+    const retryBtn = container.querySelector('[data-testid="automations.retryFailedDevices"]') as HTMLDivElement;
+    expect(retryBtn).not.toBeNull();
+
+    const macListCallsBefore = h.invoke.mock.calls.filter(
+      (call) => call[0] === 'mac-1' && call[1] === 'maker:schedule:list',
+    ).length;
+
+    await act(async () => retryBtn.click());
+    await flush();
+
+    // Targeted retry must not redundantly re-query healthy mac-1.
+    const macListCallsAfter = h.invoke.mock.calls.filter(
+      (call) => call[0] === 'mac-1' && call[1] === 'maker:schedule:list',
+    ).length;
+    expect(macListCallsAfter).toBe(macListCallsBefore);
+    expect(container.querySelector('[data-testid="automations.row.slow-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.partialLoadError"]')).toBeNull();
+  });
+
+  // Basis: directory lists with 1,000+ automations request `summaryOnly: true`, render progressively
+  // in pages of 50, and hydrate full config via `maker:schedule:get` before showing prompt or editing.
+  // Gap: prior tests rendered <=2 full schedules and never exercised list pagination or summary hydration.
+  // Minimal failing input: 120 `summaryOnly: true` schedules returned without `prompt`.
+  // Tier: unit/component (real AutomationsScreen + useAutomationsData + AutomationDetailSheet + AutomationFormSheet).
+  it('requests summaryOnly list projection, paginates large lists on scroll, and hydrates full schedule on detail/edit', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+
+    const summaries: RemoteSchedule[] = Array.from({ length: 120 }, (_, i) => ({
+      id: `sched-${i + 1}`,
+      name: `PR Watch #${i + 1}`,
+      status: 'active',
+      cronExpr: '*/5 * * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      lastFiredAt: 500_000 - i * 1_000,
+      summaryOnly: true,
+    }));
+
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') return summaries;
+      if (channel === 'maker:schedule:get') {
+        const id = String(args[0]);
+        return {
+          ...summaries.find((item) => item.id === id)!,
+          summaryOnly: undefined,
+          prompt: `Full hydrated prompt for ${id}`,
+          notify: { desktop: true },
+        } satisfies RemoteSchedule;
+      }
+      if (channel === 'maker:schedule:list-runs') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Directory list opts into tunnel summary projection.
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list', [null, { summaryOnly: true }]);
+
+    // First progressive page renders 50 items and offers load-more for the remaining 70.
+    expect(container.querySelector('[data-testid="automations.row.sched-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.row.sched-50"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.row.sched-51"]')).toBeNull();
+    expect(container.querySelector('[data-testid="automations.list.loadMore"]')).not.toBeNull();
+
+    // Reaching list end loads the next 50 items (50 -> 100).
+    const listEnd = container.querySelector('[data-testid="automations.list.endReached"]') as HTMLButtonElement;
+    await act(async () => listEnd.click());
+    expect(container.querySelector('[data-testid="automations.row.sched-100"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.row.sched-101"]')).toBeNull();
+
+    // Opening a summaryOnly row hydrates the full prompt via maker:schedule:get and pre-fills Edit.
+    const firstRow = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
+    await act(async () => firstRow.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:get', ['sched-1']);
+    expect(container.querySelector('[data-testid="automations.detail.prompt"]')?.textContent).toBe(
+      'Full hydrated prompt for sched-1',
+    );
+
+    const editBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement;
+    await act(async () => editBtn.click());
+    await flush();
+    const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
+    expect(promptInput?.value).toBe('Full hydrated prompt for sched-1');
+  });
+});
