@@ -1000,7 +1000,7 @@ export async function forkSessionAtMessage(
     assertCurrent?: () => Promise<void>;
     onPrepared?: (snapshot: string) => Promise<void>;
     onOutcome?: (outcome: ForkOutcome) => Promise<void>;
-    beforeNativeWrite?: () => Promise<void>;
+    beforeNativeWrite?: (scope: 'local' | 'remote') => Promise<void>;
   } = {},
 ): Promise<Session & { forkOutcome: ForkOutcome }> {
   await assertTaskActionCurrent();
@@ -1260,7 +1260,7 @@ export async function forkSessionAtMessage(
           agentKind,
           model: forkSource.model,
           providerId: forkSource.providerId,
-        }, options.beforeNativeWrite);
+        }, options.beforeNativeWrite ? () => options.beforeNativeWrite!('remote') : undefined);
       } catch (error) {
         if (location.direct) await releaseSharedTaskAuthorization(ownerRoute, newSessionId, childGeneration).catch(() => undefined);
         throw error;
@@ -1269,7 +1269,7 @@ export async function forkSessionAtMessage(
     const forkResult = await (forkSource.agentDeviceId
       ? forkRemote()
       : (async () => {
-          await options.beforeNativeWrite?.();
+          await options.beforeNativeWrite?.('local');
           await options.assertCurrent?.();
           return getMaker().forkSdkSession(agentKind, forkOptions);
         })())

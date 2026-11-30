@@ -230,6 +230,59 @@ describe('useForkAtMessage', () => {
     expect(requestFork.mock.calls[1]![0].action).toBe('status');
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/found-after-reopen');
   });
+  // Review 6112060686 (P1-1, P1-3): real Desktop hook + storage, unit tier.
+  // Existing cases did not cover local v1 Codex rejection localization/retry,
+  // a deleted completed child returning NOT_FOUND on status, or immediate fresh
+  // retry after an offline remote refusal.
+  it('shows localized Codex preparation error on v1 and releases the request for native retry', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork
+      .mockRejectedValueOnce(new ApiError('CODEX_FORK_STATE_UNAVAILABLE', 0, CODEX_RESUME_NOT_READY_WIRE_MESSAGE))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'retried-native' }, outcome: 'native' });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(result.current()).rejects.toThrow(CODEX_RESUME_NOT_READY_WIRE_MESSAGE); });
+    expect(toastError).toHaveBeenCalledWith('chat.errorBanner.codexResumeNotReady');
+    expect(confirmThree).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[1]![0].action).toBe('create');
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(requestFork.mock.calls[0]![0].requestId);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/retried-native');
+  });
+  it('clears saved status when the completed child was deleted (NOT_FOUND) so the next click forks fresh', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork
+      .mockResolvedValueOnce({ state: 'unknown' })
+      .mockRejectedValueOnce(new ApiError('NOT_FOUND', 0, 'Fork result is unavailable'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'recreated' }, outcome: 'native' });
+    const first = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await first.result.current(); });
+    const initialId = requestFork.mock.calls[0]![0].requestId;
+    first.unmount();
+    const reopened = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(reopened.result.current()).rejects.toThrow('Fork result is unavailable'); });
+    expect(requestFork.mock.calls[1]![0]).toMatchObject({ requestId: initialId, action: 'status' });
+    expect(localStorage.length).toBe(0);
+    await act(async () => { await reopened.result.current(); });
+    expect(requestFork.mock.calls[2]![0].action).toBe('create');
+    expect(requestFork.mock.calls[2]![0].requestId).not.toBe(initialId);
+    expect(requestFork.mock.calls[2]![0].target).toBeUndefined();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/recreated');
+  });
+  it('releases a confirmed remote-unavailable failure so retry starts a fresh create without polling status', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork
+      .mockRejectedValueOnce(new ApiError('PRECONDITION_FAILED', 0, '[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'native-after-retry' }, outcome: 'native' });
+    confirmThree.mockResolvedValueOnce('confirm');
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    expect(requestFork).toHaveBeenCalledTimes(2);
+    expect(requestFork.mock.calls[1]![0].action).toBe('create');
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(requestFork.mock.calls[0]![0].requestId);
+    expect(confirmThree).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/native-after-retry');
+  });
   it('keeps a saved uncertain request when the task computer no longer supports v1', async () => {
     getForkCapabilities.mockResolvedValueOnce({ forkRequestVersion: 1 }).mockResolvedValueOnce({});
     requestFork.mockResolvedValueOnce({ state: 'unknown' });

@@ -18,7 +18,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { ApiError } from '@/lib/httpClient';
 import { forkAtMessage, getForkCapabilities, requestFork } from '@/lib/sessionService';
-import { createForkRequestId, type ForkRequest, type ForkTarget, type ForkOutcome } from '@cindy/maker-shared/fork-request';
+import { createForkRequestId, shouldForgetForkRequest, type ForkRequest, type ForkTarget, type ForkOutcome } from '@cindy/maker-shared/fork-request';
 import { ForkTargetPicker } from './ForkTargetPicker';
 import { saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
 import type { JSONContent } from '@tiptap/core';
@@ -111,7 +111,9 @@ export function useForkAtMessage({
     };
     const forget = (finished: ForkRequest) => {
       if (!current()) return;
-      if (JSON.parse(localStorage.getItem(storageKey) ?? 'null')?.requestId === finished.requestId) localStorage.removeItem(storageKey);
+      try {
+        if (JSON.parse(localStorage.getItem(storageKey) ?? 'null')?.requestId === finished.requestId) localStorage.removeItem(storageKey);
+      } catch { /* Ignore corrupt local storage while releasing a terminal request. */ }
       if (request.current?.requestId === finished.requestId) request.current = undefined;
     };
     if (navigationMode === 'sidebar-embedded') {
@@ -199,6 +201,7 @@ export function useForkAtMessage({
             } else remember(failed ? { ...attempt, target: selectedTarget, requestId: createForkRequestId(), action: 'create' } : { ...attempt, action: 'status' });
           } catch (error) {
             if (!current()) return;
+            if (shouldForgetForkRequest(attempt.action, error)) forget(attempt);
             if (attempt.action === 'status') throw error;
             const targetFailure = confirmedFailure && Boolean(attempt.target);
             if (!targetFailure && !remoteAgentErrorCode(formatRemoteError(error))) throw error;

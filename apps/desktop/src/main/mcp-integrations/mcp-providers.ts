@@ -1404,10 +1404,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               if (!response.ok) return { ok: false as const, ...remoteSessionMutationFailure(response.error.code, response.error.message) };
               receipt = response.result as import('@cindy/maker-shared/fork-request').ForkReceipt<{ id: string }>;
             } else receipt = await forkTaskAtMessage(params.sessionId, params.messageClientId, forkRequest);
-            if (!receipt || receipt.state !== 'complete' || !receipt.session) return {
-              ok: false as const, errorCode: receipt?.state === 'failed' ? 'FORK_FAILED' : 'REMOTE_RESULT_UNKNOWN',
-              message: `Fork request ${params.requestId}: ${receipt?.state ?? 'unsupported'}. Query the same request_id; do not resend a native write with a new ID.`,
-            };
+            if (!receipt || receipt.state !== 'complete' || !receipt.session) {
+              const terminalFailure = receipt?.state === 'failed' || receipt?.state === 'not-sent';
+              return {
+                ok: false as const, errorCode: terminalFailure ? 'FORK_FAILED' : 'REMOTE_RESULT_UNKNOWN',
+                message: terminalFailure
+                  ? `Fork request ${params.requestId}: ${receipt.state}. No child task was created; you may retry with a new request_id.`
+                  : `Fork request ${params.requestId}: ${receipt?.state ?? 'unsupported'}. Query the same request_id; do not resend a native write with a new ID.`,
+              };
+            }
             return { ok: true as const, sessionId: remote ? `${params.sessionId.slice(0, split)}::${receipt.session.id}` : receipt.session.id,
               forkOutcome: receipt.outcome };
           }

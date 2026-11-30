@@ -2,7 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import type { ForkRequest, ForkReceipt, ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
+import { DeviceLinkError } from '@cindy/device-link';
+import {
+  extractForkErrorCode, isForkTransportFailure,
+  type ForkRequest, type ForkReceipt, type ForkTarget, type ForkOutcome,
+} from '@cindy/maker-shared/fork-request';
 import { getDbClient } from '../localDb/client/current';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport';
 import { sessions } from '../localDb/schema';
@@ -39,6 +43,34 @@ export function forkRequestCapabilities() {
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+const REMOTE_LINK_UNKNOWN_CODES = new Set([
+  'REMOTE_AGENT_TIMEOUT',
+  'REMOTE_AGENT_UNRESPONSIVE',
+  'REMOTE_AGENT_OFFLINE',
+  'REMOTE_AGENT_LINK_BUSY',
+  'REMOTE_AGENT_UNAVAILABLE',
+]);
+
+function isNotInFlightDeviceLinkError(error: unknown): boolean {
+  if (error instanceof DeviceLinkError && error.inFlight === false) return true;
+  const cause = error && typeof error === 'object' && 'cause' in error ? (error as { cause?: unknown }).cause : undefined;
+  return cause instanceof DeviceLinkError && cause.inFlight === false;
+}
+
+/**
+ * Only a transport-uncertain remote invoke after dispatch leaves the remote
+ * native fork outcome unknown. Explicit remote rejections and local pre-wire
+ * failures prove no remote write succeeded.
+ */
+function isRemoteNativeOutcomeUnknown(error: unknown): boolean {
+  if (isNotInFlightDeviceLinkError(error)) return false;
+  if (isForkTransportFailure(error)) return true;
+  const field = error && typeof error === 'object' && 'code' in error ? (error as { code?: unknown }).code : undefined;
+  if (typeof field === 'string' && field !== 'UNKNOWN' && field !== 'IPC_ERROR') return false;
+  const code = extractForkErrorCode(error);
+  return Boolean(code && REMOTE_LINK_UNKNOWN_CODES.has(code));
 }
 
 /** The caller identity comes from the admitted transport/tool, never wire fields. */
@@ -101,6 +133,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
       return { state: 'complete', session: sessionToCamel({ ...child, messageCount: counts?.n ?? 0 }),
         outcome: record.outcome ?? (child.sdkSessionId ? 'native' : 'history-handoff') };
     }
+    if (record.phase === 'complete') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
     return { state: record.phase === 'failed' ? 'failed' : inFlight.has(key) ? 'pending' : 'unknown' };
   };
   const existing = await read();
@@ -111,7 +144,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
   if (inFlight.has(key)) return { state: 'pending' };
   const operation = (async (): Promise<ForkReceipt<Session>> => {
     let record: RecordV1 = existing ?? { version: 1, fingerprint, childId: randomUUID(), phase: 'preparing' };
-    let nativeWriteStarted = false;
+    let remoteNativeWriteDispatched = false;
     const write = async () => {
       await assertCurrent();
       const temporary = `${file}.${randomUUID()}.tmp`;
@@ -155,13 +188,15 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
           record.snapshot = digest(snapshot);
           await write();
         },
-        beforeNativeWrite: async () => {
+        beforeNativeWrite: async scope => {
           record.phase = 'native-write';
           await write();
           await assertCurrent();
-          nativeWriteStarted = true;
+          if (scope === 'remote') remoteNativeWriteDispatched = true;
         },
         onOutcome: async outcome => {
+          // Native fork has settled; only DB transport uncertainty applies from here.
+          remoteNativeWriteDispatched = false;
           // Persist the mode before the DB commit. Even if its acknowledgement
           // is lost, a later first turn must not relabel a handoff as native.
           record.outcome = outcome;
@@ -178,7 +213,9 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     } catch (error) {
       const completed = await result(record);
       if (completed.state === 'complete') return completed;
-      record.phase = nativeWriteStarted || isDbTransportOutcomeUnknown(error) ? 'unknown' : 'failed';
+      record.phase = isDbTransportOutcomeUnknown(error)
+        || (remoteNativeWriteDispatched && isRemoteNativeOutcomeUnknown(error))
+        ? 'unknown' : 'failed';
       await write();
       if (record.phase === 'unknown') return { state: 'unknown' };
       throw error;

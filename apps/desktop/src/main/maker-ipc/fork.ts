@@ -137,12 +137,16 @@ export function registerMakerForkIpc(): void {
         } catch (error) {
           if (isIpcError(error)) throw error;
           const code = (error as { code?: string }).code;
-          const remote = remoteAgentErrorCode(error instanceof Error ? error.message : '');
+          const message = error instanceof Error ? error.message : '';
+          const remote = remoteAgentErrorCode(message);
           if (remote) throwIpcError('PRECONDITION_FAILED', `[${remote}] The native history is unavailable`);
           if (code === 'SOURCE_NOT_FOUND' || code === 'MESSAGE_NOT_FOUND') throwIpcError('NOT_FOUND', 'The fork source is unavailable');
           if (code === 'NOT_USER_MESSAGE') throwIpcError('INVALID_PARAMS', 'Choose a user message or reply');
           if (code === 'UNSUPPORTED_HISTORY') throwIpcError('FORK_UNSUPPORTED_HISTORY', 'This history cannot be forked');
-          if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN' || code === 'CODEX_FORK_STATE_UNAVAILABLE') {
+          if (code === 'CODEX_FORK_STATE_UNAVAILABLE') {
+            throwIpcError(code, message || 'The native history is unavailable');
+          }
+          if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {
             throwIpcError(code, 'The native history is unavailable');
           }
           log.warn('fork request failed before a confirmed result', { code });

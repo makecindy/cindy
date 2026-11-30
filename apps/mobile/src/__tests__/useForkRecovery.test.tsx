@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useCallback } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
@@ -85,8 +86,80 @@ describe('phone fork recovery', () => {
     expect(requestFork).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(error.toString());
     expect(alert).not.toHaveBeenCalled();
-    expect(storage.size).toBe(1);
-    expect(JSON.parse([...storage.values()][0]!).action).toBe('status');
+    if (code === 'PERMISSION_DENIED') {
+      expect(storage.size).toBe(1);
+      expect(JSON.parse([...storage.values()][0]!).action).toBe('status');
+    } else {
+      expect(storage.size).toBe(0);
+    }
+  });
+  // Review 6112060686 (P1-1, P1-2, P1-3): real mobile hook + storage, unit tier.
+  // Covers localized v1 Codex error & retry, NOT_FOUND clearing a deleted child's
+  // saved status, and stable hook identity preventing full message-list redraws.
+  it('shows localized Codex preparation error on v1 and releases the request for native retry', async () => {
+    const { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } = await import('@cindy/maker-shared/agent-input-projection');
+    requestFork
+      .mockRejectedValueOnce(new Error(`[CODEX_FORK_STATE_UNAVAILABLE] ${CODEX_RESUME_NOT_READY_WIRE_MESSAGE}`))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'retried-native' }, outcome: 'native' });
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor'));
+    expect(onError).toHaveBeenCalledWith('message.queue.codexResumeNotReady');
+    expect(alert).not.toHaveBeenCalled();
+    expect(storage.size).toBe(0);
+    await act(async () => result.current.run('anchor'));
+    expect(requestFork.mock.calls[1]![0].action).toBe('create');
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(requestFork.mock.calls[0]![0].requestId);
+    expect(complete).toHaveBeenCalledExactlyOnceWith({ id: 'retried-native' }, undefined, 'native');
+  });
+  it('clears saved status when the completed child was deleted (NOT_FOUND) so the next tap forks fresh', async () => {
+    requestFork
+      .mockResolvedValueOnce({ state: 'unknown' })
+      .mockRejectedValueOnce(new Error('[NOT_FOUND] Fork result is unavailable'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'recreated' }, outcome: 'native' });
+    const first = renderHook(() => useForkRecovery(input()));
+    await act(async () => first.result.current.run('anchor'));
+    const initialId = requestFork.mock.calls[0]![0].requestId;
+    first.unmount();
+    const reopened = renderHook(() => useForkRecovery(input()));
+    await act(async () => reopened.result.current.run('anchor'));
+    expect(requestFork.mock.calls[1]![0]).toMatchObject({ requestId: initialId, action: 'status' });
+    expect(storage.size).toBe(0);
+    expect(onError).toHaveBeenCalledWith('Error: [NOT_FOUND] Fork result is unavailable');
+    await act(async () => reopened.result.current.run('anchor'));
+    expect(requestFork.mock.calls[2]![0].action).toBe('create');
+    expect(requestFork.mock.calls[2]![0].requestId).not.toBe(initialId);
+    expect(requestFork.mock.calls[2]![0].target).toBeUndefined();
+    expect(complete).toHaveBeenCalledExactlyOnceWith({ id: 'recreated' }, undefined, 'native');
+  });
+  it('keeps the returned API and downstream onForkMessage callback stable across streaming rerenders', async () => {
+    const firstError = vi.fn();
+    const latestError = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ onErr }: { tick: number; onErr: (message: string) => void }) => {
+        const forkRecovery = useForkRecovery({ ...input(), onError: onErr });
+        const performForkAtMessage = useCallback(async (clientId: string) => {
+          await forkRecovery.run(clientId);
+        }, [forkRecovery]);
+        const onForkMessage = useCallback((clientId: string) => {
+          void performForkAtMessage(clientId);
+        }, [performForkAtMessage]);
+        return { forkRecovery, onForkMessage };
+      },
+      { initialProps: { tick: 0, onErr: firstError } },
+    );
+    const initialRecovery = result.current.forkRecovery;
+    const initialOnForkMessage = result.current.onForkMessage;
+    rerender({ tick: 1, onErr: latestError });
+    rerender({ tick: 2, onErr: latestError });
+    expect(result.current.forkRecovery).toBe(initialRecovery);
+    expect(result.current.forkRecovery.run).toBe(initialRecovery.run);
+    expect(result.current.forkRecovery.pick).toBe(initialRecovery.pick);
+    expect(result.current.forkRecovery.pickerClosed).toBe(initialRecovery.pickerClosed);
+    expect(result.current.onForkMessage).toBe(initialOnForkMessage);
+    requestFork.mockRejectedValueOnce(new Error('[SOURCE_NEVER_RAN] never ran'));
+    await act(async () => result.current.forkRecovery.run('anchor'));
+    expect(latestError).toHaveBeenCalledTimes(1);
+    expect(firstError).not.toHaveBeenCalled();
   });
   it('keeps an uncertain request but shows a denied lookup instead of inviting repeated queries', async () => {
     requestFork.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] lost reply'))

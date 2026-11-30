@@ -31,17 +31,51 @@ export interface ForkClientReceipt<T> extends ForkReceipt<T> {
   failure?: unknown;
 }
 
-function isForkTransportFailure(error: unknown): boolean {
+const FORK_TRANSPORT_ERROR_CODES = new Set([
+  'INVOKE_TIMEOUT', 'TIMEOUT', 'REQUEST_TIMEOUT', 'NOT_CONNECTED', 'LINK_CLOSED',
+  'LINK_NOT_OPEN', 'PEER_RESET', 'BACKPRESSURE', 'DEVICE_OFFLINE', 'DEVICE_UNRESPONSIVE',
+  'NETWORK_UNAVAILABLE', 'NETWORK_ERROR', 'REMOTE_RESULT_UNKNOWN', 'REMOTE_TIMEOUT',
+]);
+
+const DEFINITE_FORK_CREATE_FAILURE_CODES = new Set([
+  'NOT_FOUND',
+  'INVALID_PARAMS',
+  'PRECONDITION_FAILED',
+  'UNSUPPORTED_CAPABILITY',
+  'SOURCE_NEVER_RAN',
+  'NO_PRIOR_ASSISTANT',
+  'FORK_UNSUPPORTED_HISTORY',
+  'CODEX_FORK_STATE_UNAVAILABLE',
+]);
+
+export function extractForkErrorCode(error: unknown): string | undefined {
   const message = error instanceof Error ? error.message : String(error);
   const field = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  const code = typeof field === 'string' && field !== 'UNKNOWN' ? field : /\[([A-Z_]+)\]/.exec(message)?.[1];
-  // Untyped IPC failures have no trustworthy execution outcome. Do not infer
-  // rejection from their wording; a single status read is the commit witness.
+  if (typeof field === 'string' && field !== 'UNKNOWN' && field !== 'IPC_ERROR') {
+    return field;
+  }
+  return /\[([A-Z_]+)\]/.exec(message)?.[1];
+}
+
+export function isForkTransportFailure(error: unknown): boolean {
+  const code = extractForkErrorCode(error);
+  // Untyped IPC/transport failures have no trustworthy execution outcome. Do not
+  // infer rejection from their wording; a single status read is the commit witness.
   if (!code || code === 'UNKNOWN') return true;
-  return ['INVOKE_TIMEOUT', 'TIMEOUT', 'REQUEST_TIMEOUT', 'NOT_CONNECTED', 'LINK_NOT_OPEN',
-    'PEER_RESET', 'BACKPRESSURE', 'DEVICE_OFFLINE', 'DEVICE_UNRESPONSIVE',
-    'NETWORK_UNAVAILABLE', 'NETWORK_ERROR', 'REMOTE_RESULT_UNKNOWN', 'REMOTE_TIMEOUT']
-    .includes(code.replace(/^DEVICE_LINK_/, ''));
+  return FORK_TRANSPORT_ERROR_CODES.has(code.replace(/^DEVICE_LINK_/, ''));
+}
+
+/**
+ * True when an error proves this saved request can never resolve to a usable child,
+ * so the client should release the saved requestId instead of bricking the anchor.
+ * `PERMISSION_DENIED` stays recoverable because an auth/owner change cannot prove
+ * an earlier write did not commit.
+ */
+export function shouldForgetForkRequest(action: ForkRequest['action'], error: unknown): boolean {
+  const code = extractForkErrorCode(error);
+  if (!code) return false;
+  if (action === 'status') return code === 'NOT_FOUND';
+  return DEFINITE_FORK_CREATE_FAILURE_CODES.has(code) || code.startsWith('REMOTE_AGENT_');
 }
 
 /** One create and at most one read; both clients use the same error boundary. */

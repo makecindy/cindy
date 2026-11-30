@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { sessions, messages } from '../localDb/schema';
@@ -419,14 +420,111 @@ describe('recoverable fork requests', () => {
     });
   });
 
-  it('keeps an unknown native result across retries without resending the write', async () => {
+  // Review 6112060686 (P1-1): real runForkRequest + forkSessionAtMessage + isolated SQLite,
+  // unit tier. Previously any in-process native rejection after beforeNativeWrite became permanent
+  // unknown. Minimal inputs: local Codex/Pi rejections, remote explicit rejection, remote timeout.
+  it.each([
+    ['codex', () => new CodexResumePreparationBlockedError('resume not ready'), 'CODEX_FORK_STATE_UNAVAILABLE'],
+    ['pi', () => new Error('pi rpc rejected'), undefined],
+  ] as const)('marks definite local %s SDK failure as failed and lets a fresh request retry natively', async (agentKind, makeError, expectedCode) => {
     await withForkReceiptDb(async db => {
-      forkSdkSessionMock.mockRejectedValueOnce(new Error('native reply lost'));
+      db.update(sessions).set({ agentKind }).run();
+      forkSdkSessionMock
+        .mockRejectedValueOnce(makeError())
+        .mockResolvedValueOnce({ newSdkSessionId: 'native-retried', uuidMap: new Map() });
+      const first = receiptRequest();
+      if (expectedCode) {
+        await expect(runForkRequest(first)).rejects.toMatchObject({
+          code: expectedCode,
+          message: CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
+        });
+      } else {
+        await expect(runForkRequest(first)).rejects.toThrow('pi rpc rejected');
+      }
+      await expect(runForkRequest({ ...first, action: 'status' })).resolves.toEqual({ state: 'failed' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      const second = receiptRequest();
+      const retried = await runForkRequest(second);
+      expect(retried).toMatchObject({ state: 'complete', outcome: 'native', session: { sdkSessionId: 'native-retried' } });
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('preserves CODEX_FORK_STATE_UNAVAILABLE projection marker through v1 MAKER_INVOKE.FORK IPC', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'codex' }).run();
+      forkSdkSessionMock.mockRejectedValueOnce(new CodexResumePreparationBlockedError('resume not ready'));
+      const { registerMakerForkIpc } = await import('../maker-ipc/fork.js');
+      registerMakerForkIpc();
+      const handler = ipcHandlers.get(MAKER_INVOKE.FORK)!;
+      await expect(
+        runDeviceLinkInvokeContext({ channel: MAKER_INVOKE.FORK, controllerDeviceId: 'phone' },
+          () => handler({}, receiptRequest())),
+      ).rejects.toMatchObject({
+        code: 'CODEX_FORK_STATE_UNAVAILABLE',
+        message: expect.stringContaining(CODEX_RESUME_NOT_READY_WIRE_MESSAGE),
+      });
+    });
+  });
+
+  it('marks explicit remote fork rejection as failed instead of permanent unknown', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'codex', agentDeviceId: 'device-b' }).run();
+      let forkCalls = 0;
+      remoteInvokeMock.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.op === 'caps') {
+          return { ok: true, result: { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048, nativeFork: true } };
+        }
+        forkCalls += 1;
+        return forkCalls === 1
+          ? { ok: false, error: { code: 'REMOTE_AGENT_FORK_FAILED', message: '[REMOTE_AGENT_FORK_FAILED] native fork failed' } }
+          : { ok: true, result: { newSdkSessionId: 'remote-child', uuidMap: [] } };
+      });
+      const first = receiptRequest();
+      await expect(runForkRequest(first)).rejects.toMatchObject({ code: 'REMOTE_AGENT_FORK_FAILED' });
+      await expect(runForkRequest({ ...first, action: 'status' })).resolves.toEqual({ state: 'failed' });
+      const second = receiptRequest();
+      await expect(runForkRequest(second)).resolves.toMatchObject({ state: 'complete', outcome: 'native', session: { sdkSessionId: 'remote-child' } });
+      expect(forkCalls).toBe(2);
+    });
+  });
+
+  it('keeps an unknown remote native result after a transport timeout without resending the write', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'codex', agentDeviceId: 'device-b' }).run();
+      let forkCalls = 0;
+      remoteInvokeMock.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.op === 'caps') {
+          return { ok: true, result: { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048, nativeFork: true } };
+        }
+        forkCalls += 1;
+        return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'remote fork reply lost' } };
+      });
       const request = receiptRequest();
       await expect(runForkRequest(request)).resolves.toEqual({ state: 'unknown' });
-      await expect(runForkRequest(request)).resolves.toMatchObject({ state: 'unknown' });
-      expect(forkSdkSessionMock).toHaveBeenCalledTimes(1);
+      await expect(runForkRequest(request)).resolves.toEqual({ state: 'unknown' });
+      await expect(runForkRequest({ ...request, action: 'status' })).resolves.toEqual({ state: 'unknown' });
+      expect(forkCalls).toBe(1);
       expect(db.select().from(sessions).all()).toHaveLength(1);
+    });
+  });
+
+  // Review 6112060686 (P1-3): real receipt + SQLite, unit tier. Deleting a completed child
+  // (soft or hard) must yield terminal NOT_FOUND on status rather than permanent unknown.
+  it.each(['soft', 'hard'] as const)('reports NOT_FOUND when a completed child is later %s-deleted', async mode => {
+    await withForkReceiptDb(async db => {
+      const request = receiptRequest({ agentKind: 'pi', model: 'other-model', providerId: 'other-provider', agentDeviceId: null });
+      const completed = await runForkRequest(request);
+      expect(completed.state).toBe('complete');
+      if (mode === 'soft') {
+        db.update(sessions).set({ status: 'deleted' }).where(eq(sessions.id, completed.session!.id)).run();
+      } else {
+        db.delete(sessions).where(eq(sessions.id, completed.session!.id)).run();
+      }
+      await expect(runForkRequest({ ...request, action: 'status' })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: '[NOT_FOUND] Fork result is unavailable',
+      });
     });
   });
 
