@@ -949,29 +949,37 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   });
   const mentionThreadMessages = new Map<string, Map<string, Message>>();
   const backfilledThreadMessages = new Map<string, Map<string, Message>>();
-  const threadBackfillState = new Map<string, { status: 'running' | 'done' | 'failed'; retryAt?: number; floorSeq?: string | null }>();
+  const threadBackfillState = new Map<string, { status: 'running' | 'done' | 'failed'; retryAt?: number; coveredCursor?: string }>();
   const forgetRoomThreadIndex = (roomId: string) => {
     threadIndexCache.forget(roomId);
     backfilledThreadMessages.delete(roomId);
     mentionThreadMessages.delete(roomId);
     threadBackfillState.delete(roomId);
   };
-  function threadBackfillPlan(cachedIndex: CachedRoomThreadIndex | null, s: Snapshot, page: Message[]): { needed: boolean; stopAtSeq: bigint } {
-    if (page.length < THREAD_BACKFILL_PAGE_SIZE && s.messages.length < THREAD_BACKFILL_PAGE_SIZE) {
-      return { needed: false, stopAtSeq: 0n };
-    }
-    const seed = [...page, ...s.messages].filter(m => !m.threadRootId);
-    const minMainSeq = seed.reduce<bigint | null>((min, m) => {
-      const seq = BigInt(m.seq);
-      return min === null || seq < min ? seq : min;
+  const coveredThreadSeq = (roomId: string, cachedIndex: CachedRoomThreadIndex | null): bigint => {
+    const cached = cachedIndex?.backfillComplete ? BigInt(cachedIndex.cursor) : 0n;
+    const done = threadBackfillState.get(roomId);
+    const mem = done?.status === 'done' && done.coveredCursor ? BigInt(done.coveredCursor) : 0n;
+    return mem > cached ? mem : cached;
+  };
+  function threadBackfillPlan(coveredSeq: bigint, s: Snapshot, page: Message[]) {
+    const minOf = (list: readonly Message[]) => list.reduce<bigint | null>((min, m) => {
+      const seq = BigInt(m.seq); return min === null || seq < min ? seq : min;
     }, null);
-    if (minMainSeq === null || minMainSeq <= 1n) return { needed: false, stopAtSeq: 0n };
-    if (cachedIndex?.backfillComplete) {
-      const cachedCursor = BigInt(cachedIndex.cursor);
-      if (minMainSeq <= cachedCursor) return { needed: false, stopAtSeq: cachedCursor };
-      return { needed: true, stopAtSeq: cachedCursor };
+    if (coveredSeq > 0n) {
+      if (s.messages.length < THREAD_BACKFILL_PAGE_SIZE) return { needed: false, stopAtSeq: coveredSeq, initialMinSeq: null as bigint | null };
+      const snapshotMinSeq = minOf(s.messages.filter(m => !m.threadRootId)) ?? minOf(s.messages);
+      if (snapshotMinSeq === null || snapshotMinSeq <= 1n || snapshotMinSeq <= coveredSeq) {
+        return { needed: false, stopAtSeq: coveredSeq, initialMinSeq: snapshotMinSeq };
+      }
+      return { needed: true, stopAtSeq: coveredSeq, initialMinSeq: snapshotMinSeq };
     }
-    return { needed: true, stopAtSeq: 0n };
+    if (page.length < THREAD_BACKFILL_PAGE_SIZE && s.messages.length < THREAD_BACKFILL_PAGE_SIZE) {
+      return { needed: false, stopAtSeq: 0n, initialMinSeq: null as bigint | null };
+    }
+    const initialMinSeq = minOf([...page, ...s.messages].filter(m => !m.threadRootId));
+    if (initialMinSeq === null || initialMinSeq <= 1n) return { needed: false, stopAtSeq: 0n, initialMinSeq };
+    return { needed: true, stopAtSeq: 0n, initialMinSeq };
   }
   function rememberThreadMessages(store: Map<string, Map<string, Message>>, roomId: string, messages: readonly Message[]): number {
     let added = 0;
@@ -1005,64 +1013,41 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return added;
   }
   function startThreadHistoryBackfill(roomId: string, s: Snapshot, page: Message[], cachedIndex: CachedRoomThreadIndex | null) {
-    const plan = threadBackfillPlan(cachedIndex, s, page);
-    if (!plan.needed) {
-      const existing = threadBackfillState.get(roomId);
-      if (existing?.status !== 'running') {
-        threadBackfillState.set(roomId, { status: 'done', floorSeq: cachedIndex?.backfillFloorSeq ?? null });
+    const covered = coveredThreadSeq(roomId, cachedIndex);
+    const plan = threadBackfillPlan(covered, s, page);
+    const existingState = threadBackfillState.get(roomId);
+    const snapshotCursor = /^\d{1,30}$/.test(s.cursor) ? BigInt(s.cursor) : 0n;
+    if (!plan.needed || plan.initialMinSeq === null) {
+      if (existingState?.status !== 'running') {
+        const nextCovered = snapshotCursor > covered ? snapshotCursor : covered;
+        threadBackfillState.set(roomId, { status: 'done', ...(nextCovered > 0n ? { coveredCursor: String(nextCovered) } : {}) });
       }
       return;
     }
-    const existingState = threadBackfillState.get(roomId);
     if (existingState?.status === 'running') return;
-    if (existingState?.status === 'done' && !cachedIndex?.backfillComplete) return;
     if (existingState?.status === 'failed' && Date.now() < (existingState.retryAt ?? 0)) return;
+    const scannedTo = snapshotCursor > plan.initialMinSeq ? snapshotCursor : plan.initialMinSeq;
     threadBackfillState.set(roomId, { status: 'running' });
     void (async () => {
       try {
-        const seed = [...page, ...s.messages]
-          .filter(m => !m.threadRootId);
-        const initialMinSeq = seed.reduce<bigint | null>((min, m) => {
-          const seq = BigInt(m.seq);
-          return min === null || seq < min ? seq : min;
-        }, null);
-        if (initialMinSeq === null || initialMinSeq <= 1n || initialMinSeq <= plan.stopAtSeq) {
-          threadBackfillState.set(roomId, { status: 'done', floorSeq: cachedIndex?.backfillFloorSeq ?? (initialMinSeq !== null ? String(initialMinSeq) : null) });
-          if (current()) changed(roomId);
-          return;
-        }
         // Call the server directly rather than ChatHistory.page so background thread discovery
         // never persists unrelated main-chat chatter to local disk or blocks room mutations.
-        // Emit at most one early progress notice when the first batch discovers threads, then
-        // one completion notice so multi-page scans do not trigger 10 cascading getBotGroup calls.
-        let minSeq: bigint = initialMinSeq;
+        // Emit at most one early progress notice plus completion so scans don't cascade getBotGroup calls.
+        let minSeq: bigint = plan.initialMinSeq!;
         let notifiedProgress = false;
         for (let step = 0; step < THREAD_BACKFILL_MAX_PAGES && minSeq > 1n && minSeq > plan.stopAtSeq; step += 1) {
           if (!current()) return;
-          const query = new URLSearchParams({ limit: String(THREAD_BACKFILL_PAGE_SIZE), before: String(minSeq) });
-          const batch = await api<Message[]>(`/conversations/${roomId}/messages?${query}`);
-          if (!current()) return;
-          if (!batch.length) break;
+          const batch = await api<Message[]>(`/conversations/${roomId}/messages?${new URLSearchParams({ limit: String(THREAD_BACKFILL_PAGE_SIZE), before: String(minSeq) })}`);
+          if (!current() || !batch.length) break;
           const added = rememberThreadMessages(backfilledThreadMessages, roomId, batch);
-          let nextMin: bigint = minSeq;
-          for (const m of batch) {
-            const seq = BigInt(m.seq);
-            if (seq < nextMin) nextMin = seq;
-          }
-          const doneAfterPage = batch.length < THREAD_BACKFILL_PAGE_SIZE || nextMin >= minSeq || nextMin <= 1n || nextMin <= plan.stopAtSeq || step === THREAD_BACKFILL_MAX_PAGES - 1;
-          if (added > 0 && !notifiedProgress && !doneAfterPage) {
-            notifiedProgress = true;
-            changed(roomId);
-          }
-          if (batch.length < THREAD_BACKFILL_PAGE_SIZE || nextMin >= minSeq) {
-            minSeq = nextMin;
-            break;
-          }
+          const nextMin = batch.reduce((min, m) => { const seq = BigInt(m.seq); return seq < min ? seq : min; }, minSeq);
+          const advanced = nextMin < minSeq;
+          const doneAfterPage = batch.length < THREAD_BACKFILL_PAGE_SIZE || !advanced || nextMin <= 1n || nextMin <= plan.stopAtSeq || step === THREAD_BACKFILL_MAX_PAGES - 1;
+          if (added > 0 && !notifiedProgress && !doneAfterPage) { notifiedProgress = true; changed(roomId); }
           minSeq = nextMin;
+          if (batch.length < THREAD_BACKFILL_PAGE_SIZE || !advanced) break;
         }
-        const prevFloor = cachedIndex?.backfillFloorSeq ? BigInt(cachedIndex.backfillFloorSeq) : null;
-        const floorSeq = prevFloor !== null && prevFloor < minSeq ? String(prevFloor) : String(minSeq);
-        threadBackfillState.set(roomId, { status: 'done', floorSeq });
+        threadBackfillState.set(roomId, { status: 'done', coveredCursor: String(scannedTo) });
         if (current()) changed(roomId);
       } catch (error) {
         threadBackfillState.set(roomId, { status: 'failed', retryAt: Date.now() + THREAD_BACKFILL_RETRY_COOLDOWN_MS });
@@ -1556,33 +1541,24 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 threads.invalidate(roomId, change.entityId);
                 if (typeof change.entityId === 'string') {
                   const entityId = change.entityId;
-                  const knownMsg = backfilledThreadMessages.get(roomId)?.get(entityId)
-                    ?? mentionThreadMessages.get(roomId)?.get(entityId)
-                    ?? history()?.cachedMessages<Message>(roomId).find(m => m.id === entityId);
-                  const changeData = (change as { data?: { threadRootId?: string | null; message?: { threadRootId?: string | null } } }).data;
-                  const targetRootId = typeof changeData?.threadRootId === 'string'
-                    ? changeData.threadRootId
-                    : typeof changeData?.message?.threadRootId === 'string'
-                      ? changeData.message.threadRootId
-                      : knownMsg?.threadRootId ?? null;
+                  const data = (change as { data?: { threadRootId?: string | null; message?: { threadRootId?: string | null } } }).data;
+                  const targetRootId = (typeof data?.threadRootId === 'string' && data.threadRootId)
+                    || (typeof data?.message?.threadRootId === 'string' && data.message.threadRootId)
+                    || (backfilledThreadMessages.get(roomId)?.get(entityId) ?? mentionThreadMessages.get(roomId)?.get(entityId)
+                      ?? history()?.cachedMessages<Message>(roomId).find(m => m.id === entityId))?.threadRootId
+                    || null;
                   backfilledThreadMessages.get(roomId)?.delete(entityId);
                   mentionThreadMessages.get(roomId)?.delete(entityId);
                   const cachedIndex = threadIndexCache.peek(roomId);
-                  if (cachedIndex) {
-                    let mutated = false;
+                  if (cachedIndex && (entityId in cachedIndex.entries || (targetRootId && targetRootId in cachedIndex.entries))) {
                     const nextEntries = { ...cachedIndex.entries };
                     if (entityId in nextEntries) {
-                      if (change.type === 'message.deleted') {
-                        delete nextEntries[entityId];
-                      } else {
-                        nextEntries[entityId] = { ...nextEntries[entityId]!, dirty: true, rootResolved: false };
-                      }
-                      mutated = true;
-                    } else if (targetRootId && targetRootId in nextEntries) {
+                      if (change.type === 'message.deleted') delete nextEntries[entityId];
+                      else nextEntries[entityId] = { ...nextEntries[entityId]!, dirty: true, rootResolved: false };
+                    } else if (targetRootId) {
                       nextEntries[targetRootId] = { ...nextEntries[targetRootId]!, dirty: true };
-                      mutated = true;
                     }
-                    if (mutated) threadIndexCache.save(roomId, { ...cachedIndex, entries: nextEntries });
+                    threadIndexCache.save(roomId, { ...cachedIndex, entries: nextEntries });
                   }
                 }
               }
@@ -1890,59 +1866,30 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     return count ? { count, mentioned, latest } : { count, mentioned };
   }
-  function mergeThreadCodeRefs(
-    fresh: readonly NonNullable<BotGroupThreadSummary['refs']>[number][],
-    cached: BotGroupThreadSummary['refs'],
-  ): BotGroupThreadSummary['refs'] {
-    if (!cached?.length) return fresh.length ? [...fresh] : undefined;
-    if (!fresh.length) return [...cached];
-    const seen = new Set<string>();
-    const merged: NonNullable<BotGroupThreadSummary['refs']> = [];
-    for (const ref of [...fresh, ...cached]) {
-      const refKey = `${ref.provider}:${ref.host ?? ''}:${ref.owner}/${ref.repo}:${ref.kind}#${ref.number}`;
-      if (seen.has(refKey)) continue;
-      seen.add(refKey);
-      merged.push(ref);
-      if (merged.length >= 8) break;
+  function dedupTake<T>(items: readonly T[], keyOf: (item: T) => string, limit: number): T[] {
+    const seen = new Set<string>(), out: T[] = [];
+    for (const item of items) {
+      const k = keyOf(item);
+      if (!k || seen.has(k)) continue;
+      seen.add(k); out.push(item);
+      if (out.length >= limit) break;
     }
-    return merged.length ? merged : undefined;
-  }
-  function mergeThreadResponders(
-    freshNewestFirst: readonly NonNullable<BotGroupThreadSummary['responders']>[number][],
-    cachedOldestFirst: BotGroupThreadSummary['responders'],
-  ): BotGroupThreadSummary['responders'] {
-    if (!cachedOldestFirst?.length) return freshNewestFirst.length ? [...freshNewestFirst].slice(0, 3).reverse() : undefined;
-    const seen = new Set<string>();
-    const merged: NonNullable<BotGroupThreadSummary['responders']> = [];
-    for (const responder of [...freshNewestFirst, ...[...cachedOldestFirst].reverse()]) {
-      const responderKey = responder.authorBotId ?? responder.authorName;
-      if (!responderKey || seen.has(responderKey)) continue;
-      seen.add(responderKey);
-      merged.push(responder);
-      if (merged.length >= 3) break;
-    }
-    return merged.length ? merged.reverse() : undefined;
+    return out;
   }
   /** The group's Threads with replies across the snapshot, read history and retained room cache, unread first, newest reply next. */
   function threadSummaries(
-    roomId: string,
-    s: Snapshot,
-    page: Message[],
-    reads: Map<string, bigint>,
-    hydrateHistorical = false,
-    cachedIndex: CachedRoomThreadIndex | null = null,
-    persistable = false,
+    roomId: string, s: Snapshot, page: Message[], reads: Map<string, bigint>,
+    hydrateHistorical = false, cachedIndex: CachedRoomThreadIndex | null = null, persistable = false,
   ): { summaries: BotGroupThreadSummary[]; ready: boolean } {
     const cachedEntries = cachedIndex?.entries ?? {};
     const knownById = new Map<string, Message>();
-    const sourcesPool = [
+    for (const m of [
       ...(history()?.cachedMessages<Message>(roomId) ?? []),
       ...(backfilledThreadMessages.get(roomId)?.values() ?? []),
       ...(mentionThreadMessages.get(roomId)?.values() ?? []),
       ...page,
       ...s.messages,
-    ];
-    for (const m of sourcesPool) {
+    ]) {
       const existing = knownById.get(m.id);
       if (!existing || (m.revision ?? 0) >= (existing.revision ?? 0)) knownById.set(m.id, m);
     }
@@ -1950,43 +1897,37 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const rootIds = new Set<string>(Object.keys(cachedEntries));
     const priorityRootIds = new Set<string>();
     const repliesByRoot = new Map<string, Map<string, Message>>();
+    const deletedReplyTimes = new Map<string, Set<number>>();
     const addReply = (m: Message) => {
       if (!m.threadRootId || m.deleted || m.origin === 'system') return;
-      let map = repliesByRoot.get(m.threadRootId);
-      if (!map) { map = new Map<string, Message>(); repliesByRoot.set(m.threadRootId, map); }
+      const map = repliesByRoot.get(m.threadRootId) ?? new Map<string, Message>();
+      repliesByRoot.set(m.threadRootId, map);
       const existing = map.get(m.id);
       if (!existing || (m.revision ?? 0) >= (existing.revision ?? 0)) map.set(m.id, m);
     };
     for (const m of known) {
       if (m.threadRootId) {
-        rootIds.add(m.threadRootId);
-        addReply(m);
-      } else if (!m.deleted && (m.replyCount ?? 0) > 0) {
-        rootIds.add(m.id);
-      }
+        if (m.deleted) {
+          const ts = Date.parse(m.createdAt);
+          if (Number.isFinite(ts)) {
+            let set = deletedReplyTimes.get(m.threadRootId);
+            if (!set) { set = new Set<number>(); deletedReplyTimes.set(m.threadRootId, set); }
+            set.add(ts);
+          }
+        } else { rootIds.add(m.threadRootId); addReply(m); }
+      } else if (!m.deleted && (m.replyCount ?? 0) > 0) rootIds.add(m.id);
     }
-    for (const m of mentionThreadMessages.get(roomId)?.values() ?? []) {
-      if (m.threadRootId) priorityRootIds.add(m.threadRootId);
-    }
-    if (s.reads) {
-      for (const read of s.reads) {
-        if (read.thread_key !== 'main' && (hydrateHistorical || knownById.has(read.thread_key) || !!cachedEntries[read.thread_key])) {
-          rootIds.add(read.thread_key);
-          priorityRootIds.add(read.thread_key);
-        }
+    for (const m of mentionThreadMessages.get(roomId)?.values() ?? []) if (m.threadRootId) priorityRootIds.add(m.threadRootId);
+    for (const read of s.reads ?? []) {
+      if (read.thread_key !== 'main' && (hydrateHistorical || knownById.has(read.thread_key) || !!cachedEntries[read.thread_key])) {
+        rootIds.add(read.thread_key); priorityRootIds.add(read.thread_key);
       }
     }
     const latestSeqForRoot = (rootId: string): bigint => {
       let max = knownById.has(rootId) ? BigInt(knownById.get(rootId)!.seq) : 0n;
       const cachedSeq = cachedEntries[rootId]?.latestSeq;
-      if (cachedSeq) {
-        const seq = BigInt(cachedSeq);
-        if (seq > max) max = seq;
-      }
-      for (const reply of repliesByRoot.get(rootId)?.values() ?? []) {
-        const seq = BigInt(reply.seq);
-        if (seq > max) max = seq;
-      }
+      if (cachedSeq && BigInt(cachedSeq) > max) max = BigInt(cachedSeq);
+      for (const reply of repliesByRoot.get(rootId)?.values() ?? []) if (BigInt(reply.seq) > max) max = BigInt(reply.seq);
       return max;
     };
     const orderedRootIds = [...rootIds].sort((a, b) => {
@@ -1997,263 +1938,161 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     });
     const budgetRootIds = orderedRootIds.slice(0, THREAD_HYDRATE_MAX_THREADS);
     const hydrateRootIds = hydrateHistorical ? budgetRootIds : orderedRootIds;
-    // Only fetch roots that are missing from both the live window and our resolved cache.
-    const rootLookupIds = hydrateRootIds.filter(rootId => {
-      if (knownById.has(rootId)) return true;
-      const cached = cachedEntries[rootId];
-      return !cached?.rootResolved || !!cached.dirty;
-    });
-    const roots = threads.sources(roomId, rootLookupIds, known);
-    const liveBudgetRootIds = orderedRootIds.filter(rootId => {
-      const root = roots.has(rootId) ? roots.get(rootId) : knownById.get(rootId);
-      return root !== null && !root?.deleted;
-    }).slice(0, THREAD_HYDRATE_MAX_THREADS);
-    const minSnapshotSeq = s.messages.reduce<bigint | null>((min, m) => {
-      const seq = BigInt(m.seq);
-      return min === null || seq < min ? seq : min;
-    }, null);
+    const roots = threads.sources(roomId, hydrateRootIds.filter(id =>
+      knownById.has(id) || !cachedEntries[id]?.rootResolved || !!cachedEntries[id]?.dirty), known);
+    const resolveRoot = (rootId: string) => roots.has(rootId) ? roots.get(rootId) : knownById.get(rootId);
+    const liveBudgetRootIds = orderedRootIds.filter(id => { const r = resolveRoot(id); return r !== null && !r?.deleted; }).slice(0, THREAD_HYDRATE_MAX_THREADS);
+    const minSnapshotSeq = s.messages.reduce<bigint | null>((min, m) => { const seq = BigInt(m.seq); return min === null || seq < min ? seq : min; }, null);
     const shortSnapshot = s.messages.length < THREAD_BACKFILL_PAGE_SIZE;
     const freshlyHydratedRoots = new Set<string>();
     const needsSummaryHydration = (rootId: string): boolean => {
       if (shortSnapshot) return false;
-      const root = roots.has(rootId) ? roots.get(rootId) : knownById.get(rootId);
+      const root = resolveRoot(rootId);
       if (root === null || root?.deleted) return false;
       const liveReplies = repliesByRoot.get(rootId);
       const liveCount = liveReplies?.size ?? 0;
       const cached = cachedEntries[rootId];
-      // Single-message GET /messages/:id does not compute replyCount (often 0/absent), so
-      // threads discovered via server reads/mentions still hydrate replies once.
+      // Single-message GET /messages/:id does not populate replyCount (often 0), so reads/mentions still hydrate once.
       if (root && (root.replyCount ?? 0) === 0 && liveCount === 0 && !priorityRootIds.has(rootId) && !cached) return false;
       if (cached?.dirty) return true;
-      const expected = Math.max(root?.replyCount ?? 0, cached?.summary.replyCount ?? 0);
-      const target = Math.min(expected, THREAD_BACKFILL_PAGE_SIZE);
+      const target = Math.min(Math.max(root?.replyCount ?? 0, cached?.summary.replyCount ?? 0), THREAD_BACKFILL_PAGE_SIZE);
       if (target > 0 && liveCount >= target) return false;
+      if (cached?.summary.lastReply && deletedReplyTimes.get(rootId)?.has(cached.summary.lastReply.createdAt)) return true;
       if (cached && cached.hydratedReplyCount > 0) {
         const cachedSeq = BigInt(cached.latestSeq);
+        if (minSnapshotSeq !== null && minSnapshotSeq <= cachedSeq) return false;
         let unseenNewCount = 0;
-        if (liveReplies) {
-          for (const reply of liveReplies.values()) if (BigInt(reply.seq) > cachedSeq) unseenNewCount += 1;
-        }
-        const noSnapshotGap = minSnapshotSeq !== null && minSnapshotSeq <= cachedSeq;
-        if (noSnapshotGap) return false;
-        const effectiveHydrated = cached.hydratedReplyCount + unseenNewCount;
-        if (effectiveHydrated >= Math.max(target, 1)) return false;
+        for (const reply of liveReplies?.values() ?? []) if (BigInt(reply.seq) > cachedSeq) unseenNewCount += 1;
+        if (cached.hydratedReplyCount + unseenNewCount >= Math.max(target, 1)) return false;
       }
       return true;
     };
     if (hydrateHistorical) {
       const entries = liveBudgetRootIds.flatMap(rootId => {
         if (!needsSummaryHydration(rootId)) return [];
-        const root = roots.has(rootId) ? roots.get(rootId) : knownById.get(rootId);
-        const cached = cachedEntries[rootId];
-        const expected = Math.max(root?.replyCount ?? 0, cached?.summary.replyCount ?? 0);
-        return [{
-          rootId,
-          expectedReplyCount: expected > 0 ? expected : undefined,
-          knownReplies: [...(repliesByRoot.get(rootId)?.values() ?? [])],
-        }];
+        const expected = Math.max(resolveRoot(rootId)?.replyCount ?? 0, cachedEntries[rootId]?.summary.replyCount ?? 0);
+        return [{ rootId, expectedReplyCount: expected > 0 ? expected : undefined, knownReplies: [...(repliesByRoot.get(rootId)?.values() ?? [])] }];
       });
       if (entries.length) {
-        const hydrated = threads.summaryReplies(roomId, entries, shortSnapshot);
-        for (const [rootId, list] of hydrated) {
+        for (const [rootId, list] of threads.summaryReplies(roomId, entries, shortSnapshot)) {
           freshlyHydratedRoots.add(rootId);
           for (const reply of list) addReply(reply);
           if (list.length) rememberThreadMessages(backfilledThreadMessages, roomId, list);
           const root = roots.get(rootId);
           if (root && !root.deleted && ((root.replyCount ?? 0) > 0 || list.length > 0)) {
-            rememberThreadMessages(backfilledThreadMessages, roomId, [
-              (root.replyCount ?? 0) >= list.length ? root : { ...root, replyCount: list.length },
-            ]);
+            rememberThreadMessages(backfilledThreadMessages, roomId, [(root.replyCount ?? 0) >= list.length ? root : { ...root, replyCount: list.length }]);
           }
         }
       }
     }
     const followed = new Set(s.reads?.filter(read => read.following).map(read => read.thread_key));
-    const isSelfActivity = (m: Message) => !m.deleted && m.origin !== 'system'
-      && (m.authorId === selfId || m.maskAttribution?.self.id === selfId);
-    const compareSeqDesc = (a: Message, b: Message) => {
-      const diff = BigInt(b.seq) - BigInt(a.seq);
-      return diff > 0n ? 1 : diff < 0n ? -1 : 0;
-    };
+    const isSelfActivity = (m: Message) => !m.deleted && m.origin !== 'system' && (m.authorId === selfId || m.maskAttribution?.self.id === selfId);
+    const compareSeqDesc = (a: Message, b: Message) => { const d = BigInt(b.seq) - BigInt(a.seq); return d > 0n ? 1 : d < 0n ? -1 : 0; };
     const summaries: BotGroupThreadSummary[] = [];
     const nextEntryCandidates: Array<{ entry: CachedThreadIndexEntry; summary: BotGroupThreadSummary }> = [];
     const pendingInRoom = threads.hasPending(roomId);
     for (const rootId of rootIds) {
-      const resolvedRoot = roots.has(rootId) ? roots.get(rootId) : knownById.get(rootId);
-      if (resolvedRoot === null) continue;
+      const resolvedRoot = resolveRoot(rootId);
+      if (resolvedRoot === null || resolvedRoot?.deleted) continue;
       const root = resolvedRoot ?? undefined;
-      if (root?.deleted) continue;
       const cached = cachedEntries[rootId];
       const replies = [...(repliesByRoot.get(rootId)?.values() ?? [])].sort(compareSeqDesc);
       if (root && (root.replyCount ?? 0) === 0 && replies.length === 0) continue;
       const unread = threadUnread(rootId, s.messages, reads, s.mentionReadIds);
-      const following = followed.has(rootId);
-      const canMergeCached = !!cached && !cached.dirty && !freshlyHydratedRoots.has(rootId);
+      const canMerge = !!cached && !cached.dirty && !freshlyHydratedRoots.has(rootId);
       const rootView = root ? messageView(root, s.members) : null;
-      const rootCreatedAt = root ? Date.parse(root.createdAt) : cached?.summary.rootCreatedAt;
-      const rootPlainText = root && !root.deleted ? threadPreviewText(root) : '';
-      const rootFallback = root && !root.deleted && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
+      const rootPlainText = root ? threadPreviewText(root) : '';
+      const rootFallback = root && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
       const rootResolved = !!root || (!!cached?.rootResolved && !cached.dirty);
-      const cachedAuthorBotId = cached?.summary.rootAuthorBotId ?? null;
-      const liveRootMember = cachedAuthorBotId ? s.members.find(m => (localBot(m.id)?.id ?? m.id) === cachedAuthorBotId) : undefined;
+      const rootAuthorBotId = rootView ? rootView.authorBotId : (cached?.summary.rootAuthorBotId ?? null);
+      const liveRootMember = !rootView && rootAuthorBotId ? s.members.find(m => (localBot(m.id)?.id ?? m.id) === rootAuthorBotId) : undefined;
       const rootAuthorName = rootView?.authorName ?? (liveRootMember ? memberName(liveRootMember, s.members) : cached?.summary.rootAuthorName ?? '');
-      const rootAuthorBotId = rootView ? rootView.authorBotId : cachedAuthorBotId;
-      const rootText = root ? (rootPlainText || rootFallback?.text || '') : (cached?.summary.rootText ?? '');
+      const rootCreatedAt = root ? Date.parse(root.createdAt) : cached?.summary.rootCreatedAt;
       const rootKind = root ? rootFallback?.kind : cached?.summary.rootKind;
-
-      const last = replies[0];
-      const lastView = last ? messageView(last, s.members) : null;
+      const last = replies[0], lastView = last ? messageView(last, s.members) : null;
       const liveLastReply = last && lastView ? { authorName: lastView.authorName, text: threadPreviewText(last) || mediaNames(last), createdAt: lastView.createdAt } : null;
-      const lastReply = canMergeCached && cached.summary.lastReply && (!liveLastReply || cached.summary.lastReply.createdAt >= liveLastReply.createdAt)
-        ? cached.summary.lastReply
-        : liveLastReply;
-
-      const participated = (root ? isSelfActivity(root) : false)
-        || replies.some(isSelfActivity)
-        || (canMergeCached && cached.summary.participated === true);
-      const mentionCandidates = [
-        ...(root && !root.deleted && root.origin !== 'system' ? [root] : []),
-        ...replies,
-      ].filter(m => m.authorId !== selfId
-        && m.mentions?.includes(selfId)
-        && m.mentionAudience !== 'humans'
-        && m.mentionAudience !== 'everyone').sort(compareSeqDesc);
-      const latestMention = mentionCandidates[0];
-      const latestMentionView = latestMention ? messageView(latestMention, s.members) : null;
-      const liveLastMention = latestMention && latestMentionView ? {
-        messageId: latestMention.id,
-        authorName: latestMentionView.authorName,
-        text: threadPreviewText(latestMention) || mediaNames(latestMention),
-        createdAt: latestMentionView.createdAt,
-      } : null;
-      const lastMention = canMergeCached && cached.summary.lastMention && (!liveLastMention || cached.summary.lastMention.createdAt >= liveLastMention.createdAt)
-        ? cached.summary.lastMention
-        : liveLastMention;
-      const mentionedMe = mentionCandidates.length > 0 || (canMergeCached && cached.summary.mentionedMe === true);
-
-      const seenResponders = new Set<string>();
-      const liveRespondersNewestFirst = replies.filter(reply => {
-        if (seenResponders.has(reply.authorId)) return false;
-        seenResponders.add(reply.authorId);
-        return true;
-      }).slice(0, 3).map(reply => {
-        const view = messageView(reply, s.members);
-        return { id: reply.id, authorBotId: view.authorBotId, authorName: view.authorName };
-      });
-      const responders = canMergeCached
-        ? mergeThreadResponders(liveRespondersNewestFirst, cached.summary.responders)
-        : (liveRespondersNewestFirst.length ? [...liveRespondersNewestFirst].reverse() : undefined);
-
-      const liveRefs = extractBotGroupThreadCodeRefsFromMessages([
-        ...replies,
-        ...(root && !root.deleted && root.origin !== 'system' ? [root] : []),
-      ]);
-      const refs = canMergeCached ? mergeThreadCodeRefs(liveRefs, cached.summary.refs) : (liveRefs.length ? liveRefs : undefined);
-
+      const cachedLastReplyStale = !!cached?.summary.lastReply && !!deletedReplyTimes.get(rootId)?.has(cached.summary.lastReply.createdAt);
+      const lastReply = canMerge && cached.summary.lastReply && !cachedLastReplyStale && (!liveLastReply || cached.summary.lastReply.createdAt > liveLastReply.createdAt) ? cached.summary.lastReply : liveLastReply;
+      const participated = (root ? isSelfActivity(root) : false) || replies.some(isSelfActivity) || (canMerge && cached.summary.participated === true);
+      const mentions = [...(root && root.origin !== 'system' ? [root] : []), ...replies]
+        .filter(m => m.authorId !== selfId && m.mentions?.includes(selfId) && m.mentionAudience !== 'humans' && m.mentionAudience !== 'everyone')
+        .sort(compareSeqDesc);
+      const m0 = mentions[0], m0View = m0 ? messageView(m0, s.members) : null;
+      const liveMention = m0 && m0View ? { messageId: m0.id, authorName: m0View.authorName, text: threadPreviewText(m0) || mediaNames(m0), createdAt: m0View.createdAt } : null;
+      const cachedMentionStale = !!cached?.summary.lastMention && knownById.has(cached.summary.lastMention.messageId);
+      const lastMention = canMerge && cached.summary.lastMention && !cachedMentionStale && (!liveMention || cached.summary.lastMention.createdAt > liveMention.createdAt) ? cached.summary.lastMention : liveMention;
+      const liveResponders = dedupTake(replies, r => r.authorId, 3).map(r => { const v = messageView(r, s.members); return { id: r.id, authorBotId: v.authorBotId, authorName: v.authorName }; });
+      const responders = canMerge && cached.summary.responders?.length
+        ? dedupTake([...liveResponders, ...[...cached.summary.responders].reverse()], r => r.authorBotId ?? r.authorName, 3).reverse()
+        : [...liveResponders].reverse();
+      const liveRefs = extractBotGroupThreadCodeRefsFromMessages([...replies, ...(root && root.origin !== 'system' ? [root] : [])]);
+      const refs = canMerge && cached.summary.refs?.length
+        ? dedupTake([...liveRefs, ...cached.summary.refs], r => `${r.provider}:${r.host ?? ''}:${r.owner}/${r.repo}:${r.kind}#${r.number}`, 8)
+        : liveRefs;
       const cachedSeq = cached ? BigInt(cached.latestSeq) : 0n;
-      const unseenNewReplies = canMergeCached ? replies.filter(r => BigInt(r.seq) > cachedSeq) : [];
-      const replyCount = canMergeCached
-        ? Math.max(root?.replyCount ?? 0, cached.summary.replyCount + unseenNewReplies.length, replies.length)
-        : Math.max(root?.replyCount ?? 0, replies.length);
-
-      let hydratedReplyCount: number;
-      if (freshlyHydratedRoots.has(rootId) || shortSnapshot) {
-        hydratedReplyCount = Math.max(root?.replyCount ?? 0, replies.length);
-      } else if (root && replies.length >= Math.min(root.replyCount ?? 0, THREAD_BACKFILL_PAGE_SIZE)) {
-        hydratedReplyCount = Math.max(root.replyCount ?? 0, replies.length);
-      } else if (canMergeCached) {
-        const noSnapshotGap = minSnapshotSeq !== null && minSnapshotSeq <= cachedSeq;
-        hydratedReplyCount = noSnapshotGap
-          ? Math.max(cached.hydratedReplyCount + unseenNewReplies.length, root?.replyCount ?? 0, replies.length)
-          : cached.hydratedReplyCount + unseenNewReplies.length;
-      } else {
-        hydratedReplyCount = replies.length;
-      }
-
-      const maxSeq = latestSeqForRoot(rootId);
+      const unseenCount = canMerge ? replies.filter(r => BigInt(r.seq) > cachedSeq).length : 0;
+      const replyCount = Math.max(root?.replyCount ?? 0, replies.length, canMerge && !cachedLastReplyStale ? cached.summary.replyCount + unseenCount : 0);
+      const hydratedReplyCount = (freshlyHydratedRoots.has(rootId) || shortSnapshot || (root && replies.length >= Math.min(root.replyCount ?? 0, THREAD_BACKFILL_PAGE_SIZE)))
+        ? Math.max(root?.replyCount ?? 0, replies.length)
+        : canMerge
+          ? (minSnapshotSeq !== null && minSnapshotSeq <= cachedSeq ? Math.max(cached.hydratedReplyCount + unseenCount, root?.replyCount ?? 0, replies.length) : cached.hydratedReplyCount + unseenCount)
+          : replies.length;
       const summary: BotGroupThreadSummary = {
-        rootId,
-        rootAuthorName,
-        rootAuthorBotId,
-        rootText,
+        rootId, rootAuthorName, rootAuthorBotId,
+        rootText: root ? (rootPlainText || rootFallback?.text || '') : (cached?.summary.rootText ?? ''),
         ...(rootKind ? { rootKind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
-        replyCount,
-        unread,
-        following,
+        replyCount, unread, following: followed.has(rootId),
         ...(participated ? { participated: true } : {}),
-        ...(mentionedMe ? { mentionedMe: true } : {}),
+        ...(mentions.length > 0 || (canMerge && cached.summary.mentionedMe && !cachedMentionStale) ? { mentionedMe: true } : {}),
         ...(lastMention ? { lastMention } : {}),
-        ...(responders?.length ? { responders } : {}),
-        ...(refs?.length ? { refs } : {}),
+        ...(responders.length ? { responders } : {}),
+        ...(refs.length ? { refs } : {}),
         lastReply,
       };
-      // Avoid flashing placeholder "? 没有文字内容" rows while a non-unread root is still in flight.
-      if (rootResolved || unread.count > 0 || !hydrateHistorical || !pendingInRoom) {
-        summaries.push(summary);
-      }
-      const entryStillDirty = !!cached?.dirty && !freshlyHydratedRoots.has(rootId) && !(shortSnapshot && rootResolved);
+      if (rootResolved || unread.count > 0 || !hydrateHistorical || !pendingInRoom) summaries.push(summary);
       nextEntryCandidates.push({
         summary,
         entry: {
           summary: { ...summary, unread: { count: 0, mentioned: false } },
-          hydratedReplyCount,
-          rootResolved,
-          latestSeq: String(maxSeq),
-          ...(root?.revision !== undefined ? { rootRevision: root.revision } : cached?.rootRevision !== undefined ? { rootRevision: cached.rootRevision } : {}),
-          ...(entryStillDirty ? { dirty: true } : {}),
+          hydratedReplyCount, rootResolved, latestSeq: String(latestSeqForRoot(rootId)),
+          ...(cached?.dirty && !freshlyHydratedRoots.has(rootId) && !(shortSnapshot && rootResolved) ? { dirty: true } : {}),
         },
       });
     }
+    const isRelevant = (t: BotGroupThreadSummary) => !!(t.participated || t.mentionedMe || t.following || t.unread.mentioned);
     const sortSummaries = (a: BotGroupThreadSummary, b: BotGroupThreadSummary) =>
       Number(b.unread.count > 0) - Number(a.unread.count > 0)
       || (b.lastReply?.createdAt ?? b.rootCreatedAt ?? 0) - (a.lastReply?.createdAt ?? a.rootCreatedAt ?? 0);
     summaries.sort(sortSummaries);
-
     const backfillStatus = threadBackfillState.get(roomId)?.status;
-    const plan = threadBackfillPlan(cachedIndex, s, page);
-    const backfillComplete = backfillStatus === 'done'
-      || (!plan.needed && (cachedIndex?.backfillComplete === true || (page.length < THREAD_BACKFILL_PAGE_SIZE && shortSnapshot)));
-
+    const covered = coveredThreadSeq(roomId, cachedIndex);
+    const plan = threadBackfillPlan(covered, s, page);
+    const backfillComplete = !plan.needed;
     if (persistable && /^\d{1,30}$/.test(s.cursor) && (backfillComplete || nextEntryCandidates.length > 0)) {
-      const isRelevant = (t: BotGroupThreadSummary) => !!(t.participated || t.mentionedMe || t.following || t.unread.mentioned);
       nextEntryCandidates.sort((a, b) => sortSummaries(a.summary, b.summary));
       const kept = nextEntryCandidates.length <= THREAD_INDEX_CACHE_MAX_ENTRIES
         ? nextEntryCandidates
-        : [
-            ...nextEntryCandidates.filter(c => isRelevant(c.summary)).slice(0, THREAD_RELEVANT_LIMIT),
-            ...nextEntryCandidates.filter(c => !isRelevant(c.summary)),
-          ].slice(0, THREAD_INDEX_CACHE_MAX_ENTRIES);
-      const nextEntries: Record<string, CachedThreadIndexEntry> = {};
-      for (const item of kept) nextEntries[item.summary.rootId] = item.entry;
-      const nextCursor = cachedIndex && BigInt(cachedIndex.cursor) > BigInt(s.cursor) ? cachedIndex.cursor : s.cursor;
-      const nextFloor = threadBackfillState.get(roomId)?.floorSeq ?? cachedIndex?.backfillFloorSeq ?? null;
+        : [...nextEntryCandidates.filter(c => isRelevant(c.summary)).slice(0, THREAD_RELEVANT_LIMIT), ...nextEntryCandidates.filter(c => !isRelevant(c.summary))].slice(0, THREAD_INDEX_CACHE_MAX_ENTRIES);
+      const entries: Record<string, CachedThreadIndexEntry> = {};
+      for (const item of kept) entries[item.summary.rootId] = item.entry;
+      // Never advance the covered cursor across an unscanned gap; preserve the last verified boundary.
+      const persistedCursor = backfillComplete
+        ? (covered > BigInt(s.cursor) ? String(covered) : s.cursor)
+        : (covered > 0n ? String(covered) : '0');
       threadIndexCache.save(roomId, {
-        version: 1,
-        roomId,
-        cursor: nextCursor,
-        backfillComplete,
-        backfillFloorSeq: nextFloor,
-        entries: nextEntries,
+        version: 1, roomId,
+        cursor: persistedCursor,
+        backfillComplete: backfillComplete || covered > 0n,
+        entries,
       });
     }
-
-    const anyMissingRoot = budgetRootIds.some(rootId => {
-      if (knownById.has(rootId)) return false;
-      if (roots.has(rootId)) return false;
-      const cached = cachedEntries[rootId];
-      return !cached?.rootResolved || !!cached.dirty;
-    });
-    const anyMissingReplies = !shortSnapshot && liveBudgetRootIds.some(rootId => {
-      if (freshlyHydratedRoots.has(rootId)) return false;
-      return needsSummaryHydration(rootId);
-    });
+    const anyMissingRoot = budgetRootIds.some(id => !knownById.has(id) && !roots.has(id) && (!cachedEntries[id]?.rootResolved || !!cachedEntries[id]?.dirty));
+    const anyMissingReplies = !shortSnapshot && liveBudgetRootIds.some(id => !freshlyHydratedRoots.has(id) && needsSummaryHydration(id));
     const hasUntrackedReadThread = !hydrateHistorical && !cachedIndex?.backfillComplete
       && !!s.reads?.some(read => read.thread_key !== 'main' && !knownById.has(read.thread_key) && !cachedEntries[read.thread_key]);
     const ready = backfillComplete && !hasUntrackedReadThread && !anyMissingRoot && !anyMissingReplies && !pendingInRoom && backfillStatus !== 'running';
-
     if (summaries.length <= THREAD_LIST_LIMIT) return { summaries, ready };
-    const isRelevant = (t: BotGroupThreadSummary) => !!(t.participated || t.mentionedMe || t.following || t.unread.mentioned);
     const relevant = summaries.filter(isRelevant).slice(0, THREAD_RELEVANT_LIMIT);
     const relevantIds = new Set(relevant.map(t => t.rootId));
     const remainingBudget = Math.max(0, THREAD_LIST_LIMIT - relevant.length);

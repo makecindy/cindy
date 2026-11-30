@@ -520,13 +520,13 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     setState({ identity, value: { kind: 'missing' }, online: false, verified: false, loadingOlder: false });
   }, [valid, api, groupId, identity]);
   const [threadsSyncing, setThreadsSyncing] = useState(false);
-  const index = useRef<{ identity: string; generation: number; revision?: string; result: ThreadBackfill; mentionVersion: string } | null>(null);
+  const index = useRef<{ identity: string; generation: number; cursor: string; revision?: string; result: ThreadBackfill; mentionVersion: string } | null>(null);
   const backfillInFlight = useRef<AbortController | null>(null);
   const retryAtRef = useRef(0);
   if (enabled && api.enabled && !threadRootId && index.current?.identity !== identity) {
     const cached = peekChatThreadIndex(groupId);
     index.current = cached
-      ? { identity, generation: accessGeneration.current, revision: cached.revision, result: cached.result, mentionVersion: cached.mentionVersion }
+      ? { identity, generation: accessGeneration.current, cursor: cached.cursor, revision: cached.revision, result: cached.result, mentionVersion: cached.mentionVersion }
       : null;
   }
   useEffect(() => {
@@ -571,7 +571,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       void readChatThreadIndex(groupId).then(cachedIndex => {
         if (cancelled || !cachedIndex || !valid() || generation !== accessGeneration.current) return;
         if (index.current?.identity === identity) return;
-        index.current = { identity, generation, revision: cachedIndex.revision, result: cachedIndex.result, mentionVersion: cachedIndex.mentionVersion };
+        index.current = { identity, generation, cursor: cachedIndex.cursor, revision: cachedIndex.revision, result: cachedIndex.result, mentionVersion: cachedIndex.mentionVersion };
         const latest = page.current;
         if (latest?.identity === identity && latest.page.historyRevision === cachedIndex.revision) {
           setState(old => old.identity === identity ? { ...old, value: { kind: 'ready', group: view(latest.page, latest.self, latest.actors) } } : old);
@@ -752,6 +752,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         cacheChatThreadIndex(groupId, {
           version: 1,
           roomId: groupId,
+          cursor: index.current.cursor,
           revision: index.current.revision,
           mentionVersion: index.current.mentionVersion,
           result: saved,
@@ -1153,21 +1154,31 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       || current.page.snapshot.room.kind === 'direct' || backfillInFlight.current) return;
     const previous = currentIndex(current.page.historyRevision);
     const mentionVersion = mentions.map(m => m.id + ':' + (m.revision ?? 0)).join(',');
-    if (previous && !previous.result.retryRoots.length && !previous.result.pendingEdits.size && previous.mentionVersion === mentionVersion) return;
+    const snapshotMinSeq = current.page.snapshot.messages.length < 100
+      ? null
+      : current.page.snapshot.messages.reduce<bigint | null>((min, m) => {
+        const seq = BigInt(chatCursor(m.seq));
+        return min === null || seq < min ? seq : min;
+      }, null);
+    const hasGap = !!previous && snapshotMinSeq !== null && snapshotMinSeq > 1n && snapshotMinSeq > BigInt(chatCursor(previous.cursor));
+    if (previous && !hasGap && !previous.result.retryRoots.length && !previous.result.pendingEdits.size && previous.mentionVersion === mentionVersion) return;
     if (Date.now() < retryAtRef.current) return;
     const controller = new AbortController();
     const generation = accessGeneration.current;
     backfillInFlight.current = controller;
     setThreadsSyncing(true);
-    void api.client.backfillThreads(groupId, current.page.snapshot, current.page.messages, controller.signal, mentions, previous?.result)
+    const scannedCursor = chatCursor(current.page.snapshot.cursor);
+    void api.client.backfillThreads(groupId, current.page.snapshot, current.page.messages, controller.signal, mentions, previous?.result, previous?.cursor)
       .then(result => {
         const latest = page.current;
         if (controller.signal.aborted || !valid() || generation !== accessGeneration.current || latest?.identity !== identity
           || current.page.historyRevision !== latest.page.historyRevision) return;
-        index.current = { identity, generation, revision: latest.page.historyRevision, result, mentionVersion };
+        const coveredCursor = previous && BigInt(chatCursor(previous.cursor)) > BigInt(scannedCursor) ? previous.cursor : scannedCursor;
+        index.current = { identity, generation, cursor: coveredCursor, revision: latest.page.historyRevision, result, mentionVersion };
         cacheChatThreadIndex(groupId, {
           version: 1,
           roomId: groupId,
+          cursor: coveredCursor,
           revision: latest.page.historyRevision,
           mentionVersion,
           result,

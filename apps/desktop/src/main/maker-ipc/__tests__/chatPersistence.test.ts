@@ -105,7 +105,6 @@ it('persists room thread index across restarts, fences owners and removes revoke
     roomId,
     cursor: '300',
     backfillComplete: true,
-    backfillFloorSeq: '10',
     entries: {
       '20000000-0000-4000-8000-000000000010': {
         summary: {

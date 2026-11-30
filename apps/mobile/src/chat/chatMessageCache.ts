@@ -4,29 +4,13 @@ import { forgetChatServerMediaRoom } from './chatServerMediaCache';
 import type { ChatActor, ChatMessage, ChatPage, ThreadBackfill } from './chatServerClient';
 
 export interface CachedChatPage { version: 1; page: ChatPage; self: string; actors: ChatActor[] }
-export interface CachedChatThreadIndex {
-  version: 1;
-  roomId: string;
-  revision?: string;
-  mentionVersion: string;
-  result: ThreadBackfill;
-}
-interface SerializedChatThreadIndex {
-  version: 1;
-  roomId: string;
-  revision?: string;
-  mentionVersion: string;
-  messages: ChatMessage[];
-  roots: Record<string, ChatMessage | null>;
-  retryRoots: string[];
-  pendingEdits: string[];
-}
+export interface CachedChatThreadIndex { version: 1; roomId: string; cursor: string; revision?: string; mentionVersion: string; result: ThreadBackfill }
+interface SerializedChatThreadIndex { version: 1; roomId: string; cursor: string; revision?: string; mentionVersion: string; messages: ChatMessage[]; roots: Record<string, ChatMessage | null>; retryRoots: string[]; pendingEdits: string[] }
 const device = 'chat-server';
 let owner = getMobileAuthOwner();
 const memory = new Map<string, CachedChatPage>();
 const threadIndexMemory = new Map<string, CachedChatThreadIndex>();
 const revisions = new Map<string, number>();
-const threadIndexRevisions = new Map<string, number>();
 const invalidated = new Set<(roomId: string) => void>();
 /** Serializing a whole page belongs after the screen has drawn it, and once per burst: a read
  * and the thread summaries that follow it replace the same page within a moment. */
@@ -47,51 +31,31 @@ export function subscribeChatInvalidation(listener: (roomId: string) => void) {
   invalidated.add(listener); return () => { invalidated.delete(listener); };
 }
 function own() {
-  if (!isMobileAuthOwnerCurrent(owner)) {
-    owner = getMobileAuthOwner();
-    memory.clear();
-    threadIndexMemory.clear();
-    revisions.clear();
-    threadIndexRevisions.clear();
-  }
+  if (!isMobileAuthOwnerCurrent(owner)) { owner = getMobileAuthOwner(); memory.clear(); threadIndexMemory.clear(); revisions.clear(); }
 }
 const keyFor = (roomId: string, threadRootId?: string) => JSON.stringify([roomId, threadRootId ?? null]);
 const threadIndexKeyFor = (roomId: string) => JSON.stringify([roomId, '__thread_index__']);
 function validThreadIndex(value: unknown): value is SerializedChatThreadIndex {
-  const entry = value as SerializedChatThreadIndex | null;
-  return entry?.version === 1
-    && typeof entry.roomId === 'string'
-    && typeof entry.mentionVersion === 'string'
-    && Array.isArray(entry.messages)
-    && !!entry.roots && typeof entry.roots === 'object' && !Array.isArray(entry.roots)
-    && Array.isArray(entry.retryRoots)
-    && Array.isArray(entry.pendingEdits);
+  const e = value as SerializedChatThreadIndex | null;
+  return e?.version === 1 && typeof e.roomId === 'string' && typeof e.cursor === 'string' && /^\d{1,30}$/.test(e.cursor) && typeof e.mentionVersion === 'string'
+    && Array.isArray(e.messages) && !!e.roots && typeof e.roots === 'object' && !Array.isArray(e.roots)
+    && Array.isArray(e.retryRoots) && Array.isArray(e.pendingEdits);
 }
 export function peekChatThreadIndex(roomId: string): CachedChatThreadIndex | null {
-  own();
-  return owner.accountId ? threadIndexMemory.get(threadIndexKeyFor(roomId)) ?? null : null;
+  own(); return owner.accountId ? threadIndexMemory.get(threadIndexKeyFor(roomId)) ?? null : null;
 }
 export async function readChatThreadIndex(roomId: string): Promise<CachedChatThreadIndex | null> {
   own();
   const key = threadIndexKeyFor(roomId);
   if (threadIndexMemory.has(key)) return threadIndexMemory.get(key)!;
-  const revision = threadIndexRevisions.get(key) ?? 0;
-  threadIndexRevisions.set(key, revision);
+  const rev = revisions.get(key) ?? 0; revisions.set(key, rev);
   const authority = historyDiskAuthority(device, key);
-  const value = await readConversationDisk(authority, validThreadIndex);
-  if (!authority.current() || revision !== (threadIndexRevisions.get(key) ?? 0)) return null;
-  if (value && value.roomId === roomId) {
+  const v = await readConversationDisk(authority, validThreadIndex);
+  if (!authority.current() || rev !== (revisions.get(key) ?? 0)) return null;
+  if (v && v.roomId === roomId) {
     threadIndexMemory.set(key, {
-      version: 1,
-      roomId: value.roomId,
-      ...(value.revision !== undefined ? { revision: value.revision } : {}),
-      mentionVersion: value.mentionVersion,
-      result: {
-        messages: value.messages,
-        roots: value.roots,
-        retryRoots: value.retryRoots,
-        pendingEdits: new Set(value.pendingEdits),
-      },
+      version: 1, roomId: v.roomId, cursor: v.cursor, ...(v.revision !== undefined ? { revision: v.revision } : {}), mentionVersion: v.mentionVersion,
+      result: { messages: v.messages, roots: v.roots, retryRoots: v.retryRoots, pendingEdits: new Set(v.pendingEdits) },
     });
   }
   return peekChatThreadIndex(roomId);
@@ -101,17 +65,11 @@ export function cacheChatThreadIndex(roomId: string, value: CachedChatThreadInde
   const key = threadIndexKeyFor(roomId);
   const authority = historyDiskAuthority(device, key);
   if (!authority.current()) return;
-  threadIndexRevisions.set(key, (threadIndexRevisions.get(key) ?? 0) + 1);
+  revisions.set(key, (revisions.get(key) ?? 0) + 1);
   threadIndexMemory.set(key, value);
   const serialized: SerializedChatThreadIndex = {
-    version: 1,
-    roomId: value.roomId,
-    ...(value.revision !== undefined ? { revision: value.revision } : {}),
-    mentionVersion: value.mentionVersion,
-    messages: value.result.messages,
-    roots: value.result.roots,
-    retryRoots: value.result.retryRoots,
-    pendingEdits: [...value.result.pendingEdits],
+    version: 1, roomId: value.roomId, cursor: value.cursor, ...(value.revision !== undefined ? { revision: value.revision } : {}), mentionVersion: value.mentionVersion,
+    messages: value.result.messages, roots: value.result.roots, retryRoots: value.result.retryRoots, pendingEdits: [...value.result.pendingEdits],
   };
   const waiting = queued.get(key);
   if (waiting) { waiting.value = serialized; waiting.authority = authority; }
@@ -120,7 +78,7 @@ export function cacheChatThreadIndex(roomId: string, value: CachedChatThreadInde
 export function forgetChatThreadIndex(roomId: string): void {
   own();
   const key = threadIndexKeyFor(roomId);
-  threadIndexRevisions.set(key, (threadIndexRevisions.get(key) ?? 0) + 1);
+  revisions.set(key, (revisions.get(key) ?? 0) + 1);
   threadIndexMemory.delete(key);
   const waiting = queued.get(key);
   if (waiting) { queued.delete(key); clearTimeout(waiting.timer); for (const settle of waiting.settle) settle(false); }

@@ -6909,6 +6909,90 @@ describe('Chat Server result delivery and refresh', () => {
       });
     });
 
+    // Review regression (P1 + P2): an offline jump >1 window must keep the prior covered cursor
+    // until gap-fill runs, and an offline edit with identical createdAt must beat stale cached text.
+    it('scans offline gaps after >1 window jump and prefers edited replies over stale cached text', async () => {
+      const initialRootId = '70000000-0000-4000-8000-000000000090';
+      const initialRoot = { ...msg(initialRootId, 50, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Initial thread' }] };
+      const initialReply = {
+        ...msg('70000000-0000-4000-8000-000000000091', 299, aliceId, { threadRootId: initialRootId }),
+        createdAt: '2026-10-01T00:05:00.000Z',
+        mentions: [selfId],
+        content: [{ type: 'text', text: 'Before offline edit @me' }],
+      };
+      const editedReply = {
+        ...initialReply,
+        revision: 2,
+        content: [{ type: 'text', text: 'After offline edit @me' }],
+      };
+      const gapRootId = '70000000-0000-4000-8000-000000000092';
+      const gapRoot = { ...msg(gapRootId, 350, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Offline gap thread' }] };
+      const gapReply = msg('70000000-0000-4000-8000-000000000093', 351, selfId, { threadRootId: gapRootId });
+      const firstWindow = [
+        initialReply,
+        ...Array.from({ length: 99 }, (_, i) => msg(`70000000-0000-4000-8000-000000004${String(i).padStart(3, '0')}`, 200 + i, aliceId)).reverse(),
+      ];
+      const jumpedWindow = [
+        editedReply,
+        ...Array.from({ length: 99 }, (_, i) => msg(`70000000-0000-4000-8000-000000005${String(i).padStart(3, '0')}`, 401 + i, aliceId)).reverse(),
+      ];
+      let phase: 'initial' | 'jumped' = 'initial';
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId), members,
+              messages: phase === 'initial' ? firstWindow : jumpedWindow,
+              cursor: phase === 'initial' ? '300' : '500',
+              reads: [{ thread_key: 'main', read_seq: phase === 'initial' ? '300' : '500' }],
+            },
+          };
+        }
+        if (route === `/conversations/${roomId}/messages/${initialRootId}`) return { body: initialRoot };
+        if (route === `/conversations/${roomId}/messages/${gapRootId}`) return { body: gapRoot };
+        if (route.includes(`threadRootId=${initialRootId}`)) return { body: [phase === 'initial' ? initialReply : editedReply] };
+        if (route.includes(`threadRootId=${gapRootId}`)) return { body: [gapReply] };
+        if (route.includes('before=200')) return { body: [initialRoot] };
+        if (route.includes('before=401')) return { body: [gapReply, gapRoot] };
+        if (route.includes('/messages?limit=100')) return { body: phase === 'initial' ? firstWindow : jumpedWindow };
+        return threadResponse(route, method, body);
+      });
+
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!hydrated.ok) throw new Error('Expected group');
+        expect(hydrated.group.threadsReady).toBe(true);
+        expect(hydrated.group.threads).toEqual([expect.objectContaining({
+          rootId: initialRootId,
+          lastReply: expect.objectContaining({ text: 'Before offline edit @me' }),
+        })]);
+      });
+
+      // Jump >100 messages ahead with an offline edit to initialReply (same createdAt) and a new thread in seq 350.
+      phase = 'jumped';
+      const normalAfterJump = await service.getGroup(roomId);
+      if (!normalAfterJump.ok) throw new Error('Expected group');
+      // Must NOT claim threadsReady before scanning the 301..400 gap, and must surface the edited text immediately.
+      expect(normalAfterJump.group.threadsReady).toBeUndefined();
+      expect(normalAfterJump.group.threads).toEqual([expect.objectContaining({
+        rootId: initialRootId,
+        lastReply: expect.objectContaining({ text: 'After offline edit @me' }),
+        lastMention: expect.objectContaining({ text: 'After offline edit @me' }),
+      })]);
+
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const recovered = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!recovered.ok) throw new Error('Expected group');
+        expect(recovered.group.threadsReady).toBe(true);
+        expect(recovered.group.threads).toEqual(expect.arrayContaining([
+          expect.objectContaining({ rootId: initialRootId, lastReply: expect.objectContaining({ text: 'After offline edit @me' }) }),
+          expect.objectContaining({ rootId: gapRootId, rootText: 'Offline gap thread', participated: true }),
+        ]));
+      });
+    });
+
     it('records a Thread read once when its latest page is read, and never moves it back', async () => {
       let readSeq = '2';
       fixture.handle.mockImplementation((route, method, body) => {
