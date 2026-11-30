@@ -75,3 +75,36 @@ test('a socket opened after account change cannot subscribe as the former accoun
   assert.deepEqual(sockets[1].sent.map(row => row.scope).filter(Boolean), ['actor:22222222-2222-4222-8222-222222222222']);
   changes.dispose();
 });
+
+test('a room message refreshes that group while an unrelated read does not refresh the collection', async () => {
+  const actorId = '11111111-1111-4111-8111-111111111111';
+  const groupId = '33333333-3333-4333-8333-333333333333';
+  const socket = new Socket();
+  const changed = [];
+  const changes = createHostGroupChanges({ endpoint: () => 'https://chat.test', token: () => 'test-only',
+    current: () => true, openSocket: async () => socket, changed: id => changed.push(id) });
+  changes.watch(actorId);
+  changes.watchRoom(groupId, '7');
+  await next();
+  socket.emit('open');
+  frame(socket, { type: 'ready' });
+  assert.deepEqual(socket.sent.filter(row => row.type === 'subscribe'), [
+    { type: 'subscribe', scope: `actor:${actorId}`, after: '0' },
+    { type: 'subscribe', scope: `conversation:${groupId}`, after: '7' },
+  ]);
+  // real-wait: let the reconnect baseline's bounded push finish before checking unrelated reads.
+  await new Promise(resolve => setTimeout(resolve, 180));
+  changed.length = 0;
+  frame(socket, { type: 'changes', scope: `actor:${actorId}`, cursor: '1',
+    changes: [{ type: 'read.changed', entityId: '44444444-4444-4444-8444-444444444444' }] });
+  // real-wait: cross the production 150 ms coalescer to show an unrelated read emits nothing.
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.deepEqual(changed, []);
+  frame(socket, { type: 'changes', scope: `conversation:${groupId}`, cursor: '8',
+    changes: [{ type: 'message.created', entityId: '55555555-5555-4555-8555-555555555555' }] });
+  // real-wait: cross the same coalescer to observe exactly one targeted room push.
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.deepEqual(changed, [groupId]);
+  assert.deepEqual(socket.sent.at(-1), { type: 'ack', scope: `conversation:${groupId}`, cursor: '8' });
+  changes.dispose();
+});

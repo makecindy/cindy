@@ -4,14 +4,16 @@ const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
 const PING_MS = 30_000;
 const CHANGE_COALESCE_MS = 150;
+const MAX_ROOM_SCOPES = 200;
+const MAX_TARGETED_CHANGES = 32;
 
-/** One account-scoped Chat Server subscription; the controller owns the subsequent reads. */
+/** One socket follows account and bounded group scopes; controllers own the subsequent reads. */
 export function createHostGroupChanges(ports: {
   endpoint(): string | null | undefined;
   token(): string | null;
   openSocket(url: URL): Promise<WebSocket>;
   current(): boolean;
-  changed(): void;
+  changed(groupId: string): void;
   identityDenied?(): void;
 }) {
   let disposed = false;
@@ -22,12 +24,28 @@ export function createHostGroupChanges(ports: {
   let retryDelay = RECONNECT_MIN_MS;
   let identityBlocked = false;
   let generation = 0;
+  let ready = false;
+  const rooms = new Map<string, string>();
+  const pendingRooms = new Set<string>();
+  let allChanged = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let change: ReturnType<typeof setTimeout> | undefined;
   const current = () => !disposed && ports.current();
-  const queueChange = () => {
+  const queueChange = (groupId = '') => {
+    if (!groupId) { allChanged = true; pendingRooms.clear(); }
+    else if (!allChanged) {
+      pendingRooms.add(groupId);
+      if (pendingRooms.size > MAX_TARGETED_CHANGES) { allChanged = true; pendingRooms.clear(); }
+    }
     if (change || !current()) return;
-    change = setTimeout(() => { change = undefined; if (current()) ports.changed(); }, CHANGE_COALESCE_MS);
+    change = setTimeout(() => {
+      change = undefined;
+      if (current()) {
+        if (allChanged) ports.changed('');
+        else for (const id of pendingRooms) ports.changed(id);
+      }
+      allChanged = false; pendingRooms.clear();
+    }, CHANGE_COALESCE_MS);
     change.unref?.();
   };
   const scheduleRetry = () => {
@@ -71,7 +89,7 @@ export function createHostGroupChanges(ports: {
       ws.on('close', () => {
         clearInterval(ping);
         if (socket !== ws) return;
-        socket = null;
+        socket = null; ready = false;
         scheduleRetry();
       });
       ws.on('message', raw => {
@@ -79,9 +97,10 @@ export function createHostGroupChanges(ports: {
         try {
           const event = JSON.parse(String(raw));
           if (event.type === 'ready' && !authorized) {
-            authorized = true;
+            authorized = true; ready = true;
             queueChange(); // A disconnected interval may have missed group changes.
             send(ws, { type: 'subscribe', scope, after: cursor });
+            for (const [id, after] of rooms) send(ws, { type: 'subscribe', scope: `conversation:${id}`, after });
             return;
           }
           if ((event.type === 'error' || event.type === 'scope_error')
@@ -91,14 +110,23 @@ export function createHostGroupChanges(ports: {
             ws.terminate();
             return;
           }
-          if (event.scope !== scope) { if (event.type === 'changes' || event.type === 'scope_error') ws.terminate(); return; }
+          const roomId = typeof event.scope === 'string' && event.scope.startsWith('conversation:')
+            ? event.scope.slice('conversation:'.length) : null;
+          if (event.scope !== scope && (!roomId || !rooms.has(roomId))) {
+            if (event.type === 'changes' || event.type === 'scope_error') ws.terminate();
+            return;
+          }
           if (event.type === 'scope_error') {
             const head = event.error?.details?.head;
-            if (event.error?.code === 'CURSOR_AHEAD') cursor = '0';
-            else if (event.error?.code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head)) cursor = head;
+            let next: string;
+            if (event.error?.code === 'CURSOR_AHEAD') next = '0';
+            else if (event.error?.code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head)) next = head;
+            else if (roomId) { rooms.delete(roomId); queueChange(roomId); return; }
             else { ws.terminate(); return; }
-            queueChange();
-            send(ws, { type: 'subscribe', scope, after: cursor });
+            if (roomId) rooms.set(roomId, next);
+            else cursor = next;
+            queueChange(roomId ?? '');
+            send(ws, { type: 'subscribe', scope: event.scope, after: next });
             return;
           }
           if (event.type === 'subscribed') { subscribed = true; return; }
@@ -107,10 +135,21 @@ export function createHostGroupChanges(ports: {
             || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { ws.terminate(); return; }
           subscribed = true;
           retryDelay = RECONNECT_MIN_MS;
-          cursor = event.cursor;
-          if (event.changes.some((row: { type: string }) => ['conversation.list.changed', 'conversation.updated',
-            'membership.changed', 'read.changed', 'message.created', 'message.updated', 'message.deleted'].includes(row.type))) queueChange();
-          send(ws, { type: 'ack', scope, cursor });
+          if (roomId) {
+            rooms.set(roomId, event.cursor);
+            if (event.changes.some((row: { type: string }) => row.type === 'conversation.updated'
+              || row.type === 'membership.changed')) queueChange();
+            else if (event.changes.length) queueChange(roomId);
+          } else {
+            cursor = event.cursor;
+            for (const row of event.changes as { type: string; entityId?: unknown }[]) {
+              if (row.type === 'conversation.list.changed' || row.type === 'conversation.updated'
+                || row.type === 'membership.changed') queueChange();
+              else if (row.type === 'read.changed' && typeof row.entityId === 'string' && rooms.has(row.entityId))
+                queueChange(row.entityId);
+            }
+          }
+          send(ws, { type: 'ack', scope: event.scope, cursor: event.cursor });
         } catch { ws.terminate(); }
       });
     } catch { if (generation === startingGeneration) scheduleRetry(); }
@@ -124,17 +163,29 @@ export function createHostGroupChanges(ports: {
     generation++;
     clearTimeout(retry); retry = undefined;
     clearTimeout(change); change = undefined;
-    socket?.terminate(); socket = null;
+    pendingRooms.clear(); allChanged = false;
+    socket?.terminate(); socket = null; ready = false;
     cursor = '0';
     retryDelay = RECONNECT_MIN_MS;
   };
   return {
     watch(id: string) {
       if (!current() || !id) return;
-      if (actorId !== id) { reset(); actorId = id; }
+      if (actorId !== id) { reset(); rooms.clear(); actorId = id; }
       void connect();
     },
-    ownerChanged() { reset(); actorId = null; identityBlocked = false; },
-    dispose() { disposed = true; reset(); actorId = null; },
+    watchRoom(id: string, after: string) {
+      if (!current() || !actorId || !/^[0-9a-f-]{36}$/i.test(id) || rooms.has(id)) return;
+      if (rooms.size >= MAX_ROOM_SCOPES) {
+        rooms.delete(rooms.keys().next().value!);
+        // Reconnect to drop the old scope without depending on an unsubscribe frame.
+        if (socket) { const previous = socket; socket = null; ready = false; previous.terminate(); scheduleRetry(); }
+      }
+      const cursor = /^\d+$/.test(after) ? after : '0';
+      rooms.set(id, cursor);
+      if (ready && socket) send(socket, { type: 'subscribe', scope: `conversation:${id}`, after: cursor });
+    },
+    ownerChanged() { reset(); actorId = null; rooms.clear(); identityBlocked = false; },
+    dispose() { disposed = true; reset(); actorId = null; rooms.clear(); },
   };
 }

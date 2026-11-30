@@ -447,6 +447,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     } });
   const groupId = '10000000-0000-4000-8000-000000000001';
   const humanId = '10000000-0000-4000-8000-000000000002';
+  const otherHumanId = '10000000-0000-4000-8000-000000000006';
+  const assistantId = '10000000-0000-4000-8000-000000000007';
   const botIds = ['10000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000004'];
   const messageId = '10000000-0000-4000-8000-000000000005';
   const groupRoom = { id: groupId, kind: 'group', state: 'joined', name: 'G1 fixture group', archived: false,
@@ -456,9 +458,14 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     { id: humanId, kind: 'human', name: 'Fixture human', state: 'joined', role: 'owner', ownerActorId: humanId },
     { id: botIds[0], kind: 'bot', name: 'Home buddy', state: 'joined', role: 'member', ownerActorId: humanId },
     { id: botIds[1], kind: 'bot', name: 'Away buddy', state: 'joined', role: 'member', ownerActorId: humanId },
+    { id: assistantId, kind: 'bot', name: 'Group Cindy', state: 'joined', role: 'member', ownerActorId: humanId, assistant: true },
   ];
   const groupMessages = [{ id: messageId, seq: '1', authorId: humanId, author: { kind: 'human', name: 'Fixture human' },
-    content: [{ type: 'text', text: 'Fixture timeline row' }], createdAt: '2026-11-01T00:00:01.000Z', deleted: false }];
+    content: [{ type: 'text', text: 'Fixture timeline row' }], createdAt: '2026-11-01T00:00:01.000Z', deleted: false },
+  { id: '10000000-0000-4000-8000-000000000008', seq: '2', authorId: assistantId,
+    author: { kind: 'bot', name: 'Group Cindy' }, origin: 'bot', createdAt: '2026-11-01T00:00:02.000Z', deleted: false,
+    content: [{ type: 'card', namespace: 'cindy.group-assistant', schemaRevision: 1,
+      fallback: 'Private computer availability', data: { type: 'executor_unavailable', requesterId: otherHumanId, reason: 'offline' } }] }];
   const groupWrites = [];
   const groupReads = [];
   let beforeGroupSnapshot = async () => {};
@@ -466,7 +473,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (method !== 'GET') { groupWrites.push({ route, method, body, actorId });
       return route === '/conversations' ? { id: groupId } : {}; }
     groupReads.push(route);
-    if (route === '/me') return { actor: { id: humanId }, capabilities: { groupMemberInvites: 1, groupNotificationSettings: 1 } };
+    if (route === '/me') return { actor: { id: humanId }, groupAssistantActorId: assistantId,
+      capabilities: { groupMemberInvites: 1, groupNotificationSettings: 1, groupAssistant: 1 } };
     if (route === '/actors') return [
       { id: botIds[0], kind: 'bot', externalId: 'home-bot', name: 'Home buddy', homeDeviceId: 'host' },
       { id: botIds[1], kind: 'bot', externalId: 'away-bot', name: 'Away buddy', homeDeviceId: 'desktop' },
@@ -800,6 +808,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(detail.ok, true, JSON.stringify(detail));
     const chat = detail.result.blocks.find(block => block.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE);
     assert.equal(chat?.data?.messages[0]?.content, 'Fixture timeline row');
+    assert.equal(chat?.data?.messages.length, 1, 'another member’s private computer notice stays out of the timeline');
+    assert.equal(JSON.stringify(first.result.items[0]).includes('Private computer availability'), false,
+      'another member’s private computer notice stays out of the list preview');
     assert.equal(chat?.data?.supportsGroupExecution, false);
     assert.equal(chat?.data?.round.canStop, false);
     const update = input => clients[2].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -808,6 +819,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(changed.ok, true, JSON.stringify(changed));
     assert.deepEqual(groupWrites.at(-1), { route: `/conversations/${groupId}`, method: 'PATCH', actorId: humanId,
       body: { operationId: groupWrites.at(-1).body.operationId, expectedRevision: 1, name: 'Renamed fixture' } });
+    const snapshotsBeforeTargetedRefresh = groupReads.filter(route => route === `/conversations/${groupId}/snapshot`).length;
+    assert.equal((await list()).ok, true);
+    assert.equal(groupReads.filter(route => route === '/conversations?limit=100').length, 1,
+      'a targeted group change reuses the room roster instead of re-reading all rooms');
+    assert.equal(groupReads.filter(route => route === `/conversations/${groupId}/snapshot`).length,
+      snapshotsBeforeTargetedRefresh + 1, 'a targeted change refreshes only its group summary');
     const read = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
       args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'read', resourceRef: ref,
         input: { messageId } }] });

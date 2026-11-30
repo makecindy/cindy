@@ -11,7 +11,7 @@ import { chatGroupFailure } from '../../../desktop/src/main/maker-ipc/chatServer
 import type { RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, chatGroupNotificationPreference,
   type BotGroupDetail, type BotGroupMemberView, type BotGroupMessageView, type BotGroupSummary,
-  type ChatGroupAction, type ChatServerApi } from '@cindy/maker-shared/botGroupChat';
+  readBotGroupAssistantNotice, type ChatGroupAction, type ChatServerApi } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnCompanionRemoval, chatGroupOwnerName } from '@cindy/maker-shared/botGroupPresentation';
 import type WebSocket from 'ws';
 import { createHostGroupChanges } from './group-changes.js';
@@ -61,13 +61,20 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
   const writeAuthority = new AsyncLocalStorage<() => void>();
   let identityRead: { owner: string; db: unknown; started: number; promise: Promise<Identity> } | null = null;
   let listRead: { owner: string; db: unknown; generation: number; started: number; promise: Promise<BotGroupDetail[]> } | null = null;
-  const emitChanged = (id: string) => { listRead = null; ports.changed?.(id); };
+  let roomsRead: { owner: string; db: unknown; generation: number; started: number; promise: Promise<Room[]> } | null = null;
+  const summaryReads = new Map<string, { owner: string; db: unknown; generation: number; started: number; promise: Promise<BotGroupDetail> }>();
+  const emitChanged = (id: string) => {
+    listRead = null;
+    if (id) summaryReads.delete(id);
+    else { roomsRead = null; summaryReads.clear(); }
+    ports.changed?.(id);
+  };
   const changes = ports.endpoint && ports.token && ports.openSocket ? createHostGroupChanges({
     endpoint: ports.endpoint, token: ports.token, openSocket: ports.openSocket,
-    current: () => !disposed && !isAppSessionBoundaryPending(), changed: () => emitChanged(''),
+    current: () => !disposed && !isAppSessionBoundaryPending(), changed: emitChanged,
     identityDenied: () => { identityRead = null; emitChanged(''); },
   }) : null;
-  const invalidate = () => { identityRead = null; listRead = null; changes?.ownerChanged(); };
+  const invalidate = () => { identityRead = null; listRead = null; roomsRead = null; summaryReads.clear(); changes?.ownerChanged(); };
   const offInvalidated = onAppSessionInvalidated(invalidate);
   const offAuth = ports.subscribeAuth?.(invalidate);
   const captureScope = () => {
@@ -150,8 +157,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
       ...(assistant ? { assistant: true } : {}), ...(owned && member.kind === 'bot' ? { homeDeviceId: actor?.homeDeviceId ?? null } : {}) };
     return base;
   });
-  const messageViews = (items: Message[], members: Member[], self: string): BotGroupMessageView[] => items
-    .filter(message => !message.deleted && !message.threadRootId)
+  const messageViews = (items: Message[], members: Member[], self: string, assistantId: string | null): BotGroupMessageView[] => items
+    .filter(message => {
+      if (message.deleted || message.threadRootId) return false;
+      const author = members.find(member => member.id === message.authorId);
+      if (!author?.assistant && message.authorId !== assistantId) return true;
+      // The group Cindy's computer notice belongs to its requester, not to the whole room.
+      // This Host has no assistant-device composer card before G2, so its own notice stays visible.
+      const notice = readBotGroupAssistantNotice(message);
+      return !notice || notice.requesterId === self;
+    })
     .sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : 1)
     .map((message, index) => {
       const member = members.find(candidate => candidate.id === message.authorId);
@@ -173,11 +188,13 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
     });
   const detail = async (id: string, summaryOnly = false): Promise<BotGroupDetail> => {
     const [person, roomSnapshot] = await Promise.all([identity(), snapshot(id)]);
+    changes?.watchRoom(id, roomSnapshot.cursor);
     const room = roomSnapshot.room;
     const page = summaryOnly ? roomSnapshot.messages : await request<Message[]>(`/conversations/${id}/messages?limit=${MAX_MESSAGES}`);
     if (!Array.isArray(page)) throw new Error('INVALID_CHAT_RESPONSE');
-    const messages = messageViews(page, roomSnapshot.members, person.self);
-    const last = messageViews(roomSnapshot.messages, roomSnapshot.members, person.self).at(-1);
+    const messages = messageViews(page, roomSnapshot.members, person.self, person.assistantId);
+    const visibleSnapshotMessages = messageViews(roomSnapshot.messages, roomSnapshot.members, person.self, person.assistantId);
+    const last = visibleSnapshotMessages.at(-1);
     const members = memberViews(roomSnapshot.members, person);
     const mainRead = roomSnapshot.reads?.find(row => row.thread_key === 'main');
     const summary: BotGroupSummary = { id, name: room.name, serverBacked: true, conversationKind: 'group',
@@ -202,11 +219,29 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
         isSelf: last.isSelf, authorKind: last.authorKind, authorName: last.authorName, noticeCode: last.noticeCode,
         preview: last.content.slice(0, 80), createdAt: last.createdAt } : null,
       speakingBotIds: [], planningBotId: null, openPlan: null,
-      lastReplyAt: roomSnapshot.messages.reduce((at, row) => row.authorId !== person.self && !row.deleted
-        ? Math.max(at, Date.parse(row.createdAt)) : at, 0),
+      lastReplyAt: visibleSnapshotMessages.reduce((at, row) => !row.isSelf ? Math.max(at, row.createdAt) : at, 0),
       createdAt: Date.parse(room.created_at), updatedAt: Date.parse(room.updated_at) };
     return { ...summary, messages: summaryOnly ? [] : messages, hasMoreBefore: !summaryOnly && page.length === MAX_MESSAGES,
       round: { status: 'idle', speakers: [], canContinue: false, canStop: false }, plans: [] };
+  };
+  const cachedRooms = (): Promise<Room[]> => {
+    const owner = activeOwnerScopeKey(), db = getCurrentDbClientSnapshot(), generation = ports.profileHoldGeneration();
+    if (roomsRead?.owner === owner && roomsRead.db === db && roomsRead.generation === generation
+      && now() - roomsRead.started < LIST_TTL_MS) return roomsRead.promise;
+    const started = now();
+    const promise = listRooms().catch(error => { if (roomsRead?.promise === promise) roomsRead = null; throw error; });
+    roomsRead = { owner, db, generation, started, promise };
+    return promise;
+  };
+  const summary = (id: string): Promise<BotGroupDetail> => {
+    const owner = activeOwnerScopeKey(), db = getCurrentDbClientSnapshot(), generation = ports.profileHoldGeneration();
+    const cached = summaryReads.get(id);
+    if (cached?.owner === owner && cached.db === db && cached.generation === generation
+      && now() - cached.started < LIST_TTL_MS) return cached.promise;
+    const started = now();
+    const promise = detail(id, true).catch(error => { if (summaryReads.get(id)?.promise === promise) summaryReads.delete(id); throw error; });
+    summaryReads.set(id, { owner, db, generation, started, promise });
+    return promise;
   };
   const listGroups = (): Promise<BotGroupDetail[]> => {
     const owner = activeOwnerScopeKey(), db = getCurrentDbClientSnapshot(), generation = ports.profileHoldGeneration();
@@ -214,10 +249,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
       && now() - listRead.started < LIST_TTL_MS) return listRead.promise;
     const started = now();
     const promise = (async () => {
-      const rooms = await listRooms();
+      const rooms = await cachedRooms();
+      const visible = new Set(rooms.map(room => room.id));
+      for (const id of summaryReads.keys()) if (!visible.has(id)) summaryReads.delete(id);
       const groups: BotGroupDetail[] = [];
       for (let start = 0; start < rooms.length; start += SUMMARY_CONCURRENCY) {
-        const batch = await Promise.allSettled(rooms.slice(start, start + SUMMARY_CONCURRENCY).map(room => detail(room.id, true)));
+        const batch = await Promise.allSettled(rooms.slice(start, start + SUMMARY_CONCURRENCY).map(room => summary(room.id)));
         groups.push(...batch.flatMap(item => item.status === 'fulfilled' ? [item.value] : []));
       }
       return groups;
@@ -273,7 +310,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
         throw new Error('CHAT_UNAVAILABLE');
     }
     await request(route, method, body, actorId);
-    emitChanged(id);
+    emitChanged(action.type === 'archive' || action.type === 'dissolve'
+      || (action.type === 'member' && action.action === 'leave') ? '' : id);
     return {};
   });
   const chatServer: Pick<ChatServerApi, 'manage' | 'ownedBots'> = {
@@ -332,7 +370,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
       await request(`/conversations/${groupId}${owned ? '' : '/members'}`, owned ? 'PATCH' : 'POST',
         owned ? { operationId: randomUUID(), archived: true, expectedRevision: s.room.revision }
           : { operationId: randomUUID(), actorId: person.self, action: 'leave' }, owned ? manager(s, person.self) : undefined);
-      emitChanged(groupId); return {};
+      emitChanged(''); return {};
     }),
   };
   const provider = createBotGroupRemoteResourceProvider(() => disposed ? null : service, {
@@ -356,5 +394,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
     },
     executionAvailable: false,
   });
-  return { ...provider, dispose() { disposed = true; identityRead = null; listRead = null; offInvalidated(); offAuth?.(); changes?.dispose(); } };
+  return { ...provider, dispose() { disposed = true; identityRead = null; listRead = null; roomsRead = null;
+    summaryReads.clear(); offInvalidated(); offAuth?.(); changes?.dispose(); } };
 }
