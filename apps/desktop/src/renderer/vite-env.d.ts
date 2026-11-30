@@ -6974,8 +6974,8 @@ interface ElectronAPI {
       ) => Promise<string | undefined>;
       remove: (
         sessionId: string,
-        clientId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        clientId: string | null,
+        opts?: { expectedClearBoundaryMs?: number | null; unsentInput?: import('@cindy/device-link').UnsentInputMutation },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       updateText: (
         sessionId: string,

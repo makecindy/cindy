@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createPendingModelChoicePersistence } from '../../model-groups/sessionBindings';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import * as ownerContext from '../../ownerContext';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -105,9 +105,8 @@ it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
     let owner = 'owner-1';
     const getOwner = vi.spyOn(ownerContext, 'activeDataOwnerId').mockImplementation(() => owner);
     const getPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((name) => path.join(root, owner, name!));
-    const registry = () => createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
-      scopeKey: () => owner,
-    }));
+    const store = testModelChoiceStore(() => owner);
+    const registry = () => createPendingAgentSwitchRegistry(store);
     const row = makeRow({ agentKind: 'pi', model: 'model-a', providerId: 'a', agentDeviceId: 'computer-b', sdkSessionId: null });
     let remoteGrant = true;
     // An old directory still lists B while the authoritative host grant is revoked.

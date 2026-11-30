@@ -77,6 +77,7 @@ import { mobileDurableOutbox, durableOutboxDisplayItem, getCurrentMobileOutboxRe
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
 import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostDialogueCreation, observeDurableOutboxSending, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
+import type { UnsentInputMutation } from '@cindy/device-link';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -5004,6 +5005,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     return ids;
   }, [messages]);
+  const inputsThatDidNotDispatch = useMemo(() => new Set([
+    ...locallyRemovedQueueClientIds,
+    ...(inputProjection.withdrawnQueueClientIds ?? []),
+    ...(inputProjection.unsentInputs ?? []).map(({ item }) => item.clientId),
+  ]), [locallyRemovedQueueClientIds, inputProjection.withdrawnQueueClientIds, inputProjection.unsentInputs]);
   // 落定中条目跟踪(见 settlingQueueItems 声明处注释):
   // 1) pendingQueue diff——只把「像被派发」的消失当作落定中:drain 恒从队首连续
   //    消费,steer 按 steeringQueueClientIds 标记;两者都不沾的中段消失是远端删除
@@ -5039,7 +5045,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       previousSteeringClientIds: previousSteering,
       currentSteeringClientIds: currentSteering,
       hiddenClientIds: confirmedUserClientIds,
-      locallyRemovedClientIds: locallyRemovedQueueClientIds,
+      locallyRemovedClientIds: inputsThatDidNotDispatch,
     });
     const now = Date.now();
     for (const item of vanished) settlingAddedAtRef.current.set(item.clientId, now);
@@ -5057,7 +5063,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [
     inputProjection.pendingQueue,
     inputProjection.steeringQueueClientIds,
-    locallyRemovedQueueClientIds,
+    inputsThatDidNotDispatch,
     confirmedUserClientIds,
     sessionId,
     setSettlingQueueItems,
@@ -5067,8 +5073,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 气泡，否则首个旧历史页接管时，实时消息和已清理的气泡会同时缺席。
   const settlingRetired = useCallback(
     (clientId: string) => confirmedUserClientIds.has(clientId)
-      || locallyRemovedQueueClientIds.has(clientId),
-    [locallyRemovedQueueClientIds, confirmedUserClientIds],
+      || inputsThatDidNotDispatch.has(clientId),
+    [inputsThatDidNotDispatch, confirmedUserClientIds],
   );
   // 2) 历史接管 / 本地删除即移除;
   //    同样用 layout effect:跨帧会让「落定转圈气泡 + 已回流正式消息」双显一帧
@@ -5098,12 +5104,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       previousSteeringClientIds: settlingBaseline.steeringClientIds,
       currentSteeringClientIds: new Set(inputProjection.steeringQueueClientIds),
       hiddenClientIds: confirmedUserClientIds,
-      locallyRemovedClientIds: locallyRemovedQueueClientIds,
+      locallyRemovedClientIds: inputsThatDidNotDispatch,
     }),
     [
       inputProjection.pendingQueue,
       inputProjection.steeringQueueClientIds,
-      locallyRemovedQueueClientIds,
+      inputsThatDidNotDispatch,
       confirmedUserClientIds,
       settlingBaseline,
     ],
@@ -5181,6 +5187,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && record.item.sessionId === sessionId && (record.state !== 'failed' || record.historyConfirmation)
         && !record.cancelRequested && !record.suspended).map((record) => record.item.clientId),
     ]);
+    for (const clientId of inputsThatDidNotDispatch) activeIds.delete(clientId);
     // Only the enqueue path can reserve a transcript position. A vanished
     // busy queue has no reliable local turn boundary: history and projection
     // can arrive in either order, across any number of committed renders.
@@ -5188,7 +5195,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       optimisticUserState.sessionId === sessionId ? optimisticUserState.items : [],
       rawMessages, activeIds, confirmedUserClientIds,
     );
-  }, [optimisticUserState, sessionId, rawMessages,
+  }, [optimisticUserState, sessionId, rawMessages, inputsThatDidNotDispatch,
     sendingQueueClientIds, settlingItemsForRender, confirmedUserClientIds, durableOutboxRecords, deviceId]);
   if (optimisticUserState.sessionId === sessionId && optimisticUsers !== optimisticUserState.items) {
     setOptimisticUserState({ sessionId, items: optimisticUsers });
@@ -6608,7 +6615,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // diff 计数只认已落库的消息。
   const livePendingSendClientIds = useMemo(() => new Set([
     ...settlingItemsForRender, ...inputProjection.pendingQueue, ...outboxDisplayItems,
-  ].map((item) => item.clientId)), [settlingItemsForRender, inputProjection.pendingQueue, outboxDisplayItems]);
+    ...(inputProjection.unsentInputs ?? []).map(({ item }) => item),
+  ].map((item) => item.clientId)), [settlingItemsForRender, inputProjection.pendingQueue, inputProjection.unsentInputs, outboxDisplayItems]);
   const pendingSendGroupKeys = useMemo(() => new Set([...livePendingSendClientIds].map(pendingSendItemKey)),
     [livePendingSendClientIds]);
   const pendingSendItems = useMemo(
@@ -6624,7 +6632,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // Remote/reopened queues have no local send snapshot. Remember identities without
       // fetching pixels so formal history can inherit their open viewer pages too.
       // The authoritative queue wins over a stale settling copy of the same message.
-      for (const item of [...settlingItemsForRender, ...inputProjection.pendingQueue]) {
+      for (const item of [...settlingItemsForRender, ...inputProjection.pendingQueue,
+        ...(inputProjection.unsentInputs ?? []).map(({ item }) => item)]) {
         rememberSentAttachmentPreviews(item.clientId, item.files ?? [], () => null);
       }
       const presentationByClientId = new Map<
@@ -6647,6 +6656,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
       return buildPendingSendItems({
         queue: inputProjection.pendingQueue,
+        unsent: inputProjection.unsentInputs,
         settling: settlingItemsForRender,
         outbox: outboxDisplayItems,
         hiddenClientIds: queueHiddenClientIds,
@@ -8906,7 +8916,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
    * 且旧条目编辑期间新增的附件先回收再覆写托盘(否则成为 OSS 孤儿,review P2)。
    */
   const beginQueueEdit = useCallback((item: QueuedRemoteMessage) => {
-    if (queueAvailabilityReason || queueBusy) return;
+      if (queueAvailabilityReason || queueBusy) return;
     // 两种编辑态共用 composer,不能并存;消息编辑会在队列出现内容时自行退出(见上方 effect)。
     if (messageEditingRef.current) return;
     // 上一条的保存(update-content)在途时不允许进入/切换编辑:切换路径会立即解锁
@@ -8965,11 +8975,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
   );
+  const mutateUnsent = useCallback((mutation: UnsentInputMutation) => {
+    const apply = () => {
+      if (outboxSessionAliveRef.current !== sessionId || queueAvailabilityReason) return;
+      void runQueueAction(() => maker.input.mutateUnsent(sessionId, mutation));
+    };
+    if (mutation.action === 'retry') apply();
+    else Alert.alert(t('session.outbox.deleteConfirmTitle'), t('session.outbox.deleteConfirmBody'), [
+      { text: t('session.common.cancel'), style: 'cancel' },
+      { text: t('session.common.delete'), style: 'destructive', onPress: apply },
+    ]);
+  }, [maker, queueAvailabilityReason, runQueueAction, sessionId, t]);
   const pendingSendActions = usePendingSendActions({
     waitingComputerName: deviceName,
     reconnectComputer: waitingSend ? reconnectWaitingComputer : undefined,
     beginQueueEdit, moveQueueItem, queueBusy, queueSelectedClientId,
     removeQueueItem, removeOutboxItem, retryOutboxItem, sessionId,
+    mutateUnsent: queueAvailabilityReason ? undefined : mutateUnsent,
     setQueueSelectedClientId, steerQueueItem,
   });
 

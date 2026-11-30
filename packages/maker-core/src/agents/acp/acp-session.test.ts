@@ -57,9 +57,11 @@ import {
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   TurnPermissionPolicyUnsupportedError,
+  type AgentSessionHandle,
   type SendOptions,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
+import { createAsyncQueue } from '../shared/async-queue.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import type { Logger } from '../../interfaces/logger.js';
 import { Session } from '../../session.js';
@@ -884,6 +886,220 @@ describe('AcpSession same-turn steering', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await Promise.resolve();
     expect(agent.prompts).toHaveLength(1);
+  });
+});
+
+// 2026-11-30 用户反馈：Antigravity 任务一键压缩会关掉原生会话、换成交接摘要，丢了上下文和缓存。
+// 对端经 available_commands_update 上报 `compact`（agy 1.5.20 实测）时，在同一原生会话里发 `/compact`。
+// 生产入口：AcpSession.compactSession 与产品 Session.compactSession；可观察结果：发给对端的 JSON-RPC
+// （同一 sessionId 的 `/compact`、无 session/new 或 close）、AgentEvent 序列（压缩状态、手动压缩边界，
+// 不出回复或 done）与返回的前后 token。最小失败输入：上报 compact 的会话跑过一轮后调用 compactSession
+// （改前 manualCompact 写死为不支持，handle 没有 compactSession）。
+describe('AcpSession native compaction (the agent\'s own /compact)', () => {
+  const COMMANDS = [
+    { name: 'compact', description: 'Compact the conversation now' },
+    { name: 'plan', description: 'Plan carefully' },
+  ];
+  const advertise = (agent: FakeAgent, commands: AcpRecord[] = COMMANDS, sessionId = 'sess-1'): void => {
+    agent.update({ sessionUpdate: 'available_commands_update', availableCommands: commands }, sessionId);
+  };
+  const since = (events: AgentEvent[], from: number) => events.slice(from).map(({ type, turnScope, data }) => ({ type, turnScope, data }));
+
+  /** A session that advertised `/compact` and finished one turn with `used` tokens in context. */
+  async function afterOneTurn(used: number, extra: Partial<OpenAcpSessionOptions> = {}, agentOptions: FakeAgentOptions = {}) {
+    const agent = createFakeAgent(agentOptions);
+    const opened = await open(agent, extra);
+    advertise(agent);
+    await opened.session.send({ type: 'user', content: 'remember PELICAN-42' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } });
+    agent.update({ sessionUpdate: 'usage_update', used, size: 1_000_000 });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(opened.events.at(-1)?.type).toBe('done'));
+    return { agent, ...opened };
+  }
+
+  it.each([
+    // An agent reporting the compacted context: it is the size after.
+    { name: 'a smaller reading', reading: 30_000, after: 30_000 },
+    // agy 1.5.20 reports the summarizing request (before + summary): the size after stays unknown.
+    { name: 'a reading that did not go down', reading: 130_000, after: undefined },
+  ])('compacts in the same session and shows a compaction, not a reply ($name)', async ({ reading, after }) => {
+    const { agent, session, events } = await afterOneTurn(120_000);
+    expect(session.capabilities.manualCompact).toEqual({ supported: true });
+    const mark = events.length;
+
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect(agent.prompts[1]!.params).toEqual({ sessionId: 'sess-1', prompt: [{ type: 'text', text: '/compact' }] });
+    expect(session.isTurnRunning()).toBe(true);
+    agent.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'summarizing' } });
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Summarized 2 steps.' } });
+    agent.update({ sessionUpdate: 'usage_update', used: reading, size: 1_000_000 });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn', usage: { inputTokens: 900, outputTokens: 600 } });
+
+    await expect(compact).resolves.toEqual({ tokensBefore: 120_000, ...(after ? { estimatedTokensAfter: after } : {}) });
+    const context = after ?? 120_000;
+    expect(since(events, mark)).toEqual([
+      { type: 'status', turnScope: 'background', data: {
+        status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000,
+      } },
+      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
+      { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
+    ]);
+    expect(session.getUsageSnapshot().contextTokens).toBe(context);
+    // Never a new conversation: no session/new after the first, no close.
+    expect(agent.methods().filter((method) => method === 'session/new' || method === 'session/close')).toEqual(['session/new']);
+
+    await session.send({ type: 'user', content: 'what was the code word?' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params).toEqual({ sessionId: 'sess-1', prompt: [{ type: 'text', text: 'what was the code word?' }] });
+  });
+
+  it('offers manual compaction only while the agent advertises its own /compact, not for a host Skill of that name', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { skillCommandNames: ['compact'], commandListGraceMs: 0 });
+    const offered: boolean[] = [];
+    session.onCapabilitiesChange((capabilities) => offered.push(capabilities.manualCompact?.supported === true));
+    expect(session.capabilities.manualCompact?.supported).toBe(false);
+    await expect(session.compactSession()).rejects.toBeInstanceOf(NotSupportedError);
+
+    advertise(agent, [{ name: 'plan', description: 'Plan' }]);
+    advertise(agent);
+    advertise(agent, [{ name: 'plan', description: 'Plan' }]);
+    expect(offered).toEqual([true, false]);
+    await expect(session.compactSession()).rejects.toBeInstanceOf(NotSupportedError);
+    expect(agent.prompts).toHaveLength(0);
+  });
+
+  // Unit: after a resume the product Session must not refuse before the agent's command list
+  // arrives (agy sends it right after session/resume). Minimal failure input: compact right after open.
+  // PR #14071 review: a window reported during that compaction (agy reports the summarizing request)
+  // must not turn the unknown usage into a saved zero.
+  it.each([
+    { name: 'none was reported', reading: undefined },
+    { name: 'only the compaction reported a window', reading: { used: 11_816, size: 1_048_576 } },
+  ])('waits for the command list that follows a resume, and keeps the saved usage when $name', async ({ reading }) => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+    });
+    const session = new Session({ id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    try {
+      const compact = session.compactSession();
+      advertise(agent, COMMANDS, 'old-1');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(agent.prompts[0]!.params).toEqual({ sessionId: 'old-1', prompt: [{ type: 'text', text: '/compact' }] });
+      if (reading) agent.update({ sessionUpdate: 'usage_update', ...reading }, 'old-1');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({});
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
+      // No usage was known since the resume: the statuses carry none, so the saved one stays.
+      expect(events.map((event) => event.data)).toEqual([
+        { status: 'Compacting context…', isRunning: true, manualCompact: true },
+        { trigger: 'manual' },
+        { status: 'Done', isRunning: false },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('refuses without sending: nothing to compact yet, focus instructions, a running turn, no command list in time', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent);
+    advertise(agent);
+    // agy answers a bare `/compact` in an empty conversation as an ordinary message.
+    await expect(session.compactSession()).resolves.toEqual({ noop: true });
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    await expect(session.compactSession()).rejects.toThrow(/working/);
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    // `agy acp` would answer `/compact <text>` as a new request after compacting.
+    await expect(session.compactSession('keep the API notes')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(agent.prompts).toHaveLength(1);
+
+    const silent = createFakeAgent();
+    const quiet = await open(silent, { commandListGraceMs: 5 });
+    await expect(quiet.session.compactSession()).rejects.toBeInstanceOf(NotSupportedError);
+    expect(silent.prompts).toHaveLength(0);
+  });
+
+  it('keeps the user out of the compaction: no questions, no steering, messages wait until it ends', async () => {
+    const steering = { protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { steering: { supported: true } } };
+    const { agent, session, events } = await afterOneTurn(50_000, {}, { handlers: { initialize: () => steering } });
+    const asked: InteractionRequest[] = [];
+    session.setInteractionResolver(async (request) => { asked.push(request); return { kind: 'permission', behavior: 'allow' } as InteractionDecision; });
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+
+    const answer = await agent.requestPermission({
+      toolCall: { toolCallId: 't1', title: 'Run', kind: 'execute', rawInput: { command: 'ls' } }, options: PERMISSION_OPTIONS,
+    });
+    expect(answer).toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(asked).toEqual([]);
+    await expect(session.steer({ type: 'user', content: 'also this' })).rejects.toThrow(/no active turn/i);
+    expect(agent.methods()).not.toContain('_session/steering');
+    await session.send({ type: 'user', content: 'after compacting' });
+    await Promise.resolve();
+    expect(agent.prompts).toHaveLength(2);
+
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await compact;
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params.prompt).toEqual([{ type: 'text', text: 'after compacting' }]);
+    expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
+  });
+
+  it.each([
+    { name: 'the agent fails it', settle: (agent: FakeAgent) => agent.prompts[1]!.settle.reject(Object.assign(new Error('summary failed'), { code: -32603 })), error: /summary failed/ },
+    { name: 'it is stopped', stop: true, settle: (agent: FakeAgent) => agent.prompts[1]!.settle.resolve({ stopReason: 'cancelled' }), error: /cancelled/ },
+  ])('reports a compaction that $name, with no boundary', async ({ settle, stop, error }) => {
+    const { agent, session, events } = await afterOneTurn(50_000);
+    const mark = events.length;
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    if (stop) {
+      await session.abort();
+      expect(agent.methods()).toContain('session/cancel');
+    }
+    settle(agent);
+    await expect(compact).rejects.toThrow(error);
+    expect(since(events, mark).map(({ type, data }) => [type, (data as AcpRecord).status])).toEqual([
+      ['status', 'Compacting context…'],
+      ['status', 'Done'],
+    ]);
+    expect(session.isTurnRunning()).toBe(false);
+  });
+
+  it('cancels only the compaction when it runs out of time; a message sent meanwhile still goes out', async () => {
+    const { agent, session } = await afterOneTurn(50_000, { compactTimeoutMs: 5 });
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    await session.send({ type: 'user', content: 'queued' });
+    await vi.waitFor(() => expect(agent.methods()).toContain('session/cancel'));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'cancelled' });
+    await expect(compact).rejects.toThrow(/in time/);
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params.prompt).toEqual([{ type: 'text', text: 'queued' }]);
+  });
+
+  // The Session change only lets `acp` reach its handle; built-in engines keep their capability gate.
+  it.each(['claude-code', 'codex', 'pi'] as const)('still refuses %s before its handle when it does not declare manual compaction', async (agentKind) => {
+    const compactSession = vi.fn(async () => ({}));
+    const handle = {
+      id: 'runtime', agentKind, model: 'm', send: vi.fn(), events: () => createAsyncQueue<AgentEvent>(),
+      isTurnRunning: () => false, close: vi.fn(async () => {}), abort: vi.fn(async () => {}), setInteractionResolver() {}, compactSession,
+    } as unknown as AgentSessionHandle;
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind, handle, logger: silentLogger, turnStallMs: 0,
+      capabilities: { manualCompact: { supported: false, reason: 'sdk-missing' } } as never,
+    });
+    await expect(session.compactSession()).rejects.toBeInstanceOf(NotSupportedError);
+    expect(compactSession).not.toHaveBeenCalled();
   });
 });
 

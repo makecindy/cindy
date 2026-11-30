@@ -1,3 +1,4 @@
+import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 /**
  * 模型组统一请求处理器(纯 Node，零 Electron 依赖，Desktop 与 Node Host 共用，见 architecture-invariants §5)。
  * 覆盖：get / set / resolve / commit / bind-session / unbind-session / get-session-binding / switch-offer / route-note / decisions。
@@ -16,6 +17,7 @@ import {
   sanitizeModelGroupSelection,
   type ModelGroupGetOptions,
   type ModelGroupResolveRequest,
+  type ModelGroupSelection,
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
@@ -44,7 +46,9 @@ export interface ModelGroupHandlersPorts {
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   /** Desktop commits an explicit deferred route under the same lock as a model pick and send. */
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
-  finishDeferredRouteChoice?(sessionId: string): Promise<void>;
+  readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
+  saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
+  cancelDeferredRouteChoice?(sessionId: string): Promise<boolean>;
   /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
@@ -81,11 +85,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
   const withSelectionLock = <T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>) =>
     ports.withSelectionLock ? ports.withSelectionLock(sessionId, work) : work(() => {});
   const detachSession = (sessionId: string) => withSelectionLock(sessionId, async (assertCurrent) => {
-    if (readModelGroupSessionBinding(sessionId)?.pendingSelection) {
-      await ports.finishDeferredRouteChoice?.(sessionId);
-    }
+    const canceled = await ports.cancelDeferredRouteChoice?.(sessionId);
     assertCurrent();
-    return { ok: true, unbound: unbindModelGroupSession(sessionId) };
+    return { ok: true, unbound: unbindModelGroupSession(sessionId) || canceled === true };
   });
 
   return {
@@ -144,7 +146,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         ...(sshHostId ? { sshHostId } : {}),
       };
       const result = await ports.runtime().resolver.resolve(request);
-      if (value.existingSession === true && ports.finishDeferredRouteChoice) result.supportsDeferredSessionSelection = true;
+      if (value.existingSession === true && ports.saveDeferredRouteChoice) result.supportsDeferredSessionSelection = true;
       return remote ? modelGroupResolveResultForRemote(result) : result;
     },
 
@@ -166,7 +168,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       }
       const selection = remoteSafeSelection(value.selection);
       const deferredChoice = sanitizeModelGroupDeferredChoice(value.deferSelection);
-      if (deferredChoice && ports.finishDeferredRouteChoice) {
+      if (deferredChoice && ports.saveDeferredRouteChoice) {
         if (!selection) throwIpcError('INVALID_PARAMS', 'model group selection is required');
         return withSelectionLock(sessionId, async (assertCurrent) => {
           const current = await ports.readSessionTarget(sessionId);
@@ -177,10 +179,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route no longer exists');
           }
-          if (!bindModelGroupSession(sessionId, selection, '', undefined, { pendingSelection: deferredChoice })) {
-            throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
-          }
-          await ports.finishDeferredRouteChoice?.(sessionId);
+          await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
           return { deferred: true as const };
         });
       }
@@ -225,11 +224,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const sessionId = sessionIdOf(value);
       await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: false });
       const entry = readModelGroupSessionBinding(sessionId);
-      if (!entry) return null;
+      const saved = await ports.readSessionModelChoice?.(sessionId);
+      if (saved?.choice.kind === 'manual') return null;
+      if (saved?.choice.kind === 'applied' && !saved.choice.binding) return null;
+      const applied = saved?.choice.kind === 'applied' ? saved.choice.binding : null;
       const current = await ports.readSessionTarget(sessionId);
       const pending = ports.readPendingSessionTarget?.(sessionId) ?? null;
       return projectModelGroupSessionBinding({
-        binding: entry,
+        binding: applied ? { ...applied, at: 0 } : entry,
+        deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
         pending,

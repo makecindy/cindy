@@ -929,6 +929,7 @@ export interface MobileMakerTransport {
     /** 取消账号限额重置后的自动继续;老被控端没有该通道时会被拒(调用方只在投影带等待时显示入口)。 */
     cancelUsageLimitWait(sessionId: string): Promise<InputProjection>;
     remove(sessionId: string, clientId: string): Promise<InputProjection>;
+    mutateUnsent(sessionId: string, mutation: UnsentInputMutation): Promise<InputProjection>;
     updateText(
       sessionId: string,
       clientId: string,
@@ -1668,6 +1669,8 @@ export function createMobileMakerTransport({
         call("maker:input:cancel-usage-limit-wait", [sessionId]),
       remove: (sessionId, clientId) =>
         call("maker:input:remove", [sessionId, clientId]),
+      mutateUnsent: (sessionId, unsentInput) =>
+        call("maker:input:remove", [sessionId, null, { unsentInput }]),
       updateText: async (
         sessionId,
         clientId,
@@ -1789,3 +1792,4 @@ export function createMobileMakerTransport({
     },
   };
 }
+import type { UnsentInputMutation } from '@cindy/device-link';

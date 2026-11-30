@@ -21,8 +21,6 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
-import type { PendingAgentSwitchIntent } from '../maker-ipc/sessionAgentSwitchHandler.js';
-import { sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
@@ -37,8 +35,6 @@ const PICKED_KEY_MAX = MODEL_GROUP_LIMITS.field * 4 + 32;
 
 export interface ModelGroupSessionBinding {
   selection: ModelGroupSelection;
-  /** An explicit route choice awaiting resolution on the next send. */
-  pendingSelection?: ModelGroupDeferredChoice;
   /** 当前用着的候选：modelGroupCandidateKey。 */
   pickedKey: string;
   at: number;
@@ -77,13 +73,12 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
   const selection = sanitizeModelGroupSelection(raw.selection);
-  const pendingSelection = sanitizeModelGroupDeferredChoice(raw.pendingSelection);
-  const pickedKey = typeof raw.pickedKey === 'string' && (raw.pickedKey || pendingSelection) && raw.pickedKey.length <= PICKED_KEY_MAX
+  const pickedKey = typeof raw.pickedKey === 'string' && raw.pickedKey && raw.pickedKey.length <= PICKED_KEY_MAX
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
   return selection && pickedKey !== null && at !== null
-    ? { selection, pickedKey, at, ...(pendingSelection ? { pendingSelection } : {}), ...(raw.taskEffort === true ? { taskEffort: true as const } : {}) }
+    ? { selection, pickedKey, at, ...(raw.taskEffort === true ? { taskEffort: true as const } : {}) }
     : null;
 }
 
@@ -92,21 +87,20 @@ type Detached = Map<string, number>;
 interface BindingsState {
   bindings: Bindings;
   detached: Detached;
-  manual: Map<string, PendingAgentSwitchIntent>;
 }
 
 function emptyState(): BindingsState {
-  return { bindings: new Map(), detached: new Map(), manual: new Map() };
+  return { bindings: new Map(), detached: new Map() };
 }
 
 function cloneState(state: BindingsState): BindingsState {
-  return { ...state, bindings: new Map(state.bindings), detached: new Map(state.detached), manual: new Map(state.manual) };
+  return { ...state, bindings: new Map(state.bindings), detached: new Map(state.detached) };
 }
 
 function parseState(content: string | null): BindingsState {
   const out = emptyState();
   if (!content) return out;
-  const parsed = JSON.parse(content) as { bindings?: unknown; detached?: unknown; manual?: unknown };
+  const parsed = JSON.parse(content) as { bindings?: unknown; detached?: unknown };
   const rawBindings = parsed?.bindings;
   if (rawBindings && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
     for (const [sessionId, value] of Object.entries(rawBindings)) {
@@ -120,12 +114,6 @@ function parseState(content: string | null): BindingsState {
       if (validSessionId(sessionId) && typeof value === 'number' && Number.isFinite(value) && !out.bindings.has(sessionId)) {
         out.detached.set(sessionId, value);
       }
-    }
-  }
-  if (parsed?.manual && typeof parsed.manual === 'object' && !Array.isArray(parsed.manual)) {
-    for (const [id, raw] of Object.entries(parsed.manual)) {
-      const intent = sanitizePendingRemoteModelChoice(raw);
-      if (validSessionId(id) && intent && !out.bindings.get(id)?.pendingSelection) out.manual.set(id, intent);
     }
   }
   return out;
@@ -204,7 +192,7 @@ export async function readModelGroupBindingForDispatch(sessionId: string): Promi
 /** 任务此刻经智能路由选中的本机账号槽位：记下的候选带账号、在本机、供应商相同时返回账号 id。 */
 export async function readModelGroupRoutedAccount(sessionId: string, providerId: string): Promise<string | undefined> {
   const entry = await readModelGroupBindingForDispatch(sessionId);
-  const accountId = entry && !entry.pendingSelection ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
+  const accountId = entry ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
   if (!entry || !accountId) return undefined;
   const [, keyProviderId, , agentDeviceId] = modelGroupCandidateBaseKey(entry.pickedKey).split('\u0000');
   return keyProviderId === providerId && !agentDeviceId ? accountId : undefined;
@@ -231,7 +219,6 @@ function writeTo(file: string, state: BindingsState): boolean {
   try {
     atomicWriteFileSync(file, JSON.stringify({
       bindings: Object.fromEntries(newestBindings),
-      ...(state.manual.size ? { manual: Object.fromEntries(state.manual) } : {}),
       ...(newestDetached.length > 0 ? { detached: Object.fromEntries(newestDetached) } : {}),
     }));
     dispatchIndex = { file, state: Promise.resolve(cloneState(nextState)) };
@@ -253,7 +240,7 @@ export function bindModelGroupSession(
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
-  options: { taskEffort?: boolean; pendingSelection?: ModelGroupDeferredChoice } = {},
+  options: { taskEffort?: boolean } = {},
 ): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
@@ -261,10 +248,9 @@ export function bindModelGroupSession(
   // 没说的时候沿用：同一条路由换来源(每轮选路、出错接替)不丢「按任务自己的推理强度」。
   const previous = state.bindings.get(sessionId);
   const keepTaskEffort = options.taskEffort ?? (!!previous?.taskEffort && sameModelGroupSelection(previous.selection, selection));
-  const entry = binding({ selection, pickedKey, at: now, pendingSelection: options.pendingSelection, ...(keepTaskEffort ? { taskEffort: true } : {}) });
+  const entry = binding({ selection, pickedKey, at: now, ...(keepTaskEffort ? { taskEffort: true } : {}) });
   if (!entry) return false;
   state.bindings.set(sessionId, entry);
-  state.manual.delete(sessionId);
   state.detached.delete(sessionId);
   if (!writeTo(file, state)) return false;
   notifyBindingChanged(sessionId);
@@ -309,47 +295,9 @@ export function clearModelGroupSessionState(sessionId: string): void {
   const state = readFrom(file);
   const removedBinding = state.bindings.delete(sessionId);
   const removedDetached = state.detached.delete(sessionId);
-  const removedManual = state.manual.delete(sessionId);
-  if (!removedBinding && !removedDetached && !removedManual) return;
+  if (!removedBinding && !removedDetached) return;
   writeTo(file, state);
   notifyBindingChanged(sessionId);
-}
-
-/** Desktop's explicit hand-picked source and deferred smart route share one durable write. */
-export function createPendingModelChoicePersistence(options: {
-  scopeKey(): string | null;
-}) {
-  return {
-    scopeKey: options.scopeKey,
-    async read(): Promise<Record<string, PendingAgentSwitchIntent>> {
-      const scope = options.scopeKey();
-      if (!scope) return {};
-      const state = await readDispatchState();
-      return scope === options.scopeKey() ? Object.fromEntries(state?.manual ?? []) : {};
-    },
-    write(sessionId: string, intent: PendingAgentSwitchIntent | undefined, assertCurrent: () => void, replaceRoute: boolean): void {
-      assertCurrent();
-      const file = filePath();
-      if (!file || !validSessionId(sessionId)) throw new Error('Invalid pending model choice');
-      if (!intent && !replaceRoute && !syncCache?.state.manual.has(sessionId)) return;
-      const state = readFrom(file);
-      const saved = sanitizePendingRemoteModelChoice(intent);
-      if (intent && !saved) throw new Error('Invalid pending model choice');
-      let changed = state.manual.delete(sessionId);
-      if (saved) {
-        if (state.manual.size >= MODEL_GROUP_SESSION_BINDINGS_MAX) throw new Error('Too many pending model choices');
-        state.manual.set(sessionId, saved);
-        changed = true;
-      }
-      if (replaceRoute && state.bindings.get(sessionId)?.pendingSelection) {
-        state.bindings.delete(sessionId);
-        state.detached.set(sessionId, Date.now());
-        changed = true;
-      }
-      if (changed && !writeTo(file, state)) throw new Error('The pending model choice could not be saved');
-      if (changed) notifyBindingChanged(sessionId);
-    },
-  };
 }
 
 export function isModelGroupSessionDetached(sessionId: string): boolean {
@@ -439,11 +387,19 @@ export function projectModelGroupSessionBinding(params: {
   config: ModelGroupsConfig;
   current?: ModelGroupSessionTarget | null;
   pending?: PendingModelGroupTarget | null;
+  deferredRoute?: ModelGroupSelection;
 }): ModelGroupSessionBindingView | null {
-  const { binding: entry, config, current, pending } = params;
-  if (!entry) return null;
-  const route = findModelGroupRoute(config, entry.selection);
+  const { binding: entry, config, current, pending, deferredRoute } = params;
+  const selection = deferredRoute ?? entry?.selection;
+  if (!selection) return null;
+  const route = findModelGroupRoute(config, selection);
   if (!route) return null;
+  if (deferredRoute) return {
+    selection, routeName: route.parent?.name ?? route.name,
+    ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
+    autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
+  };
+  if (!entry) return null;
   const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
   // 手动选具体模型时立即退出托管展示，即使它正好是路由当前的模型。
   // 经路由切入其他成员时，发前即显示托管(带 pendingSwitch)。
@@ -461,12 +417,11 @@ export function projectModelGroupSessionBinding(params: {
       ...(!matchedCurrent ? { pendingSwitch: true as const } : {}),
     };
   }
-  if (!matchedCurrent && !entry.pendingSelection) return null;
+  if (!matchedCurrent) return null;
   return {
     selection: entry.selection,
     routeName: route.parent?.name ?? route.name,
     ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
     autoSwitch: modelGroupAutoSwitchOn(route),
-    ...(entry.pendingSelection && !matchedCurrent ? { pendingSwitch: true as const } : {}),
   };
 }

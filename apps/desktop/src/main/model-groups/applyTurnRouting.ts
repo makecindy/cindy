@@ -1,3 +1,4 @@
+import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 /**
  * 任务中间持续托管发前执行器(纯 Node，Desktop 与 Node Host 共用)。
  *
@@ -80,9 +81,13 @@ export interface RunModelGroupBeforeSendPorts {
     current: ModelGroupTurnCurrentRoute,
     turn: ModelGroupTurnContext,
   ): Promise<ModelGroupTurnDecision>;
+  readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
+  commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
+  settleAppliedChoice?(sessionId: string): Promise<void>;
   resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
+    modelChoiceCommit?: SessionModelChoiceCommit;
     sessionId: string;
     model: string;
     providerId: string;
@@ -98,6 +103,7 @@ export interface RunModelGroupBeforeSendPorts {
     contextWindowConfirmationRequired?: number;
   }>;
   performCrossSwitch(params: {
+    modelChoiceCommit?: SessionModelChoiceCommit;
     sessionId: string;
     targetAgentKind: EngineKind;
     agentDeviceId: string | null;
@@ -150,7 +156,13 @@ export async function runModelGroupBeforeSend(
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
     const binding = ports.resolveDeferredSelection ? await readModelGroupBindingForDispatch(sessionId) : null;
-    applyingDeferredChoice = !!binding?.pendingSelection;
+    const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
+    const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
+    applyingDeferredChoice = !!stored;
+    if (stored?.choice.kind === 'manual') {
+      throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
+    }
+    if (stored?.choice.kind === 'applied') await ports.settleAppliedChoice?.(sessionId);
     if (!row || !row.model || (!row.providerId && !applyingDeferredChoice)) return { switched: false };
     const agentKind = asModelGroupAgentKind(row.agentKind);
     if (!agentKind) return { switched: false };
@@ -176,15 +188,17 @@ export async function runModelGroupBeforeSend(
     };
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
-    if (binding?.pendingSelection && ports.resolveDeferredSelection) {
+    if (deferred && stored && ports.resolveDeferredSelection) {
+      const keepTaskEffort = binding?.taskEffort && binding.selection.type === deferred.selection.type
+        && binding.selection.id === deferred.selection.id && binding.selection.deviceId === deferred.selection.deviceId;
       const resolved = await ports.resolveDeferredSelection({
-        selection: binding.selection,
+        selection: deferred.selection,
         ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
-        ...(binding.pendingSelection.location ? { location: binding.pendingSelection.location } : {}),
+        ...(deferred.options.location ? { location: deferred.options.location } : {}),
         context: {
-          effort: binding.pendingSelection.effort ?? (binding.taskEffort ? current.effort ?? undefined : undefined),
-          ...(binding.taskEffort ? { taskEffort: true } : {}),
-          fastMode: binding.pendingSelection.fastMode,
+          effort: deferred.options.effort ?? (keepTaskEffort ? current.effort ?? undefined : undefined),
+          ...(keepTaskEffort ? { taskEffort: true } : {}),
+          fastMode: deferred.options.fastMode,
           ...(options.hasImages ? { hasImages: true } : {}),
         },
       });
@@ -200,9 +214,10 @@ export async function runModelGroupBeforeSend(
           (target.accountId ?? null) === (currentAccountId ?? null) &&
           (!target.effort || target.effort === current.effort) &&
           (!target.fastMode || target.fastMode === current.fastMode)) {
-        if (!bindModelGroupSession(sessionId, binding.selection, pickedKey)) {
-          throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
-        }
+        await ports.commitUnchangedDeferredChoice?.(sessionId, {
+          expected: stored.raw, binding: { selection: deferred.selection, pickedKey },
+        });
+        await ports.settleAppliedChoice?.(sessionId);
         if (decisionId) ports.commitDeferredSelection?.(decisionId);
         return { switched: false };
       }
@@ -210,7 +225,7 @@ export async function runModelGroupBeforeSend(
         (target.agentKind === 'acp' && target.providerId !== current.providerId);
       const crossLocation = target.agentDeviceId !== current.agentDeviceId;
       decision = {
-        action: 'switch', cause: 'preflight-unavailable', selection: binding.selection,
+        action: 'switch', cause: 'preflight-unavailable', selection: deferred.selection,
         groupName: resolved.groupName, fromLabel: current.model, toLabel: resolved.modelName, target, crossEngine, crossLocation,
         ...(target.accountId && !crossLocation && current.providerId === target.providerId &&
           target.accountId !== currentAccountId ? { crossAccount: true } : {}),
@@ -236,9 +251,13 @@ export async function runModelGroupBeforeSend(
       : (decision.target.fastMode ?? row.fastMode ?? false);
 
     const useCrossPath = decision.crossEngine || decision.crossLocation || decision.crossAccount === true || decision.requiresHandoffForWindow === true;
+    const modelChoiceCommit = deferred && stored ? {
+      expected: stored.raw, binding: { selection: decision.selection, pickedKey: modelGroupCandidateKey(decision.target) },
+    } : undefined;
+    const choiceOptions = modelChoiceCommit ? { modelChoiceCommit } : {};
     let routeCommitted = false;
     const commitRoute = () => {
-      if (routeCommitted) return;
+      if (routeCommitted || modelChoiceCommit) return;
       routeCommitted = bindModelGroupSession(
         sessionId,
         decision.selection,
@@ -254,7 +273,7 @@ export async function runModelGroupBeforeSend(
     const localRoute = decision.target.agentDeviceId ? {} : {
       ...(decision.target.accountId ? { accountId: decision.target.accountId } : {}),
       ...(decision.crossAccount ? { accountChanges: true } : {}),
-      commitLocalRoute: commitRoute,
+      ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
     };
     if (!useCrossPath) {
       if (!decision.target.agentDeviceId && ports.pinLocalSource) {
@@ -264,6 +283,7 @@ export async function runModelGroupBeforeSend(
         });
       }
       const sameRes = await ports.applySameEngineRoute({
+        ...choiceOptions,
         sessionId,
         model: decision.target.model,
         providerId: decision.target.providerId,
@@ -274,6 +294,7 @@ export async function runModelGroupBeforeSend(
       if (sameRes.contextWindowConfirmationRequired) {
         // 触发窗口缩容确认时自动升级为有界交接，避免阻塞任务发送。
         const crossRes = await ports.performCrossSwitch({
+        ...choiceOptions,
           sessionId,
           targetAgentKind: targetMakerAgent,
           agentDeviceId: decision.target.agentDeviceId,
@@ -293,6 +314,7 @@ export async function runModelGroupBeforeSend(
       }
     } else {
       const crossRes = await ports.performCrossSwitch({
+        ...choiceOptions,
         sessionId,
         targetAgentKind: targetMakerAgent,
         agentDeviceId: decision.target.agentDeviceId,
@@ -315,7 +337,7 @@ export async function runModelGroupBeforeSend(
     commitRoute();
 
     if (applyingDeferredChoice) {
-      if (!routeCommitted) throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
+      await ports.settleAppliedChoice?.(sessionId);
       if (decisionId) ports.commitDeferredSelection?.(decisionId);
       return { switched: true, decision };
     }

@@ -1,3 +1,4 @@
+import { testModelChoiceStore } from '../../maker-ipc/__tests__/helpers/modelChoiceStore';
 /**
  * 测试价值
  * - 生产入口与可观察结果：computeModelGroupSwitchOffer(model-groups:switch-offer 的实现)——撞配额横幅里提议换到谁，
@@ -42,7 +43,6 @@ import {
   bindModelGroupSession,
   markModelGroupSessionTaskEffort,
   clearModelGroupSessionState,
-  createPendingModelChoicePersistence,
   isModelGroupSessionDetached,
   isModelGroupSessionDetachedForDispatch,
   MODEL_GROUP_SESSION_BINDINGS_MAX,
@@ -448,9 +448,8 @@ describe('model group session bindings', () => {
       harnessInstalled: async () => true, quotaWindows: async () => new Map(),
       remoteInvocable: () => false, scope: () => 'owner-1', now: () => NOW,
     });
-    const newRegistry = () => createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
-      scopeKey: () => 'owner-1',
-    }));
+    const store = testModelChoiceStore(() => 'owner-1');
+    const newRegistry = () => createPendingAgentSwitchRegistry(store);
     const first = newRegistry();
     const pickB = () => first.set(sessionId, {
       targetAgentKind: 'pi', providerId: b.providerId, model: b.model, targetAgentDeviceId: b.agentDeviceId,
@@ -460,7 +459,11 @@ describe('model group session bindings', () => {
       isDeviceLink: () => true, deviceLinkOrigin: () => 'owner', runtime: () => ({ resolver }),
       readSessionTarget: async () => currentRow,
       readPendingSessionTarget: (id: string) => projectPendingModelGroupTarget(first.get(id)),
-      finishDeferredRouteChoice: async (id: string) => first.clear(id),
+      readSessionModelChoice: store.read,
+      saveDeferredRouteChoice: async (...[id, choice, options]: Parameters<NonNullable<Parameters<typeof createModelGroupHandlers>[0]['saveDeferredRouteChoice']>>) => {
+        await store.write(id, { kind: 'route', selection: choice, options });
+        first.forget(id);
+      },
     } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
     await pickB();
     const selected = await handlers.resolve({ selection, existingSession: true });
@@ -475,13 +478,17 @@ describe('model group session bindings', () => {
     bExcluded = true;
 
     const reloaded = newRegistry();
-    await reloaded.restore?.();
-    const projection = () => projectModelGroupSessionBinding({
+    await reloaded.restore?.(sessionId);
+    const projection = async () => {
+      const saved = await store.read(sessionId);
+      return projectModelGroupSessionBinding({
+      deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
       binding: readModelGroupSessionBinding(sessionId), config: config(), current: currentRow,
       pending: projectPendingModelGroupTarget(reloaded.get(sessionId)),
-    });
+      });
+    };
     if (last === 'manual-last') {
-      expect(projection()).toBeNull();
+      expect(await projection()).toBeNull();
       expect(reloaded.get(sessionId)).toMatchObject({ model: b.model, providerId: b.providerId, targetAgentDeviceId: b.agentDeviceId });
       const dispatch = vi.fn();
       await applyPendingAgentSwitchIfIdle({
@@ -507,12 +514,22 @@ describe('model group session bindings', () => {
       expect(reloaded.get(sessionId)).toBeUndefined();
       return;
     }
-    expect(projection()).toMatchObject({ routeName: 'Route', selection, pendingSwitch: true });
+    expect(await projection()).toMatchObject({ routeName: 'Route', selection, pendingSwitch: true });
     expect(reloaded.get(sessionId)).toBeUndefined();
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const applySameEngineRoute = vi.fn(async () => ({}));
     await runModelGroupBeforeSend({
       readSession: async () => currentRow,
+      readDeferredChoice: store.read,
+      commitUnchangedDeferredChoice: async (id, commit) => {
+        await store.write(id, { kind: 'applied', binding: commit.binding }, commit.expected);
+      },
+      settleAppliedChoice: async (id) => {
+        const record = await store.read(id);
+        if (record?.choice.kind !== 'applied' || !record.choice.binding) throw new Error('missing receipt');
+        bindModelGroupSession(id, record.choice.binding.selection, record.choice.binding.pickedKey);
+        await store.clear(id, record.raw);
+      },
       resolveDeferredSelection: resolver.resolve,
       commitDeferredSelection: resolver.commit,
       evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
@@ -520,7 +537,7 @@ describe('model group session bindings', () => {
     }, sessionId);
     const bound = await readActiveModelGroupBindingForDispatch(sessionId, currentRow);
     expect(bound).toMatchObject({ selection, pickedKey: modelGroupCandidateKey(a) });
-    expect(bound?.pendingSelection).toBeUndefined();
+    expect(await store.read(sessionId)).toBeNull();
     expect(performCrossSwitch).not.toHaveBeenCalled();
     expect(applySameEngineRoute).not.toHaveBeenCalled();
   });
