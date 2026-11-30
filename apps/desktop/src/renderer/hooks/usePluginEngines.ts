@@ -23,6 +23,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
+import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -209,9 +210,36 @@ let activePickerCaptureSet: Set<string> | null = null;
 let visibilityListenerAttached = false;
 let nativeWindowHidden = false;
 let detachNativeWindowHidden: (() => void) | null = null;
+const pickerDemandListeners = new Set<() => void>();
+
+function notifyPickerDemandListeners(): void {
+  for (const listener of pickerDemandListeners) listener();
+}
 
 function isWindowVisible(): boolean {
   return !nativeWindowHidden && (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+}
+
+/** Whether the desktop window is currently visible according to both DOM and Electron hide/minimize signals. */
+export function isPluginEngineWindowVisible(): boolean {
+  ensureVisibilityRevalidation();
+  return isWindowVisible();
+}
+
+/** Whether an open model picker currently displays catalogs served by or routed through `taskDeviceId`. */
+export function hasActiveControlledPluginEnginePicker(taskDeviceId: string): boolean {
+  for (const [key, count] of openPickerKeys) {
+    if (count <= 0) continue;
+    if (key === taskDeviceId || parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId) return true;
+  }
+  return false;
+}
+
+/** Subscribe to window-visibility restoration and open-picker demand changes. */
+export function subscribePluginEnginePickerDemand(listener: () => void): () => void {
+  ensureVisibilityRevalidation();
+  pickerDemandListeners.add(listener);
+  return () => { pickerDemandListeners.delete(listener); };
 }
 
 function revalidateVisibleStaleCatalogues(): void {
@@ -222,6 +250,7 @@ function revalidateVisibleStaleCatalogues(): void {
       void catalogue.prefetch();
     }
   }
+  notifyPickerDemandListeners();
 }
 
 function ensureVisibilityRevalidation(): void {
@@ -230,6 +259,9 @@ function ensureVisibilityRevalidation(): void {
     document.addEventListener('visibilitychange', revalidateVisibleStaleCatalogues);
   }
   if (!detachNativeWindowHidden && typeof window !== 'undefined') {
+    // Seed from hiddenAnimationGate so catalogues first created while the window is
+    // already hidden/minimized (with backgroundThrottling disabled) do not miss the prior event.
+    if (typeof document !== 'undefined') nativeWindowHidden = isWindowHidden();
     const off = (window as unknown as {
       electronAPI?: { onWindowHiddenChange?: (cb: (hidden: boolean) => void) => () => void };
     }).electronAPI?.onWindowHiddenChange?.((hidden) => {
@@ -258,6 +290,7 @@ export function retainActivePluginEnginePicker(read?: () => void): () => void {
   for (const key of captured) {
     openPickerKeys.set(key, (openPickerKeys.get(key) ?? 0) + 1);
   }
+  notifyPickerDemandListeners();
   let released = false;
   return () => {
     if (released) return;
@@ -850,6 +883,7 @@ export function resetPluginEnginesStoreForTests(): void {
   activeRefreshTimers.clear();
   openPickerKeys.clear();
   activePickerCaptureSet = null;
+  pickerDemandListeners.clear();
   nativeWindowHidden = false;
   detachNativeWindowHidden?.();
   detachNativeWindowHidden = null;

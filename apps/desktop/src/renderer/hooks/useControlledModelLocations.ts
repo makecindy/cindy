@@ -34,10 +34,14 @@ import {
   getCachedControlledDeviceCapabilityTargets,
 } from './useAgentCapabilities';
 import {
+  DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   evictControlledPluginEngines,
   evictRemotePluginEngines,
+  hasActiveControlledPluginEnginePicker,
+  isPluginEngineWindowVisible,
   notifyRemotePluginEnginesChanged,
   refreshControlledPluginEngines,
+  subscribePluginEnginePickerDemand,
 } from './usePluginEngines';
 import { refreshControlledAvailableAgents } from './useAvailableAgents';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
@@ -173,6 +177,7 @@ function createEntry(
   let completeLocations: ControlledModelLocation[] = [];
   let sourceIds = new Set<string>();
   const pendingPluginSources = new Set<string>();
+  let pendingPluginRevalidateTimer: ReturnType<typeof setTimeout> | null = null;
   const presenceStates = new Map<string, string>();
   let recoveredCatalogs: ReadonlySet<string> | undefined;
   let current: ControlledModelLocation[] | undefined = EMPTY_LOCATIONS;
@@ -202,6 +207,10 @@ function createEntry(
     completeLocations = [];
     sourceIds = new Set();
     pendingPluginSources.clear();
+    if (pendingPluginRevalidateTimer !== null) {
+      clearTimeout(pendingPluginRevalidateTimer);
+      pendingPluginRevalidateTimer = null;
+    }
     presenceStates.clear();
     recoveredCatalogs = undefined;
     current = EMPTY_LOCATIONS;
@@ -341,6 +350,41 @@ function createEntry(
     }
   };
 
+  const clearPendingPluginRevalidateTimer = (): void => {
+    if (pendingPluginRevalidateTimer !== null) {
+      clearTimeout(pendingPluginRevalidateTimer);
+      pendingPluginRevalidateTimer = null;
+    }
+  };
+
+  const schedulePendingPluginRevalidate = (): void => {
+    if (
+      pendingPluginSources.size === 0
+      || !available
+      || subscribers.size === 0
+      || !isDataOwnerGenerationCurrent(owner)
+      || !isPluginEngineWindowVisible()
+      || !hasActiveControlledPluginEnginePicker(deviceId)
+    ) {
+      return;
+    }
+    if (pendingPluginRevalidateTimer !== null) return;
+    pendingPluginRevalidateTimer = setTimeout(() => {
+      pendingPluginRevalidateTimer = null;
+      if (
+        pendingPluginSources.size === 0
+        || !available
+        || subscribers.size === 0
+        || !isDataOwnerGenerationCurrent(owner)
+        || !isPluginEngineWindowVisible()
+        || !hasActiveControlledPluginEnginePicker(deviceId)
+      ) {
+        return;
+      }
+      revalidate();
+    }, DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+  };
+
   const revalidate = (refreshCachedRoutes: RefreshRequest['refreshCachedRoutes'] = 'none'): void => {
     const next: RefreshRequest = { destructive: false, refreshCachedRoutes };
     if (activeRequest !== null) {
@@ -440,7 +484,7 @@ function createEntry(
             if (route) notifyRemotePluginEnginesChanged(route);
           } else if (sourceDeviceId !== deviceId) {
             pendingPluginSources.add(sourceDeviceId);
-            revalidate();
+            schedulePendingPluginRevalidate();
           }
         } else {
           for (const sourceId of sourceIds) {
@@ -521,8 +565,12 @@ function createEntry(
     const offProviders = window.electronAPI?.maker?.onProvidersChanged?.(reloadLocalSource);
     const offAgents = window.electronAPI?.maker?.onAgentsChanged?.(reloadLocalSource);
     const offPluginEngines = window.electronAPI?.maker?.onPluginEnginesChanged?.(reloadLocalPluginEngines);
+    const offPickerDemand = subscribePluginEnginePickerDemand(() => {
+      if (pendingPluginSources.size > 0) schedulePendingPluginRevalidate();
+    });
     const revalidateOnFocus = (): void => {
       if (!available || !isDataOwnerGenerationCurrent(owner)) return;
+      if (pendingPluginSources.size > 0) schedulePendingPluginRevalidate();
       // Keep healthy cached locations and routed catalogs across focus transitions;
       // revalidate quietly after the shared freshness window to retire removed sources.
       if (hasResolved && lastConfirmedAt > 0 && Date.now() - lastConfirmedAt < REMOTE_CATALOG_FRESH_MS) return;
@@ -530,6 +578,7 @@ function createEntry(
     };
     window.addEventListener('focus', revalidateOnFocus);
     detachListeners = () => {
+      clearPendingPluginRevalidateTimer();
       offStatus?.();
       offPresence?.();
       offReset?.();
@@ -539,6 +588,7 @@ function createEntry(
       offProviders?.();
       offAgents?.();
       offPluginEngines?.();
+      offPickerDemand();
       window.removeEventListener('focus', revalidateOnFocus);
       detachListeners = null;
     };

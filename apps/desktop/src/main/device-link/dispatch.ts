@@ -1820,7 +1820,8 @@ const SESSION_ACTIVITY_WINDOW_SOFT_CAP = Math.floor(MAX_TRANSPORT_REASSEMBLIES /
 function canSendSessionState(dst: string): boolean {
   return !!activeClient && canUsePeerDataPath(activeClient, dst)
     && activeClient.canSendPush?.(dst) !== false
-    && activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP;
+    && (typeof activeClient.getReliableSendQueueDepth !== 'function'
+      || activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP);
 }
 
 /** Authorization can yield while another channel fills the same peer's window. */
@@ -2837,7 +2838,7 @@ function sendPluginCatalogInvalidation(
 ): void {
   const linkCurrent = captureInboundController(dst);
   const link = acceptedLinkControllers.get(dst);
-  if (!link?.catalogInvalidations) {
+  if (!link) {
     sendPushBestEffort(dst, channel, payload, ownerStamp, () =>
       linkCurrent() && isCatalogPeerAllowed(dst, readDeviceLinkSettings()) && canUsePeerDataPath(client, dst));
     return;
@@ -2987,23 +2988,21 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const settings = readDeviceLinkSettings();
     const isPluginOnlyInvalidation = PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel);
     for (const [dst, link] of acceptedLinkControllers) {
-      if (!link.background || dst === catalogSource) continue;
+      if (dst === catalogSource) continue;
       const subscriptionIndex = dsts.indexOf(dst);
       if (isPluginOnlyInvalidation) {
         // Plugin engine invalidations are not part of Orca's built-in approval-proof
-        // catalog gate: peers with `catalogInvalidations` (subscribed or background-only)
-        // retain the last unsent invalidation in `link.pendingPluginCatalog`, while
-        // subscribed legacy peers stay on the ordinary `dsts` path.
-        if (subscriptionIndex >= 0 && !link.catalogInvalidations) continue;
+        // catalog gate: every accepted peer (background-only or subscribed, including
+        // Mobile and Web) retains the last unsent invalidation in `link.pendingPluginCatalog`.
+        if (!link.background && subscriptionIndex < 0) continue;
         if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);
         const linkCurrent = captureInboundController(dst);
-        const currentClient = activeClient;
-        if (!isCatalogPeerAllowed(dst, settings) || !linkCurrent()
-          || (!link.catalogInvalidations && !canUsePeerDataPath(currentClient, dst))) continue;
+        if (!isCatalogPeerAllowed(dst, settings) || !linkCurrent()) continue;
         const coalesceKey = catalogSource ? `${channel}:${catalogSource}` : channel;
-        sendPluginCatalogInvalidation(currentClient, dst, channel, ownerStamp, remotePayload, coalesceKey);
+        sendPluginCatalogInvalidation(activeClient, dst, channel, ownerStamp, remotePayload, coalesceKey);
         continue;
       }
+      if (!link.background) continue;
       if (subscriptionIndex >= 0 && !link.catalogInvalidations) continue;
       // A subscriber that relies on proof needs the same delivery guarantee.
       if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);

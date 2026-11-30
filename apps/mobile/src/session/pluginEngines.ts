@@ -819,7 +819,8 @@ const controlledLocationsCache = new Map<string, ControlledPluginEngineLocation[
 const controlledLocationsInFlight = new Map<string, Promise<ControlledPluginEngineLocation[]>>();
 const controlledLocationsReadAt = new Map<string, number>();
 const controlledHostInvalidationGen = new Map<string, number>();
-const controlledHostLoadedGen = new Map<string, number>();
+const controlledLocationsInvalidationGen = new Map<string, number>();
+const controlledLocationsLoadedGen = new Map<string, number>();
 const controlledLocationsRereadAfterInFlight = new Set<string>();
 const CONTROLLED_REREAD_MS = 15_000;
 /** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
@@ -879,9 +880,14 @@ function isControlledPluginEngineCacheStale(controlledDeviceId: string, agentDev
   return controlledReadGen(controlledDeviceId, agentDeviceId) > (controlledSourceLoadedGen.get(key) ?? 0);
 }
 
-function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
+function controlledLocationsReadGen(controlledDeviceId: string): number {
   return (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0)
-    > (controlledHostLoadedGen.get(controlledDeviceId) ?? 0);
+    + (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0);
+}
+
+function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
+  return controlledLocationsReadGen(controlledDeviceId)
+    > (controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0);
 }
 
 function clearPushNotifyTimers(): void {
@@ -1188,7 +1194,7 @@ function loadControlledPluginEngineLocations(
   if (!force && !stale && controlledLocationsCache.has(controlledDeviceId) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
   }
-  const startGen = controlledHostInvalidationGen.get(controlledDeviceId) ?? 0;
+  const startGen = controlledLocationsReadGen(controlledDeviceId);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{ op: 'locations' }])
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
@@ -1197,8 +1203,8 @@ function loadControlledPluginEngineLocations(
         raw && typeof raw === 'object' && !Array.isArray(raw)
         && (raw as { status?: unknown }).status === 'degraded'
       );
-      const currentGen = controlledHostInvalidationGen.get(controlledDeviceId) ?? 0;
-      controlledHostLoadedGen.set(controlledDeviceId, Math.max(controlledHostLoadedGen.get(controlledDeviceId) ?? 0, startGen));
+      const currentGen = controlledLocationsReadGen(controlledDeviceId);
+      controlledLocationsLoadedGen.set(controlledDeviceId, Math.max(controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0, startGen));
       if (currentGen === startGen) controlledLocationsReadAt.set(controlledDeviceId, Date.now());
       const previous = controlledLocationsCache.get(controlledDeviceId);
       const changed = !previous || JSON.stringify(previous) !== JSON.stringify(parsed);
@@ -1212,7 +1218,7 @@ function loadControlledPluginEngineLocations(
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
       if (shouldEvictControlledCatalogError(error)) {
-        if ((controlledHostInvalidationGen.get(controlledDeviceId) ?? 0) === startGen) {
+        if (controlledLocationsReadGen(controlledDeviceId) === startGen) {
           controlledLocationsReadAt.set(controlledDeviceId, Date.now());
         }
         const previous = controlledLocationsCache.get(controlledDeviceId);
@@ -1383,7 +1389,8 @@ export function clearPluginEngineCache(): void {
   controlledLocationsInFlight.clear();
   controlledLocationsReadAt.clear();
   controlledHostInvalidationGen.clear();
-  controlledHostLoadedGen.clear();
+  controlledLocationsInvalidationGen.clear();
+  controlledLocationsLoadedGen.clear();
   controlledLocationsRereadAfterInFlight.clear();
   const hadData = cache.size > 0 || controlledCache.size > 0 || controlledLocationsCache.size > 0;
   if (!hadData) return;
@@ -1447,9 +1454,9 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
     if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
     const knownLocations = controlledLocationsCache.get(controlledDeviceId);
     if (!knownLocations || !knownLocations.some((loc) => loc.agentDeviceId === sourceDeviceId)) {
-      controlledHostInvalidationGen.set(
+      controlledLocationsInvalidationGen.set(
         controlledDeviceId,
-        (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
+        (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
       );
       controlledLocationsReadAt.delete(controlledDeviceId);
       if (controlledLocationsInFlight.has(controlledDeviceId)) {
