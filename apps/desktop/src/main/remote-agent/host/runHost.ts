@@ -4549,6 +4549,22 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);
     },
+    /** 当前活跃任务占用的受邀者目录名与原生会话 id，供本机 guest-homes 按天清理避开正在使用的记录。 */
+    activeGuestScopes(): { guestDirs: Set<string>; nativeIds: Set<string> } {
+      const guestDirs = new Set<string>();
+      const nativeIds = new Set<string>();
+      for (const run of runs.values()) {
+        if (run.closedAt !== undefined && !startingRuns.has(run)) continue;
+        guestDirs.add(controllerDir(guestScopeOf(run.controller, run.relayKey)));
+        if (typeof run.handle?.id === 'string' && run.handle.id) nativeIds.add(run.handle.id);
+        if (typeof run.handle?.requestSessionId === 'string' && run.handle.requestSessionId) {
+          nativeIds.add(run.handle.requestSessionId);
+        }
+        if (typeof run.sessionId === 'string' && run.sessionId) nativeIds.add(run.sessionId);
+        if (typeof run.hostSessionId === 'string' && run.hostSessionId) nativeIds.add(run.hostSessionId);
+      }
+      return { guestDirs, nativeIds };
+    },
     /**
      * 正在运行一轮的任务的控制端(每个任务一项)：受邀者读分享目录时据此告诉它自己在本机跑着几个(供应商组的
      * 「N 个任务运行中」)。本机 Agent 的任务现问会话；转给组内电脑的按那台报来的状态。
