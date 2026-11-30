@@ -32,7 +32,7 @@ import { getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from '../out
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import { removeLegacyCodexAuthAlias } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
 import { codexSharedAuthLinkUnavailableReason } from '../../../desktop/src/shared/codexAuthReason.js';
-import { commitHostCodexDisconnectBoundary, detachSuppressedLegacyCodexHardlink, readHostCodexInvalidation, readHostCodexRecoveryRequirement } from './codex-invalidation.js';
+import { commitHostCodexDisconnectBoundary, detachSuppressedLegacyCodexHardlink, readHostCodexDisconnectReason, readHostCodexInvalidation, readHostCodexRecoveryRequirement } from './codex-invalidation.js';
 import { createHostCodexSystemLogin, detectHostCodexCredentialScope, resolveHostSystemCodexAuthPath } from './codex-system-login.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, isAnthropicWireModel } from '../../../desktop/src/main/maker-host/claude-gateway-config.js';
 import { createPiAuthAdapter } from '../../../desktop/src/main/maker-host/pi-auth.js';
@@ -522,10 +522,10 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         // The desktop's codexRecoveryRequiredErrorState.
         if (recovery) return { authenticated: false, errorReason: recovery.reason, credentialScope: recovery.credentialScope };
         if (opts?.credentialMode === 'oauth-bearer') {
-          // As the desktop's oauth-bearer readState: the local file's own reason, else the
-          // shared-link reason when the system login is signed in but unreachable, else no_oauth.
           const local = native ?? await readCodexLocalAuthState(codexHome);
-          return { authenticated: false, errorReason: (local.authenticated ? undefined : local.errorReason) ?? sharedLinkReason ?? 'no_oauth' };
+          const localReason = local.authenticated ? undefined
+            : local.errorReason ?? readHostCodexDisconnectReason(codexHome, systemAuthPath);
+          return { authenticated: false, errorReason: localReason ?? sharedLinkReason ?? 'no_oauth' };
         }
         return { authenticated: false, errorReason: native?.errorReason ?? sharedLinkReason ?? 'oauth_not_bound' };
       }

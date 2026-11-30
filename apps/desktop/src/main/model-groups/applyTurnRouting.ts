@@ -136,7 +136,6 @@ export async function runModelGroupBeforeSend(
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
     signal?: AbortSignal;
-    ownerRemoteInput?: true;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
   if (options.signal?.aborted || options.scheduled) return { switched: false };
@@ -170,7 +169,6 @@ export async function runModelGroupBeforeSend(
       sessionId,
       current,
       {
-        ...(options.ownerRemoteInput === true ? { remoteInvocableOnly: true } : {}),
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
         overrideSelection,

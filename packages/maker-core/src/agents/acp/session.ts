@@ -25,7 +25,7 @@ import {
   type TurnPermissionPolicy,
 } from '../base-agent.js';
 import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
-import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
+import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
@@ -60,6 +60,7 @@ import {
   type ResolvedAcpMcpApprovalTarget,
 } from './auto-review.js';
 import {
+  ACP_COMPACT_COMMAND,
   ACP_SUPPORTED_PERMISSION_MODES,
   findModeOption,
   mapModeValues,
@@ -143,6 +144,16 @@ export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
  * instead of streaming forever and being lost on reload.
  */
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
+/** A native `/compact` still running after this long is cancelled and reported as failed. */
+export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
+/**
+ * Agents send `available_commands_update` right after a session opens (agy 1.5.20: within 10 ms
+ * of the session/new or session/resume reply). A compaction asked for this soon after opening
+ * waits for that list rather than deciding the agent has no `/compact`.
+ */
+export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
+/** Status label of manual compaction, as for Codex and Pi. */
+const COMPACTING_STATUS = 'Compacting context…';
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.png': 'image/png',
@@ -263,6 +274,10 @@ export interface OpenAcpSessionOptions {
   takeMcpToolResult?: TakeMcpToolResult;
   /** Overrides ACP_OPEN_TOOL_QUIET_CAP_MS (tests). */
   openToolQuietCapMs?: number;
+  /** Overrides ACP_COMPACT_TIMEOUT_MS (tests). */
+  compactTimeoutMs?: number;
+  /** Overrides ACP_COMMAND_LIST_GRACE_MS (tests). */
+  commandListGraceMs?: number;
   now?: () => number;
 }
 
@@ -555,6 +570,19 @@ interface ActiveTurn {
   settled: boolean;
   cancelTimer: ReturnType<typeof setTimeout> | null;
   gate: TurnGate | null;
+  /** Set on the host turn that runs the agent's own `/compact` (AcpSession.compactSession). */
+  compaction?: AcpCompaction;
+}
+
+interface AcpCompaction {
+  /** Context the agent last reported before compacting; unknown after a resume with no report yet. */
+  tokensBefore: number | undefined;
+  /** `used` of the agent's last `usage_update` during the compaction. */
+  reportedUsed?: number;
+  timedOut: boolean;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (result: ManualCompactResult) => void;
+  reject: (error: Error) => void;
 }
 
 /** Tool names Cindy's channel rules know, for the ACP v1 tool kinds that have one. */
@@ -766,6 +794,13 @@ export class AcpSession {
   private readRoleBriefing: OpenAcpSessionOptions['readRoleBriefing'];
   /** Slash-command names advertised by Skills or `available_commands_update`. */
   private readonly commandNames = new Set<string>();
+  /** The agent's own commands from its latest `available_commands_update`, without host Skills. */
+  private agentCommands: ReadonlySet<string> = new Set();
+  private agentCommandsReported = false;
+  private readonly agentCommandWaiters = new Set<() => void>();
+  private readonly openedAt: number;
+  private readonly compactTimeoutMs: number;
+  private readonly commandListGraceMs: number;
   private sendChain: Promise<void> = Promise.resolve();
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
@@ -859,7 +894,10 @@ export class AcpSession {
     this.generationTiming = new AcpGenerationTiming(this.model, this.now, () => {
       if (this.turn) this.emitRunningStatus();
     });
+    this.openedAt = this.now();
     this.openToolQuietCapMs = init.options.openToolQuietCapMs ?? ACP_OPEN_TOOL_QUIET_CAP_MS;
+    this.compactTimeoutMs = init.options.compactTimeoutMs ?? ACP_COMPACT_TIMEOUT_MS;
+    this.commandListGraceMs = init.options.commandListGraceMs ?? ACP_COMMAND_LIST_GRACE_MS;
     const briefing = this.reviewMode
       ? ''
       : init.resumeOutcome === 'new' ? init.briefing : init.options.resumedCompanionBriefing;
@@ -1084,7 +1122,8 @@ export class AcpSession {
     const gate = this.turnGate(opts);
     const turn = this.turn;
     if (this.ended || this.closing) throw new Error('ACP session is closed');
-    if (!turn || turn.cancelTimer || turn.verification) throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    // A compaction is not the user's turn: the message waits for its own turn after it.
+    if (!turn || turn.cancelTimer || turn.verification || turn.compaction) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     // The agent was not told to ask before each call of an ungated turn: the message waits for its own turn.
     if (gate && !turn.gate && !this.reviewMode) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (this.reviewMode) {
@@ -1187,6 +1226,12 @@ export class AcpSession {
       this.finishTurn(turn.token, { stopReason: 'cancelled' });
       return;
     }
+    this.cancelActiveTurn(turn);
+  }
+
+  /** Cancels the running prompt; queued messages stay queued. */
+  private cancelActiveTurn(turn: ActiveTurn): void {
+    if (turn.settled || turn.cancelTimer) return;
     turn.cancelTimer = setTimeout(() => {
       this.logger?.warn('acp: agent did not settle a cancelled prompt in time', { graceMs: this.cancelGraceMs });
       // Mark the handle as closing before emitting done so no queued or later prompt
@@ -1378,6 +1423,171 @@ export class AcpSession {
     };
   }
 
+  /**
+   * AgentSessionHandle: compacts with the agent's own `/compact`, sent as a host turn in this
+   * same session, so the agent keeps its conversation and prompt cache. The turn is not shown
+   * as a message: the host sees a compacting status, a manual `compact_boundary` and the closing
+   * status, all background-scoped like Pi's idle manual compaction.
+   *
+   * Throws NotSupportedError before doing anything when the agent has not advertised `compact`;
+   * the Desktop host then rebuilds the task from its handoff instead. Focus instructions are
+   * refused: what an ACP command does with text after it is up to the agent (`agy acp` answers
+   * `/compact <message>` as a new request once compacted), so they are never appended.
+   */
+  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
+    this.assertOpenForCompaction();
+    await this.awaitAgentCommands();
+    this.assertOpenForCompaction();
+    if (!this.agentCommands.has(ACP_COMPACT_COMMAND)) {
+      throw new NotSupportedError('manualCompact', {
+        supported: false,
+        reason: 'sdk-missing',
+        message: 'This plugin engine does not offer its own /compact command.',
+      });
+    }
+    if (instructions?.trim()) {
+      throw Object.assign(
+        new Error('This plugin engine compacts with its own /compact command, which takes no focus instructions.'),
+        { code: 'UNSUPPORTED_CAPABILITY' },
+      );
+    }
+    this.assertIdleForCompaction();
+    // Nothing to compact before the first turn of a new session; an agent may answer a bare
+    // `/compact` there as an ordinary message (agy 1.5.20 does).
+    if (this.resumeOutcome === 'new' && this.turnSeq === 0) return { noop: true };
+    await beforeDispatch?.();
+    this.assertOpenForCompaction();
+    this.assertIdleForCompaction();
+    return this.runCompaction();
+  }
+
+  private assertOpenForCompaction(): void {
+    if (this.ended || this.closing || this.connection.closed) throw new Error('ACP session is closed');
+  }
+
+  private assertIdleForCompaction(): void {
+    if (this.turn || this.pendingPrompts.length > 0 || this.hasBackgroundWork()) {
+      throw Object.assign(new Error('Cannot compact while the plugin engine is working'), { code: 'SESSION_RUNNING' });
+    }
+  }
+
+  /** Waits, only shortly after the session opened, for the agent's first command list. */
+  private async awaitAgentCommands(): Promise<void> {
+    const remaining = this.openedAt + this.commandListGraceMs - this.now();
+    if (this.agentCommandsReported || remaining <= 0) return;
+    await new Promise<void>((resolve) => {
+      const wake = (): void => {
+        clearTimeout(timer);
+        this.agentCommandWaiters.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, remaining);
+      this.agentCommandWaiters.add(wake);
+    });
+  }
+
+  private runCompaction(): Promise<ManualCompactResult> {
+    // Output the agent wrote between turns is closed off first, as before an ordinary turn.
+    this.emit(this.translator.flushPending());
+    this.clearBackgroundSegmentClose();
+    this.clearOpenToolCap();
+    return new Promise<ManualCompactResult>((resolve, reject) => {
+      const turn: ActiveTurn = {
+        token: ++this.turnSeq,
+        usageReceipts: [],
+        allPromptsReportedThought: true,
+        permissionTurnId: null,
+        contextSelection: this.reportedSelection,
+        settled: false,
+        cancelTimer: null,
+        gate: null,
+        compaction: {
+          tokensBefore: this.usage.contextTokens > 0 ? this.usage.contextTokens : undefined,
+          timedOut: false,
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            if (this.turn !== turn || turn.settled) return;
+            turn.compaction!.timedOut = true;
+            this.logger?.warn('acp: compaction did not finish in time; cancelling it', { timeoutMs: this.compactTimeoutMs });
+            this.cancelActiveTurn(turn);
+          }, this.compactTimeoutMs),
+        },
+      };
+      turn.compaction!.timer.unref?.();
+      this.turn = turn;
+      this.backgroundPermission = null;
+      this.resetTurnChangeCaptureState();
+      this.pushCompactionEvent(this.compactionStatus(true));
+      this.connection.request('session/prompt', {
+        sessionId: this.id,
+        prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
+      }, { timeoutMs: null }).then(
+        (result) => this.finishTurn(turn.token, { stopReason: normalizeStopReason(result) }),
+        (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
+      );
+    });
+  }
+
+  private settleCompaction(compaction: AcpCompaction, outcome: AcpTurnOutcome): void {
+    clearTimeout(compaction.timer);
+    if ('error' in outcome || outcome.stopReason !== 'end_turn') {
+      this.pushCompactionEvent(this.compactionStatus(false));
+      compaction.reject(new Error(compaction.timedOut
+        ? 'The plugin engine did not finish compacting in time.'
+        : 'error' in outcome
+          ? outcome.error
+          : outcome.stopReason === 'cancelled'
+            ? 'Compaction was cancelled.'
+            : `The plugin engine stopped compacting (${outcome.stopReason}).`));
+      return;
+    }
+    const { tokensBefore, reportedUsed } = compaction;
+    // ACP defines `used` as the tokens now in context. A reading that did not go down is the
+    // summarizing request itself (agy 1.5.20 reports that request's size here), not the result,
+    // so the size after stays unknown until the agent reports its next turn.
+    const tokensAfter = tokensBefore !== undefined && reportedUsed !== undefined && reportedUsed < tokensBefore
+      ? reportedUsed
+      : undefined;
+    if (tokensAfter !== undefined) this.usage = { ...this.usage, contextTokens: tokensAfter };
+    this.pushCompactionEvent({
+      type: 'compact_boundary',
+      turnScope: 'background',
+      data: {
+        trigger: 'manual',
+        ...(tokensBefore !== undefined ? { preTokens: tokensBefore } : {}),
+        ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
+      },
+    });
+    this.pushCompactionEvent(this.compactionStatus(false));
+    compaction.resolve({
+      ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+      ...(tokensAfter !== undefined ? { estimatedTokensAfter: tokensAfter } : {}),
+    });
+  }
+
+  /** Background-scoped, so the host neither opens nor closes a product turn for it. */
+  private compactionStatus(running: boolean): AgentEvent {
+    const { contextTokens, contextWindow } = this.usage;
+    return {
+      type: 'status',
+      turnScope: 'background',
+      data: {
+        status: running ? COMPACTING_STATUS : 'Done',
+        isRunning: running,
+        ...(running ? { manualCompact: true } : {}),
+        // Only a usage the session knows: after a resume nothing is known until a turn reports it,
+        // and a window from the compaction itself comes without one (settleCompaction). The task
+        // keeps its saved usage instead of being set to zero.
+        ...(contextWindow > 0 && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
+      },
+    };
+  }
+
+  private pushCompactionEvent(event: AgentEvent): void {
+    if (!this.ended) this.queue.push(event);
+  }
+
   private rememberNonPlanMode(): void {
     const option = findModeOption(this.configOptions);
     if (!option || typeof option.currentValue !== 'string') return;
@@ -1458,13 +1668,19 @@ export class AcpSession {
         if (modeId) this.applyCurrentModeUpdate(modeId);
         return;
       }
-      case 'available_commands_update':
-        for (const name of normalizeAvailableCommandNames(update.availableCommands)) {
-          this.commandNames.add(name.toLowerCase());
-        }
+      case 'available_commands_update': {
+        const names = normalizeAvailableCommandNames(update.availableCommands).map((name) => name.toLowerCase());
+        for (const name of names) this.commandNames.add(name);
+        if (Array.isArray(update.availableCommands)) this.applyAgentCommands(names);
         return;
+      }
       default:
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
+        if (this.turn?.compaction) {
+          // The agent's own compaction turn is not a reply: none of it is shown or saved.
+          this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
+          return;
+        }
         this.emit(this.translator.handleUpdate(update));
         if (this.turn) {
           if (this.observeTurnSpeedUpdate(update)) {
@@ -1720,6 +1936,13 @@ export class AcpSession {
       finishNow,
     );
     this.turn = null;
+    if (turn.compaction) {
+      this.backgroundPermission = null;
+      this.settleCompaction(turn.compaction, outcome);
+      this.pump();
+      if (!this.turn) this.armOpenToolCap();
+      return;
+    }
     this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
@@ -1864,13 +2087,16 @@ export class AcpSession {
       }
     }
     const cost = asRecord(update.cost);
+    const compaction = this.turn?.compaction;
+    if (compaction) compaction.reportedUsed = used;
     this.usage = {
       ...this.usage,
-      contextTokens: used,
+      // A reading taken while compacting is judged when the compaction ends (settleCompaction).
+      contextTokens: compaction ? this.usage.contextTokens : used,
       contextWindow: size,
       ...(cost.currency === 'USD' && typeof cost.amount === 'number' ? { costUsd: cost.amount } : {}),
     };
-    if (this.turn) this.emitRunningStatus(now);
+    if (this.turn && !this.turn.compaction) this.emitRunningStatus(now);
   }
 
   private applyPermissionMode(mode: PermissionMode): void {
@@ -2045,7 +2271,8 @@ export class AcpSession {
   }
 
   private async decidePermission(params: AcpRecord, signal: AbortSignal): Promise<AcpPermissionOutcome> {
-    if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
+    // Compacting runs no tools on the user's behalf, so nothing is put to the user meanwhile.
+    if (signal.aborted || this.closing || this.turn?.cancelTimer || this.turn?.compaction) return { outcome: 'cancelled' };
     const options = normalizePermissionOptions(params.options);
     const reject = firstOfKind(options, ['reject_once']);
     const permission = this.turn ?? this.backgroundPermission;
@@ -2274,7 +2501,7 @@ export class AcpSession {
   }
 
   private async handleElicitation(params: AcpRecord, signal: AbortSignal): Promise<AcpElicitationResult> {
-    if (signal.aborted || this.closing || this.turn?.cancelTimer) return { action: 'cancel' };
+    if (signal.aborted || this.closing || this.turn?.cancelTimer || this.turn?.compaction) return { action: 'cancel' };
     const form = parseAcpElicitationForm(params);
     if (!form) {
       // Reject unsupported modes (e.g. `url`) or schemas with INVALID_PARAMS so the agent can fall back.
@@ -2602,7 +2829,16 @@ export class AcpSession {
   }
 
   private buildCapabilities(): Capabilities {
-    return buildAcpCapabilities({ ...this.initializeResult, steering: this.steeringOffered }, this.configOptions);
+    return buildAcpCapabilities({ ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands);
+  }
+
+  /** `available_commands_update` replaces the agent's command list; `/compact` decides manual compaction. */
+  private applyAgentCommands(names: readonly string[]): void {
+    const hadCompact = this.agentCommands.has(ACP_COMPACT_COMMAND);
+    this.agentCommands = new Set(names);
+    this.agentCommandsReported = true;
+    for (const wake of [...this.agentCommandWaiters]) wake();
+    if (hadCompact !== this.agentCommands.has(ACP_COMPACT_COMMAND)) this.refreshCapabilities();
   }
 
   private refreshCapabilities(): void {
