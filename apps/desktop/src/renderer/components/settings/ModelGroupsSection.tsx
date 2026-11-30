@@ -4,12 +4,12 @@
  * 产品规则见 docs/product-rules/model-groups.md。
  */
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ChevronDown, Plus, Sparkles, X } from 'lucide-react';
+import { Plus, Sparkles, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
-  ModelSelector, ModelSelectorContent, ModelSelectorPopover, ProviderMark, type ModelSelectorProps,
+  ModelSelector, ProviderMark, type ModelSelectorProps,
 } from '@/components/new-chat/ModelSelector';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -86,56 +86,41 @@ const RemoteBuddyModelsPage = lazy(() => import('./RemoteBuddyModelsPage').then(
 /** 路由列表里两种路由各自的小标题：与模型供应商页左栏的分组标题同一档字。 */
 const ROUTE_KIND_LABEL = 'px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]';
 
-function CandidateModelEditor({ candidate, names, devices, onSelect }: {
+function CandidateModelEditor({ candidate, devices, onSelect }: {
   candidate: ModelGroupCandidate & { agentKind: NonNullable<ModelSelectorProps['vendorKey']> };
-  names: ReturnType<ReturnType<typeof useModelGroupCandidateNames>>;
   devices: NonNullable<ModelSelectorProps['remoteAgent']>['devices'] | undefined;
   onSelect: NonNullable<ModelSelectorProps['onUnifiedSelect']>;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const agentDeviceId = candidate.agentDeviceId ?? null;
+  // 与「添加来源」同一种 36px 字段(model-selector-unified §1.1 两种按钮)：供应商标 · 模型 · 引擎标。
   return (
-    <ModelSelectorPopover
-      open={open}
-      onOpenChange={setOpen}
-      side="bottom"
-      trigger={(
-        <Button
-          variant="secondary"
-          size="md"
-          tone="quiet"
-          className="max-w-full justify-start"
-          aria-label={`${t('modelGroups.settings.editSource')}: ${names.modelName}`}
-          title={names.modelName}
-          data-setting-id={modelGroupsSettings.routes.id}
-        >
-          <ProviderMark providerId={candidate.providerId} name={names.provider?.name}
-            routing={names.provider?.routing} logoKind={names.provider?.logoKind} customIcon={names.provider?.customIcon}
-            colorClass="text-[var(--text-primary)]" withMargin={false} />
-          <span className="min-w-0 truncate">{names.modelName}</span>
-          <ChevronDown size={12} aria-hidden className="shrink-0" />
-        </Button>
-      )}
-    >
-      {open && (
-        <ModelSelectorContent
-          purpose="route-source"
-          remoteAgent={(devices || candidate.agentDeviceId)
-            ? { devices: devices ?? [], selectedDeviceId: candidate.agentDeviceId ?? null }
-            : undefined}
-          vendorKey={candidate.agentKind}
-          modelId={candidate.model}
-          currentProviderId={candidate.providerId}
-          effort=""
-          onModelChange={() => false}
-          onEffortChange={() => undefined}
-          configurationEnabled="harness"
-          unifiedSelectionPolicy="official"
-          onDismiss={() => setOpen(false)}
-          onUnifiedSelect={onSelect}
-        />
-      )}
-    </ModelSelectorPopover>
+    <div className="w-[280px] max-w-full">
+      <ModelSelector
+        purpose="route-source"
+        data-setting-id={modelGroupsSettings.routes.id}
+        remoteAgent={(devices || agentDeviceId)
+          ? { devices: devices ?? [], selectedDeviceId: agentDeviceId }
+          : undefined}
+        // 按钮上的模型名按来源所在的目录解析(另一台电脑或分享来的供应商)。
+        {...(agentDeviceId ? { deviceId: agentDeviceId } : {})}
+        agentDevice={agentDeviceId
+          ? { deviceId: agentDeviceId, name: devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null }
+          : null}
+        vendorKey={candidate.agentKind}
+        modelId={candidate.model}
+        currentProviderId={candidate.providerId}
+        effort=""
+        onModelChange={() => false}
+        onEffortChange={() => undefined}
+        configurationEnabled="harness"
+        unifiedSelectionPolicy="official"
+        triggerVariant="field"
+        popoverSide="bottom"
+        ariaContext={t('modelGroups.settings.editSource')}
+        onUnifiedSelect={onSelect}
+      />
+    </div>
   );
 }
 
@@ -620,7 +605,6 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                       }
                       title={candidate.agentKind === 'acp' ? names.modelName : <CandidateModelEditor
                         candidate={{ ...candidate, agentKind: candidate.agentKind }}
-                        names={names}
                         devices={routeDevices.devices}
                         onSelect={selectCandidate(key)}
                       />}

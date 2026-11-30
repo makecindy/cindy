@@ -6362,8 +6362,8 @@ export function ModelSelector({
   );
 }
 
-/** Shared popover for the picker, including settings rows that already have a display label. */
-export function ModelSelectorPopover({ open, onOpenChange, side, trigger, children }: {
+/** The picker's popover (one width rule for every entry, see UNIFIED_COMPACT_PANEL_WIDTH_CLASS). */
+function ModelSelectorPopover({ open, onOpenChange, side, trigger, children }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   side: ModelSelectorBaseProps['popoverSide'];
