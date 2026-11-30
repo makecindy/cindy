@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -86,6 +86,8 @@ export function useRemoteBotSync(): void {
   const dataOwner = getDataOwnerGeneration();
   const actorsKey = cloud.actors.map(actor => `${actor.externalId}:${actor.homeDeviceId ?? ''}`).join(',');
   const rosterHomes = JSON.stringify(cloud.enabled ? cloud.actors.map(actor => [actor.id, actor.homeDeviceId]) : []);
+  const homes = useRef(new Map<string, string | null>());
+  const refreshChangedHome = useRef<(deviceId: string) => void>(undefined);
   // Watch relay drops app-wide, so a chat opened right after waking still sees its window.
   useEffect(startDeviceLinkFirstConnectionWatch, []);
   useEffect(() => subscribeBotReadState(() => {
@@ -95,6 +97,32 @@ export function useRemoteBotSync(): void {
     revokedDevicesStore.subscribe,
     revokedDevicesStore.getSnapshot,
   );
+  useEffect(() => {
+    const previous = homes.current;
+    const next = new Map<string, string | null>(JSON.parse(rosterHomes));
+    homes.current = next;
+    if (!isAuthenticated || owner !== dataOwnerId || !isDataOwnerGenerationCurrent(dataOwner)) return;
+
+    const affected = new Set<string>();
+    let evidenceChanged = false;
+    for (const actorId of new Set([...previous.keys(), ...next.keys()])) {
+      const oldHome = previous.get(actorId);
+      const newHome = next.get(actorId);
+      if (oldHome === newHome) continue;
+      if (newHome) affected.add(newHome);
+      if (!oldHome) continue;
+      affected.add(oldHome);
+      const evidence = absentCompanionActors.get(oldHome);
+      if (!evidence?.has(actorId)) continue;
+      const remaining = new Set(evidence);
+      remaining.delete(actorId);
+      if (remaining.size) absentCompanionActors.set(oldHome, remaining);
+      else absentCompanionActors.delete(oldHome);
+      evidenceChanged = true;
+    }
+    if (evidenceChanged) publish(snapshot);
+    for (const deviceId of affected) refreshChangedHome.current?.(deviceId);
+  }, [rosterHomes, isAuthenticated, dataOwnerId, dataOwner]);
   useEffect(() => {
     const nextOwner = isAuthenticated ? (dataOwnerId ?? null) : null;
     if (owner !== nextOwner) {
@@ -145,11 +173,8 @@ export function useRemoteBotSync(): void {
       (d) => !d.isSelf && d.controlEnabled && d.remoteControlEnabled && !revoked.has(d.deviceId),
     );
     const byId = new Map(hosts.map((d) => [d.deviceId, d]));
-    const homes = new Map<string, string | null>(JSON.parse(rosterHomes));
-    for (const [deviceId, actors] of absentCompanionActors) {
-      const stillHere = byId.get(deviceId)?.online ? [...actors].filter(id => homes.get(id) === deviceId) : [];
-      if (stillHere.length) absentCompanionActors.set(deviceId, new Set(stillHere));
-      else absentCompanionActors.delete(deviceId);
+    for (const deviceId of absentCompanionActors.keys()) {
+      if (!byId.get(deviceId)?.online) absentCompanionActors.delete(deviceId);
     }
     publish(
       snapshot
@@ -205,7 +230,7 @@ export function useRemoteBotSync(): void {
           // Reading on the phone or the home computer counts here too; newest position wins.
           readAt: Math.max(snapshot.find((old) => old.deviceId === deviceId && old.id === bot.id)?.readAt ?? bot.lastReplyAt ?? 0, bot.hostReadAt ?? 0),
         }));
-        const absent = parseRosterAbsence(result, ROSTER_LIMIT).filter(id => homes.get(id) === deviceId);
+        const absent = parseRosterAbsence(result, ROSTER_LIMIT).filter(id => homes.current.get(id) === deviceId);
         if (absent.length) absentCompanionActors.set(deviceId, new Set(absent));
         else absentCompanionActors.delete(deviceId);
         for (const bot of bots) {
@@ -325,6 +350,19 @@ export function useRemoteBotSync(): void {
       await refresh(deviceId);
     };
     retryRoster = retryHost;
+    const queueRefresh = (deviceId: string) => {
+      if (timers.has(deviceId)) return;
+      timers.set(deviceId, setTimeout(() => {
+        timers.delete(deviceId);
+        void refresh(deviceId, taskRefreshes.has(deviceId));
+      }, 500));
+    };
+    refreshChangedHome.current = deviceId => {
+      if (!byId.get(deviceId)?.online || !relayAvailable || !current()) return;
+      // An outstanding reply from before the move cannot confirm absence after it.
+      generations.set(deviceId, (generations.get(deviceId) ?? 0) + 1);
+      queueRefresh(deviceId);
+    };
     const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
       if (
         !current() ||
@@ -338,15 +376,7 @@ export function useRemoteBotSync(): void {
         delegationPushes.set(push.deviceId, (delegationPushes.get(push.deviceId) ?? 0) + 1);
         legacyDelegationHosts.add(push.deviceId);
       }
-      if (timers.has(push.deviceId)) return;
-      timers.set(
-        push.deviceId,
-        setTimeout(() => {
-          timers.delete(push.deviceId);
-          const refreshTasks = taskRefreshes.has(push.deviceId);
-          void refresh(push.deviceId, refreshTasks);
-        }, 500),
-      );
+      queueRefresh(push.deviceId);
     });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged((state) => {
       if (!current()) return;
@@ -379,13 +409,14 @@ export function useRemoteBotSync(): void {
     });
     return () => {
       disposed = true;
+      refreshChangedHome.current = undefined;
       if (retryRoster === retryHost) retryRoster = undefined;
       offPush();
       offStatus();
       timers.forEach(clearTimeout);
       restoredCheckTimers.forEach(clearTimeout);
     };
-  }, [dataOwnerId, isAuthenticated, devices, revoked, dataOwner, rosterHomes]);
+  }, [dataOwnerId, isAuthenticated, devices, revoked, dataOwner]);
   useEffect(() => {
     const api = companionCloudApi();
     const requestOwner = isAuthenticated ? dataOwnerId : null;
