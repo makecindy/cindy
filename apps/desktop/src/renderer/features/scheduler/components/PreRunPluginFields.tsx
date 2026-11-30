@@ -103,7 +103,7 @@ export function PreRunPluginFields({
             label={t('scheduler.editor.preRunPlugin.onFailureLabel')}
             value={onFailure}
             options={failureOptions}
-            onValueChange={(value) => onFailureChange(value as GhostControlPointFailureActionOf<PreRunPoint>)}
+            onValueChange={(value) => onFailureChange(value as GhostControlPointFailureAction)}
           />
         </div>
       </div>
