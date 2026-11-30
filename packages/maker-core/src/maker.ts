@@ -523,6 +523,53 @@ function isUnfinishedRemoteTurnEvent(evt: AgentEvent): boolean {
     && /\[REMOTE_AGENT_(EXPIRED|DEVICE_UNREACHABLE|NOT_FOUND|UNAVAILABLE)\]/.test(message);
 }
 
+type AgentSkillScanEntry = { generation: number; load: Promise<ListAgentSkillsResult> };
+type AgentSkillScanState = { generation: number; cache: Map<string, AgentSkillScanEntry> };
+// Keyed by the Maker instance so a host-only Maker stub that borrows listAgentSkills
+// still gets the same cache semantics (and each owner's cache dies with its Maker).
+const agentSkillScanStates = new WeakMap<object, AgentSkillScanState>();
+function agentSkillScanStateFor(owner: object): AgentSkillScanState {
+  let state = agentSkillScanStates.get(owner);
+  if (!state) {
+    state = { generation: 0, cache: new Map() };
+    agentSkillScanStates.set(owner, state);
+  }
+  return state;
+}
+function loadAgentSkillFacts(
+  owner: object,
+  key: string,
+  scan: () => Promise<ListAgentSkillsResult>,
+): Promise<ListAgentSkillsResult> {
+  const state = agentSkillScanStateFor(owner);
+  const cached = state.cache.get(key);
+  if (cached && cached.generation === state.generation) return cached.load;
+  const entry: AgentSkillScanEntry = {
+    generation: state.generation,
+    // A rejected or partially failed scan (errors) must not be cached; the next open retries.
+    load: scan()
+      .then((result) => {
+        if (result.errors && result.errors.length > 0) dropAgentSkillScanEntry(owner, key, entry);
+        return result;
+      })
+      .catch((error: unknown) => {
+        dropAgentSkillScanEntry(owner, key, entry);
+        throw error;
+      }),
+  };
+  state.cache.set(key, entry);
+  if (state.cache.size > 8) {
+    state.cache.delete(state.cache.keys().next().value as string);
+  }
+  return entry.load;
+}
+
+/** Drop `key` only while it still maps to `entry`'s very own request; a newer flight must survive. */
+function dropAgentSkillScanEntry(owner: object, key: string, entry: AgentSkillScanEntry): void {
+  const state = agentSkillScanStateFor(owner);
+  if (state.cache.get(key) === entry) state.cache.delete(key);
+}
+
 export class Maker {
   protected readonly agents: Partial<Record<EngineKind, BaseAgent>>;
   protected readonly storage: SessionStorage;
@@ -1813,48 +1860,11 @@ export class Maker {
     return this.requireAgent(agentKind).listAgentCommands();
   }
 
-  /** Facts generation, bumped by the host after skill/plugin installs, removals or owner switches. */
-  private agentSkillScanGeneration = 0;
-  private agentSkillScanCache = new Map<string, { generation: number; load: Promise<ListAgentSkillsResult> }>();
-
   /** Drop every cached skill/plugin scan; call after installs, removals or owner switches. */
   invalidateAgentSkillFacts(): void {
-    this.agentSkillScanGeneration += 1;
-    this.agentSkillScanCache.clear();
-  }
-
-  private loadAgentSkillFacts(
-    key: string,
-    scan: () => Promise<ListAgentSkillsResult>,
-  ): Promise<ListAgentSkillsResult> {
-    const cached = this.agentSkillScanCache.get(key);
-    if (cached && cached.generation === this.agentSkillScanGeneration) return cached.load;
-    const entry: { generation: number; load: Promise<ListAgentSkillsResult> } = {
-      generation: this.agentSkillScanGeneration,
-      // A rejected or partially failed scan (errors) must not be cached; the next open retries.
-      load: scan()
-        .then((result) => {
-          if (result.errors && result.errors.length > 0) this.dropAgentSkillScanEntry(key, entry);
-          return result;
-        })
-        .catch((error: unknown) => {
-          this.dropAgentSkillScanEntry(key, entry);
-          throw error;
-        }),
-    };
-    this.agentSkillScanCache.set(key, entry);
-    if (this.agentSkillScanCache.size > 8) {
-      this.agentSkillScanCache.delete(this.agentSkillScanCache.keys().next().value as string);
-    }
-    return entry.load;
-  }
-
-  /** Drop `key` only while it still maps to `entry`'s very own request; a newer flight must survive. */
-  private dropAgentSkillScanEntry(
-    key: string,
-    entry: { generation: number; load: Promise<ListAgentSkillsResult> },
-  ): void {
-    if (this.agentSkillScanCache.get(key) === entry) this.agentSkillScanCache.delete(key);
+    const state = agentSkillScanStateFor(this);
+    state.generation += 1;
+    state.cache.clear();
   }
 
   /**
@@ -1897,8 +1907,8 @@ export class Maker {
       ...agentOpts,
       includeManagedPiPackages,
     });
-    if (agentOpts.forceReload) this.agentSkillScanCache.delete(scanKey);
-    const result = await filter(await this.loadAgentSkillFacts(scanKey, scan));
+    if (agentOpts.forceReload) agentSkillScanStateFor(this).cache.delete(scanKey);
+    const result = await filter(await loadAgentSkillFacts(this, scanKey, scan));
     if (agentKind !== 'pi' || !sessionId) return result;
     if (
       session?.agentKind !== 'pi'
