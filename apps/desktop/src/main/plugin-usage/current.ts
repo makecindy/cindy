@@ -9,7 +9,7 @@ import { createLogger } from '../logger.js';
 import { PluginUsageService } from './service.js';
 import { createPluginUsageReporting } from './reporting.js';
 import { onAuthStateChange } from '../authManager.js';
-import { onAnalyticsDisabled } from '../analytics-settings-store.js';
+import { onAnalyticsPermissionChange } from '../analyticsSettingsService.js';
 
 const log = createLogger('plugin-usage');
 let current: { epoch: number; ownerKey: string; service: PluginUsageService } | null = null;
@@ -32,7 +32,9 @@ export function currentPluginUsageService(): PluginUsageService | null {
   if (current) void current.service.close();
   // Owner service creation runs after auth and settings modules initialize.
   if (!reportingListenersRegistered) {
-    onAnalyticsDisabled(() => current?.service.invalidateReporting());
+    onAnalyticsPermissionChange(allowed => {
+      if (!allowed) current?.service.invalidateReporting();
+    });
     onAuthStateChange(() => { current?.service.captureReporting(); });
     reportingListenersRegistered = true;
   }
