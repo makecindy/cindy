@@ -3,7 +3,11 @@ import { createHash } from 'node:crypto';
 import type { Effort, ProviderModelRecord } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, nativeBridgeApiKey, NATIVE_BRIDGE_SESSION_HEADER } from './pi-provider-transport.js';
-import { createResponsesHandler, type ResponsesBridgeHandler } from '@cindy/anthropic-responses-bridge';
+import {
+  createResponsesHandler,
+  LocalUnsupportedFeatureError,
+  type ResponsesBridgeHandler,
+} from '@cindy/anthropic-responses-bridge';
 import {
   type ChatBridgeCapabilities,
   ChatSseTranslator,
@@ -93,11 +97,10 @@ export function createClaudeProviderBridge(options: {
       } });
     } catch (error) {
       if (!isUnsupportedResponsesFeatureError(error)) throw error;
-      // The Messages handler uses this response body as the Anthropic error message.
       const message = error.feature === "input content part 'input_image'"
         ? 'This model connection does not accept images. Remove the image or select a model connection that supports image input.'
         : error.message;
-      return new Response(message, { status: 400 });
+      throw new LocalUnsupportedFeatureError(error.feature, message);
     }
     const send = (request: typeof translated.request): Promise<Response> => options.fetchImpl(options.url, {
       ...init,

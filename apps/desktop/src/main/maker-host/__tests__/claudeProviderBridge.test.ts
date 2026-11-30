@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
+import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { PROVIDER_MODEL_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { invocationModelRecord, NATIVE_BRIDGE_SESSION_HEADER } from '../pi-provider-transport.js';
 import { claudeProviderReasoningNamespace, createClaudeProviderBridge } from '../claude-provider-bridge.js';
@@ -63,9 +64,11 @@ describe('Claude Code custom provider translation', () => {
     const rejected = await runBridge('openai-chat', true, '', disconnected, { capabilities: {} });
     expect(rejected.status).toBe(400);
     expect(JSON.parse(rejected.body)).toMatchObject({ type: 'error', error: {
-      type: 'invalid_request_error', message: expect.stringMatching(/remove the image/i),
+      type: 'invalid_request_error', code: 'unsupported_feature', feature: "input content part 'input_image'",
+      message: expect.stringMatching(/remove the image/i),
     } });
     expect(requests).toBe(0);
+    expect(isUnsupportedResponsesImageErrorPayload(rejected.body)).toBe(true);
     const failed = await runBridge('openai-chat', true, '', disconnected);
     expect(failed.status).toBe(502);
     expect(JSON.parse(failed.body).error.type).toBe('api_error');

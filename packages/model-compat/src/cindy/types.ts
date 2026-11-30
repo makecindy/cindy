@@ -405,8 +405,10 @@ function isUnsupportedResponsesImageErrorObject(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const error = (value as Record<string, unknown>).error;
   if (typeof error !== 'object' || error === null || Array.isArray(error)) return false;
-  const { code, message } = error as Record<string, unknown>;
+  const { code, message, type, feature: reportedFeature } = error as Record<string, unknown>;
   if (code !== 'unsupported_feature' || typeof message !== 'string') return false;
+  if ((value as Record<string, unknown>).type === 'error' && type === 'invalid_request_error'
+    && typeof reportedFeature === 'string') return isUnsupportedResponsesImageFeature(reportedFeature);
   const feature = unsupportedResponsesFeatureFromMessage(message);
   return feature !== null && isUnsupportedResponsesImageFeature(feature);
 }
