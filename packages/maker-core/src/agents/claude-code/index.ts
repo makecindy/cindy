@@ -1895,6 +1895,19 @@ export class ClaudeCodeAgent extends BaseAgent {
     let memoryFlushController: MemoryFlushController | null = null;
     let mutableModel = opts.model;
     let mutableProviderId = opts.providerId ?? null;
+    let midConversationSystemProviderId = opts.providerId;
+    const modelCapabilitiesKey = 'CLAUDE_CODE_MODEL_CAPABILITIES';
+    let appliedMidConversationSystemFallback: string | undefined;
+    const midConversationSystemFallbackFor = async (wireModel: string, providerId?: string | null) => {
+      // Claude strips its long-context suffix before looking up capabilities.
+      const selector = wireModel.replace(/\[1m\]$/, '');
+      // Do not interpret model IDs containing selector syntax as CLI patterns.
+      if (opts.remoteHostId || hosted?.guest || nativeCliAuth || reviewMode ||
+        env[modelCapabilitiesKey] !== undefined || !/^[a-z\d._:/@-]+$/i.test(selector)) return;
+      if (await this.deps.runtimeConfig.needsClaudeMidConversationSystemFallback?.({
+        sessionId: opts.sessionId, providerId, wireModel,
+      })) return `${selector}=-mid_conv_system`;
+    };
     const getAutoCompactThresholdPct = (
       model = mutableModel,
       provider = mutableProviderId,
@@ -3916,6 +3929,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (override) throw new Error(workspaceSettingsOverrideMessage(override));
       }
       const currentSdkModel = sdkModelFor(mutableModel);
+      const spawnMidConversationSystemProviderId = midConversationSystemProviderId;
       const workingWindow = resolveModelContextWindow(mutableModel);
       appliedContextWindow = workingWindow;
       applyClaudeContextWindow(env, workingWindow, getAutoCompactThresholdPct());
@@ -4674,6 +4688,14 @@ export class ClaudeCodeAgent extends BaseAgent {
           ? []
           : hosted ? ['project', 'local'] : ['user', 'project', 'local'];
       const localQueryTokenRef: { version: string | null } = { version: null };
+      // A child-only default. Claude still applies env from its own settings,
+      // and the task's original env stays clean for later query rebuilds.
+      appliedMidConversationSystemFallback = await midConversationSystemFallbackFor(
+        currentSdkModel, spawnMidConversationSystemProviderId,
+      );
+      const localQueryEnv = appliedMidConversationSystemFallback
+        ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
+        : env;
       const createLocalQueryArgs = (): Parameters<typeof sdkQuery>[0] => ({
         prompt: (requestedHostSkips.length ? selectedInput() : inputQueue) as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -4735,7 +4757,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           enableFileCheckpointing: enableFileCheckpointing && !hosted,
           ...(finalResumeAt ? { resumeSessionAt: finalResumeAt } : {}),
           ...(finalFork ? { forkSession: true } : {}),
-          env,
+          env: localQueryEnv,
           ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {
@@ -7315,7 +7337,10 @@ export class ClaudeCodeAgent extends BaseAgent {
                 : {}),
               permissionMode: snapSdkPermissionMode,
             });
-            if (resolveMaxOutputTokens(mutableModel) === appliedMaxOutputTokens || sendOpts?.signal?.aborted || closed) break;
+            if (sendOpts?.signal?.aborted || closed) break;
+            if (resolveMaxOutputTokens(mutableModel) === appliedMaxOutputTokens
+              && await midConversationSystemFallbackFor(sdkModelFor(mutableModel), midConversationSystemProviderId)
+                === appliedMidConversationSystemFallback) break;
             // Native MCP selection can still await after spawn. A setter in
             // that window must rebuild before this send reaches the old env.
             rewindTransitionQueries.add(q);
@@ -8177,7 +8202,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       // buildQuery 重建时读的就是 mutableModel / mutableEffort / mutableFastMode /
       // effectiveSdkPermissionMode() 的最新值, 新设置会自然带上。
 
-      requiresModelSwitchRebuild: (model, target) => {
+      requiresModelSwitchRebuild: async (model, target) => {
         const provider = target?.providerId !== undefined ? target.providerId : mutableProviderId;
         const window = resolveModelContextWindow(model, provider);
         const expected: Record<string, string> = {};
@@ -8186,7 +8211,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         const liveEnv = opts.remoteHostId ? remoteEnv : env;
         return expected.CLAUDE_CODE_AUTO_COMPACT_WINDOW !== liveEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW
           || expected.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE !== liveEnv?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-          || resolveMaxOutputTokens(model, provider) !== appliedMaxOutputTokens;
+          || resolveMaxOutputTokens(model, provider) !== appliedMaxOutputTokens
+          || (await midConversationSystemFallbackFor(
+            sdkModelFor(model), target?.providerId !== undefined ? target.providerId : midConversationSystemProviderId,
+          )) !== appliedMidConversationSystemFallback;
       },
 
       async setModel(
@@ -8336,6 +8364,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (setModelOpts?.effort) mutableEffort = setModelOpts.effort;
         const usedNativeAutoReview = usesNativeClaudeAutoReview();
         mutableProviderId = targetProviderId ?? null;
+        if (setModelOpts?.providerId !== undefined) midConversationSystemProviderId = setModelOpts.providerId;
         mutableAutoReviewCredentialMode = resolveEffectiveCredentialModeFromAuthSource(
           resolveAgentCredentialMode({
             agentKind: 'claude-code',
