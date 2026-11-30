@@ -708,7 +708,7 @@ describe('LibraryVault', () => {
         if (args[0] === target && calls.at(-1) === 'rename') {
           calls.push('verify');
           if (outcome === 'identity mismatch') {
-            return Object.assign(stats, { ino: Number(stats.ino) + 1 });
+            return Object.assign(stats, { ino: Number(stats.ino) === 1 ? 2 : 1 });
           }
         }
         return stats;
