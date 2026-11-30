@@ -198,7 +198,7 @@ export interface DeviceLinkIpcDeps {
   /** Last verified control availability for a retained target; unknown stays permissive. */
   isPeerControlAvailable?(deviceId: string): boolean;
   /** Current presence authority, separate from the UI display projection. */
-  getPeerControlState?(deviceId: string): { online?: boolean; available?: boolean; disabled: boolean };
+  getPeerControlState?(deviceId: string): { online?: boolean; available?: boolean; disabled: boolean; remoteDesktopEnabled?: boolean };
   /** Whether a presence delta is newer than this directory request. */
   isPresenceFreshAfterRequest?(deviceId: string, requestEpoch: number): boolean;
   getState(): DeviceLinkState;
@@ -727,7 +727,18 @@ export function handleListDevices(
           if (presenceFresh) {
             const online = current?.online === true || (current?.online !== false && retained);
             const available = current?.available === true && current.disabled !== true && nonMobile;
-            return { ...device, online, remoteControlEnabled: available };
+            const { remoteDesktopEnabled: deviceDesktopEnabled, ...deviceRest } = device;
+            const remoteDesktopEnabled = !available
+              ? undefined
+              : typeof current?.remoteDesktopEnabled === 'boolean'
+                ? current.remoteDesktopEnabled
+                : deviceDesktopEnabled;
+            return {
+              ...deviceRest,
+              online,
+              remoteControlEnabled: available,
+              ...(typeof remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled } : {}),
+            };
           }
           if (evidence) {
             if (!evidence.online) {
