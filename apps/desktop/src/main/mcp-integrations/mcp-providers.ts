@@ -1504,6 +1504,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             : { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
         });
       },
+      sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
       // 目标在另一台电脑(deviceId::sessionId):交给那台电脑按它本机的同一条通路投递。
       ...(remoteSessionHandoff
         ? {
