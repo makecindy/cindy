@@ -3,6 +3,7 @@ import type { AskQuestion } from '@cindy/maker-shared/interaction';
 export interface AskUserDraft {
   answers: Record<string, string>;
   skippedKeys?: string[];
+  confirmedKeys?: string[];
   currentIndex: number;
   customInput: string;
   /** 保存草稿时的问题内容;同一 requestId 的问题变了,旧草稿不再恢复。 */

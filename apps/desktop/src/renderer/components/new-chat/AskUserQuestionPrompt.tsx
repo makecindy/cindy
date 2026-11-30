@@ -304,6 +304,9 @@ function AskUserQuestionForm({
   const [skippedKeys, setSkippedKeys] = useState<Set<string>>(() =>
     new Set(draft && draft.requestId === requestId ? draft.skippedKeys ?? [] : []),
   );
+  const [confirmedKeys, setConfirmedKeys] = useState<Set<string>>(() =>
+    new Set(draft && draft.requestId === requestId ? draft.confirmedKeys ?? [] : []),
+  );
   // Multi-select: set of selected labels for current question
   const [selectedLabels, setSelectedLabels] = useState<Set<string>>(() => new Set(draft?.selectedLabels ?? []));
   // Custom input
@@ -354,6 +357,7 @@ function AskUserQuestionForm({
     currentIndex,
     answers,
     ...(skippedKeys.size > 0 ? { skippedKeys: [...skippedKeys] } : {}),
+    ...(confirmedKeys.size > 0 ? { confirmedKeys: [...confirmedKeys] } : {}),
     customInput,
     showCustomInput,
     selectedLabels: [...selectedLabels],
@@ -520,7 +524,7 @@ function AskUserQuestionForm({
   // Save the unfinished field as well as completed answers across unmounts.
   useEffect(() => {
     onDraftChange(draftRef.current);
-  }, [requestId, currentIndex, answers, skippedKeys, customInput, selectedLabels, showCustomInput, attachedImages, onDraftChange]);
+  }, [requestId, currentIndex, answers, skippedKeys, confirmedKeys, customInput, selectedLabels, showCustomInput, attachedImages, onDraftChange]);
 
   const emitAnswer = useCallback(
     (
@@ -543,13 +547,13 @@ function AskUserQuestionForm({
   );
 
   const findNextUnaddressedIndex = useCallback(
-    (fromIdx: number, answersSnapshot: Record<string, string>, skippedSnapshot: ReadonlySet<string>): number => {
+    (fromIdx: number, confirmedSnapshot: ReadonlySet<string>, skippedSnapshot: ReadonlySet<string>): number => {
       if (totalQuestions <= 1) return -1;
       const isAddressed = (idx: number) => {
         const q = questions[idx];
         if (!q) return true;
         const k = answerKey(q);
-        return skippedSnapshot.has(k) || Object.prototype.hasOwnProperty.call(answersSnapshot, k);
+        return skippedSnapshot.has(k) || confirmedSnapshot.has(k);
       };
       for (let i = fromIdx + 1; i < totalQuestions; i += 1) {
         if (!isAddressed(i)) return i;
@@ -565,9 +569,10 @@ function AskUserQuestionForm({
   // Whether submitting the current question finishes the entire batch (no other unanswered questions remain).
   const isCompletingBatch = useMemo(() => {
     if (totalQuestions <= 1) return true;
-    const simulated = currentQ ? { ...answers, [answerKey(currentQ)]: answers[answerKey(currentQ)] ?? '__pending__' } : answers;
-    return findNextUnaddressedIndex(currentIndex, simulated, skippedKeys) === -1;
-  }, [answers, currentIndex, currentQ, findNextUnaddressedIndex, skippedKeys, totalQuestions]);
+    const addressed = new Set(confirmedKeys);
+    if (currentQ) addressed.add(answerKey(currentQ));
+    return findNextUnaddressedIndex(currentIndex, addressed, skippedKeys) === -1;
+  }, [answers, confirmedKeys, currentIndex, currentQ, findNextUnaddressedIndex, skippedKeys, totalQuestions]);
 
   // ── Snapshot current buttons before animation starts ──
   const snapshotButtons = useCallback(() => {
@@ -675,10 +680,13 @@ function AskUserQuestionForm({
       const nextSkipped = new Set(skippedKeys);
       if (isExplicitSkip || (answer === '' && !hasImages)) nextSkipped.add(key);
       else nextSkipped.delete(key);
+      const nextConfirmed = new Set(confirmedKeys);
+      nextConfirmed.add(key);
       setAnswers(updated);
       setSkippedKeys(nextSkipped);
+      setConfirmedKeys(nextConfirmed);
 
-      const nextUnaddressed = findNextUnaddressedIndex(currentIndex, updated, nextSkipped);
+      const nextUnaddressed = findNextUnaddressedIndex(currentIndex, nextConfirmed, nextSkipped);
       const nextIdx = nextUnaddressed >= 0
         ? nextUnaddressed
         : currentIndex < totalQuestions - 1 && !isCompletingBatch
@@ -709,6 +717,7 @@ function AskUserQuestionForm({
     [
       answers,
       skippedKeys,
+      confirmedKeys,
       currentIndex,
       currentQ,
       imageAttachmentsEnabled,

@@ -24444,7 +24444,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const questionSession = maker.getSession(pendingQuestion.sessionId);
         if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, normalizedDecision as InteractionDecision)) return { accepted: false };
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
-        if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, normalizedDecision]);
+        if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
       }
       if (resolvePendingInteraction(requestId, normalizedDecision as InteractionDecision)) {
         return { accepted: true };

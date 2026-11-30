@@ -3609,9 +3609,13 @@ export function MessageStream({
     () => buildAskUserFollowUpIndex(displayMessages, pendingQueueClientIds),
     [displayMessages, pendingQueueClientIds],
   );
-  const askUserContextMessages = useMemo(
-    () => toAskQuestionContextMessages(displayMessages),
+  const hasAskUserContext = useMemo(
+    () => displayMessages.some((message) => message.role === 'ask_user'),
     [displayMessages],
+  );
+  const askUserContextMessages = useMemo(
+    () => hasAskUserContext ? toAskQuestionContextMessages(displayMessages) : [],
+    [displayMessages, hasAskUserContext],
   );
   // Text keeps flowing through visibleMessages. Only metadata consumers reuse this snapshot.
   const metadataProjection = useMemo(createMessageMetadataProjection, [sessionId]);

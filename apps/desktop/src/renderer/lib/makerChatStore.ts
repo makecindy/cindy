@@ -1032,6 +1032,7 @@ export interface AskUserDraft {
   currentIndex: number;
   answers: Record<string, string>;
   skippedKeys?: string[];
+  confirmedKeys?: string[];
   started?: boolean;
   customInput?: string;
   selectedLabels?: string[];

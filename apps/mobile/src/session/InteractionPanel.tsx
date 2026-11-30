@@ -1251,12 +1251,16 @@ function AskUserQuestionForm({
   const [answers, setAnswers] = useState<Record<string, string>>(() => initialDraft?.answers ?? {});
   const [skippedKeys, setSkippedKeys] = useState<Set<string>>(() => new Set(initialDraft?.skippedKeys ?? []));
   const [confirmedKeys, setConfirmedKeys] = useState<Set<string>>(() => {
+    if (initialDraft?.confirmedKeys) return new Set(initialDraft.confirmedKeys);
+    // Drafts written before confirmedKeys existed may contain answers that were
+    // already submitted. Preserve that legacy behavior while new drafts keep
+    // confirmation separate from editable answers.
     const seeded = new Set<string>();
     const draftIdx = Math.min(initialDraft?.currentIndex ?? 0, Math.max(0, questions.length - 1));
     questions.forEach((q, idx) => {
       if (idx === draftIdx) return;
-      const k = answerKey(q);
-      if ((initialDraft?.answers?.[k] ?? '').trim().length > 0) seeded.add(k);
+      const key = answerKey(q);
+      if ((initialDraft?.answers?.[key] ?? '').trim().length > 0) seeded.add(key);
     });
     return seeded;
   });
@@ -1369,6 +1373,7 @@ function AskUserQuestionForm({
       selectedLabels: [...selectedLabels],
       showCustomInput,
       skippedKeys: [...skippedKeys],
+      confirmedKeys: [...confirmedKeys],
     });
   }, [answers, currentIndex, customInput, requestId, selectedLabels, showCustomInput, skippedKeys]);
 
@@ -1504,6 +1509,7 @@ function AskUserQuestionForm({
         selectedLabels: [...finalSelection.selectedLabels],
         showCustomInput: finalSelection.showCustomInput,
         skippedKeys: [...nextSkipped],
+        confirmedKeys: [...nextConfirmed],
       });
       onDecision(
         buildAskUserQuestionDecision(
@@ -1512,6 +1518,16 @@ function AskUserQuestionForm({
         ),
       );
     } else {
+      const nextQuestion = questions[nextIndex];
+      if (nextQuestion) {
+        const nextSelection = selectionFromAnswer(
+          { ...nextQuestion, options: askQuestionOptions(nextQuestion) },
+          nextAnswers[answerKey(nextQuestion)],
+        );
+        setSelectedLabels(nextSelection.selectedLabels);
+        setCustomInput(nextSelection.customInput);
+        setShowCustomInput(nextSelection.showCustomInput);
+      }
       setCurrentIndex(nextIndex);
     }
   };
@@ -3066,6 +3082,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sourceJumpText: {
     color: colors.textSecondary,
     fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium,
   },
   optionRow: {

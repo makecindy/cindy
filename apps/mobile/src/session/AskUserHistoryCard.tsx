@@ -492,7 +492,7 @@ const makeStyles = (colors: ThemeColors) =>
       color: colors.textTertiary,
       fontSize: typeScale.caption,
       lineHeight: lineHeight.bodySmall,
-      fontWeight: fontWeight.medium,
+      fontWeight: fontWeight.regular,
       width: 14,
     },
     answeredPrefix: {
@@ -616,6 +616,7 @@ const makeStyles = (colors: ThemeColors) =>
     secondaryBtnText: {
       color: colors.textPrimary,
       fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
       fontWeight: fontWeight.medium,
     },
     primaryBtn: {
@@ -631,6 +632,7 @@ const makeStyles = (colors: ThemeColors) =>
     primaryBtnText: {
       color: colors.ctaText,
       fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
       fontWeight: fontWeight.medium,
     },
     primaryBtnTextDisabled: {
@@ -648,6 +650,7 @@ const makeStyles = (colors: ThemeColors) =>
     jumpPillText: {
       color: colors.textSecondary,
       fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
       fontWeight: fontWeight.medium,
     },
     followUpToggleQuiet: {
@@ -660,6 +663,7 @@ const makeStyles = (colors: ThemeColors) =>
     followUpToggleQuietText: {
       color: colors.textSecondary,
       fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
       fontWeight: fontWeight.medium,
     },
     pressed: { opacity: 0.75 },

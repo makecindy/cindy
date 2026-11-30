@@ -1688,17 +1688,19 @@ export function buildAskUserFollowUpIndex(
   pendingClientIds: readonly (string | null | undefined)[] = [],
 ): Map<string, AskUserFollowUpEntry> {
   const index = new Map<string, AskUserFollowUpEntry>();
-  for (const pendingId of pendingClientIds) {
-    const reqId = parseAskUserFollowUpClientId(pendingId);
-    if (reqId && typeof pendingId === 'string') {
-      index.set(reqId, { status: 'sending', clientId: pendingId });
-    }
-  }
   for (const msg of messages) {
     if (msg.role && msg.role !== 'user') continue;
     const reqId = parseAskUserFollowUpClientId(msg.clientId);
     if (reqId && typeof msg.clientId === 'string') {
       index.set(reqId, { status: 'sent', clientId: msg.clientId });
+    }
+  }
+  // A newly queued follow-up is more recent than an already persisted one.
+  // Keep its sending state visible until it receives a persisted message.
+  for (const pendingId of pendingClientIds) {
+    const reqId = parseAskUserFollowUpClientId(pendingId);
+    if (reqId && typeof pendingId === 'string') {
+      index.set(reqId, { status: 'sending', clientId: pendingId });
     }
   }
   return index;

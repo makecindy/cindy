@@ -72,9 +72,13 @@ export function createPiIdleReleaseClose(
   maker: Pick<Maker, 'closeSessionIfCurrent'>,
   withCloseSuppressed: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>,
 ): (session: PiIdleReleaseSession) => Promise<boolean> {
-  return (session) => withCloseSuppressed(session.id, async () =>
-    await maker.closeSessionIfCurrent(session as Session, 'runtime-refresh', { onlyIfIdle: true }) === 'closed',
-  );
+  return (session) => withCloseSuppressed(session.id, async () => {
+    const hasInFlightAnswer = session
+      .manageAsyncUserQuestions({ action: 'list' })
+      .questions?.some((q) => q.status === 'answer_in_flight');
+    if (hasInFlightAnswer) return false;
+    return await maker.closeSessionIfCurrent(session as Session, 'runtime-refresh', { onlyIfIdle: true }) === 'closed';
+  });
 }
 
 /** The candidate scan and the lock-protected recheck, against the database the caller reads now. */
@@ -186,6 +190,9 @@ export function createPiIdleReleaseWatcher(
             // 用锁内的最新活动时间复核阈值，避免把刚用过的会话提前回收。
             const idleSinceMs = await deps.readIdleSinceMs(candidate.id);
             if (idleSinceMs === null) return;
+            if (
+              session.manageAsyncUserQuestions({ action: 'list' }).questions?.some((q) => q.status === 'answer_in_flight')
+            ) return;
             if (deps.now() - idleSinceMs < effectiveThresholdMin * 60_000) return;
 
             // 同步复查 + 关闭预约：并发发送要么先赢，要么看到 closePromise 被拒。
