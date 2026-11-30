@@ -997,6 +997,23 @@ describe('TeammatesSection rows', () => {
     expect(logged()).toHaveLength(2);
   });
 
+  // 同一个 id 的伙伴可能在两台电脑上各占一行（远程名册按 deviceId 区分）；两台电脑的预览互不
+  // 相干，去重身份不带 deviceId 时两边会互相覆盖。期望每条各记一次，且行内不出现重复。
+  it('logs two computers listing the same bot id separately', () => {
+    const logged = () => mocks.logToMain.mock.calls.filter(([, scope, message]) =>
+      scope === 'teammateRowPreview' && String(message).includes('shared-bot'));
+    for (let round = 0; round < 2; round += 1) {
+      botListSubtitleText({ id: 'shared-bot', deviceId: 'desk', preview: 'alpha' }, 'Start chat');
+      botListSubtitleText({ id: 'shared-bot', deviceId: 'laptop', preview: 'bravo' }, 'Start chat');
+    }
+    const messages = logged().map(([, , message]) => String(message));
+    expect(messages).toHaveLength(2);
+    expect(messages).toEqual([
+      expect.stringContaining('"botId":"shared-bot","previewLen":5,"previewFirstChar":"a","source":"remote"'),
+      expect.stringContaining('"botId":"shared-bot","previewLen":5,"previewFirstChar":"b","source":"remote"'),
+    ]);
+  });
+
   it('never marks a row with the hands-on ⚠ badge', async () => {
     mocks.profiles = [
       bot({ id: 'bot-asks', name: 'Asks first' }),
