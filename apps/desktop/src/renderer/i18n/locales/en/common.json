@@ -24314,13 +24314,17 @@
       "mapTitle": "How new tasks pick a model",
       "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
-      "columnComputers": "Computers",
       "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
+      "fold": {
+        "collapse": "Hide what is behind {{name}} ({{count}})",
+        "expand": "Show what is behind {{name}} ({{count}})",
+        "collapseAll": "Collapse all",
+        "expandAll": "Expand all"
+      },
       "openRoute": "Open route “{{name}}”",
       "openProvider": "Open {{name}} in Model providers",
       "balance": {
-        "average": "{{percent}}% left on average",
         "left": "Quota left",
         "payg": "Pay as you go",
         "paygNote": "Pay as you go, no subscription quota",
@@ -24397,6 +24401,16 @@
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Task resumed after a long break; re-selected source by route"
+    },
+    "balance": {
+      "current": "In use",
+      "sources": "All sources",
+      "expiringShort": "Expiring",
+      "expiringTitle_one": "{{count}} quota expiring unused",
+      "expiringTitle_other": "{{count}} quotas expiring unused",
+      "expiringMore_one": "{{count}} more",
+      "expiringMore_other": "{{count}} more",
+      "expiringHint": "Unused quota is lost at reset. Use it now."
     }
   },
   "projectSettings": {

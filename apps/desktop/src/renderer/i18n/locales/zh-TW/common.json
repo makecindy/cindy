@@ -24210,13 +24210,17 @@
       "mapTitle": "現在怎麼走",
       "mapDescription": "從左到右：走哪個路由，落到哪個來源；來源背後有幾台電腦或幾個帳號時，再分到哪台電腦、哪個帳號。點路由可以修改。",
       "columnSources": "來源",
-      "columnComputers": "電腦",
       "columnAccounts": "帳號",
       "columnEmpty": "還沒有",
+      "fold": {
+        "collapse": "收起「{{name}}」後面的 {{count}} 格",
+        "expand": "展開「{{name}}」後面的 {{count}} 格",
+        "collapseAll": "全部收起",
+        "expandAll": "全部展開"
+      },
       "openRoute": "開啟路由「{{name}}」",
       "openProvider": "打開「{{name}}」的供應商設定",
       "balance": {
-        "average": "平均剩餘 {{percent}}%",
         "left": "剩餘配額",
         "payg": "按量",
         "paygNote": "按量計費，沒有訂閱餘額",
@@ -24287,6 +24291,16 @@
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
+    },
+    "balance": {
+      "current": "正在使用",
+      "sources": "全部來源",
+      "expiringShort": "快到期",
+      "expiringTitle_one": "{{count}} 份配額快到期，還沒用完",
+      "expiringTitle_other": "{{count}} 份配額快到期，還沒用完",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置後不保留，趁現在多用。"
     }
   },
   "projectSettings": {

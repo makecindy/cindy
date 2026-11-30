@@ -24211,13 +24211,17 @@
       "mapTitle": "새 작업이 모델을 정하는 방식",
       "mapDescription": "왼쪽에서 오른쪽으로: 새 작업이 거치는 라우트, 도달하는 소스, 그리고 소스가 여러 컴퓨터나 계정에 걸쳐 있을 때 배정되는 컴퓨터와 계정. 라우트를 클릭하면 변경할 수 있습니다.",
       "columnSources": "소스",
-      "columnComputers": "컴퓨터",
       "columnAccounts": "계정",
       "columnEmpty": "아직 없음",
+      "fold": {
+        "collapse": "「{{name}}」 뒤의 {{count}}개 접기",
+        "expand": "「{{name}}」 뒤의 {{count}}개 펼치기",
+        "collapseAll": "모두 접기",
+        "expandAll": "모두 펼치기"
+      },
       "openRoute": "라우트 '{{name}}' 열기",
       "openProvider": "{{name}}의 제공자 설정 열기",
       "balance": {
-        "average": "평균 {{percent}}% 남음",
         "left": "남은 할당량",
         "payg": "종량제",
         "paygNote": "종량제라 구독 잔여량이 없습니다",
@@ -24292,6 +24296,16 @@
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
       "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
+    },
+    "balance": {
+      "current": "사용 중",
+      "sources": "전체 소스",
+      "expiringShort": "곧 만료",
+      "expiringTitle_one": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringMore_one": "{{count}}개 더",
+      "expiringMore_other": "{{count}}개 더",
+      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요."
     }
   },
   "projectSettings": {

@@ -24557,13 +24557,17 @@
       "mapTitle": "Cómo eligen modelo las tareas nuevas",
       "mapDescription": "De izquierda a derecha: la ruta que sigue una tarea nueva, la fuente a la que llega y, si esa fuente abarca varias computadoras o cuentas, la computadora y la cuenta que le tocan. Haz clic en una ruta para cambiarla.",
       "columnSources": "Fuentes",
-      "columnComputers": "Computadoras",
       "columnAccounts": "Cuentas",
       "columnEmpty": "Aún no hay",
+      "fold": {
+        "collapse": "Ocultar lo que hay detrás de {{name}} ({{count}})",
+        "expand": "Mostrar lo que hay detrás de {{name}} ({{count}})",
+        "collapseAll": "Contraer todo",
+        "expandAll": "Expandir todo"
+      },
       "openRoute": "Abrir la ruta «{{name}}»",
       "openProvider": "Abrir los ajustes del proveedor {{name}}",
       "balance": {
-        "average": "{{percent}} % restante de media",
         "left": "Cuota restante",
         "payg": "Pago por uso",
         "paygNote": "Pago por uso, sin cuota de suscripción",
@@ -24646,6 +24650,18 @@
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
       "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
+    },
+    "balance": {
+      "current": "En uso",
+      "sources": "Todas las fuentes",
+      "expiringShort": "Por vencer",
+      "expiringTitle_one": "{{count}} cuota a punto de reiniciarse sin usar",
+      "expiringTitle_many": "{{count}} cuotas a punto de reiniciarse sin usar",
+      "expiringTitle_other": "{{count}} cuotas a punto de reiniciarse sin usar",
+      "expiringMore_one": "{{count}} más",
+      "expiringMore_many": "{{count}} más",
+      "expiringMore_other": "{{count}} más",
+      "expiringHint": "Lo que no se use se pierde al reiniciarse. Úsalo ahora."
     }
   },
   "projectSettings": {

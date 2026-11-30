@@ -5102,10 +5102,13 @@ describe('Teammate settings with the real model picker', () => {
     type Route = { harness: 'codex'; providerId: string; model: string; effort: string; fastMode: boolean; modelGroup?: string };
     const route: Route = { harness: 'codex', providerId: 'xd', model: 'gpt-5.5', effort: 'high', fastMode: false };
     const previews: Array<(value: unknown) => void> = [];
+    let previewing = false;
     vi.stubGlobal('electronAPI', { ...window.electronAPI, modelGroups: {
       get: vi.fn(async () => ({ routes: [{ id: 'grp', name: 'Late group', strategy: 'order',
         candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.6' }] }] })),
-      resolve: vi.fn(() => new Promise((resolve) => { previews.push(resolve); })),
+      // The open picker also reads each route's balance through the same look-only resolve (mixed balance on the rail,
+      // 2026-11-30); only what is asked once a group has been picked is the preview this test holds back.
+      resolve: vi.fn(() => (previewing ? new Promise((resolve) => { previews.push(resolve); }) : Promise.resolve(null))),
     } });
     // The client caches the config per account: leave it empty for the following tests.
     onTestFinished(async () => {
@@ -5123,6 +5126,7 @@ describe('Teammate settings with the real model picker', () => {
     }
     const view = render(<Form />);
     const chooseGroup = async () => {
+      previewing = false;
       fireEvent.click(view.container.querySelector('button[aria-haspopup="listbox"]')!);
       const rail = await waitFor(() => {
         const item = document.querySelector('[data-rail-item="model-groups"]');
@@ -5130,6 +5134,7 @@ describe('Teammate settings with the real model picker', () => {
         return item;
       });
       await act(async () => fireEvent.click(rail));
+      previewing = true;
       await act(async () => fireEvent.click(screen.getByText('Late group')));
     };
 

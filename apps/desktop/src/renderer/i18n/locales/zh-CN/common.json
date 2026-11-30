@@ -24210,13 +24210,17 @@
       "mapTitle": "现在怎么走",
       "mapDescription": "从左到右：走哪个路由，落到哪个来源；来源背后有几台电脑或几个账号时，再分到哪台电脑、哪个账号。点路由可以修改。",
       "columnSources": "来源",
-      "columnComputers": "电脑",
       "columnAccounts": "账号",
       "columnEmpty": "还没有",
+      "fold": {
+        "collapse": "收起「{{name}}」后面的 {{count}} 格",
+        "expand": "展开「{{name}}」后面的 {{count}} 格",
+        "collapseAll": "全部收起",
+        "expandAll": "全部展开"
+      },
       "openRoute": "打开路由「{{name}}」",
       "openProvider": "打开「{{name}}」的供应商设置",
       "balance": {
-        "average": "平均剩余 {{percent}}%",
         "left": "剩余配额",
         "payg": "按量",
         "paygNote": "按量计费，没有订阅余额",
@@ -24287,6 +24291,16 @@
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
+    },
+    "balance": {
+      "current": "正在用",
+      "sources": "全部来源",
+      "expiringShort": "快到期",
+      "expiringTitle_one": "{{count}} 份配额快到期，还没用完",
+      "expiringTitle_other": "{{count}} 份配额快到期，还没用完",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置后不保留，趁现在多用。"
     }
   },
   "projectSettings": {

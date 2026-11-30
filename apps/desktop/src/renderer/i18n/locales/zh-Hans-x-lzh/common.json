@@ -24211,13 +24211,17 @@
       "mapTitle": "今如何行",
       "mapDescription": "自左而右：行何路，落何源；源跨数机、数账号者，复分其机、其账号。点路可修之。",
       "columnSources": "源",
-      "columnComputers": "诸机",
       "columnAccounts": "账号",
       "columnEmpty": "尚无",
+      "fold": {
+        "collapse": "收「{{name}}」之后 {{count}} 格",
+        "expand": "展「{{name}}」之后 {{count}} 格",
+        "collapseAll": "尽收",
+        "expandAll": "尽展"
+      },
       "openRoute": "启路「{{name}}」",
       "openProvider": "启「{{name}}」之供应商设定",
       "balance": {
-        "average": "均余 {{percent}}%",
         "left": "余额",
         "payg": "按量",
         "paygNote": "按量计费，无订阅之余",
@@ -24292,6 +24296,16 @@
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
       "imageInput": "此轮夹图，自易善观图之源",
       "cacheExpired": "久置复续，依路法重择其源"
+    },
+    "balance": {
+      "current": "方用",
+      "sources": "诸源",
+      "expiringShort": "将届期",
+      "expiringTitle_one": "{{count}} 份配额将届期而未尽",
+      "expiringTitle_other": "{{count}} 份配额将届期而未尽",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置则不存，宜及今用之。"
     }
   },
   "projectSettings": {

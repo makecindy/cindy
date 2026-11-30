@@ -24557,13 +24557,17 @@
       "mapTitle": "Como as novas tarefas escolhem um modelo",
       "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue, a fonte onde termina e, quando essa fonte abrange vários computadores ou contas, o computador e a conta que lhe são atribuídos. Clique numa rota para a alterar.",
       "columnSources": "Fontes",
-      "columnComputers": "Computadores",
       "columnAccounts": "Contas",
       "columnEmpty": "Ainda nenhuma",
+      "fold": {
+        "collapse": "Ocultar o que está atrás de {{name}} ({{count}})",
+        "expand": "Mostrar o que está atrás de {{name}} ({{count}})",
+        "collapseAll": "Recolher tudo",
+        "expandAll": "Expandir tudo"
+      },
       "openRoute": "Abrir a rota «{{name}}»",
       "openProvider": "Abrir as definições do fornecedor {{name}}",
       "balance": {
-        "average": "{{percent}}% restante em média",
         "left": "Quota restante",
         "payg": "Por utilização",
         "paygNote": "Pagamento por utilização, sem quota de subscrição",
@@ -24646,6 +24650,18 @@
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
+    },
+    "balance": {
+      "current": "Em utilização",
+      "sources": "Todas as fontes",
+      "expiringShort": "A expirar",
+      "expiringTitle_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
+      "expiringTitle_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringTitle_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringMore_one": "mais {{count}}",
+      "expiringMore_many": "mais {{count}}",
+      "expiringMore_other": "mais {{count}}",
+      "expiringHint": "O que não for utilizado perde-se ao reiniciar. Utilize agora."
     }
   },
   "projectSettings": {
