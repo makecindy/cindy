@@ -1123,6 +1123,8 @@ export interface ModelSelectorBaseProps {
    * 供展示已持久化偏好的调用方给出诊断性文案，避免把「存过但当前不可用」显示成「没选过」。
    */
   unknownModelLabel?: (modelId: string) => string;
+  /** Display metadata already resolved by the route editor for a source on another computer. */
+  resolvedTriggerSource?: { modelName: string; provider: ProviderView | undefined };
   /** Optional separate status below an unknown model, retaining unknownModelLabel for accessible text. */
   unknownModelDescription?: string;
   /**
@@ -4853,6 +4855,7 @@ export function ModelSelector({
   placeholder,
   reselectEmitsChange = false,
   unknownModelLabel,
+  resolvedTriggerSource,
   unknownModelDescription,
   ariaContext,
   'data-setting-id': settingId,
@@ -5130,7 +5133,8 @@ export function ModelSelector({
       lastModelName.current = { key: labelKey, name: undefined };
     }
   }, [labelKey, catalogName]);
-  const localizedName = modelName ? localizedModelName(modelName, t) : undefined;
+  const triggerModelName = resolvedTriggerSource?.modelName ?? modelName;
+  const localizedName = triggerModelName ? localizedModelName(triggerModelName, t) : undefined;
   // Explicit diagnostic fields can supply unknownModelLabel; ordinary triggers
   // must not expose internal wire IDs when no display metadata is available.
   // unknown label 空串/全空白按缺省处理(否则 ?? 不回落,trigger 渲染成空白)。
@@ -5269,7 +5273,11 @@ export function ModelSelector({
   const triggerActiveProvider = triggerProvider;
   // trigger 图标的统一规则:当前 (来源, 模型) 条目的 icon(AI Gateway / 目录设定)优先,
   // 缺省回落来源供应商标 —— 与列表行、手机版同一套口径(ModelIconMark)。
-  const triggerModelIcon = triggerProviderModel?.icon;
+  const markSourceId = resolvedTriggerSource ? currentProviderId : activeSourceId;
+  const markProvider = resolvedTriggerSource ? resolvedTriggerSource.provider : triggerActiveProvider;
+  const triggerModelIcon = resolvedTriggerSource
+    ? markProvider && agentKind ? getModel(markProvider, modelId, agentKind)?.icon : undefined
+    : triggerProviderModel?.icon;
   const disconnectedProvider = currentProviderId
     ? providers.find((p) => p.id === currentProviderId)
     : undefined;
@@ -6006,24 +6014,24 @@ export function ModelSelector({
             <CircleAlert size={dense ? 12 : 13} className="shrink-0 text-[var(--error-fg)]" />
           )}
           {/* 图标统一规则:模型条目 icon(AI Gateway / 目录设定)优先、缺省回落
-              当前真正路由的来源标(activeSourceId)——客户端不按 model id 猜厂牌。 */}
-          {activeSourceId && activeRouteBadgeName ? (
+              当前真正路由的来源标(markSourceId)——客户端不按 model id 猜厂牌。 */}
+          {markSourceId && activeRouteBadgeName ? (
             // 选着合并整个供应商的路由下的模型或处于智能路由持续托管：画路由角标。
             <span className={cn('mr-1.5 inline-flex', isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : 'text-[var(--model-trigger-text)]')}>
               <RouteSourceMark markSize={14}>
                 <ModelIconMark
                   icon={triggerModelIcon}
-                  providerId={activeSourceId}
-                  name={triggerActiveProvider?.name}
-                  routing={triggerActiveProvider?.routing}
-                  logoKind={triggerActiveProvider?.logoKind}
-                  customIcon={triggerActiveProvider?.customIcon}
+                  providerId={markSourceId}
+                  name={markProvider?.name}
+                  routing={markProvider?.routing}
+                  logoKind={markProvider?.logoKind}
+                  customIcon={markProvider?.customIcon}
                   colorClass="text-current"
                   withMargin={false}
                 />
               </RouteSourceMark>
             </span>
-          ) : activeSourceId && agentDevice ? (
+          ) : markSourceId && agentDevice ? (
             // Agent 在另一台电脑:Logo 原大小原位置不变，右上角外侧叠信号波纹。
             <RemoteSourceMark
               className={cn(
@@ -6035,23 +6043,23 @@ export function ModelSelector({
             >
               <ModelIconMark
                 icon={triggerModelIcon}
-                providerId={activeSourceId}
-                name={triggerActiveProvider?.name}
-                routing={triggerActiveProvider?.routing}
-                logoKind={triggerActiveProvider?.logoKind}
-                customIcon={triggerActiveProvider?.customIcon}
+                providerId={markSourceId}
+                name={markProvider?.name}
+                routing={markProvider?.routing}
+                logoKind={markProvider?.logoKind}
+                customIcon={markProvider?.customIcon}
                 colorClass="text-current"
                 withMargin={false}
               />
             </RemoteSourceMark>
-          ) : activeSourceId ? (
+          ) : markSourceId ? (
             <ModelIconMark
               icon={triggerModelIcon}
-              providerId={activeSourceId}
-              name={triggerActiveProvider?.name}
-              routing={triggerActiveProvider?.routing}
-              logoKind={triggerActiveProvider?.logoKind}
-              customIcon={triggerActiveProvider?.customIcon}
+              providerId={markSourceId}
+              name={markProvider?.name}
+              routing={markProvider?.routing}
+              logoKind={markProvider?.logoKind}
+              customIcon={markProvider?.customIcon}
               colorClass={
                 isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : undefined
               }

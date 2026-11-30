@@ -270,14 +270,14 @@ export function SubagentModelSectionView({
           // 字段最窄 200px，放不下时整个换到名字下一行(MODEL_FIELD_MIN_WIDTH_CLASS)。
           wrap
           trailing={
-            <div className={cn('flex flex-[1_1_200px] items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>
+            <div className={cn('flex flex-[1_1_200px] flex-wrap items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>
               {/* Per-setting reset: left of the control, only while customized. */}
               <DefaultOverrideControls
                 isCustomized={claudeCustomized}
                 disabled={pending}
                 onReset={resetClaude}
               />
-              <div className="min-w-0 flex-1">
+              <div className={cn('flex-[1_1_200px]', MODEL_FIELD_MIN_WIDTH_CLASS)}>
                 <ModelSelector
                   purpose="model-only"
                   {...(deviceId

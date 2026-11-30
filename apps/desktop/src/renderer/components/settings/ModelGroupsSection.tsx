@@ -103,9 +103,9 @@ function CandidateModelEditor({ candidate, names, devices, onSelect }: {
         remoteAgent={(devices || agentDeviceId)
           ? { devices: devices ?? [], selectedDeviceId: agentDeviceId }
           : undefined}
-        // 不给按钮传 deviceId：打开路由详情时每个来源都会去读那台电脑的能力与目录(界面检查
-        // model-groups-overview harness 守着「打开详情不读远端」)。面板照旧按 remoteAgent 的
-        // selectedDeviceId 取那台电脑的目录；本机目录里查不到的模型名用本页已解析的名字。
+        // 复用路由详情已解析的远端名称和图标，避免为每个字段另读目录与能力。
+        // 面板打开后仍从 remoteAgent.selectedDeviceId 浏览选中电脑。
+        resolvedTriggerSource={agentDeviceId ? names : undefined}
         unknownModelLabel={() => names.modelName}
         agentDevice={agentDeviceId
           ? { deviceId: agentDeviceId, name: devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null }
