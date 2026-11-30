@@ -22,9 +22,9 @@ import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPast
  */
 import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { memo, useMemo, useEffect, useState, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { memo, useId, useMemo, useEffect, useState, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, CircleAlert, CornerDownRight, RefreshCcw } from 'lucide-react';
+import { ChevronDown, ChevronUp, CircleAlert, CornerDownRight, RefreshCcw } from 'lucide-react';
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
 import { BotGroupThreadPreview, BotGroupThreadShareQuote, botGroupThreadShareLabel } from './BotGroupThreadViews';
 import { toast } from '@/lib/toast';
@@ -135,6 +135,8 @@ function collectMentionRanges(root: HTMLElement, labels: readonly string[]): Ran
 const MENTION_CARD_OPEN_MS = 250;
 const NO_MENTIONS: BotGroupMention = { all: false, botIds: [] };
 const MENTION_CARD_CLOSE_MS = 150;
+/** Sent human group messages show this many lines before offering the full text. */
+const BOT_GROUP_MESSAGE_VISIBLE_LINES = 10;
 
 /**
  * Message text as Markdown, with `@名字` of known members in the link color. Resting the pointer on a
@@ -178,13 +180,15 @@ function ReadTailRow() {
   return <div aria-hidden {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="h-5 shrink-0" />;
 }
 
-function BotGroupMessageText({ content, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, onRichSend, sharing, readTail = false, readableLinks = false }: {
+function BotGroupMessageText({ content, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, onRichSend, sharing, readTail = false, readableLinks = false, clampLongText = false }: {
   messageKey?: string;
   /** Others' messages show bare URLs as short labels; my own keep the text as typed (bot-group-chat.md). */
   readableLinks?: boolean;
   onRichSend?: (text: string) => Promise<boolean>;
   /** Reserve room for the read check at the end of the last line. */
   readTail?: boolean;
+  /** Group timelines keep a sent human message inline: ten lines, then an expand control. */
+  clampLongText?: boolean;
   sharing: boolean;
   authorKind?: BotGroupAuthorKind; content: string; mentionLabels: readonly string[]; members: readonly BotGroupMemberView[];
   /** Who the message mentioned; decides whose card a highlighted name opens. */
@@ -193,7 +197,17 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState(false);
-  const folded = !sharing && authorKind !== 'bot' && isLongPasteText(content);
+  const [longTextExpanded, setLongTextExpanded] = useState(false);
+  const bodyId = useId();
+  // A folded paste belongs to the sender's composer. Only the private topic root still
+  // reads it here; group messages always show their body (bot-group-chat.md).
+  const folded = !clampLongText && !sharing && authorKind !== 'bot' && isLongPasteText(content);
+  const lineCount = useMemo(
+    () => (clampLongText && authorKind !== 'bot' ? countPasteLines(content) : 0),
+    [authorKind, clampLongText, content],
+  );
+  const collapsible = clampLongText && !sharing && authorKind !== 'bot' && lineCount > BOT_GROUP_MESSAGE_VISIBLE_LINES;
+  const clamped = collapsible && !longTextExpanded;
   const sender = useMemo(() => onRichSend ? { send: onRichSend } : null, [onRichSend]);
   const ref = useRef<HTMLDivElement>(null);
   const rangesRef = useRef<Range[]>([]);
@@ -238,7 +252,7 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
     observer?.observe(root, { childList: true, subtree: true, characterData: true });
     apply();
     return () => { observer?.disconnect(); root.querySelectorAll('[data-read-tail]').forEach(node => node.remove()); };
-  }, [content, readTail, folded]);
+  }, [content, readTail, folded, clamped]);
 
   const schedule = (next: () => void, ms: number) => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -265,13 +279,42 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
     }, card ? 0 : MENTION_CARD_OPEN_MS);
   };
   return (
-    <div ref={ref} className="relative min-w-0 break-words" onPointerMove={onPointerMove}
+    <div className="relative min-w-0 break-words" onPointerMove={onPointerMove}
       onPointerLeave={() => { if (ref.current) ref.current.style.cursor = ''; scheduleClose(); }}>
-      <SessionQuickSendProvider value={authorKind === 'bot' ? sender : null}>
-        {folded ? <InlineReferenceChip icon={<FileText aria-hidden />} label={t('newChat.pastedText.chipLabel', { lines: countPasteLines(content) })}
-          onClick={() => setTextPreview(true)} /> : <MarkdownRenderer workingDir="" content={content} allowPrivilegedLinks={false} readableBareLinks={readableLinks}
-          renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
-      </SessionQuickSendProvider>
+      <div ref={ref} id={bodyId} data-bot-group-message-body="" data-collapsed={clamped ? 'true' : undefined}
+        className={cn('min-w-0',
+          clampLongText && authorKind !== 'bot' && 'whitespace-pre-wrap',
+          clamped && 'max-h-[10lh] overflow-hidden')}>
+        <SessionQuickSendProvider value={authorKind === 'bot' ? sender : null}>
+          {folded ? <InlineReferenceChip icon={<FileText aria-hidden />} label={t('newChat.pastedText.chipLabel', { lines: countPasteLines(content) })}
+            onClick={() => setTextPreview(true)} /> : <MarkdownRenderer workingDir="" content={content} allowPrivilegedLinks={false} readableBareLinks={readableLinks}
+            renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
+        </SessionQuickSendProvider>
+      </div>
+      {collapsible ? (
+        <button
+          type="button"
+          aria-expanded={longTextExpanded}
+          aria-controls={bodyId}
+          onClick={() => setLongTextExpanded((expanded) => !expanded)}
+          className={cn(
+            'mt-2 inline-flex select-none items-center gap-1 rounded-full px-1 py-0.5',
+            'text-12 font-medium leading-[1.667]',
+            'text-[var(--text-secondary)] transition-colors',
+            'hover:text-[var(--text-primary)]',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+          )}
+        >
+          {longTextExpanded
+            ? t('chat.userMessage.collapseLongMessage')
+            : t('bots.groupChat.timeline.expandFullMessage', {
+                expand: t('chat.userMessage.expandLongMessage'),
+                unit: t('chat.rewind.dialog.linesSuffix'),
+                lines: lineCount,
+              })}
+          {longTextExpanded ? <ChevronUp size={13} className="shrink-0" aria-hidden /> : <ChevronDown size={13} className="shrink-0" aria-hidden />}
+        </button>
+      ) : null}
       {textPreview && <ToolPayloadLightbox payload={{ kind: 'text', title: t('newChat.pastedText.previewTitle'), text: content }}
         onClose={() => setTextPreview(false)} />}
       {readTail && tailRow ? <ReadTailRow /> : null}
@@ -349,6 +392,8 @@ export interface BotGroupTimelineItemProps {
   locale: string;
   shareScope: string;
   sharing: boolean;
+  /** Group timelines show a long human message inline; private topic roots keep the paste chip. */
+  clampLongText?: boolean;
   /** Context-only roots have no action owner; do not offer sharing or mutations. */
   showActions?: boolean;
   /** Server group id: reactions and the toolbar's reaction picker. */
@@ -625,7 +670,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       className="flex flex-col gap-2"
                     >
                       {quote}
-                      {hasText ? <BotGroupMessageText content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments} /> : null}
+                      {hasText ? <BotGroupMessageText content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} clampLongText={props.clampLongText} readTail={hasReadMark && !hasAttachments} /> : null}
                       <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
                       {hasReadMark && hasAttachments ? <ReadTailRow /> : null}
                       {readMark}
@@ -748,7 +793,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   {shareBody}
                   {!share && hasText ? (
                     <div className="min-w-0">
-                      <BotGroupMessageText sharing={sharing} authorKind={message.authorKind} readableLinks messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
+                      <BotGroupMessageText sharing={sharing} authorKind={message.authorKind} readableLinks clampLongText={props.clampLongText} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
                         onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} />
                     </div>
                   ) : null}
