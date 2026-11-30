@@ -310,6 +310,7 @@ export function OrcaWorkerFormView({
 }
 
 export interface OrcaTeamPanelViewProps {
+  readOnly?: boolean;
   deviceId?: string | null;
   workers: readonly OrcaTeamWorker[];
   /** null = 还没读到被控端设置:不在手机上判名额,由被控端裁决。 */
@@ -352,7 +353,7 @@ function OrcaTeamWorkerRow({
   worker: OrcaTeamWorker;
   busy: boolean;
   onWorkerPress(worker: OrcaTeamWorker): void;
-  onWorkerLongPress(worker: OrcaTeamWorker): void;
+  onWorkerLongPress?(worker: OrcaTeamWorker): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -384,7 +385,7 @@ function OrcaTeamWorkerRow({
       disabled={busy}
       icon={<WorkerStatusDot status={worker.status} />}
       label={orcaWorkerDisplayName(worker)}
-      onLongPress={() => onWorkerLongPress(worker)}
+      onLongPress={onWorkerLongPress && (() => onWorkerLongPress(worker))}
       onPress={() => onWorkerPress(worker)}
       testID={`collab.worker.${worker.workerId}`}
       trailing={worker.executionDevice?.reachable === false ? undefined : (
@@ -407,6 +408,7 @@ export function OrcaTeamPanelView({
   onWorkerLongPress,
   onCreateWorker,
   onEndTeam,
+  readOnly = false,
 }: OrcaTeamPanelViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -425,7 +427,7 @@ export function OrcaTeamPanelView({
             busy={busy}
             deviceId={deviceId}
             key={worker.workerId}
-            onWorkerLongPress={onWorkerLongPress}
+            onWorkerLongPress={readOnly ? undefined : onWorkerLongPress}
             onWorkerPress={onWorkerPress}
             worker={worker}
           />
@@ -434,30 +436,32 @@ export function OrcaTeamPanelView({
           <ContextSheetNote text={loading ? t('session.collab.loading') : t('session.collab.noWorkers')} />
         ) : null}
       </ContextSheetGroup>
-      <ContextSheetGroup
-        footer={[createHint, settings
-          ? t('session.collab.limitSummary', { soft: settings.workerSoftLimit, hard: settings.workerHardLimit })
-          : null].filter(Boolean).join('\n') || null}
-        label={t('session.collab.manageGroup')}
-      >
-        <ContextSheetRow
-          accessibilityHint={createHint ?? undefined}
-          disabled={busy || slot === 'hard'}
-          icon={<UserPlus color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-          label={t('session.collab.createWorkerTitle')}
-          onPress={onCreateWorker}
-          testID="collab.createWorkerRow"
-          trailing="chevron"
-        />
-        <ContextSheetRow
-          destructive
-          disabled={busy}
-          icon={<CircleStop color={colors.destructive} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-          label={t('session.collab.stop')}
-          onPress={onEndTeam}
-          testID="collab.stopRow"
-        />
-      </ContextSheetGroup>
+      {!readOnly ? (
+        <ContextSheetGroup
+          footer={[createHint, settings
+            ? t('session.collab.limitSummary', { soft: settings.workerSoftLimit, hard: settings.workerHardLimit })
+            : null].filter(Boolean).join('\n') || null}
+          label={t('session.collab.manageGroup')}
+        >
+          <ContextSheetRow
+            accessibilityHint={createHint ?? undefined}
+            disabled={busy || slot === 'hard'}
+            icon={<UserPlus color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+            label={t('session.collab.createWorkerTitle')}
+            onPress={onCreateWorker}
+            testID="collab.createWorkerRow"
+            trailing="chevron"
+          />
+          <ContextSheetRow
+            destructive
+            disabled={busy}
+            icon={<CircleStop color={colors.destructive} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+            label={t('session.collab.stop')}
+            onPress={onEndTeam}
+            testID="collab.stopRow"
+          />
+        </ContextSheetGroup>
+      ) : null}
       {error ? (
         <ContextSheetGroup label="">
           <ContextSheetError text={error} testID="collab.teamError" />
