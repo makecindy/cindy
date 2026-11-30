@@ -26,9 +26,9 @@ describe('sessionService recoverable fork errors', () => {
     fork.mockReset();
     vi.mocked(makerApiFor).mockReturnValue({ fork } as unknown as ReturnType<typeof makerApiFor>);
   });
-  it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'INVALID_PARAMS'])('returns an explicit %s failure without a status query', async code => {
+  it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'INVALID_PARAMS'])('throws an explicit %s refusal without claiming a failed receipt or querying status', async code => {
     fork.mockRejectedValue(new Error(`[${code}] refused`));
-    expect(await requestFork(request)).toMatchObject({ state: 'failed', failure: { code } });
+    await expect(requestFork(request)).rejects.toMatchObject({ code });
     expect(fork).toHaveBeenCalledExactlyOnceWith(request);
   });
   it('shows the actual lookup refusal while preserving the uncertain write', async () => {

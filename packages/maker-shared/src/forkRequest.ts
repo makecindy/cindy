@@ -52,9 +52,9 @@ export async function recoverForkRequest<T>(
   try { return await invoke(request); }
   catch (failure) {
     if (request.action === 'status') throw failure;
-    // The host returns unknown after an irreversible write. Its explicit
-    // business refusal is a failed create, not an invitation to poll status.
-    if (!isForkTransportFailure(failure)) return { state: 'failed', failure };
+    // A business refusal is not an invitation to poll. It also cannot prove
+    // that an earlier attempt with this ID never wrote (e.g. grant revocation).
+    if (!isForkTransportFailure(failure)) throw failure;
     let receipt: ForkReceipt<T>;
     try { receipt = await invoke({ ...request, action: 'status' }); }
     catch (lookupFailure) {

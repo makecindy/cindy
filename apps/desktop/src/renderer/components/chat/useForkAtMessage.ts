@@ -138,6 +138,7 @@ export function useForkAtMessage({
       if (!current()) return;
       let outcome: ForkOutcome | undefined;
       let completedRequest: ForkRequest | undefined;
+      let selectedTarget: ForkTarget | undefined;
       const chooseTarget = async () => {
         let target: ForkTarget | undefined;
         const accepted = await confirm({
@@ -150,6 +151,7 @@ export function useForkAtMessage({
         });
         if (!accepted || !current()) return false;
         if (!target) { toast.error(t('chat.forkRecovery.selectModel')); return false; }
+        selectedTarget = target;
         remember({ version: 1, action: 'create', requestId: createForkRequestId(), sourceSessionId: sessionId,
           messageClientId, target });
         return true;
@@ -170,6 +172,9 @@ export function useForkAtMessage({
           const attempt = request.current!;
           let confirmedFailure = false;
           try {
+            // Persist the recovery action before dispatch, including across a
+            // crash or a refusal that replaces a previous write's reply.
+            if (attempt.action === 'create') remember({ ...attempt, action: 'status' });
             const receipt = await requestFork(attempt);
             if (!current()) return;
             if (receipt.state === 'complete' && receipt.session) {
@@ -182,7 +187,7 @@ export function useForkAtMessage({
               confirmedFailure = true;
               forget(attempt);
               if (receipt.failure) throw receipt.failure;
-            } else remember({ ...attempt, action: 'status' });
+            }
             const choice = await confirmThree({ title: t(failed ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.pendingTitle'),
               description: t(failed ? 'chat.userMessage.forkErrors.generic' : 'chat.forkRecovery.pendingDescription'),
               confirmText: t(failed ? 'chat.forkRecovery.retry' : 'chat.forkRecovery.check'),
@@ -191,7 +196,7 @@ export function useForkAtMessage({
             if (!current() || choice === 'cancel') return;
             if (choice === 'tertiary') {
               if (!capabilities.historyHandoff || !await chooseTarget()) return;
-            } else remember(failed ? { ...attempt, requestId: createForkRequestId(), action: 'create' } : { ...attempt, action: 'status' });
+            } else remember(failed ? { ...attempt, target: selectedTarget, requestId: createForkRequestId(), action: 'create' } : { ...attempt, action: 'status' });
           } catch (error) {
             if (!current()) return;
             if (attempt.action === 'status') throw error;
@@ -205,7 +210,7 @@ export function useForkAtMessage({
             if (choice === 'tertiary') {
               if (!capabilities.historyHandoff) { toast.error(t('chat.forkRecovery.update')); return; }
               if (!await chooseTarget()) return;
-            } else remember({ ...attempt, requestId: request.current ? attempt.requestId : createForkRequestId(), action: 'create' });
+            } else remember(request.current ?? { ...attempt, requestId: createForkRequestId(), action: 'create' });
           }
         }
       } else {

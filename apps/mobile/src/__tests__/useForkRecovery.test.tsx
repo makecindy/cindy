@@ -85,6 +85,8 @@ describe('phone fork recovery', () => {
     expect(requestFork).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(error.toString());
     expect(alert).not.toHaveBeenCalled();
+    expect(storage.size).toBe(1);
+    expect(JSON.parse([...storage.values()][0]!).action).toBe('status');
   });
   it('keeps an uncertain request but shows a denied lookup instead of inviting repeated queries', async () => {
     requestFork.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] lost reply'))
@@ -94,6 +96,25 @@ describe('phone fork recovery', () => {
     expect(storage.size).toBe(1);
     expect(onError).toHaveBeenCalledWith('Error: [PERMISSION_DENIED] status denied');
     expect(alert).not.toHaveBeenCalled();
+  });
+  it('retains a refused handoff until status confirms failure, then ordinary retry is native', async () => {
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] target refused'))
+      .mockResolvedValueOnce({ state: 'failed' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'native' } });
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor'));
+    await press('session.forkRecovery.choose');
+    const target = { agentKind: 'pi' as const, model: 'chosen', providerId: null, agentDeviceId: null };
+    act(() => { result.current.pick(target); result.current.pickerClosed(); });
+    await press('session.forkRecovery.continue');
+    expect(storage.size).toBe(1);
+    expect(onError).toHaveBeenCalledWith('Error: [PERMISSION_DENIED] target refused');
+    await act(async () => result.current.run('anchor'));
+    await press('session.forkRecovery.retry');
+    expect(requestFork.mock.calls[2]![0]).toEqual({ ...requestFork.mock.calls[1]![0], action: 'status' });
+    expect(requestFork.mock.calls[3]![0].target).toBeUndefined();
+    expect(requestFork.mock.calls[3]![0].requestId).not.toBe(requestFork.mock.calls[1]![0].requestId);
+    expect(complete).toHaveBeenCalledExactlyOnceWith({ id: 'native' }, undefined, undefined);
   });
   it('finds a lost reply through status with the same request ID', async () => {
     requestFork.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ state: 'complete', session: { id: 'child' }, outcome: 'native' });
@@ -122,7 +143,7 @@ describe('phone fork recovery', () => {
   });
   it('returns to a native fork after cancelling a definitively failed handoff', async () => {
     requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
-      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] target refused'))
+      .mockResolvedValueOnce({ state: 'failed' })
       .mockResolvedValueOnce({ state: 'complete', session: { id: 'native' }, outcome: 'native' });
     const { result } = renderHook(() => useForkRecovery(input()));
     await act(async () => result.current.run('anchor'));

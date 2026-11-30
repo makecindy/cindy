@@ -130,6 +130,33 @@ describe('useForkAtMessage', () => {
     expect(requestFork.mock.calls[2]![0].target).toBeUndefined();
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/native');
   });
+  it('keeps a refused write recoverable with its original ID instead of assuming no child exists', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1 });
+    requestFork.mockRejectedValueOnce(new ApiError('PERMISSION_DENIED', 0, 'access changed'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'committed-before-refusal' } });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(result.current()).rejects.toThrow('access changed'); });
+    expect(JSON.parse(localStorage.getItem(localStorage.key(0)!)!).action).toBe('status');
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[1]![0]).toEqual({ ...requestFork.mock.calls[0]![0], action: 'status' });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/committed-before-refusal');
+  });
+  it('resets an old refused handoff after status confirms failure, so ordinary retry is native', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockRejectedValueOnce(new ApiError('PERMISSION_DENIED', 0, 'target refused'))
+      .mockResolvedValueOnce({ state: 'failed' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'native' } });
+    confirmThree.mockResolvedValueOnce('tertiary').mockResolvedValueOnce('confirm');
+    const target = { agentKind: 'pi', model: 'chosen', providerId: null, agentDeviceId: null };
+    confirm.mockImplementation(async options => { options.content?.props.onChange(target); return true; });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(result.current()).rejects.toThrow('target refused'); });
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[2]![0]).toEqual({ ...requestFork.mock.calls[1]![0], action: 'status' });
+    expect(requestFork.mock.calls[3]![0].target).toBeUndefined();
+    expect(requestFork.mock.calls[3]![0].requestId).not.toBe(requestFork.mock.calls[1]![0].requestId);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/native');
+  });
   it('finds a pending fork with the same request and navigates once', async () => {
     getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
     requestFork.mockResolvedValueOnce({ state: 'pending' })

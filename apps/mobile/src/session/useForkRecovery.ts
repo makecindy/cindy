@@ -4,7 +4,7 @@ import { randomUUID } from 'expo-crypto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useTranslation } from 'react-i18next';
-import { recoverForkRequest, type ForkRequest, type ForkTarget, type ForkOutcome } from '@cindy/maker-shared/fork-request';
+import { recoverForkRequest, type ForkRequest, type ForkTarget, type ForkOutcome, type ForkClientReceipt } from '@cindy/maker-shared/fork-request';
 import { remoteAgentErrorCode } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
@@ -53,11 +53,12 @@ export function useForkRecovery(input: {
     };
     const recover = (pending: boolean, supported: boolean, failedTarget?: ForkTarget, historyUnavailable = true) => {
       if (!isCurrent()) return;
+      const unconfirmed = request.current?.scope === captured.scope;
       Alert.alert(t(pending ? 'session.forkRecovery.pendingTitle' : failedTarget || !historyUnavailable ? 'session.forkRecovery.choose' : 'session.forkRecovery.unavailableTitle'),
         t(pending ? 'session.forkRecovery.pendingDescription' : failedTarget ? 'session.forkRecovery.handoffDescription' : historyUnavailable ? 'session.forkRecovery.unavailableDescription' : 'session.screen.createFailedDefault'), [
           { text: t('session.screen.forkCancel'), style: 'cancel' },
           { text: t(pending ? 'session.forkRecovery.check' : 'session.forkRecovery.retry'),
-            onPress: () => { if (isCurrent()) void run(clientId, draft, failedTarget, pending); } },
+            onPress: () => { if (isCurrent()) void run(clientId, draft, unconfirmed ? undefined : failedTarget, pending || unconfirmed); } },
           { text: t(supported ? 'session.forkRecovery.choose' : 'session.forkRecovery.update'),
             onPress: supported ? choose : () => captured.onError(t('session.forkRecovery.update')) },
         ]);
@@ -101,10 +102,23 @@ export function useForkRecovery(input: {
         request.current = { scope: captured.scope, value };
       }
       const value = { ...request.current.value, action: checkOnly ? 'status' as const : request.current.value.action };
-      const receipt = await recoverForkRequest(value, async attempt => {
-        if (!isCurrent()) throw new Error('[PRECONDITION_FAILED] Fork source changed');
-        return captured.maker.requestFork(attempt);
-      });
+      if (value.action === 'create') {
+        const pending = { ...value, action: 'status' as const };
+        await AsyncStorage.setItem(storageKey, JSON.stringify(pending));
+        if (!isCurrent()) return;
+        request.current = { scope: captured.scope, value: pending };
+      }
+      let receipt: ForkClientReceipt<RemoteSession>;
+      try {
+        receipt = await recoverForkRequest(value, async attempt => {
+          if (!isCurrent()) throw new Error('[PRECONDITION_FAILED] Fork source changed');
+          return captured.maker.requestFork(attempt);
+        });
+      } catch (error) {
+        if (value.action !== 'create' || !remoteAgentErrorCode(formatRemoteError(error))) throw error;
+        recover(false, caps.historyHandoff === true, value.target);
+        return;
+      }
       if (!isCurrent()) return;
       if (receipt.state === 'complete' && receipt.session) {
         captured.onComplete(receipt.session, draft, receipt.outcome);
@@ -115,12 +129,8 @@ export function useForkRecovery(input: {
         await forget(value);
         if (!isCurrent()) return;
         if (receipt.failure && !value.target && !remoteAgentErrorCode(formatRemoteError(receipt.failure))) throw receipt.failure;
-        recover(false, caps.historyHandoff === true, value.target, Boolean(receipt.failure));
+        recover(false, caps.historyHandoff === true, target, Boolean(receipt.failure));
       } else {
-        const pending = { ...value, action: 'status' as const };
-        await AsyncStorage.setItem(storageKey, JSON.stringify(pending));
-        if (!isCurrent()) return;
-        request.current = { scope: captured.scope, value: pending };
         recover(true, caps.historyHandoff === true);
       }
     } catch (error) {
