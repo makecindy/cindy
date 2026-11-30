@@ -431,6 +431,8 @@ export interface InterruptedTurnResumeProgress {
   episodeAttempt: number;
   /** 本次人工介入周期的硬上限（模型组按候选上限计）。 */
   maxEpisodeAttempts: number;
+  /** 本次人工介入周期内是否已经确认切换过来源（用于区分单源过载兜底与多源耗尽）。 */
+  sourceSwitched?: true;
 }
 
 export type InterruptedTurnResumeDecision =
@@ -461,7 +463,11 @@ interface SessionGuardState {
   currentAttemptToken: number | null;
   /** 尚未被新 turn 接走或明确失败的 attempt。 */
   pendingAttemptToken: number | null;
+  /** 本次人工介入周期内已确认切换过一次来源；用户发新消息或重置会话时清零。 */
+  sourceSwitched: boolean;
   exhaustedWarned: boolean;
+  /** Provider-group reservations that have not yet become a real resume. */
+  externalRecoveryClaims: number;
 }
 
 export interface InterruptedTurnAutoResumeGuardDeps {
@@ -518,10 +524,34 @@ export class InterruptedTurnAutoResumeGuard {
     s.consecutiveAttempts += 1;
     s.episodeAttempts += 1;
     s.sessionTotalResumes += 1;
+    s.externalRecoveryClaims += 1;
     return { action: 'allow', attempt: s.consecutiveAttempts,
       maxAttempts: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
       episodeAttempt: s.episodeAttempts,
       maxEpisodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS };
+  }
+
+  /** Return a provider-group reservation declined before it became a real resume. */
+  releaseExternalAutomaticRecovery(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.externalRecoveryClaims <= 0) return false;
+    s.externalRecoveryClaims -= 1;
+    s.consecutiveAttempts = Math.max(0, s.consecutiveAttempts - 1);
+    s.episodeAttempts = Math.max(0, s.episodeAttempts - 1);
+    s.sessionTotalResumes = Math.max(0, s.sessionTotalResumes - 1);
+    if (s.exhaustedWarned && s.episodeAttempts < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
+      && s.consecutiveAttempts < INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS) {
+      s.exhaustedWarned = false;
+    }
+    return true;
+  }
+
+  /** Mark a provider-group reservation as used by a real group handoff. */
+  commitExternalAutomaticRecovery(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.externalRecoveryClaims <= 0) return false;
+    s.externalRecoveryClaims -= 1;
+    return true;
   }
 
   isBudgetExhausted(sessionId: string): boolean {
@@ -547,7 +577,9 @@ export class InterruptedTurnAutoResumeGuard {
         lastUserSendAt: 0,
         currentAttemptToken: null,
         pendingAttemptToken: null,
+        sourceSwitched: false,
         exhaustedWarned: false,
+        externalRecoveryClaims: 0,
       };
       this.sessions.set(sessionId, s);
     }
@@ -581,7 +613,10 @@ export class InterruptedTurnAutoResumeGuard {
 
   /** A confirmed source change starts a fresh consecutive retry budget, but keeps the episode total. */
   noteSourceSwitched(sessionId: string, attemptToken: number): void {
-    this.noteProgress(sessionId, attemptToken);
+    if (this.noteProgress(sessionId, attemptToken)) {
+      const s = this.sessions.get(sessionId);
+      if (s) s.sourceSwitched = true;
+    }
   }
 
   /**
@@ -595,7 +630,9 @@ export class InterruptedTurnAutoResumeGuard {
     s.episodeAttempts = 0;
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
+    s.sourceSwitched = false;
     s.exhaustedWarned = false;
+    s.externalRecoveryClaims = 0;
     s.lastUserSendAt = this.now();
   }
 
@@ -678,7 +715,9 @@ export class InterruptedTurnAutoResumeGuard {
     s.pendingAttemptToken = null;
     s.consecutiveAttempts = 0;
     s.episodeAttempts = 0;
+    s.sourceSwitched = false;
     s.exhaustedWarned = false;
+    s.externalRecoveryClaims = 0;
     s.lastUserSendAt = this.now();
   }
 
@@ -772,6 +811,7 @@ export class InterruptedTurnAutoResumeGuard {
       sessionTotal: s.sessionTotalResumes,
       attemptToken,
       delayMs,
+      ...(s.sourceSwitched ? { sourceSwitched: true as const } : {}),
     };
   }
 }

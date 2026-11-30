@@ -5224,10 +5224,10 @@ export class AgentInputCoordinator {
     }
     const active = state.activeTurn;
     let directItem: AgentInputQueuedMessage | undefined;
-    // A direct Lead assignment normally leaves explicit failures to the Lead.
-    // The executing mixed pool may instead immediately hand off a known account
-    // rejection, using the same accepted input and provider-group hold.
-    let directWorkerCanContinue = false;
+    // A direct Lead assignment or direct send_to_session turn can promote
+    // recoverable / switchable failures into active-turn recovery; other
+    // terminal errors keep manual Continue enabled instead of stranding the UI.
+    let directCanContinue = false;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     if (runtime && meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime)) {
       const receipt = this.directInputReceipts.get(runtime);
@@ -5235,12 +5235,19 @@ export class AgentInputCoordinator {
         this.directInputReceipts.delete(runtime);
         if (!active && !receipt.signal.aborted && !state.queuePaused && !state.queueAbortPending &&
             !state.pendingQueue.length && !state.recovery && type === 'error') {
+          const directSignals = { ...signals, message };
           if (receipt.item.directSessionRecovery) {
-            if (isAccountUsageLimitError({ ...signals, message })) directItem = receipt.item;
-          } else if (isUnexpectedWorkerStreamEnd({ ...signals, message })
+            if (isAccountUsageLimitError(directSignals)
+              || this.isResumableTurnErrorCandidate(sessionId, message, signals, receipt.item)
+              || this.getProviderGroupSwitchCandidate(sessionId, receipt.item, message, signals, false) !== null) {
+              directItem = receipt.item;
+            } else {
+              directCanContinue = true;
+            }
+          } else if (isUnexpectedWorkerStreamEnd(directSignals)
             || this.canRecoverDirectWorkerAccountFailure(sessionId, receipt.item, message, signals))
             directItem = receipt.item;
-          else directWorkerCanContinue = true;
+          else directCanContinue = true;
         }
       }
     }
@@ -5437,7 +5444,7 @@ export class AgentInputCoordinator {
       }
       state.error = message ?? state.error;
       setErrorProjectionSignals(state, signals);
-      state.errorCanContinue = directWorkerCanContinue;
+      state.errorCanContinue = directCanContinue;
       // 外部发起的 turn(scheduler/goal 直调 Session.send, active=null)失败时,
       // codex 与 claude-code 的失败收尾都是 terminal error → 紧随的 done 连发
       // (claude 的 is_error 收尾已对齐 codex 序列)。打上 pending 标记, 让配对的
@@ -8933,8 +8940,9 @@ export class AgentInputCoordinator {
     message?: string,
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
-    return this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) === true
-      && this.getProviderGroupSwitchCandidate(sessionId, item, message, signals) === 'usage-limit';
+    if (this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) !== true) return false;
+    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals);
+    return cause === 'usage-limit' || cause === 'overload';
   }
 
   /** 只查询可由组接管的输入；判定不可用时保留通用重试与错误呈现。 */
