@@ -1588,7 +1588,7 @@ export class Scheduler extends EventEmitter {
         this.activeSchedules.delete(schedule.id);
         if (this.consecutiveDeferrals.delete(schedule.id)) this.emitRuntimeState();
       }
-      if (updated) this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      if (updated) this.emitScheduleChanged(schedule.id, updated);
     } catch (err) {
       if (err instanceof StorageAwaitTimeoutError) {
         // Codex P2 on #11577:update 已提交但回包晚于上限时,吞掉迟到结果会让
@@ -1637,7 +1637,7 @@ export class Scheduler extends EventEmitter {
             this.activeSchedules.delete(late.id);
             if (this.consecutiveDeferrals.delete(late.id)) this.emitRuntimeState();
           }
-          this.emitEvent({ type: 'changed', scheduleId: late.id });
+          this.emitScheduleChanged(late.id, late);
           return;
         }
         // CAS 败者:回读真实行。优先用**原来那次**读;没有就取一份在途的
@@ -2206,7 +2206,7 @@ export class Scheduler extends EventEmitter {
         ...(deferReason ? { deferReason } : {}),
         consecutiveDeferrals: deferral.count,
       });
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      this.emitScheduleChanged(schedule.id, updated?.status === 'expired' ? updated : undefined);
       return;
     }
     // pause/delete/stop 已在对应边界清零 consecutiveDeferrals;仅非外部中断(含守卫 abort)才清零,
@@ -2334,8 +2334,8 @@ export class Scheduler extends EventEmitter {
     if (skippedPersisted) {
       await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
     } else {
-      await finish();
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      const updated = await finish();
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
     }
   }
 
@@ -2369,8 +2369,9 @@ export class Scheduler extends EventEmitter {
           : {}),
         ...(preRunCheckSucceeded ? { preRunCheckSucceeded: true } : {}),
       });
-      if (updated?.status !== schedule.status || recoversPotentialFailure) {
-        this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      const statusChanged = updated?.status !== schedule.status;
+      if (statusChanged || recoversPotentialFailure) {
+        this.emitScheduleChanged(schedule.id, statusChanged ? updated : undefined);
       }
     }
   }
@@ -2742,7 +2743,7 @@ export class Scheduler extends EventEmitter {
         ...(deferReason ? { deferReason } : {}),
         ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
       return { runId, deferred: true };
     }
     if (!controller.signal.aborted || stallAborted) {
@@ -2836,8 +2837,8 @@ export class Scheduler extends EventEmitter {
     if (skipped && !wasAborted && !stallAborted && runError === undefined) {
       await this.finishSkippedRun(schedule, runId, runSessionId ?? '', preRunCheckSucceeded, finish);
     } else {
-      if (!wasAborted || stallAborted) await finish();
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      const updated = !wasAborted || stallAborted ? await finish() : undefined;
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
     }
     return { runId, ...(silenced ? { silenced: true } : {}) };
     } catch (error) {
@@ -2893,12 +2894,13 @@ export class Scheduler extends EventEmitter {
       throw new Error('Invalid plugin primary host key');
     }
     // Older mobile clients only carry the Contacts draft's name and prompt back to the computer.
+    const prompt = input.prompt;
     if (input.primaryHostKey === undefined && (input.executionMode ?? 'agent') === 'agent' &&
-        input.prompt?.startsWith('整理我的通讯录（cindy-contacts 插件）。') &&
-        ['maintenance', 'begin', 'run_id'].every(part => input.prompt.includes(part)) &&
-        !input.prompt.includes('不要传 namespace')) {
-      const namespace = input.prompt.match(/namespace 传「([a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)」。$/)?.[1];
-      if (namespace || !input.prompt.includes('namespace 传「')) {
+        prompt?.startsWith('整理我的通讯录（cindy-contacts 插件）。') &&
+        ['maintenance', 'begin', 'run_id'].every(part => prompt.includes(part)) &&
+        !prompt.includes('不要传 namespace')) {
+      const namespace = prompt.match(/namespace 传「([a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)」。$/)?.[1];
+      if (namespace || !prompt.includes('namespace 传「')) {
         const channel = !namespace ? 'public' : namespace === 'local' ? 'local' : 'org.' + namespace;
         input = { ...input, primaryHostKey: channel + '/cindy-contacts' };
       }
@@ -2934,6 +2936,8 @@ export class Scheduler extends EventEmitter {
     const schedule: Schedule = {
       id,
       ...input,
+      // Script callers may omit prompt. Agent-mode validation below still requires text.
+      prompt: prompt ?? '',
       prTrigger: input.prTrigger ? normalizePrTrigger(input.prTrigger) : input.prTrigger,
       webhookTrigger: normalizeWebhookTrigger(input.webhookTrigger, undefined, this.generateId),
       workspaceKind: inferredWorkspaceKind,
@@ -2964,7 +2968,7 @@ export class Scheduler extends EventEmitter {
     const inserted = await this.storage.insert(schedule);
     this.schedulesWithKnownCleanCheck.add(id);
     if (inserted.status === 'active') this.activeSchedules.set(id, inserted);
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, inserted);
     return inserted;
   }
 
@@ -3216,7 +3220,7 @@ export class Scheduler extends EventEmitter {
       });
     }
     if (this.consecutiveDeferrals.delete(id)) this.emitRuntimeState();
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, existing, updated);
     return updated;
   }
 
@@ -3278,7 +3282,7 @@ export class Scheduler extends EventEmitter {
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, updated);
     return updated;
   }
 
@@ -3323,7 +3327,7 @@ export class Scheduler extends EventEmitter {
     if (updated.status === 'active') this.activeSchedules.set(id, updated);
     else this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, updated);
     return updated;
   }
 
@@ -3387,7 +3391,7 @@ export class Scheduler extends EventEmitter {
     this.replanWriteReceipts.delete(id);
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, schedule);
     return previousFailure;
   }
 
@@ -4094,11 +4098,24 @@ export class Scheduler extends EventEmitter {
   on(event: 'deferred', listener: (e: Extract<SchedulerEvent, { type: 'deferred' }>) => void): this;
   on(event: 'skipped', listener: (e: Extract<SchedulerEvent, { type: 'skipped' }>) => void): this;
   on(event: 'session-bound', listener: (e: Extract<SchedulerEvent, { type: 'session-bound' }>) => void): this;
-  on(event: 'changed', listener: (e: Extract<SchedulerEvent, { type: 'changed' }>) => void): this;
+  on(event: 'changed', listener: (
+    event: Extract<SchedulerEvent, { type: 'changed' }>, projectDirs?: readonly string[],
+  ) => void): this;
   on(event: 'runtime-state', listener: (e: Extract<SchedulerEvent, { type: 'runtime-state' }>) => void): this;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string | symbol, listener: (...args: any[]) => void): this {
     return super.on(event, listener);
+  }
+
+  /** Project dirs are local routing context, kept outside the event payload. */
+  private emitScheduleChanged(id: string, ...snapshots: (Schedule | null | undefined)[]): void {
+    const event = { type: 'changed' as const, scheduleId: id };
+    const dirs = new Set<string>();
+    for (const row of snapshots) {
+      if (row?.source === 'project' && row.workingDir) dirs.add(row.workingDir);
+    }
+    if (dirs.size) this.emit(event.type, event, [...dirs]);
+    else this.emitEvent(event);
   }
 
   private emitEvent(e: SchedulerEvent): void {

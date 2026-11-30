@@ -1612,6 +1612,17 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
     expect(applyReceiverOracle(sent)).toEqual(applyReceiverOracle(seqRead));
     expect(applyReceiverOracle(sent).unreadSchedules).toEqual([]);
 
+    // A definition change and an unscoped history update can share a schedule.
+    // Only the definition carries the detail target. Keep it across compaction.
+    sent.length = 0;
+    phoneDepth = 12;
+    const projectChange = { type: 'changed', scheduleId: 's-project', projectTeammateIds: ['buddy-a'] };
+    __testing.forwardPush('maker:schedule:event', projectChange);
+    __testing.forwardPush('maker:schedule:event', { type: 'changed', scheduleId: 's-project' });
+    phoneDepth = 0;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sent).toEqual([projectChange]);
+
     // Case 1b: completed(A) -> all-read -> fired(B) must NEVER output all-read -> completed(A) -> fired(B).
     sent.length = 0;
     phoneDepth = 12;
