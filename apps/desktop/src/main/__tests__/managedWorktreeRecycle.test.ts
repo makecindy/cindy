@@ -16,15 +16,16 @@ const git = vi.hoisted(() => vi.fn());
 const physicalRm = vi.hoisted(() => vi.fn());
 
 vi.mock('original-fs', async () => {
-  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const actual = await vi.importActual<typeof import('node:fs') & { default?: typeof import('node:fs') }>('node:fs');
+  const base = actual.default ?? actual;
   const promises = {
-    ...actual.promises,
+    ...base.promises,
     rm: (...args: Parameters<typeof actual.promises.rm>) => {
       physicalRm(...args);
       return fs.rm(...args);
     },
   };
-  return { ...actual, promises, default: { ...actual.default, promises } };
+  return { ...base, promises, default: { ...base, promises } };
 });
 vi.mock('electron', () => ({ app: { getPath: (name: string) => name === 'appData' ? path.join(state.root, 'app-data') : (state.userData || state.root) } }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.userData || state.root, getAppDataDir: () => path.join(state.root, 'app-data') }));
