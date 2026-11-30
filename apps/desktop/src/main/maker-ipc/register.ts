@@ -333,6 +333,7 @@ import {
 } from '@cindy/maker-shared/turn-continuation';
 import {
   DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
   readInputDeliveryClientIds,
   readUnsentInputMutation,
 } from '@cindy/device-link';
@@ -7399,6 +7400,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     handle: (channel, listener) => ipcMain.handle(channel, listener),
     assertTrusted: (event) => assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
     broadcast: (channel, payload) => broadcastToAllWindows(channel, payload),
+    notifyRemoteChanged: () => tapWindowBroadcast(PLUGIN_ENGINES_CHANGED_CHANNEL, {}),
     isDeviceLinkInvoke,
     remoteUse: {
       read: pluginEngineRemoteUse,

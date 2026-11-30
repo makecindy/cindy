@@ -174,7 +174,13 @@ import { createToolResultLiveLimiter } from './toolResultLiveLimit';
 import { normalizeSessionProviderId } from '../maker-host/session-provider-store.js';
 import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-store.desktop';
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
-import { PLUGIN_OAUTH_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_OAUTH_CHANNEL,
+  PROVIDER_GROUP_CHANGED_CHANNEL,
+  PROVIDER_GROUP_REMOTE_CHANNEL,
+} from '@cindy/device-link';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import type { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import type { dispatchLocalInvoke } from './invoke-registry';
@@ -1555,10 +1561,14 @@ const acceptedLinkControllers = new Map<string, {
   background: boolean;
   catalogInvalidations: boolean;
   pendingCatalog?: LatestStatePushStage;
+  pendingPluginCatalog?: LatestStatePushStage;
 }>();
 
 function clearAcceptedControllerLinks(): void {
-  for (const link of acceptedLinkControllers.values()) link.pendingCatalog?.dispose();
+  for (const link of acceptedLinkControllers.values()) {
+    link.pendingCatalog?.dispose();
+    link.pendingPluginCatalog?.dispose();
+  }
   acceptedLinkControllers.clear();
 }
 
@@ -1672,6 +1682,7 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilit
       previous.generation !== generation || previous.background !== background ||
       previous.catalogInvalidations !== catalogInvalidations) {
     previous?.pendingCatalog?.dispose();
+    previous?.pendingPluginCatalog?.dispose();
     acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations });
   }
 }
@@ -2373,12 +2384,17 @@ function wakePeerPushStages(dst?: string): void {
   if (dst !== undefined) {
     scheduleEventPushStages.get(dst)?.nudge();
     latestStatePushStages.get(dst)?.nudge();
-    acceptedLinkControllers.get(dst)?.pendingCatalog?.nudge();
+    const link = acceptedLinkControllers.get(dst);
+    link?.pendingCatalog?.nudge();
+    link?.pendingPluginCatalog?.nudge();
     return;
   }
   for (const stage of scheduleEventPushStages.values()) stage.nudge();
   for (const stage of latestStatePushStages.values()) stage.nudge();
-  for (const link of acceptedLinkControllers.values()) link.pendingCatalog?.nudge();
+  for (const link of acceptedLinkControllers.values()) {
+    link.pendingCatalog?.nudge();
+    link.pendingPluginCatalog?.nudge();
+  }
 }
 
 function stageScheduleEventPush(
@@ -2732,6 +2748,10 @@ function listMessagePayload(dst: string, sessionId: string, payload: unknown): u
 
 const BACKGROUND_CATALOG_CHANNELS = new Set([
   'maker:provider:changed', 'maker:agents:changed', CONTROLLED_MODEL_CATALOG_CHANGED,
+  PLUGIN_ENGINES_CHANGED_CHANNEL, CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+]);
+const PLUGIN_CATALOG_INVALIDATION_CHANNELS = new Set<string>([
+  PLUGIN_ENGINES_CHANGED_CHANNEL, CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
 ]);
 
 function isCatalogPeerAllowed(dst: string, settings: DeviceLinkSettings): boolean {
@@ -2795,9 +2815,75 @@ function sendCatalogInvalidation(
     );
     link.pendingCatalog = stage;
   }
-  // There are four possible catalog keys per link. Coalesce only signals that
+  // Bounded catalog keys per link. Coalesce only signals that
   // have not entered the transport and share its existing write-progress wakeup.
   link.pendingCatalog.enqueue(channel, { channel, payload });
+}
+
+const MAX_PENDING_PLUGIN_CATALOG_KEYS = 8;
+
+/**
+ * Retains the last unsent plugin engine invalidation on a background link across
+ * send-window backpressure without touching `link.pendingCatalog` (Orca's built-in
+ * approval-proof gate).
+ */
+function sendPluginCatalogInvalidation(
+  client: PeerLinks,
+  dst: string,
+  channel: string,
+  ownerStamp?: PushOwnerStamp,
+  payload: unknown = {},
+  coalesceKey: string = channel,
+): void {
+  const linkCurrent = captureInboundController(dst);
+  const link = acceptedLinkControllers.get(dst);
+  if (!link?.catalogInvalidations) {
+    sendPushBestEffort(dst, channel, payload, ownerStamp, () =>
+      linkCurrent() && isCatalogPeerAllowed(dst, readDeviceLinkSettings()) && canUsePeerDataPath(client, dst));
+    return;
+  }
+  const send = (nextChannel: string, nextPayload: unknown) => {
+    sendSessionState(dst, nextChannel, nextPayload, ownerStamp);
+    observeRemoteSendPush(nextChannel, nextPayload);
+  };
+  if (!link.pendingPluginCatalog?.size && canSendSessionState(dst)) {
+    try {
+      send(channel, payload);
+      return;
+    } catch {
+      // Fall through to bounded pending stage on hard socket limit.
+    }
+  }
+  if (!link.pendingPluginCatalog || !makerEventBatchOwnerStampEquals(link.pendingPluginCatalog.ownerStamp, ownerStamp)) {
+    link.pendingPluginCatalog?.dispose();
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    const current = () => linkCurrent() && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      && isCatalogPeerAllowed(dst, readDeviceLinkSettings());
+    const stage = new LatestStatePushStage(
+      ownerStamp,
+      () => {
+        if (current()) return canSendSessionState(dst);
+        stage.dispose();
+        if (link.pendingPluginCatalog === stage) link.pendingPluginCatalog = undefined;
+        return false;
+      },
+      async (item, isCurrent) => {
+        if (isCurrent()) send(item.channel, item.payload);
+      },
+      (item, error) => {
+        reportPushFailure(dst, item.channel, error);
+      },
+      () => client.hasReliableSendProgress?.(dst) !== false,
+    );
+    link.pendingPluginCatalog = stage;
+  }
+  // Keep per-link queued keys bounded: if too many distinct routed sources queue up
+  // under sustained backpressure, collapse to a single host-wide `{}` invalidation.
+  if (link.pendingPluginCatalog.size >= MAX_PENDING_PLUGIN_CATALOG_KEYS) {
+    link.pendingPluginCatalog.enqueue(channel, { channel, payload: {} });
+    return;
+  }
+  link.pendingPluginCatalog.enqueue(coalesceKey, { channel, payload });
 }
 
 function forwardProviderGroupChange(
@@ -2819,7 +2905,10 @@ function forwardProviderGroupChange(
 }
 
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
-  if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || BACKGROUND_CATALOG_CHANNELS.has(channel)) {
+  if (
+    channel === PROVIDER_GROUP_CHANGED_CHANNEL
+    || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
+  ) {
     invalidateSharedProviderCatalogCache();
   }
   releaseSharedTaskWatchesOnWorkdirChange(channel, payload);
@@ -2837,9 +2926,15 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       return;
     }
   }
-  const catalogSource = channel === CONTROLLED_MODEL_CATALOG_CHANGED
+  const catalogSource = (channel === CONTROLLED_MODEL_CATALOG_CHANGED || channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)
     ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
-  let remotePayload = catalogSource === undefined ? payload : {};
+  let remotePayload = channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+    ? {}
+    : channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
+      ? (typeof catalogSource === 'string' && catalogSource && !isScopedPeer(catalogSource)
+        ? { sourceDeviceId: catalogSource }
+        : {})
+      : catalogSource === undefined ? payload : {};
   if (
     channel === 'local-db:messages:created' &&
     payload &&
@@ -2890,9 +2985,25 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   // over their already-accepted same-account link; no payload or new link.
   if (backgroundCatalogChange) {
     const settings = readDeviceLinkSettings();
+    const isPluginOnlyInvalidation = PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel);
     for (const [dst, link] of acceptedLinkControllers) {
       if (!link.background || dst === catalogSource) continue;
       const subscriptionIndex = dsts.indexOf(dst);
+      if (isPluginOnlyInvalidation) {
+        // Plugin engine invalidations are not part of Orca's built-in approval-proof
+        // catalog gate: peers with `catalogInvalidations` (subscribed or background-only)
+        // retain the last unsent invalidation in `link.pendingPluginCatalog`, while
+        // subscribed legacy peers stay on the ordinary `dsts` path.
+        if (subscriptionIndex >= 0 && !link.catalogInvalidations) continue;
+        if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);
+        const linkCurrent = captureInboundController(dst);
+        const currentClient = activeClient;
+        if (!isCatalogPeerAllowed(dst, settings) || !linkCurrent()
+          || (!link.catalogInvalidations && !canUsePeerDataPath(currentClient, dst))) continue;
+        const coalesceKey = catalogSource ? `${channel}:${catalogSource}` : channel;
+        sendPluginCatalogInvalidation(currentClient, dst, channel, ownerStamp, remotePayload, coalesceKey);
+        continue;
+      }
       if (subscriptionIndex >= 0 && !link.catalogInvalidations) continue;
       // A subscriber that relies on proof needs the same delivery guarantee.
       if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);
@@ -3323,7 +3434,9 @@ function deactivateControllerState(
     return false;
   }
   let changed = false;
-  acceptedLinkControllers.get(deviceId)?.pendingCatalog?.dispose();
+  const prevLink = acceptedLinkControllers.get(deviceId);
+  prevLink?.pendingCatalog?.dispose();
+  prevLink?.pendingPluginCatalog?.dispose();
   changed = acceptedLinkControllers.delete(deviceId) || changed;
   stopFilePeers?.(deviceId);
   if (transientSignalingLoss) remoteDesktop?.signalingLost(deviceId);

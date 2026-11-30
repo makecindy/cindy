@@ -34,7 +34,12 @@ import { evictTaskTagCatalog } from '../task-tags/taskTagEvents';
  */
 
 import { useEffect, useRef } from 'react';
-import { isSharedTaskPeer, readProviderMetadataContinuity } from '@cindy/device-link';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  isSharedTaskPeer,
+  readProviderMetadataContinuity,
+} from '@cindy/device-link';
 import {
   isPatchableSkippedScheduleEvent,
   projectScheduleEvent,
@@ -96,6 +101,8 @@ import {
   evictRemotePluginEngines,
   hasRemotePluginEngineSubscribers,
   markRemotePluginEnginesStale,
+  notifyControlledPluginEnginesChanged,
+  notifyRemotePluginEnginesChanged,
   prefetchRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { isPluginEngineKind } from '../../../shared/pluginEngines';
@@ -1468,6 +1475,18 @@ export function useDeviceLinkRemoteProjects(
         // Retire detached routed caches immediately so returning to this host never
         // serves stale models from a share that changed while no picker was mounted.
         invalidateDetachedControlledModelLocations(push.deviceId, readReceivedCatalogChangeSequence(push.payload));
+        return;
+      }
+      if (push.channel === PLUGIN_ENGINES_CHANGED_CHANNEL) {
+        notifyRemotePluginEnginesChanged(push.deviceId);
+        return;
+      }
+      if (push.channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL) {
+        const sourceDeviceId = push.payload && typeof push.payload === 'object'
+          && typeof (push.payload as { sourceDeviceId?: unknown }).sourceDeviceId === 'string'
+          ? (push.payload as { sourceDeviceId: string }).sourceDeviceId
+          : undefined;
+        notifyControlledPluginEnginesChanged(push.deviceId, sourceDeviceId);
         return;
       }
       // Main fences in-flight catalog reads for each of these source changes.

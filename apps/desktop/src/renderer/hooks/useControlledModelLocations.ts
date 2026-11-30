@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
   REMOTE_CATALOG_FRESH_MS,
   isProviderAccessDeniedError,
   isSharedTaskPeer,
@@ -34,6 +36,7 @@ import {
 import {
   evictControlledPluginEngines,
   evictRemotePluginEngines,
+  notifyRemotePluginEnginesChanged,
   refreshControlledPluginEngines,
 } from './usePluginEngines';
 import { refreshControlledAvailableAgents } from './useAvailableAgents';
@@ -169,6 +172,7 @@ function createEntry(
   let lastConfirmedAt = 0;
   let completeLocations: ControlledModelLocation[] = [];
   let sourceIds = new Set<string>();
+  const pendingPluginSources = new Set<string>();
   const presenceStates = new Map<string, string>();
   let recoveredCatalogs: ReadonlySet<string> | undefined;
   let current: ControlledModelLocation[] | undefined = EMPTY_LOCATIONS;
@@ -197,6 +201,7 @@ function createEntry(
     lastConfirmedAt = 0;
     completeLocations = [];
     sourceIds = new Set();
+    pendingPluginSources.clear();
     presenceStates.clear();
     recoveredCatalogs = undefined;
     current = EMPTY_LOCATIONS;
@@ -299,6 +304,14 @@ function createEntry(
         }
       }
       refreshControlledPluginEngines(deviceId, sourceIds);
+      if (pendingPluginSources.size > 0) {
+        for (const sourceId of pendingPluginSources) {
+          if (!sourceIds.has(sourceId)) continue;
+          const route = modelCatalogKey(sourceId, deviceId);
+          if (route) notifyRemotePluginEnginesChanged(route);
+        }
+        pendingPluginSources.clear();
+      }
     } catch (error) {
       if (!isCurrent()) return;
       const code = extractIpcError(error)?.code;
@@ -413,6 +426,34 @@ function createEntry(
         && (event.deviceId === deviceId || sourceIds.has(event.deviceId))
       ) {
         reload(true);
+      } else if (
+        event.channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
+        && event.deviceId === deviceId
+      ) {
+        const sourceDeviceId = event.payload && typeof event.payload === 'object'
+          && typeof (event.payload as { sourceDeviceId?: unknown }).sourceDeviceId === 'string'
+          ? (event.payload as { sourceDeviceId: string }).sourceDeviceId
+          : null;
+        if (sourceDeviceId) {
+          if (sourceIds.has(sourceDeviceId)) {
+            const route = modelCatalogKey(sourceDeviceId, deviceId);
+            if (route) notifyRemotePluginEnginesChanged(route);
+          } else if (sourceDeviceId !== deviceId) {
+            pendingPluginSources.add(sourceDeviceId);
+            revalidate();
+          }
+        } else {
+          for (const sourceId of sourceIds) {
+            const route = modelCatalogKey(sourceId, deviceId);
+            if (route) notifyRemotePluginEnginesChanged(route);
+          }
+        }
+      } else if (
+        event.channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+        && sourceIds.has(event.deviceId)
+      ) {
+        const route = modelCatalogKey(event.deviceId, deviceId);
+        if (route) notifyRemotePluginEnginesChanged(route);
       }
     });
     // Stay synchronized when another path (e.g. PROVIDER_GROUP_IPC.CHANGED via
@@ -449,8 +490,37 @@ function createEntry(
       if (!isDataOwnerGenerationCurrent(owner) || selfDeviceIds.size === 0) return;
       if (!supported || [...selfDeviceIds.keys()].some((id) => sourceIds.has(id))) reload(true);
     };
+    const projectLocalRemoteEngines = (list: readonly unknown[]): string => JSON.stringify(
+      list.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const { reportedModelDetails: _localOnly, ...remoteVisible } = item as Record<string, unknown>;
+        return remoteVisible;
+      }),
+    );
+    let lastLocalRemoteProjection: string | undefined;
+    void window.electronAPI?.maker?.listPluginEngines?.()
+      .then((list) => {
+        if (lastLocalRemoteProjection === undefined && Array.isArray(list)) {
+          lastLocalRemoteProjection = projectLocalRemoteEngines(list);
+        }
+      })
+      .catch(() => undefined);
+    const reloadLocalPluginEngines = (list?: readonly unknown[]): void => {
+      if (!isDataOwnerGenerationCurrent(owner) || selfDeviceIds.size === 0) return;
+      if (Array.isArray(list)) {
+        const nextProjection = projectLocalRemoteEngines(list);
+        if (lastLocalRemoteProjection !== undefined && nextProjection === lastLocalRemoteProjection) return;
+        lastLocalRemoteProjection = nextProjection;
+      }
+      for (const selfId of selfDeviceIds.keys()) {
+        if (!sourceIds.has(selfId)) continue;
+        const route = modelCatalogKey(selfId, deviceId);
+        if (route) notifyRemotePluginEnginesChanged(route);
+      }
+    };
     const offProviders = window.electronAPI?.maker?.onProvidersChanged?.(reloadLocalSource);
     const offAgents = window.electronAPI?.maker?.onAgentsChanged?.(reloadLocalSource);
+    const offPluginEngines = window.electronAPI?.maker?.onPluginEnginesChanged?.(reloadLocalPluginEngines);
     const revalidateOnFocus = (): void => {
       if (!available || !isDataOwnerGenerationCurrent(owner)) return;
       // Keep healthy cached locations and routed catalogs across focus transitions;
@@ -468,6 +538,7 @@ function createEntry(
       offRoutedInvalidation();
       offProviders?.();
       offAgents?.();
+      offPluginEngines?.();
       window.removeEventListener('focus', revalidateOnFocus);
       detachListeners = null;
     };
