@@ -23,6 +23,7 @@ import {
   type StartSessionOptions,
 } from '@cindy/maker-core';
 import { observePluginEngineContextWindow, observePluginEngineModelDetails, rememberPluginHarnessModels } from './pluginEngineModelCache.js';
+import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
 import {
   getPluginHarnessRegistry,
   recordPluginHarnessActivity,
@@ -69,6 +70,8 @@ export interface BuildAcpAgentCoreOpts {
   spawnHarness(key: string, options?: { remoteWorkspace?: boolean; guestWorkspace?: boolean; accountDir?: string }): Promise<NodeWorkerProcess>;
   /** Optional in-task account verification recovery hook (Desktop only). */
   verificationForTask?: AcpAgentDeps['verificationForTask'];
+  /** Optional host persistence for ACP context compaction watermarks across cold resume. */
+  contextWatermarkStore?: AcpAgentDeps['contextWatermarkStore'];
   /** Called on real task/turn activity for a plugin engine (used for adaptive usage refresh). */
   onActivity?(key: string, accountDir?: string): void;
 }
@@ -155,6 +158,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
       ),
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
+    contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
     onSessionCapabilities: rememberCapabilities,
     observeModelDetails: observePluginEngineModelDetails,
     observeContextWindow: observePluginEngineContextWindow,

@@ -729,6 +729,7 @@ import { GhostTaskEventIndex } from './taskEventIndex.js';
 import {
   CINDY_GITHUB_PR_CARD_TOOL,
   TurnPrPublishTracker,
+  isPrPublishFallbackTurnOrigin,
   runPublishedPrCardFallback,
 } from './prPublishFallback.js';
 import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
@@ -3231,13 +3232,14 @@ export function createGhostSessionTap(sessionId: string): {
 } {
   let translator: GhostTurnTranslator | null = null;
   let activity: GhostActivityTracker | null = null;
+  let prPublishTranslator: GhostTurnTranslator | null = null;
   let prPublishTracker: TurnPrPublishTracker | null = null;
   /** 拆线不可逆:资格判定是异步的,回调必须知道自己已经没有归属会话了。 */
   let disposed = false;
   // 资格判定**惰性化 + 可重试**:接线发生在启动重连期,DbClient 可能还没
   // 就绪——判定挪到第一个事件到达时(用户已在交互,DB 必然可用);暂时性
   // 失败(retry)不定性,下个事件再试,封顶后放弃(防怪会话反复打 DB)。
-  let state: 'unknown' | 'resolving' | 'eligible' | 'ineligible' = 'unknown';
+  let state: 'unknown' | 'resolving' | 'eligible' | 'pr-fallback-only' | 'ineligible' = 'unknown';
   // 轮次来源:interaction 侧只靠 route 判断不住 goal / scheduler(它们没 route),
   // 得从事件流上记。语义与理由见 GhostTurnOriginTracker。资格无关,恒记。
   const origin = new GhostTurnOriginTracker();
@@ -3251,6 +3253,42 @@ export function createGhostSessionTap(sessionId: string): {
       cap: MAX_PENDING,
     });
   });
+  const prPending: MinimalAgentEvent[] = [];
+  const pushPrPending = (ev: MinimalAgentEvent): void => {
+    if (prPending.length >= MAX_PENDING) prPending.shift();
+    prPending.push(ev);
+  };
+  const dispatchPrPublishEvent = (ev: MinimalAgentEvent): void => {
+    if (!prPublishTranslator || !prPublishTracker) return;
+    // On `done`, let TurnPrPublishTracker observe `done.data.result` BEFORE
+    // GhostTurnTranslator invokes `turnEnd` -> `finishTurn()`.
+    if (ev.type === 'done') {
+      prPublishTracker.handleEvent(ev);
+      prPublishTranslator.handleEvent(ev);
+      return;
+    }
+    prPublishTranslator.handleEvent(ev);
+    prPublishTracker.handleEvent(ev);
+  };
+  const initPrPublishFallback = (agentKind: string | undefined): void => {
+    prPublishTracker = new TurnPrPublishTracker();
+    prPublishTranslator = new GhostTurnTranslator({
+      sessionId,
+      agent: agentKind ?? 'unknown',
+      now: () => Date.now(),
+      sink: {
+        turnStart: () => {
+          prPublishTracker?.beginTurn();
+        },
+        turnEnd: (d) => {
+          const unhandledPrs = prPublishTracker?.finishTurn(d.endReason === 'completed') ?? [];
+          if (unhandledPrs.length > 0) {
+            runGhostPrPublishFallback(sessionId, unhandledPrs);
+          }
+        },
+      },
+    });
+  };
 
   const applyActivity = (phase: 'start' | 'end', request: PendingActivityRequest): void => {
     if (!activity) {
@@ -3266,6 +3304,7 @@ export function createGhostSessionTap(sessionId: string): {
     if (attempts >= MAX_ATTEMPTS) {
       state = 'ineligible';
       pending.clear();
+      prPending.length = 0;
       return;
     }
     state = 'resolving';
@@ -3279,8 +3318,16 @@ export function createGhostSessionTap(sessionId: string): {
         return;
       }
       if (info.outcome === 'ineligible') {
-        state = 'ineligible';
         pending.clear();
+        if (info.prPublishFallbackEligible) {
+          initPrPublishFallback(info.agentKind);
+          state = 'pr-fallback-only';
+          const replayPr = prPending.splice(0);
+          for (const ev of replayPr) dispatchPrPublishEvent(ev);
+          return;
+        }
+        prPending.length = 0;
+        state = 'ineligible';
         return;
       }
       const gw = getGhostSubscriptionGateway();
@@ -3288,7 +3335,7 @@ export function createGhostSessionTap(sessionId: string): {
         sessionId,
         sink: { activity: (name, data) => gw.publish('activity', name, data) },
       });
-      prPublishTracker = new TurnPrPublishTracker();
+      initPrPublishFallback(info.agentKind);
       translator = new GhostTurnTranslator({
         sessionId,
         agent: info.agentKind ?? 'unknown',
@@ -3297,21 +3344,17 @@ export function createGhostSessionTap(sessionId: string): {
           turnStart: (d) => {
             gw.publish('turn', 'did-turn-start', d);
             activity?.beginTurn();
-            prPublishTracker?.beginTurn();
           },
           turnEnd: (d) => {
             activity?.finishTurn();
             gw.publish('turn', 'did-turn-end', d);
-            const unhandledPrs = prPublishTracker?.finishTurn(d.endReason === 'completed') ?? [];
-            if (unhandledPrs.length > 0) {
-              runGhostPrPublishFallback(sessionId, unhandledPrs);
-            }
           },
         },
       });
       state = 'eligible';
       // 先取快照再回放:applyActivity 在 activity 已就绪后直投,不会再回队。
       const replay = pending.drain();
+      const replayPr = prPending.splice(0);
       log.debug('ghost session tap eligible', {
         sessionId,
         replay: replay.length,
@@ -3321,11 +3364,11 @@ export function createGhostSessionTap(sessionId: string): {
         if (item.type === 'event') {
           activity.handleEvent(item.event);
           translator.handleEvent(item.event);
-          prPublishTracker.handleEvent(item.event);
         } else {
           applyActivity(item.phase, item.request);
         }
       }
+      for (const ev of replayPr) dispatchPrPublishEvent(ev);
     });
   };
 
@@ -3340,36 +3383,47 @@ export function createGhostSessionTap(sessionId: string): {
       }
       // 记来源要在过滤**之前**:自动化轮次的事件正是"当前轮次不是用户发起"的唯一线索。
       origin.noteEvent(ev);
-      if (ev.turnOrigin?.kind && ev.turnOrigin.kind !== 'user') return;
+      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user';
+      const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
+      if (!isUserTurn && !isPrTurn) return;
+      if (state === 'ineligible') return;
       if (state === 'eligible') {
-        activity?.handleEvent(ev);
-        translator?.handleEvent(ev);
-        prPublishTracker?.handleEvent(ev);
+        if (isUserTurn) {
+          activity?.handleEvent(ev);
+          translator?.handleEvent(ev);
+        }
+        if (isPrTurn) dispatchPrPublishEvent(ev);
         return;
       }
-      if (state === 'ineligible') return;
-      pending.push({
-        type: 'event',
-        event: {
-          type: ev.type,
-          data: ev.data,
-          source: ev.source,
-          ...(ev.turnContinuationId !== undefined
-            ? { turnContinuationId: ev.turnContinuationId }
-            : {}),
-        },
-      });
+      if (state === 'pr-fallback-only') {
+        if (isPrTurn) dispatchPrPublishEvent(ev);
+        return;
+      }
+      const snapshot: MinimalAgentEvent = {
+        type: ev.type,
+        data: ev.data,
+        source: ev.source,
+        ...(ev.turnContinuationId !== undefined
+          ? { turnContinuationId: ev.turnContinuationId }
+          : {}),
+      };
+      if (isUserTurn) {
+        pending.push({ type: 'event', event: snapshot });
+      }
+      if (isPrTurn) {
+        pushPrPending(snapshot);
+      }
       kickResolve();
     },
     interactionObserver: {
       onStart(request, route) {
-        if (state === 'ineligible') return;
+        if (state === 'ineligible' || state === 'pr-fallback-only') return;
         if (!origin.acceptsInteraction(route)) return;
         applyActivity('start', request);
         if (state !== 'eligible') kickResolve();
       },
       onEnd(request, route) {
-        if (state === 'ineligible') return;
+        if (state === 'ineligible' || state === 'pr-fallback-only') return;
         void route; // 见 acceptsInteraction 注释:end 只按 requestId 配对,不过滤来源
         applyActivity('end', request);
         if (state !== 'eligible') kickResolve();
@@ -3399,10 +3453,14 @@ export function createGhostSessionTap(sessionId: string): {
       // 见 GhostActivityTracker)。
       guard('activity', () => activity?.finishAll());
       guard('turn', () => translator?.dispose());
+      guard('prPublish', () => prPublishTranslator?.dispose());
       activity?.reset();
       translator = null;
       activity = null;
+      prPublishTranslator = null;
+      prPublishTracker = null;
       pending.clear();
+      prPending.length = 0;
       state = 'ineligible';
     },
   };
