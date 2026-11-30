@@ -12,12 +12,11 @@
  */
 import { pluginHasToolUi } from '@cindy/plugin-protocol';
 import {
-  confirmedDeclaredFileApprovals,
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
-  GHOST_DECLARED_FILE_CAPABILITIES,
   type GhostCindyModelsAction,
   declaredGhostControlPoints,
+  declaredGhostHarnesses,
   GHOST_CONTROL_POINTS,
   type GhostControlPointId,
   type GhostManifest,
@@ -118,31 +117,12 @@ export function confirmedHarnesses(
   installed: InstalledGhost | null | undefined,
   next: GhostManifest,
 ): string[] {
-  return [...(confirmedDeclaredFileApprovals(shownPermissionKeys(decision, installed, next), next).approvedHarnesses ?? [])];
-}
-
-/** 本次确认里用户看到过的随包 Pi 扩展；语义同 `confirmedHarnesses`。 */
-export function confirmedPiExtensions(
-  decision: GhostInstallConsentDecision,
-  installed: InstalledGhost | null | undefined,
-  next: GhostManifest,
-): string[] {
-  return [...(confirmedDeclaredFileApprovals(shownPermissionKeys(decision, installed, next), next).approvedPiExtensions ?? [])];
-}
-
-/** 本次确认里用户看到过的权限行 key；exempt 来源视为全部显示过。 */
-function shownPermissionKeys(
-  decision: GhostInstallConsentDecision,
-  installed: InstalledGhost | null | undefined,
-  next: GhostManifest,
-): ReadonlySet<string> {
-  if (decision.mode === 'exempt') {
-    return new Set(GHOST_DECLARED_FILE_CAPABILITIES.map(capability => capability.permissionKey));
-  }
-  if (decision.mode !== 'confirmed') return new Set();
+  const declared = declaredGhostHarnesses(next).map((harness) => harness.id);
+  if (decision.mode === 'exempt') return declared;
+  if (decision.mode !== 'confirmed') return [];
   const facts = evaluateGhostInstallConsent(installed, next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
-  return new Set((shown ?? []).map(item => item.key));
+  return shown?.some(item => item.key === 'harnesses') ? declared : [];
 }
 
 /** Approved extensions shown in the install or update confirmation. */
@@ -151,7 +131,12 @@ export function confirmedFileOpenerExtensions(
   installed: InstalledGhost | null | undefined,
   next: GhostManifest,
 ): string[] {
-  return [...(confirmedDeclaredFileApprovals(shownPermissionKeys(decision, installed, next), next).approvedFileOpenerExtensions ?? [])];
+  const declared = next.fileOpener?.extensions ?? [];
+  if (decision.mode === 'exempt') return declared;
+  if (decision.mode !== 'confirmed') return [];
+  const facts = evaluateGhostInstallConsent(installed, next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.some(item => item.key === 'file-opener') ? declared : [];
 }
 
 /**
@@ -321,8 +306,8 @@ export function verifyGhostPackageApproval(
     approvedControlPoints: confirmedControlPoints(decision, receiver, manifest),
     approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
     approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
-    // 三项“随包文件”能力(执行引擎 / Pi 扩展 / 文件打开器)走同一张表,避免漏抄一处就永远不生效。
-    ...confirmedDeclaredFileApprovals(shownPermissionKeys(decision, receiver, manifest), manifest),
+    approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
+    approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
     companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),
     checksCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'checks'),

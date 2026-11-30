@@ -4305,12 +4305,6 @@ export class PiAgent extends BaseAgent {
         bridgeExtensionPath,
         ...(localSubagentSupported ? ['--extension', subagentExtensionPath] : []),
         ...(!reviewMode && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && planModeExtAvailable ? ['--extension', planModeExtPath] : []),
-        // 插件随包的 Pi 扩展:宿主已核对「插件已启用 + 权限行已批准」并解成安装目录内的
-        // 绝对路径。只在本机、非 Review、非受邀者的普通任务里加载;有扩展参数时不传
-        // --no-extensions(上面的判断不变)。
-        ...(opts.remoteHostId || reviewMode || hostedGuest || opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly
-          ? []
-          : (opts.pluginExtensionPaths ?? []).flatMap((extensionPath) => ['--extension', extensionPath])),
         ...(loadProjectResourcesInPlace ? projectResourceArgs : []),
       ];
       args = buildArgs(loadProjectResourcesInPlace ? piProjectResourceCliArgs(projectResourceCli) : []);

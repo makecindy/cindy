@@ -181,13 +181,6 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   v3 **没有** `slots`；
   `tools`、`card`、`panel`、`mainView`、`taskView`、`subscribe`、`skill`、`cindy`、`agent`、`node`、`network`、
   `preview`、`mcpApps`、`browserExtension` 等顶层字段本身就是插件贡献项或自主 Host 能力的直接声明。
-- `piExtensions`（v3，最多 4 个 `.ts`/`.js`/`.mjs` 包内相对路径）把插件随包的 Pi 扩展直接交给
-  本机普通 Pi 任务：宿主在每个插件的安装目录内解析成绝对路径，作为重复 `--extension` 追加
-  （`apps/desktop/src/main/maker-host/pluginPiExtensions.ts` → `pluginExtensionPaths` →
-  `packages/maker-core/src/agents/pi/index.ts`）。它是**独立一条安装权限行**：确认页逐项列文件名，
-  新增或替换文件按指纹重新审批；Review、受邀访客、SSH、远程与 `hostToolsOnly` 会话不加载；
-  文件缺失就跳过而不阻碍任务启动。扩展代码在 agent 进程内以当前用户权限运行，与内置
-  bridge/plan-mode 同层，所以不写入用户 Pi 目录，也不进入项目 `.pi/extensions` 发现链。
 - `browserExtension` 是宿主承接随包浏览器扩展连接的直接字段（2026-10-27 由 Cindy Chrome
   插件自带接线进程迁入宿主）：`protocol` 必须是当前宿主实现的 `cindy-browser-extension/3`，
   `extensionIds` 是允许连接的扩展 id（装入时逐条展示并钉死），可选 `nativeHost{name,binary}`
@@ -491,7 +484,6 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
 - **原生工具控制节点**：`will-tool-call` / `did-tool-result` 经现有任务插件选择、整体安装批准与
   `subscribe.hooks` 声明接 Claude SDK hooks 和 Pi cindy-bridge。
   每个调用／结果有独立 1 秒等待预算，不消费轮前 5 秒；不选时不装钩子或序列化内容。
-  超过 1 MiB 的结果按本节「工具结果大载荷」处理（预览 + 宿主内存收存 + 分页读回）。
   只允许收紧权限，改参后仍走原权限链；原生支持、错误／取消和结果变换差异见随包
   `plugin-control-points.md`「原生工具生命周期」。Codex 不自动接入：不复制原生内部信任指纹或路径，
   不改用户信任、不 bypass；Review／访客隔离不变。静默超时沿用引擎默认行为。
@@ -1092,54 +1084,6 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   `iosSimulator` / v2 `ios-simulator` 只用于旧安装记录往返和下线识别；升级前已装且启用的
   用户在原插件位置收到迁移引导，旧运行时、MCP、技能入口不再加载。见
   [`feature-retirements.md`](../product-rules/feature-retirements.md)。
-
-### 工具结果大载荷（宿主收存 + 分页读回）
-
-`will-tool-call` / `did-tool-result` 的单个钩子数据预算仍是 1 MiB（1 048 576 字符）。
-超过预算的**结果**不再让钩子失败，而是拆成「插件看到的预览 + 宿主托管的原文」：
-
-- 预览规则：把结果的文本块按出现顺序用换行连成一段（字符串结果原样），取前 4 000 字符
-  作为**一个** text 块；非文本块按原顺序附在该 text 块之后，`isError` 与其余字段原样
-  透传。插件永远拿不到被截断后冒充完整的正文，也不能指望预览保留块边界。
-- 结果数据额外带 `retained: { token, chars }`：`token` 是
-  `sha256(sessionId + NUL + toolCallId)` 的前 16 位十六进制，`chars` 是托管原文的字符数。
-  没有 `retained` 就表示插件拿到的就是完整结果。
-- 原文只经 `cindy.host.call('lifecycle', 'original', { token, offset, limit })` 读回
-  （也接受把 `op` 放进 `args`）。每页最多 20 000 字符，`limit` 只能更小；返回
-  `{ ok: true, text, nextOffset, chars }`，`nextOffset` 为下一段起始偏移，读尽为 `null`。
-  越界、已被淘汰或不存在的句柄返回空串 + `nextOffset: null`，**不返回错误**，
-  插件据此告诉模型它已经看到了什么，而不是反复重试。`chars` 是宿主实际保存的长度
-  （句柄不存在或已淘汰时为 0），
-  可能小于 `retained.chars`（见下条截断规则）。
-- 权限门：只有声明 `subscribe.hooks: ['did-tool-result']`、启用且安装批准有效的实例可读。
-  申请其它操作或畸形 token 返回 `INVALID_PARAMS`，未声明钩子或批准失效返回
-  `PERMISSION_DENIED`。这个门与安装 receipt 里旧控制节点名单同源；`did-tool-result`
-  属于任务运行时节点，只要求整包安装批准。
-- 原文由 Pi 桥接写在 agent home 旁的 `tool-retention/<token>.txt`（utf16le，一字符两字节），
-  宿主只登记句柄（会话、调用 id、路径、长度），不复制正文：60 MB 的结果也只按页读。
-  句柄表最多 256 条，超出按 FIFO 淘汰；文件路径只在宿主与桥接之间传递，插件侧永远只有
-  `token` 与 `chars`。任务关闭（会话结束）时宿主按 `sessionId` 删除文件；进程或宿主重启后
-  句柄失效，读回按空串处理。
-- 超过传输帧上限（`MAX_JSONL_BUFFER_CHARS` 的一半，8 MiB）仍然抛错：这一帧根本写不出去，
-  只能失败，不能把截断后的数据当成完整结果发送。调用节点的巨型参数同样按错误处理，
-  收存与预览只针对结果。
-- 没有选中的插件、或选中的插件未声明 `did-tool-result` 时完全不装钩子，不收存、不预览、
-  不改变原有 `assertToolLifecycleBudget` 语义；此时工具结果路径与之前字节一致。
-
-实现：`packages/maker-core/src/agents/shared/tool-lifecycle.ts` 的 `lifecyclePayloadForPlugin`
-（预览 + `retained` + 交给调用方的 `keptText`）与 `retainedToolResultText`（两侧共用的唯一读法）、
-`apps/desktop/src/main/cindy-brain/toolResultRetention.ts`（句柄表、分页读、`dropSession` 删文件）、
-`hostToolSlot.ts`（读回入口与权限门）、`runtimePluginHostCore.ts`（在插件分发前摘掉
-`retained.file`）、`cindy-bridge-source.ts`（写文件、发预览）、`register.ts`（会话关闭即丢弃）。
-作者用法见随包 `plugin-control-points.md`「原生工具生命周期」。
-
-### 纯优化控制点的失败语义
-
-`did-tool-result` 额外接受 `onFailure: "skip-optimization"`（`GHOST_OPTIMIZING_FAILURE_ACTIONS`）：
-钩子超时、崩溃或传输失败时**原始结果照原样放行**，并在宿主侧记一条降级标记，供面板与
-统计区分「插件没生效」和「插件拒绝了」。默认仍是 `block`——插件自己返回的 `deny` 照旧生效，
-只有失错才跳过优化。所有工具结果改写类插件都应显式声明这一档：工具已经执行完了，
-没有理由因为改写失败把已得到的结果判成失败。
 
 ## 5. 存量插件兼容：升级必须无感（红线）
 

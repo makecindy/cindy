@@ -11,7 +11,6 @@ import { parseGhostRoutineEvents, type GhostRoutineEvents } from '@cindy/plugin-
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from '@cindy/plugin-protocol';
 import { activeGhostHarnesses, parseGhostHarnesses, type GhostHarnessDecl } from '@cindy/plugin-protocol';
 import { ghostFileOpenerWithinCap, parseGhostFileOpener, type GhostFileOpenerDecl } from '@cindy/plugin-protocol';
-import { parseGhostPiExtensions } from '@cindy/plugin-protocol';
 export type { GhostFileOpenerDecl } from '@cindy/plugin-protocol';
 export type { GhostHarnessDecl } from '@cindy/plugin-protocol';
 export type { GhostModelRoute } from '@cindy/plugin-protocol';
@@ -804,6 +803,7 @@ export type GhostMessageHook = (typeof GHOST_MESSAGE_HOOKS)[number];
  */
 export const GHOST_CONTROL_POINT_FAILURE_ACTIONS = ['allow', 'skip', 'block'] as const;
 export type GhostControlPointFailureAction = (typeof GHOST_CONTROL_POINT_FAILURE_ACTIONS)[number];
+
 /**
  * 只对纯优化类节点开放的第四档：插件超时或报错时按原始结果放行，而不是把已经跑完的
  * 工具判为失败。它不是通用档位，`failureActions` 需逐点声明。
@@ -817,7 +817,7 @@ export interface GhostControlPointSpec {
   /** 插件可返回的裁决(allow 恒可用)。route 只用于开新任务时选模型。 */
   actions: readonly GhostControlPointAction[];
   /** 用户可选的出错处理。 */
-  failureActions: readonly (GhostControlPointFailureAction | GhostOptimizingFailureAction)[];
+  failureActions: readonly GhostControlPointFailureAction[];
   /** 任务编辑页的默认出错处理；与脚本前置检查一致，出错即停止并记为失败。 */
   defaultOnFailure: GhostControlPointFailureAction;
   /** 单个插件的裁决时限(含按需唤醒)。 */
@@ -1932,13 +1932,6 @@ export interface GhostManifest {
    */
   harnesses?: GhostHarnessDecl[];
   /**
-   * 随包 Pi 扩展(v3 only;v2 slots 不映射)。包内相对路径,由 Host 解析成安装目录内的绝对
-   * 路径后以 `--extension` 交给每个本机任务里的 pi 进程;不写用户目录、不改共享发现目录。
-   * 扩展在 Agent 进程内运行、拥有完整 Node 权限,因此它是**独立权限项**:安装/更新确认
-   * 单列 `pi-extensions` 一行,运行还要 receipt 的 `approvedPiExtensions` 批准事实。
-   */
-  piExtensions?: string[];
-  /**
    * 插件接管打开的文件类型(v3 only,须同时声明 node)。用户在 Cindy 里用系统默认应用打开
    * 本机文件时,Host 先交给声明了该扩展名、已启用且用户没关掉的插件;插件逻辑页拿到绝对
    * 路径并回报是否打开,失败或超时回落系统默认应用。安装/更新确认单列 `file-opener` 权限项。
@@ -2128,12 +2121,6 @@ export interface InstalledGhost {
    * knew the field never starts silently after an upgrade.
    */
   approvedHarnesses?: string[];
-  /**
-   * Host receipt fact: packaged Pi extension files (`piExtensions` entries) whose permission row
-   * the user confirmed. Missing means none, so a declaration written before this Host knew the
-   * field never starts silently after an upgrade.
-   */
-  approvedPiExtensions?: string[];
   /** File extensions granted by the host install or update confirmation. */
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -2486,130 +2473,6 @@ export function approvedGhostHarnesses(
   return declaredGhostHarnesses(ghost.manifest).filter((harness) => approved.has(harness.id));
 }
 
-/** 清单声明的随包 Pi 扩展文件(包内相对路径,顺序即启动顺序)。 */
-export function declaredGhostPiExtensions(manifest: Pick<GhostManifest, 'piExtensions'>): string[] {
-  return manifest.piExtensions ?? [];
-}
-
-/**
- * 当前可以交给 pi 进程的扩展文件:整包安装批准有效、已启用、清单声明且 receipt 的
- * `approvedPiExtensions` 逐条批准过(旧 receipt 缺字段 = 一个都没批准)。
- */
-export function approvedGhostPiExtensions(
-  ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedPiExtensions'>,
-): string[] {
-  if (!ghost.enabled || ghost.approval.state !== 'approved') return [];
-  const approved = new Set(approvedEntries(ghost.approvedPiExtensions));
-  return declaredGhostPiExtensions(ghost.manifest).filter((entry) => approved.has(entry));
-}
-
-/**
- * 声明的“随包文件”能力。三种能力的批准链完全同形:一条权限行 → 按路径逐条批准 →
- * 运行期按当前清单再对齐一次。所以批准链只按这张表走一遍,新增一类加一行即可——
- * 以前每处手抄一行(确认 / receipt / 安装 / 更新 / 种子 / 投影),漏抄一处就是
- * 「用户批准了但永远不生效」。
- */
-export const GHOST_DECLARED_FILE_CAPABILITIES = [
-  {
-    field: 'approvedHarnesses',
-    permissionKey: 'harnesses',
-    declared: (manifest: GhostManifest): string[] =>
-      declaredGhostHarnesses(manifest).map((harness) => harness.id),
-  },
-  {
-    field: 'approvedPiExtensions',
-    permissionKey: 'pi-extensions',
-    declared: (manifest: GhostManifest): string[] => declaredGhostPiExtensions(manifest),
-  },
-  {
-    field: 'approvedFileOpenerExtensions',
-    permissionKey: 'file-opener',
-    declared: (manifest: GhostManifest): string[] => manifest.fileOpener?.extensions ?? [],
-  },
-] as const;
-
-export type GhostDeclaredFileField = (typeof GHOST_DECLARED_FILE_CAPABILITIES)[number]['field'];
-
-/**
- * 按字段记录的批准事实。缺字段 = 一个都没批准,与旧 receipt 同义。
- * 必须是可变数组:这些值会展开进 `GhostInstallReceipt` / `InstalledGhost`,那边的字段是 `string[]`。
- */
-export type GhostDeclaredFileApprovals = Partial<Record<GhostDeclaredFileField, readonly string[]>>;
-
-/** 可写进 `GhostInstallReceipt` / `InstalledGhost`(`string[]` 字段)的形态。 */
-export type GhostDeclaredFileApprovalValues = Partial<Record<GhostDeclaredFileField, string[]>>;
-
-
-/**
- * 已批准清单来自磁盘 JSON(`validateReceipt` 原样传入):形状不可信。损坏的值按「没有
- * 批准」处理,绝不让一个坏字段抛错打断整个插件扫描;字符串也不算子串匹配。
- */
-function approvedEntries(raw: unknown): readonly string[] {
-  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === 'string') : [];
-}
-
-/** 只保留本次批准清单仍声明的条目;空列表省略字段。 */
-export function approvedDeclaredFileApprovals(
-  approvals: GhostDeclaredFileApprovals,
-  manifest: GhostManifest,
-): GhostDeclaredFileApprovalValues {
-  const out: GhostDeclaredFileApprovalValues = {};
-  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
-    const approved = approvedEntries(approvals[capability.field])
-      .filter((entry) => capability.declared(manifest).includes(entry));
-    if (approved.length > 0) out[capability.field] = approved;
-  }
-  return out;
-}
-
-/** 只挑出表里这几项,便于把 opts 原样传进 receipt。 */
-export function pickDeclaredFileApprovals(source: GhostDeclaredFileApprovals): GhostDeclaredFileApprovalValues {
-  const out: GhostDeclaredFileApprovalValues = {};
-  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
-    const value = approvedEntries(source[capability.field]);
-    if (value.length > 0) out[capability.field] = [...value];
-  }
-  return out;
-}
-
-/** 同一实例的已批准项(按新清单过滤)与本次新显示的合并;换源时调用方只传本次的。 */
-export function mergeDeclaredFileApprovals(
-  next: GhostDeclaredFileApprovals,
-  previous: GhostDeclaredFileApprovals | null,
-  manifest: GhostManifest,
-): GhostDeclaredFileApprovalValues {
-  const merged: GhostDeclaredFileApprovalValues = {};
-  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
-    const combined = [...approvedEntries(next[capability.field]), ...approvedEntries(previous?.[capability.field])];
-    if (combined.length > 0) merged[capability.field] = combined;
-  }
-  return approvedDeclaredFileApprovals(merged, manifest);
-}
-
-/** 免确认来源(随包种子 / 服务端默认安装):声明的全部视为已批准。 */
-export function declaredFileApprovals(manifest: GhostManifest): GhostDeclaredFileApprovalValues {
-  const out: GhostDeclaredFileApprovalValues = {};
-  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
-    const declared = capability.declared(manifest);
-    if (declared.length > 0) out[capability.field] = declared;
-  }
-  return out;
-}
-
-/** 确认卡上出现过的权限行 → 批准的声明值。未出现的行为空(旧 Host 写下的声明不算已批准)。 */
-export function confirmedDeclaredFileApprovals(
-  shownPermissionKeys: ReadonlySet<string>,
-  manifest: GhostManifest,
-): GhostDeclaredFileApprovalValues {
-  const out: GhostDeclaredFileApprovalValues = {};
-  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
-    if (!shownPermissionKeys.has(capability.permissionKey)) continue;
-    const declared = capability.declared(manifest);
-    if (declared.length > 0) out[capability.field] = [...declared];
-  }
-  return out;
-}
-
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
   const items: GhostPermissionItem[] = [];
   items.push(...ghostHostUiPermissionItems(manifest));
@@ -2816,21 +2679,6 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
         ids: harnesses.map((harness) => harness.id).join(','),
       },
       detailKey: 'harnessesDetail',
-    });
-  }
-  // 随包 Pi 扩展:同样单列,理由比 harnesses 更硬——扩展在 Agent 进程内跑,看得到完整
-  // 工具输入与结果并拥有本机权限,并进 node:execute 会让更新里新增/替换扩展时 added
-  // 为空、扩权复核拦不住。labelArgs 取清单原值(不随界面语言变化,它进入权限指纹);
-  // paths 不在标签里渲染,只让**文件集合本身**参与指纹——批准事实按路径记录,换文件
-  // 必须重新确认。删减文件是收权,由 ghostPiExtensionsWithinCap 放行。
-  const piExtensions = declaredGhostPiExtensions(manifest);
-  if (piExtensions.length > 0) {
-    items.unshift({
-      key: 'pi-extensions',
-      kind: 'agent',
-      labelKey: 'piExtensions',
-      labelArgs: { count: String(piExtensions.length), paths: piExtensions.join(',') },
-      detailKey: 'piExtensionsDetail',
     });
   }
   // skill 槽:技能指令由主 Agent 以用户全部权限执行、全项目生效、不受沙箱
@@ -3362,10 +3210,6 @@ function compareGhostPermissionItems(
       unchanged.push(item);
       continue;
     }
-    if (item.key === 'pi-extensions' && ghostPiExtensionsWithinCap(next.piExtensions, prev.piExtensions)) {
-      unchanged.push(item);
-      continue;
-    }
     if (!prevKeys.has(item.key)) {
       added.push(item);
     } else if (ghostPermissionProjectionKey(item) !== prevProjectionByKey.get(item.key)) {
@@ -3381,8 +3225,6 @@ function compareGhostPermissionItems(
     }
     if (item.key === 'file-opener' && next.fileOpener &&
         ghostFileOpenerWithinCap(next.fileOpener, prev.fileOpener)) continue;
-    if (item.key === 'pi-extensions' && next.piExtensions?.length &&
-        ghostPiExtensionsWithinCap(next.piExtensions, prev.piExtensions)) continue;
     if (!nextKeys.has(item.key)) {
       removed.push(item);
     } else if (ghostPermissionProjectionKey(item) !== nextProjectionByKey.get(item.key)) {
@@ -3420,16 +3262,6 @@ function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['h
   return harnesses?.length ? harnesses : undefined;
 }
 
-/**
- * 同理:声明了但用户没在确认里见过的随包 Pi 扩展不算旧权限——Host 认识 `piExtensions`
- * 之前写下的声明,下一次更新按新增权限复核,确认后才写入 `approvedPiExtensions`。
- */
-function withoutUnapprovedPiExtensions(installed: InstalledGhost): GhostManifest['piExtensions'] {
-  const extensions = installed.manifest.piExtensions?.filter((entry) =>
-    approvedEntries(installed.approvedPiExtensions).includes(entry));
-  return extensions?.length ? extensions : undefined;
-}
-
 /** 声明了 `approval: "auto"` 但用户从没确认过的工具,不算旧权限。 */
 function withoutUnapprovedAutoTools(installed: InstalledGhost): GhostManifest['tools'] {
   const tools = installed.manifest.tools;
@@ -3462,7 +3294,6 @@ export function diffInstalledGhostPermissionItems(
       subscribe: withoutUnapprovedControlPoints(installed),
       tools: withoutUnapprovedAutoTools(installed),
       harnesses: withoutUnapprovedHarnesses(installed),
-      piExtensions: withoutUnapprovedPiExtensions(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
         ? { extensions: installed.approvedFileOpenerExtensions } : undefined,
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
@@ -3549,19 +3380,6 @@ export function ghostToolParametersWithinCap(
   });
 }
 
-/**
- * 随包 Pi 扩展的授权上限:真实包声明的文件必须是已审查声明的子集(删减是收权)。
- * 扩展在 Agent 进程内运行且拥有本机权限,所以只能从用户已看过的那份清单里取。
- */
-export function ghostPiExtensionsWithinCap(
-  actual: readonly string[] | undefined,
-  cap: readonly string[] | undefined,
-): boolean {
-  if (!actual?.length) return true;
-  if (!cap) return false;
-  return actual.every((entry) => cap.includes(entry));
-}
-
 /** 返回真实包中超出市场声明与既有安装基线的 Host 能力。 */
 export function unreviewedGhostPermissionItems(
   reviewed: GhostManifest,
@@ -3593,10 +3411,6 @@ export function unreviewedGhostPermissionItems(
     ghostFileOpenerWithinCap(actual.fileOpener, reviewed.fileOpener) ||
     (previouslyInstalled !== undefined &&
       ghostFileOpenerWithinCap(actual.fileOpener, previouslyInstalled.fileOpener));
-  const piExtensionsApproved =
-    ghostPiExtensionsWithinCap(actual.piExtensions, reviewed.piExtensions) ||
-    (previouslyInstalled !== undefined &&
-      ghostPiExtensionsWithinCap(actual.piExtensions, previouslyInstalled.piExtensions));
   const browserExtensionApproved =
     ghostBrowserExtensionWithinCap(reviewed, actual) ||
     (previouslyInstalled !== undefined && ghostBrowserExtensionWithinCap(previouslyInstalled, actual));
@@ -3628,8 +3442,6 @@ export function unreviewedGhostPermissionItems(
       !(item.key === 'preview' && previewApproved) &&
       // fileOpener 的展示 detail 是完整扩展名清单;删减扩展名是收权,新增仍保留为未审查项。
       !(item.key === 'file-opener' && fileOpenerApproved) &&
-      // pi-extensions 的指纹带完整文件清单;删减扩展是收权,新增或替换仍保留为未审查项。
-      !(item.key === 'pi-extensions' && piExtensionsApproved) &&
       // browserExtension 的展示 detail 是完整 id 清单；删减 id、去掉页面控制或
       // 去掉 native host 都是收权，新增 id、新增页面控制仍保留为未审查项。
       !(item.key === 'browser-extension' && browserExtensionApproved) &&
@@ -3993,7 +3805,6 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'routineEvents',
   'models',
   'harnesses',
-  'piExtensions',
   'fileOpener',
   'systemPrompt',
   'schemaVersion',
@@ -5925,14 +5736,6 @@ function validateGhostManifestInput(
     if (parsed.ok) harnesses = parsed.harnesses;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }
-  // 随包 Pi 扩展(v3 only;v2 slots 不映射)。与协议正本同一解析器。已存 Release 与已装
-  // 快照里在本 Host 认识该字段之前写下、但不合规的值只丢弃:插件其余能力照常可用。
-  let piExtensions: string[] | undefined;
-  if (prepared.schemaVersion === 3 && raw.piExtensions !== undefined) {
-    const parsed = parseGhostPiExtensions(raw.piExtensions);
-    if (parsed.ok) piExtensions = parsed.extensions;
-    else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
-  }
   // 插件接管打开的文件类型(v3 only;v2 slots 不映射)。与协议正本同一解析器;已存 Release
   // 与已装快照里在本 Host 认识该字段之前写下、但不合规的值只丢弃。
   let fileOpener: GhostFileOpenerDecl | undefined;
@@ -7484,7 +7287,6 @@ function validateGhostManifestInput(
       ...(routineEvents !== undefined ? { routineEvents } : {}),
       ...(models !== undefined ? { models } : {}),
       ...(harnesses !== undefined ? { harnesses } : {}),
-      ...(piExtensions !== undefined ? { piExtensions } : {}),
       ...(fileOpener !== undefined ? { fileOpener } : {}),
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
       ...(network !== undefined ? { network } : {}),

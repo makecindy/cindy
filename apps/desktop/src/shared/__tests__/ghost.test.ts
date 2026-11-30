@@ -117,8 +117,6 @@ import {
   parseGhostNodeChildToHostMessage,
   ghostPartition,
   ghostPermissionItems,
-  approvedGhostPiExtensions,
-  diffInstalledGhostPermissionItems,
   ghostPermissionProjectionFingerprint,
   unreviewedGhostPermissionItems,
   ghostWebviewEntryPaths,
@@ -5475,76 +5473,6 @@ describe('harnesses declaration', () => {
     expect(diffGhostPermissionItems(one.manifest, two.manifest).added.map(item => item.key)).toEqual(['harnesses']);
     expect(diffGhostPermissionItems(two.manifest, one.manifest).added.map(item => item.key)).toEqual(['harnesses']);
     expect(diffGhostPermissionItems(one.manifest, one.manifest).added).toEqual([]);
-  });
-});
-
-/*
- * 测试价值
- * - 生产入口与可观察结果：Desktop validateGhostManifest / validateInstalledGhostManifest 对
- *   `piExtensions` 的结论与协议正本一致，并投影出独立权限项与批准事实门禁。
- * - Bug／规则依据：plugin-security-and-authoring.md §1.2（v3 直接能力）、§3.1（独立权限 key，
- *   权限变多可识别）、§5 红线（已装快照不因新校验失效）。
- * - 现有覆盖缺口：harnesses 用例只覆盖引擎；扩展在 Agent 进程内跑并拥有本机权限，与引擎、
- *   fileOpener 都不同（file-opener 是固定枚举，这里只能是包内文件清单）。
- * - 最小失败输入：`/etc/evil.ts`、`extensions/../evil.ts`、未批准就在 receipt 里声称批准。
- * - tier：unit。实测耗时：随本文件整体约 1–2s。
- */
-describe('piExtensions declaration', () => {
-  const base = { schemaVersion: 3, minCindyVersion: '0.1.61', id: 'pi-x', name: 'Pi X', version: '1.0.0', entry: 'main.js' };
-
-  it.each<[string, unknown, boolean]>([
-    ['three packaged entries', ['extensions/guard.ts', 'extensions/scan.js', 'extensions/extra.mjs'], true],
-    ['five entries', ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'], false],
-    ['absolute path', ['/etc/evil.ts'], false],
-    ['parent-directory segment', ['extensions/../../evil.ts'], false],
-    ['wrong suffix', ['extensions/readme.md'], false],
-    ['backslash path', ['extensions\\guard.ts'], false],
-    ['empty list', [], false],
-    ['not a list', 'extensions/guard.ts', false],
-  ])('agrees with the protocol for %s, and installed snapshots never fail on it', (_label, piExtensions, ok) => {
-    const raw = { ...base, piExtensions };
-    expect(validateGhostManifest(raw).ok).toBe(ok);
-    expect(validateProtocolManifest(raw).ok).toBe(ok);
-    for (const validate of [validateStoredGhostManifest, validateInstalledGhostManifest]) {
-      const lenient = validate(raw);
-      expect(lenient.ok).toBe(true);
-      if (lenient.ok) expect(lenient.manifest.piExtensions).toEqual(ok ? piExtensions : undefined);
-    }
-  });
-
-  it('is an independent permission: adding or replacing a file needs a new confirmation, removing one does not', () => {
-    const one = validateGhostManifest({ ...base, piExtensions: ['extensions/guard.ts'] });
-    const two = validateGhostManifest({ ...base, piExtensions: ['extensions/guard.ts', 'extensions/scan.js'] });
-    const swapped = validateGhostManifest({ ...base, piExtensions: ['extensions/scan.js'] });
-    if (!one.ok || !two.ok || !swapped.ok) throw new Error('invalid fixture');
-    expect(ghostPermissionItems(one.manifest)).toContainEqual({ key: 'pi-extensions', kind: 'agent',
-      labelKey: 'piExtensions', labelArgs: { count: '1', paths: 'extensions/guard.ts' }, detailKey: 'piExtensionsDetail' });
-    expect(diffGhostPermissionItems(one.manifest, two.manifest).added.map(item => item.key)).toEqual(['pi-extensions']);
-    expect(diffGhostPermissionItems(one.manifest, swapped.manifest).added.map(item => item.key)).toEqual(['pi-extensions']);
-    // Removing a file is narrower access, not a new permission.
-    expect(diffGhostPermissionItems(two.manifest, one.manifest).added).toEqual([]);
-    expect(diffGhostPermissionItems(one.manifest, one.manifest).added).toEqual([]);
-  });
-
-  it('never loads a declared file the receipt did not approve', () => {
-    const manifest = validateGhostManifest({ ...base,
-      piExtensions: ['extensions/guard.ts', 'extensions/scan.js'] });
-    if (!manifest.ok) throw new Error(manifest.reason);
-    const installed = (extra: Partial<InstalledGhost>) => ({ manifest: manifest.manifest, dir: '/fixture',
-      enabled: true, approval: { state: 'approved', revision: 'one' }, ...extra }) as InstalledGhost;
-    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: ['extensions/scan.js'] })))
-      .toEqual(['extensions/scan.js']);
-    expect(approvedGhostPiExtensions(installed({}))).toEqual([]);
-    expect(approvedGhostPiExtensions(installed({ enabled: false, approvedPiExtensions: ['extensions/guard.ts'] }))).toEqual([]);
-    // Receipt 是磁盘 JSON:`validateReceipt` 原样传进来,损坏字段只当「没批准」,
-    // 不能抛错打断整个插件扫描;也不能把字符串当成子串命中的批准。
-    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: 7 as unknown as string[] }))).toEqual([]);
-    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: 'extensions/scan.js' as unknown as string[] }))).toEqual([]);
-    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: [{ path: 'x' }] as unknown as string[] }))).toEqual([]);
-    // A manifest that gained the field after its install is reviewed as a new permission.
-    const update = diffInstalledGhostPermissionItems(installed({ approvedPiExtensions: ['extensions/guard.ts'] }), {
-      ...manifest.manifest, piExtensions: ['extensions/guard.ts', 'extensions/scan.js'] });
-    expect(update.added.map(item => item.key)).toEqual(['pi-extensions']);
   });
 });
 

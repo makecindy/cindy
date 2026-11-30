@@ -6,7 +6,6 @@ import { parseGhostRoutineEvents, type GhostRoutineEvents } from './routineEvent
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from './pluginModels.js';
 import { parseGhostHarnesses, type GhostHarnessDecl } from './pluginHarnesses.js';
 import { parseGhostFileOpener, type GhostFileOpenerDecl } from './pluginFileOpener.js';
-import { parseGhostPiExtensions } from './pluginPiExtensions.js';
 import { parseGhostSystemPromptFragments, type GhostSystemPromptFragment } from './runtimeContext.js';
 import { GHOST_LOCALES, type GhostLocale } from './locales.js';
 import { validateGhostReadmeDeclaration } from './readme.js';
@@ -1093,12 +1092,6 @@ export interface GhostManifest {
    */
   harnesses?: GhostHarnessDecl[];
   /**
-   * Packaged Pi extension files given to every Pi task (v3 only, package-relative paths). They run
-   * inside the agent process with the user's own permissions, so they are their own independent
-   * install permission row. See `pluginPiExtensions.ts`.
-   */
-  piExtensions?: string[];
-  /**
    * File types the plugin opens for the user instead of the system default app (v3 only;
    * requires `node`). See `pluginFileOpener.ts`.
    */
@@ -1315,7 +1308,6 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'routineEvents',
   'models',
   'harnesses',
-  'piExtensions',
   'fileOpener',
   'systemPrompt',
   'schemaVersion',
@@ -3688,15 +3680,6 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
     if (parsed.ok) harnesses = parsed.harnesses;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }
-  // 随包 Pi 扩展(v3 only;v2 slots 不映射)。历史快照里本 Host 认识之前写下、不合规的
-  // 值只丢弃,不让已装插件失效。扩展在 Agent 进程内运行并拥有本机权限,所以这里只校验
-  // 形状与路径;包内文件是否真实存在由装入/打包侧核对。
-  let piExtensions: string[] | undefined;
-  if (prepared.schemaVersion === 3 && raw.piExtensions !== undefined) {
-    const parsed = parseGhostPiExtensions(raw.piExtensions);
-    if (parsed.ok) piExtensions = parsed.extensions;
-    else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
-  }
   // 插件接管打开的文件类型(v3 only;v2 slots 不映射)。历史快照里本 Host 认识之前写下、
   // 不合规的值只丢弃,不让已装插件失效。
   let fileOpener: GhostFileOpenerDecl | undefined;
@@ -4229,7 +4212,6 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       ...(routineEvents !== undefined ? { routineEvents } : {}),
       ...(models !== undefined ? { models } : {}),
       ...(harnesses !== undefined ? { harnesses } : {}),
-      ...(piExtensions !== undefined ? { piExtensions } : {}),
       ...(fileOpener !== undefined ? { fileOpener } : {}),
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
       ...(network !== undefined ? { network } : {}),

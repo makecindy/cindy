@@ -21,11 +21,9 @@ import {
 import {
   GHOST_LOCALE_MAX_BYTES,
   GHOST_SKILL_MD_MAX_BYTES,
-  approvedDeclaredFileApprovals,
-  type GhostDeclaredFileApprovalValues,
-  type GhostDeclaredFileApprovals,
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
+  declaredGhostHarnesses,
   type GhostCindyModelsAction,
   isGhostRuntimeControlPoint,
   ghostManifestToAuthorFormat,
@@ -160,7 +158,6 @@ export interface GhostInstallReceipt {
    * 读到时按未知字段忽略,不判损坏。
    */
   approvedHarnesses?: string[];
-  approvedPiExtensions?: string[];
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
@@ -1344,21 +1341,26 @@ export function approvedCindyModelActionsField(raw: unknown, manifest: GhostMani
 }
 
 /**
- * 三项“随包文件”能力(执行引擎 / Pi 扩展 / 文件打开器)的批准字段。只保留本次批准 manifest
- * 仍声明的条目;空列表省略字段。批准只来自安装/更新确认里显示过的权限行。
- * 三种能力共用 `GHOST_DECLARED_FILE_CAPABILITIES`,所以这里不再各写一份。
+ * 只保留本次批准 manifest 仍声明、且本 Host 能运行(协议已知)的引擎 id;空列表省略字段。
+ * 批准只来自安装/更新确认里显示过的 `harnesses` 权限行,清单本身不能补写批准。
  */
-export function approvedDeclaredFilesField(
-  raw: GhostDeclaredFileApprovals,
-  manifest: GhostManifest,
-): GhostDeclaredFileApprovalValues {
-  return approvedDeclaredFileApprovals(raw, manifest);
+export function approvedHarnessesField(raw: unknown, manifest: GhostManifest): { approvedHarnesses?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const approved = declaredGhostHarnesses(manifest).map((harness) => harness.id).filter((id) => raw.includes(id));
+  return approved.length > 0 ? { approvedHarnesses: approved } : {};
+}
+
+export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostManifest): {
+  approvedFileOpenerExtensions?: string[];
+} {
+  if (!Array.isArray(raw)) return {};
+  const approved = manifest.fileOpener?.extensions.filter(extension => raw.includes(extension));
+  return approved?.length ? { approvedFileOpenerExtensions: approved } : {};
 }
 
 export function createGhostInstallReceipt(input: {
-  approvedHarnesses?: string[];
-  approvedPiExtensions?: string[];
-  approvedFileOpenerExtensions?: string[];
+  approvedHarnesses?: readonly string[];
+  approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
@@ -1413,7 +1415,8 @@ export function createGhostInstallReceipt(input: {
     ...(input.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
-    ...approvedDeclaredFilesField(input, input.manifest),
+    ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
+    ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
     ...(input.iconDataUrl ? { iconDataUrl: input.iconDataUrl } : {}),
@@ -1636,7 +1639,8 @@ function validateReceipt(
       ...(value.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
-      ...approvedDeclaredFilesField(value, manifestResult.manifest),
+      ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
+      ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),
       ...(typeof value.iconDataUrl === 'string' ? { iconDataUrl: value.iconDataUrl } : {}),
