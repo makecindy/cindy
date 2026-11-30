@@ -14,6 +14,7 @@ import {
   WorktreeUnmergedIndexError,
 } from './contentSnapshot';
 import { gitExec } from './gitExec';
+import { runWithLowPriorityGit } from './gitPriority';
 import { buildMultiboxRemoveArgs, shouldUseMultibox } from './multibox';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
@@ -286,7 +287,9 @@ export async function requestWorktreeRecycle(
 
 /** Complete a single durable request. Failure preserves registration and retry evidence. */
 export async function recycleManagedWorktree(meta: WorktreeMeta, options: ManagedRecycleOptions): Promise<boolean> {
-  return withWorktreeRecycleSlot(() => recycleManagedWorktreeInSlot(meta, options));
+  return withWorktreeRecycleSlot(() =>
+    runWithLowPriorityGit(() => recycleManagedWorktreeInSlot(meta, options)),
+  );
 }
 
 async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: ManagedRecycleOptions): Promise<boolean> {

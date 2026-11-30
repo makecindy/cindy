@@ -714,6 +714,10 @@
       "idleMinutes": "アイドル回収（分）",
       "idleHint": "セッションがこの時間アイドル状態になると、このパソコンはその Agent を終了して枠を解放します。次にメッセージを送ると、同じ会話に自動で再接続されます。実行中のセッションは回収しません。0 にすると回収しません。",
       "idleInvalid": "0～{{max}} の整数を入力してください。",
+      "guestHomeRetentionEnabled": "期限切れのゲストデータを自動で削除",
+      "guestHomeRetentionDays": "ゲストデータの保持日数",
+      "guestHomeRetentionHint": "指定した日数を過ぎたこのコンピューターの guest-homes 配下のゲスト履歴とキャッシュを自動削除します。実行中のタスクは削除されません。このコンピューターのみに適用され、コンピューターグループには同期されません。未チェックまたは -1 で無効になります。",
+      "guestHomeRetentionInvalid": "1～{{max}} の整数を入力してください。",
       "usage": "使用中 {{used}} / {{total}}、{{devices}} 台から接続。1 台あたりの最多使用数は {{largest}} です。",
       "applyHint": "保存後すぐに適用されます。上限を下げても既存のセッションは中断せず、新規作成のみ制限します。グループ経由の接続は直接接続しているデバイスに集計されます。",
       "save": "保存",
@@ -4246,6 +4250,7 @@
         "disableModel": "このモデルを無効にする",
         "paymentRequired": "有料",
         "paymentUnlock": "有料で解放",
+        "upstreamApplicationRequired": "要申請",
         "enableModel": "このモデルを有効にする",
         "capabilityGroupHint": "モデル選択には表示されません。スイッチで、各機能がこのモデルを使えるかどうかを切り替えます。",
         "accessWriteFailed": "変更を保存できませんでした。もう一度お試しください。",
@@ -12236,7 +12241,6 @@
       "defaultModel": "デフォルトのモデル",
       "defaultModelHint": "新規タスクとは独立した、仲間用のモデルです。各仲間で別のモデルも選べます。",
       "title": "仲間",
-      "description": "仲間全体に共通する設定です。個々の仲間の設定は、それぞれのページにあります。",
       "rosterNote": "あらかじめ用意された顔ぶれは、バージョンごとに増えていきます。",
       "showReplyTarget": "返信の対象メッセージを表示",
       "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。"
@@ -12558,6 +12562,12 @@
           "NETWORK_ERROR": "{{name}}は返信できませんでした。ネットワーク接続に失敗しました。\nネットワークやプロキシを確認し、メッセージを再送してください。",
           "RUNTIME_TIMEOUT": "{{name}}の返信がタイムアウトしました。\nメッセージを再送するか、別の利用可能なモデルを選んでください。",
           "RUNTIME_ERROR": "{{name}}は今回は返信できませんでした。\nメッセージを再送してください。再度失敗する場合は、ログを確認して問題を報告してください。"
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "エラー詳細を表示",
+          "hide": "エラー詳細を隠す",
+          "copy": "コピー",
+          "copied": "コピー済み"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} のツールは実行されませんでした。グループの許可が失効しているか、この操作が許可されていません。仲間の所有者がこのグループで改めて依頼してください。",
@@ -15177,6 +15187,15 @@
         "description": "有料プランを購読するか、残高をチャージすると、このモデルを利用できます。",
         "action": "支払い方法を見る"
       },
+      "upstreamApplication": {
+        "badge": "要申請",
+        "unlock": "申請する",
+        "title": "先に申請が必要です",
+        "description": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。承認されると利用できます。",
+        "descriptionNoLink": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。申請方法は管理者に確認してください。承認されると利用できます。",
+        "action": "利用を申請",
+        "dismiss": "閉じる"
+      },
       "hidden": "非表示",
       "modelListAria": "モデル一覧",
       "subscriptionDirectDisabled": {
@@ -15281,6 +15300,7 @@
         "railFavorites": "お気に入り",
         "railRecent": "最近",
         "railAll": "すべて",
+        "brandTabs": "メーカーで絞り込む",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "そのパソコンのモデルを読み込み中…",
         "remoteFavoriteUnavailable": "{{source}} · そのパソコンのモデルを読み込めません",
@@ -24254,13 +24274,17 @@
       "mapTitle": "新しいタスクのモデルの決まり方",
       "mapDescription": "左から右へ：新しいタスクが通るルート、行き着くソース、そしてソースが複数のコンピューターやアカウントにまたがるときに割り当てられるコンピューターとアカウント。ルートをクリックすると変更できます。",
       "columnSources": "ソース",
-      "columnComputers": "コンピューター",
       "columnAccounts": "アカウント",
       "columnEmpty": "まだありません",
+      "fold": {
+        "collapse": "「{{name}}」の先の {{count}} 件を折りたたむ",
+        "expand": "「{{name}}」の先の {{count}} 件を展開",
+        "collapseAll": "すべて折りたたむ",
+        "expandAll": "すべて展開"
+      },
       "openRoute": "ルート「{{name}}」を開く",
       "openProvider": "{{name}} のプロバイダー設定を開く",
       "balance": {
-        "average": "平均で残り {{percent}}%",
         "left": "残りのクォータ",
         "payg": "従量課金",
         "paygNote": "従量課金のため、サブスクリプションのクォータはありません",
@@ -24336,6 +24360,16 @@
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
+    },
+    "balance": {
+      "current": "使用中",
+      "sources": "すべてのソース",
+      "expiringShort": "まもなく失効",
+      "expiringTitle_one": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringTitle_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringMore_one": "ほか {{count}} 件",
+      "expiringMore_other": "ほか {{count}} 件",
+      "expiringHint": "リセット後は残りません。今のうちに使いましょう。"
     }
   },
   "projectSettings": {

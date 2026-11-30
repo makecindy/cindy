@@ -59,6 +59,8 @@ export type ModelRouteVerdict =
         | 'capability-model'
         | 'model-retired'
         | 'payment-required'
+        /** Organization supplier lock (BYOK v3 upstreamAccess): the member must apply upstream. */
+        | 'upstream-application-required'
         | 'exclusive-source-unavailable';
     };
 
@@ -89,6 +91,8 @@ export function describeModelRouteRejection(
       return `model "${model}" has been retired from the catalog`;
     case 'payment-required':
       return `model "${model}" requires paid access`;
+    case 'upstream-application-required':
+      return `model "${model}" requires you to apply for access with provider "${providerId ?? ''}" first`;
     case 'exclusive-source-unavailable':
       return `model "${model}" requires SuperGrok (xAI) or an explicitly selected custom source; the default gateway cannot serve it`;
   }
@@ -230,6 +234,17 @@ function copyPaymentRequired(p: ProviderView, modelId: string, agent: AgentKind)
   return getModel(p, modelId, agent)?.availability === 'requires_payment';
 }
 
+/** Locked copies share one gate; the reason only tells the user which unlock applies. */
+function lockedCopyReason(
+  p: ProviderView,
+  modelId: string,
+  agent: AgentKind,
+): 'payment-required' | 'upstream-application-required' {
+  return getModel(p, modelId, agent)?.upstreamAccess
+    ? 'upstream-application-required'
+    : 'payment-required';
+}
+
 function applyExclusiveRoute(
   views: readonly ProviderView[],
   agent: AgentKind,
@@ -297,7 +312,7 @@ function checkDisableAxisRoute(
   if (providerId) {
     if (explicit) {
       if (copyPaymentRequired(explicit, modelId, agent)) {
-        return { kind: 'reject', reason: 'payment-required' };
+        return { kind: 'reject', reason: lockedCopyReason(explicit, modelId, agent) };
       }
       if (copyRetired(explicit, modelId, agent)) {
         return { kind: 'reject', reason: 'model-retired' };
@@ -347,7 +362,7 @@ function checkDisableAxisRoute(
     const alternativeProvider = alternative ? views.find((p) => p.id === alternative) : undefined;
     return alternative && alternativeProvider && !copyPaymentRequired(alternativeProvider, modelId, agent)
       ? { kind: 'reroute', providerId: alternative, reason: 'payment-required' }
-      : { kind: 'reject', reason: 'payment-required' };
+      : { kind: 'reject', reason: lockedCopyReason(wouldRoute, modelId, agent) };
   }
   if (copyRetired(wouldRoute, modelId, agent)) {
     const alternative = effectiveSourceIdForModel([...views], null, modelId, agent);

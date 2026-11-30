@@ -1773,20 +1773,22 @@ describe('group composer', () => {
     ] }));
     await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
-    await type('引用回复');
+    expect(h.row.value).toBe('@咪咪 ');
+    expect(h.row.selection).toEqual({ start: 4, end: 4 });
+    await type(h.row.value + '引用回复');
     h.chat.act.mockRejectedValueOnce(new Error('QUOTE_UNAVAILABLE'));
     await click('botGroup.composer.send');
-    expect(h.row.value).toBe('引用回复');
+    expect(h.row.value).toBe('@咪咪 引用回复');
     expect(byId('botGroup.cancelReply')).not.toBeNull();
     // PR #8009: replacing the cancel control must remove only the quote, not the draft.
     await click('botGroup.cancelReply');
     expect(byId('botGroup.quote')).toBeNull();
-    expect(h.row.value).toBe('引用回复');
+    expect(h.row.value).toBe('@咪咪 引用回复');
     await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
-      text: '引用回复', quote: { messageId: originalId }, clientId: 'uuid-1',
+      text: '@咪咪 引用回复', mentions: { all: false, botIds: ['mimi'] }, quote: { messageId: originalId }, clientId: 'uuid-1',
     }));
     expect(byId('botGroup.cancelReply')).toBeNull();
     expect(h.row.value).toBe('');
@@ -1814,6 +1816,7 @@ describe('group composer', () => {
     h.inputFocused = focused; h.keyboardVisible = keyboard;
     await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
+    expect(h.row.value).toBe('@咪咪 ');
     expect(h.inputBlur).toHaveBeenCalledTimes(blurs);
     expect(h.inputFocus).toHaveBeenCalledTimes(1);
   });

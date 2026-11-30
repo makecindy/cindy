@@ -678,6 +678,7 @@ describe('forkSessionAtMessage', () => {
           // controlled-host /clear. Query directly again (no registry cache),
           // as after a restart, while preserving the source's original times.
           const clearAt = Date.now();
+          expect(rows[1]!.created_at - rows[0]!.created_at).toBe(1);
           expect(rows[1]!.created_at).toBeLessThan(rows[2]!.created_at);
           expect(rows[2]!.created_at).toBeLessThanOrEqual(clearAt);
           sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(clearAt, child.id);

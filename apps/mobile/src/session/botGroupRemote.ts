@@ -22,7 +22,9 @@ import {
   type BotGroupAttachment,
   type BotGroupAttachmentCategory,
   type BotGroupErrorCode,
+  type BotGroupFailureDiagnosticStage,
   type BotGroupLastMessage,
+  type BotGroupLocalFailureDiagnostic,
   type BotGroupMemberStatus,
   type BotGroupMemberView,
   type BotGroupMention,
@@ -227,6 +229,29 @@ function parseMaskAttribution(value: unknown): BotGroupMessageView['maskAttribut
     companion: { id: id(companion.id)!, name: companion.name, avatarUrl: text(companion.avatarUrl, 4096) } };
 }
 
+const FAILURE_DIAGNOSTIC_STAGES = new Set<BotGroupFailureDiagnosticStage>(['dispatch', 'runtime', 'runtime-closed', 'delivery', 'unknown']);
+
+function parseLocalFailureDiagnostic(value: unknown): BotGroupLocalFailureDiagnostic | undefined {
+  const record = recordOf(value);
+  if (!record) return undefined;
+  const stage = enumOf(record.stage, FAILURE_DIAGNOSTIC_STAGES);
+  const summary = text(record.summary, 400)?.trim();
+  const recordedAt = finite(record.recordedAt);
+  if (!stage || !summary || recordedAt === null) return undefined;
+  const errorCode = text(record.errorCode, 80)?.trim();
+  const rawStatus = finite(record.httpStatus);
+  const httpStatus = rawStatus !== null && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
+  const sessionId = optionalId(record.sessionId) ?? undefined;
+  return {
+    stage,
+    ...(errorCode ? { errorCode } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    summary,
+    ...(sessionId ? { sessionId } : {}),
+    recordedAt,
+  };
+}
+
 function parseMessage(value: unknown): BotGroupMessageView | null {
   const record = recordOf(value);
   const messageId = id(record?.id);
@@ -246,6 +271,9 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
   const process = authorKind === 'bot' && record.deleted !== true ? parseBotGroupProcessRef(record.process) : null;
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
     ? readBotGroupRuntimeFailureReason(record.runtimeFailureCode, record.runtimeFailureReason) : undefined;
+  const runtimeFailureDiagnostic = kind === 'notice' && authorKind === 'system' && isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
+    ? parseLocalFailureDiagnostic(record.runtimeFailureDiagnostic)
+    : undefined;
   return {
     id: messageId,
     sequence,
@@ -262,6 +290,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     noticeCode,
     ...(isBotGroupRuntimeFailureCode(record.runtimeFailureCode) ? { runtimeFailureCode: record.runtimeFailureCode } : {}),
     ...(runtimeFailureReason ? { runtimeFailureReason } : {}),
+    ...(runtimeFailureDiagnostic ? { runtimeFailureDiagnostic } : {}),
     ...(kind === 'notice' && authorKind === 'bot' && record.deleted !== true && isBotGroupCapabilityNoticeCode(record.capabilityNoticeCode)
       ? { capabilityNoticeCode: record.capabilityNoticeCode } : {}),
     ...(kind === 'notice' && record.capabilityNoticeCode === 'GROUP_ASSISTANT_DEVICE_REQUIRED' && record.canChooseAssistantDevice === true ? { canChooseAssistantDevice: true as const } : {}),

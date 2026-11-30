@@ -718,6 +718,10 @@
       "idleMinutes": "Inaktive Sitzungen freigeben nach (Minuten)",
       "idleHint": "Nach dieser Inaktivitätsdauer beendet dieser Computer den Agent der Sitzung und gibt den Platz frei. Die nächste Nachricht verbindet sich wieder mit derselben Unterhaltung. Laufende Sitzungen werden nie freigegeben. Mit 0 wird die automatische Freigabe deaktiviert.",
       "idleInvalid": "Gib eine ganze Zahl von 0 bis {{max}} ein.",
+      "guestHomeRetentionEnabled": "Abgelaufene Gastdaten automatisch entfernen",
+      "guestHomeRetentionDays": "Gastdaten aufbewahren (Tage)",
+      "guestHomeRetentionHint": "Entfernt nach dieser Anzahl von Tagen automatisch abgelaufene Gast-Aufgabendaten und Caches im Ordner guest-homes dieses Computers. Laufende Aufgaben werden nie entfernt. Gilt nur lokal auf diesem Computer und wird nicht in Computergruppen synchronisiert. Deaktiviert oder -1 schaltet die Bereinigung aus.",
+      "guestHomeRetentionInvalid": "Gib eine ganze Zahl von 1 bis {{max}} ein.",
       "usage": "{{used}} / {{total}} Sitzungen von {{devices}} Geräten belegt; das am stärksten ausgelastete Gerät belegt {{largest}}.",
       "applyHint": "Änderungen gelten sofort. Eine Senkung des Limits blockiert nur neue Sitzungen; bestehende Sitzungen laufen weiter. Über die Gruppe weitergeleitete Sitzungen werden dem direkt verbundenen Gerät angerechnet.",
       "save": "Speichern",
@@ -4288,6 +4292,7 @@
         "disableModel": "Dieses Modell deaktivieren",
         "paymentRequired": "Kostenpflichtig",
         "paymentUnlock": "Kostenpflichtig freischalten",
+        "upstreamApplicationRequired": "Antrag nötig",
         "enableModel": "Dieses Modell aktivieren",
         "capabilityGroupHint": "Wird in der Modellauswahl nicht angezeigt. Der Schalter legt fest, ob die entsprechende Funktion das Modell verwenden kann.",
         "accessWriteFailed": "Änderung konnte nicht gespeichert werden. Bitte versuche es erneut.",
@@ -12286,7 +12291,6 @@
       "defaultModel": "Standardmodell",
       "defaultModelHint": "Für Freunde, unabhängig von der Modellwahl für neue Aufgaben. Jeder Freund kann ein anderes Modell wählen.",
       "title": "Freunde",
-      "description": "Gemeinsame Einstellungen für alle Freunde. Einstellungen für einzelne Freunde findest du auf deren eigener Seite.",
       "rosterNote": "Die mitgelieferte Auswahl wächst mit jeder Version.",
       "showReplyTarget": "Anzeigen, auf welche Nachricht sich eine Antwort bezieht",
       "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt."
@@ -12608,6 +12612,12 @@
           "NETWORK_ERROR": "{{name}} konnte nicht antworten: Die Netzwerkverbindung ist fehlgeschlagen.\nPrüfe dein Netzwerk oder deinen Proxy und sende deine Nachricht erneut.",
           "RUNTIME_TIMEOUT": "{{name}} hat nicht innerhalb des Zeitlimits geantwortet.\nSende deine Nachricht erneut oder wähle ein anderes verfügbares Modell.",
           "RUNTIME_ERROR": "{{name}} konnte diesmal nicht antworten.\nSende deine Nachricht erneut. Falls es weiterhin nicht klappt, prüfe die Protokolle und melde das Problem."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "Fehlerdetails anzeigen",
+          "hide": "Fehlerdetails ausblenden",
+          "copy": "Kopieren",
+          "copied": "Kopiert"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte dieses Werkzeug nicht ausführen: Die Gruppenberechtigung ist abgelaufen oder erlaubt diese Aktion nicht. Der Besitzer des Freundes kann die Anfrage in dieser Gruppe erneut stellen.",
@@ -15236,6 +15246,15 @@
         "description": "Schließe ein kostenpflichtiges Abo ab oder lade dein Guthaben auf, um dieses Modell zu nutzen.",
         "action": "Abrechnungsoptionen ansehen"
       },
+      "upstreamApplication": {
+        "badge": "Antrag nötig",
+        "unlock": "Zugriff anfragen",
+        "title": "Zuerst Zugriff anfragen",
+        "description": "Dieser Anbieter verlangt, dass du den Zugriff selbst beantragst. Dein Admin kann das nicht für dich übernehmen. Sobald dein Antrag genehmigt ist, kannst du dieses Modell nutzen.",
+        "descriptionNoLink": "Dieser Anbieter verlangt, dass du den Zugriff selbst beantragst. Dein Admin kann das nicht für dich übernehmen. Frag deinen Admin, wie du ihn beantragst. Sobald dein Antrag genehmigt ist, kannst du dieses Modell nutzen.",
+        "action": "Zugriff beantragen",
+        "dismiss": "Verstanden"
+      },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",
       "subscriptionDirectDisabled": {
@@ -15340,6 +15359,7 @@
         "railFavorites": "Favoriten",
         "railRecent": "Zuletzt verwendet",
         "railAll": "Alle",
+        "brandTabs": "Nach Hersteller filtern",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Modelle werden von diesem Computer geladen…",
         "remoteFavoriteUnavailable": "{{source}} · Modelle dieses Computers können gerade nicht gelesen werden",
@@ -24357,13 +24377,17 @@
       "mapTitle": "So wählen neue Aufgaben ein Modell",
       "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, die Quelle, bei der sie landet, und – wenn diese Quelle mehrere Computer oder Konten umfasst – der Computer und das Konto, die sie bekommt. Klicke auf eine Route, um sie zu ändern.",
       "columnSources": "Quellen",
-      "columnComputers": "Computer",
       "columnAccounts": "Konten",
       "columnEmpty": "Noch keine",
+      "fold": {
+        "collapse": "Ausblenden, was hinter {{name}} liegt ({{count}})",
+        "expand": "Einblenden, was hinter {{name}} liegt ({{count}})",
+        "collapseAll": "Alle einklappen",
+        "expandAll": "Alle ausklappen"
+      },
       "openRoute": "Route „{{name}}“ öffnen",
       "openProvider": "Anbietereinstellungen für {{name}} öffnen",
       "balance": {
-        "average": "Durchschnittlich {{percent}} % übrig",
         "left": "Verbleibendes Kontingent",
         "payg": "Nach Verbrauch",
         "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
@@ -24441,6 +24465,16 @@
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
+    },
+    "balance": {
+      "current": "In Verwendung",
+      "sources": "Alle Quellen",
+      "expiringShort": "Läuft ab",
+      "expiringTitle_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
+      "expiringTitle_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringMore_one": "{{count}} weitere",
+      "expiringMore_other": "{{count}} weitere",
+      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen."
     }
   },
   "projectSettings": {
