@@ -214,8 +214,10 @@ def build_apply_config_from_state(
             shifted.append((lx, ly, lscale, ltransform, lprimary, lentries))
         logical_configs = shifted
 
+    # Mutter answers "Can't set layout mode" when the property is passed but changing it is
+    # unsupported (the default on stock GNOME). Only echo the current mode back when allowed.
     apply_props: dict[str, Any] = {}
-    if "layout-mode" in properties:
+    if "layout-mode" in properties and bool(properties.get("supports-changing-layout-mode", False)):
         apply_props["layout-mode"] = int(properties["layout-mode"])
 
     return (int(serial), METHOD_TEMPORARY, logical_configs, apply_props)
@@ -332,7 +334,10 @@ def run_self_test() -> int:
     variant = _encode_apply_variant(glib, payload)
     assert variant.get_type_string() == APPLY_MONITORS_CONFIG_SIG
     unpacked = variant.unpack()
-    assert unpacked[0] == 42 and unpacked[1] == 1 and unpacked[3] == {"layout-mode": 1}
+    assert unpacked[0] == 42 and unpacked[1] == 1 and unpacked[3] == {}
+    changeable = (42, sample_state[1], sample_state[2], {"layout-mode": 1, "supports-changing-layout-mode": True})
+    changeable_payload = build_apply_config_from_state(changeable, "eDP-1", "1920x1200@60.000")
+    assert _encode_apply_variant(glib, changeable_payload).unpack()[3] == {"layout-mode": 1}
 
     # Forged mode ID must be refused
     try:
