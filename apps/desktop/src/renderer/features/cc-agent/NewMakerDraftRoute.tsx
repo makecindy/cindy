@@ -24,6 +24,7 @@ import {
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, modelGroupLocationNameFrom, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
 import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup } from '../model-groups/draftModelGroupRouting';
 import { implicitSourceRouteSelection, userDefinedModelGroupRoutes } from '../model-groups/sourceRouteProviders';
@@ -1414,8 +1415,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [pluginEngineDevices],
   );
   const { catalogues: devicePluginEngines, read: readDevicePluginEngines } = useDevicesPluginEngines(pluginEngineDeviceIds);
+  const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
-    const remote = remotePluginEngineChoices(pluginEngineDevices, devicePluginEngines, deviceDisplayName, pluginEngineList);
+    const remote = remotePluginEngineChoices(
+      pluginEngineDevices,
+      devicePluginEngines,
+      deviceDisplayName,
+      pluginEngineList,
+      controlledPluginEnginesAllowed ? undefined : remoteDisable,
+    );
     if (controlledPluginEnginesAllowed) {
       const own = controlledPluginCatalogue.engines ?? NO_PLUGIN_ENGINES;
       return remote.length ? [...own, ...remote] : own;
@@ -1427,6 +1435,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     pluginEngineList,
     pluginEngineDevices,
     devicePluginEngines,
+    remoteDisable,
   ]);
   // 记住的是另一台电脑上的引擎：进入草稿时先读取那台电脑的列表。
   // 只在记住的那台变了、或它进出设备列表时读，不随在线状态刷新反复读。
@@ -8933,6 +8942,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 providerId: form.providerId,
                 initialTask: form.initialTask || undefined,
                 workerPermissionMode: form.workerPermissionMode,
+                followsWorkerPermissionDefault: form.followsWorkerPermissionDefault,
                 ...(form.executionDeviceId
                   ? {
                       executionDeviceId: form.executionDeviceId,

@@ -26,7 +26,8 @@ import type {
 } from '@cindy/maker-core';
 import { DiscordIM, type ChannelIM, type DiscordIMOptions, type IMHost, type IMMessageEvent } from '@cindy/im';
 import { setMainLocale } from '../../../i18n.desktop';
-import { buildDiscordAdapter } from '../../discord/adapter';
+import { desktopDiscordAdapterPorts } from '../../discord/adapter.desktop';
+import { buildDiscordAdapterCore } from '../../discord/adapterCore';
 import { createTelegramGuestTurnPermissionPolicy } from '../../telegram/permissionPolicy';
 import { createDingTalkTurnPermissionPolicy } from '../../dingtalk/permissionPolicy';
 import { createFeishuGroupTurnPermissionPolicy } from '../../feishu/permissionPolicy';
@@ -775,7 +776,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       events.onGuildMessage({ id: '8', guildId: '10', channelId: '20', channel,
         author: { id: '1', username: 'Owner' }, content: '<@2> question', mentions: { has: () => true } } as never);
       const event = await inbound.promise;
-      const output = buildDiscordAdapter(im, fakeAdapter.config).output;
+      const output = buildDiscordAdapterCore(im, fakeAdapter.config, desktopDiscordAdapterPorts).output;
       const commit = vi.spyOn(im, 'commitFinalText');
       const start = vi.spyOn(im, 'startStreamingText');
       const h = setupSession(async () => ({ accepted: true }));
@@ -4794,10 +4795,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       { userId: 'g/200000000000000001/300000000000000001/400000000000000001', source: 'Studio #general › release', expected: 'Discord · Studio #general › release', generates: false },
       { userId: '9876543210', source: null, expected: 'Discord · Generated summary', generates: true },
     ])('preserves Discord source titles while keeping DM summaries ($userId)', async ({ userId, source, expected, generates }) => {
-      const discordAdapter = buildDiscordAdapter({
+      const discordAdapter = buildDiscordAdapterCore({
         ...mocks.feishuIm,
         describeLane: () => source,
-      } as unknown as DiscordIM, fakeAdapter.config);
+      } as unknown as DiscordIM, fakeAdapter.config, desktopDiscordAdapterPorts);
       const localRunner = createTurnRunner({
         ...discordAdapter,
         sessions: { ...discordAdapter.sessions, ensureWorkingDir: fakeAdapter.sessions.ensureWorkingDir },

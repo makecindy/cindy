@@ -17,6 +17,7 @@ import { botProfiles } from '../localDb/schema';
 import { eq } from 'drizzle-orm';
 import { authorizedIMessageRoute, readBotImConnection } from './shared/botImConnectionStore';
 import { app, ipcMain, BrowserWindow, net, shell } from 'electron';
+import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
 
 import {
   createIM,
@@ -30,6 +31,7 @@ import {
   type DingTalkIM,
   type DiscordChannelAccessStore,
   type DiscordIM,
+  type DiscordIMOptions,
   type FeishuIM,
   type IMHost,
   type TelegramBehaviorConfig,
@@ -52,6 +54,8 @@ import { t } from '../i18n.desktop';
 import { discordUiText } from './discord/uiText';
 import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { discordFinalTextStorage } from './discord/finalTextStorage';
+import { openDiscordWebSocket } from './discord/gatewaySocket';
+import { createOutboundHttpAgent, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { telegramUiText } from './telegram/uiText';
 import {
   patchTelegramBehavior,
@@ -110,6 +114,24 @@ function resolveManagedImageAbsPath(url: string): string {
     : resolveXdtImageUrl(url).absPath;
 }
 
+/** 表单 POST: 飞书授权协议与各渠道 API 共用的唯一出口。 */
+export async function postForm(
+  url: string,
+  form: URLSearchParams,
+): Promise<{ status: number; body: unknown }> {
+  const res = await net.fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  const text = await res.text();
+  try {
+    return { status: res.status, body: JSON.parse(text) as unknown };
+  } catch {
+    return { status: res.status, body: { error: text || `HTTP ${res.status}` } };
+  }
+}
+
 const host: IMHost = {
   accountScope: imHostAccountScope,
   paths: {
@@ -158,19 +180,7 @@ const host: IMHost = {
       }
     },
   },
-  async httpPostForm(url, form) {
-    const res = await net.fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form.toString(),
-    });
-    const text = await res.text();
-    try {
-      return { status: res.status, body: JSON.parse(text) as unknown };
-    } catch {
-      return { status: res.status, body: { error: text || `HTTP ${res.status}` } };
-    }
-  },
+  httpPostForm: postForm,
   createLogger,
 };
 
@@ -191,7 +201,30 @@ export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
     shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   });
 }
+
+type DiscordGatewayOptions = NonNullable<DiscordIMOptions['gatewayOptions']>;
+const discordGatewayOptions: DiscordGatewayOptions = {
+  createWebSocket: (url, options, isCurrent) => openDiscordWebSocket(url, options, createOutboundHttpAgent, () => {
+    if (!isCurrent()) throw new Error('Discord Gateway connection changed');
+  }),
+  async makeRequest(url, init, sdkRequest) {
+    // The REST discovery request also needs the proxy in order to reach the
+    // socket factory. Use the same undici version as the proxy dispatcher.
+    const dispatcher = await resolveOutboundDispatcher(url, { signal: init.signal ?? undefined });
+    if (!dispatcher) return sdkRequest(url, init);
+    return undiciFetch(url, {
+      method: init.method,
+      headers: new Headers(init.headers as HeadersInit),
+      body: init.body as UndiciRequestInit['body'],
+      signal: init.signal,
+      redirect: 'manual',
+      dispatcher,
+    });
+  },
+};
+
 export const discordIm = createDiscordIM(host, {
+  gatewayOptions: discordGatewayOptions,
   finalTextStorage: () => discordFinalTextStorage('personal', true),
   channelAccess: discordChannelAccessStore,
   ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
@@ -257,6 +290,7 @@ export function createBotDiscordIM(
   options: { channelAccess?: DiscordChannelAccessStore } = {},
 ): DiscordIM {
   return createDiscordIM(host, {
+    gatewayOptions: discordGatewayOptions,
     finalTextStorage: () => discordFinalTextStorage(secretKeyPrefix, false),
     // 服务器频道白名单按连接各一份、由连接记录提供（缺省 = 不开放任何频道）。
     ...(options.channelAccess ? { channelAccess: options.channelAccess } : {}),

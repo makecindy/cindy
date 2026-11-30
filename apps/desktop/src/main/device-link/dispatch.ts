@@ -102,6 +102,7 @@ import {
   REMOTE_INVOKE_ALLOWLIST,
   REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS,
   topicForPush,
+  isBotGroupViewTopic,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   DL_MEDIA_FETCH_CHANNEL,
@@ -113,6 +114,8 @@ import {
   type ProviderPickerModel,
   DL_VOICE_DICTIONARY_GET_CHANNEL,
   DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
@@ -179,6 +182,7 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
+import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
@@ -477,6 +481,7 @@ type SharedProviderView = { agents: string[]; models: Record<string, string[]>; 
 export interface InboundDispatchPorts {
   /** A platform only advertises services actually assembled by its launcher. */
   sameAccountCapabilities?: () => string[];
+  allowBotGroupViewTopics?: boolean;
   readUsageWidgetSnapshot?: typeof readUsageWidgetSnapshot;
   configureStandbyGuestCleanup?: typeof configureStandbyGuestCleanup;
   prepareShareAvailability?: typeof prepareShareAvailability;
@@ -539,11 +544,27 @@ export interface InboundDispatchPorts {
    * with the signed-in account. Absent or null: `device-link:ssh-access:v1` answers [SSH_ACCESS_UNAVAILABLE].
    */
   sshAccessTarget?: () => SshAccessDispatchTarget | null;
+  /**
+   * Remote companion realtime voice call bridge (`voice-conversation/remoteBridge.ts`).
+   * Same-account only; absent or null answers [VOICE_CALL_UNAVAILABLE].
+   */
+  remoteVoiceCall?: () => RemoteVoiceCallDispatchTarget | null;
 }
 
 /** What the dispatcher needs from the SSH access target: one admitted same-account desktop's request. */
 export interface SshAccessDispatchTarget {
   handleRemote(controller: string, raw: unknown): Promise<unknown>;
+}
+
+/** What the dispatcher needs from the remote voice call bridge. */
+export interface RemoteVoiceCallDispatchTarget {
+  handleInvoke(
+    controllerDeviceId: string,
+    rawRequest: unknown,
+    sendPush: (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: unknown) => void,
+  ): Promise<unknown>;
+  controllerGone(controllerDeviceId: string): void;
+  endAll(): void;
 }
 
 /**
@@ -617,6 +638,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     projectInteractionRequestForRemote,
     remoteWorkingDirRejectionToIpcError,
     sshAccessTarget,
+    remoteVoiceCall,
   } = ports;
 
 
@@ -3219,6 +3241,7 @@ function dropAllControllers(
     undefined,
     reason === 'user' ? 'user-stop' : reason === 'shutdown' ? 'shutdown' : 'disabled',
   );
+  remoteVoiceCall?.()?.endAll();
   void remoteCredentialHost?.closeAll().catch(() => remoteCredentialHost?.dispose());
   const controllerIds = new Set([
     ...subscriptions.getControllerIds(),
@@ -3286,7 +3309,10 @@ function deactivateControllerState(
   changed = acceptedLinkControllers.delete(deviceId) || changed;
   stopFilePeers?.(deviceId);
   if (transientSignalingLoss) remoteDesktop?.signalingLost(deviceId);
-  else remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
+  else {
+    remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
+    remoteVoiceCall?.()?.controllerGone(deviceId);
+  }
   void remoteCredentialHost?.close(deviceId).catch(() => remoteCredentialHost?.dispose());
   changed = controllerConnectionEpochByDevice.delete(deviceId) || changed;
   changed = controllerLinkGenerationByDevice.delete(deviceId) || changed;
@@ -3387,6 +3413,7 @@ function forgetControllerInvokeState(deviceId: string): void {
 function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
   stopFilePeers?.(deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
+  remoteVoiceCall?.()?.controllerGone(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
   topicSubscriptionControllers.delete(deviceId);
   offlinePushQueue.clear(deviceId);
@@ -4939,7 +4966,8 @@ function isRemoteSubscriptionTopic(value: unknown): value is Topic {
   if (typeof value !== 'string') return false;
   if (value === 'sessions') return true;
   if (value.startsWith('session:')) return value.length > 'session:'.length;
-  return parseFsWatchTopic(value) !== null;
+  return parseFsWatchTopic(value) !== null
+    || (ports.allowBotGroupViewTopics === true && isBotGroupViewTopic(value));
 }
 
 /**
@@ -5862,6 +5890,47 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
 
+  // device-link:voice:call 是同账号手机发起本机伙伴实时语音通话的专用控制与音频通道:
+  // 模型凭证、伙伴上下文与后台交接始终留在被控电脑 Main，不放行通用 voice-conversation:* IPC。
+  if (payload.channel === DL_VOICE_CALL_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return {
+        ok: false,
+        error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Voice call requires the same account' },
+      };
+    }
+    const bridge = remoteVoiceCall?.() ?? null;
+    if (!bridge) {
+      return {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: 'VOICE_CALL_UNAVAILABLE: Voice call service is not ready' },
+      };
+    }
+    try {
+      const result = await bridge.handleInvoke(
+        src,
+        (payload.args ?? [])[0],
+        (channel, eventPayload) => {
+          sendPushBestEffort(src, channel, eventPayload);
+        },
+      );
+      return { ok: true, result };
+    } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const tag =
+        rawMessage === 'busy'
+          ? 'VOICE_CONVERSATION_BUSY'
+          : rawMessage === 'call_ended'
+            ? 'VOICE_CALL_ENDED'
+            : rawMessage === 'model_unavailable' || rawMessage === 'realtime_model_unavailable'
+              ? 'VOICE_MODEL_UNAVAILABLE'
+              : rawMessage === 'invalid_request' || rawMessage === 'invalid_audio'
+                ? 'INVALID_PARAMS'
+                : 'VOICE_CALL_FAILED';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `${tag}: ${rawMessage}` } };
+    }
+  }
+
   // device-link:voice:dictionary-learning 是手机端 voice refine 后的术语学习 evidence 回写:
   // 手机只负责检测用户编辑,真正 advisor + 词典写入仍在被控桌面执行,避免移动端词典分叉。
   if (payload.channel === DL_VOICE_DICTIONARY_LEARNING_CHANNEL) {
@@ -5879,6 +5948,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
+      ? captureInboundController(src) : undefined;
     const catalogLinkCurrent = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && canVerifyCatalog(src)
       ? captureInboundController(src) : undefined;
     // 参数级收敛:新建任务按实际执行端探测目录;worktree 等其它入口仍只接受本地目录。
@@ -5945,6 +6016,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
         sharedTaskSetting: getDeviceLinkInvokeContext()?.sharedTaskSetting,
+        ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
+          if (!isSameAccountController(src) || !workerPreferenceLink() ||
+              !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
+              !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src))
+            throw new Error('[PERMISSION_DENIED] Worker permission preference access changed');
+        } } : {}),
         // 平台按 server 盖章的 src 查本机 presence 登记表,不采信控制端自报的任何
         // 帧内字段(allowlist 只挡 channel 不挡 args,见下方 dispatchLocalInvoke 前的说明)。
         controllerPlatform: getControllerPlatform(src),

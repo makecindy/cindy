@@ -23,6 +23,7 @@ import {
   remoteSessionDeleteTarget,
   SESSION_DELETE_STATUS_CHANNEL,
   probeSharedTaskHost,
+  isBotGroupViewTopic,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
   DeviceLinkError,
@@ -39,11 +40,14 @@ import {
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
   FILE_BROWSER_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   parseRemoteResourceChangedPayload,
+  parseRemoteVoiceCallPushPayload,
   type DeviceLinkConnectionIssue,
   type DeviceLinkStatus,
   type DeviceView,
@@ -53,6 +57,7 @@ import {
   type PresenceSnapshot,
   type PushPayload,
   type RemoteResourceChangedPayload,
+  type RemoteVoiceCallPushPayload,
   type Topic,
   decodeModelSpeedPayload,
   MetadataContinuityReader,
@@ -86,7 +91,7 @@ import { mobileAgentNetTransportProof } from './agentNetMode';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
 import { MobileAgentNetEngine } from './agentNetNative';
-import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice } from './deviceRejoin';
+import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice, restartMobileConnectionAfterRejoin } from './deviceRejoin';
 import { currentSelfHostedRelayFrameAuth } from './selfHostedRelayFrameAuth';
 import {
   getActiveSelfHostedRelay,
@@ -414,6 +419,31 @@ const remoteResourceChangedListeners = new Set<(
   deviceId: string,
   payload: RemoteResourceChangedPayload,
 ) => void>();
+
+const remoteVoiceCallEventListeners = new Set<(
+  deviceId: string,
+  payload: RemoteVoiceCallPushPayload,
+) => void>();
+
+export function subscribeRemoteVoiceCallEvent(
+  listener: (deviceId: string, payload: RemoteVoiceCallPushPayload) => void,
+): () => void {
+  remoteVoiceCallEventListeners.add(listener);
+  return () => {
+    remoteVoiceCallEventListeners.delete(listener);
+  };
+}
+
+const remoteVoiceCallHostDisconnectedListeners = new Set<(deviceId: string) => void>();
+
+export function subscribeRemoteVoiceCallHostDisconnected(
+  listener: (deviceId: string) => void,
+): () => void {
+  remoteVoiceCallHostDisconnectedListeners.add(listener);
+  return () => {
+    remoteVoiceCallHostDisconnectedListeners.delete(listener);
+  };
+}
 
 // 永久 link-close 后被抑制后台重建的设备(见 updateRehydrateSuppressionOnLinkClose)。
 // 模块级(与 remoteResponseEvidenceEpochs 同模式):sendOpenLink 等模块级函数也需要
@@ -1284,7 +1314,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [runPeerRecovery]);
 
   // 「重新加入」 for this phone after it was removed on the official network (deviceRejoin.ts): one tap runs one attempt.
-  // Turning the Agent-Net switch on runs it too (`agentNet`), when the service says this phone's identity was revoked.
+  // Turning the Agent-Net switch on runs it too (`agentNet`), when the service says this phone's identity was revoked, and so
+  // does 「重新加入 Agent-Net」 under the switch while Agent-Net refuses this phone (`reconnect`).
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.deviceId) return;
     const deviceId = auth.deviceId, getAccessToken = auth.getAccessToken, apiFetch = auth.apiFetch;
@@ -1309,8 +1340,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         clearAgentNetRefusal: clearMobileAgentNetIdentityRefusal,
         // A 4410 stopped only the main connection (connectNow ignores it while 'device-removed'). start() brings that one
         // back and is a no-op for the connections of tasks shared from other accounts, which keep running (2026-11-23 review:
-        // rebuilding the whole provider effect would close them too).
-        restartConnection: () => { if (isMobileAuthOwnerCurrent(owner)) routedRef.current?.start(); },
+        // rebuilding the whole provider effect would close them too). After a refusal the main connection is up on Device
+        // Link instead: the retry under the switch rebuilds only it, so it opens Agent-Net now that the refusal is cleared.
+        restartConnection: (agentNetRejoined) => {
+          const routed = routedRef.current;
+          if (routed && isMobileAuthOwnerCurrent(owner)) {
+            restartMobileConnectionAfterRejoin(routed, options?.reconnect === true && agentNetRejoined);
+          }
+        },
       });
     });
   }, [auth.isAuthenticated, auth.deviceId, auth.getAccessToken, auth.apiFetch]);
@@ -1941,6 +1978,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         remoteSubscribedTopicsRef.current.delete(deviceId);
         forcedPeerRecoveryIntentRef.current.cancel(deviceId);
         peerRecoverySchedulerRef.current?.cancel(deviceId);
+        for (const listener of remoteVoiceCallHostDisconnectedListeners) listener(deviceId);
       },
       onLinkClosed: (deviceId, reason) => {
         resetMobilePeer(deviceId);
@@ -1960,6 +1998,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           remoteSubscribedTopicsRef.current,
           noteSessionLiveStreamsInterrupted,
         );
+        if (reason !== 'transport-timeout') {
+          for (const listener of remoteVoiceCallHostDisconnectedListeners) listener(deviceId);
+        }
         // transport-timeout = 被控端对本机的可靠重试耗尽后的 peer 级瞬时重置
         // (relay 保持在线,不会有 presence 变化来触发恢复)。立即 rehydrate
         // 重建链路与订阅:入口自带 online 检查、in-flight 去重与退避,幂等。
@@ -2404,11 +2445,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             return withAccessRevokedHandling(deviceId, async () => unwrapInvoke<T>(result, requestChannel));
           }
         }
-        // File cleanup is best effort over the existing link, as on Desktop: a late
-        // file answer must not reopen the link just to dispose its allocation.
-        if (requestChannel === FILE_PEER_CHANNEL && (requestArgs[0] as { action?: unknown } | null)?.action === 'close') {
+        // File and voice-call cleanup are best effort over the existing link, as on Desktop:
+        // a late teardown must not reopen the link just to dispose its allocation.
+        const isBestEffortTeardown =
+          (requestChannel === FILE_PEER_CHANNEL && (requestArgs[0] as { action?: unknown } | null)?.action === 'close')
+          || (requestChannel === DL_VOICE_CALL_CHANNEL && (requestArgs[0] as { op?: unknown } | null)?.op === 'end');
+        if (isBestEffortTeardown) {
           if (client.needsLinkRecovery(deviceId)) {
-            throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
+            throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
           }
         } else {
           await recoverLinkBeforeSend(client, deviceId, check);
@@ -2641,6 +2685,17 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   const push = { ...rawPush, payload: decodeModelSpeedPayload(rawPush.channel, rawPush.payload) };
   if (push.channel === TASK_ACTIVITY_SNAPSHOT) {
     if (!isScopedPeer(env.src)) receiveHostTaskActivity(env.src, push.payload);
+    return;
+  }
+  if (push.channel === DL_VOICE_CALL_EVENT_CHANNEL) {
+    // High-frequency streaming audio & voice call events stay off the diagnostic push log
+    // and are restricted to same-account peers (never shared-task / scoped peers).
+    if (!isScopedPeer(env.src)) {
+      const payload = parseRemoteVoiceCallPushPayload(push.payload);
+      if (payload) {
+        for (const listener of remoteVoiceCallEventListeners) listener(env.src, payload);
+      }
+    }
     return;
   }
   recordDeviceLinkPush(push.channel, push.payload);
@@ -3276,7 +3331,7 @@ function scheduleUnavailableDeviceMirrorWipe(
 }
 
 function isDeviceLinkTopic(topic: string): boolean {
-  return topic === 'sessions' || topic.startsWith('session:');
+  return topic === 'sessions' || topic.startsWith('session:') || isBotGroupViewTopic(topic);
 }
 
 function mobileDeviceName(): string {

@@ -7,7 +7,10 @@ import {
   readWorkerCreationPrefs,
   readWorkerRolePrefs,
   rememberWorkerRoleSubmission,
+  restoreWorkerPermissionModePreference,
+  setWorkerPermissionModePreference,
   workerModelSelectionScope,
+  workerPermissionOverride,
   writeWorkerCreationPrefs,
   type WorkerModelSelection,
 } from './workerCreationPrefs';
@@ -70,6 +73,39 @@ it('keeps two accounts isolated without storing either raw account id', () => {
   const saved = window.localStorage.getItem('workerCreationPrefs') ?? '';
   expect(saved).not.toContain(ownerA);
   expect(saved).not.toContain(ownerB);
+});
+
+// O1 unit/jsdom: the real preference setter clears only the current account's
+// override, even when the older file carries a shared legacy default.
+it('preserves another owner’s preference, role and route when clearing the current override', () => {
+  const ownerA = 'fixture-owner-a';
+  const ownerB = 'fixture-owner-b';
+  const modelScope = workerModelSelectionScope(ownerA, 'local');
+  const initial = rememberWorkerRoleSubmission({
+    ...DEFAULT_WORKER_CREATION_PREFS,
+    workerPermissionMode: 'auto',
+    modelSelectionByHost: { [modelScope]: route },
+  }, ownerA, { role: 'tester', permission: 'auto' });
+  writeWorkerCreationPrefs(initial);
+  setWorkerPermissionModePreference(null, ownerA);
+  const prefs = readWorkerCreationPrefs();
+  expect(workerPermissionOverride(prefs, ownerA)).toBeNull();
+  expect(workerPermissionOverride(prefs, ownerB)).toBe('auto');
+  expect(readWorkerRolePrefs(prefs, ownerA).memory.tester?.permission).toBe('auto');
+  expect(readLocalWorkerCreationSelection(ownerA)).toEqual(route);
+});
+
+// Renderer storage can be newer than the main mirror. Only the current
+// Full access override can be cleared without explicit upgrade confirmation.
+it('rechecks the stored permission at the point of reset', () => {
+  const owner = 'fixture-owner';
+  setWorkerPermissionModePreference('auto', owner);
+  restoreWorkerPermissionModePreference(owner, false);
+  expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBe('auto');
+
+  setWorkerPermissionModePreference('bypassPermissions', owner);
+  restoreWorkerPermissionModePreference(owner, false);
+  expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBeNull();
 });
 
 // Regression: a detached or stale preload may temporarily lack the scope bridge.

@@ -619,11 +619,15 @@ interface FeishuBotRegistrationBeginResult {
   verificationUrl?: string;
   expiresIn?: number;
   interval?: number;
+  /** main 侧本轮授权的代号; renderer 据此丢弃旧轮次的结果。 */
+  runId?: number;
   error?: string;
 }
 
 interface FeishuBotRegistrationStatusPayload {
   status: 'pending' | 'success' | 'expired' | 'cancelled' | 'error';
+  /** 产生该结果的授权轮次代号; 缺失时按"无法判定归属"处理。 */
+  runId?: number;
   appId?: string;
   ownerOpenId?: string | null;
   verdict?: 'connected' | 'conflict' | 'error' | 'pending';
@@ -2531,7 +2535,7 @@ interface ElectronAPI {
     clear: () => Promise<{ ok: true }>;
     setLifecycleAnnouncement: (enabled: boolean) => Promise<{ ok: true }>;
     registrationBegin: (service: 'feishu' | 'lark') => Promise<FeishuBotRegistrationBeginResult>;
-    registrationCancel: () => Promise<{ ok: true }>;
+    registrationCancel: (runId?: number) => Promise<{ ok: true }>;
     onStatusChange: (
       callback: (update: {
         status: FeishuBotStatus;
@@ -2705,6 +2709,16 @@ interface ElectronAPI {
     adopt: (
       payload: import('../shared/botImConnection').BotImAdoptPersonalBotInput,
     ) => Promise<import('../shared/botImConnection').BotImConnectionAddResult>;
+    feishuRegistrationBegin: (payload: {
+      botId: string;
+      service: 'feishu' | 'lark';
+    }) => Promise<import('../shared/botImConnection').BotImFeishuRegistrationBeginResult>;
+    feishuRegistrationCancel: (runId?: number) => Promise<{ ok: true }>;
+    onFeishuRegistrationStatus: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImFeishuRegistrationStatus,
+      ) => void,
+    ) => () => void;
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ) => () => void;
@@ -2826,13 +2840,16 @@ interface ElectronAPI {
     worktreeEnabled: boolean;
   }) => void;
 
+  /** Read or restore the active owner's default Worker permission. */
+  workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => Promise<unknown>;
   /** Renderer localStorage workerCreationPrefs → main 内存镜像。 */
   syncWorkerCreationPrefs: (snapshot: {
-    workerPermissionMode: 'auto' | 'bypassPermissions';
+    workerPermissionMode: 'auto' | 'bypassPermissions' | null;
     selection?: import('../shared/workerCreationSelection').WorkerCreationSelection | null;
     /** 当前账号的协同角色清单与每个角色的记忆，供手机与远程控制的电脑读取。 */
     roles?: import('@cindy/device-link').OrcaWorkerRoles | null;
     ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+    resetRequestId?: string;
   }) => void;
 
   /** 被控端 renderer → 自身 main:providerModelMemory 全量快照镜像(草稿列表行真实读源)。 */
@@ -2892,7 +2909,11 @@ interface ElectronAPI {
 
   /** Orca tool 显式修改 Worker 默认权限后，回写 renderer localStorage。 */
   onWorkerCreationPrefsApply: (
-    cb: (payload: { workerPermissionMode: 'auto' | 'bypassPermissions' }) => void,
+    cb: (payload: {
+      workerPermissionMode: 'auto' | 'bypassPermissions' | null;
+      ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+      resetRequest?: { id: string; confirmedFullAccess: boolean; expiresAt: number };
+    }) => void,
   ) => () => void;
 
   /** 手机或远程控制的电脑改了这台电脑的协同角色清单后，回写 renderer localStorage。 */

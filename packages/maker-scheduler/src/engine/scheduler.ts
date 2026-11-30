@@ -30,6 +30,7 @@ import {
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
+import { ScheduleQueueInterruptedError } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
   FireContext,
@@ -1587,7 +1588,7 @@ export class Scheduler extends EventEmitter {
         this.activeSchedules.delete(schedule.id);
         if (this.consecutiveDeferrals.delete(schedule.id)) this.emitRuntimeState();
       }
-      if (updated) this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      if (updated) this.emitScheduleChanged(schedule.id, updated);
     } catch (err) {
       if (err instanceof StorageAwaitTimeoutError) {
         // Codex P2 on #11577:update 已提交但回包晚于上限时,吞掉迟到结果会让
@@ -1636,7 +1637,7 @@ export class Scheduler extends EventEmitter {
             this.activeSchedules.delete(late.id);
             if (this.consecutiveDeferrals.delete(late.id)) this.emitRuntimeState();
           }
-          this.emitEvent({ type: 'changed', scheduleId: late.id });
+          this.emitScheduleChanged(late.id, late);
           return;
         }
         // CAS 败者:回读真实行。优先用**原来那次**读;没有就取一份在途的
@@ -2105,6 +2106,7 @@ export class Scheduler extends EventEmitter {
     let sessionId: string | undefined;
     let resultText: string | undefined;
     let runError: string | undefined;
+    let queueInterrupted = false;
     let deferred = false;
     let deferRetryMs: number | undefined;
     let deferReason: string | undefined;
@@ -2146,6 +2148,7 @@ export class Scheduler extends EventEmitter {
       skipped = result.skipped ?? false;
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
+      queueInterrupted = err instanceof ScheduleQueueInterruptedError;
       this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: runError });
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, sessionId, schedule.targetSessionId);
@@ -2164,7 +2167,7 @@ export class Scheduler extends EventEmitter {
 
     // 如果是被 delete/pause 主动 abort 的,把 run 标 'aborted' 而非 'failed' —— 让 UI
     // 用 RunHistoryCard 渲染时能区分"用户中断"和"agent 自爆"。判定见 wasRunAborted。
-    const wasAborted = this.wasRunAborted(schedule, controller.signal, runError);
+    const wasAborted = queueInterrupted || this.wasRunAborted(schedule, controller.signal, runError);
     // 守卫 abort 与用户 abort 的收口语义相反(见 wasStallAborted):必须在写 run 行与
     // 决定是否重排之前把两者分开。
     const stallAborted = this.wasStallAborted(runId);
@@ -2203,7 +2206,7 @@ export class Scheduler extends EventEmitter {
         ...(deferReason ? { deferReason } : {}),
         consecutiveDeferrals: deferral.count,
       });
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      this.emitScheduleChanged(schedule.id, updated?.status === 'expired' ? updated : undefined);
       return;
     }
     // pause/delete/stop 已在对应边界清零 consecutiveDeferrals;仅非外部中断(含守卫 abort)才清零,
@@ -2249,7 +2252,9 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(runId, {
           status: 'aborted',
           finishedAt,
-          errorMsg: 'cancelled by user (schedule deleted or paused)',
+          errorMsg: queueInterrupted && !controller.signal.aborted
+            ? runError
+            : 'cancelled by user (schedule deleted or paused)',
           // 系统/用户主动收口,不是要处理的失败;生而已读,侧栏不涂红。
           readAt: finishedAt,
           ...(knownSessionId ? { sessionId: knownSessionId } : {}),
@@ -2318,23 +2323,19 @@ export class Scheduler extends EventEmitter {
     this.silencedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
 
-    // Aborted 路径不更新 schedule 行 —— schedule 大概率已被 delete(行已不存在,update
-    // 是 no-op)或 pause(status='paused',activeSchedules 已被摘出)。重排 nextFireAt
-    // 会引入幽灵下次触发,resume 时 resume() 自己会重算,这里跳过最干净。
-    //
-    // **例外:守卫 abort**。此时 schedule 既没被删也没被停,只是这一轮卡死了;
-    // claimDueFire 已清空 nextFireAt,必须往下走重排,否则任务永久停摆(review P1)。
-    if (wasAborted && !stallAborted) {
-      return;
-    }
+    // A controller abort comes from the scheduler (pause/delete/stop). A
+    // queue takeover interrupts only this run and must restore its recurring slot.
+    const replanInterruptedQueue = queueInterrupted && !controller.signal.aborted;
+    if (wasAborted && !stallAborted && !replanInterruptedQueue) return;
 
     const finish = () =>
-      this.finishRunSchedule(schedule, firedAt, finishedAt, 'automatic', undefined, plannedFireAt, scheduledIntervalMs);
+      this.finishRunSchedule(schedule, firedAt, finishedAt, 'automatic', undefined, plannedFireAt, scheduledIntervalMs,
+        replanInterruptedQueue && !stallAborted);
     if (skippedPersisted) {
       await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
     } else {
-      await finish();
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      const updated = await finish();
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
     }
   }
 
@@ -2368,8 +2369,9 @@ export class Scheduler extends EventEmitter {
           : {}),
         ...(preRunCheckSucceeded ? { preRunCheckSucceeded: true } : {}),
       });
-      if (updated?.status !== schedule.status || recoversPotentialFailure) {
-        this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      const statusChanged = updated?.status !== schedule.status;
+      if (statusChanged || recoversPotentialFailure) {
+        this.emitScheduleChanged(schedule.id, statusChanged ? updated : undefined);
       }
     }
   }
@@ -2396,6 +2398,7 @@ export class Scheduler extends EventEmitter {
     watchTrigger?: ScheduleRunTrigger,
     plannedFireAt?: number,
     scheduledIntervalMs?: number,
+    interruptedAutomaticRun = false,
   ): Promise<Schedule | null> {
     // Update the schedule row (schedules table — different from schedule_runs above).
     // lastFinishedAt 跟随终态写入：success/failed 都算"跑完了一次"，UI 列表
@@ -2405,13 +2408,17 @@ export class Scheduler extends EventEmitter {
     // agent 调 schedule_update 自适应降档改 cron）。用 fire 时刻的快照重排会把
     // 刚改好的新节奏覆盖回旧值。快照冲突后重新判定归属及 Once 消费状态。
     const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+      if (interruptedAutomaticRun && (current.status !== 'active' || !current.recurring || current.manual ||
+          current.nextFireAt !== undefined)) return {};
       // runNow records its fire before dispatch; automatic fire records it on
       // completion. Recovery must yield ownership to a recorded or newer fire.
       const ownsSchedule = source === 'automatic' || (source === 'recovery' &&
         !current.manual && (current.lastFiredAt === undefined || current.lastFiredAt < firedAt));
       const patch: Partial<Schedule> = { lastFinishedAt: finishedAt };
       if (ownsSchedule) {
-        patch.lastFiredAt = firedAt;
+        patch.lastFiredAt = interruptedAutomaticRun
+          ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
+          : firedAt;
         if (current.recurring) {
           let nextAt: number;
           if (current.intervalMs !== undefined) {
@@ -2618,6 +2625,7 @@ export class Scheduler extends EventEmitter {
 
     let finishedAt = firedAt;
     let runError: string | undefined;
+    let queueInterrupted = false;
     let runSessionId: string | undefined;
     let runResultText: string | undefined;
     let deferred = false;
@@ -2670,6 +2678,7 @@ export class Scheduler extends EventEmitter {
     } catch (err) {
       if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) throw err;
       runError = err instanceof Error ? err.message : String(err);
+      queueInterrupted = err instanceof ScheduleQueueInterruptedError;
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, runSessionId, schedule.targetSessionId);
       this.unregisterInflight(schedule.id, runId);
@@ -2684,7 +2693,7 @@ export class Scheduler extends EventEmitter {
       return { runId };
     }
 
-    const wasAborted = this.wasRunAborted(schedule, controller.signal, runError);
+    const wasAborted = queueInterrupted || this.wasRunAborted(schedule, controller.signal, runError);
     const stallAborted = this.wasStallAborted(runId);
 
     // 顺延(手动触发撞忙也礼让,与 cron 路径一致):撤销预插的 running run、不通知。
@@ -2734,7 +2743,7 @@ export class Scheduler extends EventEmitter {
         ...(deferReason ? { deferReason } : {}),
         ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
       return { runId, deferred: true };
     }
     if (!controller.signal.aborted || stallAborted) {
@@ -2764,7 +2773,9 @@ export class Scheduler extends EventEmitter {
       await this.storage.updateRun(runId, {
         status: 'aborted',
         finishedAt,
-        errorMsg: 'cancelled by user (schedule deleted or paused)',
+        errorMsg: queueInterrupted && !controller.signal.aborted
+          ? runError
+          : 'cancelled by user (schedule deleted or paused)',
         readAt: finishedAt,
         ...(knownSessionId ? { sessionId: knownSessionId } : {}),
       });
@@ -2826,8 +2837,8 @@ export class Scheduler extends EventEmitter {
     if (skipped && !wasAborted && !stallAborted && runError === undefined) {
       await this.finishSkippedRun(schedule, runId, runSessionId ?? '', preRunCheckSucceeded, finish);
     } else {
-      if (!wasAborted || stallAborted) await finish();
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      const updated = !wasAborted || stallAborted ? await finish() : undefined;
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
     }
     return { runId, ...(silenced ? { silenced: true } : {}) };
     } catch (error) {
@@ -2922,12 +2933,13 @@ export class Scheduler extends EventEmitter {
       throw new Error('Invalid plugin primary host key');
     }
     // Older mobile clients only carry the Contacts draft's name and prompt back to the computer.
+    const prompt = input.prompt;
     if (input.primaryHostKey === undefined && (input.executionMode ?? 'agent') === 'agent' &&
-        input.prompt?.startsWith('整理我的通讯录（cindy-contacts 插件）。') &&
-        ['maintenance', 'begin', 'run_id'].every(part => input.prompt.includes(part)) &&
-        !input.prompt.includes('不要传 namespace')) {
-      const namespace = input.prompt.match(/namespace 传「([a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)」。$/)?.[1];
-      if (namespace || !input.prompt.includes('namespace 传「')) {
+        prompt?.startsWith('整理我的通讯录（cindy-contacts 插件）。') &&
+        ['maintenance', 'begin', 'run_id'].every(part => prompt.includes(part)) &&
+        !prompt.includes('不要传 namespace')) {
+      const namespace = prompt.match(/namespace 传「([a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)」。$/)?.[1];
+      if (namespace || !prompt.includes('namespace 传「')) {
         const channel = !namespace ? 'public' : namespace === 'local' ? 'local' : 'org.' + namespace;
         input = { ...input, primaryHostKey: channel + '/cindy-contacts' };
       }
@@ -2963,6 +2975,8 @@ export class Scheduler extends EventEmitter {
     const schedule: Schedule = {
       id,
       ...input,
+      // Script callers may omit prompt. Agent-mode validation below still requires text.
+      prompt: prompt ?? '',
       prTrigger: input.prTrigger ? normalizePrTrigger(input.prTrigger) : input.prTrigger,
       webhookTrigger: normalizeWebhookTrigger(input.webhookTrigger, undefined, this.generateId),
       workspaceKind: inferredWorkspaceKind,
@@ -2993,7 +3007,7 @@ export class Scheduler extends EventEmitter {
     const inserted = await this.storage.insert(schedule);
     this.schedulesWithKnownCleanCheck.add(id);
     if (inserted.status === 'active') this.activeSchedules.set(id, inserted);
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, inserted);
     return inserted;
   }
 
@@ -3245,7 +3259,7 @@ export class Scheduler extends EventEmitter {
       });
     }
     if (this.consecutiveDeferrals.delete(id)) this.emitRuntimeState();
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, existing, updated);
     return updated;
   }
 
@@ -3307,7 +3321,7 @@ export class Scheduler extends EventEmitter {
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, updated);
     return updated;
   }
 
@@ -3352,7 +3366,7 @@ export class Scheduler extends EventEmitter {
     if (updated.status === 'active') this.activeSchedules.set(id, updated);
     else this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, updated);
     return updated;
   }
 
@@ -3416,7 +3430,7 @@ export class Scheduler extends EventEmitter {
     this.replanWriteReceipts.delete(id);
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, schedule);
     return previousFailure;
   }
 
@@ -4123,12 +4137,25 @@ export class Scheduler extends EventEmitter {
   on(event: 'deferred', listener: (e: Extract<SchedulerEvent, { type: 'deferred' }>) => void): this;
   on(event: 'skipped', listener: (e: Extract<SchedulerEvent, { type: 'skipped' }>) => void): this;
   on(event: 'session-bound', listener: (e: Extract<SchedulerEvent, { type: 'session-bound' }>) => void): this;
-  on(event: 'changed', listener: (e: Extract<SchedulerEvent, { type: 'changed' }>) => void): this;
+  on(event: 'changed', listener: (
+    event: Extract<SchedulerEvent, { type: 'changed' }>, projectDirs?: readonly string[],
+  ) => void): this;
   on(event: 'read', listener: (e: Extract<SchedulerEvent, { type: 'read' }>) => void): this;
   on(event: 'runtime-state', listener: (e: Extract<SchedulerEvent, { type: 'runtime-state' }>) => void): this;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string | symbol, listener: (...args: any[]) => void): this {
     return super.on(event, listener);
+  }
+
+  /** Project dirs are local routing context, kept outside the event payload. */
+  private emitScheduleChanged(id: string, ...snapshots: (Schedule | null | undefined)[]): void {
+    const event = { type: 'changed' as const, scheduleId: id };
+    const dirs = new Set<string>();
+    for (const row of snapshots) {
+      if (row?.source === 'project' && row.workingDir) dirs.add(row.workingDir);
+    }
+    if (dirs.size) this.emit(event.type, event, [...dirs]);
+    else this.emitEvent(event);
   }
 
   private emitEvent(e: SchedulerEvent): void {

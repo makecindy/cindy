@@ -2851,7 +2851,7 @@
       "openLogsDirError": "日誌目錄未能啟",
       "autoUpdateLabel": "閒時自裝更新",
       "autoUpdateDescription": "更新取下既畢，若此機 10 分鐘無操作且無差事方行，則自重啟應用以成安裝。",
-      "linuxUpdateDescription": "系統 .deb 安裝須系統密碼，更新於君擇重啟時生效；使用者目錄安裝則無須密碼，可於閒時自行安裝。他法所裝者，請以相應套件管理器更新。",
+      "linuxUpdateDescription": "系統 .deb 安裝更新時須輸入系統密碼，更新於君擇重啟時生效。他法所裝者，請以相應套件管理器更新。",
       "autoUpdateEnabledToast": "已啟閒時自裝更新",
       "autoUpdateDisabledToast": "已闔閒時自裝更新",
       "autoUpdateSaveFailed": "自更新之設未能存",
@@ -4902,7 +4902,7 @@
       "clearAria": "解繫 IM 機器人",
       "clearConfirm": {
         "title": "解繫 IM 機器人？",
-        "description": "解繫則斷 WebSocket 連線，並刪此機所存之 App ID / App Secret / 主人 openId。欲再用之，須重立或重填憑證。",
+        "description": "解綁則斷連接，刪本機憑證與主人綁定。欲再用，可掃碼或啟連結授權。",
         "confirm": "解繫",
         "cancel": "罷"
       },
@@ -4917,7 +4917,19 @@
         "hint": "經已繫之飛書或 Lark 機器人，私遣君一訊；唯於視窗失焦時遣之。",
         "disabledHint": "須先設 Bot，並遣之一訊以成其繫。"
       },
-      "bind": "繫之"
+      "bind": "繫之",
+      "qr": {
+        "description": "以飛書或 Lark 掃碼，亦可啟授權連結，確認即綁定機器人。",
+        "qrAlt": "飛書 / Lark 授權二維碼",
+        "expiresIn": "二維碼尚餘 {{seconds}} 秒",
+        "openLink": "啟授權連結",
+        "cancel": "取消授權",
+        "begin": "開始授權",
+        "retry": "重新授權",
+        "connecting": "正連接機器人…",
+        "cardActionHint": "掃碼所建之機器人預設只訂閱訊息事件，卡片按鈕須另於開放平台加事件訂閱",
+        "cardActionHintAction": "開啟開放平台 ↗"
+      }
     },
     "wechatBot": {
       "title": "個人微信",
@@ -9716,6 +9728,8 @@
         "settingsPageUnavailable": "請於 {{device}} 之 Cindy 中啟此法器之規制頁；目標之機今版尚不能遠端顯示。",
         "offlineNotice": "「{{device}}」已離線，暫不可理。俟連線復通，即可續之。",
         "publishOnTarget": "請於「{{device}}」之 Cindy 發布法器，或更新彼機之 Cindy，而後遙發。",
+        "updateRequired": "請於 {{device}} 更新 Cindy，乃可讀插件之錄。",
+        "fileInstallUnavailable": "{{device}} 暫不得由檔案安裝法器。既裝法器之啟用及批准照舊，須用瀏覽器者暫不能行。",
         "managingTarget": "方理「{{device}}」",
         "managingDescription": "變更將存於此機。",
         "viewingTarget": "「{{device}}」已納之法器",
@@ -13286,6 +13300,14 @@
       "projectUnavailableItem": "移至「{{device}}」· 案之功能有約",
       "projectUnavailableMeta": "案之功能有約",
       "projectUnavailableNote": "言談之錄照常同步。案之規約與自運暫不行於「{{device}}」。",
+      "projectDesktopNotificationUnavailable": "案之自運如常。雲端不發桌面系統之報，歸還桌面，仍循舊設。",
+      "projectSchedules": {
+        "title": "案之自運",
+        "skipped": "此機暫不支 {{count}} 項排程。",
+        "configuration": "其設不可讀，或有此機未備之能。",
+        "empty": "此機尚無可行之案排程。",
+        "more": "僅示前二十項。"
+      },
       "targetOutdatedItem": "移至「{{device}}」· 舊版 Cindy",
       "targetOutdatedMeta": "舊版 Cindy",
       "olderTargetNote": "言談之錄照常同步。更新「{{device}}」上之 Cindy 後，案之規約與自運方行。",
@@ -13545,7 +13567,8 @@
           "label": "連線之法",
           "existing": "用已於 Cindy 設置之機器人",
           "manual": "填新憑證",
-          "moveNote": "此機器人將自 規制 → IM 機器人 移來，彼處將空；原有私訊與群組改由 {{name}} 接續回覆。"
+          "moveNote": "此機器人將自 規制 → IM 機器人 移來，彼處將空；原有私訊與群組改由 {{name}} 接續回覆。",
+          "manualFeishu": "掃碼新立機器人"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles 服務端",
@@ -13604,7 +13627,11 @@
         "resetReadAloud": "復誦讀預設",
         "title": "即時聲",
         "add": "增即時聲模型",
-        "off": "用語音合成"
+        "off": "用語音合成",
+        "proTitle": "即時語音·上階",
+        "proCostHint": "上階之選，聽辨解意尤精，資費高於常階，悉按實耗自計。",
+        "byokHint": "亦許自備 OpenAI、阿里雲百煉、智譜 GLM 及諸相容驛站之密鑰。",
+        "manageByok": "自備密鑰"
       },
       "openConversation": "啟言談",
       "inCallWith": "正與 {{name}} 通話",
@@ -13668,6 +13695,7 @@
       "catalogError": "語音規制讀取或儲存未成，請再試。",
       "start": "始言",
       "resume": "續",
+      "reconnect": "重連",
       "retrySend": "重連而遣",
       "mute": "噤聲",
       "interrupt": "止朗讀",
@@ -13679,11 +13707,12 @@
         "questionElsewhere": "差事有問待答 · 通話如故",
         "idle": "君備則始",
         "connecting": "方接語音辨識…",
+        "reconnecting": "連線已斷，方自重連（{{attempt}}/{{maxAttempts}}）…",
         "listening": "方聆",
         "thinking": "容吾思之…",
         "speaking": "方朗讀…",
         "paused": "已暫停 · 麥克風已闔",
-        "error": "已暫停 · 麥克風已闔",
+        "error": "語音連線已斷 · 麥克風已闔",
         "question": "待擇 · 可言選項編號或名",
         "confirmation": "待君確認 · 麥克風已闔",
         "preparing": "方備語音…",
@@ -16245,6 +16274,7 @@
     "imageMissing": {
       "title": "圖已佚",
       "unavailable": "圖暫不可見",
+      "remote": "此圖在他器之上，本端不能顯示",
       "loading": "方載圖…"
     },
     "newMessageIndicator": {
@@ -16356,6 +16386,7 @@
       "credentialSwitchBusy": "Codex 方行於他差事，暫不能依此差事所擇之模型來源而易（須重啟共用之 Codex 後臺程序）。俟其畢，點「再試」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之態，暫不能始此差事。稍候片刻，點「再試」；若屢見之，請重啟 Cindy。",
       "codexThreadStale": "Codex 鑑權之式已易，此差事不能續 —— 請新開差事，方生效。",
+      "codexTaskLoginDisconnected": "此務所用 Codex 登入已斷，請復登 ChatGPT 後重試。",
       "codexSharedAuthLinkUnavailable": "本機之 Codex 已登入，而此差事不能讀其登入：指向其之連結建不出來（Windows 常權之下，通常建不了）。請確認此電腦之 {{appName}} 有權建立連結（Windows 上可以管理員之身執行一次，或開啟開發人員模式），而後點「再試」。亦可點「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
       "claudeGatewayOpusPlanMismatch": "此番 Opus 請求實經 XD Gateway，非君之 Claude.ai 訂閱；該閘道路由拒此模型。可易為 Claude.ai 訂閱再試，或另擇模型。",
@@ -16633,7 +16664,7 @@
       "fetching": "方自遠端取卷…",
       "fetchFailed": "自遠端取卷未成",
       "notFound": "遠端無此卷",
-      "outsideWorkdir": "此卷在差事工作目錄之外，遠端差事暫不能存取",
+      "outsideWorkdir": "此卷在差事工作目錄之外，遠端差事暫不能存取；可把交付副本置差事目錄而後開之",
       "staleCopy": "遠端連線不可用，已示此機舊存副本(或非最新)",
       "staleBadge": "舊存副本",
       "downloadToLocal": "取下至此機",
@@ -18912,6 +18943,7 @@
     "ultra": "窮極"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "所選遠端之機，Pi 於此輪報錯。請閱彼機 Pi 誌，並查模型連線。",
     "billingWait": "待籌或訂閱恢復。恢復後，以此連線發訊成功，定時任務即復行。",
     "prTrigger": {
       "fallback": "GitHub App 消息未通，仍依時查驗。",
@@ -21090,8 +21122,8 @@
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "彼端電腦無可用之引擎。請於彼端安裝引擎，重啟 Cindy 後再試。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」無可用之引擎。請於彼端安裝引擎，重啟 {{appName}} 後再試。",
-      "remotePiSelectionInvalid": "彼端電腦所擇 Pi 版本不可用。請於彼端恢復可用之 Pi 版本，重啟 {{appName}} 後再試。",
-      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」所擇 Pi 版本不可用。請於彼端恢復可用之 Pi 版本，重啟 {{appName}} 後再試。",
+      "remotePiSelectionInvalid": "彼端電腦所擇 Pi 版本不可用。請於彼端復可用之 Pi 版本。用桌面版者，可自「規制 → 關於 → 理 Pi 版本」復之。重啟 {{appName}} 後再試。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」所擇 Pi 版本不可用。請於彼端復可用之 Pi 版本。用桌面版者，可自「規制 → 關於 → 理 Pi 版本」復之。重啟 {{appName}} 後再試。",
       "remoteCapabilityUnavailable": "當前伺服器或電腦尚不支此操作。",
       "scheduleRemoteAgentLocationUnsupported": "此裝置尚不支援使自運之 Agent 行於他機",
       "scheduleDesktopNotificationUnsupported": "此裝置尚不支援桌面通知",
@@ -21102,6 +21134,8 @@
       "openFileFailed": "無從於系統中啟此卷",
       "emptyResponse": "模型無所答。請再試；上下文甚長者，亦可易一模型。",
       "turnFailed": "差事行之未成（模型未報謬誤詳情），請再試。",
+      "sessionInterrupted": "差事忽遭中斷，此輪尚未可定，請先察已得之結果。",
+      "sessionClosedMidTurn": "差事已閉，此輪尚未可定，請先察已得之結果。",
       "sendFailed": "遣之未成：{{message}}",
       "steerNoActiveTurn": "今無方行之差事，無從插話",
       "steerRequiresRestart": "插話須重啟桌面端方生效；此訊未清",
@@ -21131,7 +21165,8 @@
       "toolUseLoopDetectedWithCount": "模型連觸無效之工具呼叫，Cindy 於 {{count}} 次未成後已止此輪，以免陷無盡迴圈。遣新訊即可續之。",
       "toolUseLoopDetectedConsecutiveWithCount": "模型重複呼叫同一工具 {{count}} 次，Cindy 已止此輪，以免陷無盡迴圈。遣新訊即可續之。",
       "toolUseLoopDetectedPingPongWithCount": "模型於數工具呼叫間往復循環，Cindy 察此輪已呼叫 {{count}} 次，遂止之。遣新訊即可續之。",
-      "toolUseLoopDetectedRotationWithCount": "模型輪轉呼叫數工具不休，Cindy 察此輪已呼叫 {{count}} 次，遂止之。遣新訊即可續之。"
+      "toolUseLoopDetectedRotationWithCount": "模型輪轉呼叫數工具不休，Cindy 察此輪已呼叫 {{count}} 次，遂止之。遣新訊即可續之。",
+      "credentialSaveFailed": "憑證未存，請重試"
     },
     "validation": {
       "feishuFieldsRequired": "App ID 與 App Secret 皆須填",
@@ -21220,6 +21255,10 @@
       "customRolePredefinedError": "自擬角色名不得與預設角色名同",
       "agentLabel": "Agent",
       "permissionLabel": "權柄模式",
+      "permissionRestoreDefault": "復從預設（{{mode}}）",
+      "permissionFollowingDefault": "從預設（{{mode}}）",
+      "permissionRestoreFailed": "未能復 Worker 預設權限，請重開 Worker 表單再試",
+      "permissionRestoreWindowUnavailable": "未能復 Worker 預設權限，請於差事所在之電腦開啟 Cindy 主視窗再試",
       "noAvailableModels": "無可用之 {{agent}} 模型，請於規制中察供方之相通與憑證。",
       "savedModelUnavailable": "前選模型或其來源今不可用。",
       "pluginEngineNoWorktree": "法器引擎之 Worker 不可用 worktree，去其勾選而後建之。",
@@ -23192,6 +23231,14 @@
     "actionFailed": "此法器操作未成，請重試。"
   },
   "mcpApps": {
+    "sessionDisabled": "此事所屬法器已停。",
+    "sessionUninstalled": "此事所屬法器已卸。",
+    "sessionPluginDetails": "理法器",
+    "sessionSource": "事之所自",
+    "sessionSource_all": "諸事",
+    "sessionSource_ordinary": "常事",
+    "sessionSource_plugins": "法器之事",
+    "sessionOffline": "供此頁之機今離線。",
     "composerDragFailed": "附件未入，請再拖之，或按「加到輸入框」。",
     "composerAttachmentFormat": "可納圖、PDF 及純文，每件以 64 MiB 為限。",
     "composerAttachmentBusy": "請稍候再添附件。",
@@ -24208,8 +24255,9 @@
       "computers_one": "{{count}} 機",
       "computers_other": "{{count}} 機",
       "hiddenTag": "已隱",
-      "show": "擇模型時列之",
-      "routedAccounts": "此諸帳號於智能路由「{{route}}」中各為一源：此番用誰、孰先孰後，皆於彼處定之。",
+      "show": "擇模型時列此路由",
+      "hiddenHint": "已閉。擇模型時諸源分列。源及次序皆存，既用此路由之任務仍循之。",
+      "routedAccounts": "擇智能路由「{{route}}」時，諸帳號各為一源。徑用電腦組而擇中本機，則僅用本機之帳號。",
       "viewInRouting": "於智慧路由觀之"
     },
     "sources": {

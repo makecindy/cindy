@@ -2,7 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime } from '../../../desktop/src/main/companion-cloud/runtime.js';
-import type { CompanionApi, CompanionLog } from '../../../desktop/src/main/companion-cloud/types.js';
+import {
+  companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
+} from '../../../desktop/src/main/companion-cloud/types.js';
 import type { createChatMediaCore } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import { createHostCompanionWork, type CompanionRoom } from './companion-work.js';
@@ -132,6 +134,22 @@ export function startHostCompanionRuntime(ports: {
     };
     assertCurrent();
     return { ...home, assertCurrent };
+  }
+
+  async function captureScheduleHome(botId: string) {
+    try {
+      const home = await captureHome(botId);
+      if (home) return home;
+      if (!current() || identityBlocked || !registry?.isFresh() || !registry.enabled) return null;
+      registry.assertCurrent();
+      const actor = registry.registeredActors.find(candidate =>
+        candidate.kind === 'bot' && !candidate.disabled && candidate.externalId === botId);
+      return actor?.homeDeviceId && actor.homeDeviceId !== ports.selfDeviceId ? 'elsewhere' as const : null;
+    } catch {
+      // Registry/verification errors have already passed through the shared
+      // request gate. Leave the schedule pending without authorizing a send.
+      return null;
+    }
   }
 
   async function captureWorkHome(botId: string) {
@@ -438,13 +456,24 @@ export function startHostCompanionRuntime(ports: {
   };
 
   return {
-    captureHome, canRun, hasClaimedInput: work.busy,
+    captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    projectAutomationRestoreIssues(botId: string) {
+      const actor = registry?.actors.get(botId);
+      const state = runtime?.state.bot(botId);
+      if (!actor || !current() || identityBlocked || !registryFresh() ||
+          !runtime?.installConfirmed(botId) || runtime.isShadowed(botId)) return;
+      if (state?.actorId !== actor.id) return {};
+      return Object.fromEntries(Object.entries(state.automationRestoreIssues ?? {}).filter(
+        (entry): entry is [string, CompanionAutomationRestoreIssue] =>
+          companionAutomationRestoreIssues.some(reason => reason === entry[1]),
+      ));
+    },
     assertActionAccess,
     control(assertAccess: () => void): CompanionCloudControl | null {
       const active = runtime;
       if (!active || !coordinationReady()) return null;
       return {
-        transferTargets: () => withAccess(assertAccess, () => active.transferTargets()),
+        transferTargets: botId => withAccess(assertAccess, () => active.transferTargets(botId)),
         transfer: (botId, target, options) => withAccess(assertAccess, async () => {
           if (!await captureHome(botId)) return { ok: false, code: 'HOME_CONFLICT' };
           return active.transfer(botId, target, options);

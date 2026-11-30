@@ -11,6 +11,9 @@ import type { McpAppResourceBinding } from './host.js';
 const id = z.string().min(1).max(256);
 export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('open'), clientId: id, openId: id.optional(), sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(), context: McpUiHostContextSchema.default({}) }),
+  z.object({ op: z.literal('open-session'), openId: id.optional(),
+    sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(),
+    context: McpUiHostContextSchema.default({}) }).strict(),
   z.object({ op: z.literal('open-resource'), source: z.object({ instanceId: id, viewId: id,
     composerAction: z.object({ id: z.string().uuid(), contributionId: id }).strict().optional(),
   }), openId: id.optional(), context: McpUiHostContextSchema.default({}) }),
@@ -65,6 +68,7 @@ export async function handleMcpAppOperation(
   sessionId: string | null,
   raw: unknown,
   local?: LocalViewDeps,
+  sessionPage?: (sessionId: string) => Promise<McpAppResourceBinding>,
 ): Promise<unknown> {
   if (
     (sessionId !== null && !id.safeParse(sessionId).success) ||
@@ -78,6 +82,7 @@ export async function handleMcpAppOperation(
   if (!parsed.success) throw new Error('MCP_APP_INVALID_REQUEST');
   const input = parsed.data;
   switch (input.op) {
+    case 'open-session':
     case 'open': {
       if (sessionId === null) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
       const resolveSdkRef = !local && input.sdkCacheHashes?.length
@@ -85,12 +90,15 @@ export async function handleMcpAppOperation(
           const hash = createHash('sha256').update(mcpAppSdkCacheText(sdk)).digest('hex');
           return input.sdkCacheHashes!.includes(hash) ? hash : undefined;
         } : undefined;
-      const document = await host.open(caller, sessionId, input.clientId, input.context, input.openId, resolveSdkRef);
+      if (input.op === 'open-session' && !sessionPage) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+      const document = input.op === 'open-session'
+        ? await host.openResource(caller, sessionId, await sessionPage!(sessionId), input.context, input.openId, resolveSdkRef)
+        : await host.open(caller, sessionId, input.clientId, input.context, input.openId, resolveSdkRef);
       if (!local) return document;
       local.supply(document, caller, input.context as Record<string, unknown>);
       // Main supplies the private document directly to the isolated frame.
-      return { viewId: document.viewId, transport: 'sandbox',
-        prefersBorder: document.prefersBorder } satisfies McpAppSandboxView;
+      return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder,
+        ...(document.readyWhen ? { readyWhen: document.readyWhen } : {}) } satisfies McpAppSandboxView;
     }
     case 'open-resource': {
       if (!local?.resource) throw new Error('MCP_APP_OWNER_ONLY');
