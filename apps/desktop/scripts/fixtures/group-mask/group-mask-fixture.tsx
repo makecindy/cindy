@@ -11,6 +11,7 @@ import { GroupMaskContext, type GroupMaskSettings, type GroupMaskStatus, type Gr
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 
 const groupId = 'mask-preview-group';
+const hasMentionHistory = ['mention-history', 'header-icons'].includes(ctx.case);
 const self = { id: 'self', name: 'Alex', avatar: '', avatarUrl: ctx.data.selfAvatar ? 'https://avatar.example.test/self.jpg' : undefined, avatarColor: 'gray' };
 const companions = [{ id: 'personal-cindy', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'gray' },
   { id: 'personal-vela', name: 'Vela', avatar: '🦉', avatarColor: 'gray' }];
@@ -30,7 +31,7 @@ const root = message('question', 'nana', '@Alex 社区开始迁移的时间定�
   replyCount: 2, threadPreview: { replies: threadReplies.map(m => ({ ...m, text: m.content })) },
 });
 let group = {
-  id: groupId, name: 'Cindy 讨论', topic: '', description: '', revision: 1, serverBacked: true, supportsPersonalMentionHistory: ctx.case === 'mention-history', singleSpeaker: true,
+  id: groupId, name: 'Cindy 讨论', topic: '', description: '', revision: 1, serverBacked: true, supportsPersonalMentionHistory: hasMentionHistory, singleSpeaker: true,
   replyMode: 'mentioned', speakingMode: 'auto', members: [person('self', 'Alex', true), person('nana', 'Nana'), person('lin', 'Lin'),
     { botId: 'shared', actorId: 'shared', actorKind: 'bot', name: '公共助手', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'gray', isOwned: false, role: 'member', status: 'active' }],
   organizerBotId: 'shared', projectDir: null, autoContinue: false, createdAt: baseTime, updatedAt: baseTime,
@@ -85,7 +86,7 @@ void mountPage({
         group = { ...group, ...input }; changed(); return { ok: true };
       },
       chatServer: {
-        ...(ctx.case === 'mention-history' ? {
+        ...(hasMentionHistory ? {
           mentions: async ({ history, originalId }: { history?: boolean; originalId?: string }) => ({
             ok: true, hasMore: false,
             mentions: history ? [

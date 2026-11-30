@@ -45,6 +45,7 @@ import { useJumpToBottomVisibility } from '@/components/chat/useJumpToBottomVisi
 import { resolveMessageStreamIndicatorBottomOffset } from '@/components/chat/messageStreamIndicatorPosition';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
@@ -1138,43 +1139,39 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             <GroupMentionHistoryButton key={`mentions-${headerGroup.id}`} groupId={headerGroup.id} onLocate={locateLoadedHistoryMention} />
           )}
           {headerGroup.serverBacked && !direct && (
-            <Tip text={threadsLabel}>
-              <button
-                type="button"
-                data-testid="bot-group-threads-button"
-                onClick={toggleThreadList}
-                aria-label={threadsLabel}
-                aria-pressed={!!threadPanelKey}
-                className={cn(
-                  'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors',
-                  threadPanelKey
-                    ? 'bg-[var(--surface-chip)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
-                )}
-                style={WINDOW_NO_DRAG_STYLE}
-              >
-                <MessagesSquare size={15} aria-hidden />
-                {hasUnreadThreads && !threadListOpen ? (
-                  <span
-                    data-testid="bot-group-threads-unread-dot"
-                    aria-hidden
-                    className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--bot-unread-bg)]"
-                  />
-                ) : null}
-              </button>
-            </Tip>
-          )}
-          {!direct && <Tip text={settingsLabel}>
-            <button
-              type="button"
-              onClick={openSettings}
-              aria-label={settingsLabel}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            <ChromeIconButton
+              tooltip={threadsLabel}
+              data-testid="bot-group-threads-button"
+              onClick={toggleThreadList}
+              aria-label={threadsLabel}
+              aria-pressed={!!threadPanelKey}
+              className={cn(
+                'shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                threadPanelKey && '[--button-face-bg:var(--surface-chip)] text-[var(--text-primary)]',
+              )}
               style={WINDOW_NO_DRAG_STYLE}
             >
-              <Settings2 size={15} />
-            </button>
-          </Tip>}
+              <MessagesSquare size={15} aria-hidden />
+              {hasUnreadThreads && !threadListOpen ? (
+                <span
+                  data-testid="bot-group-threads-unread-dot"
+                  aria-hidden
+                  className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--bot-unread-bg)]"
+                />
+              ) : null}
+            </ChromeIconButton>
+          )}
+          {!direct &&
+            <ChromeIconButton
+              tooltip={settingsLabel}
+              onClick={openSettings}
+              aria-label={settingsLabel}
+              className="shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              style={WINDOW_NO_DRAG_STYLE}
+            >
+              <Settings2 size={15} aria-hidden />
+            </ChromeIconButton>
+          }
         </div>
       </div>
     );
