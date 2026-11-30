@@ -1183,7 +1183,7 @@ test('archive refuses busy tasks without side effects while allowing idle archiv
     const row = await f.row(id);
     assert.equal(row.status, 'active');
     assert.equal(row.title, 'Window fixture');
-    assert.equal(row.workingDir, f.root);
+    assert.equal(path.normalize(row.workingDir), path.normalize(f.root));
     assert.equal(row.model, 'big');
     assert.deepEqual(movedEvents(f, id), []);
   }
