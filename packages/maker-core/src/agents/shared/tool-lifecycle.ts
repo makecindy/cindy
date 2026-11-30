@@ -32,25 +32,33 @@ export interface ToolLifecycleVerdict {
 }
 
 /**
- * Which harnesses can replace what the model sees for an already-run tool.
- * One table, two consumers (validation below and the host merge), so the policy
- * cannot drift: engines without the capability reject the field instead of
- * letting half of it through.
+ * Which harnesses can replace what the model sees for an already-run tool, and how.
+ * One table, three consumers (validation, host merge, body-replaced tracking), so the
+ * policy cannot drift: `patch` layers onto the body the harness already holds, `replace`
+ * swaps the whole output, and engines without the capability reject the field.
  */
-const TOOL_RESULT_REWRITE: Readonly<Record<ToolLifecycleEvent['engine'], boolean>> = {
-  'pi': true,
+const TOOL_RESULT_REWRITE: Readonly<Record<ToolLifecycleEvent['engine'], 'patch' | 'replace' | false>> = {
+  'pi': 'patch',
   // Claude PostToolUse returns updatedToolOutput, which replaces the result before it
   // reaches the model (claude-agent-sdk sdk.d.ts `PostToolUseHookSpecificOutput`).
-  'claude-code': true,
+  'claude-code': 'replace',
   codex: false,
 };
 
 export function canRewriteToolResult(engine: ToolLifecycleEvent['engine']): boolean {
-  return TOOL_RESULT_REWRITE[engine];
+  return TOOL_RESULT_REWRITE[engine] !== false;
+}
+
+/** `patch` keeps fields the plugin did not return; `replace` drops them wholesale. */
+export function toolResultReplacementMode(
+  engine: ToolLifecycleEvent['engine'],
+): 'patch' | 'replace' {
+  return TOOL_RESULT_REWRITE[engine] === 'replace' ? 'replace' : 'patch';
 }
 
 /** Pi patches the body it already has; Claude replaces the tool output wholesale. */
-export function mergeToolResult(base: unknown, patch: unknown): unknown {
+export function mergeToolResult(base: unknown, patch: unknown, mode: 'patch' | 'replace' = 'patch'): unknown {
+  if (mode === 'replace') return patch;
   const plain = (value: unknown): value is Record<string, unknown> =>
     !!value && typeof value === 'object' && !Array.isArray(value);
   if (!plain(patch) || !plain(base)) return patch;

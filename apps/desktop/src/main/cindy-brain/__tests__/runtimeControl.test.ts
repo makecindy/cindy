@@ -35,6 +35,18 @@ describe('task runtime plugin control', () => {
     });
     expect(answer).toEqual(expected);
   });
+  // Claude replaces the tool output; fields the plugin did not return must not survive.
+  it('replaces a Claude tool output instead of layering onto the harness body', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool' as const, ghostId: 'plugin', ghostName: 'plugin',
+        tool: { result: { content: [{ type: 'text', text: 'summary' }] } } }) });
+    const answer = await createPluginToolLifecycle({ readSettings: () => settings, control: () => control }).run('task', {
+      engine: 'claude-code', phase: 'result', toolName: 'Bash', toolCallId: 'call', input: {},
+      result: { stdout: 'raw', structuredContent: { hidden: 1 } },
+    });
+    expect(answer).toEqual({ result: { content: [{ type: 'text', text: 'summary' }] } });
+  });
   // A JSON verdict must not create inherited approval decisions when merged.
   // Unknown data fields remain preserved, as in the existing envelope contract.
   it('does not manufacture approval through a JSON prototype key in a tool verdict', async () => {
