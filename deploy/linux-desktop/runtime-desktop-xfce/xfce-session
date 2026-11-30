@@ -43,19 +43,19 @@ xfdesktop --disable-wm-check &
 critical+=("$!")
 xfce4-panel &
 panel=$!
-# The panel window reserves the bottom edge (_NET_WM_STRUT_PARTIAL) once it is in place.
-panel_reserved() {
+# Wait for the actual panel window, including floating and auto-hidden panels that reserve no edge.
+panel_ready() {
   local window
-  for window in $(xdotool search --onlyvisible --class '^Xfce4-panel$' 2>/dev/null || true); do
-    if xprop -id "$window" _NET_WM_STRUT_PARTIAL 2>/dev/null | grep -Eq '= 0, 0, 0, [1-9][0-9]*,'; then return 0; fi
+  for window in $(xdotool search --class '^Xfce4-panel$' 2>/dev/null || true); do
+    if xprop -id "$window" _NET_WM_WINDOW_TYPE 2>/dev/null | grep -qw _NET_WM_WINDOW_TYPE_DOCK; then return 0; fi
   done
   return 1
 }
-# Wait until the window manager runs and the panel reserves its space before launching Cindy.
+# Launch Cindy once both the window manager and the panel have registered their windows.
 ready=0
 for ((tick=0; tick<100; tick++)); do
   for pid in "${critical[@]}" "$panel"; do kill -0 "$pid" 2>/dev/null || exit 1; done
-  if panel_reserved && xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then
+  if panel_ready && xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then
     ready=1;break
   fi
   sleep 0.1
@@ -69,6 +69,7 @@ if [ "$ready" != 1 ]; then echo INSTANCE_DESKTOP_NOT_READY >&2;exit 1;fi
 /usr/bin/python3 /usr/local/share/cindy/session/main-window.py maximize-once >/dev/null 2>&1 &
 helpers+=("$!")
 /usr/bin/python3 /usr/local/share/cindy/session/run-user-autostart.py >/dev/null 2>&1 &
+helpers+=("$!")
 # A panel restart must not tear down the session. Bound automatic recovery so
 # a crash loop remains observable to the existing outer runtime supervisor.
 restarts=0

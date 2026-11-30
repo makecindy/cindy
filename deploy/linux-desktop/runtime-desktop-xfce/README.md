@@ -11,7 +11,7 @@ Files that `../assemble-runtime.py` installs into the application layer.
   and computer-use tools.
 - `xfce-session`: starts xfsettingsd, xfwm4, xfdesktop and the Xfce panel in the home
   directory, with `SHELL=/bin/bash` for programs started from the desktop, and signals
-  readiness once the window manager runs and the panel reserves its space. The panel is
+  readiness once the window manager runs and the panel has a dock window at any position. The panel is
   restarted at most three times a minute; any other exit ends the session. Once ready it
   starts `main-window.py maximize-once` and `run-user-autostart.py` in the background. No
   file manager stays resident: D-Bus starts Thunar when it is used.
