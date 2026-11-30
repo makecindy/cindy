@@ -2145,6 +2145,76 @@ describe('remote connection pool with a real host', () => {
     return dir;
   };
   const lastExtraDirs = () => scenario.calls.filter((call) => call.method === 'setExtraDirs').at(-1)!.args[0] as string[];
+
+  it('deduplicates confirmed extraDirs only on the live connection and retries after failure', async () => {
+    const pool = newPool();
+    const handle = await start(pool);
+    const events = watch(handle);
+    const first = dirWith('first');
+    const second = dirWith('second');
+    const library = dirWith('library');
+    const otherLibrary = dirWith('other-library');
+    const calls = () => scenario.calls.filter(({ method }) => method === 'setExtraDirs');
+
+    await handle.setExtraDirs!([first], library);
+    await handle.setExtraDirs!([first], library);
+    expect(calls()).toHaveLength(1);
+
+    const changes = [
+      { dirs: [first, second], root: library },
+      { dirs: [second, first], root: library },
+      { dirs: [first], root: library },
+      { dirs: [first], root: otherLibrary },
+      { dirs: [first], root: null },
+    ];
+    for (const [index, change] of changes.entries()) {
+      await handle.setExtraDirs!(change.dirs, change.root);
+      await handle.setExtraDirs!(change.dirs, change.root);
+      expect(calls()).toHaveLength(index + 2);
+    }
+
+    scenario.failSetExtraDirs = 1;
+    await expect(handle.setExtraDirs!([second], null)).rejects.toThrow();
+    await handle.setExtraDirs!([first], null);
+    await handle.setExtraDirs!([second], null);
+    await handle.setExtraDirs!([second], null);
+    expect(calls()).toHaveLength(9);
+    await handle.setExtraDirs!([second], null, undefined, { rollback: true });
+    expect(calls()).toHaveLength(10);
+
+    await sleep(5);
+    expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+    await ask(handle, events, 'reconnect');
+    const before = calls().length;
+    await handle.setExtraDirs!([second], null);
+    await handle.setExtraDirs!([second], null);
+    expect(calls()).toHaveLength(before + 1);
+  });
+
+  it('does not use an extraDirs confirmation after overlapping updates', async () => {
+    const handle = await start(undefined);
+    const first = dirWith('first');
+    const second = dirWith('second');
+    let releaseFirst: (() => void) | undefined;
+    intercept = (request) => {
+      if (releaseFirst || request.op !== 'call' || request.method !== 'setExtraDirs') return undefined;
+      return new Promise((resolve) => {
+        releaseFirst = () => resolve(host.handle(CONTROLLER, request).then((value) => value ?? null));
+      });
+    };
+    const older = handle.setExtraDirs!([first]);
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+    try {
+      await handle.setExtraDirs!([second]);
+    } finally {
+      releaseFirst!();
+      await older;
+    }
+    await handle.setExtraDirs!([second]);
+    const calls = scenario.calls.filter(({ method }) => method === 'setExtraDirs');
+    expect(calls).toHaveLength(3);
+    expect(calls[2].args).toEqual(calls[0].args);
+  });
   /** 让对方 Agent 按虚拟路径读文件。 */
   const readVirtual = (handle: AgentSessionHandle, watcher: ReturnType<typeof watch>, file: string) => {
     catTarget = file;

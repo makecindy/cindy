@@ -981,7 +981,7 @@ import {
   readSessionWorkingDirRow,
   listVisibleActiveSessionDirectoryGrants,
 } from '../maker-host/session-storage.js';
-import { libraryExtraDirSyncTargets } from './libraryExtraDirSyncTargets.js';
+import { createLibraryExtraDirSyncCoalescer, libraryExtraDirSyncTargets } from './libraryExtraDirSyncTargets.js';
 import {
   captureDeferredTurnError,
   clearSessionPersistState,
@@ -4526,6 +4526,7 @@ export function applyDirectoryGrants(
   requestedDirs: string[],
   options: ApplyDirectoryGrantsOptions,
 ): Promise<string[] | void> {
+  if (!options.replaceLibrarySlot) libraryExtraDirSyncCoalescer.invalidate();
   return withSendToSessionLock(sessionId, async () => {
     const owner = getCurrentDbClientSnapshot();
     const [taskRow] = await getDbClient()
@@ -4568,7 +4569,9 @@ export function applyDirectoryGrants(
     const result = await applyRemoteDirectoryGrantUpdate(axis, dirsToApply, {
       setExtraDirs: persistOnly
         ? async () => {}
-        : (dirs) => sess.setExtraDirs(extraDirsForRuntime(dirs), libraryRootForRuntime(dirs)),
+        : (dirs, ...updateOptions) => sess.setExtraDirs(
+          extraDirsForRuntime(dirs), libraryRootForRuntime(dirs), undefined, ...updateOptions,
+        ),
       setWritableDirs: persistOnly
         ? async () => {}
         : createTaskWritableDirsUpdater(sess),
@@ -4706,17 +4709,26 @@ async function sessionIsRemote(sessionId: string): Promise<boolean> {
 }
 
 let libraryExtraDirSyncGeneration = 0;
-let libraryExtraDirSyncRoot: string | null = null;
 let libraryExtraDirSyncChain: Promise<void> = Promise.resolve();
+type LibraryExtraDirSyncResult = 'granted' | 'not-granted' | 'superseded';
+const libraryExtraDirSyncCoalescer = createLibraryExtraDirSyncCoalescer<LibraryExtraDirSyncResult>();
 
 async function syncLibraryReadonlyExtraDir(
-  root: string | null,
-): Promise<'granted' | 'not-granted' | 'superseded'> {
-  libraryExtraDirSyncRoot = root;
+  grantRoot: string | null,
+): Promise<LibraryExtraDirSyncResult> {
+  const owner = getCurrentDbClientSnapshot();
+  const maker = getMakerIfReady();
+  const focused = getFocusedGhostSessionId();
+  const key = grantRoot && owner && maker
+    ? [owner, grantRoot, focused, focused ? maker.getSession(focused) : undefined, ...maker.listActiveSessions()]
+    : null;
+  return libraryExtraDirSyncCoalescer.run(key, () => queueLibraryReadonlyExtraDirSync(grantRoot));
+}
+
+function queueLibraryReadonlyExtraDirSync(grantRoot: string | null): Promise<LibraryExtraDirSyncResult> {
   const generation = ++libraryExtraDirSyncGeneration;
-  const run = async (): Promise<'granted' | 'not-granted' | 'superseded'> => {
+  const run = async (): Promise<LibraryExtraDirSyncResult> => {
     if (generation !== libraryExtraDirSyncGeneration) return 'superseded';
-    const grantRoot = libraryExtraDirSyncRoot;
     const focused = getFocusedGhostSessionId();
     if (generation !== libraryExtraDirSyncGeneration) return 'superseded';
     const visible = await listVisibleActiveSessionDirectoryGrants();
@@ -4774,6 +4786,8 @@ export function getHandoffProvisioningService(): HandoffProvisioningService | nu
 }
 
 onAppSessionInvalidated(() => {
+  libraryExtraDirSyncCoalescer.invalidate();
+  libraryExtraDirSyncGeneration += 1;
   handoffProvisioningHolder?.onOwnerChanged();
 });
 export function readLocalTaskQueuePaused(sessionId: string): boolean | undefined {
