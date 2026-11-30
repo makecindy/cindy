@@ -526,6 +526,16 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
   `pi-translator.test.ts` 与 `pi-auto-review-dispatch.test.ts`。
 - SDK 成功与正文入库／交付分开取证。只见 JSONL 成功但 SQLite 缺正文时，不能自动重跑
   已成功的工作；应沿 RPC → translator → Session → persistence 查丢失边界。
+- 工具结果改写按**协议能力**判定，不按引擎名字：只有能把宿主下发的内容交回模型的引擎才
+  允许替换（Pi 的 `pi.on('tool_result')` 返回值、Claude Code 的 `updatedToolOutput`）；
+  Codex app-server 只有 `accept|decline` 与观察通道，裁决必须显式拒绝而不是半合并或静默
+  丢弃（`packages/maker-core/src/agents/shared/tool-lifecycle.ts` 的
+  `TOOL_RESULT_REPLACEMENT_ENGINES`）。Claude Code 的替换值必须是该工具的原生输出对象
+  （Bash 为 `{stdout,stderr,interrupted,isImage}`），字符串会被原生静默忽略，校验层因此
+  显式拒绝非对象形状。
+- 超过钩子帧预算的工具结果不随帧传输：Pi 侧把原文写到 agent home 的
+  `tool-retention/<token>.txt`（UTF-16LE），宿主只持有句柄并按页读取；页边界不得切开
+  UTF-16 代理对，最多 256 条、超出先淘汰最旧并删除文件，会话结束随目录回收。
 
 - 代输入 askpass(2026-10-13):Pi 本机任务的 Agent 进程 env 合入 `runtimeConfig.taskShellEnv`,
   只在 `!remote && !hosted && !reviewMode` 时合入,且按 sessionId 确定(respawn 字节一致)。这只是给
