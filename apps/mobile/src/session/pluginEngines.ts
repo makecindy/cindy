@@ -1637,7 +1637,7 @@ export function usePluginEngines(
   reader: PluginEngineReader | null,
   deviceId: string | null | undefined,
   enabled: boolean,
-  pushRefreshActive = true,
+  pushRefreshActive: boolean,
 ): { engines: readonly MobilePluginEngine[]; refresh(): void } {
   useSyncExternalStore(subscribe, getVersion, getVersion);
   const currentInvalidationVersion = usePluginEngineInvalidationVersion(deviceId);
@@ -1670,7 +1670,7 @@ export function useControlledRemotePluginEngines(input: {
   controlledDeviceId: string | null | undefined;
   enabled: boolean;
   /** False when the hosting screen is covered or the app is backgrounded; pauses push refreshes until visible. */
-  pushRefreshActive?: boolean;
+  pushRefreshActive: boolean;
   /** True when the model picker is open and should discover all remote/shared sources. */
   discoverAll?: boolean;
   invoke: RemoteInvoke | null;
