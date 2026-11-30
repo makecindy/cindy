@@ -36,6 +36,7 @@ import { createRuntimePluginTaskPrompt, createPrepareTaskRuntimePluginTurn, crea
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { readRuntimePluginSettings, writeRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow } from '../cindy-brain/index.js';
+import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
 import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
 import { McpSetupBridge } from './mcpSetupBridge.js';
@@ -6463,6 +6464,8 @@ function cleanupClosedSessionRuntime(session: WiredSession): void {
     });
   }
   gitSnapshotCoordinator?.onSessionClosed(session.id);
+  // 会话结束即丢弃宿主内存里的大工具结果原文(插件规则「工具结果大载荷」)。
+  getToolResultRetention().dropSession(session.id);
   clearOrcaMcpHydrated(session.id);
   knownNonOrcaSessionIds.delete(session.id);
   appliedContextWindowBudgets.delete(session.id);

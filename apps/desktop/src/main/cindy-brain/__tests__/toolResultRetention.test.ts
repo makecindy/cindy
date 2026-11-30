@@ -1,0 +1,143 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterAll, describe, expect, it, vi } from 'vitest';
+
+import type { ToolLifecycleControl, ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
+import {
+  createToolResultRetention,
+  TOOL_RESULT_READ_PAGE_CHARS,
+  withRetainedToolResults,
+} from '../toolResultRetention.js';
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`createToolResultRetention` 是 `host.call('lifecycle')` 唯一的
+ *   数据来源；`withRetainedToolResults` 决定插件看到预览还是原文。可观察结果是分页读回
+ *   的内容、`nextOffset` 和插件收到的 payload。
+ * - Bug／规则依据：插件规则「工具结果大载荷」。原文留在 Pi 桥写的 utf16le 文件里，宿主
+ *   只存句柄，按页读、不整份进内存；会话结束删除文件；越界读回必须给空串 +
+ *   `nextOffset: null` 而不是抛错；切页不能切开代理对。
+ * - 现有覆盖缺口：仓库里没有既有的大结果收存模块（浏览器大结果补读是另一条链路），
+ *   也没有覆盖「未订阅 did-tool-result 时行为不变」。
+ * - 最小失败输入：utf16le 文件里放一个 emoji 再在它中间切页；越界 offset 读回空串。
+ * - tier：unit（本机临时目录里的真实文件 + 注入的 base 控制层）。
+ */
+
+const dir = mkdtempSync(join(tmpdir(), 'cindy-retention-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+let seq = 0;
+/** The Pi bridge writes utf16le so one char is two bytes; tests write the same layout. */
+const keep = (text: string): string => {
+  const file = join(dir, `t${seq += 1}.txt`);
+  writeFileSync(file, Buffer.from(text, 'utf16le'));
+  return file;
+};
+
+const event = (overrides: Partial<ToolLifecycleEvent> = {}) => ({
+  engine: 'pi' as const,
+  phase: 'result' as const,
+  toolName: 'bash',
+  toolCallId: 'call-1',
+  input: {},
+  result: { content: [{ type: 'text', text: 'preview' }], isError: false },
+  isError: false,
+  ...overrides,
+});
+
+describe('tool result retention store', () => {
+  it('evicts the oldest handles when the table is full', () => {
+    const retention = createToolResultRetention({ maxEntries: 2 });
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('1111'), chars: 4 });
+    retention.put('bbbbbbbbbbbbbbbb', { sessionId: 's', toolUseId: 'b', file: keep('2222'), chars: 4 });
+    retention.put('cccccccccccccccc', { sessionId: 's', toolUseId: 'c', file: keep('3333'), chars: 4 });
+    expect(retention.stats).toEqual({ chars: 8, entries: 2 });
+    expect(retention.read('aaaaaaaaaaaaaaaa').text).toBe('');
+    expect(retention.read('cccccccccccccccc')).toMatchObject({ text: '3333', nextOffset: null, chars: 4 });
+  });
+
+  it('pages a read and answers out of range with an empty page instead of throwing', () => {
+    const retention = createToolResultRetention({ pageChars: 4 });
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('0123456789'), chars: 10 });
+    expect(retention.read('aaaaaaaaaaaaaaaa')).toMatchObject({ text: '0123', nextOffset: 4, chars: 10 });
+    expect(retention.read('aaaaaaaaaaaaaaaa', 4)).toMatchObject({ text: '4567', nextOffset: 8, chars: 10 });
+    expect(retention.read('aaaaaaaaaaaaaaaa', 8)).toMatchObject({ text: '89', nextOffset: null, chars: 10 });
+    expect(retention.read('aaaaaaaaaaaaaaaa', 99)).toEqual({ text: '', nextOffset: null, chars: 10 });
+    expect(retention.read('bbbbbbbbbbbbbbbb')).toEqual({ text: '', nextOffset: null, chars: 0 });
+  });
+
+  it('caps one page at the 20k ceiling even when the plugin asks for more', () => {
+    const retention = createToolResultRetention();
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('y'.repeat(25_000)), chars: 25_000 });
+    const page = retention.read('aaaaaaaaaaaaaaaa', 0, 1_000_000);
+    expect(page.text).toHaveLength(TOOL_RESULT_READ_PAGE_CHARS);
+    expect(page.nextOffset).toBe(TOOL_RESULT_READ_PAGE_CHARS);
+  });
+
+  it('never hands back half of a surrogate pair at a page edge', () => {
+    const retention = createToolResultRetention({ pageChars: 3 });
+    // 'ab😀cd': the emoji occupies char offsets 2..3, so a 3-char page would split it.
+    const text = 'ab\u{1f600}cd';
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep(text), chars: text.length });
+    const first = retention.read('aaaaaaaaaaaaaaaa');
+    expect([...first.text]).toEqual(['a', 'b']);
+    expect(first.nextOffset).toBe(2);
+    // Paging keeps every unit exactly once: no half pair, no dropped or doubled char.
+    let rebuilt = first.text;
+    let offset = first.nextOffset;
+    while (offset !== null) {
+      const page = retention.read('aaaaaaaaaaaaaaaa', offset);
+      rebuilt += page.text;
+      offset = page.nextOffset;
+    }
+    expect(rebuilt).toBe(text);
+  });
+
+  it('drops only the closing session', () => {
+    const retention = createToolResultRetention();
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's1', toolUseId: 'a', file: keep('one'), chars: 3 });
+    retention.put('bbbbbbbbbbbbbbbb', { sessionId: 's2', toolUseId: 'b', file: keep('two'), chars: 3 });
+    retention.dropSession('s1');
+    expect(retention.read('aaaaaaaaaaaaaaaa').text).toBe('');
+    expect(retention.read('bbbbbbbbbbbbbbbb').text).toBe('two');
+  });
+});
+
+describe('withRetainedToolResults', () => {
+  const base = (enabled: boolean, run = vi.fn(async () => ({}))) => ({
+    control: { enabled: () => enabled, run } as ToolLifecycleControl,
+    run,
+  });
+
+  it('keeps only the handle and hands plugins the preview plus the token', async () => {
+    const { control, run } = base(true);
+    const retention = createToolResultRetention();
+    const withRetention = withRetainedToolResults(control, retention);
+    const preview = { content: [{ type: 'text', text: 'x'.repeat(4_000) }], details: { exitCode: 0 }, isError: false };
+    const file = keep('x'.repeat(5_000));
+    await withRetention.run('session-1', event({
+      result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100, file },
+    } as unknown as ToolLifecycleEvent), undefined);
+
+    // The declared char count loses to the real file length: the page index must
+    // line up with the bytes the plugin can actually read.
+    expect(retention.read('aaaaaaaaaaaaaaaa').chars).toBe(5_000);
+    const passed = run.mock.calls[0] as unknown as [string, ToolLifecycleEvent];
+    expect(passed[0]).toBe('session-1');
+    expect(passed[1]).toMatchObject({ result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100 } });
+    // Neither the file path nor the original text may reach the plugin dispatch layer.
+    expect(JSON.stringify(passed[1])).not.toContain(file);
+  });
+
+  it('changes nothing while no plugin subscribes to did-tool-result', async () => {
+    const { control, run } = base(false);
+    const retention = createToolResultRetention();
+    const withRetention = withRetainedToolResults(control, retention);
+    const data = event({ retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100, file: keep('abc') } } as unknown as ToolLifecycleEvent);
+    await withRetention.run('session-1', data, undefined);
+    expect(retention.stats).toEqual({ chars: 0, entries: 0 });
+    expect(run.mock.calls[0]?.[1]).toBe(data);
+  });
+});

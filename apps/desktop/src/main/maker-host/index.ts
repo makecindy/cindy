@@ -13,6 +13,7 @@ import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
 import { applyBotRuntimeToolPolicy } from './botRuntimeToolPolicy.js';
 import { readAgentCapabilityCatalog, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
 import { listCindyManagedSkills, prepareCindyCodexSkills, markCindyOfficialSkills } from './managed-skills.js';
+import { collectPluginPiExtensionPaths } from './pluginPiExtensions.js';
 import { scanLocalCustomizations } from '../skillhub/customizationScanHost';
 import { createCompanionImportProvider } from '../bot-import/importProvider.js';
 import { COMPANION_CONNECTIONS_MCP_NAME, createCompanionConnectionsProvider, readCompanionConnectionsAvailability } from '../bot-import/connectionProvider.js';
@@ -2787,6 +2788,12 @@ export function getMaker(): Maker {
               return null;
             });
             if (mount) createOpts.hostSkills = [mount];
+          }
+          // 插件随包的 Pi 扩展:同一道准入(已启用 + 权限行已在确认里批准),解成安装目录内
+          // 的绝对路径,由 pi 引擎追加 `--extension`。拿不到就不加载,不影响任务启动。
+          if (createOpts.agentKind === 'pi' && !createOpts.remoteHostId &&
+              !createOpts.deviceHosted && !createOpts.reviewMode) {
+            createOpts.pluginExtensionPaths = await collectPluginPiExtensionPaths();
           }
           if (botRuntimeSnapshot?.unavailableSkills.length) {
             desktopMakerLogger.warn('Bot configured Skills unavailable for runtime', {

@@ -9125,6 +9125,8 @@
         "agentModelPreferencesDetail": "Kann die Modellfavoriten und zuletzt verwendeten Modelle auf diesem Computer lesen, einschließlich Denkintensität und Fast, und Favoriten hinzufügen, ändern oder entfernen. Änderungen erscheinen auch in der Modellauswahl von Cindy. Im Plugin gewählte Modelle werden nicht unter „Zuletzt verwendet“ erfasst. Modelle auf deinen anderen Computern oder mit dir geteilte Modelle sind nicht enthalten, und es werden keine Zugangsdaten weitergegeben.",
         "harnesses": "Stellt Ausführungs-Engines bereit: {{names}}",
         "harnessesDetail": "Kann in deinen Aufgaben das Arbeitsverzeichnis lesen und schreiben, Befehle ausführen und dieselben Cindy-Werkzeuge wie das integrierte Pi nutzen.",
+        "piExtensions": "Lädt mitgelieferte Pi-Erweiterungen: {{count}}",
+        "piExtensionsDetail": "Wird in jede Pi-Aufgabe zusätzlich geladen. Die Erweiterung läuft im Agent-Prozess mit deinen Rechten, sieht vollständige Werkzeugeingaben und -ergebnisse und ist nicht auf die Plugin-Sandbox beschränkt.",
         "agentErrand": "Aufgaben erstellen, Arbeiten ausführen und Ergebnisse lesen",
         "agentErrandDetail": "Erstellte Aufgaben erscheinen in der Aufgabenliste von Cindy. Dort kannst du den Fortschritt ansehen und das Gespräch fortsetzen.",
         "agentSchedule": "Kann dich bitten, eine Automatisierung zu erstellen",
@@ -19444,7 +19446,8 @@
         "onFailure": {
           "allow": "Normal ausführen",
           "skip": "Diese Ausführung überspringen",
-          "block": "Stoppen und als fehlgeschlagen markieren"
+          "block": "Stoppen und als fehlgeschlagen markieren",
+          "skip-optimization": "Optimierung überspringen und Ergebnis behalten"
         }
       },
       "validation": {

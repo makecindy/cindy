@@ -1,8 +1,8 @@
 import { eq } from 'drizzle-orm';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { ghostControlPointActive, type GhostControlPointData, type GhostControlPointFailureAction,
-  type GhostControlPointId, type GhostControlPointResult, type GhostRuntimeControlPointResult,
-  type InstalledGhost } from '../../shared/ghost.js';
+  type GhostControlPointId, type GhostControlPointResult, type GhostOptimizingFailureAction,
+  type GhostRuntimeControlPointResult, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostLogicalIdentity, installedGhostStoragePart, resolvePluginInstanceQuery } from '../../shared/pluginIdentity.js';
 import type { PluginModelPickerRoute } from '../../shared/pluginModelPicker.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -20,6 +20,7 @@ import { createStaticPromptProvider } from './staticPrompt.js';
 import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwitchEligibleRow,
   type GhostScreenResult, type GhostSubscriptionGatewayDeps } from './subscriptionGateway.js';
 import { createPluginToolLifecycle } from './toolLifecycleControl.js';
+import { withRetainedToolResults } from './toolResultRetention.js';
 import { findStartupGhostToolTarget, startupGhostToolName } from './startupGhostTool.js';
 
 export const GHOST_HOOK_FUSED_CHANNEL = 'ghosts:hook-fused';
@@ -217,7 +218,8 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     });
   }
   let ghostRuntimeControl: ReturnType<typeof createRuntimePluginControl> | undefined;
-  const ghostToolLifecycleControl = createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl });
+  const ghostToolLifecycleControl = withRetainedToolResults(
+    createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl }));
   let ghostRuntimeContexts: ReturnType<typeof createRuntimeContextProviders> | undefined;
   function runtimeContextProviders() {
     return ghostRuntimeContexts ??= createRuntimeContextProviders(getGhostRuntimePluginControl());
@@ -238,18 +240,18 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   function screenGhostControlPoint(
     point: 'will-start-turn' | 'will-model-request' | 'will-compose-context' | 'will-search-memory' | 'will-tool-call' | 'did-tool-result',
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction },
+    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult>;
   function screenGhostControlPoint(
     point: Exclude<GhostControlPointId, 'will-start-turn' | 'will-model-request' | 'will-compose-context' | 'will-search-memory' | 'will-tool-call' | 'did-tool-result'>,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction },
+    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
   ): Promise<GhostControlPointResult>;
   async function screenGhostControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction },
+    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult> {
     const ownerStamp = getGhostOwnerPushStamp();

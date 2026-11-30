@@ -84,6 +84,19 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 
 底层管子消息为 `{type:'host-tool-request',server,tool,args}`。身份由宿主从逻辑页或 Node 私有通道核验，不接受参数中的 `pluginId`、`sessionId` 或账号作为调用方身份。旧宿主和未提供此能力的执行宿主应按不支持处理。
 
+大工具结果的原文用独立服务名读回，不占上面任何能力组：
+
+```js
+const page = await cindy.host.call('lifecycle', 'original', {
+  token: msg.data.retained.token, offset: 0, limit: 20000
+});
+// content[0].text 是 { ok, text, nextOffset, chars }；nextOffset 为 null 表示读完。
+```
+
+只有声明 `subscribe.hooks: ['did-tool-result']`、启用且安装批准有效的插件可调用；每页最多
+20 000 字符，越界或已淘汰的句柄返回空串 + `nextOffset: null`（不是错误）。原文只在宿主
+内存，任务关闭或宿主重启后失效。完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
+
 ## 查询执行宿主的能力
 
 整体安装批准有效且声明 `agent.hostTools:['discovery']` 后调用：

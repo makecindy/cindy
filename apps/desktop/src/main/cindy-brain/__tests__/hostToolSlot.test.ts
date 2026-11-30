@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
@@ -8,6 +11,7 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { createSchedulerMcpServer, createXdtHelperMcpServer, type SchedulerMcpDeps } from '@cindy/mcps';
+import { createToolResultRetention } from '../toolResultRetention.js';
 import { Scheduler, type Schedule } from '@cindy/maker-scheduler';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
@@ -667,5 +671,64 @@ describe('plugin scheduler command boundary', () => {
     expect(code(await f.call('schedule_set_pre_run_hook', { script: 'process.exit(0)', workingDir: '/fixture/project' }) as never)).toBe('UNSUPPORTED_CAPABILITY');
     expect(f.installed).not.toHaveBeenCalled();
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
+  });
+});
+
+// Unit, plugin rules「工具结果大载荷」: only a plugin that declared and was approved for
+// `did-tool-result` may page an oversized result back out of Host memory, and an
+// out-of-range read answers with an empty page instead of an error.
+describe('retained tool result readback', () => {
+  const TOKEN = 'aaaaaaaaaaaaaaaa';
+  const dir = mkdtempSync(join(tmpdir(), 'cindy-lifecycle-'));
+  let seq = 0;
+  // The Host keeps only the handle; the original is the bridge-written utf16le file.
+  const keepFile = (text: string) => {
+    const file = join(dir, `keep-${++seq}.txt`);
+    writeFileSync(file, Buffer.from(text, 'utf16le'));
+    return file;
+  };
+  const lifecycleCall = (f: ReturnType<typeof fixture>, store: ReturnType<typeof createToolResultRetention>,
+    args: Record<string, unknown> = { token: TOKEN }, tool = 'original') => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'lifecycle', tool, args,
+  }, () => true, { ...f.ports, retainedToolResults: () => store });
+  const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
+    JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
+
+  it('denies a plugin that never declared the result hook', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('original'), chars: 8 });
+    f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
+    expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
+  });
+
+  it('serves pages to the approved plugin and answers past the end with an empty page', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('x'.repeat(25_000)), chars: 25_000 });
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+
+    const first = await lifecycleCall(f, store);
+    expect(body(first)).toMatchObject({ ok: true, chars: 25_000, nextOffset: 20_000 });
+    expect((body(first) as { text: string }).text).toHaveLength(20_000);
+
+    const tail = await lifecycleCall(f, store, { token: TOKEN, offset: 20_000 });
+    expect(body(tail)).toMatchObject({ ok: true, nextOffset: null, chars: 25_000 });
+    expect((body(tail) as { text: string }).text).toHaveLength(5_000);
+
+    // Out of range and evicted handles are not errors: the plugin tells the model
+    // what it already saw instead of retrying.
+    const past = await lifecycleCall(f, store, { token: TOKEN, offset: 999_999 });
+    expect(body(past)).toEqual({ ok: true, text: '', nextOffset: null, chars: 25_000 });
+    expect(body(await lifecycleCall(f, store, { token: 'bbbbbbbbbbbbbbbb' })))
+      .toEqual({ ok: true, text: '', nextOffset: null, chars: 0 });
+  });
+
+  it('rejects a malformed handle or an unsupported operation', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
+    expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
   });
 });

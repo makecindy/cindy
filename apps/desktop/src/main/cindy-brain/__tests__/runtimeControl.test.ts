@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createRuntimePluginControl, RuntimePluginControlError } from '../runtimeControl.js';
 import type { GhostControlPointData, GhostRuntimeControlPointResult, GhostRuntimePointData } from '../../../shared/ghost.js';
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../../shared/pluginRuntime.js';
+import { parseRuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { MODEL_REQUEST_CONTROL } from '@cindy/maker-core';
 import { createTaskRuntimePlugins } from '../../maker-ipc/runtimePlugins.js';
 import { createRuntimeContextProviders } from '../runtimeContext.js';
@@ -142,6 +143,38 @@ describe('task runtime plugin control', () => {
     const answer = await lifecycle.run('task', { engine: 'claude-code', phase: 'result', toolName: 'Bash', toolCallId: 'call', input: {}, result: 'ok' });
     expect(answer.additionalContext?.length).toBe(text.length);
   });
+  // did-tool-result is a pure optimization point: with the `skip-optimization` policy a hook that
+  // never answers must let the original result through instead of failing a tool that already ran,
+  // while `block` keeps denying. Existing cases only covered a malformed verdict from
+  // allow/skip/block, never a failing hook with the new policy.
+  // Unit, fake transport: no processes, no clock, no real waits.
+  it.each([
+    { onFailure: 'skip-optimization' as const, expected: { degraded: true } },
+    { onFailure: 'block' as const, expected: { decision: 'deny', reason: 'Plugin tool hook blocked this operation' } },
+  ])('settles a failed did-tool-result hook with policy $onFailure', async ({ onFailure, expected }) => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => { throw new Error('hook timed out'); } });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    const verdict = await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read',
+      toolCallId: 'call', input: { path: 'file' }, result: { content: [{ type: 'text', text: 'original' }], isError: false } });
+    expect(verdict).toEqual(expected);
+    // The original result is delivered untouched: no plugin replacement is claimed.
+    expect('result' in verdict).toBe(false);
+    expect('input' in verdict).toBe(false);
+  });
+
+  // Task settings are persisted through this guard, so a policy the dialog offers must survive it
+  // — and must not leak to the points whose failures still decide the work itself.
+  it('accepts skip-optimization only for did-tool-result', () => {
+    expect(parseRuntimePluginSettings({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] }))
+      .toEqual({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] });
+    expect(parseRuntimePluginSettings({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip' }] })).toBeNull();
+    for (const point of ['will-tool-call', 'will-start-turn', 'will-model-request', 'will-compose-context'] as const) {
+      expect(parseRuntimePluginSettings({ [point]: [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] })).toBeNull();
+    }
+  });
+
   it('preserves Pi native partial-result merging across multiple selected plugins', async () => {
     const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'content', onFailure: 'block' }, { pluginId: 'details', onFailure: 'block' }] };
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,

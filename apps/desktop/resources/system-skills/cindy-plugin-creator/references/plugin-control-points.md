@@ -324,7 +324,40 @@ MCP 输出按原生语义透传；Cindy 不把字符串自动转成 Bash 结果�
 不支持的动作按任务所选 `onFailure: allow / block` 处理。单次事件／裁决 JSON 最多 1 MiB，
 原生传输帧上限仍适用，不发送截断后冒充完整的数据。每工具等待独立，不消费轮前 5 秒预算。
 静默超时或既有熔断后沿用引擎默认行为，不制造拒绝；正常送达的插件失败／不支持动作按任务策略处理。
-超时不会取消已经执行的工具。大结果在序列化前检查预算；不发送截断后冒充完整的数据。
+超时不会取消已经执行的工具。
+
+#### 大结果：预览 + 分页读回
+
+超过 1 MiB 的**工具结果**不会让钩子失败，也不会被截断后当作完整数据交给你：
+
+- `msg.data.result.content` 是预览：每个文本块保留前 4 000 字符（多个文本块时这 4 000 字符
+  均分，每块至少 1 字符）。块类型与顺序不变，非文本块、`isError` 与 `details` 原样。
+- 同一份数据额外带 `retained: { token, chars }`。`chars` 是原始载荷的 JSON 字符数，`token`
+  是读回原文的句柄。没有 `retained` 时你拿到的就是完整结果。
+
+```js
+// token 来自 did-tool-result 的 msg.data.retained
+let offset = 0;
+const parts = [];
+for (;;) {
+  const page = await cindy.host.call('lifecycle', 'original', { token: msg.data.retained.token, offset, limit: 20000 });
+  if (page.isError) break;                       // 权限或参数问题，见下面的错误码
+  const body = JSON.parse(page.content[0].text);  // { ok, text, nextOffset, chars }
+  parts.push(body.text);
+  if (body.nextOffset === null) break;
+  offset = body.nextOffset;
+}
+```
+
+- 每页最多 20 000 字符，`limit` 只能更小；`nextOffset` 读尽为 `null`。
+- 越界、已被淘汰或不存在的句柄返回空串 + `nextOffset: null`，不是错误，不要再重试。
+  `chars` 是宿主实际保存的长度（句柄不存在或已淘汰时为 0），可能小于 `retained.chars`
+  （单条过大时只保留前缀）。
+- 只有声明 `subscribe.hooks: ['did-tool-result']`、启用且安装批准有效的插件可读：畸形 token 或
+  其它操作是 `INVALID_PARAMS`，未声明钩子或批准失效是 `PERMISSION_DENIED`。
+- 原文只在宿主进程内存：总 64 M 字符、最多 256 条，FIFO 淘汰；不落盘、不上传、不进日志，
+  任务关闭即丢弃，宿主重启后句柄失效。
+- 超过传输帧上限（8 MiB）仍按错误处理；调用节点的巨型参数也照旧失败，收存只针对结果。
 
 Codex 原生具备 PreToolUse／PostToolUse，且 `hooks/list` 可读取原生信任信息；但本通道不复制其内部
 指纹算法、合成配置路径，也不建立额外线程来生成信任。因此不自动装配 Codex 插件工具钩子；
@@ -340,6 +373,27 @@ Review 的 hooks 禁用与共享访客隔离保留。Pi 仅在既有 cindy-bridg
 这些节点不是全局 `aroundExecute`。插件自己提供的工具可在自己的 Node / JS handler 中包装执行、
 计时和可安全重试的业务调用；通用取消沿用 `ghost_call` / Node 通道。不要重放任意 Bash、Edit 或网络写入，
 也不要把超时解释成原操作未执行。只读审计优先使用现有任务事件／历史，不用同步钩子拖住每个工具。
+
+### 随包的 Pi 扩展（`piExtensions`）
+
+钩子只能看到模型请求与工具结果；要改 Pi 引擎里更底层的行为（自定义工具、引擎级打断、流式改道），
+用 v3 清单的 `piExtensions` 声明包内扩展文件：
+
+```json
+{ "schemaVersion": 3, "piExtensions": ["pi-extensions/fold.ts"] }
+```
+
+- 每项是包内相对路径，最多 4 个，只能是 `.ts` / `.js` / `.mjs`，不得跳出安装目录；
+  文件必须真的在包里，缺文件时该扩展不加载，但不会阻止任务启动。
+- 扩展由宿主以重复的 `--extension` 交给本机普通 Pi 任务（`apps/desktop/src/main/maker-host/pluginPiExtensions.ts`）；
+  不写用户 Pi 目录、不进项目 `.pi/extensions` 发现链，也不影响 Review、受邀访客、SSH 与远程会话。
+- 它**单独占一条安装权限行**：权限确认里逐项列出文件名，主人批准后才加载；升级时新增或替换文件会
+  让旧确认失效、重新询问，只改内容也按同一指纹重问。
+- 扩展代码在 agent 进程内以当前用户的权限运行，和内置 bridge/plan-mode 扩展同层：能注册工具、
+  监听引擎事件，也能做该进程能做的任何事。只在自己的插件里声明你写的文件，不要把用户配置目录当写入目标。
+- 写扩展时按 Pi 原生扩展 API（`export default function (pi)` + `pi.on(...)` / `pi.registerTool(...)`），
+  不要依赖 Cindy 的宿主变量；装同一份扩展的另一个插件或内置实现先注册了同名工具时，自己让位，
+  避免同名工具注册两次让引擎拒启。
 
 ### 静态系统提示词片段
 

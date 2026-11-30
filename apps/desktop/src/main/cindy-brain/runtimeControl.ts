@@ -1,4 +1,4 @@
-import { GHOST_CONTROL_POINTS, type GhostRuntimeControlPointResult, type GhostControlPointData } from '../../shared/ghost.js';
+import { GHOST_CONTROL_POINTS, type GhostControlPointData, type GhostControlPointFailureAction, type GhostOptimizingFailureAction, type GhostRuntimeControlPointResult } from '../../shared/ghost.js';
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../shared/pluginRuntime.js';
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
@@ -23,7 +23,7 @@ type WaitBudget = ReturnType<typeof createWaitBudget>;
 
 export class RuntimePluginControlError extends Error {
   constructor(
-    readonly action: 'skip' | 'block',
+    readonly action: Exclude<GhostControlPointFailureAction, 'allow'> | GhostOptimizingFailureAction,
     readonly pluginId: string,
     readonly failure: boolean,
     readonly reason = '',

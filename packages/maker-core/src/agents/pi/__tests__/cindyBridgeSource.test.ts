@@ -1591,6 +1591,41 @@ describe('cindy-bridge extension source', () => {
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain('${');
   });
 
+  it('reduces an oversized tool result to a preview plus a handle it can actually build', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const lifecyclePayload = ');
+    const end = source.indexOf('const lifecycleDigest');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    // 未定义的依赖(如被摘到宿主侧的辅助函数)会在这里以 ReferenceError 暴露。
+    const fragment = source.slice(start, end) + '\n({ lifecyclePayload, retainedToolResultText })';
+    const helpers = runInNewContext(ts.transpile(fragment, { target: ts.ScriptTarget.ES2022 })) as {
+      lifecyclePayload?: unknown;
+      retainedToolResultText?: unknown;
+    };
+    const lifecyclePayload = helpers.lifecyclePayload as (data: unknown, limit?: number, sessionId?: string, digest?: (text: string) => string, frameLimit?: number) => {
+      data: unknown;
+      retained?: { token: string; chars: number };
+      keptText?: string;
+    };
+    expect(typeof lifecyclePayload).toBe('function');
+    expect(typeof helpers.retainedToolResultText).toBe('function');
+    const text = 'y'.repeat(1_600_000);
+    const transfer = lifecyclePayload({
+      phase: 'result',
+      toolName: 'bash',
+      toolCallId: 'call-1',
+      input: {},
+      result: { content: [{ type: 'text', text }], details: {}, isError: false },
+      isError: false,
+    }, 1_048_576, 'session-1', () => 'd'.repeat(64), 8_388_608);
+    expect(transfer.retained?.chars).toBe(text.length);
+    expect(JSON.stringify(transfer.data).length).toBeLessThanOrEqual(1_048_576);
+    const preview = JSON.stringify(transfer.data);
+    expect(preview).toContain('y'.repeat(3_900));
+    expect(transfer.keptText).toBe(text);
+  });
+
   it('preserves the permission denial source across the private Pi UI envelope', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).toContain('await ctx.ui.input(');
