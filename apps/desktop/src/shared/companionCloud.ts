@@ -90,9 +90,21 @@ export type CompanionCloudActionResult =
 export interface CompanionProfileRepairField extends BotProfileSourceFailure { source: string }
 export interface CompanionProfileRepairDraft { token: string; fields: CompanionProfileRepairField[] }
 export type CompanionProfileRepairRequest = { action: 'read' }
-  | { action: 'save'; token: string; values: Partial<Record<BotProfileSourceFailure['field'], string>> };
-export type CompanionProfileRepairResult = { ok: true; draft?: CompanionProfileRepairDraft }
-  | Extract<CompanionCloudActionResult, { ok: false }>;
+  | {
+      action: 'save';
+      token: string;
+      values: Partial<Record<BotProfileSourceFailure['field'], string>>;
+      whenBusy?: 'wait' | 'stop';
+      busyHomeDeviceId?: string;
+      force?: boolean;
+      forceHomeDeviceId?: string;
+    };
+export type CompanionProfileRepairResult = {
+  ok: true;
+  draft?: CompanionProfileRepairDraft;
+  /** Local repair save only: the remote home handed the companion over, so arrival is awaited here. */
+  handedOver?: true;
+} | Extract<CompanionCloudActionResult, { ok: false }>;
 
 export interface CompanionTakeOverOptions {
   /** User confirmed continuing with a default profile when the cloud has no uploaded profile snapshot. */
@@ -105,6 +117,11 @@ export interface CompanionTakeOverOptions {
  */
 export interface CompanionSwitchOptions {
   whenBusy?: 'wait' | 'stop';
+  /**
+   * The home that returned `BUSY`: `whenBusy` applies only to that home. If the companion moved
+   * to another computer meanwhile, retrying fails with `HOME_CONFLICT` without stopping work there.
+   */
+  busyHomeDeviceId?: string;
   /** User confirmed continuing with a default profile when switching in take-over mode without a snapshot. */
   allowMissingProfile?: boolean;
   /**

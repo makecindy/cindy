@@ -21,12 +21,16 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   isDataOwnerGenerationCurrent: (owner: unknown) => owner === h.owner,
   isDataOwnerPushCurrent: () => true,
 }));
-vi.mock('react-router-dom', () => ({
-  useNavigate: () => h.navigate,
-  useParams: () => h.params,
-  useLocation: () => ({ search: '', state: null }),
-  Navigate: () => null,
-}));
+vi.mock('react-router-dom', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-router-dom')>();
+  return {
+    ...actual,
+    useNavigate: () => h.navigate,
+    useParams: () => h.params,
+    useLocation: () => ({ search: '', state: null }),
+    Navigate: () => null,
+  };
+});
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, opts?: Record<string, unknown>) => opts ? `${key}:${JSON.stringify(opts)}` : key }),
 }));
@@ -731,7 +735,7 @@ describe('BotHomeComputerSetting', () => {
 
   it.each([['busyWait', 'wait'], ['busyStop', 'stop']])('offers to wait for or stop a reply in progress (%s)', async (button, whenBusy) => {
     maker.getCompanionHomeChoices.mockResolvedValue(local());
-    maker.switchCompanionHome.mockResolvedValueOnce({ ok: false, code: 'BUSY' }).mockResolvedValueOnce({ ok: true });
+    maker.switchCompanionHome.mockResolvedValueOnce({ ok: false, code: 'BUSY', homeDeviceId: 'desk' }).mockResolvedValueOnce({ ok: true });
     show(snapshot('desk'));
     openMenu();
     fireEvent.click(await screen.findByText('bots.cloud.switchTo:{"device":"Laptop"}'));
@@ -739,7 +743,7 @@ describe('BotHomeComputerSetting', () => {
     await screen.findByText('bots.cloud.busyDescription:{"name":"Mia","device":"Laptop"}');
     fireEvent.click(screen.getByRole('button', { name: `bots.cloud.${button}` }));
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/remote/laptop/mia'));
-    expect(maker.switchCompanionHome).toHaveBeenLastCalledWith('mia', 'laptop', { whenBusy });
+    expect(maker.switchCompanionHome).toHaveBeenLastCalledWith('mia', 'laptop', { whenBusy, busyHomeDeviceId: 'desk' });
   });
 
   it('asks to resume a paused companion before moving it', async () => {
@@ -1021,5 +1025,138 @@ describe('CompanionShadowBanner', () => {
     } finally {
       runtime.dispose();
     }
+  });
+
+  // #11999 review (zqchris, P1), unit tier: CompanionProfileRepairDialog must preserve edited text
+  // when remote save returns HOME_UNRESPONSIVE, require bound force confirmation, and wait for
+  // arrival when A hands over instead of writing directly.
+  it('preserves edited draft on HOME_UNRESPONSIVE in CompanionProfileRepairDialog and binds force/arrival', async () => {
+    const { CompanionProfileRepairDialog } = await import('../CompanionProfileRepairDialog');
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.repairCompanionProfile
+      .mockResolvedValueOnce({
+        ok: true,
+        draft: { token: 'tok-1', fields: [{ field: 'identitySource', source: 'x'.repeat(20), maxLength: 15 }] },
+      })
+      .mockResolvedValueOnce({ ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: 'laptop', homeName: 'Laptop' })
+      .mockResolvedValueOnce({ ok: true, handedOver: true });
+    h.ensureLoaded.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(snapshot('desk'));
+      return [{ id: 'mia', status: 'active' }];
+    });
+    const onOpenChange = vi.fn();
+    render(<CompanionProfileRepairDialog botId="mia" name="Mia" open onOpenChange={onOpenChange} />);
+    const textarea = await screen.findByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'short edit' } });
+
+    // First save hits HOME_UNRESPONSIVE -> opens bound force dialog, keeping edited text intact.
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.repair.save' }));
+    expect(await screen.findByText('bots.cloud.forceTitle:{"device":"Laptop"}')).toBeTruthy();
+    expect(textarea.value).toBe('short edit');
+
+    // Cancelling the force dialog preserves the edited draft and sends no second save.
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.forceLater' }));
+    await waitFor(() => expect(screen.queryByText('bots.cloud.forceTitle:{"device":"Laptop"}')).toBeNull());
+    expect(textarea.value).toBe('short edit');
+    expect(maker.repairCompanionProfile).toHaveBeenCalledTimes(2);
+
+    // Confirming force binds forceHomeDeviceId and awaits arrival when A answered the short check and handed over.
+    maker.repairCompanionProfile.mockReset();
+    maker.repairCompanionProfile
+      .mockResolvedValueOnce({ ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: 'laptop', homeName: 'Laptop' })
+      .mockResolvedValueOnce({ ok: true, handedOver: true });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.repair.save' }));
+    expect(await screen.findByText('bots.cloud.forceTitle:{"device":"Laptop"}')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.forceAction' }));
+    await waitFor(() => expect(maker.repairCompanionProfile).toHaveBeenLastCalledWith('mia', {
+      action: 'save',
+      token: 'tok-1',
+      values: { identitySource: 'short edit' },
+      force: true,
+      forceHomeDeviceId: 'laptop',
+    }));
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // #11999 review (zqchris, P2), unit tier: CloudCompanionOfflineView carries the original
+  // homeDeviceId from BUSY into wait/stop retries so a moved companion on another computer is never stopped.
+  it('binds busyHomeDeviceId on BUSY retry from CloudCompanionOfflineView', async () => {
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [] });
+    maker.switchCompanionHome
+      .mockResolvedValueOnce({ ok: false, code: 'BUSY', homeDeviceId: 'laptop', homeName: 'Laptop' })
+      .mockResolvedValueOnce({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'carbon', homeName: 'Carbon' });
+    render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+    await screen.findByText('bots.cloud.busyTitle:{"name":"Mia"}');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.busyStop' }));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenLastCalledWith('mia', 'desk', {
+      whenBusy: 'stop',
+      busyHomeDeviceId: 'laptop',
+    }));
+  });
+
+  // #11999 review (zqchris, P2), unit tier: navigating to another task while waiting for arrival
+  // must keep the new route instead of pulling the user back to the old companion, while staying on
+  // the originating route still completes navigation even after hand-over unmounts the offline view.
+  it('keeps the active route when the user navigates to another task during arrival wait, and still navigates if they stayed', async () => {
+    const { RouterProvider, createMemoryRouter } = await import('react-router-dom');
+    const runScenario = async (leaveDuringWait: boolean) => {
+      h.navigate.mockClear();
+      resetCompanionCloudStoreForTests(snapshot('laptop'));
+      maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+      maker.getCompanionTranscript.mockResolvedValue({ messages: [] });
+      maker.switchCompanionHome.mockResolvedValueOnce({ ok: true });
+      let resolveArrival!: (profiles: Array<{ id: string; status: string }>) => void;
+      h.ensureLoaded.mockImplementationOnce(() => new Promise((resolve) => { resolveArrival = resolve; }));
+
+      let hideOfflineView: (() => void) | null = null;
+      const React = await import('react');
+      function Host() {
+        const [visible, setVisible] = React.useState(true);
+        hideOfflineView = () => setVisible(false);
+        return visible
+          ? <CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />
+          : <div data-testid="handover-unmounted" />;
+      }
+      const router = createMemoryRouter([
+        { path: '/bots/remote/:deviceId/:botId', element: <Host /> },
+        { path: '/cc-agent/:sessionId', element: <div data-testid="other-task">Other Task</div> },
+      ], { initialEntries: ['/bots/remote/laptop/mia'] });
+
+      render(<RouterProvider router={router} />);
+      fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+      await waitFor(() => expect(h.ensureLoaded).toHaveBeenCalledTimes(1));
+
+      if (leaveDuringWait) {
+        await act(async () => { await router.navigate('/cc-agent/other-task'); });
+        expect(screen.getByTestId('other-task')).toBeTruthy();
+      } else {
+        // Hand-over flips home to self and unmounts CloudCompanionOfflineView while route stays unchanged.
+        act(() => { hideOfflineView?.(); });
+        expect(screen.getByTestId('handover-unmounted')).toBeTruthy();
+      }
+
+      await act(async () => {
+        resetCompanionCloudStoreForTests(snapshot('desk'));
+        resolveArrival([{ id: 'mia', status: 'active' }]);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      if (leaveDuringWait) {
+        expect(router.state.location.pathname).toBe('/cc-agent/other-task');
+        expect(h.navigate).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
+      }
+      cleanup();
+    };
+
+    await runScenario(true);
+    await runScenario(false);
   });
 });

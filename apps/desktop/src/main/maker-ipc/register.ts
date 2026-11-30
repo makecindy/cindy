@@ -15260,7 +15260,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const id = companionBotId(botId);
     if (!request || typeof request !== 'object' || !('action' in request)
       || (request.action !== 'read' && request.action !== 'save')) throwIpcError('INVALID_PARAMS', 'profile repair action required');
-    const action = request as import('../../shared/companionCloud.js').CompanionProfileRepairRequest;
+    const raw = request as Record<string, unknown>;
+    const action: import('../../shared/companionCloud.js').CompanionProfileRepairRequest = raw.action === 'read'
+      ? { action: 'read' }
+      : {
+        action: 'save',
+        token: typeof raw.token === 'string' ? raw.token : '',
+        values: (raw.values && typeof raw.values === 'object' ? raw.values : {}) as Extract<import('../../shared/companionCloud.js').CompanionProfileRepairRequest, { action: 'save' }>['values'],
+        ...(raw.whenBusy === 'wait' || raw.whenBusy === 'stop' ? {
+          whenBusy: raw.whenBusy,
+          busyHomeDeviceId: typeof raw.busyHomeDeviceId === 'string' && raw.busyHomeDeviceId && raw.busyHomeDeviceId.length <= 200
+            ? raw.busyHomeDeviceId : '',
+        } : {}),
+        ...(raw.force === true && typeof raw.forceHomeDeviceId === 'string' && raw.forceHomeDeviceId && raw.forceHomeDeviceId.length <= 200
+          ? { force: true, forceHomeDeviceId: raw.forceHomeDeviceId } : {}),
+      };
     const mock = companionProfileUiMock();
     if (mock?.botId === id) return mock.repairProfile(action);
     currentCompanionHomes();
@@ -15271,13 +15285,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const id = companionBotId(botId);
     if (typeof targetDeviceId !== 'string' || !targetDeviceId || targetDeviceId.length > 200) throwIpcError('INVALID_PARAMS', 'targetDeviceId required');
     currentCompanionHomes();
-    // `force` (take over a home that looks online but does not answer) only comes from this computer's own UI,
-    // and only together with the home the owner confirmed it for (`forceHomeDeviceId`).
-    const record = options && typeof options === 'object' ? options as { force?: unknown; forceHomeDeviceId?: unknown } : {};
+    // `force` and `whenBusy` from local UI must be bound to the home the owner confirmed (`forceHomeDeviceId` / `busyHomeDeviceId`).
+    const record = options && typeof options === 'object'
+      ? options as { force?: unknown; forceHomeDeviceId?: unknown; busyHomeDeviceId?: unknown } : {};
     const forceHomeDeviceId = record.force === true && typeof record.forceHomeDeviceId === 'string'
       && record.forceHomeDeviceId && record.forceHomeDeviceId.length <= 200 ? record.forceHomeDeviceId : undefined;
+    const busyHomeDeviceId = typeof record.busyHomeDeviceId === 'string'
+      && record.busyHomeDeviceId && record.busyHomeDeviceId.length <= 200 ? record.busyHomeDeviceId : undefined;
     const parsed = companionSwitchOptions(options);
-    return activeCompanionCloud()?.switchHome(id, targetDeviceId, forceHomeDeviceId ? { ...parsed, force: true, forceHomeDeviceId } : parsed)
+    const switchOptions: CompanionSwitchOptions | undefined = parsed || forceHomeDeviceId
+      ? {
+        ...parsed,
+        ...(parsed?.whenBusy ? { busyHomeDeviceId: busyHomeDeviceId ?? '' } : {}),
+        ...(forceHomeDeviceId ? { force: true, forceHomeDeviceId } : {}),
+      } : undefined;
+    return activeCompanionCloud()?.switchHome(id, targetDeviceId, switchOptions)
       ?? companionNotEnabled;
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_TRANSCRIPT, async (event, botId: unknown, before: unknown) => {

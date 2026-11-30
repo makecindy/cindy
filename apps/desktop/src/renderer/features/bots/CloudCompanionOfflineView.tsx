@@ -174,7 +174,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   return (
     <main className="flex h-full min-h-0 flex-col bg-[var(--surface)]" data-testid="cloud-companion-offline">
       <BotSessionContentHeaderRegistration bot={identity} />
-      <CompanionProfileRepairDialog botId={botId} open={repairOpen} onOpenChange={setRepairOpen} />
+      <CompanionProfileRepairDialog botId={botId} name={name} open={repairOpen} onOpenChange={setRepairOpen} />
       <CompanionContinueHereDialogs name={name} state={continueHere} />
       {sourceFailure ? <ErrorNotice
         role="alert"

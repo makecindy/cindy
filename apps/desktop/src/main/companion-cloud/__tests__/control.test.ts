@@ -1326,11 +1326,157 @@ describe('switch home from any computer', () => {
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
   });
 
-  it.each(['BUSY', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED'] as const)('passes the home\'s refusal through unchanged (%s)', async code => {
+  it.each(['BUSY', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED'] as const)('passes the home\'s refusal through (%s)', async code => {
     const homeLink = link(2);
     homeLink.handOver.mockResolvedValue({ ok: false, code });
     const t = setup({ home: 'laptop', devices: [device('laptop')], homeLink });
-    expect(await t.runtime.switchHome('bot_mia', 'tablet')).toEqual({ ok: false, code });
+    expect(await t.runtime.switchHome('bot_mia', 'tablet')).toEqual(
+      code === 'BUSY' ? { ok: false, code, homeDeviceId: 'laptop', homeName: 'laptop' } : { ok: false, code },
+    );
+  });
+
+  // #11999 review (zqchris, P2), unit tier: a BUSY retry must carry the home that returned BUSY
+  // and refuse with HOME_CONFLICT if another operation moved the companion to a third computer C,
+  // so C never receives a stop or wait request.
+  it.each(['stop', 'wait'] as const)('never forwards %s to a new home after BUSY was returned by the old home', async whenBusy => {
+    const homeLink = {
+      ...link(2),
+      targets: vi.fn(async () => [{ deviceId: 'desk', name: 'Desk', online: true }]),
+      handOver: vi.fn(async (home: string): Promise<CompanionCloudActionResult> =>
+        home === 'laptop' ? { ok: false, code: 'BUSY' } : { ok: true }),
+    };
+    const t = setup({
+      home: 'laptop',
+      devices: [device('laptop', { name: 'Laptop' }), device('carbon', { name: 'Carbon' }), device('desk', { isSelf: true, name: 'Desk' })],
+      homeLink,
+    });
+    const first = await t.runtime.switchHome('bot_mia', 'desk');
+    expect(first).toEqual({ ok: false, code: 'BUSY', homeDeviceId: 'laptop', homeName: 'Laptop' });
+    // Companion moves from Laptop (A) to Carbon (C) while the BUSY confirmation dialog is open.
+    t.actors[0]!.homeDeviceId = 'carbon';
+    const retry = await t.runtime.switchHome('bot_mia', 'desk', { whenBusy, busyHomeDeviceId: 'laptop' });
+    expect(retry).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'carbon', homeName: 'Carbon' });
+    expect(homeLink.handOver).toHaveBeenCalledTimes(1);
+    expect(homeLink.handOver).not.toHaveBeenCalledWith('carbon', expect.anything(), expect.anything(), expect.anything());
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+  });
+
+  // #11999 review (zqchris, P1), unit tier: saving a remote profile repair draft must obey the
+  // three-state home decision. Previously, opening the repair dialog while A was offline let B's
+  // save call takeOver() directly even after A came back online, bypassing A's sync and hand-over.
+  it('routes remote profile repair save through A hand-over if A recovers after the repair dialog opens', async () => {
+    const oversized = { ...MIA, soul: 'x'.repeat(12001) };
+    let online = false;
+    const homeLink = {
+      ...link(2),
+      homeStatus: vi.fn(async (): Promise<CompanionHomeAnswer> => (online ? { kind: 'answered', version: 4 } : { kind: 'unconfirmed' })),
+      targets: vi.fn(async () => (online ? [{ deviceId: 'desk', name: 'Desk', online: true }] : [])),
+      handOver: vi.fn(async () => ({ ok: true as const })),
+    };
+    const t = setup({
+      home: 'laptop',
+      devices: [device('laptop', { name: 'Laptop', online: false }), device('desk', { isSelf: true, name: 'Desk' })],
+      homeLink,
+      handler: (route) => {
+        if (route === '/preferences') return [{ key: 'companion.profile.v1', revision: 1, value: oversized }];
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        return {};
+      },
+    });
+    t.host.readDeviceDirectory = async () => ({
+      stale: false,
+      devices: [device('laptop', { name: 'Laptop', online }), device('desk', { isSelf: true, name: 'Desk' })],
+    });
+    t.host.materializer!.backupProfileSource = vi.fn(async () => undefined);
+    // Draft opened while A (laptop) was offline.
+    const opened = await t.runtime.repairProfile('bot_mia', { action: 'read' });
+    if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+    // A recovers and answers again before B clicks Save.
+    online = true;
+    const saved = await t.runtime.repairProfile('bot_mia', {
+      action: 'save',
+      token: opened.draft.token,
+      values: { identitySource: 'trimmed on B' },
+    });
+    expect(saved).toEqual({ ok: true, handedOver: true });
+    expect(homeLink.handOver).toHaveBeenCalledWith('laptop', 'bot_mia', 'desk', undefined);
+    // B never directly overwrites ownership while A is reachable.
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(t.state.bot('bot_mia')?.profileCorrection).toMatchObject({
+      homeDeviceId: 'desk',
+      values: { identitySource: 'trimmed on B' },
+    });
+
+    // Once A finishes handing ownership to B, automatic arrival applies the saved correction.
+    t.actors[0]!.homeDeviceId = 'desk';
+    t.runtime.reconcile([]);
+    await vi.waitFor(() => expect(t.local.host.createProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ identitySource: 'trimmed on B' }),
+      expect.anything(),
+    ));
+  });
+
+  // #11999 review (zqchris, P1), unit tier: when A cannot be confirmed on remote profile repair
+  // save, keep the repair draft alive, write no ownership PATCH, and require bound force confirmation.
+  it('holds remote profile repair save when A is unconfirmed and only takes over with bound force', async () => {
+    const oversized = { ...MIA, soul: 'x'.repeat(12001) };
+    const homeLink = {
+      ...link(2),
+      homeStatus: vi.fn(async (): Promise<CompanionHomeAnswer> => ({ kind: 'unconfirmed' })),
+    };
+    const t = setup({
+      home: 'laptop',
+      devices: [device('laptop', { name: 'Laptop' }), device('desk', { isSelf: true, name: 'Desk' })],
+      homeLink,
+      handler: (route) => {
+        if (route === '/preferences') return [{ key: 'companion.profile.v1', revision: 1, value: oversized }];
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        return {};
+      },
+    });
+    t.host.materializer!.backupProfileSource = vi.fn(async () => undefined);
+    const opened = await t.runtime.repairProfile('bot_mia', { action: 'read' });
+    if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+    // Ordinary save while A is unconfirmed: returns HOME_UNRESPONSIVE, writes no PATCH, keeps draft.
+    const unconfirmed = await t.runtime.repairProfile('bot_mia', {
+      action: 'save',
+      token: opened.draft.token,
+      values: { identitySource: 'trimmed on B' },
+    });
+    expect(unconfirmed).toEqual({ ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: 'laptop', homeName: 'Laptop' });
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+
+    // Wrong forceHomeDeviceId is refused without writing ownership.
+    const wrongHome = await t.runtime.repairProfile('bot_mia', {
+      action: 'save',
+      token: opened.draft.token,
+      values: { identitySource: 'trimmed on B' },
+      force: true,
+      forceHomeDeviceId: 'other',
+    });
+    expect(wrongHome).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'laptop', homeName: 'Laptop' });
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+
+    // Bound force for the same home takes over with CAS and applies the edited profile.
+    const forced = await t.runtime.repairProfile('bot_mia', {
+      action: 'save',
+      token: opened.draft.token,
+      values: { identitySource: 'trimmed on B' },
+      force: true,
+      forceHomeDeviceId: 'laptop',
+    });
+    expect(forced).toEqual({ ok: true });
+    expect(t.calls.find(call => call.method === 'PATCH')).toMatchObject({
+      data: { homeDeviceId: 'desk', expectedHomeDeviceId: 'laptop' },
+    });
+    expect(t.local.host.createProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ identitySource: 'trimmed on B' }),
+      expect.anything(),
+    );
   });
 
   it('refuses a computer the home did not offer', async () => {

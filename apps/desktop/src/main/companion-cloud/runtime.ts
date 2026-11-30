@@ -1343,15 +1343,85 @@ export function startCompanionCloud(input: {
         const draft = repairDrafts.get(botId);
         if (request?.action !== 'save' || !draft || request.token !== draft.token || actor.id !== draft.actorId
           || (actor.homeDeviceId ?? null) !== draft.home) throw new CompanionProfileRepairError('changed');
-        const result = await mirrors.exclusive(() => uploads.exclusive(async () => {
-          const correction = { version: draft.version, values: request.values, actorId: draft.actorId, home: draft.home };
-          const local = await input.host.materializer!.readProfile(botId);
-          fence.assertCurrent();
-          if (local && local.status !== 'deleting' && draft.home === input.selfDeviceId && !state.isDemoted(botId) && installOwner(botId) === 'mine') {
-            return repairOwnProfile(actor, correction);
+        const correction = { version: draft.version, values: request.values, actorId: draft.actorId, home: draft.home };
+        if (draft.home === input.selfDeviceId) {
+          const result = await mirrors.exclusive(() => uploads.exclusive(async () => {
+            const local = await input.host.materializer!.readProfile(botId);
+            fence.assertCurrent();
+            if (local && local.status !== 'deleting' && !state.isDemoted(botId) && installOwner(botId) === 'mine') {
+              return repairOwnProfile(actor, correction);
+            }
+            return runtime.takeOver(botId, correction);
+          }));
+          if (result.ok) repairDrafts.delete(botId);
+          return result;
+        }
+        // Remote home: obey the same three-state check and bound force / busy confirmations before
+        // any ownership write, keeping the draft on unconfirmed/busy so the owner's edits survive (#11999 review).
+        const forcedHome = request.force && request.forceHomeDeviceId ? request.forceHomeDeviceId : undefined;
+        const decision = await decideHome(botId, forcedHome);
+        fence.assertCurrent();
+        const { choices } = decision;
+        const currentActor = actorOf(botId);
+        if (!currentActor || currentActor.disabled || currentActor.id !== draft.actorId
+          || (currentActor.homeDeviceId ?? null) !== draft.home) throw new CompanionProfileRepairError('changed');
+        if (choices.mode === 'unavailable' && choices.reason !== 'HOME_OUTDATED')
+          return { ok: false, code: 'FAILED' };
+        if (request.force && request.forceHomeDeviceId !== choices.homeDeviceId)
+          return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' };
+        if (request.whenBusy && request.busyHomeDeviceId !== undefined && request.busyHomeDeviceId !== choices.homeDeviceId)
+          return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' };
+        if (choices.mode === 'unavailable')
+          return { ok: false, code: 'HOME_OUTDATED' };
+        if (decision.basis.kind === 'unconfirmed' && !request.force)
+          return { ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' };
+        if (choices.mode === 'remote') {
+          const chosen = choices.targets.find(target => target.deviceId === input.selfDeviceId);
+          if (!chosen) return { ok: false, code: 'TARGET_UNAVAILABLE' };
+          try {
+            const profile = await checkProfileSources(currentActor, correction);
+            await assertCompanionIdentity(input.host.materializer, currentActor.externalId, (profile as { templateId?: unknown }).templateId, fence);
+            identityConflicts.delete(currentActor.externalId);
+          } catch (error) {
+            recordProfileFailure(currentActor, currentActor.id, error);
+            return homeActionFailure('takeOver', botId, error, { stage: 'profile-check' });
           }
-          return runtime.takeOver(botId, correction);
-        }));
+          let handOverResult: CompanionCloudActionResult;
+          try {
+            handOverResult = await input.host.homeLink!.handOver(choices.homeDeviceId!, botId, input.selfDeviceId,
+              request.whenBusy ? { whenBusy: request.whenBusy } : undefined);
+          } catch (error) {
+            await refreshForeground?.().catch(() => undefined);
+            publish();
+            return homeActionFailure('switchHome', botId, error, { fallback: 'OFFLINE' });
+          }
+          if (!handOverResult.ok) {
+            if (handOverResult.code === 'HOME_CONFLICT') await refreshForeground?.().catch(() => undefined);
+            homeActionFailure('switchHome', botId, new Error(handOverResult.code));
+            publish();
+            return handOverResult.code === 'BUSY'
+              ? { ...handOverResult, homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' }
+              : handOverResult;
+          }
+          const accepted = { homeDeviceId: input.selfDeviceId, version: correction.version,
+            values: Object.fromEntries(Object.entries(correction.values).map(([key, value]) => [key, value.trim()])) };
+          state.update(botId, currentActor.id, entry => {
+            const previous = entry.profileCorrection;
+            entry.profileCorrection = { ...accepted, ...(previous?.version === accepted.version
+              && canonicalJson(previous.values) === canonicalJson(accepted.values) && previous.backedUp ? { backedUp: true } : {}) };
+          });
+          repairDrafts.delete(botId);
+          // Clear the repair guard before refreshForeground so reconcile can schedule arrival immediately.
+          repairing.delete(botId);
+          await refreshForeground?.().catch(() => undefined);
+          publish();
+          return { ok: true, handedOver: true };
+        }
+        const basis: TakeOverBasis | null = decision.basis.kind === 'unconfirmed'
+          ? (request.force && choices.homeDeviceId ? { kind: 'forced', home: choices.homeDeviceId } : null)
+          : decision.basis.kind === 'no-home' || decision.basis.kind === 'offline' || decision.basis.kind === 'refused' ? decision.basis : null;
+        if (!basis) return { ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' };
+        const result = await mirrors.exclusive(() => uploads.exclusive(() => runtime.takeOver(botId, correction)));
         if (result.ok) repairDrafts.delete(botId);
         return result;
       } catch (error) { return actionFailure(error); }
@@ -1526,17 +1596,27 @@ export function startCompanionCloud(input: {
       const decision = await decideHome(botId, forcedHome);
       const { choices } = decision;
       if (choices.homeDeviceId === targetDeviceId) return { ok: true };
-      if (choices.mode === 'unavailable') return { ok: false, code: choices.reason === 'HOME_OUTDATED' ? 'HOME_OUTDATED' : 'FAILED' };
+      if (choices.mode === 'unavailable' && choices.reason !== 'HOME_OUTDATED') return { ok: false, code: 'FAILED' };
       // A force was confirmed for one home: if the home changed meanwhile, nothing is written and the
       // owner confirms again for the new home (the result names it).
       if (options?.force && options.forceHomeDeviceId !== choices.homeDeviceId)
         return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' };
+      // A wait/stop choice was confirmed for the home that returned BUSY: if the companion moved to
+      // another computer meanwhile, never wait on or stop work running on that new home.
+      if (options?.whenBusy && options.busyHomeDeviceId !== undefined && options.busyHomeDeviceId !== choices.homeDeviceId)
+        return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' };
+      if (choices.mode === 'unavailable') return { ok: false, code: 'HOME_OUTDATED' };
       // Never a silent take-over of a home that may still be running and syncing: only on the owner's explicit choice.
       if (decision.basis.kind === 'unconfirmed' && !(options?.force && targetDeviceId === self))
         return { ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' };
       const chosen = choices.targets.find(target => target.deviceId === targetDeviceId);
       if (!chosen) return { ok: false, code: 'TARGET_UNAVAILABLE' };
-      if (choices.mode === 'local') return runtime.transfer(botId, targetDeviceId, options);
+      if (choices.mode === 'local') {
+        const result = await runtime.transfer(botId, targetDeviceId, options);
+        return !result.ok && result.code === 'BUSY'
+          ? { ...result, homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' }
+          : result;
+      }
       if (choices.mode === 'takeOver') {
         // Only an explicit basis, or the owner's force for this very home (checked above), takes it over.
         const { basis: decided } = decision;
@@ -1559,7 +1639,9 @@ export function startCompanionCloud(input: {
       if (result.ok || result.code === 'HOME_CONFLICT') await refreshForeground?.().catch(() => undefined);
       if (!result.ok) homeActionFailure('switchHome', botId, new Error(result.code));
       publish();
-      return result;
+      return !result.ok && result.code === 'BUSY'
+        ? { ...result, homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' }
+        : result;
     },
 
     async receivePrivateReport(botId) {
