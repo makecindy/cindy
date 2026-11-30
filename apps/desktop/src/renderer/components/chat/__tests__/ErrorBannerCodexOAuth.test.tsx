@@ -2,7 +2,7 @@
 
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -409,6 +409,34 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     render(<ErrorBanner error={error} retryText="original" onRetry={vi.fn()} agentKind="cc" />);
     expect(screen.getByText(`chat.subscriptionAccountError.${key}`)).toBeTruthy();
     expect(screen.queryByText(error)).toBeNull();
+  });
+
+  // Unit (jsdom), 2026-11-30 user report: an Antigravity task that fails because its account is
+  // signed out only said "sign in again on the computer running the task" with no way to get there.
+  // Local plugin-engine sign-in failures open that engine's accounts in Model Providers; verification,
+  // remote/shared tasks and built-in providers keep their own guidance and get no sign-in button.
+  const engineProvider = 'acp-plugin:ghost-1:agy~ab12cd34';
+  it.each([
+    ['runtime auth-required', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, undefined, true],
+    ['startup login-required', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, engineProvider, undefined, true],
+    ['verification', 'Google account verification is required.', 'acp-auth-required', engineProvider, undefined, false],
+    ['remote task', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, 'other-computer', false],
+    ['built-in provider', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, 'anthropic', undefined, false],
+  ] as const)('plugin engine sign-in action for %s', (_case, error, reason, providerId, agentDeviceId, offered) => {
+    function Where() {
+      const location = useLocation();
+      return <span data-testid="where">{location.pathname + location.search}</span>;
+    }
+    render(<MemoryRouter><ErrorBanner error={error} errorReason={reason} providerId={providerId}
+      agentDeviceId={agentDeviceId} onRetry={vi.fn()} retryText="original" /><Where /></MemoryRouter>);
+    const action = screen.queryByRole('button', { name: 'chat.errorBanner.pluginEngineSignIn' });
+    if (!offered) {
+      expect(action).toBeNull();
+      return;
+    }
+    fireEvent.click(action!);
+    expect(screen.getByTestId('where').textContent)
+      .toBe('/settings?tab=providers&pluginEngine=ghost-1%3Aagy%7Eab12cd34');
   });
 
   it('localizes the Codex resume preflight marker without exposing the host envelope', () => {

@@ -4,6 +4,7 @@ import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
+import { pluginEngineKeyFromProviderId, pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { Button } from '@/components/ui/button';
@@ -35,6 +36,7 @@ import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import {
   canOfferCodexHistoryRecovery,
+  isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
@@ -170,6 +172,21 @@ function OpenAiConnectionSettingsAction({ providerId }: { providerId: string }) 
     <Button size="sm" compact type="button" data-split-pane-route-action=""
       onClick={() => navigate(`/settings?tab=providers&connect=${encodeURIComponent(providerId)}`)}>
       {t('logic.confirm.goToSettings')}
+    </Button>
+  );
+}
+
+/**
+ * 插件引擎的账号需要登录时，带用户去这个引擎在「模型供应商」里的账号区（插件声明了登录方式时在那里登录；
+ * 账号区有账号要登录时会自动展开）。只跳转，不在这里发起登录。
+ */
+function PluginEngineSignInAction({ engineKey }: { engineKey: string }) {
+  const navigate = useNavigate();
+  const { t } = useTranslation();
+  return (
+    <Button size="sm" compact type="button" data-split-pane-route-action="" data-testid="plugin-engine-sign-in-action"
+      onClick={() => navigate(pluginEngineSettingsPath(engineKey))}>
+      {t('chat.errorBanner.pluginEngineSignIn')}
     </Button>
   );
 }
@@ -589,6 +606,15 @@ export function ErrorBanner({
       ? undefined
       : sharedTaskRecoveryFor(error, agentDeviceId);
   const subscriptionGuidance = localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
+  // 插件引擎（如 Antigravity）的账号需要登录：给一个去账号区登录的入口。只给本机任务——账号登在执行任务的
+  // 那台电脑上，远程或分享任务在这里打开的是控制端自己的设置，修不了出错的那个账号。需要「验证」的 Google 账号
+  // 是另一回事（文案已说明在浏览器里验证），不在这里冒充登录。
+  const pluginEngineSignInKey =
+    isLocalAuthSession && !sharedRecoveryReason
+    && ((errorReason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(error, errorReason))
+      || parseAgentErrorCode(error)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED')
+      ? pluginEngineKeyFromProviderId(authProviderId)
+      : null;
   const externalProviderName = resolveExternalErrorProviderName({
     providerId: authProviderId,
     providers: errorProviders,
@@ -1058,6 +1084,7 @@ export function ErrorBanner({
       actions={
         <>
           {isLocalAuthSession && remoteErrorCode === 'AUTO_REVIEW_NO_AVAILABLE_MODEL' && <AutoReviewRecoveryActions />}
+          {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (
             <Button size="sm" compact type="button" onClick={onChooseComputer}>
               {t('sharedTaskRecovery.choose')}
