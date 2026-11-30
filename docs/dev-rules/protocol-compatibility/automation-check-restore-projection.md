@@ -14,9 +14,12 @@
 且无未处置错误尾行）时，桌面与手机收起该条 `scheduled task auto-resume failed` 提示（授权失效
 `TASK_ACTION_AUTHORIZATION_EXPIRED` 与未确认模型目录 `MODEL_CATALOG_UNCONFIRMED` 除外）；
 收件箱环境健康条同时排除上游模型满载（`at capacity` / `currently overloaded` / `overloaded_error` /
-HTTP 529）等瞬时执行期过载，不新增任何 wire 字段。旧宿主缺少结束时间或 turn 时间戳时继续按原逻辑展示，
+HTTP 529）等瞬时执行期过载，不新增调度索引字段。旧宿主缺少结束时间或 turn 时间戳时继续按原逻辑展示，
 旧控制端忽略无关字段。列表红点、运行结果和已读回执继续沿用上述调度规则（实现见
 `packages/maker-shared/src/scheduleModel.ts` 与 `apps/desktop/src/renderer/features/cc-agent/sidebar/environmentHealth.ts`）。
+
+会话收尾落库后，已有的 `local-db:sessions:patched` 在同一条通知中携带生效的开始与结束时间。
+在静默续跑前加载的侧栏快照直接应用该增量并重新判断提示，无需重拉会话或自动化列表。
 
 前置检查仍遵守 exit 0 放行、exit 2 跳过、其他值阻止执行。脚本可在 stdout 单独输出一行
 `CINDY_PRECHECK_OK`，表示检查完整完成（包括正常无事可做的跳过）。只有 exit 0/2 且输出未
