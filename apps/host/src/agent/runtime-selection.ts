@@ -7,6 +7,7 @@ import {
   performSessionAgentSwitch,
   projectPendingAgentSwitchIntent,
   projectPendingModelGroupTarget,
+  settleSystemRouteSwitchIntent,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import {
@@ -101,6 +102,9 @@ import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-ho
 import { clearSessionProvider, getSessionProvider, hasSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { getActiveAppSession, isAppSessionBoundaryPending, setAppSessionCommitBoundaryHook } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { applyWithVerifiedModelWindow } from '../../../desktop/src/shared/runtimeModelSwitchGate.js';
+import type { ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
+import { markImSessionManualRouteOverride } from '../../../desktop/src/main/im/shared/manualRouteOverride.js';
 import * as broadcastTap from '../../../desktop/src/main/device-link/broadcast-tap.js';
 import type { Logger } from '../../../desktop/src/main/logger.ts';
 import { recordHostContextSnapshot } from './context-usage.ts';
@@ -153,6 +157,8 @@ export interface HostRuntimeSelectionDeps {
   getMakerIfReady(): Maker | null;
   /** Publishes a Host event (the event hub). */
   publish(event: Record<string, unknown>): void;
+  /** Cancel any in-flight worktree provisioning when a task is archived or deleted. */
+  cancelWorktreeProvisioning?(sessionId: string): void;
   /** Writes a message row of a task (the Host's message store). */
   createDbMessage(sessionId: string, body: Record<string, unknown>): Promise<unknown>;
   /** The pending handoff summary registry (one for the Host process). */
@@ -254,6 +260,7 @@ type OwnerScope = ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>
 export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const maker = () => deps.getMaker();
   const pendingSwitches = createPendingAgentSwitchRegistry();
+  const imVendorOptions = new Set<(id: string) => Record<string, unknown> | undefined>();
   const settlement: ReturnType<typeof createHostTurnSettlement> = createHostTurnSettlement({
     open: () => deps.inputQueue.canSettleTurnControls(),
     busy: id => deps.inputQueue.isTurnRunning(id) || maker().getSession(id)?.isTurnRunning() === true,
@@ -322,6 +329,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // The desktop stops a start still in progress on another computer; the Host starts no task on
     // another computer (send-preflight.ts refuses remote tasks), so none is ever waiting.
     cancelPendingRemoteStart: () => {},
+    cancelWorktreeProvisioning: sessionId => deps.cancelWorktreeProvisioning?.(sessionId),
     discardWorkingDirectoryRecovery: sessionId => deps.inputQueue.discardWorkingDirectoryRecovery(sessionId),
     broadcastSessionRuntimeProjection,
     log: deps.log,
@@ -329,6 +337,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({ broadcastSessionRuntimeProjection }));
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
+    // Host never executes an Agent on another computer; remote pending routes are unreachable here.
+    readAgentDeviceProviders: undefined,
     log: deps.log,
   }));
   // As register.ts: the same-engine pick an intent lands as, through applySessionRuntimeSelection
@@ -475,12 +485,18 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // As register.ts: the committed switch's runtime from its row. A landing at the send skips it
     // (the send transaction starts the runtime), but a switch back to an engine with a parked native
     // session starts it at once to see whether the resume holds (sessionAgentSwitchHandler.ts). The
-    // start functions are the executor's (its send transaction's); no IM channel resolves vendor
-    // options on the Host, as on a desktop without IM.
+    // Start functions are the executor's (its send transaction's). Keep a
+    // Telegram task's channel tools when an engine switch rebuilds it.
     bootstrapSwitchedSession: createSwitchedSessionBootstrap(explicitPorts<Parameters<typeof createSwitchedSessionBootstrap>[0]>({
       getActiveAppSession,
       buildCreateOptsWithStderr: opts => deps.inputQueue.startPorts().buildCreateOptsWithStderr(opts),
-      resolveSwitchedSessionVendorOptions: () => undefined,
+      resolveSwitchedSessionVendorOptions: sessionId => {
+        for (const resolve of imVendorOptions) {
+          const options = resolve(sessionId);
+          if (options) return options;
+        }
+        return undefined;
+      },
       synthesizeOrcaVendorOptionsFromDb: (sessionId, opts) => deps.inputQueue.startPorts().synthesizeOrcaVendorOptionsFromDb(sessionId, opts),
       readSessionExtraDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionExtraDirsFromDb(sessionId),
       directoryGrantsForRuntime,
@@ -509,8 +525,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         void broadcastSessionRuntimeProjection(sessionId).catch(() => {});
       }
     },
-    // The desktop also marks an IM task as detached from its channel default; the Host has no IM.
-    onUserRouteSelectionLanded: async sessionId => { await updateScheduledPreference(sessionId, null); },
+    onUserRouteSelectionLanded: async sessionId => {
+      await updateScheduledPreference(sessionId, null);
+      await markImSessionManualRouteOverride(sessionId);
+    },
     log: deps.log,
   });
 
@@ -686,6 +704,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     options: HostPendingSwitchOptions | undefined,
     assertAdmission?: () => void,
     expectedRevision?: number,
+    bootstrapAfterSwitch?: boolean,
   ) {
     const sameOwner = captureRouteOwner();
     const routeSignal = deps.inputQueue.profileRouteStartupSignal();
@@ -724,7 +743,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     };
     try {
       await applyPendingAgentSwitchIfIdle(selectionDeps, sessionId, {
-        signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision,
+        signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
       });
     } catch (error) {
       if (!(error instanceof RuntimePluginControlError)) {
@@ -877,8 +896,116 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
 
+  const imSessionControl = {
+    registerSwitchedSessionVendorOptionsResolver(resolve) {
+      imVendorOptions.add(resolve);
+      return () => { imVendorOptions.delete(resolve); };
+    },
+    readPendingAgentSwitchRoute(id) {
+      const pick = pendingSwitches.get(id);
+      return pick && {
+        agentKind: pick.targetAgentKind, model: pick.model, providerId: pick.providerId ?? null,
+        agentDeviceId: pick.targetAgentDeviceId, effort: pick.effort ?? null, rev: pendingSwitches.revision?.(id),
+      };
+    },
+    cancelPendingAgentSwitchForSession(id) {
+      pendingSwitches.clear(id);
+      void broadcastSessionRuntimeProjection(id).catch(() => {});
+    },
+    async applySessionRouteUnderSendLock(id, route, currentAgent, currentProvider) {
+      let staged = pendingSwitches.get(id);
+      const idle = () => !deps.inputQueue.isTurnRunning(id) && maker().getSession(id)?.isTurnRunning() !== true;
+      try {
+        if (route?.agentDeviceId) throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote execution is unavailable');
+        if (route) {
+          const crossEngine = route.agentKind !== currentAgent
+            || (route.agentKind === 'acp' && route.providerId !== currentProvider);
+          if (crossEngine) {
+            const switched = await performSessionAgentSwitch(agentSwitchDeps, {
+              sessionId: id, targetAgentKind: route.agentKind, model: route.model, providerId: route.providerId,
+              effort: route.effort, fastMode: route.fastMode, configStaged: true,
+            });
+            if (switched.sameEngineSuperseded) throw new Error('The model selection was superseded');
+          } else {
+            await applyWithVerifiedModelWindow(confirmedContextWindow =>
+              applySessionRuntimeSelection(id, route.model, route.providerId,
+                { effort: route.effort as SessionRuntimeProfile['effort'], fastMode: route.fastMode,
+                  ...(confirmedContextWindow === undefined ? {} : { confirmedContextWindow }) },
+                { source: 'user', deferWhileRunning: true, sessionLockHeld: true, configStaged: true }));
+          }
+          staged = pendingSwitches.get(id);
+        }
+        if (!staged) return 'applied';
+        if (!idle()) return 'staged';
+        await applyPendingPick(id, undefined, undefined, pendingSwitches.revision?.(id), true);
+        const settled = settleSystemRouteSwitchIntent({ stagedIntent: staged, remainingIntent: pendingSwitches.get(id), sessionIdle: idle() });
+        if (settled === 'failed') throw new Error('The model selection could not be applied');
+        return settled;
+      } catch (error) {
+        if (staged && pendingSwitches.get(id) === staged) imSessionControl.cancelPendingAgentSwitchForSession(id);
+        throw error;
+      }
+    },
+    async applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, options?:
+      Parameters<ImRuntimePorts['sessionControl']['applyPiImModelSelectionUnderLock']>[4] & {
+        assertSelectionCurrent?: () => void;
+      }) {
+      const result = await handleSetModel(id, model, providerId, undefined, undefined, {
+        source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+        assertSelectionCurrent: options?.assertSelectionCurrent,
+        ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
+        ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
+      });
+      if (result.superseded || result.contextWindowConfirmationRequired) {
+        throw new Error('Pi model selection needs confirmation or was superseded');
+      }
+      return { status: result.deferred ? 'deferred' : 'applied', generation: result.generation,
+        effectiveProviderId: result.effectiveProviderId, effectiveModelId: result.effectiveModelId };
+    },
+    registerPendingCredentialSwitchForSession: (id, target) => registerPendingCredentialSwitchWith(accessPorts(), id, target),
+    clearPendingCredentialSwitchForSession: (id, options) => clearPendingCredentialSwitchWith(accessPorts(), id, options),
+    getPendingCredentialSwitchTarget: id => getPendingCredentialSwitchTargetWith(accessPorts(), id),
+    wakeSessionInputAfterCredentialSwitch: id => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), id),
+  } satisfies Partial<ImRuntimePorts['sessionControl']>;
+
+  function writeTaskRuntime(
+    input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0],
+    sameOwner: () => boolean,
+    check: () => void,
+  ) {
+    return recoverRejectedRoute(input.targetSessionId, sameOwner, check, async bindRehydrated => {
+        const applyRuntimeModel = createHandleSetModel(() => ({
+          ...ports(), rehydrateColdPiRuntimeForWindowVerification: bindColdPiRehydration(bindRehydrated),
+        }));
+        const write = createSessionControlRuntimeWriter(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter>[0]>({
+          agentSwitchPending: pendingSwitches, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService: providerService,
+          reconcileBotModelRoute: { acceptTaskChoice: async () => {} }, updateScheduledPreference, readSessionRuntimeProfiles,
+          readUsableAgentDeviceProviders, shouldApplyExclusiveProviderRerouteLive,
+          applySessionRuntimeSelection: async (sessionId, model, provider, selection, options) => {
+            const result = await applyRuntimeModel(sessionId, model, provider, undefined, selection, { ...options, assertSelectionCurrent: check });
+            if (result.superseded && !sameOwner()) throw new HostRouteAdmissionError('Host account changed during plugin route selection');
+            return result;
+          },
+          runtimeSelectionRequiresModelWindowConfirmation: result =>
+            result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
+          // The Host never runs remote-agent sessions; explicit device IDs are never this computer.
+          isSelfDeviceId: () => false,
+          // Accepted controls land through the Host's own turn settlement (createHostTurnSettlement).
+          settlePendingRuntimeControlIfIdle: undefined,
+          onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
+        }));
+      return write(input);
+    });
+  }
   return {
+    imSessionControl,
     readSessionRuntimeProfiles,
+    readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
+    setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
+      return writeTaskRuntime(input, captureRouteOwner(), check);
+    },
+    commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
+      commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
     assertReviewSettingsUnlocked,
     async applyPluginRoute(id: string, route: GhostModelRoute, assertVerdict: () => void, assertTurn: () => void) {
       const sameOwner = captureRouteOwner();
@@ -898,35 +1025,18 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const effective = profiles.pendingMutation?.profile ?? profiles.effective;
       const targetAgent = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
       const selectHarness = targetAgent !== effective.agentKind || !!effective.agentDeviceId;
-      await recoverRejectedRoute(id, sameOwner, check, async bindRehydrated => {
-        const applyPluginModel = createHandleSetModel(() => ({
-          ...ports(), rehydrateColdPiRuntimeForWindowVerification: bindColdPiRehydration(bindRehydrated),
-        }));
-        const write = createSessionControlRuntimeWriter(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter>[0]>({
-          agentSwitchPending: pendingSwitches, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService: providerService,
-          reconcileBotModelRoute: { acceptTaskChoice: async () => {} }, updateScheduledPreference, readSessionRuntimeProfiles,
-          readUsableAgentDeviceProviders, shouldApplyExclusiveProviderRerouteLive,
-          applySessionRuntimeSelection: async (sessionId, model, provider, selection, options) => {
-            const result = await applyPluginModel(sessionId, model, provider, undefined, selection, { ...options, assertSelectionCurrent: check });
-            if (result.superseded && !sameOwner()) throw new HostRouteAdmissionError('Host account changed during plugin route selection');
-            return result;
-          },
-          runtimeSelectionRequiresModelWindowConfirmation: result =>
-            result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
-          // The Host never runs remote-agent sessions; explicit device IDs are never this computer.
-          isSelfDeviceId: () => false,
-          onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
-        }));
-        const result = await write({ targetSessionId: id, expectedGeneration: generation,
+      const result = await writeTaskRuntime({ targetSessionId: id, expectedGeneration: generation,
           beforeMutation: async () => check(),
           patch: { ...(selectHarness ? { harness: targetAgent, agentDeviceId: null } : {}),
             model: route.model, providerId: route.providerId,
             ...(route.effort !== undefined ? { effort: route.effort as Effort } : {}),
             ...(route.fastMode !== undefined ? { fastMode: route.fastMode } : {}),
           },
-        });
-        if (!result.ok) throw new Error(result.errorCode);
-      });
+      }, sameOwner, check);
+      if (!result.ok) throw new Error(result.errorCode);
+    },
+    setOrcaWorkerRuntime(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
+      return writeTaskRuntime(input, captureRouteOwner(), check);
     },
     pendingSwitches,
     agentSwitchDeps,

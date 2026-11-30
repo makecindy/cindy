@@ -1122,6 +1122,8 @@ export const BOT_GROUP_REMOTE_COLLECTION_ID = 'bot-groups';
 export const BOT_GROUP_REMOTE_RESOURCE_KIND = 'bot-group';
 /** Block primitive whose `data` is `BotGroupRemoteChatData`; only sent to controllers declaring it. */
 export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
+/** Controllers declaring this primitive can render a group timeline without offering Agent execution. */
+export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
 /** Collection item link to each member (`teammates` resource), in member order. */
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 
@@ -1168,6 +1170,8 @@ export type BotGroupRemoteActionId =
  */
 export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
+  /** Explicit false means this computer only serves group data and management; older hosts omit it. */
+  supportsGroupExecution?: boolean;
   /** Host forwards a measured main-timeline read to the chat server. Older hosts omit it. */
   supportsReadReceipts?: boolean;
   /**

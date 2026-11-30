@@ -1,6 +1,8 @@
 # 应用壁纸
 
 > 迁自 `DESIGN.md` §2，规范效力不变。文中未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
+> **读取时机**：改动应用壁纸的显示、切换动效或壁纸设置之前
+> **适用路径**：`apps/desktop/src/renderer/appearance/WallpaperPresenter.ts`、`apps/desktop/src/renderer/components/settings/WallpaperSection.tsx`、`apps/mobile/src/theme/wallpaper.ts`、`apps/mobile/src/theme/customWallpaper.ts`、`apps/mobile/src/theme/Wallpaper*.tsx`
 
 ### Optional application wallpaper (user decision, 2026-10-01)
 
@@ -22,8 +24,8 @@ would become the containing block for the composer's fixed palettes. Floating la
 (menus, popovers, dialogs, tooltips, anything positioned over other content), any surface holding
 syntax-highlighted code, such as code blocks and diffs (the fixed syntax palette needs a solid surface, §15.4), and embedded
 web or editor content keep their readable opaque surfaces. Implementation: the in-page
-glass rule in `globals.css`, scoped to page containers and excluding floating roles and
-absolute / fixed / sticky surfaces; the floor comes from `useWallpaperBackground`.
+glass rule in `globals.css`, scoped to page containers and excluding floating roles,
+absolute / fixed / sticky surfaces, and `[data-wallpaper-opaque='true']` floating containers; the floor comes from `useWallpaperBackground`.
 A sticky header filled with its own card's token (`.wallpaper-sticky-header`, such as the
 model list toolbar) stays clear over that glass card until it sticks over scrolled content,
 then takes back its opaque fill; elsewhere, and in browsers without `scroll-state` container

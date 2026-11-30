@@ -176,7 +176,7 @@ function platformLabel(platform: string | null): string {
  * Desktop promotion surface for the regional Cindy mobile download page.
  * The QR card is a bare code: no brand edge, no border, no shadow and no
  * pointer tilt — the only brand artwork left in the dialog is the header icon
- * (DESIGN.md §15.7). Its only motion is the linked ↔ onboarding size tween.
+ * (docs/design-rules/exceptions/brand-surfaces.md). Its only motion is the linked ↔ onboarding size tween.
  */
 export function MobileDownloadDialog({
   open,

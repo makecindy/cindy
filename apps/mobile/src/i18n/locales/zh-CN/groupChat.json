@@ -37,6 +37,7 @@
     "running": "有伙伴正在忙"
   },
   "create": {
+    "cloudBuddyReplyLimit": "以云端电脑为主力的伙伴可以加入群聊，暂时还不能在群里回复。",
     "title": "新建群聊",
     "nameLabel": "群名称",
     "namePlaceholder": "例如：周末出游",
@@ -371,6 +372,7 @@
     "failedStep": "第 {{step}} 步没做完"
   },
   "server": {
+    "cloudReadOnly": "这台电脑暂时还不能在群里回复。你仍可查看和管理群。",
     "attachmentTooLarge": "群聊附件不能超过 {{size}} MB，请选择较小的文件。",
     "offline": "暂时无法连接群聊，请重试。",
     "loadFailed": "暂时无法读取群聊，请重试。",
