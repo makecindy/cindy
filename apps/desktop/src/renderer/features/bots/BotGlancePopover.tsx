@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEve
 import { Check, ChevronDown, LayoutGrid, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { isCloudDeviceId } from '@cindy/device-link';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -167,7 +168,8 @@ function ComputerRows({ rows }: { rows: ComputerRowModel[] }) {
       icon={<Monitor size={16} />}
       title={row.name}
       muted={!row.current && !row.online}
-      meta={row.current ? t('bots.glance.runningHere') : row.outdated ? t('bots.cloud.projectUnavailableMeta')
+      meta={row.current ? t('bots.glance.runningHere')
+        : row.outdated ? t(isCloudDeviceId(row.key) ? 'bots.cloud.projectUnavailableMeta' : 'bots.cloud.targetOutdatedMeta')
         : row.online ? t('bots.glance.online') : t('bots.glance.offline')}
       inlineMeta={!row.outdated}
       trailing={

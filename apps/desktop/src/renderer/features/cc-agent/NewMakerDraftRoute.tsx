@@ -127,7 +127,7 @@ import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isCloudDeviceId, isSharedTaskPeer } from '@cindy/device-link';
 import {
   controlledComputerSupportsRemoteAgent,
   selectControlledTaskAgentDevices,
@@ -323,7 +323,7 @@ import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { classifyUnclassifiedDroppedItems, getDroppedFileItems } from '@/lib/fileDrop';
 import { createLogger } from '@/lib/logger';
 import { getRemoteWorkingDirErrorMessage } from './remoteWorkingDirErrors';
-import { isRemoteEngineMissing } from '@/lib/remoteCapabilityNotices';
+import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import {
   classifyRemoteWorktreeDiscardFailure,
   createRemoteSessionWithPrecreatedWorktree,
@@ -399,7 +399,6 @@ import {
   type RemoteDraftDefaults,
 } from './deviceLinkDraftDefaults';
 import { recallAgentDeviceSelection, rememberAgentDeviceSelection } from './agentDeviceDraftMemory';
-import { isCloudDeviceId } from '@/features/cloud-settings/cloudDeviceId';
 import { makeMirrorAccessors, replaceScope, clearScope } from '@/state/deviceLinkModelMirror';
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
@@ -5700,8 +5699,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             });
           } else {
             toast.error(
-              isRemoteEngineMissing(err) ? t('logic.errors.remoteEngineMissing')
-                : getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
+              getRemoteCreateEngineErrorMessage(err, t, remoteDeviceId, effectiveDeviceLinkDeviceName)
+                ?? getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
             );
           }
         } finally {
@@ -7156,9 +7155,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(
               extractIpcError(err)?.code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
                 ? t('settings.remote.startSession.unsupportedCodexSource')
-                : isRemoteEngineMissing(err)
-                  ? t('logic.errors.remoteEngineMissing')
-                  : getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
+                : getRemoteCreateEngineErrorMessage(err, t, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName)
+                  ?? getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
             );
           }
         } finally {
@@ -7668,9 +7666,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   return created?.sessionId;
                 })
           ).catch((err) => {
-            if (isRemoteEngineMissing(err)) {
-              log.warn('[draft goal] remote create-session has no available engine', err);
-              throw new Error(t('logic.errors.remoteEngineMissing'));
+            const engineMessage = getRemoteCreateEngineErrorMessage(err, t, deviceId, effectiveDeviceLinkDeviceName);
+            if (engineMessage) {
+              log.warn('[draft goal] remote create-session engine unavailable', err);
+              throw new Error(engineMessage);
             }
             const remoteWorkdirMessage = getRemoteWorkingDirErrorMessage(err, t);
             if (remoteWorkdirMessage) throw new Error(remoteWorkdirMessage);
@@ -8587,6 +8586,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onEnabledChange={handleWtEnabledChange}
                   sourceBranch={wtSourceBranch}
                   onSourceBranchChange={handleWtSourceBranchChange}
+                  preferenceSaving={wtPreferenceSaving}
+                  branchPreferenceSaving={wtBranchPreferenceSaving}
+                  branchPreferenceError={wtBranchPreferenceError}
                   onDefaultSourceBranchChange={setWtDefaultSource}
                   onCheckoutBranchViewChange={handleWtCheckoutBranchViewChange}
                   onCheckoutBusyChange={handleWtCheckoutBusyChange}

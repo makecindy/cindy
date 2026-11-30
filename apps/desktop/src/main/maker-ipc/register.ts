@@ -1260,6 +1260,8 @@ import {
   agentDeviceCatalogFailure,
   buildOrcaLeadSessionSnapshot,
   createOrcaWorkerCreationService,
+  pickWorkerAgentDeviceId,
+  workerCapacitySnapshot,
 } from './orcaWorkerCreationService.js';
 import {
   resolveSendToSessionCreateRoute,
@@ -3323,6 +3325,7 @@ interface OrcaCollabService {
         /** 本次列出的位置(null = 任务所在电脑)。 */
         agentDeviceId?: string | null;
         modelCatalogInvalidations?: true;
+        backgroundCatalogInvalidations?: true;
         /** 可以放 Worker Agent 的其他位置(同账号电脑与收到的分享)。 */
         locations?: Array<{ agentDeviceId: string; name: string }>;
         codex?: Array<{
@@ -10573,6 +10576,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     withSessionLock: (sessionId, task) =>
       withSendToSessionLock(sessionId, task, () => 'orca-worker-resume'),
+    // 预热只让路，不抢占：该会话上已有发送在临界区 / 等待中时跳过本次预热（不变量 3b，见
+    // docs/dev-rules/orca-team-architecture.md「跳过尚未开始的预热」）。已经开始的后台
+    // 冷启动不被打断，后到的发送排在它后面。
+    hasActiveSend: (sessionId) => hasSendToSessionLock(sessionId),
   });
 
   // sessionId → remoteHostId 的进程内缓存 reader(lazy resume 路径每次 send 都
@@ -15985,6 +15992,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       archive: async (taskId, assertAllowed) => {
         await patchSessionMetaInDb(taskId, { status: 'archived' }, { beforeWrite: assertAllowed });
       },
+      // Same archived-task restore path as hook/companion IM bots: check directory survival and restore
+      // under the session route lock so a concurrent archive worktree cleanup cannot race it.
+      restoreArchived: async (taskId, assertAllowed, beforeWrite) =>
+        withSessionRouteLock(taskId, async () => {
+          assertCurrent();
+          await assertAllowed();
+          const row = await getSessionRowSnapshotStrict(taskId);
+          assertCurrent();
+          if (!row || row.status === 'deleted') throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
+          if (row.status === 'active') return true;
+          if (row.status !== 'archived' || row.source !== 'plugin' || row.remoteHostId || row.orcaRemoteLead || (row.orcaRole && row.orcaRole !== 'lead')) {
+            return false;
+          }
+          if (!row.workingDir) return false;
+          try {
+            if (!(await fsp.stat(row.workingDir)).isDirectory()) return false;
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+            throw error;
+          }
+          await restoreArchivedSessionForSend(taskId, { routeLockHeld: true, beforeWrite });
+          return true;
+        }),
       // Synchronous, so the archive can look again under the session write lock.
       isBusy: taskId => Boolean(readExecution(taskId))
         || inputCoordinator.getQueueControlSnapshot(taskId).pendingQueue.length > 0,
@@ -16367,9 +16398,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const occupiedSlots=workers.length+reservations.length;
         if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED','Account changed');
         await service.get(pluginId,request.taskId);
-        const hardLimit = readCollaborationSettings().workerHardLimit;
         const live = maker.getSession(request.taskId);
-        return {...team, capacity:{hardLimit,occupiedSlots,remainingSlots:Math.max(0,hardLimit-occupiedSlots),advisory:true}, coordinatorUsage:{scope:'session-total',tokens:leadRow?.totalTokenUsage ?? null,costUSD:leadRow?.totalCostCurrency==='USD' && leadRow.totalCostAmount>0 ? leadRow.totalCostAmount : null, approximate:leadRow?.totalCostIsApproximate ?? false}, workers, waitingForUser:!!live && live.getTurnControlSnapshot().pendingInteractionCount > 0, leadWorking:(!!live && (live.isTurnRunning() || live.getTurnControlSnapshot().pendingInteractionCount > 0)) || inputCoordinator.getQueueControlSnapshot(request.taskId).pendingQueue.length > 0};
+        return {...team, capacity:{...workerCapacitySnapshot(readCollaborationSettings(), occupiedSlots),advisory:true}, coordinatorUsage:{scope:'session-total',tokens:leadRow?.totalTokenUsage ?? null,costUSD:leadRow?.totalCostCurrency==='USD' && leadRow.totalCostAmount>0 ? leadRow.totalCostAmount : null, approximate:leadRow?.totalCostIsApproximate ?? false}, workers, waitingForUser:!!live && live.getTurnControlSnapshot().pendingInteractionCount > 0, leadWorking:(!!live && (live.isTurnRunning() || live.getTurnControlSnapshot().pendingInteractionCount > 0)) || inputCoordinator.getQueueControlSnapshot(request.taskId).pendingQueue.length > 0};
       }
       case 'models': {
         const snapshot = getCurrentDbClientSnapshot();

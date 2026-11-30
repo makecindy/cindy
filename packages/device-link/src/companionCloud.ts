@@ -75,7 +75,7 @@ export interface CompanionCloudRemoteTarget {
   deviceId: string;
   name: string;
   online: boolean;
-  /** That computer's Cindy cannot run a V2 teammate yet: listed, not selectable (version 4+ homes). */
+  /** Selectable target where the companion's project rules and automations do not run. */
   outdated?: boolean;
 }
 

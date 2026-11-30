@@ -54,7 +54,7 @@ import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
 import { holdError } from './agent/profile-hold.js';
-import { createHostRuntimeSession, throwAgentBinaryNotReady, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
+import { createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
   createHostProfileCoexistenceMonitor, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
@@ -157,6 +157,7 @@ import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
@@ -348,6 +349,8 @@ if (command === '--help' || command === '-h') {
         console.log(`legacy plugins missing approval receipts: ${report ? report.count : 'unchecked'}`);
         for (const id of report?.installIds ?? []) console.log(`  ${id}`);
       }
+      if ('pluginChromium' in state && state.pluginChromium)
+        console.log(state.pluginChromium.available ? 'Chromium sandbox: ready' : state.pluginChromium.message);
       if (state.error) console.error(state.error);
       // Row 25 (25b): an install signed in before the login published the projection owner.
       if (state.authenticated && (state.skillProjectionBoundary === 'missing-or-invalid' || state.skillProjectionBoundary === 'other-owner')) {
@@ -456,6 +459,9 @@ const releaseService = () => {
 };
 process.once('exit', releaseService);
 const layout = hostRuntimeLayout();
+const chromiumExecutable = resolveHostChromiumExecutable(layout.packaged, layout.chromiumExecutable);
+const probeChromium = createHostChromiumProbe({ executablePath: chromiumExecutable, release: layout.chromiumInventory });
+let chromiumReadiness: HostChromiumReadiness | undefined;
 
 interface RuntimeState {
   state: 'uninitialized' | 'ready' | 'error' | 'blocked';
@@ -1111,7 +1117,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       input: id => inputQueue.taskActionInput(id),
     },
   });
+  chromiumReadiness = await probeChromium();
   plugins = await createHostPluginRuntime({ profileDir: dataDir, ownerId, manager: pluginManager, credentials,
+    chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
       localAgents: () => agentGraph?.maker.listAvailableAgents() ?? [],
@@ -1731,6 +1739,14 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  teammateProjects: {
+    async readModelChain(config) {
+      const companion = companionAssembly?.local();
+      if (!companion) throwIpcError('PRECONDITION_FAILED', 'Companion runtime is not ready');
+      return companion.readEffectiveBotModelChain(config);
+    },
+    captureHome: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
+  },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   scriptBroker: createHostSchedulerScriptBroker({
     plugins: () => plugins,
@@ -1760,7 +1776,7 @@ const hostScheduler = createHostScheduler({
   },
   async bootstrapSession(options, signal, assertOwner) {
     const graph = agentGraph;
-    if (!graph) throwAgentBinaryNotReady();
+    if (!graph) throwHostEngineUnavailable(false);
     const assertCurrent = () => {
       signal?.throwIfAborted();
       assertOwner?.();
@@ -1968,6 +1984,7 @@ const runtimePluginSettings = profileServices.plugins({
 });
 const serverDeps = {
   runtimePluginSettings,
+  pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
@@ -2373,8 +2390,8 @@ const serverDeps = {
     committed: await commitProvisionalSession(sessionId, sessionDraftPorts),
   }),
   createSession: async (input: Record<string, unknown>) => {
-    if ((!agentGraph || (agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')))
-      && sessionStorage && runtime.state === 'ready') throwAgentBinaryNotReady();
+    if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
+      && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
     if (!agentGraph || !sessionStorage) throw new Error('agent runtime is not ready');
     const allowed: Record<string, true> = {
       id: true, title: true, workingDir: true, model: true, effort: true, permissionMode: true,
@@ -3094,8 +3111,8 @@ function startDeviceLink(): void {
     mcpApps: pluginGateway ?? undefined,
     remotePlugins: plugins ? {
       runtime: plugins,
-      transfer: layout.chromiumExecutable || !layout.packaged ? {
-        executablePath: layout.chromiumExecutable ?? undefined,
+      transfer: chromiumReadiness?.available && chromiumExecutable ? {
+        executablePath: chromiumExecutable,
         iceServers: () => resolveDesktopIceServers(() => serverApi(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
           baseUrl: endpoint, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: 'no-store', redactErrorDetails: true,
@@ -3162,6 +3179,7 @@ function startDeviceLink(): void {
       return createHostRuntimeSession(explicitPorts<HostRuntimeSessionCreatePorts>({
       serverDeps,
       getAgentGraph: () => agentGraph,
+      isPiSelectionInvalid: harnessBinaries.isPiSelectionInvalid,
       assertProviderExecutionSupported,
       admitLocalRoute: opts => runtimeSelection.admitLocalRoute(opts),
       readStoredSession: async id => {

@@ -34,14 +34,37 @@ Worker 的权限沿用 Lead 创建时给出的档位，云端的本机 Worker �
 ## Auto 审批的模型目录查证
 
 同账号执行电脑通过原有 `maker:orca:remote-worker:models` 回包可选声明
-`modelCatalogInvalidations: true`，表示本机内置模型目录变化沿用既有 Device Link 通知。
-桌面执行端在实际查的是本机时声明，暂未转发这类通知的云端执行端省略。更新后的 Lead 只使用带
-此声明、位置与 ID 精确匹配的成功回包，作为当前输入的 Auto 审批查证。字段缺失视为未声明，
-模型列表和普通审批保持可用。旧 Lead 忽略额外字段。
+`modelCatalogInvalidations: true`，表示本机内置模型目录的既有通知能力。桌面执行端查询本机时保留
+该字段，云端执行端当前省略。新版桌面和云端 Lead 在既有 `link-open` 声明
+`orca-catalog-invalidations-v1`，表示能接收组目录失效。执行端在同一条已接受的
+`background-link-v1` 链路上完成本机模型读取、并复核该控制端可接收四类失效时，才随原回包
+附加 `backgroundCatalogInvalidations: true`。新版 Lead 用这个字段核实完整通知，并要求本轮已接纳输入的
+设备、模型位置与 ID 精确匹配。旧执行端、未经后台链路协商的调用、撤权后的链路均不能提供完整查证；
+模型读取仍按原路径，审批按普通输入处理。旧 Lead 忽略新增能力和字段。
 
-可选字段只随已有模型查询回包，已有通信和撤权门禁继续生效。中转透传原响应，握手、帧和路由
-沿用原协议，自建中转可继续使用原版本。字段只供宿主读取，Orca 工具返回仍按已有模型结构输出。
-回归覆盖 `orca.test.mjs` 和 `hostReviewContextParity.test.ts`。
+已有 `maker:provider:changed`、`maker:agents:changed`、`maker:model-catalog:changed` 沿用
+`sessions` 路由，已接受同账号后台链路也可接收空对象失效通知。已通过同账号认证的链路才能进入后台
+投递，逐设备撤权、账号代次和连接代次在投递时复核，分享受邀者及共享任务访客不在该路径内。
+受控目录转发时排除变更来源，来源 ID 留在执行端。Orca 目录读取与审批不为这些通知新建链接或
+订阅，也不轮询。云端 Lead 的普通读取可能复用未完成后台协商的路径，这时保留普通审批。
+
+`provider-group:changed` 登记为 `sessions` 的只读失效事件。组设置变更、本机账号状态变化和转分享
+状态变化接入既有广播旁路；本机窗口仍接收自己的 `providerId`。新远端事件的业务载荷为 `{}`，
+同一目标同时持有订阅与后台链路时也只发一次。已有组设置通知对不识别新事件的同账号控制端
+沿用 `maker:provider:changed`，手机继续用现有目录刷新，桌面收到一种通知后沿现有目录刷新。
+既有会话订阅与受控横幅判据保持原样。通知只使该设备的查证失效；在途旧结果不得进入审批，通知
+正文和能力字段均不进入模型或 Agent 工具结果。
+
+能够使用查证的控制端也走同一条可靠投递路径，即使已经订阅 `sessions`。写入窗口拥塞时，用现有的
+队列暂存该对端尚未送出的失效，每类只留最后一条。窗口恢复后补送，已经进入传输层的帧仍由原传输负责。
+暂存未清时，模型读取继续返回目录，但省略完整通知声明。撤权、换账号或旧链路结束时销毁暂存。
+不能恢复的推送错误关闭该对端的被控方向，使用现有断链信号让 Lead 作废查证。健康对端照常收发，目录查证
+不增加请求、订阅或中转帧类型。
+
+此增量使用既有 `link-open` 能力列表、invoke 回包和 `push` 信封。自建中转按现有规则转发不透明
+正文和签名，现有版本可用。签名互通覆盖 `scripts/device-link/interop.test.ts`，业务回环和审批
+覆盖 `dispatchWeakNetwork.test.ts`、Host `device-link.test.mjs`、`orca.test.mjs` 与
+`hostReviewContextParity.test.ts`。
 
 ## 云端 Cindy 作为 Lead
 

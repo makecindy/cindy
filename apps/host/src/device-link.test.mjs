@@ -21,7 +21,8 @@ import {
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
-  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, SESSION_DELETE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
@@ -143,7 +144,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
   for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
-    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    const columns = Object.values(getTableColumns(table)).map(column => {
+      // Match the production prompt constraint when a controller omits it.
+      const required = table === schedules && column.name === 'prompt' && column.notNull;
+      return `"${column.name}" ${column.getSQLType()}${required ? ' NOT NULL' : ''}`;
+    });
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(',')})`);
   }
   sqlite.exec(`CREATE TABLE im_bindings (target_session_id TEXT);
     CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT, revision INTEGER,
@@ -627,6 +633,25 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const listed = await scheduleCall(clients[2], 'list');
     assert.equal(listed.result.some(row => row.name === name), false);
   });
+  // Regression from the cloud acceptance: script-only remote writes did not
+  // get the empty prompt already supplied by the local Agent path.
+  const { prompt: _prompt, ...scriptDraft } = toolDraft;
+  for (const mode of ['omitted', 'empty']) {
+    await t.test(`Desktop Agent can save a cloud script with an ${mode} prompt`, async () => {
+      const name = `Remote script prompt ${mode}`;
+      const readRows = sqlite.prepare('SELECT id, prompt FROM schedules WHERE name = ?');
+      assert.deepEqual(readRows.all(name), []);
+      const reply = await desktopSchedulerTools.call('schedule_create', {
+        ...scriptDraft, name, device: 'host', executionMode: 'script',
+        scriptConfig: { command: 'node --version', capabilities: [] },
+        ...(mode === 'empty' ? { prompt: '' } : {}),
+      });
+      const receipt = JSON.parse(reply.content[0].text);
+      assert.equal(receipt.ok, true, JSON.stringify(receipt));
+      assert.deepEqual(readRows.all(name), [{ id: receipt.data.id, prompt: '' }]);
+      assert.equal((await scheduleCall(clients[2], 'delete', receipt.data.id)).ok, true);
+    });
+  }
   const modelChoice = { modelAgentKind: 'claude-code', modelAgentDeviceId: '',
     model: 'fixture-model', providerId: 'fixture-provider' };
   const selected = await desktopScheduler.invoke('host', 'update', [scheduleId, modelChoice]);
@@ -2367,6 +2392,7 @@ test('Host device-link refuses provider-share guests and the platform features i
     idleSeconds: 25, onBattery: false, runningTasks: 1,
   };
   let host, desktop, guest, hostDeviceInfo;
+  const hostPushTargets = [];
   t.after(async () => {
     setSharedTaskDispatchHost(null);
     desktop?.stop(); guest?.stop();
@@ -2393,6 +2419,7 @@ test('Host device-link refuses provider-share guests and the platform features i
           payload: { deviceId: 'desktop', platform: 'darwin', online: true, remoteControlEnabled: true } }));
       } else if (frame.kind === 'ping') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
       else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        if (id === 'host' && frame.kind === 'push') hostPushTargets.push(frame.dst);
         // Like the relay, author scoped identities from the sender's authenticated identity.
         const source = id === 'guest' ? { role: 'guest', memberId: 'member-fixture' } : { role: 'host' };
         const providerShare = frame.providerShare && { ...frame.providerShare, source };
@@ -2441,7 +2468,7 @@ test('Host device-link refuses provider-share guests and the platform features i
   // opens a regular relay background link and reads a valid status. Without the
   // capability or handler, the directory reports update_required.
   const accepted = await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION,
-    appVersion: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] });
+    appVersion: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1] });
   assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1));
   assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1));
   const status = await desktop.invoke('host', { channel: MACHINE_STATUS_CHANNEL, args: [] });
@@ -2488,7 +2515,9 @@ test('Host device-link refuses provider-share guests and the platform features i
   });
   await t.test('an admitted shared-task guest cannot manage personal Telegram', async () => {
     const link = await guest.openLink(taskHostKey, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
-      appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+      appVersion: 'test', capabilities: [
+        SHARED_TASK_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+      ] });
     assert.ok(link.capabilities?.includes(SHARED_TASK_CAPABILITY));
     for (const request of personalTelegramInvokes()) {
       const reply = await guest.invoke(taskHostKey, request);
@@ -2519,6 +2548,34 @@ test('Host device-link refuses provider-share guests and the platform features i
   assert.equal(chatReads, 0, 'scoped requests cannot refresh the companion identity cache');
   assert.equal(machineReads, 1, 'only the same-account machine status request reached the reader');
   assert.deepEqual(reached, [], 'no refused channel may reach the Host service');
+
+  // Host WebSocket loopback: a genuinely admitted shared-task guest and the
+  // provider-scoped guest stay outside the group notification's target set.
+  let groupPush;
+  const stopPushes = desktop.onFrame(frame => {
+    if (frame.kind === 'push' && frame.payload?.channel === PROVIDER_GROUP_CHANGED_CHANNEL)
+      groupPush = frame.payload;
+  });
+  try {
+    hostPushTargets.length = 0;
+    broadcastTap.tapWindowBroadcast(PROVIDER_GROUP_CHANGED_CHANNEL, { providerId: 'private-fixture-id' });
+    await waitFor(() => groupPush !== undefined);
+    assert.deepEqual(groupPush.payload, {});
+    assert.deepEqual(hostPushTargets, ['desktop']);
+    assert.deepEqual(host.state().controllers, []);
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    const endBoundary = beginAppSessionBoundary();
+    try {
+      broadcastTap.tapWindowBroadcast(PROVIDER_GROUP_CHANGED_CHANNEL, {}, owner.ownerStamp);
+      // A bounded real socket checkpoint makes a leaked frame observable.
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(hostPushTargets, ['desktop']);
+    } finally { endBoundary(); }
+    commitVolatileAppSession('cloud', 'test-catalog-next-owner', true);
+    broadcastTap.tapWindowBroadcast(PROVIDER_GROUP_CHANGED_CHANNEL, {}, owner.ownerStamp);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(hostPushTargets, ['desktop']);
+  } finally { stopPushes(); }
 });
 
 // Test value (engineering-conventions §3.2)
