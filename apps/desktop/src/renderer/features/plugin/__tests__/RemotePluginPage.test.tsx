@@ -78,6 +78,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
     toggleDisabled: boolean;
     onToggle(value: boolean): void;
     remoteConfiguration: React.ReactNode;
+    remoteFileUpdate?: boolean;
     onBack(): void;
     detail: { enabled: boolean };
   }) => (
@@ -88,6 +89,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
       </button>
       {props.remoteConfiguration}
       <button onClick={props.onBack}>Back</button>
+      {props.remoteFileUpdate ? <button>settings.ghosts.detail.updateFromFile</button> : null}
     </>
   ),
 }));
@@ -857,7 +859,7 @@ describe('selected plugin host', () => {
     });
   });
   // Renderer unit regression: the target explicitly reports no secure file receiver.
-  it('keeps installed plugins visible while hiding the unsupported file installation entry', async () => {
+  it('keeps installed plugins visible with guidance while hiding file install and file update', async () => {
     const normal = invoke.getMockImplementation()!;
     invoke.mockImplementation((device, channel, args) =>
       args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
@@ -866,6 +868,25 @@ describe('selected plugin host', () => {
     );
     render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
     await screen.findByText('computer-b');
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
+    expect(screen.getByText('settings.ghosts.remote.fileInstallUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'computer-b' }));
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.updateFromFile' })).toBeNull();
+  });
+  // Unit: a slow snapshot must leave the ordinary target's add control in place, then hide it for installFile:false.
+  it('reserves the add control while file-install capability is loading', async () => {
+    const normal = invoke.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    invoke.mockImplementation((device, channel, args) =>
+      args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
+        ? new Promise(resolve => { finish = resolve; })
+        : normal(device, channel, args),
+    );
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    const add = screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    await act(async () => finish({ effects: [], result: { ...snapshot('computer-b'), installFile: false } }));
     expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
   });
   // These Host receipts used to show the generic remote failure after file delivery.
@@ -1155,6 +1176,17 @@ describe('selected plugin host', () => {
     expect(onSelectCatalogTab).toHaveBeenCalledWith('skills');
     expect(screen.getByText('settings.ghosts.remote.unsupported')).toBeTruthy();
     expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(false);
+  });
+  // Unit: an old target rejects the remote manifest channel; retry cannot add that channel.
+  it('asks to update an old computer instead of offering a futile refresh', async () => {
+    invoke.mockRejectedValue(new Error(
+      "[CHANNEL_NOT_ALLOWED] channel 'maker:remote-resources:manifest' not allowed remotely",
+    ));
+    render(<RemotePluginPage device={{ deviceId: 'old', name: 'Old' }} online />);
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
+      'settings.ghosts.remote.updateRequired',
+      { action: undefined },
+    ));
   });
   const legacyItem = {
     ref: { collectionId: 'plugins', kind: 'plugin', id: '_ns__team__notes' },

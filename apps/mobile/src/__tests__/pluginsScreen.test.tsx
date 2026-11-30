@@ -786,13 +786,16 @@ it("shows the selected computer's empty plugin list despite another computer's u
     { deviceId: "old", name: "Old", platform: "linux", remoteControlEnabled: true },
   ];
   fixture.listHasRows = false;
-  fixture.listError = "CHANNEL_NOT_ALLOWED";
+  fixture.listError = "[CHANNEL_NOT_ALLOWED] channel 'maker:remote-resources:list' not allowed remotely";
   fixture.listFailedDeviceIds = ["old"];
   await act(async () => root.render(createElement(PluginsScreen)));
+  expect(fixture.props.get("directory")).toMatchObject({ error: true, errorKey: "plugins.partialListUnavailable" });
   await act(async () => fixture.props.get("directory").onDeviceChange("cloud"));
   expect(fixture.props.get("directory")).toMatchObject({ deviceId: "cloud", items: [], error: false });
   await act(async () => fixture.props.get("directory").onDeviceChange("old"));
-  expect(fixture.props.get("directory").error).toBe(true);
+  expect(fixture.props.get("directory")).toMatchObject({
+    error: true, errorKey: "plugins.updateComputer", retryable: false,
+  });
 });
 it("keeps the shared no-host message as an empty state when the computer lookup succeeds", async () => {
   fixture.devicesAbsent = true;

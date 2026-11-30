@@ -9852,6 +9852,8 @@
         "settingsPageUnavailable": "Abre Cindy en {{device}} para usar la página de configuración de este complemento. Esta versión de la computadora de destino no permite mostrarla de forma remota.",
         "offlineNotice": "{{device}} está sin conexión. La administración no estará disponible hasta que se restablezca la conexión.",
         "publishOnTarget": "Publica los complementos en Cindy en {{device}} o actualiza Cindy en ese equipo para publicarlos de forma remota.",
+        "updateRequired": "Actualiza Cindy en {{device}} para leer sus complementos.",
+        "fileInstallUnavailable": "{{device}} no puede instalar complementos desde un archivo por ahora. Los complementos instalados no se ven afectados.",
         "managingTarget": "Administrando {{device}}",
         "managingDescription": "Los cambios se guardan en esta computadora.",
         "viewingTarget": "Instalado en {{device}}",
