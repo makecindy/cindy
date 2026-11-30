@@ -1703,7 +1703,15 @@ function BotGroupTimelineItem({
         action={{ label: t('groupChat.groupSettings.chooseComputer'), onPress: onChooseComputer, testID: 'botGroup.notice.chooseComputer' }} /> : null}
     </View>;
     if (isBotGroupRuntimeFailureCode(message.runtimeFailureCode)) {
-      return <BotGroupRuntimeFailureNotice key={message.id} code={message.runtimeFailureCode} reason={message.runtimeFailureReason} name={name} />;
+      return (
+        <BotGroupRuntimeFailureNotice
+          key={message.id}
+          code={message.runtimeFailureCode}
+          reason={message.runtimeFailureReason}
+          diagnostic={message.runtimeFailureDiagnostic}
+          name={name}
+        />
+      );
     }
     if (message.noticeCode === 'member-joined' && joinedNames && joinedNames.length >= 2) {
       const separator = t('groupChat.memberSeparator');
