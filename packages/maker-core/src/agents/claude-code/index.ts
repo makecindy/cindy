@@ -5056,17 +5056,13 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
 
     const canceledBridgeQueries = new WeakSet<Query>();
-    // Stop 正在退休该 Query 期间（如先发 wake stopTask + interrupt），禁止 startForwardLoop
-    // 为残留流启动自动续跑 turn。
-    const stopRetiringQueries = new WeakSet<Query>();
     // 本 Query 上最近一次通过 steer() 推入消息时的 turnState.generation。
     // Claude CLI 可能把 steer 缓存在 stdin 里，直到工具/当前 turn 结束才消费；
     // 用户按 Stop 时若只调 q.interrupt()，CLI 会在中断旧 turn 后立刻消费缓冲 steer 拉起新 turn。
     let lastSteerTurnGeneration: number | null = null;
-    // 本 Query 上已推入 steer()、但尚未观测到任何新顶层模型请求（message_start 或新 message.id 的
-    // assistant）的 messageUuid。Stop 退休 Query 时这些消息确定未被模型消费，随事件回传退回队列。
+    // 本 Query 上已推入 steer()、但尚未推进到新顶层 turn 代际的 messageUuid。Stop 退休 Query
+    // 时这些消息确定未被模型消费，随事件回传退回队列。
     let unconsumedSteeredMessageUuids: string[] = [];
-    let lastTopLevelApiMessageId: string | null = null;
     // RemoteQuery.close() is asynchronous. User Stop records the in-flight
     // close promise here so an immediate send/rewind can wait for the remote
     // session to become dead before creating its replacement Query.
@@ -6078,7 +6074,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       continuationCancellationGeneration = null;
       lastSteerTurnGeneration = null;
       unconsumedSteeredMessageUuids = [];
-      lastTopLevelApiMessageId = null;
       // Any successfully installed replacement Query isolates the cancelled
       // provider tail. This also covers rewind / invalid-resume rebuilds, so a
       // later send must not create a redundant intermediate Query.
@@ -6215,29 +6210,6 @@ export class ClaudeCodeAgent extends BaseAgent {
               (rawType === 'assistant' || rawType === 'stream_event')
             ) {
               resumedStartupQueries.delete(currentQ);
-              if (rawType === 'stream_event') {
-                const streamEvent = (rawMsg as {
-                  event?: { type?: unknown; message?: { id?: unknown } };
-                } | null)?.event;
-                if (streamEvent?.type === 'message_start') {
-                  const msgId =
-                    typeof streamEvent.message?.id === 'string' && streamEvent.message.id.length > 0
-                      ? streamEvent.message.id
-                      : null;
-                  if (msgId) lastTopLevelApiMessageId = msgId;
-                }
-              } else {
-                const rawAssistantMsgId = (rawMsg as { message?: { id?: unknown } } | null)?.message?.id;
-                const msgId =
-                  typeof rawAssistantMsgId === 'string' && rawAssistantMsgId.length > 0
-                    ? rawAssistantMsgId
-                    : null;
-                if (msgId) {
-                  if (msgId !== lastTopLevelApiMessageId) {
-                    lastTopLevelApiMessageId = msgId;
-                  }
-                }
-              }
             }
             const noTurnProgress =
               turnState.apiCalls === 0 &&
@@ -6278,7 +6250,6 @@ export class ClaudeCodeAgent extends BaseAgent {
             if (
               !turnInFlight &&
               !turnState.interruptRequested &&
-              !stopRetiringQueries.has(currentQ) &&
               queuedBridgeTurns === 0 &&
               (
                 ((rawType === 'assistant' || rawType === 'stream_event') &&
@@ -7820,10 +7791,6 @@ export class ClaudeCodeAgent extends BaseAgent {
           turnState.interruptRequested = false;
           return;
         }
-        const abortingQuery = q;
-        if (hasPendingSteeredInput) {
-          stopRetiringQueries.add(abortingQuery);
-        }
         const ABORT_INTERRUPT_TIMEOUT_MS = 5_000;
         try {
           await Promise.race([
@@ -7965,7 +7932,6 @@ export class ClaudeCodeAgent extends BaseAgent {
             // push 会失败并走 finishSendBeforeUserInput)。
             if (!sendInAcceptPhase) turnInFlight = false;
           } else {
-            stopRetiringQueries.delete(abortingQuery);
             // interrupt 真正抛错(非超时)，回收标记防误抑制(同 watchdog)。
             turnState.interruptRequested = false;
             if (!sendInAcceptPhase) turnInFlight = false;
