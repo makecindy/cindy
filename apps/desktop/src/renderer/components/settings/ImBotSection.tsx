@@ -175,6 +175,19 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
   };
   const wechatCompanion = useWechatListStatus().companionBotId;
 
+  // 在机器人页里解绑后回到这个平台的机器人列表(只认「连着 → 没了」这一下; 搜索直达还没连上的填写页不受影响)。
+  const configuredBefore = useRef<Partial<Record<PersonalApp, boolean>>>({});
+  useEffect(() => {
+    for (const app of Object.keys(personal) as PersonalApp[]) {
+      const was = configuredBefore.current[app];
+      const now = personal[app].configured;
+      configuredBefore.current[app] = now;
+      if (was && !now) {
+        setNav((current) => (current && current.app === app && current.page === 'personal' ? { ...current, page: null } : current));
+      }
+    }
+  });
+
   /** 官方渠道在这个账号 / 这次灰度里是否出现。 */
   const officialVisible = useCallback(
     (app: AppDef) => cindyGroupAvailable && !!app.official && official[app.official]?.visible === true,

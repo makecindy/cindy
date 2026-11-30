@@ -20,6 +20,7 @@ import imBotSearch from '../ImBotSection.settings-search';
 
 const authState = vi.hoisted(() => ({ mode: 'cloud' as 'signed-out' | 'local' | 'cloud' }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
+const telegramState = vi.hoisted(() => ({ configured: true }));
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: authState.mode, dataOwnerId: 'owner-1', user: null }),
@@ -54,7 +55,7 @@ vi.mock('../WecomBotSection', () => ({ WecomBotSettings: () => null, useWecomLis
 vi.mock('../DingTalkBotSection', () => ({ DingTalkBotSettings: () => null, useDingTalkListStatus: () => offStatus }));
 vi.mock('../TelegramBotSection', () => ({
   TelegramBotSettings: () => <div data-testid="personal-telegram" />,
-  useTelegramListStatus: () => ({ configured: true, tone: 'connected', labelKey: 'settings.telegramBot.status.connected' }),
+  useTelegramListStatus: () => ({ configured: telegramState.configured, tone: 'connected', labelKey: 'settings.telegramBot.status.connected' }),
 }));
 vi.mock('../DiscordBotSection', async () => {
   const { useImBotNav } = await import('../ImBotPageParts');
@@ -104,6 +105,7 @@ describe('ImBotSection', () => {
     });
     authState.mode = 'cloud';
     officialShows.length = 0;
+    telegramState.configured = true;
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   });
 
@@ -220,5 +222,22 @@ describe('ImBotSection', () => {
 
     await act(async () => {});
     expect(screen.getByRole('radio', { name: 'settings.feishuBot.services.lark' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  // 2026-12-01 实机验收发现: 在机器人页解绑后停在填写表单, 标题还是旧机器人名。解绑(连着 → 没了)要回到机器人列表。
+  it('returns to the bot list after the bot on the open page is unbound', () => {
+    const view = renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="telegram"]')!);
+    fireEvent.click(document.querySelector('[data-im-bot-row="personal"]')!);
+    expect(screen.getByTestId('personal-telegram')).toBeTruthy();
+
+    telegramState.configured = false;
+    view.rerender(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup={null} />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    expect(screen.queryByTestId('personal-telegram')).toBeNull();
+    expect(screen.getByText('settings.imBot.bots.emptyTitle')).toBeTruthy();
   });
 });
