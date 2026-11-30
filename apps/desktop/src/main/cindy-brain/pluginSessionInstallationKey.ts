@@ -138,6 +138,7 @@ export async function clearStalePluginPageActivityOnKeyChange(
     await cleaner(previous.archivedPluginId, previous.sourceKey);
     return true;
   }
+  if (!next.sourceKey) return false;
   if (previous.pluginId === next.pluginId && previous.sourceKey === next.sourceKey) return false;
   await cleaner(previous.pluginId, previous.sourceKey);
   return true;

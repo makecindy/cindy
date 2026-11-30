@@ -977,3 +977,150 @@ it('converges archived page activity to idle across post-commit ledger write fai
     await h.db.dispose();
   }
 });
+
+/*
+ * 测试价值（PR #12731 复审：已核实同源自定义 Git 原位更新在 afterCommitInLock 写账本失败时，不得误清未归档活页活动）
+ * - 生产入口与可观察结果：installOrUpdateMarketGhostPackageLocked + GhostManager.update +
+ *   resolvePluginSessionInstallationKey + clearStalePluginPageActivityOnKeyChange +
+ *   PLUGIN_SESSION_SOURCE_SQL + bindPluginSessionPage。
+ * - Bug／规则依据：PR #12731 复审（同源原位更新落盘后 afterCommitInLock 失败导致旧账本摘要与新包暂不一致、
+ *   绑定键返回 undefined；catch 兜底与空键比较此前把它误判为键变更，将仍在使用的 running/needs-interaction 清成 idle）。
+ * - 现有覆盖缺口：上方用例只覆盖 sourceChanged=true 的归档失败恢复，未覆盖同源原位更新的账本写入失败与补写恢复。
+ * - 最小失败输入：带有效 sourceIdBinding 的同源 v1 建页置为 running 与 needs-interaction，经真实市场入口原位更新 v2
+ *   并注入 afterCommitInLock 失败，再补写同源 v2 账本记录。
+ * - tier：unit（内存 SQLite inline worker + 临时目录真实 GhostManager／账本，无外网或子进程）。
+ */
+it('preserves running and needs-interaction task page activity when a verified same-source in-place update fails ledger write', async () => {
+  const h = await setupCustomGitPageHarness();
+  try {
+    const projectPage = async (sessionId: string) => {
+      const [row] = await h.db.drizzle
+        .select({ pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, sessionId));
+      return row?.pluginSessionJson ? JSON.parse(row.pluginSessionJson) as { instanceId: string; phase: string } : null;
+    };
+
+    // 1. Install verified custom Git repo A v1 and create running & needs-interaction pages.
+    const repoAUrl = 'https://repo-a.example.test/team/market.git';
+    const v1 = await h.installFromRepo({ version: '1.0.0', actualUrl: repoAUrl });
+    expect(v1.record.sourceIdBinding).toBeDefined();
+    const v1Key = registry.getKey!(v1.ghost)!;
+    const runningPage = await h.service.createPage(v1.instanceId, { requestKey: 'same-src-1', viewId: 'page', title: 'Same Source Running' });
+    await h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, phase: 'running' });
+    const waitingPage = await h.service.createPage(v1.instanceId, { requestKey: 'same-src-2', viewId: 'page', title: 'Same Source Waiting' });
+    await h.service.updatePage(v1.instanceId, { taskId: waitingPage.taskId, phase: 'needs-interaction' });
+
+    const pkgV2 = await writeTestCindyPackage(path.join(h.root, 'alpha-same-2.0.0.cindy'), {
+      schemaVersion: 2,
+      id: 'alpha',
+      name: 'Alpha',
+      version: '2.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      slots: ['tool'],
+      tools: [{ name: 'do_thing', description: 'do' }],
+    });
+    const inspectedV2 = await h.manager.inspect(pkgV2);
+    if ('rejection' in inspectedV2) throw new Error(inspectedV2.rejection.reason);
+
+    const buildMarketEntry = createGhostProductionCallbacks<{
+      installOrUpdateMarketGhostPackageLocked: (
+        cindyFilePath: string,
+        expected: Record<string, unknown>,
+      ) => Promise<InstalledGhost>;
+    }>({ functions: ['installOrUpdateMarketGhostPackageLocked'] });
+
+    const { installOrUpdateMarketGhostPackageLocked } = buildMarketEntry({
+      getGhostManager: () => h.manager,
+      blockedInstanceRegistryMarketError: () => null,
+      throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+      throwInstallError: (rejection: { reason: string }) => { throw new Error(rejection.reason); },
+      ghostManifestDigest: () => 'digest',
+      rejectReservedPublisherSlug: () => {},
+      requireGhostAvailableForActiveSession: () => {},
+      hasDeliveryNamespace: (value: { namespace?: string | null }) => value.namespace !== undefined,
+      createPluginLogicalIdentity: (namespace: string | null, ghostId: string) => ({ namespace, ghostId }),
+      findInstalledGhostByIdentity: (list: InstalledGhost[], identity: { namespace: string | null; ghostId: string }) =>
+        list.find((item) => item.manifest.id === identity.ghostId && (item.namespace ?? null) === identity.namespace),
+      organizationMarketPlacementError: () => null,
+      rejectUnauthorizedTokenBroker: () => {},
+      captureGhostMutationOwner: () => ({ owner: 'u1' }),
+      beginGhostMutation: () => () => {},
+      isSameGhostMutationOwner: () => true,
+      assertGhostRelocationIdle: () => {},
+      getGhostBrowserExtensionSlot: () => ({ prepareUpdate: async () => () => {} }),
+      getGhostRuntime: () => ({ stop: () => {}, resetFuse: () => {} }),
+      pluginDeviceSync: { beginMutation: () => () => {} },
+      stopGhostNodeRuntimeForUpdate: async () => {},
+      stopPluginAppInstance: async () => {},
+      getGhostAgentSlot: () => ({ clearGhost: () => {} }),
+      getGhostErrandSlot: () => ({ clearGhost: () => {} }),
+      getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
+      withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
+      ghostSourceStateArchiveId: () => { throw new Error('unexpected archive on same-source update'); },
+      getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
+      pluginPageActivityCleaner: (pluginId: string, sourceKey: string) => h.service.clearPageActivity(pluginId, sourceKey),
+      spawnIfResident: () => {},
+      bindPluginUsage: async () => {},
+      broadcastGhostsChanged: () => {},
+      log: { warn: () => {}, info: () => {}, error: () => {} },
+    });
+
+    const consent = await obtainGhostInstallConsent(
+      { mode: 'prompt', initiator: 'user', origin: 'custom-market', force: true, prompt: async () => true },
+      v1.ghost,
+      inspectedV2.manifest,
+      inspectedV2.packageSha256,
+    );
+
+    // 2. Same-source in-place update commits package v2 on disk, then ledger write fails in afterCommitInLock.
+    await expect(installOrUpdateMarketGhostPackageLocked(pkgV2, {
+      ghostId: 'alpha',
+      version: '2.0.0',
+      namespace: null,
+      sourceChanged: false,
+      expectedInstalledApproval: ghostInstallApprovalToken(v1.ghost.approval),
+      consent,
+      afterCommitInLock: async () => { throw new Error('transient ledger write failure'); },
+    })).rejects.toThrow('transient ledger write failure');
+
+    // While ledger still has v1's digest, current binding key is temporarily undefined,
+    // and direct helper calls must not clear live unarchived pages either.
+    const ghostV2 = h.manager.findInstalledInstance(v1.instanceId)!;
+    expect(registry.getKey!(ghostV2)).toBeUndefined();
+    expect(await clearStalePluginPageActivityOnKeyChange(
+      { pluginId: v1.instanceId, sourceKey: v1Key },
+      { pluginId: v1.instanceId, sourceKey: undefined },
+      (pluginId, sourceKey) => h.service.clearPageActivity(pluginId, sourceKey),
+    )).toBe(false);
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'running' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'needs-interaction' });
+
+    // 3. After backfilling the same-source v2 ledger record, binding key matches v1, old pages reopen, and both phases stay intact.
+    const snapV2 = readInstalledGhostManifestSnapshot(ghostV2.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+    if (!snapV2.ok) throw new Error('unreadable v2 manifest');
+    h.ledger.upsertInstallation({
+      ...v1.record,
+      releaseId: 'custom:team:alpha:2.0.0',
+      version: '2.0.0',
+      rawManifestSha256: snapV2.snapshot.rawManifestSha256,
+      sourceIdBinding: {
+        ...v1.record.sourceIdBinding!,
+        rawManifestSha256: snapV2.snapshot.rawManifestSha256,
+      },
+    });
+    expect(registry.getKey!(ghostV2)).toBe(v1Key);
+    expect((await h.openPage(runningPage.taskId)).projectContext?.({})).toMatchObject({
+      context: { sessionId: runningPage.taskId, task: { title: 'Same Source Running', status: 'active' } },
+    });
+    expect((await h.openPage(waitingPage.taskId)).projectContext?.({})).toMatchObject({
+      context: { sessionId: waitingPage.taskId, task: { title: 'Same Source Waiting', status: 'active' } },
+    });
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'running' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'needs-interaction' });
+  } finally {
+    clearCurrentDbClient();
+    await h.db.dispose();
+  }
+});
