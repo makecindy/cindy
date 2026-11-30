@@ -96,7 +96,7 @@ export default function CustomUrlSchemesScreen() {
                 if (errorText) setErrorText(null);
               }}
               placeholder={t('settings.customUrlSchemes.placeholder')}
-              placeholderTextColor={colors.textSecondary}
+              placeholderTextColor={colors.textPlaceholder}
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="done"

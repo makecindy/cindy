@@ -11,8 +11,8 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     removeItem: vi.fn().mockResolvedValue(undefined),
   },
 }));
-vi.mock('@/i18n', () => ({
-  i18n: {
+vi.mock('i18next', () => ({
+  default: {
     t: (key: string, params?: Record<string, string>) =>
       params ? `${key}:${JSON.stringify(params)}` : key,
   },
