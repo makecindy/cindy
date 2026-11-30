@@ -363,12 +363,14 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
       account: (typeof accounts)[number]['account'],
       fallback?: string | null,
     ) => (account.apiKey ? t('settings.providers.custom.fields.apiKey') : account.plan || fallback || undefined);
+    const hasUsageContent = (usage: ReturnType<typeof formatUsage>) =>
+      Boolean(usage && (usage.windows.length > 0 || (usage.details?.length ?? 0) > 0));
 
     if (accounts.length === 1) {
       const [{ account }] = accounts;
       const usage = formatUsage(account.usage);
       const plan = formatPlan(account, usage?.planLabel);
-      if (usage?.windows.length) {
+      if (usage && hasUsageContent(usage)) {
         return (
           <div
             data-testid="provider-usage-module"
@@ -446,11 +448,11 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
               const accountName =
                 account.identity || t('providerGroup.member.accountFallback', { index: number });
               const usage = formatUsage(account.usage);
-              const hasWindows = Boolean(usage?.windows.length);
+              const hasUsage = hasUsageContent(usage);
               const plan = formatPlan(account, usage?.planLabel);
               const status =
                 account.status === 'ready'
-                  ? hasWindows
+                  ? hasUsage
                     ? null
                     : t('quotaCard.noWindows')
                   : t(
@@ -462,7 +464,7 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
                   data-testid="own-remote-provider-account"
                   className={cn(
                     'col-span-full grid grid-cols-subgrid [&>*]:col-span-full',
-                    !hasWindows && 'pb-2',
+                    !hasUsage && 'pb-2',
                   )}
                 >
                   {index > 0 && (
@@ -496,7 +498,7 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
                       </Badge>
                     )}
                   </div>
-                  {hasWindows && usage && (
+                  {hasUsage && usage && (
                     <QuotaHoverCard variant="embedded" hideIdentity account={usage} nowMs={nowMs} />
                   )}
                 </div>

@@ -849,6 +849,38 @@ describe('plugin engines my other computers open for remote use', () => {
     );
     expect(await screen.findByText('Fallback weekly')).toBeTruthy();
     expect(usageCalls()).toEqual([['legacy-mac', 'maker:get-plugin-engine-usage', ['agy:antigravity']]]);
+    cleanup();
+
+    // Balance-only account (empty windows, non-empty details) still renders its usage card.
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:subscription-accounts') {
+        return {
+          providerId: 'acp-plugin:agy:antigravity',
+          configured: true,
+          strategy: 'least',
+          accounts: [
+            {
+              id: 'default', paused: false, limit: 4, weight: 1, directory: '', status: 'ready', running: 0,
+              identity: 'balance@example.com',
+              usage: { plugin: { updatedAt: now, windows: [], balances: [{ currency: 'USD', amount: '12.5' }] } },
+            },
+          ],
+        };
+      }
+      return undefined;
+    });
+    render(
+      <OwnRemotePluginEngineDetail
+        entry={{
+          key: 'remote-engine:balance-mac\nacp-plugin:agy:antigravity',
+          deviceId: 'balance-mac',
+          deviceName: 'Balance Mac',
+          engine: multiEngine as unknown as OwnRemotePluginEngine['engine'],
+        }}
+      />,
+    );
+    const balanceModule = await screen.findByTestId('provider-usage-module');
+    expect(balanceModule.textContent).toContain('12.50');
   });
 
   it('reads only a computer that comes online while the page stays open', async () => {
