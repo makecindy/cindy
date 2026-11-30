@@ -551,16 +551,26 @@ it('runs local dictation ASR as a passive non-fatal subtitle sidecar on openai-r
       event: { type: 'draft', text: '那 Anthropic' },
     }),
   );
-  pushSegment({ id: 'seg-1', text: '那 Anthropic 股票现在多少钱？', final: true });
-  // VoiceConversationInput settles finalized segments after the 1.25s silence window.
-  await vi.waitFor(
-    () =>
-      expect(sidecarUserTurn).toHaveBeenCalledWith(
-        expect.any(String),
-        '那 Anthropic 股票现在多少钱？',
-      ),
-    { timeout: 3_000 },
-  );
+  // Reproduce a missed final subtitle like the Linux shard 5 failure: the timer
+  // fires 1ms before the wall-clock deadline with no more audio or ASR events.
+  // Keep the real service/input path and drive just the settlement clock.
+  vi.useFakeTimers();
+  const timerNow = Date.now;
+  const wallClock = vi.spyOn(Date, 'now');
+  try {
+    pushSegment({ id: 'seg-1', text: '那 Anthropic 股票现在多少钱？', final: true });
+    wallClock.mockImplementation(() => timerNow() - 1);
+    await vi.advanceTimersByTimeAsync(1_250);
+    expect(sidecarUserTurn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sidecarUserTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      '那 Anthropic 股票现在多少钱？',
+    );
+  } finally {
+    wallClock.mockRestore();
+    vi.useRealTimers();
+  }
   expect(emit).toHaveBeenCalledWith(
     1,
     expect.objectContaining({
