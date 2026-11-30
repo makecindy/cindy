@@ -1965,6 +1965,269 @@ describe('switch home from any computer', () => {
     },
   );
 
+  // #11999 review (zqchris 2026-11-30 #pullrequestreview-6106407446, P1), integration tier:
+  // Attempt 1's hand-over is still flushing on A when B times out and reads home = A. A retry
+  // (with either identical or modified text) then fails on A with TARGET_UNAVAILABLE before
+  // Attempt 1 finishes. Attempt 2's pre-commit refusal must NOT delete Attempt 1's saved
+  // correction; when Attempt 1 subsequently commits ownership to B, B must restore using it.
+  it.each(['same-edit', 'modified-edit'] as const)(
+    'preserves Attempt 1 saved profileCorrection when a %s retry is rejected with TARGET_UNAVAILABLE before Attempt 1 commits',
+    async retryKind => {
+      const oversized = { ...MIA, soul: 'x'.repeat(12001) };
+      const sharedActor: CompanionRuntimeActor = { id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: 'laptop' };
+      const prefs = new Map<string, { revision: number; value: unknown }>([
+        ['companion.profile.v1', { revision: 1, value: oversized }],
+      ]);
+      const aActor: CompanionRuntimeActor = { ...sharedActor };
+      const bActor: CompanionRuntimeActor = { ...sharedActor };
+
+      const sharedHandler = (actorRef: () => CompanionRuntimeActor): ApiHandler => (route, method, data) => {
+        if (route === '/actors') return [{ ...sharedActor }];
+        if (route === '/actors/actor-1' && method === 'PATCH') {
+          const body = data as { homeDeviceId?: string | null; expectedHomeDeviceId?: string | null };
+          if (body.expectedHomeDeviceId !== undefined && sharedActor.homeDeviceId !== body.expectedHomeDeviceId) {
+            throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: sharedActor.homeDeviceId });
+          }
+          if (body.homeDeviceId !== undefined) sharedActor.homeDeviceId = body.homeDeviceId;
+          actorRef().homeDeviceId = sharedActor.homeDeviceId;
+          return { actor: { ...sharedActor } };
+        }
+        if (route === '/preferences') {
+          if (method === 'POST') {
+            const body = data as { key: string; value: unknown };
+            const nextRev = (prefs.get(body.key)?.revision ?? 0) + 1;
+            prefs.set(body.key, { revision: nextRev, value: body.value });
+            return { revision: nextRev };
+          }
+          return [...prefs.entries()].map(([key, entry]) => ({ key, revision: entry.revision, value: entry.value }));
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        return {};
+      };
+
+      const aApi = fakeApi(sharedHandler(() => aActor));
+      const bApi = fakeApi(sharedHandler(() => bActor));
+      const aState = memoryState();
+      const bState = memoryState();
+      const bLocal = fakeLocal();
+      const backup = vi.fn(async () => undefined);
+      bLocal.host.backupProfileSource = backup;
+      const aHandlers = new Map<string, (...args: unknown[]) => unknown>();
+
+      let aCanSeeB = true;
+      let flushEntered!: () => void;
+      let releaseFlush!: () => void;
+      const flushStarted = new Promise<void>(resolve => { flushEntered = resolve; });
+      const flushGate = new Promise<void>(resolve => { releaseFlush = resolve; });
+      let firstFlushRead = true;
+
+      const runtimeA = startCompanionCloud({
+        api: aApi.api, endpoint: 'https://chat.example', humanActorId: 'human', selfDeviceId: 'laptop', current: () => true,
+        bots: () => (aState.state.isDemoted('bot_mia') ? [] : [{ botId: 'bot_mia', actorId: 'actor-1', name: 'Mia' }]),
+        actors: () => [aActor],
+        host: {
+          homes: createCompanionHomeRegistry(),
+          openState: () => aState.state,
+          rowsAfter: async () => [],
+          latestRows: async () => [],
+          readValues: async () => {
+            if (firstFlushRead) {
+              firstFlushRead = false;
+              flushEntered();
+              await flushGate;
+            }
+            return [{ key: 'companion.profile.v1', value: oversized }];
+          },
+          canonicalSession: async () => 'sess-a',
+          deliverToCanonical: async () => ({ ok: true as const }),
+          listDevices: async () => (aCanSeeB ? [device('desk', { name: 'Desk' })] : []),
+          receiveCompanionVersion: async () => (aCanSeeB ? COMPANION_CLOUD_VERSION : 0),
+        },
+        initialKick: false,
+      });
+      registerCompanionCloudControl(
+        { handle: (channel, fn) => { aHandlers.set(channel, fn); } },
+        { caps: () => ({ companionCloud: COMPANION_CLOUD_VERSION }), control: () => runtimeA },
+      );
+
+      let attempt = 0;
+      let attempt1OnA: Promise<unknown> | undefined;
+      const runtimeB = startCompanionCloud({
+        api: bApi.api, endpoint: 'https://chat.example', humanActorId: 'human', selfDeviceId: 'desk', current: () => true,
+        bots: () => [],
+        actors: () => [bActor],
+        host: {
+          homes: createCompanionHomeRegistry(),
+          openState: () => bState.state,
+          rowsAfter: async () => [],
+          latestRows: async () => [],
+          readValues: async () => [],
+          canonicalSession: async () => null,
+          deliverToCanonical: async () => ({ ok: true as const }),
+          readDeviceDirectory: async () => ({
+            stale: false,
+            devices: [device('laptop', { name: 'Laptop', online: true }), device('desk', { isSelf: true, name: 'Desk' })],
+          }),
+          homeLink: {
+            version: async () => COMPANION_CLOUD_VERSION,
+            homeStatus: async () => ({ kind: 'answered', version: COMPANION_CLOUD_VERSION }),
+            targets: async () => [{ deviceId: 'desk', name: 'Desk', online: true }],
+            handOver: async (_home, botId, target, options) => {
+              attempt += 1;
+              const call = Promise.resolve(aHandlers.get(COMPANION_CLOUD_HAND_OVER_CHANNEL)!(undefined, botId, target, options));
+              if (attempt === 1) {
+                attempt1OnA = call;
+                await flushStarted;
+                // B's device-link invoke times out while A is still flushing Attempt 1.
+                throw new Error('INVOKE_TIMEOUT');
+              }
+              return parseCompanionCloudRemoteActionResult(await call) as CompanionCloudActionResult;
+            },
+          },
+          materializer: bLocal.host,
+        },
+        initialKick: false,
+      });
+
+      try {
+        const opened = await runtimeB.repairProfile('bot_mia', { action: 'read' });
+        if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+        // Attempt 1 times out while A is still flushing; B reads home = A and keeps 'first edit'.
+        const firstSave = await runtimeB.repairProfile('bot_mia', {
+          action: 'save',
+          token: opened.draft.token,
+          values: { identitySource: 'first edit' },
+        });
+        expect(firstSave.ok).toBe(false);
+        expect(bState.state.bot('bot_mia')?.profileCorrection).toMatchObject({
+          homeDeviceId: 'desk',
+          fromHomeDeviceId: 'laptop',
+          values: { identitySource: 'first edit' },
+        });
+
+        // Attempt 2 runs while A temporarily cannot reach B -> A immediately rejects TARGET_UNAVAILABLE.
+        aCanSeeB = false;
+        const secondSave = await runtimeB.repairProfile('bot_mia', {
+          action: 'save',
+          token: opened.draft.token,
+          values: { identitySource: retryKind === 'same-edit' ? 'first edit' : 'second edit' },
+        });
+        expect(secondSave).toEqual({ ok: false, code: 'TARGET_UNAVAILABLE' });
+        // Attempt 2's refusal must NOT delete Attempt 1's still-in-flight correction.
+        expect(bState.state.bot('bot_mia')?.profileCorrection).toMatchObject({
+          homeDeviceId: 'desk',
+          fromHomeDeviceId: 'laptop',
+          values: { identitySource: 'first edit' },
+        });
+
+        // Release Attempt 1's flush on A: A validates Attempt 1 and commits ownership to desk.
+        releaseFlush();
+        expect(parseCompanionCloudRemoteActionResult(await attempt1OnA)).toEqual({ ok: true });
+        expect(sharedActor.homeDeviceId).toBe('desk');
+
+        // B observes ownership = desk and restores Mia using Attempt 1's preserved correction.
+        bActor.homeDeviceId = 'desk';
+        await runtimeB.reconcile([]);
+        await vi.waitFor(() => expect(bLocal.host.createProfile).toHaveBeenCalledWith(
+          expect.objectContaining({ identitySource: 'first edit' }),
+          expect.anything(),
+        ));
+        expect(backup).toHaveBeenCalledOnce();
+      } finally {
+        releaseFlush();
+        runtimeA.dispose();
+        runtimeB.dispose();
+      }
+    },
+  );
+
+  // #11999 review (zqchris 2026-11-30 #pullrequestreview-6106407446, P2), unit tier:
+  // repairProfile must hold its per-bot repairing lock while awaiting /actors to reconcile an
+  // unknown hand-over outcome (both thrown timeout and structured OFFLINE), rejecting concurrent
+  // saves with BUSY and still releasing the lock right before refreshForeground once arrival confirms.
+  it.each(['thrown-timeout', 'structured-offline'] as const)(
+    'holds the repairing lock while awaiting /actors on unknown hand-over outcome (%s) and schedules arrival on confirm',
+    async outcomeKind => {
+      const oversized = { ...MIA, soul: 'x'.repeat(12001) };
+      let actorsEntered!: () => void;
+      let releaseActors!: (actors: CompanionRuntimeActor[]) => void;
+      const actorsStarted = new Promise<void>(resolve => { actorsEntered = resolve; });
+      const actorsGate = new Promise<CompanionRuntimeActor[]>(resolve => { releaseActors = resolve; });
+      let suspendActors = false;
+      let actorsSuspended = false;
+      let refreshTriggeredAuto = false;
+
+      const homeLink = {
+        ...link(COMPANION_CLOUD_VERSION),
+        homeStatus: vi.fn(async (): Promise<CompanionHomeAnswer> => ({ kind: 'answered', version: COMPANION_CLOUD_VERSION })),
+        targets: vi.fn(async () => [{ deviceId: 'desk', name: 'Desk', online: true }]),
+        handOver: vi.fn(async (): Promise<CompanionCloudActionResult> => {
+          suspendActors = true;
+          if (outcomeKind === 'thrown-timeout') throw new Error('INVOKE_TIMEOUT');
+          return { ok: false, code: 'OFFLINE' };
+        }),
+      };
+
+      const t = setup({
+        home: 'laptop',
+        devices: [device('laptop', { name: 'Laptop' }), device('desk', { isSelf: true, name: 'Desk' })],
+        homeLink,
+        readActors: async () => {
+          if (suspendActors && !actorsSuspended) {
+            actorsSuspended = true;
+            actorsEntered();
+            return actorsGate;
+          }
+          return t.actors.map(actor => ({ ...actor }));
+        },
+        refreshForeground: async () => {
+          // Simulates desktop register.ts refreshing and reconciling immediately upon confirmation:
+          // must not be blocked by the repairing lock once /actors confirmed home = desk.
+          t.runtime.reconcile([]);
+          refreshTriggeredAuto = true;
+        },
+        handler: (route) => {
+          if (route === '/preferences') return [{ key: 'companion.profile.v1', revision: 1, value: oversized }];
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      t.host.materializer!.backupProfileSource = vi.fn(async () => undefined);
+      const opened = await t.runtime.repairProfile('bot_mia', { action: 'read' });
+      if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+      const firstSave = t.runtime.repairProfile('bot_mia', {
+        action: 'save',
+        token: opened.draft.token,
+        values: { identitySource: 'trimmed on B' },
+      });
+      await actorsStarted;
+
+      // While firstSave is awaiting /actors, a concurrent save MUST be rejected with BUSY
+      // and must not invoke handOver a second time or disturb the persisted correction.
+      const concurrentSave = await t.runtime.repairProfile('bot_mia', {
+        action: 'save',
+        token: opened.draft.token,
+        values: { identitySource: 'concurrent edit' },
+      });
+      expect(concurrentSave).toEqual({ ok: false, code: 'BUSY' });
+      expect(homeLink.handOver).toHaveBeenCalledTimes(1);
+
+      // Resolving /actors with home = desk confirms arrival, releases the lock before refreshForeground,
+      // and triggers automatic materialization immediately.
+      releaseActors([{ ...t.actors[0]!, homeDeviceId: 'desk' }]);
+      expect(await firstSave).toEqual({ ok: true, handedOver: true });
+      expect(refreshTriggeredAuto).toBe(true);
+      await vi.waitFor(() => expect(t.local.host.createProfile).toHaveBeenCalledWith(
+        expect.objectContaining({ identitySource: 'trimmed on B' }),
+        expect.anything(),
+      ));
+    },
+  );
+
   // #11999 review (zqchris, P1), unit tier: when A cannot be confirmed on remote profile repair
   // save, keep the repair draft alive, write no ownership PATCH, and require bound force confirmation.
   it('holds remote profile repair save when A is unconfirmed and only takes over with bound force', async () => {

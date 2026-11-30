@@ -730,7 +730,7 @@ export function startCompanionCloud(input: {
   const identityConflicts = new Map<string, { actorId: string; conflictingBotId: string }>();
   const profileFailures = new Map<string, { actorId: string; failure: BotProfileSourceFailure }>();
   const repairDrafts = new Map<string, { token: string; actorId: string; home: string | null; version: string }>();
-  const repairing = new Set<string>();
+  const repairing = new Map<string, symbol>();
   function recordProfileFailure(actor: CompanionRuntimeActor, actorId: string, error: unknown): boolean {
     if (!(error instanceof BotProfileSourceTooLong)) return false;
     if (!live() || actorOf(actor.externalId)?.id !== actorId || actor.homeDeviceId !== input.selfDeviceId || !state.isDemoted(actor.externalId)) return true;
@@ -1342,7 +1342,11 @@ export function startCompanionCloud(input: {
       // Recheck after the asynchronous busy probe so simultaneous saves cannot both enter.
       if (repairing.has(botId) || autoPending.has(botId) || materializing.has(botId)) return { ok: false, code: 'BUSY' };
       // Reads also own this guard: an older pending read must not release a newer save's guard.
-      repairing.add(botId);
+      const repairLock = Symbol('repair');
+      repairing.set(botId, repairLock);
+      const releaseRepairLock = () => {
+        if (repairing.get(botId) === repairLock) repairing.delete(botId);
+      };
       try {
         fence.assertCurrent();
         if (request?.action === 'read') {
@@ -1420,6 +1424,18 @@ export function startCompanionCloud(input: {
             version: correction.version,
             values: acceptedValues,
           };
+          // Snapshot any prior unresolved correction for this actor/home/version before overwriting,
+          // so a definitive pre-commit refusal on a retry rolls back to the prior still-in-flight
+          // hand-over's correction instead of deleting it (#11999 review).
+          const existingEntry = state.bot(botId);
+          const existingCorrection = existingEntry?.actorId === currentActor.id ? existingEntry.profileCorrection : undefined;
+          const priorCorrection = existingCorrection
+            && !existingCorrection.restored
+            && existingCorrection.homeDeviceId === input.selfDeviceId
+            && existingCorrection.fromHomeDeviceId === (choices.homeDeviceId ?? undefined)
+            && existingCorrection.version === accepted.version
+            ? { ...existingCorrection, values: { ...existingCorrection.values } }
+            : undefined;
           // Persist before asking the remote home to hand over so a lost reply or an intervening stale
           // reconcile never drops the owner-approved correction once ownership commits (#11999 review).
           state.update(botId, currentActor.id, entry => {
@@ -1436,9 +1452,20 @@ export function startCompanionCloud(input: {
               const current = entry.profileCorrection;
               if (current && !current.restored && current.homeDeviceId === input.selfDeviceId
                 && current.fromHomeDeviceId === (choices.homeDeviceId ?? undefined)
+                && current.version === accepted.version) {
+                delete entry.profileCorrection;
+              }
+            });
+          };
+          const rollbackAttemptCorrection = () => {
+            state.update(botId, currentActor.id, entry => {
+              const current = entry.profileCorrection;
+              if (current && !current.restored && current.homeDeviceId === input.selfDeviceId
+                && current.fromHomeDeviceId === (choices.homeDeviceId ?? undefined)
                 && current.version === accepted.version
                 && canonicalJson(current.values) === canonicalJson(accepted.values)) {
-                delete entry.profileCorrection;
+                if (priorCorrection) entry.profileCorrection = priorCorrection;
+                else delete entry.profileCorrection;
               }
             });
           };
@@ -1452,7 +1479,7 @@ export function startCompanionCloud(input: {
             if (fresh && !fresh.disabled && fresh.homeDeviceId === input.selfDeviceId) {
               currentActor.homeDeviceId = input.selfDeviceId;
               repairDrafts.delete(botId);
-              repairing.delete(botId);
+              releaseRepairLock();
               await refreshForeground?.().catch(() => undefined);
               publish();
               return { ok: true, handedOver: true };
@@ -1479,7 +1506,7 @@ export function startCompanionCloud(input: {
               profileCorrection: { version: correction.version, values: acceptedValues },
             });
           } catch (error) {
-            return reconcileUnknownHandOverOutcome(homeActionFailure('switchHome', botId, error, { fallback: 'OFFLINE' }));
+            return await reconcileUnknownHandOverOutcome(homeActionFailure('switchHome', botId, error, { fallback: 'OFFLINE' }));
           }
           if (!handOverResult.ok) {
             const definitivePreCommitRefusal =
@@ -1499,10 +1526,14 @@ export function startCompanionCloud(input: {
               // committed with a lost response. Check authoritative ownership and keep the bound
               // correction whenever the commit outcome remains unknown (#11999 review).
               homeActionFailure('switchHome', botId, new Error(handOverResult.code));
-              return reconcileUnknownHandOverOutcome(handOverResult);
+              return await reconcileUnknownHandOverOutcome(handOverResult);
             }
-            clearPendingCorrection();
-            if (handOverResult.profileRepairError === 'changed') repairDrafts.delete(botId);
+            if (handOverResult.profileRepairError === 'changed') {
+              clearPendingCorrection();
+              repairDrafts.delete(botId);
+            } else {
+              rollbackAttemptCorrection();
+            }
             homeActionFailure('switchHome', botId, new Error(handOverResult.code));
             publish();
             if (handOverResult.profileFailure) {
@@ -1520,7 +1551,7 @@ export function startCompanionCloud(input: {
           }
           repairDrafts.delete(botId);
           // Clear the repair guard before refreshForeground so reconcile can schedule arrival immediately.
-          repairing.delete(botId);
+          releaseRepairLock();
           await refreshForeground?.().catch(() => undefined);
           publish();
           return { ok: true, handedOver: true };
@@ -1533,7 +1564,7 @@ export function startCompanionCloud(input: {
         if (result.ok) repairDrafts.delete(botId);
         return result;
       } catch (error) { return actionFailure(error); }
-      finally { repairing.delete(botId); }
+      finally { releaseRepairLock(); }
     },
 
     async takeOver(botId, optionsOrCorrection) {
