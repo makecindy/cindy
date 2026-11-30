@@ -13446,6 +13446,14 @@
       "projectUnavailableItem": "Mover a “{{device}}” · funciones de proyecto limitadas",
       "projectUnavailableMeta": "Funciones de proyecto limitadas",
       "projectUnavailableNote": "El historial del chat se sigue sincronizando. Las reglas y automatizaciones del proyecto no se aplican en “{{device}}”.",
+      "projectDesktopNotificationUnavailable": "Las automatizaciones del proyecto se ejecutan con normalidad. La nube no envía notificaciones de escritorio. Al volver a un equipo de escritorio se aplicarán los ajustes originales.",
+      "projectSchedules": {
+        "title": "Automatizaciones del proyecto",
+        "skipped": "Programaciones no disponibles en este dispositivo ({{count}})",
+        "configuration": "No se pudieron leer los ajustes o incluyen funciones que no están disponibles en este dispositivo.",
+        "empty": "No hay programaciones del proyecto disponibles en este dispositivo.",
+        "more": "Se muestran las primeras 20 programaciones."
+      },
       "targetOutdatedItem": "Mover a “{{device}}” · versión anterior de Cindy",
       "targetOutdatedMeta": "Versión anterior de Cindy",
       "olderTargetNote": "El historial del chat se sigue sincronizando. Las reglas y automatizaciones del proyecto se aplicarán cuando actualices Cindy en “{{device}}”.",

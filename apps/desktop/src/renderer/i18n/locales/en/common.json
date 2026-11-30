@@ -13336,6 +13336,14 @@
       "projectUnavailableItem": "Move to “{{device}}” · limited project support",
       "projectUnavailableMeta": "Limited project support",
       "projectUnavailableNote": "Chat history still syncs. Project rules and automations don’t apply on “{{device}}”.",
+      "projectDesktopNotificationUnavailable": "Project automations run as usual. The cloud cannot send desktop notifications. Your notification settings apply again when you move back to a desktop.",
+      "projectSchedules": {
+        "title": "Project automations",
+        "skipped": "Schedules unavailable on this device ({{count}})",
+        "configuration": "The settings could not be read or use features unavailable on this device.",
+        "empty": "No project schedules are available on this device.",
+        "more": "Showing the first 20 schedules."
+      },
       "targetOutdatedItem": "Move to “{{device}}” · older version of Cindy",
       "targetOutdatedMeta": "Older version of Cindy",
       "olderTargetNote": "Chat history still syncs. Project rules and automations apply after you update Cindy on “{{device}}”.",

@@ -134,6 +134,22 @@ export function startHostCompanionRuntime(ports: {
     return { ...home, assertCurrent };
   }
 
+  async function captureScheduleHome(botId: string) {
+    try {
+      const home = await captureHome(botId);
+      if (home) return home;
+      if (!current() || identityBlocked || !registry?.isFresh() || !registry.enabled) return null;
+      registry.assertCurrent();
+      const actor = registry.registeredActors.find(candidate =>
+        candidate.kind === 'bot' && !candidate.disabled && candidate.externalId === botId);
+      return actor?.homeDeviceId && actor.homeDeviceId !== ports.selfDeviceId ? 'elsewhere' as const : null;
+    } catch {
+      // Registry/verification errors have already passed through the shared
+      // request gate. Leave the schedule pending without authorizing a send.
+      return null;
+    }
+  }
+
   async function captureWorkHome(botId: string) {
     // A failed recheck pauses the original lease. A fresh snapshot that excludes
     // this home (or a revoked owner) is a distinct, definitive outcome.
@@ -438,7 +454,14 @@ export function startHostCompanionRuntime(ports: {
   };
 
   return {
-    captureHome, canRun, hasClaimedInput: work.busy,
+    captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    projectAutomationRestoreIssues(botId: string) {
+      const actor = registry?.actors.get(botId);
+      const state = runtime?.state.bot(botId);
+      if (!actor || !current() || identityBlocked || !registryFresh() ||
+          !runtime?.installConfirmed(botId) || runtime.isShadowed(botId)) return;
+      return state?.actorId === actor.id ? state.automationRestoreIssues ?? {} : {};
+    },
     assertActionAccess,
     control(assertAccess: () => void): CompanionCloudControl | null {
       const active = runtime;

@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
   COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
+  REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 import { createHostDeviceLink } from '../src/device-link.ts';
 import { createHostService } from '../src/service.mjs';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
@@ -118,10 +118,15 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const roomId = 'fixture-room', sent = [], settlements = [], failures = [], imported = new Map();
   const mirrorWrites = [];
   const automation = { id: 'fixture-daily', name: 'Fixture daily', cronExpr: '0 9 * * *',
-    prompt: 'Document a fixture', preRunHook: { command: 'exit 2' } };
+    prompt: 'Document a fixture', preRunHook: { command: 'exit 2' },
+    notify: { desktop: true, feishu: false, wecomGroup: false } };
   preferences.set('companion.automation.v1:fixture-daily', {
     key: 'companion.automation.v1:fixture-daily', value: { config: automation, paused: true, originDeviceId: 'node-fixture' }, revision: 1,
   });
+  const unavailableKey = 'companion.automation.v1:remote-route';
+  const unavailable = { config: { ...automation, id: 'remote-route', name: 'Unsupported route',
+    agentDeviceId: 'other-device', model: 'fixture-model' }, paused: false };
+  preferences.set(unavailableKey, { key: unavailableKey, value: unavailable, revision: 1 });
   preferences.set('companion.project-rules.v1', {
     key: 'companion.project-rules.v1', value: { content: 'Project fixture rules\n' }, revision: 1,
   });
@@ -281,7 +286,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const scheduler = createHostScheduler({
     teammateProjects: {
       readModelChain: config => assembly.local().readEffectiveBotModelChain(config),
-      captureHome: async id => (await assembly?.runtime()?.captureHome(id))?.assertCurrent ?? null,
+      captureHome: async id => (await assembly?.runtime()?.captureScheduleHome(id)) ?? null,
     },
     profileHold: () => input.profileHoldReason(),
     schedulerQueue: () => input.schedulerQueue(),
@@ -298,6 +303,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const enqueueMobile = (id, item, options) => createUserInputEnqueue({ getOwner: getCurrentDbClientSnapshot,
     enqueue: createHostCompanionUserInput({ readSession, runtime: () => assembly?.runtime() ?? null, enqueue: input.enqueue }) })(id, item, options);
   const entry = createHostCompanionEntry({ request, selfDeviceId: () => 'node-fixture',
+    projectAutomationRestoreIssues: id => assembly?.runtime()?.projectAutomationRestoreIssues(id),
     profileHoldGeneration: () => input.profileHoldGeneration(),
     profileHeld: () => input.isHeldForDesktop(), now: () => homeClock + Date.now() });
   const linkUrl = endpoint.replace('http:', 'ws:') + '/api/device-link/ws';
@@ -477,6 +483,21 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const [plan] = (await engine.list()).filter(row => row.projectConfigId === automation.id);
   assert.equal(plan?.workingDir, projectDir, 'restores the v4 schedule in the buddy workspace');
   assert.equal(plan?.status, 'paused', 'restores the v4 project schedule pause state');
+  assert.equal(plan.notify.desktop, false, 'desktop notification capability only changes the Host execution row');
+  assert.equal((await engine.list()).some(row => row.projectConfigId === unavailable.config.id), false);
+  // P3-3 / integration: a real take-over rejects a remote model route but keeps the
+  // source definition. Read the resulting reason and Host limitation through the
+  // same authenticated resource detail call as Desktop buddy settings.
+  const settings = await invoke(REMOTE_RESOURCE_GET_CHANNEL, [{
+    ref: { collectionId: 'teammates', kind: 'bot', id: actor.externalId },
+    client: { protocolVersion: 1, primitives: ['markdown'], locale: 'zh-CN' },
+  }]);
+  const automationBlock = settings.blocks.find(block => block.id === 'project-automations');
+  assert.match(automationBlock?.fallbackMarkdown ?? '', /云端不发桌面系统通知/);
+  assert.match(automationBlock.fallbackMarkdown, /有 1 个计划在这台设备上暂不支持/);
+  assert.match(automationBlock.fallbackMarkdown, /暂不支持在其他设备上运行定时任务的 Agent/);
+  assert.match(automationBlock.fallbackMarkdown, /Fixture daily · 已暂停/);
+  assert.doesNotMatch(automationBlock.fallbackMarkdown, /Document a fixture|Unsupported route/);
   assert.equal(await readFile(path.join(projectDir, 'AGENTS.md'), 'utf8'), 'Project fixture rules\n');
   await engine.resume(plan.id);
   const nextFireAt = (await engine.get(plan.id)).nextFireAt;
@@ -553,12 +574,18 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const authorization = await runtime.captureHome(actor.externalId);
   assert.ok(authorization);
   const queueBefore = rows();
-  homeClock += 60_001;
+  // P3-1 / integration: a failed write-proof refresh while the cached roster
+  // still identifies this local home leaves eligibility unknown.
+  homeClock += 5_001;
   rejectDate = true;
+  assert.equal(runtime.canRun(actor.externalId), true);
+  assert.equal(await runtime.captureScheduleHome(actor.externalId), null);
+  homeClock += 60_001;
   assert.equal(runtime.canRun(actor.externalId), false, 'an expired owner snapshot cannot start another turn');
   assert.equal((await readSession(canonical)).companionReady, false);
   await runtime.refresh();
   assert.equal(runtime.canRun(actor.externalId), false, 'failed registry refresh does not authorize a new round');
+  assert.equal(await runtime.captureScheduleHome(actor.externalId), null);
   rejectDate = false;
   await runtime.refresh();
   assert.equal(runtime.canRun(actor.externalId), true);
@@ -664,4 +691,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
   }
   assert.equal(runtime.canRun(actor.externalId), false);
   assert.equal(await runtime.captureHome(actor.externalId), null);
+  await runtime.refresh();
+  assert.equal(await runtime.captureScheduleHome(actor.externalId), 'elsewhere');
+  assert.deepEqual(preferences.get(unavailableKey)?.value, unavailable, 'hand-back leaves the skipped declaration intact');
+  assert.deepEqual(preferences.get('companion.automation.v1:fixture-daily')?.value.config.notify, automation.notify,
+    'hand-back leaves desktop notifications enabled on the portable definition');
 });

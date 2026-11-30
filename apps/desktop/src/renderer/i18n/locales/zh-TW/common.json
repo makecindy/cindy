@@ -13286,6 +13286,14 @@
       "projectUnavailableItem": "換到「{{device}}」· 專案功能受限",
       "projectUnavailableMeta": "專案功能受限",
       "projectUnavailableNote": "對話記錄照常同步。專案規則和自動化暫時不會在「{{device}}」上生效。",
+      "projectDesktopNotificationUnavailable": "專案自動化照常執行。雲端不會傳送桌面系統通知，交回桌面後仍會沿用原本的設定。",
+      "projectSchedules": {
+        "title": "專案自動化",
+        "skipped": "這台裝置暫不支援 {{count}} 個排程。",
+        "configuration": "無法讀取排程設定，或設定包含這台裝置暫不支援的功能。",
+        "empty": "這台裝置目前沒有可執行的專案排程。",
+        "more": "僅顯示前 20 個排程。"
+      },
       "targetOutdatedItem": "換到「{{device}}」· 舊版 Cindy",
       "targetOutdatedMeta": "舊版 Cindy",
       "olderTargetNote": "對話記錄照常同步。更新「{{device}}」上的 Cindy 後，專案規則和自動化才會生效。",
