@@ -5,6 +5,7 @@
  */
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
@@ -130,14 +131,18 @@ describe('BotSessionContentHeader', () => {
     expect(screen.queryByText('Office')).toBeNull();
   });
 
-  it('keeps every colour on semantic tokens so both modes come out right', () => {
+  // Production header, DESIGN §14.6: the old colour-class assertion did not
+  // observe keyboard use or describe the icon. Two Tabs expose the missing Tip.
+  // Tier: unit/jsdom; actual themed colours are checked by the UI fixture.
+  it('describes settings on keyboard focus and opens them with Enter', async () => {
+    const user = userEvent.setup();
     render(<BotSessionContentHeader bot={bot} />);
-    const className = screen.getByLabelText('bots.settings').className;
-    expect(className).toMatch(/text-\[var\(--text-tertiary\)\]/);
-    expect(className).toMatch(/hover:bg-\[var\(--surface-hover\)\]/);
-    // Header action controls follow the current pill-first design rules.
-    expect(className).not.toMatch(/shadow|gradient/);
-    expect(className).toMatch(/rounded-full/);
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.settings' }));
+    expect((await screen.findByRole('tooltip')).textContent).toBe('bots.settings');
+    await user.keyboard('{Enter}');
+    expect(navigate).toHaveBeenCalledWith('/bots/bot-1/session/sess-1?settings=1');
   });
 
   it('hands a cloud companion to 近况 as one teammate instead of listing per-computer copies', () => {

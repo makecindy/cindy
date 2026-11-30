@@ -18,6 +18,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
@@ -69,18 +70,18 @@ export function BotSessionContentHeader({ bot }: { bot: BotChatIdentity }) {
         <BotAvatar bot={bot} size="xs" />
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
-      <div className="ml-auto flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
         {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
         {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} /> : null}
-        <button
-          type="button"
+        <ChromeIconButton
+          tooltip={t('bots.settings')}
           onClick={openSettings}
           aria-label={t('bots.settings')}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+          className="shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           style={WINDOW_NO_DRAG_STYLE}
         >
-          <Settings2 size={15} />
-        </button>
+          <Settings2 size={15} aria-hidden />
+        </ChromeIconButton>
       </div>
     </div>
   );

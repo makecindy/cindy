@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkHeaderIconStates } from '../header-icon-states.mjs';
 import { readFileSync } from 'node:fs';
 // Personal media is provided only by the local test command, never committed.
 const selfAvatar = process.env.CINDY_MASK_PREVIEW_AVATAR
@@ -8,8 +9,8 @@ export default {
   real: 'BotGroupChatView, BotGroupComposer, ChatThreadPanel, BotGroupSettingsDrawer, ChatGroupSettings, GroupMaskControls and GroupMaskSettings',
   notCovered: 'Audio capture, native voice shortcuts, server identity, real agent replies, persistence, private digest delivery and cross-device presence. All events are isolated fixture data.',
   stubs: { 'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";' },
-  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'header-icons'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
-  async ready(page) { await page.getByTestId('group-attention-hint').waitFor(); },
+  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
+  async ready(page) { await page.getByTestId('bot-group-content-header').waitFor(); },
   async check(page, ui) {
     // Regression: production group header had mixed titlebar-icon/text-tertiary
     // buttons. Existing history cases exercise clicks, but not computed colours
@@ -19,51 +20,13 @@ export default {
       const history = page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.title'), exact: true });
       const topics = page.getByTestId('bot-group-threads-button');
       const settings = page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true });
-      const controls = [history, topics, settings];
-      const header = topics.locator('..');
-      const readStyle = button => button.evaluate(element => {
-        const style = getComputedStyle(element);
-        const face = getComputedStyle(element, '::before');
-        return { color: style.color, background: face.backgroundColor, focus: style.boxShadow,
-          width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height };
-      });
-      const measured = {};
-      await page.mouse.move(0, 0);
-      measured.default = await Promise.all(controls.map(readStyle));
-      await ui.capture('header-default', { locator: header });
-      for (const state of ['hover', 'pressed', 'focus']) {
-        measured[state] = [];
-        for (const [index, button] of controls.entries()) {
-          await page.mouse.move(0, 0);
-          if (state === 'focus') {
-            await button.focus();
-            await page.keyboard.press('Shift+Tab');
-            await page.keyboard.press('Tab');
-            assert.equal(await button.evaluate(element => element === document.activeElement), true);
-          } else {
-            await button.hover();
-            if (state === 'pressed') await page.mouse.down();
-          }
-          measured[state].push(await readStyle(button));
-          await ui.capture(`header-${state}-${index}`, { locator: header });
-          if (state === 'pressed') {
-            // Release outside to inspect press feedback without opening a panel.
-            await page.mouse.move(0, 0);
-            await page.mouse.up();
-          }
-        }
-      }
-      console.log('HEADER_ICON_STATES', ui.role, ui.theme, JSON.stringify(measured));
-      for (const [state, values] of Object.entries(measured)) {
-        for (const value of values) {
-          assert.equal(value.color, values[0].color, `${state}: same header foreground`);
-          assert.equal(value.background, values[0].background, `${state}: same button face`);
-          assert.equal(value.width, 28);
-          assert.equal(value.height, 28);
-          if (state === 'focus') assert.equal(value.focus, values[0].focus, 'same keyboard focus ring');
-        }
-      }
-      assert.notEqual(measured.focus[0].focus, 'none', 'keyboard focus remains visible');
+      const invite = page.getByTestId('chat-group-invite');
+      const header = page.getByTestId('bot-group-content-header');
+      await checkHeaderIconStates(page, ui, { controls: [invite, history, topics, settings], header, widths: [32, 28, 28, 28] });
+      await invite.click();
+      await page.getByTestId('chat-group-invite-menu').waitFor();
+      await ui.capture('header-invite-open', { locator: header });
+      await page.keyboard.press('Escape');
       await topics.click();
       assert.equal(await topics.getAttribute('aria-pressed'), 'true');
       await ui.capture('header-topic-selected', { locator: header });
@@ -76,6 +39,14 @@ export default {
       await page.locator('[role=dialog] [data-mention-message=question]').waitFor();
       await page.keyboard.press('Escape');
       assert.equal(await history.count(), 1, '@ history remains present after closing');
+      return;
+    }
+    if (ui.case === 'human-direct') {
+      const header = page.getByTestId('bot-group-content-header');
+      assert.equal(await header.getByRole('button').count(), 1, 'human direct chat has only its identity lockup');
+      assert.equal(await header.getByRole('button').isDisabled(), true);
+      assert.equal(await header.getByRole('button', { name: await ui.t('bots.groupChat.settings.open') }).count(), 0);
+      await ui.capture('human-direct-header', { locator: header });
       return;
     }
     assert.equal(await page.getByTestId('group-mask-status').count(), 0);

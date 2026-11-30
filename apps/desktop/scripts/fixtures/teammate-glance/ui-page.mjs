@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkHeaderIconStates, readHeaderIconStyle } from '../header-icon-states.mjs';
 
 const data = 'window.__uiPage.ctx';
 const now = Date.now();
@@ -36,11 +37,60 @@ export default {
     default: { about: 'Cindy on several computers, finished deliverables' },
     new: { about: 'Empty teammate: only Computers; no outputs' },
     activity: { about: 'Attributed recent tasks, unread result and true PR title' },
+    'header-icons': { about: 'Complete local private-chat action row: colours, pointer and keyboard states' },
+    'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
+    'header-no-session': { about: 'Private chat without a main session keeps settings and group entry' },
+    'header-busy': { about: 'Actual pending group invitation disables only its own private-chat entry' },
   },
   async ready(page) {
-    await page.getByTestId('bot-glance-button').waitFor();
+    await page.getByTestId('bot-session-content-header').waitFor();
   },
   async check(page, ui) {
+    if (ui.case.startsWith('header-')) {
+      const header = page.getByTestId('bot-session-content-header');
+      const add = header.getByRole('button', { name: await ui.t('bots.groupChat.addFromChat.triggerFor', { name: 'Cindy' }), exact: true });
+      const glance = page.getByTestId('bot-glance-button');
+      const settings = header.getByRole('button', { name: await ui.t('bots.settings'), exact: true });
+      if (ui.case === 'header-busy') {
+        const initial = await readHeaderIconStyle(add);
+        await add.click();
+        const existing = page.getByRole('menuitem', { name: await ui.t('bots.groupChat.addFromChat.existingGroup'), exact: true });
+        await existing.focus();
+        await page.keyboard.press('ArrowRight');
+        await page.getByRole('menuitem', { name: 'UI 验证群', exact: true }).click();
+        await page.waitForFunction(() => typeof window.__finishHeaderJoin === 'function');
+        assert.equal(await add.isDisabled(), true);
+        await add.hover();
+        const disabled = await readHeaderIconStyle(add);
+        assert.equal(disabled.color, initial.color);
+        assert.equal(disabled.background, initial.background, 'disabled action has no hover paint');
+        assert.ok(disabled.opacity < initial.opacity, 'pending action retains its disabled cue');
+        await ui.capture('header-invitation-disabled', { locator: header });
+        await page.evaluate(() => window.__finishHeaderJoin());
+        await page.waitForFunction(element => !element.disabled, await add.elementHandle());
+        await ui.capture('header-invitation-restored', { locator: header });
+        return;
+      }
+      const controls = [
+        ...(ui.case !== 'header-remote' ? [add] : []),
+        ...(ui.case !== 'header-no-session' ? [glance] : []), settings,
+      ];
+      assert.equal(await add.count(), ui.case === 'header-remote' ? 0 : 1);
+      assert.equal(await glance.count(), ui.case === 'header-no-session' ? 0 : 1);
+      const states = await checkHeaderIconStates(page, ui, { controls, header, widths: controls.map(() => 28) });
+      if (ui.case !== 'header-no-session') {
+        await glance.click();
+        await page.getByTestId('bot-glance-popover').waitFor();
+        assert.equal(await glance.getAttribute('aria-expanded'), 'true');
+        assert.equal((await readHeaderIconStyle(glance)).color, states.hover[0].color, 'open glance keeps its selected foreground');
+        await ui.capture('header-glance-open', { locator: header });
+        await page.keyboard.press('Escape');
+        assert.equal(await glance.evaluate(element => element === document.activeElement), true, 'closing returns focus to the same trigger');
+      }
+      await settings.click();
+      await page.waitForFunction(() => document.querySelector('[data-testid="header-route"]').textContent === '?settings=1');
+      return;
+    }
     const button = page.getByTestId('bot-glance-button');
     await button.click();
     const popover = page.getByTestId('bot-glance-popover');

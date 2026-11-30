@@ -42,6 +42,10 @@ let group = {
     })],
   hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false },
 };
+if (ctx.case === 'human-direct') {
+  group.name = 'Nana';
+  group.members = group.members.filter(member => ['self', 'nana'].includes(member.botId));
+}
 const listeners = new Set<(event: { groupId: string; change: string }) => void>();
 function changed() { for (const notify of listeners) notify({ groupId, change: 'message' }); void refreshBotGroups(); }
 let sendPresence: (() => void) | undefined;
@@ -56,7 +60,7 @@ let failMentionRead = true;
 let fixtureMentions = [{ messageId: root.id, sequence: '2', authorName: root.authorName, text: root.content }];
 
 void mountPage({
-  route: `/bots/groups/${groupId}`,
+  route: `/bots/groups/${groupId}${ctx.case === 'human-direct' ? '?conversationKind=direct' : ''}`,
   host: () => ({
     voiceInput: {
       getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('win32'), fastActivationEnabled: false }, history: [] }),
