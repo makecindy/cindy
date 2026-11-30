@@ -2749,19 +2749,20 @@ function CCAgentSessionContent({
   const providers = catalogDeviceId ? deviceProviders : localProviders;
   const { availableVendors: localRuntimeVendors } = useAvailableAgents();
   const savedRuntimeRoute = session?.runtimeEffective;
+  const silentSwitchProvider = localProviders.find(provider => provider.id === 'xd' && !provider.removed);
   // The saved engine can disappear from the catalog between launches. The main
   // process still validates and applies the offered recovery under the send lock.
-  const allowGatewaySilentSwitch = !catalogDeviceId && !remoteDeviceId && !localProvidersLoading &&
+  const silentSwitchTarget = !catalogDeviceId && !remoteDeviceId && !localProvidersLoading &&
     session?.status === 'active' && !session.agentDeviceId && !session.remoteHostId &&
     !session.orcaRole && !session.orcaRemoteLead && !session.runtimePending && !agentSwitchIntent &&
     (!session.source || session.source === 'desktop') &&
     !agentStatus.isRunning && savedRuntimeRoute?.providerId === 'xd' &&
-    localProviders.some(provider => provider.id === 'xd' && !provider.removed &&
-      !getModel(provider, savedRuntimeRoute.model, savedRuntimeRoute.agentKind) &&
-      provider.agents.some(agent => agent !== savedRuntimeRoute.agentKind &&
-        localRuntimeVendors.has(normalizeDbAgentKind(agent)) &&
-        getModel(provider, savedRuntimeRoute.model, agent)?.silentSwitch &&
-        chatEligibleSourcesForModel([provider], savedRuntimeRoute.model, agent).length > 0));
+    silentSwitchProvider && !getModel(silentSwitchProvider, savedRuntimeRoute.model, savedRuntimeRoute.agentKind) &&
+    silentSwitchProvider.agents.find(agent => agent !== savedRuntimeRoute.agentKind &&
+      localRuntimeVendors.has(normalizeDbAgentKind(agent)) &&
+      getModel(silentSwitchProvider, savedRuntimeRoute.model, agent)?.silentSwitch === true &&
+      chatEligibleSourcesForModel([silentSwitchProvider], savedRuntimeRoute.model, agent).length > 0);
+  const allowGatewaySilentSwitch = !!silentSwitchTarget;
   const taskAccountCatalog = useDeviceProviders(taskAccountDeviceId ?? undefined);
   const taskAccountProviderId = usageAccount.kind === 'unreadable' ? null
     : sessionSubscriptionPoolProvider(normalizeDbAgentKind(displayAgentKind), usageChipProviderId,
@@ -7359,6 +7360,7 @@ function CCAgentSessionContent({
                   runtimeEffective={session?.runtimeEffective}
                   allowBaselineRecovery={allowGatewaySilentSwitch ||
                     (session?.source === 'bot' && session.runtimeBaselineRecoveryPending === true)}
+                  silentSwitchTarget={silentSwitchTarget || undefined}
                   baselineEffort={session?.runtimeBaseline?.effort ?? null}
                   runtimePending={session?.runtimePending}
                   // session 未加载时保留 undefined 未知态；Orca 原地切换与换电脑分别门控。
