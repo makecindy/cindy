@@ -245,6 +245,7 @@ export function registerScheduleCreateTool(
           if (!input.scriptConfig?.command?.trim() || !(input.workingDir ?? '').trim()) {
             throw new Error('invalid request: executionMode="script" 需要 scriptConfig.command 和目标电脑上已存在的 workingDir');
           }
+          // Older receiving devices may still require an explicit empty string.
           input = { ...input, prompt: input.prompt ?? '', workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
@@ -293,7 +294,7 @@ export function registerScheduleCreateTool(
               'invalid request: script 模式不支持 useWorktree / persistentSession',
             );
           }
-          input = { ...input, prompt: input.prompt ?? '', workspaceKind: 'project' };
+          input = { ...input, workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }

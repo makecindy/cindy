@@ -545,11 +545,13 @@ describe('group timeline', () => {
   // G1 keeps the real group reader while the cloud computer has no group Agent runtime.
   // A visible composer would promise a reply that the Host cannot yet produce.
   it('shows a cloud group timeline without offering a send or run control before group execution is installed', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
     await render(group({ serverBacked: true, supportsGroupExecution: false,
       plans: [], round: { status: 'idle', speakers: [], canContinue: false, canStop: false },
       messages: [message('read-only', 1, { content: 'Visible history' })] }));
     expect(byId('botGroup.row.read-only')).not.toBeNull();
-    expect(byId('botGroup.executionUnavailable')).not.toBeNull();
+    expect(byId('botGroup.executionUnavailable')?.textContent)
+      .toBe('This computer can’t reply in group chats yet. You can still view and manage this group.');
     expect(byId('botGroup.composerContainer')).toBeNull();
     expect(byId('botGroup.plan.start')).toBeNull();
   });

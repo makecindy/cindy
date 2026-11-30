@@ -1772,6 +1772,7 @@ const hostScheduler = createHostScheduler({
       ...options, assertSelectionCurrent,
     }),
   readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
+  prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
@@ -2985,6 +2986,7 @@ function startDeviceLink(): void {
     return known;
   };
   const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
+  const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
     try {
       return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
@@ -3101,8 +3103,10 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
-    groupEntry: captureAccess => createHostGroupEntry({
+    groupEntry: (captureAccess, hasViewer) => createHostGroupEntry({
       captureAccess,
+      hasViewer,
+      untitledAttachment: () => groupI18n.t('bots.groupChat.files.untitled'),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
       profileHeld: inputQueue.isHeldForDesktop,
       endpoint: chatEndpoint,

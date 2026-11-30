@@ -13,6 +13,8 @@ import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
 import {
@@ -141,6 +143,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
  */
 export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
+  pluginSessionJson?: string | null;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -281,8 +284,16 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // (device-link v1 / 手机端)在全量 reseed 后才不会丢本构建新增的 USD 花费。
   const legacyUsdProjection =
     row.totalCostUsd + (row.totalCostCurrency === 'USD' ? row.totalCostAmount : 0);
+  const pageMetadata = row.source === 'plugin-page' && row.pluginSessionJson
+    ? JSON.parse(row.pluginSessionJson) as { hoverText?: unknown; phase?: unknown } : null;
+  const pluginSession = parsePluginSessionSource(pageMetadata);
   const base: Session = {
     id: row.id,
+    ...(pluginSession ? { pluginSession } : {}),
+    ...(typeof pageMetadata?.hoverText === 'string' && pageMetadata.hoverText.length <= PLUGIN_PAGE_LIST_TEXT_MAX_CHARS
+      ? { pluginPageHoverText: pageMetadata.hoverText } : {}),
+    ...((PLUGIN_PAGE_ACTIVITY_PHASES as readonly unknown[]).includes(pageMetadata?.phase)
+      ? { pluginPageActivityPhase: pageMetadata?.phase as PluginPageActivityPhase } : {}),
     ...(row.companion ? { companion: row.companion } : {}),
     ...(row.tags ? { tags: row.tags } : {}),
     userId: '', // 本地 db 已按 user 隔离，无需冗余存储
@@ -350,6 +361,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // turn. Keep the generation so existing ended/clear patches revoke it without
   // another query; a normal read acknowledgement must not revoke this evidence.
   base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base);
+  if (row.source === 'plugin-page') return base;
   return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline }) };
 }
 

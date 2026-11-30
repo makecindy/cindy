@@ -148,6 +148,8 @@ interface HostPendingSwitchOptions {
   autoResume?: boolean;
   expectedPiModel?: string;
   assertPreparationCurrent?: () => void;
+  /** A scheduler-held lease is not recorded in the queue's AsyncLocalStorage. */
+  routeLockHeld?: true;
 }
 
 /** What the Host's runtime selection reads from the rest of the Host (main.ts binds it). */
@@ -626,8 +628,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     sameOwner: () => boolean,
     assertTurnAdmission: () => void,
     run: (bindRehydrated: (session: Session) => void) => Promise<T>,
+    routeLockHeld?: true,
   ): Promise<T> {
-    return withSendToSessionLock(id, async () => {
+    const apply = async () => {
       // If admission changed while waiting for the lock, the live instance can
       // already belong to another owner. There is nothing from this call to undo.
       assertTurnAdmission();
@@ -697,7 +700,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         }
         throw error;
       }
-    });
+    };
+    return routeLockHeld ? apply() : withSendToSessionLock(id, apply);
   }
   async function applyPendingPick(
     sessionId: string,
@@ -736,7 +740,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               assertSelectionCurrent: () => { check(); selectionOptions?.assertSelectionCurrent?.(); },
               beforeMutation: async () => { await selectionOptions?.beforeMutation?.(); check(); },
             });
-          }),
+          }, options?.routeLockHeld),
       }),
       closeSession: (...args) => { check(); return agentSwitchDeps.closeSession(...args); },
       applyAgentSwitchToDb: (...args) => { check(); return agentSwitchDeps.applyAgentSwitchToDb(...args); },
@@ -744,6 +748,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     try {
       await applyPendingAgentSwitchIfIdle(selectionDeps, sessionId, {
         signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
+        scheduled: options?.scheduled,
       });
     } catch (error) {
       if (!(error instanceof RuntimePluginControlError)) {
@@ -1114,6 +1119,28 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const guard = createSharedTaskSettingGuard(undefined, String(params.sessionId), { admitted: false });
       const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent: guard.admit });
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
+    },
+    /** The scheduler's direct bound send already holds the task's send lock. */
+    async prepareBoundScheduleForSend(sessionId: string, options: {
+      signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
+    }) {
+      const profileSignal = deps.inputQueue.profileRouteStartupSignal();
+      const assertCurrent = () => {
+        options.assertCurrent();
+        options.signal?.throwIfAborted();
+        profileSignal.throwIfAborted();
+      };
+      assertCurrent();
+      if (pendingSwitches.get(sessionId)) {
+        // Land the choice under the current lease. The scheduler refreshes the
+        // session from the committed route and boots it before sending.
+        await applyPendingPick(sessionId, { scheduled: true, signal: options.signal, routeLockHeld: true },
+          assertCurrent, pendingSwitches.revision?.(sessionId));
+      }
+      // Desktop repairs a renamed model only when the schedule follows the task.
+      // Its before-send model-group evaluator skips scheduled input.
+      if (!options.modelOverride) await recoverRenamedSessionModelOnSend(sessionId, assertCurrent);
+      assertCurrent();
     },
     /**
      * The send transaction's landing of a picked model or engine, with the steps of the desktop's

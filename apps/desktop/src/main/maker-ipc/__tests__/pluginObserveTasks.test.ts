@@ -95,6 +95,7 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
     .run(JSON.stringify({ leadDeviceId: 'desktop', leadSessionId: 'lead', workerLabel: 'reviewer' }), 'assigned-worker');
   await expect(assertPluginObservableTask('assigned-worker')).rejects.toThrow('TARGET_UNAVAILABLE');
   insert('review', '/repo', 99, "source = 'review'");
+  insert('plugin-page', '/repo', 99, "source = 'plugin-page'");
   insert('remote', '/repo', 99, "remote_host_id = 'ssh-host'");
   insert('device', '/repo', 99, "agent_device_id = 'other'");
   insert('shared-agent', '/repo', 40, "agent_device_id = 'share:s1'");
@@ -121,7 +122,7 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
   readDb.mockClear();
   const statuses = await listPluginSessionStatuses([
     'dialogue', 'missing', 'recent', 'other-project', 'remote', 'device', 'shared-agent', 'archived',
-    'deleted', 'hidden', 'worker', 'assigned-worker', 'review', 'bot', 'bot-source', 'private-side-chat', 'promoted',
+    'deleted', 'hidden', 'worker', 'assigned-worker', 'review', 'plugin-page', 'bot', 'bot-source', 'private-side-chat', 'promoted',
   ]);
   expect(statuses).toEqual([
     { id: 'dialogue', status: 'idle' }, { id: 'recent', status: 'running' },

@@ -17,6 +17,7 @@ export function pluginObservableSessionFilter(): SQL | undefined {
     isNull(botSessionLinks.sessionId),
     ne(sessions.source, 'bot'),
     ne(sessions.source, 'review'),
+    ne(sessions.source, 'plugin-page'),
     or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
     // The execution computer retains this binding after the Lead releases its Worker.
     isNull(sessions.orcaRemoteLead),

@@ -59,7 +59,8 @@ export function taskListSessionTarget(
   findDevice: (sessionId: string) => string | null | undefined,
 ): SessionDrawerRouteTarget | null {
   const session = item.session as RemoteSession;
-  const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? findDevice(session.id);
+  const deviceId = (session.source === 'plugin-page' ? session.deviceLinkDeviceId : session.canonicalDeviceId)
+    ?? session.deviceLinkDeviceId ?? findDevice(session.id);
   if (!deviceId) return null;
   const focusClientId = 'searchFocusClientId' in item
     ? (item as { searchFocusClientId?: string }).searchFocusClientId : undefined;
