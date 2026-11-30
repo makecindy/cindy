@@ -239,6 +239,24 @@ export function shouldPreserveRuntimeFallbackAutoResume(input: {
     && input.isAutoResumePending && input.hasLiveSchedule;
 }
 
+/**
+ * Keep an in-flight pre-send auto-resume across its own planned runtime
+ * close/rebuild (subscription account failover, native-session recovery,
+ * project-resource drift recycle, or active-session rehydrate). Explicit
+ * closes outside the rehydrate suppression window, account boundaries,
+ * deletes, app quit, and unexpected crashes still tear down auto-resume.
+ */
+export function shouldPreservePreSendAutoResumeRebuild(input: {
+  closeReason: unknown;
+  isRehydrateCloseSuppressed: boolean;
+  hasInFlightPreSendAutoResume: boolean;
+}): boolean {
+  if (!input.hasInFlightPreSendAutoResume) return false;
+  if (input.closeReason === 'runtime-refresh') return true;
+  return input.isRehydrateCloseSuppressed &&
+    (input.closeReason === 'requested' || input.closeReason === 'agent-switch' || input.closeReason === 'unexpected');
+}
+
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
   // This is a deliberate exception to the broad 503/network allowlist. Check it
   // first so a future stable reason cannot accidentally re-enable auto-resume.

@@ -575,6 +575,7 @@ export function createInputQueue(deps) {
         noteRebuilt: id => executor.noteRecoveryRebuilt(id),
         coordinator: {
           hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
+          hasInFlightPreSendAutoResume: id => coordinator.hasInFlightPreSendAutoResume(id),
           getInputAbortSignal: id => coordinator.getInputAbortSignal(id),
           skippedOversizedInputClientId: (id, claim) =>
             closing || stateFor(id).closed || !isCurrent() ? undefined : coordinator.skippedOversizedInputClientId(id, claim),

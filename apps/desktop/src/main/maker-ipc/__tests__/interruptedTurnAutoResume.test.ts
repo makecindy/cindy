@@ -15,6 +15,7 @@ import {
   isSubstantiveProgressEvent,
   shouldPreserveWaitingContinuationOnlyAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
+  shouldPreservePreSendAutoResumeRebuild,
 } from '../interruptedTurnAutoResume.js';
 
 describe('runtime fallback rebuild ownership', () => {
@@ -26,6 +27,39 @@ describe('runtime fallback rebuild ownership', () => {
       { bookIsCurrentAttempt: false }, { coordinatorAttemptToken: 2 }, { isAutoResumePending: false }, { hasLiveSchedule: false }]) {
       expect(shouldPreserveRuntimeFallbackAutoResume({ ...input, ...stale })).toBe(false);
     }
+  });
+});
+
+// Basis: pre-send subscription failover / native-session recovery closes the
+// old runtime with 'runtime-refresh' (or inside rehydrateCloseSuppression) while
+// an auto-resume retry is already in sendToAgent. Gap: previously only
+// continuation-only unexpected closes and runtime-fallback callbacks were
+// preserved, so pre-send rebuilds tore down autoResumeBookkeeping and failed
+// the active scheduler run. Tier: unit.
+describe('pre-send auto-resume rebuild ownership', () => {
+  it.each([
+    { closeReason: 'runtime-refresh', isRehydrateCloseSuppressed: true, expected: true },
+    { closeReason: 'runtime-refresh', isRehydrateCloseSuppressed: false, expected: true },
+    { closeReason: 'requested', isRehydrateCloseSuppressed: true, expected: true },
+    { closeReason: 'agent-switch', isRehydrateCloseSuppressed: true, expected: true },
+    { closeReason: 'unexpected', isRehydrateCloseSuppressed: true, expected: true },
+    { closeReason: 'requested', isRehydrateCloseSuppressed: false, expected: false },
+    { closeReason: 'agent-switch', isRehydrateCloseSuppressed: false, expected: false },
+    { closeReason: 'unexpected', isRehydrateCloseSuppressed: false, expected: false },
+    { closeReason: 'deleted', isRehydrateCloseSuppressed: true, expected: false },
+    { closeReason: 'account-boundary', isRehydrateCloseSuppressed: true, expected: false },
+    { closeReason: 'app-quit', isRehydrateCloseSuppressed: true, expected: false },
+  ])('returns $expected for closeReason=$closeReason (suppressed=$isRehydrateCloseSuppressed)', ({ closeReason, isRehydrateCloseSuppressed, expected }) => {
+    expect(shouldPreservePreSendAutoResumeRebuild({
+      closeReason,
+      isRehydrateCloseSuppressed,
+      hasInFlightPreSendAutoResume: true,
+    })).toBe(expected);
+    expect(shouldPreservePreSendAutoResumeRebuild({
+      closeReason,
+      isRehydrateCloseSuppressed,
+      hasInFlightPreSendAutoResume: false,
+    })).toBe(false);
   });
 });
 
