@@ -183,7 +183,7 @@ const devices = [
 
 function renderLocalTaskPanel() {
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'a-model',
       effort: 'high',
       onModelChange: vi.fn(),

@@ -10278,6 +10278,7 @@ export function ChatInput({
                   )}
                 >
                   {!sessionModelLoading && <ModelSelector
+                    purpose="chat"
                     draftModelPending={draftModelPending}
                     openRequest={modelPickerRequest}
                     onOpenRequestConsumed={onModelPickerRequestConsumed}

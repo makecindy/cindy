@@ -4,12 +4,12 @@
  * 产品规则见 docs/product-rules/model-groups.md。
  */
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ChevronDown, Plus, Sparkles, X } from 'lucide-react';
+import { Plus, Sparkles, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
-  ModelSelector, ModelSelectorContent, ModelSelectorPopover, ProviderMark, type ModelSelectorProps,
+  ModelSelector, ProviderMark, type ModelSelectorProps,
 } from '@/components/new-chat/ModelSelector';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -96,48 +96,37 @@ function CandidateModelEditor({ candidate, names, devices, onSelect }: {
   onSelect: NonNullable<ModelSelectorProps['onUnifiedSelect']>;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const agentDeviceId = candidate.agentDeviceId ?? null;
+  // 与「添加来源」同一种 36px 字段(model-selector-unified §1.1 两种按钮)：供应商标 · 模型 · 引擎标。
   return (
-    <ModelSelectorPopover
-      open={open}
-      onOpenChange={setOpen}
-      side="bottom"
-      trigger={(
-        <Button
-          variant="secondary"
-          size="md"
-          tone="quiet"
-          className="max-w-full justify-start"
-          aria-label={`${t('modelGroups.settings.editSource')}: ${names.modelName}`}
-          title={names.modelName}
-          data-setting-id={modelGroupsSettings.routes.id}
-        >
-          <ProviderMark providerId={candidate.providerId} name={names.provider?.name}
-            routing={names.provider?.routing} logoKind={names.provider?.logoKind} customIcon={names.provider?.customIcon}
-            colorClass="text-[var(--text-primary)]" withMargin={false} />
-          <span className="min-w-0 truncate">{names.modelName}</span>
-          <ChevronDown size={12} aria-hidden className="shrink-0" />
-        </Button>
-      )}
-    >
-      {open && (
-        <ModelSelectorContent
-          remoteAgent={(devices || candidate.agentDeviceId)
-            ? { devices: devices ?? [], selectedDeviceId: candidate.agentDeviceId ?? null }
-            : undefined}
-          vendorKey={candidate.agentKind}
-          modelId={candidate.model}
-          currentProviderId={candidate.providerId}
-          effort=""
-          onModelChange={() => false}
-          onEffortChange={() => undefined}
-          configurationEnabled="harness"
-          unifiedSelectionPolicy="official"
-          onDismiss={() => setOpen(false)}
-          onUnifiedSelect={onSelect}
-        />
-      )}
-    </ModelSelectorPopover>
+    <div className="w-[280px] max-w-full">
+      <ModelSelector
+        purpose="route-source"
+        data-setting-id={modelGroupsSettings.routes.id}
+        remoteAgent={(devices || agentDeviceId)
+          ? { devices: devices ?? [], selectedDeviceId: agentDeviceId }
+          : undefined}
+        // 复用路由详情已解析的远端名称和图标，避免为每个字段另读目录与能力。
+        // 面板打开后仍从 remoteAgent.selectedDeviceId 浏览选中电脑。
+        resolvedTriggerSource={agentDeviceId ? names : undefined}
+        unknownModelLabel={() => names.modelName}
+        agentDevice={agentDeviceId
+          ? { deviceId: agentDeviceId, name: devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null }
+          : null}
+        vendorKey={candidate.agentKind}
+        modelId={candidate.model}
+        currentProviderId={candidate.providerId}
+        effort=""
+        onModelChange={() => false}
+        onEffortChange={() => undefined}
+        configurationEnabled="harness"
+        unifiedSelectionPolicy="official"
+        triggerVariant="field"
+        popoverSide="bottom"
+        ariaContext={t('modelGroups.settings.editSource')}
+        onUnifiedSelect={onSelect}
+      />
+    </div>
   );
 }
 
@@ -664,6 +653,9 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                   return (
                     <SettingsRow
                       media
+                      // 模型字段在 title 位，最窄 200px(MODEL_FIELD_MIN_WIDTH_PX，与 wrap 的换行点一致)：
+                      // 一行放不下时强度、删除与开关换到下一行，不再把字段压窄。
+                      wrap
                       data-model-group-candidate={index}
                       data-model-group-candidate-merged={merged ? '' : undefined}
                       lead={
@@ -767,6 +759,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                   trailing={
                     <div className="w-[280px] max-w-full">
                       <ModelSelector
+                        purpose="route-source"
                         data-setting-id={modelGroupsSettings.routes.id}
                         remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: null }}
                         pluginEngines={
@@ -797,10 +790,10 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                         configurationEnabled="harness"
                         unifiedSelectionPolicy="official"
                         triggerVariant="field"
-                        fieldPanelWidth="content"
                         popoverSide="bottom"
                         ariaContext={t('modelGroups.settings.addSource')}
-                        fallbackOption={{ active: true, label: t('modelGroups.settings.chooseModel'), onSelect: () => undefined }}
+                        // 还没选来源:按钮写占位文字，列表里不再放一行假的「已选中」(§1.2)。
+                        placeholder={t('modelGroups.settings.chooseModel')}
                         onUnifiedSelect={selectCandidate()}
                       />
                     </div>

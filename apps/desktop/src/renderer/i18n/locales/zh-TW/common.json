@@ -7651,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "切換 Agent 後傳送 /new；仍有權限問題則傳送 /permission",
         "permissionModeUnsupportedOnChannelHint": "目前 Agent 不支援以此權限模式在該渠道執行，訊息將無法處理。請傳送 /permission 調整權限模式。",
         "modelLabel": "模型配置",
-        "automatic": "自動選擇 · 使用目前可用的推薦模型",
-        "fixed": "已固定模型",
-        "useAutomatic": "恢復自動選擇",
         "automaticUnavailable": "暫無可用模型，請先在模型設定中連接或啟用模型。",
         "loading": "正在讀取新對話配置…",
         "loadFailed": "讀取新對話配置失敗",
@@ -7809,7 +7806,8 @@
           "hintFollowProject": "跟隨專案「{{project}}」在「專案與模型」裡的設定。在這裡更換模型或推理強度，就只對這個群組生效。",
           "hintProjectUnavailable": "專案「{{project}}」在「專案與模型」裡設定的模型目前無法使用。可以到那裡重新選擇，或在這裡為這個群組單獨選一個。",
           "hintFixed": "這個群組單獨設定了模型。群組裡沒有單獨改過模型的任務，收到下一則訊息時會切換過去；新任務直接使用它。",
-          "reset": "模型改回跟隨"
+          "followDefault": "跟隨「新對話配置」",
+          "followProject": "跟隨專案「{{project}}」"
         },
         "permission": {
           "label": "權限",
@@ -9402,8 +9400,7 @@
           "workdirClear": "恢復預設目錄",
           "followAuxiliary": "跟隨系統輔助模型 · {{model}}",
           "followAuxiliaryUnset": "跟隨系統輔助模型",
-          "remoteQuickAnswerHint": "這個模型不在本機執行。快問快答只能從本機發出，會改用系統輔助模型。",
-          "restoreModel": "還原預設模型"
+          "remoteQuickAnswerHint": "這個模型不在本機執行。快問快答只能從本機發出，會改用系統輔助模型。"
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}} 個",
@@ -15349,6 +15346,13 @@
         "preparing": "準備中…",
         "failed": "切換失敗",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就緒"
+      },
+      "follow": {
+        "current": "目前是 {{model}}",
+        "automatic": "自動選擇",
+        "badgeDefault": "預設",
+        "badgeAuto": "自動",
+        "badgeFollow": "跟隨"
       }
     },
     "permissionSelector": {

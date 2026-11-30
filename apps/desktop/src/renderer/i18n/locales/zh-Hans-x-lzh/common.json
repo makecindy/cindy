@@ -7651,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "切换 Agent 后遣 /new；若仍有权柄之疑，遣 /permission",
         "permissionModeUnsupportedOnChannelHint": "当前 Agent 不支持以此权柄模式于该渠道运行，讯将无从处理。请遣 /permission 调整权柄模式。",
         "modelLabel": "模型之配",
-        "automatic": "自择 · 用当前可用之推荐模型",
-        "fixed": "模型已定",
-        "useAutomatic": "复自择",
         "automaticUnavailable": "暂无可用模型，请先于模型设置中连接或激活模型。",
         "loading": "方读新言谈配置…",
         "loadFailed": "读新言谈配置未成",
@@ -7809,7 +7806,8 @@
           "hintFollowProject": "从项目「{{project}}」于「案与模型」之设。于此换模型或思之深浅，则唯及此群。",
           "hintProjectUnavailable": "项目「{{project}}」于「案与模型」所定之模型今不可用。可往彼处重择，或于此为此群另择之。",
           "hintFixed": "此群另定模型。群中未另改模型之差事，得下一言时即换之；新差事径用之。",
-          "reset": "模型复从"
+          "followDefault": "从「新言谈配置」",
+          "followProject": "从项目「{{project}}」"
         },
         "permission": {
           "label": "权柄",
@@ -9388,8 +9386,7 @@
           "workdirClear": "复预设目录",
           "followAuxiliary": "从系统辅助模型 · {{model}}",
           "followAuxiliaryUnset": "从系统辅助模型",
-          "remoteQuickAnswerHint": "此模型不行于本机。速问速答唯自本机发，故从系统辅助模型。",
-          "restoreModel": "复预设模型"
+          "remoteQuickAnswerHint": "此模型不行于本机。速问速答唯自本机发，故从系统辅助模型。"
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}} 个",
@@ -15349,6 +15346,13 @@
         "preparing": "正备…",
         "failed": "切换未成",
         "usingPrevious": "此则用 {{actual}}，{{target}} 尚未备"
+      },
+      "follow": {
+        "current": "今为 {{model}}",
+        "automatic": "自择",
+        "badgeDefault": "常例",
+        "badgeAuto": "自择",
+        "badgeFollow": "从"
       }
     },
     "permissionSelector": {
