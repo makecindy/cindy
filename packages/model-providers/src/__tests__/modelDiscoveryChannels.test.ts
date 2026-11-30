@@ -25,6 +25,24 @@ describe('shared provider discovery', () => {
       .toEqual(['vendor/model-a', 'vendor/image-model', 'vendor/claude-like', 'vendor/model-b']);
   });
 
+  it('refreshes AI/ML API upstream names on saved models but keeps explicit user names', () => {
+    const url = 'https://api.aimlapi.com/v1/models';
+    const row = (name: string) => ({ object: 'list', data: [
+      { id: 'vendor/model-a', type: 'openai/chat-completions', info: { name } },
+    ] });
+    const shown = (models: ReturnType<typeof mergeDiscoveredRuntimeModels>) => buildUserProvider({
+      id: 'aimlapi', name: 'AI/ML API', runtimes: { codex: { baseUrl: 'https://api.aimlapi.com/v1', models } },
+    }).models.codex?.[0].name;
+    const saved = mergeDiscoveredRuntimeModels([], parseModelsListResponse(row('Model A'), url)!);
+    expect(saved[0].discoveredMetadata?.name).toBe('Model A');
+    const refreshed = mergeDiscoveredRuntimeModels(saved, parseModelsListResponse(row('Model A v2'), url)!);
+    expect(refreshed[0].discoveredMetadata?.name).toBe('Model A v2');
+    expect(shown(refreshed)).toBe('Model A v2');
+    const manual = mergeDiscoveredRuntimeModels([{ ...saved[0], name: 'Mine', nameExplicit: true }],
+      parseModelsListResponse(row('Model A v2'), url)!);
+    expect(shown(manual)).toBe('Mine');
+  });
+
   // #11446 / #8311, unit: real discovery -> refresh -> JSON save -> three engines.
   // Previous coverage only exercised Go; Zen's image/jpeg persisted false.
   it.each([

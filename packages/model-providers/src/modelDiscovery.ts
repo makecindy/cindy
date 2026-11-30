@@ -287,7 +287,7 @@ export function parseModelsListResponse(
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
-      ...([rec?.display_name, rec?.name, google?.displayName].some(
+      ...([aimlapiName, rec?.display_name, rec?.name, google?.displayName].some(
         (value) => typeof value === "string" && value.trim().length > 0,
       )
         ? { name }
