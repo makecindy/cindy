@@ -3,6 +3,7 @@
  * 排序、成员名单、轮次标记与分工（安排、下一步、交接文件）的判定，以及提示 / 报错
  * 该用哪一句文案（各端按自己的 i18n 命名空间拼 key）。只依赖群聊契约，不碰 React 与 IPC。
  */
+import { deviceDisplayName, type DeviceNameSource } from './deviceList.js';
 import { RichAnswerStream, splitRichAnswer, richMarkdown, richString, richLabel, richResolvedValues, richChart, richOptions, richCalculationUnavailable } from './richAnswer.js';
 import { readBotGroupProcessCard } from './botGroupProcess.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
@@ -27,6 +28,22 @@ import {
   type BotGroupThreadRootKind,
   type BotGroupThreadSummary,
 } from './botGroupChat.js';
+
+/** Keep the server's eligible targets and routing IDs; resolve labels from this account's directory. */
+export function groupAssistantComputerOptions(
+  computers: readonly { id: string; name: string }[] | undefined,
+  directory: readonly DeviceNameSource[] | null,
+  unnamed: string,
+) {
+  const names = new Map(directory?.map(device => [device.deviceId, device.name?.trim()]));
+  const peers = computers?.map(({ id, name }) => {
+    const known = names.get(id);
+    return { deviceId: id, name: known && known !== id ? known : name };
+  });
+  return peers?.map(({ deviceId, name }) => ({
+    id: deviceId, name: deviceDisplayName(deviceId, name, unnamed, peers),
+  }));
+}
 
 interface ChatGroupNamedMember {
   id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string;
@@ -78,6 +95,35 @@ export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readon
 export function chatGroupMemberName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
   const owner = chatGroupOwnerName(member, members);
   return member.kind === 'bot' && owner ? `${member.name} (${owner})` : member.name;
+}
+
+/** Choose the signed-in account's group manager for server mutations on either runtime. */
+export function chatGroupManagementActor<M extends { id: string; ownerActorId: string; state: string; role: string }>(
+  members: readonly M[], selfId: string,
+): string | undefined {
+  const eligible = members.filter(member => member.ownerActorId === selfId && member.state === 'joined'
+    && (member.role === 'owner' || member.role === 'admin'));
+  return (eligible.find(member => member.role === 'owner')
+    ?? eligible.find(member => member.id === selfId) ?? eligible[0])?.id;
+}
+
+/** A group with member invites enabled also lets an ordinary joined member invite on its own authority. */
+export function chatGroupInvitationActor<M extends { id: string; ownerActorId: string; state: string; role: string }>(
+  members: readonly M[], selfId: string, allowMemberInvites: boolean,
+): string | undefined {
+  const manager = chatGroupManagementActor(members, selfId);
+  if (manager) return manager;
+  if (!allowMemberInvites) return undefined;
+  const eligible = members.filter(member => member.ownerActorId === selfId && member.state === 'joined');
+  return (eligible.find(member => member.id === selfId) ?? eligible[0])?.id;
+}
+
+/** Removing one's own companion is a leave by that companion, not an administrator removal. */
+export function chatGroupOwnCompanionRemoval<M extends { id: string; ownerActorId: string; state: string; kind: string }>(
+  members: readonly M[], selfId: string, actorId: string, assistantId?: string | null,
+): M | undefined {
+  return members.find(member => member.id === actorId && member.state === 'joined' && member.kind === 'bot'
+    && member.ownerActorId === selfId && member.id !== assistantId);
 }
 
 /** Only active members can be mentioned, speak, or keep a group sendable. */

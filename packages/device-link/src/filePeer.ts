@@ -27,7 +27,7 @@ export const FILE_PEER_WRITE_BATCH_BYTES = 256 * 1024;
 
 export type FilePeerRequest =
   | { action: "caps" }
-  | { action: "offer"; sdp: string; sessionBound?: boolean }
+  | { action: "offer"; sdp: string; sessionBound?: boolean; purpose?: "plugin-package" }
   | { action: "open"; connection: string; url: string; range?: FilePeerRange }
   | { action: "attachment"; connection: string; request: Record<string, unknown> }
   | { action: "close"; connection: string }
@@ -78,7 +78,10 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
     v.sdp.length > 0 &&
     v.sdp.length <= 128 * 1024
   )
-    return { action: "offer", sdp: v.sdp, ...(v.sessionBound === true ? { sessionBound: true } : {}) };
+    return { action: "offer", sdp: v.sdp,
+      ...(v.sessionBound === true ? { sessionBound: true } : {}),
+      ...(v.purpose === "plugin-package" ? { purpose: v.purpose } : {}),
+    };
   if (v.action === "stream-open") return { action: "stream-open", ...(v.sessionBound === true ? { sessionBound: true } : {}) };
   if (typeof v.connection !== "string" || !/^[a-f0-9-]{36}$/.test(v.connection))
     throw new Error("INVALID_FILE_PEER_REQUEST");

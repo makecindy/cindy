@@ -16,6 +16,18 @@
   "memberCount_other": "{{count}} miembros",
   "organizer": "Organizador",
   "waitingConfirm": "{{name}} está esperando tu visto bueno",
+  "assistantDevice": {
+    "title": "La Cindy del grupo espera a que elijas un equipo",
+    "onlyYou": "Solo tú puedes verlo",
+    "request": "«{{request}}» empieza en cuanto elijas un equipo.",
+    "requestUnknown": "Tu solicitud empieza en cuanto elijas un equipo.",
+    "requests_one": "{{count}} solicitud espera y empieza en cuanto elijas un equipo.",
+    "requests_many": "{{count}} solicitudes esperan y empiezan en cuanto elijas un equipo.",
+    "requests_other": "{{count}} solicitudes esperan y empiezan en cuanto elijas un equipo.",
+    "remember": "Tus próximas solicitudes en este grupo usarán el mismo equipo. Puedes cambiarlo en la configuración del grupo.",
+    "cancel": "Cancelar solicitud",
+    "continue": "Continuar"
+  },
   "loadFailedTitle": "No se pudo cargar este chat grupal",
   "loadFailedDescription": "No puedo leer este chat grupal desde tu computadora en este momento. Inténtalo de nuevo o vuelve a Amigos.",
   "unavailableTitle": "Este chat grupal ya no está disponible",
@@ -26,6 +38,7 @@
     "running": "Un amigo está trabajando."
   },
   "create": {
+    "cloudBuddyReplyLimit": "Los amigos que se ejecutan en un ordenador en la nube pueden unirse al grupo, pero aún no pueden responder en el chat.",
     "title": "Nuevo chat grupal",
     "nameLabel": "Nombre del grupo",
     "namePlaceholder": "p. ej., Viaje de fin de semana",
@@ -366,6 +379,7 @@
     "failedStep": "El paso {{step}} no finalizó"
   },
   "server": {
+    "cloudReadOnly": "Este ordenador aún no puede responder en chats de grupo. Puedes ver y gestionar este grupo.",
     "attachmentTooLarge": "Los archivos adjuntos del grupo no pueden superar los {{size}} MB. Elige un archivo más pequeño.",
     "offline": "No se puede conectar al chat grupal. Inténtalo de nuevo.",
     "loadFailed": "No se puede cargar este chat grupal en este momento. Inténtalo de nuevo.",

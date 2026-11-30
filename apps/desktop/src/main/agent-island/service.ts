@@ -6,7 +6,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { release as getOsRelease } from 'node:os';
 import { TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
-import { projectHostTaskActivity } from '../device-link/taskActivity.js';
+import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { keepInboxCountedTasks, projectHostTaskActivity } from '../device-link/taskActivity.js';
+import { readSessionInboxFacts, type SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
 import {
   isTerminalAgentErrorEvent,
@@ -59,10 +61,14 @@ import {
   AGENT_ISLAND_GET_LIVE_ACTIVITY_SUPPORT_CHANNEL,
   AGENT_ISLAND_SET_SUBTLE_REMINDERS_CHANNEL,
   AGENT_ISLAND_SET_REMOTE_SESSIONS_CHANNEL,
+  AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL,
   AGENT_ISLAND_SET_COMPANION_CHATS_CHANNEL,
   AGENT_ISLAND_READ_COMPANION_CHAT_CHANNEL,
   parseAgentIslandCompanionChats,
+  parseAgentIslandSidebarVisibility,
   type AgentIslandCompanionChatInput,
+  type AgentIslandSidebarVisibilityFallbackRules,
+  type AgentIslandSidebarVisibilitySnapshot,
   AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL,
   AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL,
   AGENT_ISLAND_SELECT_SOUND_FILE_CHANNEL,
@@ -148,6 +154,7 @@ import {
   hasAgentIslandSessionAttention,
   isAgentIslandDeviceSession,
   isAgentIslandPendingFocusAck,
+  isAgentIslandSessionDisplaySuppressed,
   markAgentIslandSessionAttention,
   requestAgentIslandManualCollapse,
   requestAgentIslandManualExpand,
@@ -162,6 +169,7 @@ import {
   setAgentIslandPointerZones,
   setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
+  setAgentIslandSessionSidebarHidden,
   setAgentIslandStrings,
   setAgentIslandToolWording,
   setAgentIslandVisibleSession,
@@ -206,6 +214,11 @@ import {
   type ProtectedFolderKind,
 } from '../file-access/permissions.js';
 import { SessionActivityRelay } from './sessionActivityRelay.js';
+import {
+  isLocalSessionHiddenByFallbackRules,
+  readAgentIslandSessionSidebarFacts,
+  type AgentIslandSessionSidebarFacts,
+} from './sidebarFacts.js';
 
 const log = createLogger('agent-island');
 const HARDWARE_NOTCH_CENTER_TOLERANCE_PX = 2;
@@ -235,6 +248,7 @@ interface AgentIslandCachedMetadata {
   workingDir: string | null;
   projectDir?: string | null;
   workspaceKind: string | null;
+  source?: string | null;
   /** undefined until the Session row has been read; null for non-companion Sessions. */
   companion?: AgentIslandCompanionIdentity | null;
 }
@@ -272,6 +286,8 @@ export interface AgentIslandServiceDeps {
    * Activity carries the alerts. Defaults to `afplay` with the helper's sound files.
    */
   playSoundWithoutHelper?: (sound: AgentIslandSoundChoice) => void;
+  /** Override for reading local session sidebar fallback facts in unit tests. */
+  readSessionSidebarFacts?: (sessionId: string) => Promise<AgentIslandSessionSidebarFacts | null>;
 }
 
 interface AgentIslandNativeRenderer {
@@ -325,6 +341,7 @@ export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslan
   setAgentIslandCompanionChangeSink({
     companionChanged: (botId) => serviceSingleton?.handleCompanionProfileChanged(botId),
     groupChanged: (groupId) => serviceSingleton?.handleBotGroupChanged(groupId),
+    inboxFactsChanged: (sessionId) => serviceSingleton?.handleSessionInboxFactsChanged(sessionId),
   });
   // 远程任务同步与原生岛面无关:无原生岛的平台也要靠它发桌面通知。
   serviceSingleton.registerDeviceSessionIpc();
@@ -397,6 +414,17 @@ export class AgentIslandService {
   private publishTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly metadataCache = new Map<string, AgentIslandCachedMetadata>();
   private readonly metadataLoading = new Set<string>();
+  private readonly inboxFacts = new Map<string, { stamp: string; facts: SessionInboxFacts | null }>();
+  private readonly inboxFactsLoading = new Map<string, string>();
+  private inboxWakeTimer: ReturnType<typeof setTimeout> | undefined;
+  private sidebarVisibility: {
+    hiddenSessionIds: Set<string>;
+    knownSessionIds: Set<string>;
+    fallbackRules: AgentIslandSidebarVisibilityFallbackRules;
+  } | null = null;
+  private readonly sidebarFacts = new Map<string, AgentIslandSessionSidebarFacts | null>();
+  private readonly sidebarFactsLoading = new Set<string>();
+  private sidebarFactsEpoch = 0;
   private readonly remoteCompanions = new Map<string, { snapshot: AgentIslandCompanionSnapshot; retryAt: number | null }>();
   private readonly remoteCompanionKeysInUse = new Set<string>();
   /** Latest identity read per Session: an older read that finishes late never overwrites a newer one. */
@@ -428,6 +456,7 @@ export class AgentIslandService {
   /** 本轮同步首次出现的其它设备任务:进列表但不响铃。publish 后清空。 */
   private readonly baselineSoundSessionIds = new Set<string>();
   private readonly stoppedSessionIds = new Set<string>();
+  private readonly archivedSessionIds = new Set<string>();
   private readonly replacementTurnPendingSessionIds = new Set<string>();
   private readonly replacementTurnDispatchingSessionIds = new Set<string>();
   private readonly stoppedProviderTurnIdBySession = new Map<string, string>();
@@ -650,6 +679,26 @@ export class AgentIslandService {
         throwIpcError('INVALID_PARAMS', 'remote sessions payload is invalid');
       }
       this.setDeviceSessions(inputs);
+      return { ok: true };
+    });
+    ipcMain.handle(AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL, (event, raw: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      const mainWindow = this.deps.getMainWindow();
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents !== event.sender) {
+        return { ok: true };
+      }
+      if (!isDataOwnerPushStamp(raw)) {
+        throwIpcError('INVALID_PARAMS', 'Sidebar visibility requires an owner stamp');
+      }
+      const owner = getActiveAppSession();
+      if (!owner.dataOwnerId || raw.dataOwnerId !== owner.dataOwnerId || raw.ownerGeneration !== owner.generation) {
+        return { ok: true };
+      }
+      const snapshot = parseAgentIslandSidebarVisibility(raw);
+      if (!snapshot) {
+        throwIpcError('INVALID_PARAMS', 'Invalid sidebar visibility snapshot');
+      }
+      this.setSidebarVisibility(snapshot);
       return { ok: true };
     });
   }
@@ -955,6 +1004,31 @@ export class AgentIslandService {
     }
   }
 
+  /**
+   * 同步主窗左侧任务栏对本机任务的隐藏/筛选投影：只影响灵动岛展示面（运行中与提问仍可上岛，
+   * 等待查看与等待处理不上岛），不动底层状态机、活动快照与手机计数。
+   */
+  setSidebarVisibility(snapshot: AgentIslandSidebarVisibilitySnapshot): void {
+    const previouslySuppressed = new Set<string>();
+    for (const [sessionId, session] of this.state.sessions) {
+      if (session.sourceDeviceId === null && isAgentIslandSessionDisplaySuppressed(this.state, sessionId)) {
+        previouslySuppressed.add(sessionId);
+      }
+    }
+    this.sidebarVisibility = {
+      hiddenSessionIds: new Set(snapshot.hiddenSessionIds),
+      knownSessionIds: new Set(snapshot.knownSessionIds),
+      fallbackRules: { ...snapshot.fallbackRules },
+    };
+    const changed = this.syncSidebarVisibilityState();
+    for (const sessionId of previouslySuppressed) {
+      if (!isAgentIslandSessionDisplaySuppressed(this.state, sessionId)) {
+        this.baselineSoundSessionIds.add(sessionId);
+      }
+    }
+    if (changed) this.publish();
+  }
+
   /** Mirror existing chat read positions, without publishing synthetic runtime activity. */
   setCompanionChats(inputs: readonly AgentIslandCompanionChatInput[]): void {
     const previous = this.companionChats;
@@ -1091,6 +1165,14 @@ export class AgentIslandService {
     this.emitSessionActivityTransitions([], Date.now());
     this.metadataCache.clear();
     this.metadataLoading.clear();
+    this.inboxFacts.clear();
+    this.inboxFactsLoading.clear();
+    clearTimeout(this.inboxWakeTimer);
+    this.inboxWakeTimer = undefined;
+    this.sidebarVisibility = null;
+    this.sidebarFacts.clear();
+    this.sidebarFactsLoading.clear();
+    this.sidebarFactsEpoch += 1;
     this.remoteCompanions.clear();
     this.remoteCompanionKeysInUse.clear();
     this.companionReadSeq.clear();
@@ -1104,6 +1186,7 @@ export class AgentIslandService {
     this.mutedCompletionSoundSessionIds.clear();
     this.baselineSoundSessionIds.clear();
     this.stoppedSessionIds.clear();
+    this.archivedSessionIds.clear();
     this.replacementTurnPendingSessionIds.clear();
     this.replacementTurnDispatchingSessionIds.clear();
     this.stoppedProviderTurnIdBySession.clear();
@@ -1157,6 +1240,7 @@ export class AgentIslandService {
     active: boolean,
     options: { turnStarting?: boolean } = {},
   ): void {
+    if (this.archivedSessionIds.has(meta.sessionId)) return;
     const hydrated = this.hydrateMeta(meta);
     if (setAgentIslandSessionBackgroundWork(this.state, hydrated, active, Date.now(), options)) this.publish();
   }
@@ -1165,6 +1249,7 @@ export class AgentIslandService {
     meta: AgentIslandSessionMeta,
     event: AgentEvent,
   ): void {
+    if (this.archivedSessionIds.has(meta.sessionId)) return;
     const hydrated = this.hydrateMeta(meta);
     const providerTurnId = providerTurnIdFromAgentEvent(event);
     const replacementPending =
@@ -1470,6 +1555,11 @@ export class AgentIslandService {
       this.permissionRequests.set(request.requestId, { sessionId: hydrated.sessionId, request });
     }
     this.ensureLocalizedStrings();
+    setAgentIslandSessionSidebarHidden(
+      this.state,
+      hydrated.sessionId,
+      this.isLocalSessionSidebarHidden(hydrated.sessionId),
+    );
     applyAgentIslandInteractionRequest(this.state, hydrated, request, Date.now());
     this.ensureMetadata(hydrated.sessionId);
     this.syncSessionAttention(hydrated.sessionId);
@@ -1502,6 +1592,11 @@ export class AgentIslandService {
       this.publish();
       return;
     }
+    setAgentIslandSessionSidebarHidden(
+      this.state,
+      hydrated.sessionId,
+      this.isLocalSessionSidebarHidden(hydrated.sessionId),
+    );
     applyAgentIslandInteractionRequest(
       this.state,
       hydrated,
@@ -1580,6 +1675,18 @@ export class AgentIslandService {
     this.publish();
   }
 
+  /** Apply the task record's lifecycle independently of the Agent process closing. */
+  handleSessionStatusChanged(sessionId: string, status: 'active' | 'archived' | 'deleted'): void {
+    if (status === 'archived') {
+      // The process can still deliver the final error after the archive removed its card.
+      this.archivedSessionIds.add(sessionId);
+      this.clearDeferredRemoteAuthError(sessionId);
+    } else {
+      this.archivedSessionIds.delete(sessionId);
+    }
+    if (status !== 'active') this.handleSessionClosed(sessionId);
+  }
+
   /**
    * @param options.reason
    *   `'discarded'`(默认)= 这条记录不该再存在(会话归档 / 删除),条目硬删。
@@ -1610,6 +1717,8 @@ export class AgentIslandService {
       closeAgentIslandSessionPreservingUnread(this.state, sessionId, Date.now());
     } else {
       this.unreadAttentionGenerationBySession.delete(sessionId);
+      this.sidebarFacts.delete(sessionId);
+      this.sidebarFactsLoading.delete(sessionId);
       removeAgentIslandSession(this.state, sessionId);
     }
     this.deletePermissionRequestsForSession(sessionId);
@@ -1813,12 +1922,17 @@ export class AgentIslandService {
    */
   private commitMetadata(sessionId: string, meta: AgentIslandCachedMetadata): void {
     this.metadataCache.set(sessionId, meta);
-    const { companion, ...rest } = meta;
-    if (!patchAgentIslandMetadata(this.state, {
+    const { companion } = meta;
+    const patched = patchAgentIslandMetadata(this.state, {
       sessionId,
-      ...rest,
+      title: meta.title,
+      workingDir: meta.workingDir,
+      projectDir: meta.projectDir,
+      workspaceKind: meta.workspaceKind,
       ...(companion !== undefined ? { companion: companion?.companion ?? null } : {}),
-    })) return;
+    });
+    const sidebarChanged = this.syncSidebarVisibilityState();
+    if (!patched && !sidebarChanged) return;
     // Fast group replies can finish before identity resolves. The reply's chat read position
     // owns completion attention; running, failure and approval cards remain runtime-owned.
     if (companion?.groupId && this.state.sessions.get(sessionId)?.phase === 'completed') {
@@ -1921,6 +2035,7 @@ export class AgentIslandService {
           workingDir: row?.workingDir ?? null,
           projectDir: row?.projectDir ?? null,
           workspaceKind: row?.workspaceKind ?? null,
+          source: row?.source ?? null,
           companion,
         });
       })
@@ -2130,9 +2245,71 @@ export class AgentIslandService {
     return buildAllSessionActivitySnapshots(this.state);
   }
 
-  /** This computer's share of the island counts; the phone island adds these per computer. */
+  /**
+   * This computer's share of the phone counts; the phone island adds these per computer.
+   * Only tasks the inbox lists count (see `keepInboxCountedTasks`): the user must be able
+   * to find and clear every counted task there.
+   */
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
-    return buildLocalAgentIslandTaskOverview(this.state, Date.now(), this.companionChatProjections());
+    const now = Date.now();
+    const rows = buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections());
+    this.refreshInboxFacts(rows, now);
+    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now);
+  }
+
+  /**
+   * Row facts follow the row: a new phase or result reloads them, after the turn has written
+   * its send time. Snooze and wake edits arrive through `handleSessionInboxFactsChanged`.
+   * Entries for tasks that left the overview are dropped, so the cache stays bounded by it.
+   */
+  private refreshInboxFacts(rows: readonly AgentIslandSessionSnapshot[], now: number): void {
+    const ids = new Set(rows.map((row) => row.sessionId));
+    for (const id of this.inboxFacts.keys()) if (!ids.has(id)) this.inboxFacts.delete(id);
+    for (const id of this.inboxFactsLoading.keys()) if (!ids.has(id)) this.inboxFactsLoading.delete(id);
+    let wakeAt = Infinity;
+    for (const row of rows) {
+      const stamp = row.phase === 'running' ? 'running' : `${row.phase}:${row.lastActivityAt}`;
+      const cached = this.inboxFacts.get(row.sessionId);
+      const until = cached?.facts ? taskSnoozeUntil(cached.facts) : 0;
+      if (until > now) wakeAt = Math.min(wakeAt, until);
+      if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId) === stamp) continue;
+      this.inboxFactsLoading.set(row.sessionId, stamp);
+      void readSessionInboxFacts(row.sessionId)
+        .then((facts) => {
+          if (this.inboxFactsLoading.get(row.sessionId) !== stamp) return;
+          this.inboxFactsLoading.delete(row.sessionId);
+          const previous = this.inboxFacts.get(row.sessionId);
+          this.inboxFacts.set(row.sessionId, { stamp, facts });
+          if (JSON.stringify(previous?.facts ?? null) !== JSON.stringify(facts)) this.notifyTaskOverview();
+        })
+        .catch((err) => {
+          if (this.inboxFactsLoading.get(row.sessionId) === stamp) this.inboxFactsLoading.delete(row.sessionId);
+          log.warn('session inbox facts load failed', {
+            sessionId: row.sessionId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+    }
+    // A snooze ending returns its task to the inbox without any other change to announce it.
+    clearTimeout(this.inboxWakeTimer);
+    this.inboxWakeTimer = undefined;
+    if (Number.isFinite(wakeAt)) {
+      this.inboxWakeTimer = setTimeout(() => {
+        this.inboxWakeTimer = undefined;
+        this.notifyTaskOverview();
+      }, Math.min(2_147_483_647, Math.max(1, wakeAt - now)));
+      this.inboxWakeTimer.unref?.();
+    }
+  }
+
+  /** Snooze, wake or a new send changed which inbox section a task belongs to. */
+  handleSessionInboxFactsChanged(sessionId: string): void {
+    const cached = this.inboxFacts.get(sessionId);
+    if (!cached && !this.inboxFactsLoading.has(sessionId)) return;
+    // Keep counting by the old facts until the reload lands, so a snooze never flashes back in.
+    if (cached) this.inboxFacts.set(sessionId, { stamp: '', facts: cached.facts });
+    this.inboxFactsLoading.delete(sessionId);
+    this.notifyTaskOverview();
   }
 
   /** Read the same canonical snapshot used by sidebar and device-list relays. */
@@ -2189,13 +2366,17 @@ export class AgentIslandService {
     return () => this.attentionCountListeners.delete(listener);
   }
 
-  private publishAttentionCount(count: number): void {
-    // Content can change without changing the count (including restored companion chats).
+  private notifyTaskOverview(): void {
     for (const listener of this.taskOverviewListeners) {
       try { listener(); } catch (error) {
         log.warn('task overview listener failed', { error: error instanceof Error ? error.message : String(error) });
       }
     }
+  }
+
+  private publishAttentionCount(count: number): void {
+    // Content can change without changing the count (including restored companion chats).
+    this.notifyTaskOverview();
     if (count === this.attentionCount) return;
     this.attentionCount = count;
     for (const listener of this.attentionCountListeners) {
@@ -2284,8 +2465,8 @@ export class AgentIslandService {
   }
 
   /**
-   * 把消息免打扰与 Worker 通知策略对齐到展示面抑制集合。放在每次 publish 的开头：账号
-   * 切换、索引重载、直接改库都能自愈，不靠某一条写库路径记得来登记。
+   * 把消息免打扰、Worker 通知策略与侧栏显示规则对齐到展示面抑制集合。放在每次 publish
+   * 的开头：账号切换、索引重载、直接改库都能自愈，不靠某一条写库路径记得来登记。
    */
   private syncDisplaySuppression(): void {
     for (const [sessionId, session] of this.state.sessions) {
@@ -2300,6 +2481,90 @@ export class AgentIslandService {
         ),
       );
     }
+    this.syncSidebarVisibilityState();
+  }
+
+  private hasActiveSidebarFallbackRules(): boolean {
+    const rules = this.sidebarVisibility?.fallbackRules;
+    return Boolean(rules && (rules.hideAutomations || rules.hideTaskCreated || rules.hideTeammates));
+  }
+
+  private isLocalSessionSidebarHidden(sessionId: string): boolean {
+    const visibility = this.sidebarVisibility;
+    if (!visibility) return false;
+    if (visibility.hiddenSessionIds.has(sessionId)) return true;
+    if (visibility.knownSessionIds.has(sessionId)) return false;
+    if (!this.hasActiveSidebarFallbackRules()) return false;
+    const facts = this.sidebarFacts.get(sessionId);
+    if (facts) {
+      return isLocalSessionHiddenByFallbackRules(facts, visibility.fallbackRules);
+    }
+    this.ensureSidebarFacts(sessionId);
+    // Until the persisted source/creator/pin facts arrive, a quick completion or
+    // permission request must not flash a card or play a sound. Running and
+    // ask_user_question still pass through the display state's phase exception.
+    if (this.sidebarFactsLoading.has(sessionId)) return true;
+    const cached = this.metadataCache.get(sessionId);
+    if (!cached) return false;
+    return isLocalSessionHiddenByFallbackRules(
+      {
+        source: cached.source ?? null,
+        title: cached.title,
+        pinnedAt: null,
+        hasCreatedBySession: false,
+        workingDir: cached.workingDir,
+        projectDir: cached.projectDir ?? null,
+        companionRole: cached.companion?.groupId ? 'group' : (cached.companion ? 'canonical' : null),
+      },
+      visibility.fallbackRules,
+    );
+  }
+
+  private ensureSidebarFacts(sessionId: string): void {
+    if (this.sidebarFacts.has(sessionId) || this.sidebarFactsLoading.has(sessionId)) return;
+    const reader = this.deps.readSessionSidebarFacts ?? readAgentIslandSessionSidebarFacts;
+    const epoch = this.sidebarFactsEpoch;
+    this.sidebarFactsLoading.add(sessionId);
+    void reader(sessionId)
+      .catch(() => null)
+      .then((facts) => {
+        if (epoch !== this.sidebarFactsEpoch || !this.state.sessions.has(sessionId)) return;
+        this.sidebarFactsLoading.delete(sessionId);
+        const wasSuppressed = isAgentIslandSessionDisplaySuppressed(this.state, sessionId);
+        this.sidebarFacts.set(sessionId, facts);
+        const changed = this.syncSidebarVisibilityState();
+        if (wasSuppressed && !isAgentIslandSessionDisplaySuppressed(this.state, sessionId)) {
+          this.baselineSoundSessionIds.add(sessionId);
+        }
+        if (changed) this.publish();
+      });
+  }
+
+  private syncSidebarVisibilityState(): boolean {
+    const nextHidden = new Set<string>();
+    if (this.sidebarVisibility) {
+      for (const sessionId of this.sidebarVisibility.hiddenSessionIds) {
+        nextHidden.add(sessionId);
+      }
+      for (const [sessionId, session] of this.state.sessions) {
+        if (session.sourceDeviceId !== null) continue;
+        if (this.isLocalSessionSidebarHidden(sessionId)) {
+          nextHidden.add(sessionId);
+        }
+      }
+    }
+    let activeSessionChanged = false;
+    for (const sessionId of Array.from(this.state.sidebarHiddenSessionIds)) {
+      if (nextHidden.has(sessionId)) continue;
+      setAgentIslandSessionSidebarHidden(this.state, sessionId, false);
+      if (this.state.sessions.has(sessionId)) activeSessionChanged = true;
+    }
+    for (const sessionId of nextHidden) {
+      if (setAgentIslandSessionSidebarHidden(this.state, sessionId, true) && this.state.sessions.has(sessionId)) {
+        activeSessionChanged = true;
+      }
+    }
+    return activeSessionChanged;
   }
 
   private publish(): void {

@@ -16,6 +16,17 @@
   "memberCount_other": "{{count}} 位成员",
   "organizer": "负责人",
   "waitingConfirm": "{{name}}在等你确认",
+  "assistantDevice": {
+    "title": "群里的 Cindy 在等你选电脑",
+    "onlyYou": "只有你能看到",
+    "request": "「{{request}}」选好电脑后就开始做。",
+    "requestUnknown": "选好电脑后就开始做这条请求。",
+    "requests_one": "你有 {{count}} 条请求在等，选好电脑后就开始做。",
+    "requests_other": "你有 {{count}} 条请求在等，选好电脑后就开始做。",
+    "remember": "以后你在本群的请求都用这台电脑，可在群设置里更换。",
+    "cancel": "取消请求",
+    "continue": "继续"
+  },
   "loadFailedTitle": "无法加载这个群聊",
   "loadFailedDescription": "暂时读不到电脑上的这个群聊，可以重试，或返回伙伴页。",
   "unavailableTitle": "这个群聊已不可用",
@@ -26,6 +37,7 @@
     "running": "有伙伴正在忙"
   },
   "create": {
+    "cloudBuddyReplyLimit": "以云端电脑为主力的伙伴可以加入群聊，暂时还不能在群里回复。",
     "title": "新建群聊",
     "nameLabel": "群名称",
     "namePlaceholder": "例如：周末出游",
@@ -360,6 +372,7 @@
     "failedStep": "第 {{step}} 步没做完"
   },
   "server": {
+    "cloudReadOnly": "这台电脑暂时还不能在群里回复。你仍可查看和管理群。",
     "attachmentTooLarge": "群聊附件不能超过 {{size}} MB，请选择较小的文件。",
     "offline": "暂时无法连接群聊，请重试。",
     "loadFailed": "暂时无法读取群聊，请重试。",

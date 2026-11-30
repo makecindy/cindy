@@ -7,6 +7,7 @@ import type { ProviderPickerVisibilityScope } from '../maker-host/model-visibili
 import { isGeminiChatEndpoint } from '../../shared/geminiApiConnection.js';
 import { bindGeminiImageConnection, geminiImageConnectionId } from '../maker-host/gemini-image-connection.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { withoutProviderHeaderCredentials } from '../maker-host/provider-public-view.js';
 import { withAvailabilityPolicyMutation } from '../device-link/providerShareAvailabilityPolicy.js';
@@ -504,6 +505,7 @@ export interface ProviderHandlerDeps {
   setProviderHidden?(providerId: string, hidden: boolean): void;
   getHiddenProviders?(): Record<string, boolean>;
   listRemoteProviders?(deviceId: string): Promise<ProviderView[]>;
+  listRemotePluginEngines?(deviceId: string): Promise<readonly { providerId: string }[]>;
   /** Per-provider opt-in for remote Agent use; absent means disabled. */
   getRemoteProviderInvocationEnabled?(providerId: string): boolean;
   setRemoteProviderInvocationEnabled?(providerId: string, enabled: boolean): void | Promise<void>;
@@ -2065,6 +2067,16 @@ export function registerProviderHandlers(
       if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${providerId}"`);
       return provider;
     };
+    const requireCatalogProviderOrRemotePlugin = async (providerId: string): Promise<void> => {
+      if (typeof i.remoteDeviceId === 'string' && pluginEngineKeyFromProviderId(providerId)) {
+        const engines = await deps.listRemotePluginEngines?.(i.remoteDeviceId) ?? [];
+        if (!engines.some((engine) => engine.providerId === providerId)) {
+          throwIpcError('INVALID_PARAMS', `unknown providerId "${providerId}"`);
+        }
+        return;
+      }
+      await requireCatalogProvider(providerId);
+    };
     // 落盘异常统一转结构化 INTERNAL:userData 只读 / 磁盘满等原始 fs 错误可能带内部
     // 绝对路径,不过 IPC 边界;原文只进 main 日志(PR #744 review 第五轮)。
     const persist = (write: () => void): void => {
@@ -2106,7 +2118,7 @@ export function registerProviderHandlers(
         // 隐藏只改陈列:与停用同一串行队列、同样的目录成员校验(只在写入方向),
         // 取消隐藏是删条目,目录漂移后也要能清掉。
         if (!deps.setProviderHidden) throwIpcError('INTERNAL', 'provider visibility is not wired');
-        if (i.hidden) await requireCatalogProvider(i.providerId as string);
+        if (i.hidden) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
         assertSameOwner();
         persist(() => deps.setProviderHidden?.(disableKey, i.hidden as boolean));
         deps.broadcastChanged();
@@ -2138,7 +2150,7 @@ export function registerProviderHandlers(
           deps.setModelsDisabled(i.providerId as string, modelIds, i.disabled as boolean),
         );
       } else {
-        if (i.disabled) await requireCatalogProvider(i.providerId as string);
+        if (i.disabled) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
         assertSameOwner();
         persist(() => deps.setProviderDisabled(disableKey, i.disabled as boolean));
       }

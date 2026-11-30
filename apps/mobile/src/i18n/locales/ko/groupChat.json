@@ -16,6 +16,17 @@
   "memberCount_other": "멤버 {{count}}명",
   "organizer": "담당자",
   "waitingConfirm": "{{name}} 님이 확인을 기다리고 있어요",
+  "assistantDevice": {
+    "title": "그룹의 Cindy가 컴퓨터 선택을 기다리고 있어요",
+    "onlyYou": "나만 볼 수 있음",
+    "request": "“{{request}}” 요청은 컴퓨터를 선택하면 시작돼요.",
+    "requestUnknown": "컴퓨터를 선택하면 이 요청이 시작돼요.",
+    "requests_one": "요청 {{count}}개가 기다리고 있어요. 컴퓨터를 선택하면 시작돼요.",
+    "requests_other": "요청 {{count}}개가 기다리고 있어요. 컴퓨터를 선택하면 시작돼요.",
+    "remember": "이 그룹에서 이후 요청도 같은 컴퓨터를 사용해요. 그룹 설정에서 바꿀 수 있어요.",
+    "cancel": "요청 취소",
+    "continue": "계속"
+  },
   "loadFailedTitle": "이 그룹 채팅을 불러올 수 없습니다",
   "loadFailedDescription": "지금은 컴퓨터에서 이 그룹 채팅을 불러올 수 없습니다. 다시 시도하거나 동반자 목록으로 돌아가세요.",
   "unavailableTitle": "이 그룹 채팅을 더 이상 사용할 수 없습니다",
@@ -26,6 +37,7 @@
     "running": "동반자가 작업 중"
   },
   "create": {
+    "cloudBuddyReplyLimit": "클라우드 컴퓨터에서 실행되는 동반자는 그룹에 참여할 수 있지만 아직 그룹 채팅에 답글을 보낼 수 없습니다.",
     "title": "새 그룹 채팅",
     "nameLabel": "그룹 이름",
     "namePlaceholder": "예: 주말 나들이",
@@ -360,6 +372,7 @@
     "failedStep": "{{step}}단계를 끝내지 못했어요"
   },
   "server": {
+    "cloudReadOnly": "이 컴퓨터는 아직 그룹 채팅에 답글을 보낼 수 없습니다. 그룹을 보거나 관리할 수는 있습니다.",
     "attachmentTooLarge": "그룹 첨부 파일은 {{size}} MB 이하여야 합니다. 더 작은 파일을 선택하세요.",
     "offline": "그룹 채팅에 연결할 수 없습니다. 다시 시도해 주세요.",
     "loadFailed": "그룹 채팅을 불러올 수 없습니다. 다시 시도해 주세요.",
