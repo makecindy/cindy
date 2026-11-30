@@ -34,7 +34,12 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  * 事件循环。调用方需保证"先 broadcastToAllWindows 再让本模块入队落库"。
  */
 
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import {
+  normalizeAskQuestionResponder,
+  normalizeAskSkippedKeys,
+  parseOutputLimitDetails,
+  type OutputLimitDetails,
+} from '@cindy/maker-shared';
 
 import { createId } from '@paralleldrive/cuid2';
 import type {
@@ -2257,7 +2262,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (kind === 'ask_user_question') {
       const answers = (decision.answers as Record<string, string> | undefined) ?? {};
-      const cancelled = decision.dismissed === true;
+      const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
+      const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
+      const hasExplicitAnswerKeys = Object.keys(answers).length > 0;
+      const cancelled = decision.dismissed === true || (!hasExplicitAnswerKeys && !skippedKeys?.length);
       // Match the harness clarification projection, including an empty answer.
       const lines = Object.entries(answers)
         .filter(([, answer]) => typeof answer === 'string' && answer.trim())
@@ -2272,8 +2280,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             requestId,
             questions: request.questions ?? [],
             status: cancelled ? 'cancelled' : 'answered',
-        ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
+            ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
             answers,
+            ...(!cancelled && skippedKeys?.length ? { skippedKeys } : {}),
+            ...(!cancelled && answeredBy ? { answeredBy } : {}),
           },
           {
             acceptedAt,

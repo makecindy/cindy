@@ -51,6 +51,12 @@ import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
+import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
+import {
+  findAskQuestionContextTarget,
+  type AskQuestionContextMessage,
+  type AskUserFollowUpEntry,
+} from '@cindy/maker-shared/interaction';
 import { collectBotMessageTimeGroups, formatBotMessageGroupTime, type BotTimelineMessage } from '@cindy/maker-shared/botTimeline';
 import { CompanionMessageCard } from '@/session/CompanionMessageCard';
 import { CompanionEntering } from '@/session/CompanionEntering';
@@ -663,6 +669,10 @@ interface MessageActions {
   onReadTextFilePreview?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<RemoteTextFilePreviewResult>;
   onReleaseRemoteMedia?: (sourceUrl: string, media: MobileResolvedRemoteMedia) => void;
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
+  onFollowUpAskUser?: (submission: AskUserFollowUpSubmission) => Promise<boolean> | boolean | void;
+  askUserFollowUpIndex?: ReadonlyMap<string, AskUserFollowUpEntry>;
+  askUserContextMessages?: readonly AskQuestionContextMessage[];
+  onJumpToMessage?: (clientId: string) => void;
   busyClientId?: string | null;
   busyAction?: MobileMessageActionBusyKind | null;
   canLoadEarlier?: boolean;
@@ -734,6 +744,10 @@ export function MessageRenderer({
   onReadTextFilePreview,
   onReleaseRemoteMedia,
   onResolveRemoteMedia,
+  onFollowUpAskUser,
+  askUserFollowUpIndex,
+  askUserContextMessages,
+  onJumpToMessage,
   onShareImage,
   imageAnnotation,
   busyClientId,
@@ -1923,6 +1937,10 @@ export function MessageRenderer({
     onLoadToolInput,
     onRetryImageDelivery,
     onResolveRemoteMedia,
+    onFollowUpAskUser,
+    askUserFollowUpIndex,
+    askUserContextMessages,
+    onJumpToMessage,
     // 待发送气泡(pending_send 项)的展开态与队列操作:漏了这一项 actions.pendingSend 就是
     // undefined,渲染分支直接 null —— 气泡整个不画,乐观显示消失。
     pendingSend,
@@ -1978,6 +1996,10 @@ export function MessageRenderer({
     onEnterShareSelection,
     handleShareableMessageViewChange,
     onResolveRemoteMedia,
+    onFollowUpAskUser,
+    askUserFollowUpIndex,
+    askUserContextMessages,
+    onJumpToMessage,
     openPayload,
     openPayloadFromItem,
     pendingSend,
@@ -4152,6 +4174,7 @@ function MessageBubble({
   ) : null;
   const hasBubbleContent = !!(
     hookSource || item.message.systemCardType || displayBubbleBody || item.message.secondaryBody ||
+    (item.message.kind === 'ask_user' && item.message.askUserCard) ||
     // A quote or reply target alone still needs the bubble, e.g. an attachment-only reply.
     (companionQuote && (replyQuote || replyTarget))
   );
@@ -4225,6 +4248,29 @@ function MessageBubble({
           })}
           data={item.message.systemCardData}
           type={item.message.systemCardType}
+        />
+      ) : item.message.kind === 'ask_user' && item.message.askUserCard ? (
+        <AskUserHistoryCard
+          classification={item.message.askUserCard.classification}
+          followUpEntry={
+            item.message.askUserCard.requestId
+              ? actions.askUserFollowUpIndex?.get(item.message.askUserCard.requestId) ?? null
+              : null
+          }
+          onFollowUp={actions.onFollowUpAskUser}
+          onJumpToMessage={actions.onJumpToMessage}
+          requestId={item.message.askUserCard.requestId}
+          sourceContextTarget={
+            actions.askUserContextMessages
+              ? findAskQuestionContextTarget(actions.askUserContextMessages, {
+                  messageClientId: item.message.source.clientId,
+                  persistId: item.message.source.id,
+                  requestId: item.message.askUserCard.requestId,
+                  questions: item.message.askUserCard.classification.items.map((entry) => entry.question),
+                  isPending: false,
+                })
+              : null
+          }
         />
       ) : displayBubbleBody ? (
         longMessageCollapsed ? (

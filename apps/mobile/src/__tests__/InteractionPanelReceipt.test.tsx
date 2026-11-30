@@ -3,7 +3,9 @@ import { act, useLayoutEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { classifyAskUserCard } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
+import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
@@ -84,7 +86,7 @@ vi.mock('@/components/AppText', async () => {
 });
 vi.mock('lucide-react-native', async () => {
   const { createElement } = await import('react');
-  return { Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
+  return { ArrowUpRight: () => null, Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
     Maximize2: () => null, Minimize2: () => null, Minus: () => null, Mic: ({ color }: { color: string }) => createElement('span', { 'data-mic-color': color }), Square: ({ color }: { color: string }) => createElement('span', { 'data-stop-color': color }), Pencil: () => null, Plus: () => null };
 });
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -1317,4 +1319,196 @@ it('preserves selected choices and custom text as a withdrawn supplement', async
   expect(readAskUserDraft(requestId)?.customInput).toBe('A\nMore detail');
   expect(resolveInteraction).not.toHaveBeenCalled();
   expect(asyncReply.input.enqueue).not.toHaveBeenCalled();
+});
+
+// Regression: returning to a long task with multiple pending questions and a 4-question card
+// requires random-access queue/step switching without premature submit and lightweight jump to source images.
+// Entry: real InteractionPanel + remoteSessionStore; tier: unit.
+it('renders pending overview chips, random-access step pills without premature submit, and source image jump', async () => {
+  const onJumpToMessage = vi.fn();
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-multi-4',
+        delivery: 'async',
+        questions: [
+          {
+            id: 'q1',
+            header: 'Cover',
+            question: 'Pick cover',
+            options: [
+              {
+                label: 'A',
+                preview: 'ASCII A',
+              },
+              { label: 'B' },
+            ],
+          },
+          { id: 'q2', header: 'Tone', question: 'Pick tone', options: [{ label: 'Warm' }] },
+          { id: 'q3', header: 'Size', question: 'Pick size', options: [{ label: 'Large' }] },
+          { id: 'q4', header: 'Export', question: 'Pick export', options: [{ label: 'PNG' }] },
+        ],
+      },
+    },
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-second',
+        delivery: 'async',
+        questions: [{ question: 'Second pending?', options: [{ label: 'Yes' }] }],
+      },
+    },
+  ]);
+
+  function NavHarness() {
+    const interactions = useSessionPendingInteractions('s1');
+    const [activeId, setActiveId] = useState<string | null>(null);
+    return (
+      <InteractionPanel
+        activeRequestId={activeId}
+        deviceId="d1"
+        getSourceContextTarget={(item) =>
+          item.request.requestId === 'ask-multi-4' ? { clientId: 'msg-source-img', kind: 'image' } : null
+        }
+        interactions={interactions}
+        onActiveRequestIdChange={setActiveId}
+        onError={onError}
+        onJumpToMessage={onJumpToMessage}
+        sessionId="s1"
+      />
+    );
+  }
+
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<NavHarness />));
+
+  // Overview chip strip exposes both pending questions and switches directly to the second.
+  expect(host.querySelector('[data-testid="interaction.queueOverview"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="interaction.queueOverview.closeAll"]')).not.toBeNull();
+  await click('interaction.queueOverview.item.1');
+  expect(host.textContent).toContain('Second pending?');
+  await click('interaction.queueOverview.item.0');
+  expect(host.textContent).toContain('Pick cover');
+  expect(host.textContent).toContain('ASCII A');
+
+  // Tapping source jump soft-link locates the source image message without resolving the card.
+  await click('interaction.ask.sourceJump');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-source-img');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+
+  // Jumping straight to Q4 and answering must NOT submit early while Q1-Q3 are unanswered.
+  await click('interaction.ask.step.3');
+  expect(host.textContent).toContain('Pick export');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  // Wraps to first unanswered question (Q1).
+  expect(host.textContent).toContain('Pick cover');
+
+  // Complete Q1, explicitly skip Q2, complete Q3 -> submits with skippedKeys.
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.textContent).toContain('Pick tone');
+  await click('interaction.ask.skipButton');
+  expect(host.textContent).toContain('Pick size');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-multi-4', {
+    kind: 'ask_user_question',
+    answers: { q4: 'PNG', q1: 'A', q2: '', q3: 'Large' },
+    skippedKeys: ['q2'],
+  });
+});
+
+// Regression: unstarted async cards and multi-card queues need direct Close / Close all (dismissed {}),
+// and history cards must expose follow-up status jump badges and source image links.
+// Entry: InteractionPanel + AskUserHistoryCard; tier: unit.
+it('supports unstarted async close, close-all overview, and history card follow-up/source jump', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-close-1',
+        delivery: 'async',
+        questions: [{ question: 'First async?', options: [{ label: 'A' }] }],
+      },
+    },
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-close-2',
+        delivery: 'async',
+        questions: [{ question: 'Second async?', options: [{ label: 'B' }] }],
+      },
+    },
+  ]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+
+  // Unstarted single async card exposes Close and dismisses with empty answers {}.
+  await click('interaction.ask.closeButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-1', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+
+  // Queue two fresh async cards and test Close all from the multi-card overview header.
+  resolveInteraction.mockClear();
+  await act(async () => {
+    remoteSessionStore.setPendingInteractions('s1', [
+      {
+        request: {
+          kind: 'ask_user_question',
+          requestId: 'ask-close-3',
+          delivery: 'async',
+          questions: [{ question: 'Third async?', options: [{ label: 'A' }] }],
+        },
+      },
+      {
+        request: {
+          kind: 'ask_user_question',
+          requestId: 'ask-close-4',
+          delivery: 'async',
+          questions: [{ question: 'Fourth async?', options: [{ label: 'B' }] }],
+        },
+      },
+    ]);
+  });
+  await click('interaction.queueOverview.closeAll');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-3', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-4', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+
+  // AskUserHistoryCard surfaces clickable follow-up badge, quiet addFollowUp label, and source image link.
+  const onJumpToMessage = vi.fn();
+  const historyQuestions = [{ id: 'q1', question: 'Which photo?' }];
+  await act(async () =>
+    root.render(
+      <AskUserHistoryCard
+        classification={classifyAskUserCard({
+          status: 'expired',
+          questions: historyQuestions,
+          answers: {},
+        })}
+        followUpEntry={{ status: 'sent', clientId: 'msg-fu-1' }}
+        onFollowUp={vi.fn(async () => true)}
+        onJumpToMessage={onJumpToMessage}
+        requestId="ask-hist-1"
+        sourceContextTarget={{ clientId: 'msg-img-1', kind: 'image' }}
+      />,
+    ),
+  );
+  await click('message.askUserCard.followUpStatusBadge');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-fu-1');
+  await click('message.askUserCard.sourceJump');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-img-1');
+  expect(host.querySelector('[data-testid="message.askUserCard.followUpToggle"]')?.textContent).toBe(
+    'interaction.panel.addFollowUp',
+  );
 });

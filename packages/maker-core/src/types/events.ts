@@ -336,7 +336,12 @@ export interface AskUserQuestionItem {
   id?: string;
   question: string;
   header?: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: Array<{
+    label: string;
+    description?: string;
+    /** Optional Markdown preview (compatible with PR #12995). */
+    preview?: string;
+  }>;
   multiSelect?: boolean;
   answerConstraints?: import('@cindy/maker-shared').AskAnswerConstraints;
 }
@@ -406,6 +411,10 @@ export type InteractionDecision =
       inProgress?: boolean;
       /** Stable question id; legacy callers use question/header text. */
       answers: Record<string, string>;
+      /** Explicit question keys skipped by the user (distinct from omitted/unanswered keys). */
+      skippedKeys?: string[];
+      /** Main-verified responder attribution for shared tasks; never trusted from client payload. */
+      answeredBy?: import('@cindy/maker-shared').AskQuestionResponder;
       /**
        * true = 系统性 dismissal(会话 abort/close、turn 失败等自动空答),
        * 不是用户 Skip。Codex detached continuation 据此不发起续跑 turn。

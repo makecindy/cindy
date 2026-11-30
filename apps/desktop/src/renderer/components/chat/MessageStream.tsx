@@ -341,7 +341,13 @@ import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
 import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
-import { AskUserQuestionBubble } from './AskUserQuestionBubble';
+import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
+import {
+  buildAskUserFollowUpIndex,
+  findAskQuestionContextTarget,
+  type AskQuestionContextTarget,
+  type AskUserFollowUpEntry,
+} from '@cindy/maker-shared/interaction';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorMessageCard } from './ErrorMessageCard';
 import { APP_EXIT_INTERRUPTED_REASON } from '../../../shared/interruptedTurn';
@@ -490,6 +496,7 @@ interface MessageStreamProps {
   /** Task origin. Personal WeChat must not be told to switch to Full access. */
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
+  readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   /** Session working directory; passed down so MarkdownRenderer / UserMessage
    *  can resolve relative paths in markdown links and inline @-chips
@@ -555,6 +562,10 @@ interface MessageStreamProps {
   focusMessageClientId?: string | null;
   /** Incremented by the parent for each search navigation, including repeated hits. */
   focusMessageRequestId?: number;
+  /** Jump to another message within this stream (used by ask_user source & follow-up links). */
+  onJumpToMessage?: (clientId: string) => void;
+  /** ClientIds currently queued in pendingQueue (for read-time follow-up sending status). */
+  pendingQueueClientIds?: readonly string[];
   /** Source marker shown for sessions forked from another conversation. */
   forkOrigin?: {
     parentSessionId: string;
@@ -3076,6 +3087,7 @@ function renderWorkGroupChild(
     remoteHostId?: string | null;
     sessionSource?: string | null;
     canConfigureAutoReview?: boolean;
+    readOnly?: boolean;
     onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
     isSessionStreaming: boolean;
     firstUserMessageClientId: string | null;
@@ -3128,6 +3140,7 @@ function renderWorkGroupChild(
         remoteHostId={props.remoteHostId}
         sessionSource={props.sessionSource}
         canConfigureAutoReview={props.canConfigureAutoReview}
+        readOnly={props.readOnly}
         onDiagnoseError={props.onDiagnoseError}
         sessionRunning={props.isSessionStreaming}
         assistantForkBlocked={shouldBlockAssistantFork(
@@ -3262,6 +3275,7 @@ export function MessageStream({
   ownerDeviceId,
   sessionSource,
   canConfigureAutoReview,
+  readOnly = false,
   onDiagnoseError,
   workingDir,
   assistantAvatar,
@@ -3290,6 +3304,8 @@ export function MessageStream({
   getContentWidth,
   focusMessageClientId,
   focusMessageRequestId,
+  onJumpToMessage,
+  pendingQueueClientIds,
   forkOrigin,
   onOpenForkOrigin,
   isLocalUserSend,
@@ -3535,6 +3551,14 @@ export function MessageStream({
   // findLastUserMessageClientId 注释)。按子代理归属反查的派生(buildSubagentModelMap)
   // 仍吃原始 messages —— 它要的正是这些被隐藏的行。
   const visibleMessages = useMemo(() => selectVisibleMessages(displayMessages), [displayMessages]);
+  const askUserFollowUpIndex = useMemo(
+    () => buildAskUserFollowUpIndex(displayMessages, pendingQueueClientIds),
+    [displayMessages, pendingQueueClientIds],
+  );
+  const askUserContextMessages = useMemo(
+    () => toAskQuestionContextMessages(displayMessages),
+    [displayMessages],
+  );
   // Text keeps flowing through visibleMessages. Only metadata consumers reuse this snapshot.
   const metadataProjection = useMemo(createMessageMetadataProjection, [sessionId]);
   const metadataMessages = metadataProjection(displayMessages);
@@ -6738,6 +6762,7 @@ export function MessageStream({
       remoteHostId,
       sessionSource,
       canConfigureAutoReview,
+      readOnly,
       onDiagnoseError,
       isSessionStreaming,
       firstUserMessageClientId,
@@ -6761,6 +6786,7 @@ export function MessageStream({
       remoteHostId,
       sessionSource,
       canConfigureAutoReview,
+      readOnly,
       onDiagnoseError,
       isSessionStreaming,
       firstUserMessageClientId,
@@ -7214,7 +7240,25 @@ export function MessageStream({
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
                         sessionSource={sessionSource}
                         canConfigureAutoReview={canConfigureAutoReview}
+                        readOnly={readOnly}
                         onDiagnoseError={onDiagnoseError}
+                        askUserFollowUpEntry={
+                          msg.role === 'ask_user' && msg.askUserRequestId
+                            ? askUserFollowUpIndex.get(msg.askUserRequestId) ?? null
+                            : null
+                        }
+                        askUserSourceTarget={
+                          msg.role === 'ask_user'
+                            ? findAskQuestionContextTarget(askUserContextMessages, {
+                                messageClientId: msg.clientId,
+                                persistId: msg.id,
+                                requestId: msg.askUserRequestId,
+                                questions: msg.askUserQuestions,
+                                isPending: false,
+                              })
+                            : null
+                        }
+                        onJumpToMessage={onJumpToMessage}
                       />
                     );
                     const highlightClass =
@@ -7408,7 +7452,11 @@ const MessageItem = memo(function MessageItem({
   starterOptionsLocked,
   sessionSource,
   canConfigureAutoReview,
+  readOnly = false,
   onDiagnoseError,
+  askUserFollowUpEntry,
+  askUserSourceTarget,
+  onJumpToMessage,
 }: {
   pluginUi: PluginUiMessageCandidates;
   message: ChatMessage;
@@ -7463,7 +7511,11 @@ const MessageItem = memo(function MessageItem({
   starterOptionsLocked?: boolean;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
+  readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
+  askUserFollowUpEntry?: AskUserFollowUpEntry | null;
+  askUserSourceTarget?: AskQuestionContextTarget | null;
+  onJumpToMessage?: (clientId: string) => void;
 }) {
   // silent-stop 自动续跑行(isSyntheticTrigger + systemCardType):渲染成
   // 「已自动继续」分隔线,必须在 synthetic early-return 之前检查,否则分隔线被吞。
@@ -7625,7 +7677,16 @@ const MessageItem = memo(function MessageItem({
       // (consumed by tool_use card or group), but render as fallback
       return null;
     case 'ask_user':
-      return <AskUserQuestionBubble message={message} />;
+      return (
+        <AskUserQuestionBubble
+          message={message}
+          sessionId={sessionId}
+          readOnly={readOnly}
+          followUpEntry={askUserFollowUpEntry}
+          sourceContextTarget={askUserSourceTarget}
+          onJumpToMessage={onJumpToMessage}
+        />
+      );
     case 'plan_review':
       // 计划正文是会话消息内容,解析上下文与 AssistantMessage 保持一致
       // (currentSessionId 缺失会让远程会话里计划内的媒体链接绕过

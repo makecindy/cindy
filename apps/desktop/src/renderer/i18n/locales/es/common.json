@@ -15606,7 +15606,23 @@
         "choice": "Elige una de las opciones de la lista.",
         "tooShort": "Introduce al menos {{count}} caracteres.",
         "tooLong": "Introduce como máximo {{count}} caracteres."
-      }
+      },
+      "pendingOverviewTitle": "Preguntas pendientes ({{count}})",
+      "questionStepsAria": "Lista de preguntas",
+      "answeredByCollaborator": "Respondida por otro miembro",
+      "answeredByCollaboratorNamed": "Respondida por {{name}}",
+      "partiallyAnswered": "Respondida parcialmente ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Responder después",
+      "cancelFollowUp": "Cancelar",
+      "sendFollowUp": "Enviar respuesta",
+      "followUpDisclaimer": "Esta pregunta ha expirado. Tu respuesta se enviará como un nuevo mensaje con la pregunta original para que el Agent verifique si sigue vigente.",
+      "answeredByOwner": "Respondida por el propietario",
+      "closeAll": "Cerrar todo",
+      "jumpToSourceImages": "Ver imágenes relacionadas",
+      "jumpToSourceContext": "Ir a la pregunta original",
+      "followedUpBelow": "Respondido más abajo",
+      "followUpSending": "Enviando respuesta…",
+      "addFollowUp": "Añadir más"
     },
     "planReviewBubble": {
       "title": "Revisión del plan",

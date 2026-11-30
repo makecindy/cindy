@@ -15518,7 +15518,23 @@
         "choice": "Choose one of the listed options.",
         "tooShort": "Enter at least {{count}} characters.",
         "tooLong": "Enter no more than {{count}} characters."
-      }
+      },
+      "pendingOverviewTitle": "Pending questions ({{count}})",
+      "questionStepsAria": "Question steps",
+      "answeredByCollaborator": "Answered by another member",
+      "answeredByCollaboratorNamed": "Answered by {{name}}",
+      "partiallyAnswered": "Partially answered ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Answer as follow-up",
+      "cancelFollowUp": "Cancel",
+      "sendFollowUp": "Send follow-up",
+      "followUpDisclaimer": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies.",
+      "answeredByOwner": "Answered by owner",
+      "closeAll": "Close all",
+      "jumpToSourceImages": "View related images",
+      "jumpToSourceContext": "Jump to original question",
+      "followedUpBelow": "Followed up below",
+      "followUpSending": "Sending follow-up…",
+      "addFollowUp": "Add follow-up"
     },
     "planReviewBubble": {
       "title": "Plan review",

@@ -22,6 +22,7 @@ import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { Maker, Session } from '@cindy/maker-core';
 import { sessions } from '../localDb/schema.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { resolveAsyncQuestionIdleReleaseMinutes } from './claudeIdleReleaseWatcher.js';
 
 /** Shared by the initial scan and the lock-protected recheck. */
 export const piIdleReleaseIdleSince = () =>
@@ -172,14 +173,20 @@ export function createPiIdleReleaseWatcher(
             if (deps.hasScheduledAutoResume(candidate.id)) return;
             if (await deps.hasPendingInput(candidate.id)) return;
 
+            // Async questions can outlive a turn. Keep in-flight answers strictly busy,
+            // and give purely idle pending cards a bounded grace cap so abandoned cards
+            // do not pin Pi CLI memory forever (history follow-up can cold-resume later).
+            const asyncQuestions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
+            if (asyncQuestions.some((q) => q.status === 'answer_in_flight')) return;
+            const effectiveThresholdMin = asyncQuestions.length > 0
+              ? resolveAsyncQuestionIdleReleaseMinutes(idleReleaseMinutes)
+              : idleReleaseMinutes;
+
             // 候选是扫描开始时的快照：等锁期间用户可能已经发过消息、跑完一轮。
             // 用锁内的最新活动时间复核阈值，避免把刚用过的会话提前回收。
             const idleSinceMs = await deps.readIdleSinceMs(candidate.id);
             if (idleSinceMs === null) return;
-            if (deps.now() - idleSinceMs < idleReleaseMinutes * 60_000) return;
-
-            // Async questions can outlive a turn; closing would expire an unanswered card.
-            if ((session.manageAsyncUserQuestions({ action: 'list' }).questions?.length ?? 0) > 0) return;
+            if (deps.now() - idleSinceMs < effectiveThresholdMin * 60_000) return;
 
             // 同步复查 + 关闭预约：并发发送要么先赢，要么看到 closePromise 被拒。
             const released = await deps.closeSession(session);
@@ -188,7 +195,7 @@ export function createPiIdleReleaseWatcher(
             deps.log.info('piIdleWatcher: released idle session', {
               sessionId: candidate.id,
               idleMs: Math.max(0, deps.now() - idleSinceMs),
-              idleThresholdMin: idleReleaseMinutes,
+              idleThresholdMin: effectiveThresholdMin,
             });
           });
         } catch (err) {
