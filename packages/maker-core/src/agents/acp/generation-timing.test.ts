@@ -377,7 +377,8 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
   // Excludes human permission approval wait from generation time and invalidates on host suspend gap.
   it('excludes permission waits and invalidates speed after a suspend clock gap', () => {
     let clock = 1_000;
-    const timing = new AcpGenerationTiming('deepseek-reasoner', () => clock);
+    const onInvalidated = vi.fn();
+    const timing = new AcpGenerationTiming('deepseek-reasoner', () => clock, onInvalidated);
     timing.beginTurn(clock);
     const chunk = 'alpha beta gamma delta epsilon zeta eta theta iota kappa ';
     for (let i = 0; i < 12; i += 1) {
@@ -404,10 +405,15 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
 
     // Next turn: sudden 45s clock jump while unpaused invalidates speed (host sleep).
     timing.beginTurn(clock);
-    clock += 500;
-    timing.observeChunk('visible', chunk, clock);
+    for (let i = 0; i < 5; i += 1) {
+      clock += 200;
+      timing.observeChunk('visible', chunk, clock);
+    }
     clock += 45_000;
     timing.observeChunk('visible', chunk, clock);
+    expect(onInvalidated).toHaveBeenCalledOnce();
+    timing.observeChunk('visible', chunk, clock);
+    expect(onInvalidated).toHaveBeenCalledOnce();
     const status = timing.statusData({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }, clock);
     expect(status.generationReliable).toBe(false);
     expect(status.tokenSpeed).toBeUndefined();

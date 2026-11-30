@@ -856,7 +856,9 @@ export class AcpSession {
     this.recoverVerification = init.options.recoverVerification;
     this.onEnded = init.options.onEnded;
     this.now = init.options.now ?? Date.now;
-    this.generationTiming = new AcpGenerationTiming(this.model, this.now);
+    this.generationTiming = new AcpGenerationTiming(this.model, this.now, () => {
+      if (this.turn) this.emitRunningStatus();
+    });
     this.openToolQuietCapMs = init.options.openToolQuietCapMs ?? ACP_OPEN_TOOL_QUIET_CAP_MS;
     const briefing = this.reviewMode
       ? ''

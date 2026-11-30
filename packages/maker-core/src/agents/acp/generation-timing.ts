@@ -62,6 +62,7 @@ function createAcpSpeedMeter(model?: string): CalibratedTokenSpeedMeter {
 
 export class AcpGenerationTiming {
   private readonly now: () => number;
+  private readonly onInvalidated: () => void;
   private model: string;
   private meter: CalibratedTokenSpeedMeter;
 
@@ -89,8 +90,9 @@ export class AcpGenerationTiming {
   private heartbeatAt: number | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(model = '', now: () => number = Date.now) {
+  constructor(model = '', now: () => number = Date.now, onInvalidated: () => void = () => {}) {
     this.now = now;
+    this.onInvalidated = onInvalidated;
     this.model = model;
     this.meter = createAcpSpeedMeter(model);
   }
@@ -424,6 +426,7 @@ export class AcpGenerationTiming {
         this.reliable = false;
         this.meter.invalidate();
         this.stopHeartbeat();
+        if (this.active && this.publishedSpeed) this.onInvalidated();
         return;
       }
       this.heartbeatAt = now;
