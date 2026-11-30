@@ -23,7 +23,7 @@ import {
   type RemoteActionDescriptor,
   type RemoteResourceBlock,
 } from '@cindy/device-link';
-import { BOT_GROUP_CHAT_PRIMITIVE, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
 
 import { normalizeRemoteActions, normalizeRemoteBlocks } from './remoteResourceContent';
 import type { RemoteInvoke } from './mobileMakerTransport';
@@ -33,6 +33,7 @@ export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
   'status',
   'session-link',
   'session-controls',
+  BOT_GROUP_READ_ONLY_PRIMITIVE,
 ] as const;
 
 /**
@@ -43,6 +44,7 @@ export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
 const RICH_REMOTE_RESOURCE_PRIMITIVES: readonly string[] = [
   'form',
   BOT_GROUP_CHAT_PRIMITIVE,
+  BOT_GROUP_READ_ONLY_PRIMITIVE,
   'plugin-capabilities',
   'plugin-card-actions',
   'plugin-card-forms',

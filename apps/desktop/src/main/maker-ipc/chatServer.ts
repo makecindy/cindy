@@ -72,7 +72,7 @@ import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupLaneTerminal
 import { groupTaskName } from './groupTaskNaming.js';
 import { readPersistedInputSenderTask, readPersistedReplyText } from './botGroupChatService.js';
 import { botGroupRuntimeFailureCode, botGroupRuntimeFailureDetail } from './botGroupRuntimeFailure.js';
-import { chatGroupMemberName, chatGroupOwnerName, botGroupExecutionFailureBatches, latestBotGroupMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupMemberName, chatGroupOwnerName, chatGroupManagementActor, chatGroupInvitationActor, chatGroupOwnCompanionRemoval, botGroupExecutionFailureBatches, latestBotGroupMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
@@ -1819,15 +1819,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return room;
   }
   function managementActor(s: Snapshot) {
-    const eligible = s.members.filter(m => m.ownerActorId === selfId && m.state === 'joined' && ['owner', 'admin'].includes(m.role));
-    return (eligible.find(m => m.role === 'owner') ?? eligible.find(m => m.id === selfId) ?? eligible[0])?.id;
+    return chatGroupManagementActor(s.members, selfId);
   }
   function invitationActor(s: Snapshot) {
-    const manager = managementActor(s);
-    if (manager) return manager;
-    if (!supportsMemberInvites || s.room.kind !== 'group' || s.room.allow_member_invites !== true) return undefined;
-    const eligible = s.members.filter(m => m.ownerActorId === selfId && m.state === 'joined');
-    return (eligible.find(m => m.id === selfId) ?? eligible[0])?.id;
+    return chatGroupInvitationActor(s.members, selfId,
+      supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true);
   }
   function localBot(actorId: string) {
     const actor = actors.find(a => a.id === actorId && a.kind === 'bot');
@@ -4865,8 +4861,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       // Withdrawing your companion is its own leave, not permission to manage other members.
       // The server independently validates actor ownership and settles only this room's executions.
       const ownCompanion = action.type === 'member' && action.action === 'remove'
-        ? s.members.find(member => member.id === action.actorId && member.state === 'joined'
-          && member.kind === 'bot' && member.ownerActorId === selfId && member.id !== assistantActorId)
+        ? chatGroupOwnCompanionRemoval(s.members, selfId, action.actorId, assistantActorId)
         : undefined;
       const actorId = ownCompanion?.id ?? (asManager ? managementActor(s) : undefined);
       await api(`/conversations/${target}${route}`, type === 'update' || type === 'archive' ? 'PATCH' : 'POST', {
