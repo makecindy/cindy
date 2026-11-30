@@ -1,4 +1,8 @@
 import { readWorkingPhase, type WorkingPhase } from '../../../shared/workingStatus';
+
+export type RemoteBotRoster = readonly RemoteBot[] & {
+  readonly absentCompanionActors?: ReadonlyMap<string, ReadonlySet<string>>;
+};
 export interface RemoteBot {
   templateId?: string;
   id: string;
@@ -35,6 +39,15 @@ function text(value: unknown): string {
     : typeof record(value).fallback === 'string'
       ? (record(value).fallback as string)
       : '';
+}
+
+/** Only a complete response from a host that supports absence evidence can suppress a fallback. */
+export function parseRosterAbsence(value: unknown, limit: number): string[] {
+  const { items, nextCursor, absentCompanionActorIds: ids } = record(value);
+  if (!Array.isArray(items) || items.length >= limit || nextCursor !== undefined
+    || !Array.isArray(ids) || ids.length > 200
+    || !ids.every(id => typeof id === 'string' && id.length > 0 && id.length <= 256)) return [];
+  return ids;
 }
 
 /** Unknown relations and malformed targets never establish task ownership. */

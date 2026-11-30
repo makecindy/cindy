@@ -1,17 +1,23 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cloudRemoteBots } from '../companionCloudPresentation';
+import type { CompanionCloudActor } from '../../../../shared/companionCloud';
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
   devices: [] as any[],
   invoke: vi.fn(),
   cloudEnabled: false,
+  actors: [] as CompanionCloudActor[],
   copies: vi.fn(),
   status: null as any,
   push: null as any,
 }));
 vi.mock('../companionCloudStore', () => ({
-  useCompanionCloud: () => ({ enabled: h.cloudEnabled, actors: [] }),
+  useCompanionCloud: () => ({
+    enabled: h.cloudEnabled, selfDeviceId: 'controller', humanActorId: 'human',
+    actors: h.actors, demotedBotIds: [],
+  }),
   companionCloudApi: () => ({ listCindyCopies: h.copies }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({
@@ -66,6 +72,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   resetBotReadStateForTests();
   h.cloudEnabled = false;
+  h.actors = [];
   h.copies.mockReset();
   h.owner = `owner-${Math.random()}`;
   setDataOwnerGeneration(h.owner);
@@ -156,6 +163,51 @@ it('lets secondary mirrors update but never replace the main window roster cache
 });
 
 describe('remote teammate roster', () => {
+  // Unit: exercise the existing roster sync and the presentation used by Desktop lists.
+  // An empty response from the destination during a migration cannot hide cloud history.
+  it('keeps the fallback until the destination confirms this actor is absent', async () => {
+    h.cloudEnabled = true;
+    h.copies.mockResolvedValue([]);
+    h.devices = [host('b')];
+    const actor = { id: 'actor', externalId: 'same-bot', homeDeviceId: 'b', name: 'Writer', avatar: null };
+    h.actors = [{ ...actor, homeDeviceId: 'a' }];
+    const empty = { collectionId: 'teammates', items: [] };
+    h.invoke.mockResolvedValue(empty);
+    const { result, rerender } = renderHook(useRoster);
+    const rows = () => cloudRemoteBots({
+      enabled: true, selfDeviceId: 'controller', humanActorId: 'human', actors: h.actors, demotedBotIds: [],
+    }, result.current);
+    await waitFor(() => expect(h.invoke).toHaveBeenCalled());
+
+    h.actors = [actor];
+    rerender();
+    await act(async () => retryRemoteBotRoster('b'));
+    expect(rows()).toMatchObject([{ id: 'same-bot', deviceId: 'b', online: false }]);
+
+    h.invoke.mockResolvedValue({ ...empty, absentCompanionActorIds: ['actor'] });
+    await act(async () => retryRemoteBotRoster('b'));
+    expect(rows()).toEqual([]);
+
+    h.invoke.mockResolvedValue({ ...empty, nextCursor: 'more', absentCompanionActorIds: ['actor'] });
+    await act(async () => retryRemoteBotRoster('b'));
+    expect(rows()).toMatchObject([{ id: 'same-bot', deviceId: 'b' }]);
+
+    h.invoke.mockResolvedValue({ ...empty, absentCompanionActorIds: ['actor'] });
+    await act(async () => retryRemoteBotRoster('b'));
+    expect(rows()).toEqual([]);
+
+    h.invoke.mockRejectedValue(new Error('roster unavailable'));
+    await act(async () => retryRemoteBotRoster('b'));
+    expect(rows()).toMatchObject([{ id: 'same-bot', deviceId: 'b' }]);
+
+    h.invoke.mockResolvedValue({ ...empty, absentCompanionActorIds: ['actor'] });
+    await act(async () => retryRemoteBotRoster('b'));
+    expect(rows()).toEqual([]);
+    h.devices = [host('b', false)];
+    rerender();
+    expect(rows()).toMatchObject([{ id: 'same-bot', deviceId: 'b' }]);
+  });
+
   it('keeps identical bot ids on two hosts distinct and retains only the offline host as offline', async () => {
     const { result, rerender } = renderHook(useRoster);
     await waitFor(() => expect(result.current).toHaveLength(2));

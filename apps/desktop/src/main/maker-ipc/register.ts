@@ -64,7 +64,7 @@ import type { WorkerWorktreeRequest } from '../../shared/orca-worker-project';
 import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
-import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
+import { broadcastBotRemoteResourceChanged, onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
@@ -815,7 +815,7 @@ import { isRetiredGroupWelcomeInput, withChatServer } from './chatServer.js';
 import { withBotGroupUiMock } from './botGroupUiMock.js';
 import { createSqliteChatHistoryStore } from './chatHistoryStore.js';
 import { showDesktopChatMessage, getDesktopNotificationsEnabled } from '../notificationService.js';
-import { companionHomes, isCompanionShadowed } from '../companion-cloud/homes.js';
+import { companionHomes, isCompanionShadowed, rosterAbsenceCandidates } from '../companion-cloud/homes.js';
 import { createCompanionCloudHost } from '../companion-cloud/host.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { companionCloudView } from '../companion-cloud/view.js';
@@ -15100,7 +15100,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   botGroupChatServiceHolder = withBotGroupUiMock(withChatServer(createBotGroupChatService(botGroupChatDeps), botGroupChatDeps), botGroupChatDeps);
   unsubscribeCompanionCloudBroadcast?.();
+  let rosterCandidates = rosterAbsenceCandidates(companionHomes.snapshot());
   unsubscribeCompanionCloudBroadcast = companionHomes.onChange((snapshot) => {
+    const candidates = rosterAbsenceCandidates(snapshot);
+    const changed = new Set<string>();
+    for (const [actorId, botId] of rosterCandidates) if (candidates.get(actorId) !== botId) changed.add(botId);
+    for (const [actorId, botId] of candidates) if (rosterCandidates.get(actorId) !== botId) changed.add(botId);
+    rosterCandidates = candidates;
+    // A takeover can change the roster even before a profile exists. Reuse the
+    // controller's roster refresh without waking local cloud-profile observers.
+    for (const botId of changed) broadcastBotRemoteResourceChanged(botId, { local: false });
     const scope = captureDataOwnerBroadcastScope();
     void companionCloudView(snapshot, listCompanionDevices, companionArrivalNotices).then((view) => {
       // Device lookups can finish out of order: a superseded snapshot is never pushed after a newer one.

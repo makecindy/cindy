@@ -20,6 +20,7 @@ import {
 import { RemoteResourceRegistryError, remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
 import { markBotReadPositions, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
 import { isIpcError } from '../../../shared/ipc-errors.js';
+import { companionHomes, rosterAbsenceCandidates } from '../../companion-cloud/homes.js';
 import {
   BOT_REMOTE_RESOURCE_KIND,
   TEAMMATES_REMOTE_COLLECTION_ID,
@@ -83,6 +84,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
     collection: createTeammatesCollection(management ? { settings: true, create: true } : {}),
     async list(_context, request) {
       const scope = captureDataOwnerBroadcastScope();
+      const homes = companionHomes.snapshot();
       const rawQuery = request.query?.trim().toLocaleLowerCase() ?? '';
       const sources = visibleBotRemoteResourceSources(await listBotRemoteResourceSources());
       const filtered = rawQuery
@@ -107,10 +109,21 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
           }
           return item;
         });
+      // Issue positive evidence per actor. A migration destination that still sees
+      // the old home cannot certify absence, even if it returns a complete roster.
+      let absentCompanionActorIds: string[] | undefined;
+      if (!request.query && !request.cursor && items.length < (request.limit ?? 200)
+        && companionHomes.snapshot() === homes) {
+        const listed = new Set(page.map(source => source.id));
+        const absent = [...rosterAbsenceCandidates(homes)]
+          .filter(([, botId]) => !listed.has(botId)).map(([actorId]) => actorId);
+        if (absent.length > 0 && absent.length <= 200) absentCompanionActorIds = absent;
+      }
       return {
         collectionId: TEAMMATES_REMOTE_COLLECTION_ID,
         revision: items.map((item) => item.revision).join('|'),
         items,
+        ...(absentCompanionActorIds ? { absentCompanionActorIds } : {}),
       };
     },
     async get(context, request) {

@@ -78,6 +78,18 @@ export type CompanionHomeRegistry = ReturnType<typeof createCompanionHomeRegistr
 /** Process-wide registry; chatServer resets it when its account/endpoint instance ends. */
 export const companionHomes = createCompanionHomeRegistry();
 
+/** Actors this installation can evaluate for roster absence after reconciliation. */
+export function rosterAbsenceCandidates(view: CompanionCloudSnapshot): Map<string, string> {
+  const candidates = new Map<string, string>();
+  if (!view.enabled || !view.selfDeviceId) return candidates;
+  const shadowed = new Set(view.demotedBotIds);
+  for (const actor of view.actors) {
+    if (actor.homeDeviceId === view.selfDeviceId && !shadowed.has(actor.externalId)
+      && !actor.profileFailure && !actor.needsModelSetup) candidates.set(actor.id, actor.externalId);
+  }
+  return candidates;
+}
+
 /** True while this computer's copy of the companion is demoted (its home is elsewhere). */
 export function isCompanionShadowed(botId: string): boolean {
   return companionHomes.isShadowed(botId);

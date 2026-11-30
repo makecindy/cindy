@@ -27,12 +27,42 @@ vi.mock('../bots.js', () => ({
 import { remoteResourceRegistry } from '../../../device-link/remoteResourceRegistry.js';
 import { createIpcError } from '../../../../shared/ipc-errors.js';
 import { registerBotRemoteResourceProvider } from '../botRemoteResourceProvider.js';
+import { companionHomes } from '../../../companion-cloud/homes.js';
 
 const sqlite = new Database(':memory:');
 sqlite.exec('CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, archived_at INTEGER, created_at INTEGER)');
 db.client = { drizzle: drizzle(sqlite) };
 afterAll(() => sqlite.close());
 activity.snapshots.mockImplementation(() => [{ sessionId: 'session-1', ...activity.snapshot() }]);
+
+// Unit: exercise the provider through its registry, with a complete empty roster during handoff.
+it('confirms only omitted actors already homed here and outside recovery', async () => {
+  registerBotRemoteResourceProvider();
+  db.list.mockResolvedValue([]);
+  const context = { controllerDeviceId: 'controller' };
+  const request = { client: { protocolVersion: 1, primitives: ['status'] }, collectionId: 'teammates' };
+  const actor = { id: 'actor', externalId: 'bot-1', homeDeviceId: 'old-home', name: 'Sora', avatar: null };
+  const homes = { enabled: true, selfDeviceId: 'new-home', humanActorId: 'human', actors: [actor], demotedBotIds: [] };
+  const arrived = { ...homes, actors: [{ ...actor, homeDeviceId: 'new-home' }] };
+  try {
+    companionHomes.update(homes);
+    await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
+    companionHomes.update({ ...arrived, demotedBotIds: ['bot-1'] });
+    await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
+    companionHomes.update({ ...arrived, actors: [{ ...arrived.actors[0], needsModelSetup: true }] });
+    await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
+    companionHomes.update(arrived);
+    await expect(remoteResourceRegistry.list(context, request)).resolves.toMatchObject({
+      items: [], absentCompanionActorIds: ['actor'],
+    });
+    await expect(remoteResourceRegistry.list(context, { ...request, cursor: 'next' })).resolves.not.toHaveProperty('absentCompanionActorIds');
+    await expect(remoteResourceRegistry.list(context, { ...request, query: 'other' })).resolves.not.toHaveProperty('absentCompanionActorIds');
+    db.list.mockImplementationOnce(async () => { companionHomes.update(homes); return []; });
+    await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
+  } finally {
+    companionHomes.reset();
+  }
+});
 
 it('rejects a previously discovered hidden companion and allows it again after restoration', async () => {
   const source: BotRemoteResourceSource = {

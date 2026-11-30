@@ -54,3 +54,9 @@ and list mutation epochs fence all late results. Home and device list refreshes 
 Cloud Cindy identities come from the existing owner-scoped `/preferences` profile snapshots, using
 the same exact preset identity helper as Desktop. Only their IDs enter the cloud-home display cache;
 profile bodies are not persisted. This adds no endpoint, database migration or native configuration.
+
+## Desktop 云端伙伴缺席确认
+
+既有 `teammates` 名册响应可带 `absentCompanionActorIds`。只有未经搜索、未截断的完整名册才能携带该字段，最多 200 个 actor ID。
+主力电脑只列出自己已认领、当前无需恢复且名册中缺席的 actor。控制端将证据限定在当前连接及对应主力，不写入磁盘。
+缺少字段、无效字段、分页、读取失败或主力离线均保留离线入口。旧控制端可忽略字段，中转继续透传既有响应。
