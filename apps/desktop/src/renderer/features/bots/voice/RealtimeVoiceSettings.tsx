@@ -126,6 +126,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
       epoch = version.current;
     const current = () => version.current === epoch && generation === getDataOwnerGeneration();
     if (value && !normalizeRealtimeVoiceSelection(value)) {
+      setSpeedDraft(undefined);
       setError(true);
       return;
     }
@@ -141,8 +142,12 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
       }
       return true;
     }).catch(() => {
-      if (current()) setError(true);
-      return !current();
+      const stillCurrent = current();
+      if (stillCurrent) {
+        setSpeedDraft(undefined);
+        setError(true);
+      }
+      return !stillCurrent;
     }).finally(() => {
       if (current()) {
         saveLock.current = false;

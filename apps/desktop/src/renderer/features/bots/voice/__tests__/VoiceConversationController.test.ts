@@ -2510,6 +2510,14 @@ describe('microphone-only mute', () => {
     expect(f.player.pause).toHaveBeenCalledTimes(1);
     expect(f.api.end).not.toHaveBeenCalled();
 
+    // A final task result can interrupt old progress audio. Neither it nor a
+    // reconnect may resume the player while the mic belongs to dictation.
+    f.emit({ type: 'realtime-interrupt', throughResponse: 1 });
+    expect(f.api.interrupt).toHaveBeenLastCalledWith('call-1', undefined, 1);
+    f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 2 });
+    f.emit({ type: 'realtime-reconnected' });
+    expect(f.player.resume).not.toHaveBeenCalled();
+
     // Resuming restores playback and reopens the microphone because the call was not manually muted.
     f.emit({ type: 'dictation-suspended', suspended: false });
     await vi.waitFor(() => expect(f.createMicrophone).toHaveBeenCalledTimes(2));

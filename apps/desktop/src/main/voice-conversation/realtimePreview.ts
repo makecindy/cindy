@@ -3,6 +3,7 @@ import type WebSocket from 'ws';
 import type { RealtimeConnection } from './realtimeModels.js';
 import { connectRealtimeSocket } from './realtimeSocket.js';
 import { SpeechError } from './speechError.js';
+import { DEFAULT_OPENAI_REALTIME_SPEED } from '../../shared/realtimeVoice.js';
 
 const SAMPLE_RATE = 24_000;
 const MAX_BYTES = SAMPLE_RATE * 2 * 60;
@@ -27,7 +28,8 @@ export class RealtimeVoicePreview {
     let requested = false;
     let ended = false;
     let retriedWithoutSpeed = false;
-    const requestedSpeed = this.binding.protocol === 'openai-realtime' ? speed : undefined;
+    const requestedSpeed =
+      this.binding.protocol === 'openai-realtime' ? (speed ?? DEFAULT_OPENAI_REALTIME_SPEED) : undefined;
     const stream = new ReadableStream<ArrayBuffer>({
       start: (controller) => {
         const finish = (error?: SpeechError) => {

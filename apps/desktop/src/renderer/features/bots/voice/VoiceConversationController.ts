@@ -431,8 +431,10 @@ export class VoiceConversationController {
           this.speechCandidate = false;
           this.replyPhase = null;
           this.player?.cancel();
-          this.player?.resume();
-          if (event.attempt === 1) this.deps.playCue?.('disconnect');
+          if (!this.suspendedForDictation) {
+            this.player?.resume();
+            if (event.attempt === 1) this.deps.playCue?.('disconnect');
+          }
           this.patch({
             phase: 'connecting',
             reconnecting: { attempt: event.attempt, maxAttempts: event.maxAttempts },
@@ -450,7 +452,7 @@ export class VoiceConversationController {
             reconnecting: null,
             level: 0,
           });
-          if (wasReconnecting) this.deps.playCue?.('reconnected');
+          if (wasReconnecting && !this.suspendedForDictation) this.deps.playCue?.('reconnected');
           return;
         }
         if (event.type === 'error' && this.realtime) { this.fail('connection'); return; }
@@ -786,7 +788,7 @@ export class VoiceConversationController {
   }
 
   private resumeReply(): void {
-    if (this.deps.isQuestionPending?.()) return;
+    if (this.suspendedForDictation || this.deps.isQuestionPending?.()) return;
     this.player?.resume();
     this.playback?.resume();
     this.reconcileCallPlayback();
@@ -843,7 +845,7 @@ export class VoiceConversationController {
     this.tracker.interrupt();
     this.pendingInput = null;
     this.player?.cancel();
-    this.player?.resume();
+    if (!this.suspendedForDictation) this.player?.resume();
     if (this.callId) {
       const epoch = this.epoch;
       void (throughResponse !== undefined ? this.deps.api.interrupt(this.callId, position, throughResponse)
@@ -1466,8 +1468,9 @@ export class VoiceConversationController {
     ]
       .filter(Boolean)
       .join(' ');
+    const playDisconnectCue = !this.suspendedForDictation;
     this.release();
-    this.deps.playCue?.('disconnect');
+    if (playDisconnectCue) this.deps.playCue?.('disconnect');
     this.patch({
       phase: 'error',
       error,

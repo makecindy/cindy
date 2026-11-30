@@ -191,6 +191,8 @@ it('runs native call and preview for an agentless Cindy AI Gateway realtime sele
   expect(sessionUpdates).toHaveLength(2);
   expect(sessionUpdates[0].session.audio.input).toEqual({ turn_detection: null });
   expect(sessionUpdates[1].session.audio.input.transcription).toBeUndefined();
+  expect(sessionUpdates[0].session.audio.output.speed).toBe(1.1);
+  expect(sessionUpdates[1].session.audio.output.speed).toBe(1.1);
   await f.service.end(1, 'gw-call');
   expect(hasVoiceConversationLease()).toBe(false);
 });
@@ -587,14 +589,19 @@ it('parks in muted standby on idle disconnect without reconnecting, then wakes o
   if (!address || typeof address === 'string') throw new Error('listener');
   const peers: WebSocket[] = [];
   const received: any[] = [];
+  let acknowledgeWake: (() => void) | undefined;
   let nativeResultCb: ((taskId: string, text: string) => void) | undefined;
   server.on('connection', (socket) => {
     peers.push(socket);
+    const connection = peers.length;
     socket.on('message', (bytes) => {
       const e = JSON.parse(bytes.toString());
       received.push(e);
       if (e.type === 'session.update') {
-        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+        const acknowledge = () =>
+          socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+        if (connection === 3) acknowledgeWake = acknowledge;
+        else acknowledge();
       }
     });
   });
@@ -697,8 +704,17 @@ it('parks in muted standby on idle disconnect without reconnecting, then wakes o
   );
   expect(peers).toHaveLength(2);
 
-  // Wake path 2: user unmutes -> reconnects with callResumeTurns and forwards live audio.
-  const unmuted = await service.setInputMuted(1, 'standby-call', false);
+  // Unmute during a result-triggered wake must wait for session.updated before
+  // acknowledging that live microphone frames can be forwarded.
+  nativeResultCb?.('task-standby-2', '另一项后台任务完成');
+  await vi.waitFor(() => expect(acknowledgeWake).toBeDefined());
+  const onUnmuted = vi.fn();
+  const unmute = service.setInputMuted(1, 'standby-call', false);
+  void unmute.then(onUnmuted, onUnmuted);
+  await Promise.resolve();
+  expect(onUnmuted).not.toHaveBeenCalled();
+  acknowledgeWake?.();
+  const unmuted = await unmute;
   expect(peers).toHaveLength(3);
   const beforeAudio = received.filter((e) => e.type === 'input_audio_buffer.append').length;
   service.audio(1, 'standby-call', new ArrayBuffer(640), undefined, unmuted.inputGeneration);

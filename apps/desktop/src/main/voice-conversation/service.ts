@@ -521,7 +521,7 @@ export class VoiceConversationService {
           this.deps.log?.warn('realtime standby resume failed, falling back to reconnect', {
             callId: call.id,
           });
-          void this.reconnectRealtime(call, selection, assertCurrent, {
+          await this.reconnectRealtime(call, selection, assertCurrent, {
             reason: 'standby_resume_failed',
             recoverable: true,
             wasReady: true,
@@ -1070,17 +1070,18 @@ export class VoiceConversationService {
         void this.stopRealtimeSubtitleSidecar(call);
       } else {
         call.subtitleRestartAttempts = 0;
-        if (call.realtimeStandby) {
+        if (call.realtimeStandby || call.realtimeWakePromise) {
           const selection = call.selection as VoiceConversationStart & RealtimeVoiceSelection;
           const assertCurrent = () => {
             if (this.call !== call || this.deps.owner() !== call.owner) throw new Error('call_ended');
           };
           await this.wakeRealtimeFromStandby(call, selection, assertCurrent);
           this.requireCall(sender, id);
+          if (!call.realtime) throw new Error('input_ended');
         }
         if (!call.realtimeMuted && !call.suspendedForDictation) {
           call.realtime?.setMuted(false);
-          this.startRealtimeSubtitleSidecar(call);
+          if (!call.subtitleInput) this.startRealtimeSubtitleSidecar(call);
         }
       }
       return { inputGeneration: call.inputGeneration };
@@ -1186,14 +1187,14 @@ export class VoiceConversationService {
         if (this.call !== call || this.deps.owner() !== call.owner) throw new Error('call_ended');
       };
       if (!call.realtimeMuted) {
-        if (call.realtimeStandby) {
+        if (call.realtimeStandby || call.realtimeWakePromise) {
           await this.wakeRealtimeFromStandby(call, selection, assertCurrent).catch(() => undefined);
         }
         if (this.call !== call || this.deps.owner() !== call.owner || call.suspendedForDictation) return;
         if (!call.realtimeMuted) {
           call.realtime?.setMuted(false);
           call.subtitleRestartAttempts = 0;
-          this.startRealtimeSubtitleSidecar(call);
+          if (!call.subtitleInput) this.startRealtimeSubtitleSidecar(call);
         }
       } else if (call.realtimeStandby && call.pendingRealtimeResults?.length) {
         void this.wakeRealtimeFromStandby(call, selection, assertCurrent);
