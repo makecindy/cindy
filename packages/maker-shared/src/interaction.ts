@@ -25,7 +25,6 @@ export interface AskAnswerConstraints {
 export interface AskQuestionOption {
   label: string;
   description?: string;
-  /** Optional Markdown preview for this option (compatible with PR #12995). */
   preview?: string;
 }
 
@@ -118,20 +117,28 @@ function asyncQuestionReplies(questions: readonly AskQuestion[], answers: Record
 }
 
 function readableQuestionReplies(replies: readonly { question: string; answer: string }[]): string {
-  return replies.map(({ question, answer }) => `${question.split('\n').map((line) => `> ${line}`).join('\n')}\n\n${answer}`).join('\n\n');
+  return replies.map(({ question, answer }) => {
+    const quoted = question.split('\n').map((line) => `> ${line}`).join('\n');
+    return answer ? `${quoted}\n\n${answer}` : quoted;
+  }).join('\n\n');
+}
+
+function asyncQuestionAttachmentReplies(questions: readonly AskQuestion[]) {
+  return questions.map((q) => ({ ...(q.id ? { questionItemId: q.id } : {}), question: q.question, answer: '' }));
 }
 
 /** A late answer is ordinary user input, with the original question attached. This is the text the model receives. */
 export function formatAsyncQuestionSupplement(
   questions: readonly AskQuestion[],
   answers: Record<string, string>,
-  context?: { late?: boolean },
+  context?: { late?: boolean; hasAttachments?: boolean },
 ): string {
   const replies = asyncQuestionReplies(questions, answers);
-  if (!replies.length) return '';
+  const resolvedReplies = replies.length ? replies : context?.hasAttachments ? asyncQuestionAttachmentReplies(questions) : [];
+  if (!resolvedReplies.length) return '';
   const message = questions.length && questions.every((q) => q.id?.startsWith('["request_user_input_async",'))
-    ? `${NATIVE_REPLY_OPEN}${JSON.stringify(replies)}${NATIVE_REPLY_CLOSE}`
-    : readableQuestionReplies(replies);
+    ? `${NATIVE_REPLY_OPEN}${JSON.stringify(resolvedReplies)}${NATIVE_REPLY_CLOSE}`
+    : readableQuestionReplies(resolvedReplies);
   return context?.late ? `${message}${LATE_ANSWER_CONTEXT}` : message;
 }
 
@@ -139,8 +146,11 @@ export function formatAsyncQuestionSupplement(
 export function formatAsyncQuestionReplyDisplay(
   questions: readonly AskQuestion[],
   answers: Record<string, string>,
+  context?: { hasAttachments?: boolean },
 ): string {
-  return readableQuestionReplies(asyncQuestionReplies(questions, answers));
+  const replies = asyncQuestionReplies(questions, answers);
+  const resolvedReplies = replies.length ? replies : context?.hasAttachments ? asyncQuestionAttachmentReplies(questions) : [];
+  return readableQuestionReplies(resolvedReplies);
 }
 
 /** Rows saved before the display text existed hold the model's copy; read them back as question and answer. */
@@ -212,7 +222,7 @@ export interface IssueEnv {
   platform: string;
   arch: string;
   osVersion?: string;
-  harness?: 'Claude Code' | 'Codex' | 'Pi';
+  harness?: 'Claude Code' | 'Codex' | 'Pi' | 'ACP';
   modelId?: string;
 }
 
@@ -1318,8 +1328,9 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
         const label = answerConstraints?.choices && typeof option.label === 'string' ? option.label : readString(option.label);
         if (!label) return [];
         const description = readString(option.description);
-        // Preserve leading indentation inside Markdown previews (compatible with PR #12995).
-        const preview = typeof option.preview === 'string' && option.preview.trim().length > 0 ? option.preview : undefined;
+        const preview = typeof option.preview === 'string' && option.preview.trim().length > 0
+          ? option.preview
+          : null;
         return [{
           label,
           ...(description ? { description } : {}),
@@ -1605,6 +1616,7 @@ export function normalizeAndStampAskUserDecision<
     answers?: Record<string, string>;
     skippedKeys?: string[];
     answeredBy?: AskQuestionResponder;
+    attachments?: readonly unknown[];
     dismissed?: boolean;
   },
 >(
@@ -1622,7 +1634,8 @@ export function normalizeAndStampAskUserDecision<
   const answers = rest.answers ?? {};
   const skippedKeys = normalizeAskSkippedKeys(rest.skippedKeys);
   const hasAnswerEntries = Object.keys(answers).length > 0;
-  const dismissed = rest.dismissed === true || (!hasAnswerEntries && !skippedKeys?.length);
+  const hasAttachments = Array.isArray(rest.attachments) && rest.attachments.length > 0;
+  const dismissed = rest.dismissed === true || (!hasAnswerEntries && !skippedKeys?.length && !hasAttachments);
 
   let answeredBy: AskQuestionResponder | undefined;
   if (!dismissed) {
@@ -1954,7 +1967,7 @@ export function normalizeIssueConfirm(request: InteractionRequestLike): IssueCon
 }
 
 function readIssueHarness(value: unknown): IssueEnv['harness'] {
-  return value === 'Claude Code' || value === 'Codex' || value === 'Pi' ? value : undefined;
+  return value === 'Claude Code' || value === 'Codex' || value === 'Pi' || value === 'ACP' ? value : undefined;
 }
 
 function normalizeIssueModelId(value: unknown): string | undefined {

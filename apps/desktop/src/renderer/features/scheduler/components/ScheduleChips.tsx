@@ -28,7 +28,7 @@ import { ModelRouteSelectorContent } from '@/components/new-chat/ModelRouteSelec
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 import { ModelGroupIcon, type ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
-import { pluginEngineModelName, resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { isSamePluginEngineChoice, pluginEngineModelName, resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { useModelDiscoveryPending } from '@/components/new-chat/useModelDiscoveryPending';
 import {
   effectiveSourceIdForModel,
@@ -424,8 +424,6 @@ export function ScheduleChip({
                 label: t(`scheduler.chips.timingMode.${mode}`),
               }))}
               onValueChange={setTimingMode}
-              height={34}
-              optionHeight={30}
               fullWidth
             />
             <p className="px-1 pt-1.5 text-11 leading-4 text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
@@ -1112,12 +1110,14 @@ export function ModelEffortChip({
   // 与聊天的模型选择器同一套「发现在途」状态(理由见 useModelDiscoveryPending):
   // 定时任务这边同样是打开就触发一次发现,静默的话用户看到的清单同样可能是上一轮的。
   const discovery = useModelDiscoveryPending();
+  const readPluginEngineCatalogue = pluginEngines?.readCatalogue;
   const handleOpenChange = useCallback(
     (next: boolean): void => {
       const nextOpen = disabled ? false : next;
       const wasOpen = openRef.current;
       openRef.current = nextOpen;
       if (nextOpen && !wasOpen) {
+        readPluginEngineCatalogue?.();
         discovery.begin(() =>
           window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
         );
@@ -1125,7 +1125,7 @@ export function ModelEffortChip({
       if (!nextOpen) discovery.reset();
       setOpen(nextOpen);
     },
-    [disabled, discovery],
+    [disabled, discovery, readPluginEngineCatalogue],
   );
   const pickerAgents = useModelPickerAgents(agentKind, agentDeviceId || undefined);
   const caps = useAgentCapabilities(agentKind, agentDeviceId || undefined);
@@ -1180,12 +1180,14 @@ export function ModelEffortChip({
         : null,
       effortValue ? effortLabel(effortValue) : null,
     ].filter(Boolean).join(' · ')
-    : [agentLabel, modelLabel, effectiveEffort ? effortLabel(effectiveEffort as EffortValue) : null,
+    : [modelLabel, effectiveEffort ? effortLabel(effectiveEffort as EffortValue) : null,
       effectiveId && fastMode ? '⚡' : null].filter(Boolean).join(' · ');
+  // 胶囊上的 Harness 只画图标(model-selector-unified §1.1 两种按钮同序)，名字留在悬停与读屏里。
+  const displayTitle = followModel?.active || followsSessionModel ? display : `${agentLabel} · ${display}`;
 
   const vendorKey = agentKind === 'claude-code' ? 'cc' : agentKind;
-  // This label starts with the Agent identity; its icon must identify that same
-  // Agent. Model/source branding remains in the model picker.
+  // The leading icon is the Agent identity (its name stays in the title); model/source
+  // branding remains in the model picker.
   const agentIcon = !followsSessionModel ? (
     <VendorIcon vendor={agentKindToVendor(agentKind)} size={14} colorClassName="text-current" />
   ) : undefined;
@@ -1196,8 +1198,11 @@ export function ModelEffortChip({
   // 选中插件引擎时触发器写引擎自己的名字、模型与档位(插件停用后用通用名称)，不画内置 Harness 的标志。
   const activeEngineSelection = pluginEngines?.active ?? null;
   const activeEngine = activeEngineSelection
-    ? pluginEngines?.engines.find((engine) => engine.providerId === activeEngineSelection.providerId) ?? null
+    ? pluginEngines?.engines.find((engine) => isSamePluginEngineChoice(engine, activeEngineSelection)) ?? null
     : null;
+  const activeEngineDeviceId = activeEngineSelection?.deviceId ?? null;
+  const activeEngineDeviceName = activeEngine?.deviceName
+    ?? (activeEngineDeviceId ? deviceDisplayName(activeEngineDeviceId, undefined, routeDevices.devices ?? []) : null);
   const engineDisplay = activeEngineSelection
     ? [
         activeEngine?.name ?? t('newChat.pluginEngines.genericName'),
@@ -1211,30 +1216,47 @@ export function ModelEffortChip({
         })(),
       ].filter(Boolean).join(' · ')
     : null;
+  const engineIcon = engineDisplay
+    ? <PluginEngineIcon size={14} iconDataUrl={activeEngine?.iconDataUrl} className='text-current' />
+    : undefined;
+  const engineTitle = engineDisplay
+    ? (activeEngineDeviceName
+        ? `${engineDisplay} · ${t('newChat.modelSelector.trigger.agentDevice', { device: activeEngineDeviceName })}`
+        : engineDisplay)
+    : undefined;
 
-  const activeModelGroupName = modelGroups?.active
-    ? modelGroups.config.routes.find((route) => route.id === modelGroups.active?.id)?.name ?? null
+  // 合并条目下的模型照常显示成「模型 · 合并的供应商」，不显示路由内部展开出来的那一条。
+  const activeModelGroup = modelGroups?.active
+    ? modelGroups.config.routes.find((route) => route.id === modelGroups.active?.id && !(modelGroups.onAttach && route.parent)) ?? null
+    : null;
+  const activeModelGroupEffort = activeModelGroup?.effort
+    ? t(`effortLevels.${activeModelGroup.effort}`, { defaultValue: activeModelGroup.effort })
+    : '';
+  const activeModelGroupLabel = activeModelGroup
+    ? [activeModelGroup.name, activeModelGroupEffort].filter(Boolean).join(' · ')
     : null;
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        {activeModelGroupName ? (
+        {activeModelGroup && activeModelGroupLabel ? (
           <ChipButton
             icon={<ModelGroupIcon size={14} />}
-            label={activeModelGroupName}
-            title={t('scheduler.chips.model.modelGroupTitle', { name: activeModelGroupName })}
+            label={activeModelGroupLabel}
+            title={t('scheduler.chips.model.modelGroupTitle', { name: activeModelGroup.name })}
             active={open}
             disabled={disabled}
             className="max-w-[240px] px-2"
           />
         ) : (
         <ChipButton
-          icon={engineDisplay
-            ? <PluginEngineIcon size={14} iconDataUrl={activeEngine?.iconDataUrl} className='text-current' />
+          icon={engineIcon
+            ? (activeEngineDeviceId ? <RemoteSourceMark markSize={14}>{engineIcon}</RemoteSourceMark> : engineIcon)
             : agentDeviceId && agentIcon ? <RemoteSourceMark markSize={14}>{agentIcon}</RemoteSourceMark> : agentIcon}
           label={engineDisplay ?? display}
-          title={engineDisplay ? engineDisplay : agentDeviceTitle ? `${display} · ${agentDeviceTitle}` : undefined}
+          // 胶囊上只画 Harness 图标，读屏名仍从 Harness 名字读起。
+          aria-label={engineDisplay ? undefined : displayTitle}
+          title={engineTitle ?? (agentDeviceTitle ? `${displayTitle} · ${agentDeviceTitle}` : displayTitle)}
           active={open}
           disabled={disabled}
           className="[&>span:last-of-type]:min-w-[106px] max-w-[240px] px-2"
@@ -1260,6 +1282,7 @@ export function ModelEffortChip({
         {/* 直接复用聊天的下拉内容本体(唯一真源:聊天选择器改了这里跟着变)。
             来源轨 / 模型分组 / 搜索 / effort / 空态全套自带;followSession 行为 opt-in。 */}
         <ModelRouteSelectorContent
+          purpose="task-config"
           hostOnly={hostOnly}
           agentDeviceId={agentDeviceId || null}
           fastModeConfigurable={['codex', 'pi']}
@@ -1286,7 +1309,6 @@ export function ModelEffortChip({
           onNavigateToProviders={onNavigateToProviders}
           // An explicit selection always pins the connection, including the native default.
           reselectEmitsChange
-          selectedRowClickOpensConfiguration
           overlayContentClassName="z-modal-popover-nested"
           discoveringModels={discovery.pending}
           {...(pluginEngines ? { pluginEngines } : {})}

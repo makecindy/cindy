@@ -4,12 +4,14 @@ import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-s
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import type { Session } from '@cindy/maker-core';
+import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { acceptTaskActionRecoveryCopy, assertTaskActionCurrent, bindTaskActionInput, combineInputGuards, hasTaskActionAuthorization, taskActionRevocationCode, taskActionInputGuard, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
-import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON } from './botCandidateRecovery.js';
+import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
+import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js';
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
 import { SchedulerQueuedPreparationError } from './schedulerQueuedPreparation.js';
@@ -17,6 +19,7 @@ import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 /**
  * AgentInputCoordinator — main 侧排队输入事务协调器。
  *
@@ -55,8 +58,11 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText } from './au
 import type { createMessage as createDbMessage } from '../localDb/ipc/messages.js';
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
-import type { AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
+import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
+import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
+import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
+  codexReconnectRecoveryNote,
   isContinuationOnlyAutoResumeReason,
   isUnexpectedWorkerStreamEnd,
   type InterruptedTurnErrorSignals,
@@ -83,6 +89,7 @@ import type {
   AgentInputToolLoopDetails,
   AutoResumeAgentSwitchCause,
   AutoResumeInfo,
+  ReconnectHandoff,
   RecoveryCheckpoint,
 } from '../../shared/agentInputQueue.js';
 import {
@@ -112,6 +119,7 @@ import {
   type RecoveryContextSnapshot,
 } from './recoveryCoordinator.js';
 import {
+  isUnrestorableLegacyBotQueueClientId,
   projectSessionQueueForInspection,
   type SessionQueueInspectionEntry,
 } from './sessionQueueInspection.js';
@@ -255,6 +263,7 @@ export interface AgentInputSendOpts {
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   /** Main-only authorization recheck after async steer preparation, before provider dispatch. */
   beforeProviderStart?: () => Promise<void>;
+  directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   /** Main-only App grant, checked by the send/steer transaction at dispatch. */
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
@@ -375,6 +384,10 @@ export interface AgentInputCoordinatorDeps {
    * Undefined when that runtime's identity is not known.
    */
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
+  /** The run owner can stop admitting new turns while existing work settles. */
+  mayStartQueuedDispatch?: (sessionId: string) => boolean;
+  /** Recheck a restored Orca assignment at the same gate as other host-owned inputs. */
+  assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   /** Revalidate a saved report against the current account's active Orca link. */
   canRestoreOrcaReport?: (sessionId: string, item: AgentInputQueuedMessage) => Promise<boolean>;
   awaitQueuePersistence?: (sessionId: string) => Promise<void>;
@@ -448,8 +461,12 @@ export interface AgentInputCoordinatorDeps {
    */
   createUserMessage: typeof createDbMessage;
   touchUserSend: typeof touchUserSendInDb;
-  /** Hide a user row that was written after `/clear` won the persistence race. */
-  rewindPersistedUserMessageAfterClear?: (sessionId: string, clientId: string, options?: { discard?: boolean }) => Promise<void>;
+  /** Hide a user row that was written after `/clear` won the persistence race, or discard an unconsumed steer on Stop. */
+  rewindPersistedUserMessageAfterClear?: (
+    sessionId: string,
+    clientId: string,
+    options?: { discard?: boolean; keepSessionMediaRefs?: boolean },
+  ) => Promise<void>;
   /**
    * interrupted-turn-resume:判断某条已派发 user 消息之后 agent 是否已产出内容
    * (assistant / tool_use / thinking 持久化行)。retryLastError 用它决定语义:
@@ -517,6 +534,9 @@ export interface AgentInputCoordinatorDeps {
     signals: InterruptedTurnErrorSignals,
     item: AgentInputQueuedMessage,
   ) => AutoResumeAgentSwitchCause | null;
+  /** Narrow local mixed-pool exception to the direct Worker failure boundary.
+   * Pure synchronous hint; actual same-model admission remains in group recovery. */
+  isLocalMixedPoolWorkerInput?: (sessionId: string, item: AgentInputQueuedMessage) => boolean;
   /** Shared bounded budget for provider-group recovery, which has no normal auto-resume token. */
   claimExternalAutomaticRecovery?: (sessionId: string) => boolean;
   /**
@@ -541,6 +561,7 @@ export interface AgentInputCoordinatorDeps {
     options: {
       surfaceError: boolean;
       owner: SuppressedTurnErrorOwner;
+      reconnectHandoff?: ReconnectHandoff;
       /** 自愈候选改由供应商组接管：把暂存的失败交给这次登记，继续先不呈现。 */
       providerGroupSwitchHoldId?: number;
     },
@@ -677,7 +698,7 @@ export interface AgentInputCoordinatorDeps {
    * host 用它释放按 clientId 暂存的 accepted 副作用(如 orca 排队消息的回调表),
    * 否则被丢弃项的暂存条目会永久泄漏。
    */
-  onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true }) => void;
+  onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; sealDelivery?: true }) => void;
   /**
    * 排队项派发那一刻，追加在发给模型的 wire 消息末尾的宿主说明；返回 null 不追加。
    * `pendingQueue` 是该项取出后仍在等待的队列。说明不写回队列项（不进排队正文与落库正文）。
@@ -747,12 +768,14 @@ export interface AgentInputCoordinatorDeps {
    */
   persistQueueSnapshot?: (
     sessionId: string,
-    items: AgentInputQueuedMessage[],
+    items: AgentInputQueueSnapshotItem[],
     orcaReportsStopped?: boolean,
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
   getPersistedClientIds?: (sessionId: string, clientIds: string[]) => Promise<Set<string>>;
+  getQueueAttachmentReceipts?: (sessionId: string, clientId: string) => QueuedAttachmentReceipt[];
+  restoreQueueAttachments?: (sessionId: string, clientId: string, receipts: QueuedAttachmentReceipt[]) => void;
 }
 
 interface ActiveTurn {
@@ -843,12 +866,33 @@ interface SessionInputState {
   /** Last committed route while a crash snapshot may still be loading. */
   queuedRoute: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'> | null;
   pendingQueue: AgentInputQueuedMessage[];
+  unsentInputs: Map<string, UnsentInput<AgentInputQueuedMessage>>;
   pendingCompacts: PendingCompactRequest[];
   steeringQueueClientIds: string[];
   /** Identity of the currently owned steer transaction for each visible clientId. */
   steeringRequestTokens: Map<string, symbol>;
   /** Direct composer steers have no pendingQueue row while delivery is still reversible. */
   directSteeringItems: AgentInputQueuedMessage[];
+  /**
+   * 最近已由 provider steer 受理的消息（按 messageUuid 索引）。
+   * 若底层引擎（Claude Code）在 Stop 退休 Query 时报告某条 steer 从未被模型消费，
+   * 宿主可据此撤销其提前落库的气泡并把原消息退回暂停队列。
+   */
+  acceptedSteersByUuid: Map<
+    string,
+    {
+      item: AgentInputQueuedMessage;
+      generation: number;
+      clearBoundaryMs: number | null;
+      vendorTurnGeneration: number | null;
+      messageUuid: string;
+    }
+  >;
+  /** 已被 Stop 判定为未消费并退回队列的 steer messageUuid，防止并发落库残留气泡。 */
+  retractedSteerUuids: Set<string>;
+  /** 最近一次 Stop 是否保留/暂停未发出的消息（供延迟到达的 cancelled steer / discarded steer 决策）。 */
+  lastStopPreservedQueue: boolean;
+  lastStopPauseQueue: boolean;
   queuePaused: boolean;
   /** Main-only Stop/rewind latch, persisted even when no report is queued. */
   orcaReportsStopped?: boolean;
@@ -981,6 +1025,7 @@ interface SessionInputState {
    * activeTurn 里)也能被识破,不再二次入队。
    */
   recentEnqueuedClientIds: string[];
+  withdrawnQueueClientIds: string[];
   generation: number;
   /** Latest authoritative `/clear` token for device-link optimistic input preconditions. */
   clearBoundaryMs: number | null;
@@ -991,6 +1036,8 @@ interface PendingAutoResumeRecovery {
   stateRef: SessionInputState;
   /** The continuation entry owns cancellation; activity metadata is presentation only. */
   recoveryOwner: 'interrupted' | 'quota-reset' | 'provider-group';
+  /** Immediate account handoff must still be true after ordinary send preparation. */
+  beforeDispatch?: () => Promise<void>;
   recovery: Extract<AgentInputRecovery, { kind: 'active-turn' }>;
   error: string | null;
   errorReason: string | null;
@@ -1012,10 +1059,15 @@ function createInitialInputState(
     lastUserActionAt: null,
     queuedRoute: null,
     pendingQueue: [],
+    unsentInputs: new Map(),
     pendingCompacts: [],
     steeringQueueClientIds: [],
     steeringRequestTokens: new Map(),
     directSteeringItems: [],
+    acceptedSteersByUuid: new Map(),
+    retractedSteerUuids: new Set(),
+    lastStopPreservedQueue: false,
+    lastStopPauseQueue: false,
     queuePaused: false,
     queuePausedByRestore: false,
     uncertainDeliveryClientId: null,
@@ -1058,6 +1110,7 @@ function createInitialInputState(
     credentialSwitchRetryGeneration: null,
     botCapabilityRefreshVersion: 0,
     recentEnqueuedClientIds: [],
+    withdrawnQueueClientIds: [],
     generation,
     clearBoundaryMs,
   };
@@ -1363,7 +1416,8 @@ function sendFailureMessage(result: AgentInputSendFailure): string {
 }
 
 const REMOTE_COMPAT_QUEUE_REFUSAL = 'REMOTE_COMPAT_MODE_UNSUPPORTED';
-type SnapshotQueueItem = AgentInputQueuedMessage & { dispatchRefusal?: unknown };
+const MAX_UNSENT_INPUTS = 4;
+type SnapshotQueueItem = AgentInputQueueSnapshotItem & { dispatchRefusal?: unknown };
 
 function sendFailureLogFields(result: AgentInputSendFailure): Record<string, unknown> {
   if (result.kind === 'host-send') {
@@ -1387,6 +1441,15 @@ function isHostGeneratedSteerItem(item: AgentInputQueuedMessage): boolean {
   if (item.autoResume === true || item.agentOmitsTriggerPrefix === true) return true;
   return isSyntheticTriggerText(item.text.trimStart())
     || isSyntheticTriggerText((item.persistedContent ?? '').trimStart());
+}
+
+function canKeepUnsentInput(item: AgentInputQueuedMessage): boolean {
+  return item.clientId.length <= 256
+    && !isAutomaticOriginItem(item) && !isHostGeneratedSteerItem(item)
+    && !item.sharedTaskAuthor && !item.sourcePlugin && !item.botTaskCoordination
+    && !item.directSessionRecovery && !Object.hasOwn(item, TASK_ACTION_INPUT_GUARD)
+    && !Object.hasOwn(item, MCP_APP_MESSAGE_GUARD)
+    && !item.retrySourceClientId && !item.orcaReportDelivery;
 }
 
 function rebaseQueuedItemRoute(
@@ -1414,26 +1477,41 @@ function isManualUiOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
 }
 
 export class AgentInputCoordinator {
+  private readonly projectionHost = crypto.randomUUID();
+  private projectionSequence = 0;
   private readonly terminalRecoveryOwners = new WeakMap<object, {
     instanceId: string; generation: number;
   }>();
-  // A direct Lead assignment bypasses the queue. Keep its receipt off the active input
-  // boundary so ordinary sends, steering and successful terminals retain their semantics.
-  private readonly directWorkerReceipts = new WeakMap<object, {
+  // Direct handoffs bypass the queue. Bind recovery to the actual runtime and turn
+  // without making the original send a coordinator-owned input.
+  private readonly directInputReceipts = new WeakMap<object, {
     generation: number; item: AgentInputQueuedMessage; signal: AbortSignal;
   }>();
 
   rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
+    if (item.createOpts.orcaRole !== 'worker') return () => {};
+    return this.rememberDirectInput(runtime, generation, item, signal);
+  }
+
+  rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
+    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
+    if (item.createOpts.orcaRole || item.origin?.kind !== 'session') return () => {};
+    return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
+  }
+
+  private rememberDirectInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
     const receipt = { generation, item, signal };
-    if (!signal.aborted && item.createOpts.orcaRole === 'worker') this.directWorkerReceipts.set(runtime, receipt);
+    if (!signal.aborted) this.directInputReceipts.set(runtime, receipt);
     return () => {
-      if (this.directWorkerReceipts.get(runtime) === receipt) this.directWorkerReceipts.delete(runtime);
+      if (this.directInputReceipts.get(runtime) === receipt) this.directInputReceipts.delete(runtime);
     };
   }
 
   private readonly states = new Map<string, SessionInputState>();
-  private readonly remoteAccountWaits = new WeakMap<NonNullable<AgentInputRecovery>, string>();
+  /** null waits for a local account snapshot, a device id waits for that executor. */
+  private readonly accountWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
+  private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
   private readonly botCapabilityRefreshWaits = new WeakMap<AgentInputQueuedMessage, {
     waiting: boolean;
     timer: ReturnType<typeof setTimeout> | null;
@@ -1476,6 +1554,8 @@ export class AgentInputCoordinator {
   private readonly acceptedHistoryReplays = new WeakSet<AgentInputQueuedMessage>();
   private readonly retrySwitchRevisions = new WeakMap<AgentInputQueuedMessage, number>();
   private readonly scheduledQuotaRetryItems = new WeakSet<object>();
+  /** Model-only diagnostics follow the exact failed recovery and its queued continuation. */
+  private readonly reconnectRecoveryNotes = new WeakMap<NonNullable<AgentInputRecovery> | AgentInputQueuedMessage, string>();
   /** The quota classification belongs to the recovery, and survives runtime/token replacement. */
   private readonly accountLimitRecoveries = new WeakSet<object>();
   /** Only this saved continuation can cross a restore pause; the ordinary queue stays paused. */
@@ -1497,6 +1577,8 @@ export class AgentInputCoordinator {
    * 并用 stateRef 防止 clearSession 后迟到的旧结果复活新上下文。
    */
   private readonly pendingAutoResumeRecoveries = new Map<string, PendingAutoResumeRecovery>();
+  /** Bound to the accepted input even if a scheduled continuation later hands it back. */
+  private readonly reconnectRecoveries = new WeakMap<NonNullable<AgentInputRecovery>, ReconnectHandoff | 'accepted'>();
   /** Manual retries reading this recovery may overlap each other and a late Worker steer ACK. */
   private readonly manualRetryClaims = new WeakMap<Extract<AgentInputRecovery, { kind: 'active-turn' }>, number>();
   /** transient busy 期间同一 auto item 已尝试过的派发次数。 */
@@ -1521,6 +1603,14 @@ export class AgentInputCoordinator {
       if (state.recovery) texts.push(JSON.stringify(state.recovery));
     }
     return texts;
+  }
+
+  /** A persisted user row and an input still in pre-dispatch hooks both precede this boundary. */
+  getDispatchedInput(sessionId: string, clientIds: readonly string[]) {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (!active?.item || !isActiveTurnDispatched(active) || !clientIds.includes(active.item.clientId)) return undefined;
+    const agentKind = this.deps.getAgentKind(sessionId);
+    return agentKind ? { clientId: active.item.clientId, agentKind } : undefined;
   }
 
   /** O(1), main-owned input attribution before synchronous provider events settle the turn. */
@@ -1551,7 +1641,7 @@ export class AgentInputCoordinator {
     const active = this.states.get(sessionId)?.activeTurn;
     const item = active?.item;
     // Native tools may arrive before sendToAgent returns its dispatch acknowledgement.
-    if (!item) return null;
+    if (!item || item.directSessionRecovery) return null;
     return { clientId: item.clientId, autoResume: item.autoResume,
       authoredText: typeof item.autoReviewUserText === 'string' ? item.autoReviewUserText : undefined,
       delegatedRequest: typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.request : undefined,
@@ -1563,7 +1653,7 @@ export class AgentInputCoordinator {
   /** Account-scoped tools use the task's account; shared guests keep their own identity. */
   isActiveInputAccountScoped(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    return !!item && !item.sharedTaskAuthor;
+    return !!item && !item.sharedTaskAuthor && !item.directSessionRecovery;
   }
 
   /**
@@ -1588,7 +1678,7 @@ export class AgentInputCoordinator {
     const item = this.states.get(sessionId)?.activeTurn?.item;
     // A relay is not fresh owner input (updates and other owner-only actions
     // still use isActiveInputOwnerAuthored), but task actions retain its scope.
-    const relayed = !!item && !item.sourcePlugin && !item.sharedTaskAuthor
+    const relayed = !!item && !item.directSessionRecovery && !item.sourcePlugin && !item.sharedTaskAuthor
       && verifiedOwnerRequestText(item.autoReviewUserText) !== undefined;
     return relayed || this.activeInputHasOwnerAuthor(sessionId, true, true);
   }
@@ -1647,7 +1737,7 @@ export class AgentInputCoordinator {
     allowHostEnvelope = false): boolean {
     // A trusted Desktop receipt (`origin.kind === 'desktop'`) is still owner input.
     const originKind = (item?.origin as { kind?: unknown } | undefined)?.kind;
-    if (!item || (originKind !== undefined && originKind !== 'desktop')) return false;
+    if (!item || item.directSessionRecovery || (originKind !== undefined && originKind !== 'desktop')) return false;
     if (item.sourcePlugin || item.sharedTaskAuthor || item.botTaskCoordination) return false;
     // A continuation keeps its source's author only when it names that source; the
     // host-generated "continue" text is never fresh owner input.
@@ -1694,6 +1784,15 @@ export class AgentInputCoordinator {
 
   getProjection(sessionId: string): AgentInputProjection {
     return this.toProjection(sessionId, this.getState(sessionId));
+  }
+
+  /**
+   * Re-emit the projection when a live session's runtime capability changes
+   * (for example, an ACP engine revoking same-turn steering after -32601),
+   * without touching queue persistence.
+   */
+  refreshProjection(sessionId: string): void {
+    this.deps.emitProjection(this.getProjection(sessionId));
   }
 
   /** Retry a failed current snapshot without rewriting successful or unrestored queues. */
@@ -1849,7 +1948,7 @@ export class AgentInputCoordinator {
         throw err;
       }
     }
-    let items: AgentInputQueuedMessage[];
+    let items: SnapshotQueueItem[];
     let savedOrcaReportsStopped = false;
     try {
       const snapshot = await this.deps.loadQueueSnapshot!(sessionId);
@@ -1857,13 +1956,7 @@ export class AgentInputCoordinator {
       items = (Array.isArray(snapshot) ? snapshot : snapshot.items)
         .map(sanitizeQueuedMessageForPersistence)
         .map(normalizeRestoredSyntheticTrigger)
-        .map(restoreTrustedDesktopQueuedOrigin)
-        .map((item: SnapshotQueueItem) => {
-          if (!Object.hasOwn(item, 'dispatchRefusal')) return item;
-          const { dispatchRefusal, ...queued } = item;
-          if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
-          return queued;
-        });
+        .map(restoreTrustedDesktopQueuedOrigin);
     } catch (err) {
       log.warn('load queue snapshot failed; will retry on next entry', {
         sessionId,
@@ -1883,6 +1976,7 @@ export class AgentInputCoordinator {
     // 去重:内存态 + DB 已落库的消息。DB 查询覆盖"消息已被 agent 接受落库但删快照
     // 写尚未提交"的崩溃窗口——该 clientId 已属 interrupted-turn 辖区,不应二次恢复。
     const existingIds = new Set(state.pendingQueue.map((q) => q.clientId));
+    for (const id of state.unsentInputs.keys()) existingIds.add(id);
     // A local Stop/resume/input during the read is newer than the saved latch.
     state.orcaReportsStopped ??= savedOrcaReportsStopped;
     if (state.activeTurn?.item) existingIds.add(state.activeTurn.item.clientId);
@@ -1901,7 +1995,8 @@ export class AgentInputCoordinator {
           this.restoredQueueSessions.add(sessionId);
           this.queueRestorePromises.delete(sessionId);
           for (const item of items) {
-            this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+            this.deps.onDiscardedQueuedMessage?.(sessionId, item,
+              (item as SnapshotQueueItem).unsentGeneration ? { sealDelivery: true } : undefined);
           }
           this.maybePersistQueueSnapshot(sessionId);
           return;
@@ -1947,7 +2042,8 @@ export class AgentInputCoordinator {
     });
     if (staleClearItems.length > 0) {
       for (const item of staleClearItems) {
-        this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+        this.deps.onDiscardedQueuedMessage?.(sessionId, item,
+          (item as SnapshotQueueItem).unsentGeneration ? { sealDelivery: true } : undefined);
       }
       log.info('dropped pre-clear queue item(s) from crash snapshot', {
         sessionId,
@@ -1978,8 +2074,7 @@ export class AgentInputCoordinator {
       // V2. Discard before transcript persistence/accepted callbacks: rejecting
       // them there would leave a terminal error and block the following input
       // (#10239). Completion receipts are still valid and must be retained.
-      if (item.clientId.startsWith('bot-dm:')
-        || /^bot-delegation-(?:start|resume|unpause|interject):/.test(item.clientId)) {
+      if (isUnrestorableLegacyBotQueueClientId(item.clientId)) {
         this.deps.onDiscardedQueuedMessage?.(sessionId, item);
         return false;
       }
@@ -1998,10 +2093,25 @@ export class AgentInputCoordinator {
       item.origin?.kind !== 'scheduler' && !isBotGroupClientId(item.clientId) && isUnrestorableMcpAppMessage(item));
     const restored = restorable.filter((item) =>
       item.origin?.kind !== 'scheduler' && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
+    const restoredQueue: AgentInputQueuedMessage[] = [];
+    let hasRestoredUnsent = false;
+    for (const entry of restored as SnapshotQueueItem[]) {
+      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, ...item } = entry;
+      if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
+      if (generation) {
+        hasRestoredUnsent = true;
+        this.keepUnsentInput(sessionId, state, { generation, item });
+      } else {
+        // Keep object identity when there is no snapshot-only metadata.
+        const queued = ownedAttachmentReceipts || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
+        restoredQueue.push(queued);
+      }
+    }
     // set-model can finish while loadQueueSnapshot is still awaiting storage.
     // Apply that committed route before publishing or persisting restored rows.
     if (state.queuedRoute) {
-      for (const item of restored) {
+      for (const item of restoredQueue) {
         this.queuedRemoteCompatRefusals.delete(item);
         rebaseQueuedItemRoute(item, state.queuedRoute);
       }
@@ -2021,7 +2131,7 @@ export class AgentInputCoordinator {
         dropped: staleSchedulerItems.length,
       });
     }
-    if (restored.length === 0) {
+    if (restoredQueue.length === 0) {
       // 快照为空 / 全部与内存态重复:同步一次收口点,让内存态成为权威快照。
       this.queueRestorePromises.delete(sessionId);
       if (state.orcaReportsStopped === true && state.queuePaused
@@ -2033,7 +2143,8 @@ export class AgentInputCoordinator {
         this.emit(sessionId);
         return;
       }
-      this.maybePersistQueueSnapshot(sessionId);
+      if (hasRestoredUnsent) this.emit(sessionId);
+      else this.maybePersistQueueSnapshot(sessionId);
       return;
     }
     // 静默会话(无排队、无在飞 turn)恢复为**暂停中的队列**:重启后不自动替用户
@@ -2049,15 +2160,15 @@ export class AgentInputCoordinator {
       state.activeTurn === null &&
       state.steeringQueueClientIds.length === 0 &&
       !this.deps.isTurnRunning(sessionId);
-    for (const item of restored) {
+    for (const item of restoredQueue) {
       this.restoredQueueItems.add(item);
       if (item.orcaReportDelivery && state.orcaReportsStopped) {
         item.orcaReportDelivery.recoveryBlocked = true;
       } else if (resumableReports.has(item.clientId)) this.restoredOrcaReports.add(item);
     }
     state.pendingQueue = quotaHead
-      ? [quotaHead, ...restored, ...state.pendingQueue.filter(item => item !== quotaHead)]
-      : [...restored, ...state.pendingQueue];
+      ? [quotaHead, ...restoredQueue, ...state.pendingQueue.filter(item => item !== quotaHead)]
+      : [...restoredQueue, ...state.pendingQueue];
     // A cold Stop may finish aborting after this read. Keep recovered inputs
     // paused even while the old vendor turn still reports itself as running.
     if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
@@ -2066,7 +2177,7 @@ export class AgentInputCoordinator {
     }
     log.info('restored queued input from crash snapshot', {
       sessionId,
-      restored: restored.length,
+      restored: restoredQueue.length,
       paused: state.queuePaused,
     });
     // 清除 in-flight 标记 BEFORE scheduleDrain:drain 的微任务检查
@@ -2133,6 +2244,7 @@ export class AgentInputCoordinator {
     if (!clientId) return false;
     const state = this.getState(sessionId);
     return (
+      state.unsentInputs.has(clientId) ||
       state.pendingQueue.some((item) => item.clientId === clientId) ||
       state.activeTurn?.item?.clientId === clientId ||
       state.steeringQueueClientIds.includes(clientId) ||
@@ -2228,6 +2340,7 @@ export class AgentInputCoordinator {
   private isDuplicateEnqueueClientId(state: SessionInputState, clientId: string): boolean {
     if (!clientId) return false;
     return (
+      state.unsentInputs.has(clientId) ||
       state.pendingQueue.some((q) => q.clientId === clientId) ||
       state.activeTurn?.item?.clientId === clientId ||
       state.steeringQueueClientIds.includes(clientId) ||
@@ -2237,6 +2350,9 @@ export class AgentInputCoordinator {
 
   private rememberEnqueuedClientId(state: SessionInputState, clientId: string): void {
     if (!clientId) return;
+    if (state.withdrawnQueueClientIds.includes(clientId)) {
+      state.withdrawnQueueClientIds = state.withdrawnQueueClientIds.filter((id) => id !== clientId);
+    }
     // Treat the bounded list as an MRU window. A queued item may be accepted
     // later as a same-turn steer; refreshing it here keeps the post-acceptance
     // weak-link retry window intact without growing a second dedupe mechanism.
@@ -2392,14 +2508,6 @@ export class AgentInputCoordinator {
         this.deps.onOwnerMessage?.(sessionId, item);
       }
     }
-    if (!preservesAutoResume) {
-      // 有用户动作入队(用户自己接手,或自愈的续跑指令本身)→ 撤掉「重新连接中」提示。
-      // Scheduler 只是同一串行队列里的自动输入，不代表用户接手，不能取消正在退避的
-      // 自动续跑；它会保持 FIFO，等当前恢复生命周期收口后再派发。
-      state.autoResumePending = null;
-      state.autoResumeAttemptToken = null;
-      markPendingTerminalSupersededByUser(state.activeTurn);
-    }
     // 崩溃恢复暂停队列的死锁解除(2026-07-14):恢复暂停只防"重启后自动替用户
     // 发送",用户显式输入(composer 发送 / 中断横幅「继续任务」,均经 INPUT_ENQUEUE
     // 携带本 flag)即视为放行——否则「继续任务」只是往暂停队列再塞一条,永远
@@ -2413,17 +2521,14 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       });
     }
-    if (!preservesAutoResume) {
-      this.abandonActiveTurnRecoveryForUserAction(state);
-      this.clearErrorUnlessQueueHeadBlocked(state);
-    }
+    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state);
     // —— queue-head recovery 解锁(2026-08 事故复盘)——
     // queue-head recovery 表示队首消息从未跨过 accepted 边界(派发前失败 /
     // cancelled-before-dispatch)。getDrainableHead 见 recovery 即返回 null,
     // 队列永久静止,后续所有消息(含用户新输入)全部排队不派发。
     // 用户显式动作按 2026-07-13 口径表态(与 active-turn 对齐:「新消息 = 不重试旧消息」):
-    //  - 普通新消息(composer 直发,非 scheduler/orca/自愈续跑):放弃从未 accepted
-    //    的队首消息 A(摘除 + 清理回调),让 B 正常派发——无静默重发、无静默丢失;
+    //  - 普通新消息把从未 accepted 的用户消息留在消息流，移出派发队列。
+    //    它保留原 clientId，只有用户明确重试才会重新入队。
     //  - UI 续跑(「继续」按钮,sendUiTrigger):等价 retryLastError——清 recovery
     //    重发队首 A(原样重发是既有 retryLastError 对 queue-head 的语义),合成
     //    continue 项不入队,避免 A 与 continue 双发。
@@ -2431,7 +2536,7 @@ export class AgentInputCoordinator {
     // Continue 则由 resume 原子清除与当前队首匹配的 recovery 后重发原消息。
     const queueHeadRecovery = state.recovery;
     if (queueHeadRecovery?.kind === 'queue-head' && !automaticOrigin &&
-      (!this.remoteAccountWaits.has(queueHeadRecovery) || isUiContinuationItem(item))) {
+      (!this.accountWaits.has(queueHeadRecovery) || isUiContinuationItem(item))) {
       const abandonedClientId = queueHeadRecovery.clientId;
       if (isUiContinuationItem(item)) {
         state.error = null;
@@ -2448,24 +2553,7 @@ export class AgentInputCoordinator {
         this.scheduleDrain(sessionId, 'ui-continue-queue-head-unlock');
         return this.getProjection(sessionId);
       }
-      const abandoned = state.pendingQueue.find((q) => q.clientId === abandonedClientId);
-      if (abandoned) {
-        state.pendingQueue = state.pendingQueue.filter((q) => q.clientId !== abandonedClientId);
-        this.removePendingCompactWaitClientId(state, abandonedClientId);
-        // 与 remove() 同口径:摘除消息时同步清其 edit lock,否则留下指向不存在
-        // clientId 的孤儿锁,shouldQueueNewTurn 会把后续新输入误导向排队。
-        state.queueEditLocks = state.queueEditLocks.filter((id) => id !== abandonedClientId);
-        this.deps.onDiscardedQueuedMessage?.(sessionId, abandoned);
-        // 脱敏:只记 id/布尔,不记消息文本(白名单方向,见 log-upload-and-redaction)。
-        log.info('explicit user input abandoned queue-head message (never accepted)', {
-          sessionId,
-          clientId: abandonedClientId,
-        });
-      }
-      state.error = null;
-      clearErrorProjectionSignals(state);
-      state.stickyError = null;
-      state.recovery = null;
+      this.retireFailedQueueHead(sessionId, state, abandonedClientId);
     }
     // 用户点「继续任务」表达的是恢复刚才中断/失败的 turn，必须先于此前
     // 已排队的新任务执行；普通 composer / Orca / scheduler 输入仍保持 FIFO。
@@ -3027,7 +3115,7 @@ export class AgentInputCoordinator {
         steerRequestToken,
       );
       if (!ownsCurrentRequest || !matchesExpectedTurn()) {
-        // stop/close/clearSession 赢在筛查期间:steer 事务已被取消,静默放弃。
+        // stop/close/clearSession 赢在筛查期间:steer 事务已被取消。
         if (
           ownsCurrentRequest &&
           this.clearSteeringMarker(cur, item.clientId, {
@@ -3036,6 +3124,20 @@ export class AgentInputCoordinator {
           })
         ) {
           this.clearDirectSteeringItem(cur, item.clientId);
+          this.emit(sessionId);
+        } else if (
+          !ownsCurrentRequest &&
+          this.maybeRequeueDirectSteerCancelledByStop(
+            sessionId,
+            cur,
+            item,
+            steerGeneration,
+            steerClearBoundaryMs,
+            steerRequestToken,
+            opts,
+            steersStoredQueueItem,
+          )
+        ) {
           this.emit(sessionId);
         }
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
@@ -3122,13 +3224,26 @@ export class AgentInputCoordinator {
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
         ))) {
         const latest = current;
-        if (
-          this.clearSteeringMarker(latest, item.clientId, {
-            generation: steerGeneration,
-            token: steerRequestToken,
-          })
-        ) {
+        const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
+          generation: steerGeneration,
+          token: steerRequestToken,
+        });
+        if (clearedHere) {
           this.clearDirectSteeringItem(latest, item.clientId);
+        }
+        const requeued =
+          (steerAbort.signal.aborted || !clearedHere) &&
+          this.maybeRequeueDirectSteerCancelledByStop(
+            sessionId,
+            latest,
+            item,
+            steerGeneration,
+            steerClearBoundaryMs,
+            steerRequestToken,
+            opts,
+            steersStoredQueueItem,
+          );
+        if (clearedHere || requeued) {
           this.emit(sessionId);
         }
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
@@ -3158,7 +3273,7 @@ export class AgentInputCoordinator {
         // Carry host verification across an accepted same-turn input replacement.
         // Direct assignments do not have an active coordinator item until steered.
         const previous = current.activeTurn;
-        const receipt = this.directWorkerReceipts.get(steerRuntime);
+        const receipt = this.directInputReceipts.get(steerRuntime);
         let workerSource: AgentInputQueuedMessage | null | undefined;
         if (previous) {
           if (previous.vendorTurnGeneration === steerVendorTurnGeneration && !previous.stopped) {
@@ -3352,14 +3467,15 @@ export class AgentInputCoordinator {
         error: errorMessage(err),
       });
       if (markerStillPresent) {
-        latest.error = errorMessage(err);
+        const imagePromptRejected = err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large';
+        latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
         clearErrorProjectionSignals(latest);
         latest.recovery = null;
         // 视觉 capability 拒绝发生在 Pi RPC 之前，投递结果确定为“未接收”。把原消息
         // 恢复到队首并留下 typed recovery；用户切换到视觉模型后可原样重试。与 ack
         // 超时不同，这里不暂停队列，因为不存在重复投递风险。marker 已被 Stop/clear
         // 清掉时不会进本分支，因此不会把显式丢弃的消息复活。
-        if (isPiImageInputUnsupportedError(err)) {
+        if (imagePromptRejected || isPiImageInputUnsupportedError(err)) {
           this.movePreparedItemToQueueFront(latest, item, true);
           this.movePendingCompactWaitClientIdToFront(latest, item.clientId);
           latest.recovery = { kind: 'queue-head', clientId: item.clientId };
@@ -3396,6 +3512,23 @@ export class AgentInputCoordinator {
         latest.queuePausedByRestore = false;
         latest.uncertainDeliveryClientId = item.clientId;
         log.warn('steer delivery uncertain after stop/close; materialized into paused queue', {
+          sessionId,
+          clientId: item.clientId,
+        });
+      } else if (
+        steerAbort.signal.aborted &&
+        this.maybeRequeueDirectSteerCancelledByStop(
+          sessionId,
+          latest,
+          item,
+          steerGeneration,
+          steerClearBoundaryMs,
+          steerRequestToken,
+          opts,
+          steersStoredQueueItem,
+        )
+      ) {
+        log.info('direct steer cancelled before acceptance on stop; returned to paused queue', {
           sessionId,
           clientId: item.clientId,
         });
@@ -3446,6 +3579,14 @@ export class AgentInputCoordinator {
       // replaying the terminal event after recovery or user takeover.
       this.clearDirectSteeringItem(accepted, item.clientId);
       this.rememberEnqueuedClientId(accepted, item.clientId);
+      this.recordAcceptedSteer(
+        accepted,
+        messageUuid,
+        item,
+        steerGeneration,
+        steerClearBoundaryMs,
+        typeof steerVendorTurnGeneration === 'number' ? steerVendorTurnGeneration : null,
+      );
       if (opts?.removeFromQueue) {
         accepted.pendingQueue = accepted.pendingQueue.filter(
           (queued) => queued.clientId !== item.clientId,
@@ -3490,6 +3631,14 @@ export class AgentInputCoordinator {
     // clientId known even if the subsequent user-row persistence or terminal
     // event fails, otherwise an ACK-loss retry can inject the same text twice.
     this.rememberEnqueuedClientId(accepted, item.clientId);
+    this.recordAcceptedSteer(
+      accepted,
+      messageUuid,
+      item,
+      steerGeneration,
+      steerClearBoundaryMs,
+      typeof steerVendorTurnGeneration === 'number' ? steerVendorTurnGeneration : null,
+    );
     if (opts?.removeFromQueue) {
       accepted.pendingQueue = accepted.pendingQueue.filter((q) => q.clientId !== item.clientId);
       this.removePendingCompactWaitClientId(accepted, item.clientId);
@@ -3638,16 +3787,22 @@ export class AgentInputCoordinator {
   stop(
     sessionId: string,
     opts?: { keepQueue?: boolean; pauseQueue?: boolean; resumeOnUserInput?: boolean; discardActiveInput?: boolean },
+    lifecycle?: 'service-shutdown',
+    abortSession = this.deps.abortSession,
   ): AgentInputProjection {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
     const preserveQueue = opts?.keepQueue === true;
+    state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
+    state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
-    this.blockAutomaticOrcaReports(state);
+    // A service stop interrupts the runtime. It must not record an explicit
+    // user Stop against reports the next runtime may revalidate.
+    if (lifecycle !== 'service-shutdown') this.blockAutomaticOrcaReports(state);
     this.supersedePendingAutoResumeRecoveries(sessionId);
-    if (state.autoResumePending?.reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON) state.autoResumePending = null;
+    if (isStartupTakeoverReason(state.autoResumePending?.reason)) state.autoResumePending = null;
     this.cancelPreparedAutoResume(sessionId, state);
     if (state.activeTurn?.reconnectRecovery) state.activeTurn.stopped = true;
     const activeWorkerSteer = state.activeTurn?.workerRecoverySource && state.activeTurn.item;
@@ -3715,8 +3870,7 @@ export class AgentInputCoordinator {
     state.queueExpanded = false;
     this.emit(sessionId);
 
-    this.deps
-      .abortSession(sessionId)
+    abortSession(sessionId)
       .catch((err) => {
         log.warn('abortSession failed', { sessionId, error: errorMessage(err) });
       })
@@ -3778,6 +3932,8 @@ export class AgentInputCoordinator {
         : null;
     state.queuePaused = false;
     state.queuePausedByRestore = false;
+    state.lastStopPreservedQueue = false;
+    state.lastStopPauseQueue = false;
     state.uncertainDeliveryClientId = null;
     if (pausedQueueHeadRecoveryClientId !== null) {
       state.error = null;
@@ -3881,6 +4037,9 @@ export class AgentInputCoordinator {
       expectedSwitchRevision?: number;
       /** Quota/group continuation shares the wait token, but retains its actual recovery owner. */
       usageLimitWait?: { token: number; info: AutoResumeInfo; recoveryOwner: 'quota-reset' | 'provider-group' };
+      /** Host-observed output already crossed the vendor boundary; never replay the original input. */
+      forceContinuationOnly?: boolean;
+      beforeRecoveryDispatch?: () => Promise<void>;
       resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>;
     },
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
@@ -3936,7 +4095,10 @@ export class AgentInputCoordinator {
         ? { ...usageWait.info, ...(state.error && !providerRestart ? { error: state.error } : {}) }
         : null;
     const attemptToken = opts?.auto ? (opts.attemptToken ?? null) : null;
-    const continuationOnly = providerRestart || Boolean(
+    const reconnectNote = this.reconnectRecoveryNotes.get(recovery) ??
+      ((state.errorReason ?? state.autoResumePending?.reason) === 'codex_reconnect_stalled'
+        ? codexReconnectRecoveryNote({}) : undefined);
+    const continuationOnly = opts?.forceContinuationOnly || providerRestart || reconnectNote !== undefined || Boolean(
       opts?.auto && isContinuationOnlyAutoResumeReason(previousAutoResumeInfo?.reason),
     );
     // Group inputs are hidden in the transcript and omitted by engine handoff.
@@ -4078,9 +4240,9 @@ export class AgentInputCoordinator {
           // 一并误藏(窗口从更早的行一直铺到本条)。
           retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
           supersedesUserClientId: undefined,
-          // 自动恢复不是计划批准：保留原 Plan/权限选项，不能因隐藏 CONTINUE
-          // 降到 Full access。人工 Retry 仍沿用既有合成 UI 动作策略。
-          createOpts: automatic
+          // A reconnect continuation, including a manual one, resumes the
+          // original task under the same Plan and permission options.
+          createOpts: automatic || reconnectNote !== undefined
             ? { ...recovery.item.createOpts }
             : { ...recovery.item.createOpts, planMode: false },
           chatMessage: {
@@ -4096,7 +4258,7 @@ export class AgentInputCoordinator {
     // dispatch. Retry the existing input/receipt, never clone an uncertain send.
     const reportPreparation = opts?.auto && previousAutoResumeInfo?.reason === 'orca-report-preparation'
       && state.pendingQueue[0]?.orcaReportDelivery && !state.pendingQueue[0].orcaReportDelivery.recoveryBlocked;
-    const startupAdmission = opts?.auto && previousAutoResumeInfo?.reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON;
+    const startupAdmission = opts?.auto && isStartupTakeoverReason(previousAutoResumeInfo?.reason);
     const waitingQueueHead = (usageWait || reportPreparation || startupAdmission) && recovery.kind === 'queue-head'
       && state.pendingQueue[0]?.clientId === recovery.clientId;
     if (automatic && !waitingQueueHead && (recovery.kind !== 'active-turn' || (!continueItem && !progressKnown))) {
@@ -4187,12 +4349,14 @@ export class AgentInputCoordinator {
       // This copy comes from the main process's saved active turn (or restored
       // active-turn receipt). Queue-head failures have never crossed that boundary.
       this.acceptedHistoryReplays.add(item);
+      if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       inheritTelegramQuestionRetry(recovery.item, item);
       if ((opts?.auto && attemptToken !== null) || usageWait) {
         this.pendingAutoResumeRecoveries.set(item.clientId, {
           sessionId,
           stateRef: state,
           recoveryOwner: usageWait?.recoveryOwner ?? 'interrupted',
+          ...(opts?.beforeRecoveryDispatch ? { beforeDispatch: opts.beforeRecoveryDispatch } : {}),
           recovery,
           error: previousError,
           errorReason: previousErrorReason,
@@ -4283,6 +4447,104 @@ export class AgentInputCoordinator {
     return this.removeQueuedInput(sessionId, clientId);
   }
 
+  private retireFailedQueueHead(sessionId: string, state: SessionInputState, clientId: string): void {
+    const failed = state.pendingQueue.find(item => item.clientId === clientId);
+    if (failed) {
+      state.pendingQueue = state.pendingQueue.filter(item => item.clientId !== clientId);
+      this.removePendingCompactWaitClientId(state, clientId);
+      state.queueEditLocks = state.queueEditLocks.filter(id => id !== clientId);
+      if (canKeepUnsentInput(failed)) {
+        this.keepUnsentInput(sessionId, state, { generation: crypto.randomUUID(), item: failed });
+      } else {
+        this.deps.onDiscardedQueuedMessage?.(sessionId, failed);
+      }
+    }
+    this.clearErrorUnlessQueueHeadBlocked(state, clientId);
+  }
+
+  private keepUnsentInput(sessionId: string, state: SessionInputState, entry: UnsentInput<AgentInputQueuedMessage>): void {
+    state.unsentInputs.set(entry.item.clientId, entry);
+    if (state.unsentInputs.size <= MAX_UNSENT_INPUTS) return;
+    const oldest = state.unsentInputs.values().next().value;
+    if (oldest) this.discardUnsentInput(sessionId, state, oldest.item);
+  }
+
+  private discardUnsentInput(sessionId: string, state: SessionInputState, item: AgentInputQueuedMessage): void {
+    state.unsentInputs.delete(item.clientId);
+    this.rememberQueueWithdrawal(state, item.clientId);
+    this.deps.onDiscardedQueuedMessage?.(sessionId, item, { sealDelivery: true });
+  }
+
+  private rememberQueueWithdrawal(state: SessionInputState, clientId: string): void {
+    state.withdrawnQueueClientIds.push(clientId);
+    if (state.withdrawnQueueClientIds.length > AgentInputCoordinator.RECENT_ENQUEUED_CLIENT_IDS_LIMIT) {
+      state.withdrawnQueueClientIds.shift();
+    }
+  }
+
+  /** Generation consumption, deletion and retry share this synchronous queue
+   * boundary. Keep dispatch behind the snapshot write for an explicit retry. */
+  async mutateUnsentInput(sessionId: string, mutation: UnsentInputMutation): Promise<AgentInputProjection & { inputDeliveryCancelled?: boolean }> {
+    const state = this.getState(sessionId);
+    const entry = state.unsentInputs.get(mutation.clientId);
+    if (!entry || entry.generation !== mutation.generation) {
+      await this.deps.awaitQueuePersistence?.(sessionId);
+      return { ...this.getProjection(sessionId), ...(mutation.action === 'delete' ? { inputDeliveryCancelled: false } : {}) };
+    }
+    const { item } = entry;
+    if (mutation.action === 'delete') {
+      this.discardUnsentInput(sessionId, state, item);
+      this.emit(sessionId);
+      await this.deps.awaitQueuePersistence?.(sessionId);
+      return { ...this.getProjection(sessionId), inputDeliveryCancelled: true };
+    }
+
+    const lock = `unsent-retry:${entry.generation}`;
+    // The lock is installed before publishing the runnable queue. Only the
+    // caller that claimed the entry can reach this block.
+    state.queueInteractionLocks = toggleList(state.queueInteractionLocks, lock, true);
+    this.cancelPreparedAutoResume(sessionId, state);
+    state.unsentInputs.delete(item.clientId);
+    this.clearTurnRecoveryForNewInput(state);
+    const recovery = state.recovery;
+    if (recovery?.kind === 'queue-head' && !this.accountWaits.has(recovery)) {
+      this.retireFailedQueueHead(sessionId, state, recovery.clientId);
+    }
+    if (state.queuedRoute) rebaseQueuedItemRoute(item, state.queuedRoute);
+    this.queuedRemoteCompatRefusals.delete(item);
+    state.pendingQueue.push(item);
+    this.rememberEnqueuedClientId(state, item.clientId);
+    if (state.queuePausedByRestore) {
+      state.queuePaused = false;
+      state.queuePausedByRestore = false;
+    }
+    this.noteUserAction(sessionId);
+    this.emit(sessionId);
+    try {
+      await this.deps.awaitQueuePersistence?.(sessionId);
+    } catch (error) {
+      // Do not run a retry the caller could not durably commit. Stop, clear or
+      // a concurrent queue edit may already have taken the item back.
+      if (this.states.get(sessionId) === state && state.pendingQueue.includes(item)) {
+        state.pendingQueue = state.pendingQueue.filter(queued => queued !== item);
+        this.keepUnsentInput(sessionId, state, entry);
+        this.emit(sessionId);
+      }
+      throw error;
+    } finally {
+      if (this.states.get(sessionId) === state) this.setInteractionLock(sessionId, lock, false);
+    }
+    return this.getProjection(sessionId);
+  }
+
+  /** A receipt can settle asynchronously while the user edits or retries the same clientId. */
+  discardRejectedInput(sessionId: string, item: AgentInputQueuedMessage): boolean {
+    const state = this.states.get(sessionId);
+    if (!state?.pendingQueue.includes(item) || state.steeringQueueClientIds.includes(item.clientId)) return false;
+    this.removeQueuedInput(sessionId, item.clientId, true);
+    return true;
+  }
+
   /** Failed admission releases callbacks without publishing a user withdrawal. */
   private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false): AgentInputProjection {
     const state = this.getState(sessionId);
@@ -4299,11 +4561,12 @@ export class AgentInputCoordinator {
     // 既有产品流),必须从弱网重发幂等窗口里遗忘,否则再入队会被误吞。
     if (removed) {
       state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => id !== clientId);
+      if (!admissionFailed) this.rememberQueueWithdrawal(state, clientId);
     }
     if (removed) this.removePendingCompactWaitClientId(state, removed.clientId);
     state.queueEditLocks = state.queueEditLocks.filter((id) => id !== clientId);
     if (state.recovery?.kind === 'queue-head' && state.recovery.clientId === clientId) {
-      if (state.autoResumePending?.reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON) {
+      if (isStartupTakeoverReason(state.autoResumePending?.reason)) {
         this.deps.onUserEnqueue?.(sessionId);
         state.autoResumePending = null;
         state.autoResumeAttemptToken = null;
@@ -4364,6 +4627,34 @@ export class AgentInputCoordinator {
     });
     this.emit(sessionId);
     return this.getProjection(sessionId);
+  }
+
+  /**
+   * Update queued messages' workingDir after asynchronous worktree provisioning binds
+   * a freshly created worktree onto the session. Keeps queue snapshots & UI projections
+   * aligned alongside DB `preferDbWorkingDir` reconciliation at lazy-create drain time.
+   */
+  updateQueuedWorkingDir(sessionId: string, workingDir: string): void {
+    const state = this.states.get(sessionId);
+    if (!state || state.pendingQueue.length === 0) return;
+    let changed = false;
+    state.pendingQueue = state.pendingQueue.map((entry) => {
+      if (entry.workingDir === workingDir && entry.createOpts.workingDir === workingDir) {
+        return entry;
+      }
+      changed = true;
+      return this.preserveRestoredQueueProvenance(entry, {
+        ...entry,
+        workingDir,
+        createOpts: {
+          ...entry.createOpts,
+          workingDir,
+        },
+      });
+    });
+    if (changed) {
+      this.emit(sessionId);
+    }
   }
 
   /**
@@ -4431,6 +4722,8 @@ export class AgentInputCoordinator {
     const deliveryIds = [...new Set([...(current.mergedDeliveryClientIds ?? []), ...(replacement.mergedDeliveryClientIds ?? [])])];
     if (deliveryIds.length) replacement.mergedDeliveryClientIds = deliveryIds;
     if (current.clientId === replacement.clientId) {
+      const routeWait = this.botRouteIdleWaits.get(current);
+      if (routeWait) this.botRouteIdleWaits.set(replacement, routeWait);
       const refreshWait = this.botCapabilityRefreshWaits.get(current);
       if (refreshWait) this.botCapabilityRefreshWaits.set(replacement, refreshWait);
       if (this.restoredQueueItems.has(current)) this.restoredQueueItems.add(replacement);
@@ -4594,10 +4887,10 @@ export class AgentInputCoordinator {
     next.splice(insertIndex, 0, entry);
     const previousHead = state.pendingQueue[0];
     state.pendingQueue = next;
-    if (this.clearDisplacedRemoteAccountWait(state)) {
-      this.scheduleDrain(sessionId, 'remote-account-head-moved');
+    if (this.clearDisplacedAccountWait(state)) {
+      this.scheduleDrain(sessionId, 'account-wait-head-moved');
     }
-    if (previousHead !== next[0] && this.botCapabilityRefreshWaits.has(previousHead)) {
+    if (previousHead !== next[0] && (this.botCapabilityRefreshWaits.has(previousHead) || this.botRouteIdleWaits.has(previousHead))) {
       this.scheduleDrain(sessionId, 'bot-capability-refresh-head-moved');
     }
     // 拖拽重排后等待中的消息不再是队首 → 等待态失效(横幅/自动重发都以队首为目标)。
@@ -4716,6 +5009,7 @@ export class AgentInputCoordinator {
     for (const item of prev.pendingQueue) {
       this.deps.onDiscardedQueuedMessage?.(sessionId, item);
     }
+    for (const { item } of prev.unsentInputs.values()) this.discardUnsentInput(sessionId, prev, item);
     this.cancelPreSendActiveTurn(sessionId, prev, false);
     // 显式清上下文:强制开启持久化闸门,让 emit 写出空快照(删行),
     // 即使此前该会话从未触发恢复(否则旧快照残留,下次打开会诈尸)。
@@ -4846,6 +5140,70 @@ export class AgentInputCoordinator {
     state.errorPersistBinding = { message, persistId };
   }
 
+  /**
+   * 底层引擎（Claude Code）在 Stop 退休 Query 时报告若干条曾推入同轮 steer 但
+   * 尚未进入任何模型请求的 messageUuid：撤销其提前落库的聊天消息，并把原消息放回
+   * 暂停中的排队队列头部，避免未发给模型的消息在 Stop 后静默丢失。
+   */
+  reclaimDiscardedSteers(sessionId: string, messageUuids: readonly string[]): void {
+    if (messageUuids.length === 0) return;
+    const state = this.states.get(sessionId);
+    if (!state) return;
+    const requeued: AgentInputQueuedMessage[] = [];
+    for (const uuid of messageUuids) {
+      const entry = state.acceptedSteersByUuid.get(uuid);
+      if (!entry) continue;
+      state.acceptedSteersByUuid.delete(uuid);
+      if (
+        entry.generation !== state.generation ||
+        entry.clearBoundaryMs !== state.clearBoundaryMs
+      ) {
+        continue;
+      }
+      if (!state.lastStopPreservedQueue) continue;
+      state.retractedSteerUuids.add(uuid);
+      state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter(
+        (id) => id !== entry.item.clientId,
+      );
+      requeued.push(entry.item);
+      if (this.deps.rewindPersistedUserMessageAfterClear) {
+        void this.deps
+          .rewindPersistedUserMessageAfterClear(sessionId, entry.item.clientId, {
+            discard: true,
+            keepSessionMediaRefs: true,
+          })
+          .catch((err) => {
+            log.warn('reclaimDiscardedSteers: rewind persisted user message failed', {
+              sessionId,
+              clientId: entry.item.clientId,
+              error: errorMessage(err),
+            });
+          });
+      }
+    }
+    if (requeued.length === 0) return;
+    const existingIds = new Set(state.pendingQueue.map((q) => q.clientId));
+    const toPrepend = requeued.filter((item) => {
+      if (existingIds.has(item.clientId)) return false;
+      existingIds.add(item.clientId);
+      return true;
+    });
+    if (toPrepend.length > 0) {
+      state.pendingQueue = [...toPrepend, ...state.pendingQueue];
+    }
+    if (state.lastStopPauseQueue) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+    }
+    log.info('reclaimed unconsumed steer(s) into paused queue after stop', {
+      sessionId,
+      reclaimedCount: requeued.length,
+      clientIds: requeued.map((item) => item.clientId),
+      queuePaused: state.queuePaused,
+    });
+    this.emit(sessionId);
+  }
+
   onTurnEvent(
     sessionId: string,
     type: 'done' | 'error',
@@ -4864,20 +5222,31 @@ export class AgentInputCoordinator {
       return;
     }
     const active = state.activeTurn;
-    let directWorkerItem: AgentInputQueuedMessage | undefined;
-    // An explicit failure (usage limit, unavailable model...) of a direct Lead
-    // assignment keeps no retry record: the assignment may have partly run, and
-    // the Lead decides when to resume. The user can still continue it by hand.
-    let directWorkerCanContinue = false;
+    let directItem: AgentInputQueuedMessage | undefined;
+    // A direct Lead assignment or direct send_to_session turn can promote
+    // recoverable / switchable failures into active-turn recovery; other
+    // terminal errors keep manual Continue enabled instead of stranding the UI.
+    let directCanContinue = false;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     if (runtime && meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime)) {
-      const receipt = this.directWorkerReceipts.get(runtime);
+      const receipt = this.directInputReceipts.get(runtime);
       if (receipt && receipt.generation === meta.sessionTurnGeneration) {
-        this.directWorkerReceipts.delete(runtime);
+        this.directInputReceipts.delete(runtime);
         if (!active && !receipt.signal.aborted && !state.queuePaused && !state.queueAbortPending &&
             !state.pendingQueue.length && !state.recovery && type === 'error') {
-          if (isUnexpectedWorkerStreamEnd({ ...signals, message })) directWorkerItem = receipt.item;
-          else directWorkerCanContinue = true;
+          const directSignals = { ...signals, message };
+          if (receipt.item.directSessionRecovery) {
+            if (isAccountUsageLimitError(directSignals)
+              || this.isResumableTurnErrorCandidate(sessionId, message, signals, receipt.item)
+              || this.getProviderGroupSwitchCandidate(sessionId, receipt.item, message, signals, false) !== null) {
+              directItem = receipt.item;
+            } else {
+              directCanContinue = true;
+            }
+          } else if (isUnexpectedWorkerStreamEnd(directSignals)
+            || this.canRecoverDirectWorkerAccountFailure(sessionId, receipt.item, message, signals))
+            directItem = receipt.item;
+          else directCanContinue = true;
         }
       }
     }
@@ -4910,7 +5279,7 @@ export class AgentInputCoordinator {
       if (
         active &&
         state.recovery?.kind === 'queue-head' &&
-        isPiImageInputUnsupportedError(state.error)
+        (isPiImageInputUnsupportedError(state.error) || state.error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`)
       ) {
         // A Pi capability guard rejected a newer steer before RPC and restored it as the
         // recoverable queue head. The terminal error belongs to the original active turn: close
@@ -4929,10 +5298,13 @@ export class AgentInputCoordinator {
         runtime === steerRecovery.runtime &&
         meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime) &&
         meta.sessionTurnGeneration === active.vendorTurnGeneration &&
-        isUnexpectedWorkerStreamEnd({ ...signals, message })
+        (isUnexpectedWorkerStreamEnd({ ...signals, message })
+          || this.canRecoverDirectWorkerAccountFailure(sessionId, steerRecovery.item, message, signals))
           ? steerRecovery.item : undefined;
-      if (active?.persisted || directWorkerItem || pendingSteerWorkerItem) {
-        const item = pendingSteerWorkerItem ?? active?.item ?? directWorkerItem ?? null;
+      const activePastDispatchHooks =
+        Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
+      if (activePastDispatchHooks || directItem || pendingSteerWorkerItem) {
+        const item = pendingSteerWorkerItem ?? active?.item ?? directItem ?? null;
         const steerPersistenceError = active?.workerSteerPersistenceError;
         if (pendingSteerWorkerItem && steerPersistenceError && state.stickyError === steerPersistenceError) {
           state.detachedSteerPersistenceError = {
@@ -4950,7 +5322,7 @@ export class AgentInputCoordinator {
           allowSchedulerAutoResume: Boolean(schedulerItem && resumableCandidate) || scheduledQuota,
           persistedFailure: true,
         });
-        if (active && (active.persisted || pendingSteerWorkerItem) &&
+        if (active && (activePastDispatchHooks || pendingSteerWorkerItem) &&
           state.recovery?.kind === 'active-turn' && meta?.sessionInstanceId &&
           meta.sessionTurnGeneration !== undefined && active.vendorTurnGeneration === meta.sessionTurnGeneration) {
           this.terminalRecoveryOwners.set(state.recovery, {
@@ -5056,14 +5428,22 @@ export class AgentInputCoordinator {
         return;
       }
       if (active) {
-        // 未持久化的 active 还没有跨过产品层 accepted hook；此时到达的
-        // terminal error 只能是上一轮迟到事件，不能接管当前 drain。
+        // 未持久化或仍停留在派发前钩子(beforeDispatchUserTurn / onAcceptedQueuedMessage /
+        // onUndispatchedRetry)的 active 还没有进入 vendor dispatch；此时到达的 terminal
+        // error 不可能属于本轮，只能是上一轮迟到事件或启动期伪终态，不能接管当前 drain。
+        log.warn('stray turn-error ignored for pre-dispatch active turn', {
+          sessionId,
+          clientId: active.item?.clientId,
+          controlKind: active.controlKind,
+          dispatchLifecycle: active.dispatchLifecycle,
+          persisted: active.persisted,
+        });
         this.emit(sessionId);
         return;
       }
       state.error = message ?? state.error;
       setErrorProjectionSignals(state, signals);
-      state.errorCanContinue = directWorkerCanContinue;
+      state.errorCanContinue = directCanContinue;
       // 外部发起的 turn(scheduler/goal 直调 Session.send, active=null)失败时,
       // codex 与 claude-code 的失败收尾都是 terminal error → 紧随的 done 连发
       // (claude 的 is_error 收尾已对齐 codex 序列)。打上 pending 标记, 让配对的
@@ -5101,20 +5481,24 @@ export class AgentInputCoordinator {
       this.emit(sessionId);
       return;
     }
-    if (active && !active.persisted && !isActiveTurnDispatched(active)) {
-      // 与 error 分支的迟到事件守卫对称: preparing / sending 且未跨过持久化边界的
-      // active 收不到属于自己的 done —— vendor turn 尚未放行, 这只能是上一轮的
-      // 迟到终态(典型: 插话打断后旧 turn 的 error→done 尾巴落进 drain 的
-      // pre-dispatch 异步窗口)。此前这里落到下方无条件 `state.activeTurn = null`,
-      // 而 drain 已把 item 从 pendingQueue 切走, 清掉 activeTurn 会让 drain 的
-      // isActiveTurnCurrent 校验静默 return —— 这条输入就此蒸发(无日志、无落库、
-      // 无 Retry 入口, 2026-07-03 插话丢消息实锤)。忽略之, 后续状态由 in-flight
-      // send 的真实 outcome 驱动。
+    if (
+      active &&
+      !isActiveTurnDispatched(active) &&
+      (!active.persisted || active.dispatchLifecycle === 'awaiting-dispatch-hooks')
+    ) {
+      // 与 error 分支的迟到事件守卫对称: preparing、持久化前 sending，以及已落库但仍停留在
+      // 派发前钩子(beforeDispatchUserTurn / onAcceptedQueuedMessage / onUndispatchedRetry)的
+      // active 都尚未放行到 vendor handle.send —— 此时收到的 done 只能是上一轮迟到终态或
+      // 恢复会话启动期空终态。此前仅检查 !active.persisted，漏掉了已落库但阻塞在
+      // beforeDispatchUserTurn(如 Git 快照)的 awaiting-dispatch-hooks 窗口，导致
+      // state.activeTurn 被清 null、onPersisted 随后的 isActiveTurnCurrent 校验失败并取消
+      // 派发(定时任务或排队消息直接丢弃)。忽略之，后续状态由 in-flight send 的真实 outcome 驱动。
       log.warn('stray turn-done ignored for pre-dispatch active turn', {
         sessionId,
         clientId: active.item?.clientId,
         controlKind: active.controlKind,
         dispatchLifecycle: active.dispatchLifecycle,
+        persisted: active.persisted,
       });
       this.emit(sessionId);
       return;
@@ -5236,7 +5620,7 @@ export class AgentInputCoordinator {
     if (!opts?.preserveAutoResumeIntent) {
       const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
       this.supersedePendingAutoResumeRecoveries(sessionId);
-      if (state.autoResumePending?.reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON) state.autoResumePending = null;
+      if (isStartupTakeoverReason(state.autoResumePending?.reason)) state.autoResumePending = null;
       if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
       // 任务被关闭：限额等待也一并撤销，到点不能把已关闭的任务重新拉起来。
       state.usageLimitWait = null;
@@ -5267,6 +5651,15 @@ export class AgentInputCoordinator {
     } else if (active && !isActiveTurnDispatched(active)) {
       if (active.sendStarted) {
         this.recordActiveTurnClosedBeforeSendOutcome(state, active, opts?.preserveInputBoundary === true);
+      } else if (
+        opts?.preserveInputBoundary === true &&
+        active.vendorTurnGeneration === null &&
+        !active.persisted &&
+        !active.persisting
+      ) {
+        // Planned close/rebuild of the previous runtime finished while this next
+        // queued input is still in pre-send preparation (before sendToAgent).
+        // Let the in-flight drain finish preparation and lazy-create its replacement.
       } else {
         this.handleActiveTurnClosedBeforeDispatch(sessionId, state, active);
       }
@@ -5374,7 +5767,7 @@ export class AgentInputCoordinator {
    * (persisted=true)的 active item 不再进快照:它已落 messages 表,重启后属于
    * interrupted-turn 提示的辖区,重复恢复会造成二次发送。
    */
-  private computeQueueSnapshotItems(state: SessionInputState): AgentInputQueuedMessage[] {
+  private computeQueueSnapshotItems(sessionId: string, state: SessionInputState): AgentInputQueueSnapshotItem[] {
     const active = state.activeTurn;
     const activeItem =
       active?.item &&
@@ -5392,20 +5785,27 @@ export class AgentInputCoordinator {
     const steeringReports = state.directSteeringItems.filter(item =>
       requiresOrcaReportPersistence(item) && item.durableDelivery
       && !queued.some(queuedItem => queuedItem.clientId === item.clientId));
+    const snapshotItem = (item: AgentInputQueuedMessage): SnapshotQueueItem => {
+      const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts,
+        dispatchRefusal: _refusal, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
+      const receipts = item.files?.length || item.chatMessage.images?.length || item.chatMessage.files?.length
+        ? this.deps.getQueueAttachmentReceipts?.(sessionId, item.clientId)
+        : undefined;
+      return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
+    };
     return [...queued, ...steeringReports]
       .filter((item) => item.origin?.kind !== 'scheduler')
       .map((item) => {
-        let sanitized: SnapshotQueueItem = sanitizeQueuedMessageForPersistence(item);
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
-        if (Object.hasOwn(sanitized, 'dispatchRefusal')) {
-          sanitized = { ...sanitized };
-          delete sanitized.dispatchRefusal;
-        }
+        const sanitized = snapshotItem(item);
         return this.queuedRemoteCompatRefusals.has(item)
           ? { ...sanitized, dispatchRefusal: REMOTE_COMPAT_QUEUE_REFUSAL }
           : sanitized;
-      });
+      }).concat([...state.unsentInputs.values()].map(({ item, generation }) => ({
+        ...snapshotItem(item),
+        unsentGeneration: generation,
+      })));
   }
 
   private maybePersistQueueSnapshot(sessionId: string): void {
@@ -5414,7 +5814,7 @@ export class AgentInputCoordinator {
     if (!this.restoredQueueSessions.has(sessionId)) return;
     const state = this.states.get(sessionId);
     if (!state) return;
-    const items = this.computeQueueSnapshotItems(state);
+    const items = this.computeQueueSnapshotItems(sessionId, state);
     const orcaReportsStopped = state.orcaReportsStopped === true;
     const json = JSON.stringify([items, orcaReportsStopped]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
@@ -5432,7 +5832,7 @@ export class AgentInputCoordinator {
   }
 
   private toProjection(sessionId: string, state: SessionInputState): AgentInputProjection {
-    const wait = state.recovery?.kind === 'queue-head' && this.remoteAccountWaits.has(state.recovery)
+    const wait = state.recovery?.kind === 'queue-head' && typeof this.accountWaits.get(state.recovery) === 'string'
       ? state.recovery.clientId : null;
     const pendingQueue = state.pendingQueue.map((item) => {
       const projected = this.toProjectedItem(item);
@@ -5445,7 +5845,7 @@ export class AgentInputCoordinator {
     const restoredRefusal = state.queuePausedByRestore && !state.recovery && head && this.queuedRemoteCompatRefusals.has(head)
       ? `[${REMOTE_COMPAT_QUEUE_REFUSAL}]` : null;
     const turnError = groupSwitchHeld || (state.autoResumePending?.reason === 'orca-report-preparation'
-      || state.autoResumePending?.reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON)
+      || isStartupTakeoverReason(state.autoResumePending?.reason))
       ? null : state.error ?? restoredRefusal;
     // Draining removes the queue row before asynchronous preparation starts.
     // Keep the existing recovery projection until dispatch settles; derive it
@@ -5462,14 +5862,29 @@ export class AgentInputCoordinator {
       !groupSwitchHeld && state.autoResumeAttemptToken === null && !state.recovery
         ? state.detachedSteerPersistenceError?.message ?? null : null
     );
+    const reconnectHandoff = turnError && state.errorReason === 'codex_reconnect_stalled' && state.recovery
+      ? this.reconnectRecoveries.get(state.recovery) : undefined;
     const recovery: AgentInputRecovery =
       state.recovery?.kind === 'active-turn'
         ? { ...state.recovery, item: this.toProjectedItem(state.recovery.item) }
         : state.recovery;
+    const pendingSteers = this.steerRequestLineages.get(sessionId);
     return {
       sessionId,
       pendingQueue,
+      ...(state.unsentInputs.size ? {
+        unsentInputs: [...state.unsentInputs.values()].map(({ item, generation }) => ({
+          item: this.toProjectedItem(item), generation, receivedAt: item.hostAcceptedAtMs,
+        })),
+      } : {}),
       turnInProgress: this.isDispatchBoundaryBusy(sessionId, state),
+      queueSnapshot: {
+        host: this.projectionHost,
+        sequence: ++this.projectionSequence,
+        ...(pendingSteers?.size ? { pendingSteerClientIds: [...pendingSteers.keys()] } : {}),
+        ...(this.isQueueRestored(sessionId) ? { dispatchClientId: state.activeTurn?.item?.clientId ?? null } : {}),
+      },
+      ...(state.withdrawnQueueClientIds.length ? { withdrawnQueueClientIds: [...state.withdrawnQueueClientIds] } : {}),
       // Modern projections always carry the explicit null token for a session
       // that has never been cleared.  Only an older controlled Desktop can
       // omit the field at the wire boundary; keeping null here lets a remote
@@ -5492,6 +5907,7 @@ export class AgentInputCoordinator {
         ? { errorPersistId: state.errorPersistBinding.persistId }
         : {}),
       ...(turnError && state.errorCanContinue ? { errorCanContinue: true } : {}),
+      ...(reconnectHandoff && reconnectHandoff !== 'accepted' ? { reconnectHandoff } : {}),
       ...(turnError && state.errorReason ? { errorReason: state.errorReason } : {}),
       ...(turnError && state.toolLoop ? { toolLoop: state.toolLoop } : {}),
       ...(turnError && state.outputLimit ? { outputLimit: state.outputLimit } : {}),
@@ -5514,6 +5930,8 @@ export class AgentInputCoordinator {
   private toProjectedItem(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
     const projected = { ...item };
     delete (projected as SnapshotQueueItem).dispatchRefusal;
+    delete (projected as SnapshotQueueItem).unsentGeneration;
+    delete (projected as SnapshotQueueItem).ownedAttachmentReceipts;
     Reflect.deleteProperty(projected, MCP_APP_MESSAGE_GUARD);
     Reflect.deleteProperty(projected, TASK_ACTION_INPUT_GUARD);
     Reflect.deleteProperty(projected, TELEGRAM_QUESTION_ORIGIN);
@@ -5524,6 +5942,7 @@ export class AgentInputCoordinator {
     delete projected.orcaReportDeliveryFence;
     delete projected.mergedDeliveryClientIds;
     delete projected.autoReviewUserText;
+    delete projected.directSessionRecovery;
     delete projected.botTaskCoordination;
     // Model-only reference attachments carry Host paths and are not part of the visible message.
     delete projected.contextFiles;
@@ -5899,6 +6318,7 @@ export class AgentInputCoordinator {
     const head = state.pendingQueue[0];
     if (!head) return 'queue-empty';
     if (this.getDrainableCompact(sessionId, state)) return 'compact-first';
+    if (this.botRouteIdleWaits.get(head)?.() === false) return 'bot-route-busy';
     if (this.botCapabilityRefreshWaits.get(head)?.waiting) return 'bot-capability-refresh';
     if (state.queueEditLocks.includes(head.clientId)) return 'edit-lock';
     return null;
@@ -6011,6 +6431,7 @@ export class AgentInputCoordinator {
   }
 
   private async drain(sessionId: string, reason: string): Promise<void> {
+    if (this.deps.mayStartQueuedDispatch?.(sessionId) === false) return;
     const state = this.getState(sessionId);
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {
@@ -6066,6 +6487,7 @@ export class AgentInputCoordinator {
       this.scheduleExternalTurnRetryIfNeeded(sessionId, state, `drain-blocked:${reason}`);
       return;
     }
+    this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
     const head = this.coalesceAutoBridgeHead(sessionId, state, drainHead);
     this.queuedRemoteCompatRefusals.delete(head);
@@ -6200,7 +6622,7 @@ export class AgentInputCoordinator {
       // Wire-only: derived from the live queue at this dispatch. The queue item and the stored
       // replay copy (agentFacingWireContent, readable through history) never carry it.
       const wireUserMessage = appendNoteToMakerUserMessage(
-        makerUserMessage,
+        appendNoteToMakerUserMessage(makerUserMessage, this.reconnectRecoveryNotes.get(head)),
         this.describeQueueBehindDispatch(sessionId, head),
       );
       active.sendStarted = true;
@@ -6210,6 +6632,7 @@ export class AgentInputCoordinator {
       // post-dispatch acknowledgements must remain older than that marker.
       const preVendorDispatchAt = Math.max(0, Date.now() - 1);
       const appMessageGuard = queuedAppMessageGuard(head);
+      const orcaGuard = head.origin?.kind === 'orca' ? this.deps.assertQueuedOrcaAuthority : undefined;
       const reconnectTarget = this.localSessionReconnectTargets.get(head);
       const reconnectRecovery = this.manualUiInputs.has(head) || reconnectTarget ? new AbortController() : undefined;
       let sessionInputAccepted = false;
@@ -6222,11 +6645,18 @@ export class AgentInputCoordinator {
       const routeAtSend = state.queuedRoute;
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(this.acceptedHistoryReplays.has(head) ? { [ACCEPTED_ATTACHMENT_REPLAY]: true as const } : {}),
-        ...(appMessageGuard || taskActionGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
+        ...(appMessageGuard || taskActionGuard || orcaGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
           try {
             await appMessageGuard?.();
           } catch (error) {
             appMessageGuardRejected = true;
+            throw error;
+          }
+          try {
+            await orcaGuard?.(sessionId, head);
+          } catch (error) {
+            if (isIpcError(error) && (error.code === 'PERMISSION_DENIED' || error.code === 'UNSUPPORTED_CAPABILITY'))
+              appMessageGuardRejected = true;
             throw error;
           }
           // A task action is judged until its row is persisted. Afterwards a refusal could only
@@ -6245,6 +6675,10 @@ export class AgentInputCoordinator {
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [ASYNC_QUESTION_ANSWER]: head.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(head),
+        ...(head.directSessionRecovery ? {
+          directSessionRecovery: head.directSessionRecovery,
+          [AUTO_REVIEW_USER_INTENT]: '',
+        } : {}),
         ...(verifiedOwnerRequestText(head.autoReviewUserText) !== undefined
           ? { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(head.autoReviewUserText) } : {}),
         ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object' && head.autoReviewUserText.kind === 'delegated-continuation'
@@ -6335,6 +6769,8 @@ export class AgentInputCoordinator {
               // 已送达的消息二次恢复(issue #761)。
               this.maybePersistQueueSnapshot(sessionId);
             }
+            const beforeRecoveryDispatch = this.pendingAutoResumeRecoveries.get(head.clientId)?.beforeDispatch;
+            if (beforeRecoveryDispatch) await beforeRecoveryDispatch();
             await this.deps.beforeDispatchUserTurn?.(sessionId, head, signal ?? this.getInputAbortSignal(sessionId, active.generation));
             if (!this.isActiveTurnCurrent(sessionId, active)) {
               throw new Error(
@@ -6483,6 +6919,16 @@ export class AgentInputCoordinator {
           this.deps.onQueueEmptied?.(sessionId);
           return;
         }
+        if (err instanceof BotRouteWaitingForIdleError && !isAutomaticInputOriginKind(head.origin?.kind)) {
+          latest.activeTurn = null;
+          this.prependQueueHeadIfMissing(latest, head);
+          this.clearCredentialSwitchWait(latest);
+          this.botRouteIdleWaits.set(head, err.isIdle);
+          this.emit(sessionId);
+          // Idle may have arrived while the rejected admission was unwinding.
+          this.onBotRouteIdleBoundary(sessionId);
+          return;
+        }
         if (err instanceof BotCapabilityRefreshDeferredError && !isAutomaticInputOriginKind(head.origin?.kind)) {
           latest.activeTurn = null;
           this.prependQueueHeadIfMissing(latest, head);
@@ -6501,11 +6947,11 @@ export class AgentInputCoordinator {
         if (err instanceof RemoteAccountReadUnavailable && this.manualUiInputs.has(head) && !isAutomaticOriginItem(head)
           && !head.sourcePlugin && !head.botTaskCoordination) {
           const recovery = latest.recovery;
-          this.remoteAccountWaits.set(recovery, err.deviceId);
+          this.accountWaits.set(recovery, err.deviceId);
           latest.error = null;
           if (!this.remoteAccountFallbackUsed.has(head)) {
             this.remoteAccountFallbackUsed.add(head);
-            const timer = setTimeout(() => this.resumeRemoteAccountWait(sessionId, recovery), 10_000);
+            const timer = setTimeout(() => this.resumeAccountWait(sessionId, recovery), 10_000);
             timer.unref?.();
           }
           this.emit(sessionId);
@@ -6517,13 +6963,28 @@ export class AgentInputCoordinator {
           reason,
           error: latest.error,
         });
-        this.notifyRejectedUserTurn(sessionId, head);
         if (err instanceof ProviderGroupUsageLimitError) {
-          this.notifyUsageLimitedTurnError(sessionId, head, latest.error, {
+          const usageSignals = {
             usageLimit: true,
             providerGroupUsageLimit: err.limit,
             ...(err.limit.resetAtMs === null ? {} : { usageResetAt: err.limit.resetAtMs }),
-          });
+          };
+          // model-groups.md §4.1/§4.4：供应商里的账号都撞了上限是「换来源」，智能路由托管的任务启动前就被拒时
+          // 立即换到路由里下一个来源并重发这条队首(与启动失败同一条接管)；路由也换不动时由接管交回额度等待。
+          const startupSignals = { ...usageSignals, reason: 'LAZY_CREATE_FAILED' };
+          const takeover = !latest.queueAbortPending && !latest.autoResumePending
+            && this.isResumableTurnErrorCandidate(sessionId, latest.error ?? undefined, startupSignals, head)
+            ? this.notifyResumableTurnError(sessionId, head, latest.error ?? undefined, startupSignals, false)
+            : null;
+          if (takeover) {
+            latest.autoResumePending = takeover;
+            latest.autoResumeAttemptToken = takeover.sessionTotal;
+          } else {
+            this.notifyRejectedUserTurn(sessionId, head);
+            this.notifyUsageLimitedTurnError(sessionId, head, latest.error ?? undefined, usageSignals);
+          }
+        } else {
+          this.notifyRejectedUserTurn(sessionId, head);
         }
         this.recoverOrcaReportPreparation(sessionId, latest, head, err);
         this.emit(sessionId);
@@ -6701,6 +7162,17 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(latest);
       latest.stickyError = null;
       latest.recovery = { kind: 'queue-head', clientId: item.clientId };
+      if (result.kind === 'host-send' && result.accountReadRetryAt !== undefined && !latest.queueAbortPending
+        && latest.pendingQueue[0] === item) {
+        const recovery = latest.recovery;
+        this.accountWaits.set(recovery, null);
+        latest.error = `[CODEX_ACCOUNT_READ_RETRY] retryAtMs=${result.accountReadRetryAt}`;
+        const timer = setTimeout(() => this.resumeAccountWait(sessionId, recovery),
+          Math.max(0, result.accountReadRetryAt - Date.now()));
+        timer.unref?.();
+        this.emit(sessionId);
+        return;
+      }
       if (routeUnchanged && latest.pendingQueue[0] === item &&
           result.kind === 'host-send' && result.code === 'LAZY_CREATE_FAILED' &&
           !isAutomaticOriginItem(item) && !item.sourcePlugin && !item.botTaskCoordination && !item.orcaReportDelivery &&
@@ -6719,7 +7191,15 @@ export class AgentInputCoordinator {
       const startupAdmission = !item.orcaReportDelivery && result.kind === 'host-send'
         && result.startupAdmission === 'subscription-account-limited';
       const scheduledQuotaAdmission = startupAdmission && this.deps.isScheduledQuotaInput?.(item) === true;
-      if (!cancelledByUserBoundary && !startupAdmission) this.notifyRejectedUserTurn(sessionId, item);
+      const startupFailureSignals = !item.orcaReportDelivery && result.kind === 'host-send' && !startupAdmission
+        ? { message, reason: result.code }
+        : null;
+      const startupModelGroupRecoverable = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
+        && !!startupFailureSignals
+        && this.isResumableTurnErrorCandidate(sessionId, message, startupFailureSignals, item);
+      if (!cancelledByUserBoundary && !startupAdmission && !startupModelGroupRecoverable) {
+        this.notifyRejectedUserTurn(sessionId, item);
+      }
       if (!cancelledByUserBoundary) this.recoverOrcaReportPreparation(sessionId, latest, item, result);
       // This receipt comes only from a proven-stopped bootstrap, before the
       // user row or native turn exists. Keep the original queue item/authorization.
@@ -6733,6 +7213,15 @@ export class AgentInputCoordinator {
             latest.autoResumePending = takeover;
             latest.autoResumeAttemptToken = takeover.sessionTotal;
           }
+        }
+      } else if (startupModelGroupRecoverable && startupFailureSignals) {
+        // 启动/建连阶段失败(登录失效、欠费、模型不可用、远端离线等)：智能路由托管任务立即走 queue-head 换源重拉。
+        const takeover = this.notifyResumableTurnError(sessionId, item, message, startupFailureSignals, false);
+        if (takeover) {
+          latest.autoResumePending = takeover;
+          latest.autoResumeAttemptToken = takeover.sessionTotal;
+        } else {
+          this.notifyRejectedUserTurn(sessionId, item);
         }
       }
       // A queued takeover still owns the original delivery receipt. Reject only
@@ -6952,28 +7441,36 @@ export class AgentInputCoordinator {
   onRemoteAccountDeviceReady(deviceId: string): void {
     for (const [sessionId, state] of this.states) {
       const recovery = state.recovery;
-      if (recovery && this.remoteAccountWaits.get(recovery) === deviceId) this.resumeRemoteAccountWait(sessionId, recovery);
+      if (recovery && this.accountWaits.get(recovery) === deviceId) this.resumeAccountWait(sessionId, recovery);
     }
   }
 
-  private resumeRemoteAccountWait(sessionId: string, recovery: NonNullable<AgentInputRecovery>): void {
+  private resumeAccountWait(sessionId: string, recovery: NonNullable<AgentInputRecovery>): void {
     const state = this.states.get(sessionId);
     if (state?.recovery !== recovery || recovery.kind !== 'queue-head' ||
       state.pendingQueue[0]?.clientId !== recovery.clientId) return;
     state.recovery = null;
-    this.scheduleDrain(sessionId, 'remote-account-recheck');
+    if (this.accountWaits.get(recovery) === null) state.error = null;
+    this.scheduleDrain(sessionId, 'account-recheck');
     this.emit(sessionId);
   }
 
-  private clearDisplacedRemoteAccountWait(state: SessionInputState): boolean {
+  private clearDisplacedAccountWait(state: SessionInputState): boolean {
     const recovery = state.recovery;
-    if (recovery?.kind !== 'queue-head' || !this.remoteAccountWaits.has(recovery) ||
+    if (recovery?.kind !== 'queue-head' || !this.accountWaits.has(recovery) ||
       state.pendingQueue[0]?.clientId === recovery.clientId) return false;
+    if (this.accountWaits.get(recovery) === null) state.error = null;
     state.recovery = null;
     return true;
   }
 
+  onBotRouteIdleBoundary(sessionId: string): void {
+    const head = this.states.get(sessionId)?.pendingQueue[0];
+    if (head && this.botRouteIdleWaits.get(head)?.()) this.scheduleDrain(sessionId, 'bot-route-idle');
+  }
+
   onBotCapabilityRefreshReady(sessionId: string): void {
+    this.onBotRouteIdleBoundary(sessionId);
     const state = this.states.get(sessionId);
     if (!state) return;
     state.botCapabilityRefreshVersion += 1;
@@ -7056,7 +7553,7 @@ export class AgentInputCoordinator {
   private prependQueueHeadIfMissing(state: SessionInputState, item: AgentInputQueuedMessage): void {
     if (state.pendingQueue.some((q) => q.clientId === item.clientId)) return;
     state.pendingQueue = [item, ...state.pendingQueue];
-    this.clearDisplacedRemoteAccountWait(state);
+    this.clearDisplacedAccountWait(state);
     this.prependPendingCompactWaitClientId(state, item.clientId);
   }
 
@@ -7666,6 +8163,66 @@ export class AgentInputCoordinator {
   private invalidateAbortBoundaryForNewTurn(state: SessionInputState): void {
     this.clearAbortReconcileRetry(state);
     state.abortBoundaryToken = null;
+    state.lastStopPreservedQueue = false;
+    state.lastStopPauseQueue = false;
+    state.retractedSteerUuids.clear();
+  }
+
+  private recordAcceptedSteer(
+    state: SessionInputState,
+    messageUuid: string,
+    item: AgentInputQueuedMessage,
+    generation: number,
+    clearBoundaryMs: number | null,
+    vendorTurnGeneration: number | null,
+  ): void {
+    if (isHostGeneratedSteerItem(item)) return;
+    state.acceptedSteersByUuid.set(messageUuid, {
+      item,
+      generation,
+      clearBoundaryMs,
+      vendorTurnGeneration,
+      messageUuid,
+    });
+    while (state.acceptedSteersByUuid.size > 32) {
+      const oldestKey = state.acceptedSteersByUuid.keys().next().value;
+      if (oldestKey === undefined) break;
+      state.acceptedSteersByUuid.delete(oldestKey);
+    }
+  }
+
+  private maybeRequeueDirectSteerCancelledByStop(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    steerGeneration: number,
+    steerClearBoundaryMs: number | null,
+    steerRequestToken: symbol,
+    opts: Parameters<AgentInputCoordinator['steer']>[2] & { controlInput?: { fromQueue: boolean } } | undefined,
+    steersStoredQueueItem: boolean,
+  ): boolean {
+    if (
+      steersStoredQueueItem ||
+      opts?.controlInput !== undefined ||
+      opts?.fallbackToTurn === false ||
+      isHostGeneratedSteerItem(item)
+    ) {
+      return false;
+    }
+    if (
+      state.generation !== steerGeneration ||
+      state.clearBoundaryMs !== steerClearBoundaryMs ||
+      !state.lastStopPreservedQueue ||
+      !this.isLatestSteerRequest(sessionId, item.clientId, steerRequestToken)
+    ) {
+      return false;
+    }
+    this.prependQueueHeadIfMissing(state, item);
+    if (state.lastStopPauseQueue) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+    }
+    return true;
   }
 
   private reconcileAbortBoundary(
@@ -7877,6 +8434,14 @@ export class AgentInputCoordinator {
     });
   }
 
+  private clearTurnRecoveryForNewInput(state: SessionInputState): void {
+    state.autoResumePending = null;
+    state.autoResumeAttemptToken = null;
+    markPendingTerminalSupersededByUser(state.activeTurn);
+    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.clearErrorUnlessQueueHeadBlocked(state);
+  }
+
   private clearErrorUnlessQueueHeadBlocked(
     state: SessionInputState,
     explicitClientId?: string,
@@ -8052,6 +8617,12 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     preferProviderGroup = true,
   ): AutoResumeInfo | null {
+    if (signals?.reason === 'codex_reconnect_stalled') {
+      const recovery = this.states.get(sessionId)?.recovery;
+      if (recovery?.kind === 'active-turn' && recovery.item === item) {
+        this.reconnectRecoveryNotes.set(recovery, codexReconnectRecoveryNote(signals));
+      }
+    }
     if (!this.deps.onResumableTurnError) return null;
     // 容量/额度错误到达终态时先交给供应商组；组异步拒绝后，
     // resumeAfterProviderGroupDeclined 以 preferProviderGroup=false 回到原有恢复。
@@ -8061,9 +8632,16 @@ export class AgentInputCoordinator {
       if (cause === 'overload' || cause === 'usage-limit') return null;
     }
     try {
-      return (
-        this.deps.onResumableTurnError(sessionId, { ...(signals ?? {}), message }, item) ?? null
-      );
+      const recovery = this.states.get(sessionId)?.recovery;
+      const hookSignals: InterruptedTurnErrorSignals = { ...signals, message };
+      if (signals?.reason === 'codex_reconnect_stalled' && recovery) {
+        this.reconnectRecoveries.set(recovery, 'accepted');
+        hookSignals.recordReconnectHandoff = handoff => {
+          this.reconnectRecoveries.set(recovery, handoff);
+          signals.recordReconnectHandoff?.(handoff);
+        };
+      }
+      return this.deps.onResumableTurnError(sessionId, hookSignals, item) ?? null;
     } catch (err) {
       log.warn('onResumableTurnError failed', { sessionId, error: errorMessage(err) });
       return null;
@@ -8139,6 +8717,22 @@ export class AgentInputCoordinator {
     if (state.pendingQueue.some((item) => item.autoResume === true)) return true;
     const active = state.activeTurn;
     return Boolean(active?.item?.autoResume && !isActiveTurnDispatched(active));
+  }
+
+  /**
+   * An auto-resume item has already entered `sendToAgent` and has not yet
+   * reserved a vendor turn. Planned pre-send runtime refreshes / native-session
+   * rebuilds triggered by that send must preserve its auto-resume bookkeeping,
+   * scheduler claim, and pre-vendor rollback recovery.
+   */
+  hasInFlightPreSendAutoResume(sessionId: string): boolean {
+    const active = this.states.get(sessionId)?.activeTurn;
+    return Boolean(
+      active?.item?.autoResume === true &&
+      active.sendStarted &&
+      !isActiveTurnDispatched(active) &&
+      active.vendorTurnGeneration === null,
+    );
   }
 
   /** Exact owner for a deferred resumable terminal error, before it is decided. */
@@ -8242,6 +8836,7 @@ export class AgentInputCoordinator {
     options: {
       surfaceError: boolean;
       owner: SuppressedTurnErrorOwner;
+      reconnectHandoff?: ReconnectHandoff;
       providerGroupSwitchHoldId?: number;
     },
   ): void {
@@ -8270,9 +8865,16 @@ export class AgentInputCoordinator {
 
   resumeModelGroupQuotaWait(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void {
     const state = this.states.get(sessionId);
-    if (state?.recovery?.kind !== 'active-turn' || state.recovery.item.clientId !== item.clientId ||
+    if (!state) return;
+    const kind = state.recovery?.kind;
+    const recoveryClientId = state.recovery?.kind === 'active-turn'
+      ? state.recovery.item.clientId
+      : state.recovery?.kind === 'queue-head'
+        ? state.recovery.clientId
+        : undefined;
+    if ((kind !== 'active-turn' && kind !== 'queue-head') || recoveryClientId !== item.clientId ||
         state.activeTurn || state.usageLimitWait || this.isExecutionPaused(sessionId)) return;
-    this.notifyUsageLimitedTurnError(sessionId, item, signals.message, signals);
+    this.notifyUsageLimitedTurnError(sessionId, item, signals.message, signals, kind === 'queue-head');
   }
 
   private notifyUsageLimitedTurnError(
@@ -8329,6 +8931,17 @@ export class AgentInputCoordinator {
       cause,
       info: providerGroupSwitchHoldInfo(cause, message, null),
     };
+  }
+
+  private canRecoverDirectWorkerAccountFailure(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    message?: string,
+    signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
+  ): boolean {
+    if (this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) !== true) return false;
+    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals);
+    return cause === 'usage-limit' || cause === 'overload';
   }
 
   /** 只查询可由组接管的输入；判定不可用时保留通用重试与错误呈现。 */
@@ -8649,16 +9262,19 @@ export class AgentInputCoordinator {
     sessionId: string,
     token: number,
     info: AutoResumeInfo,
+    accountRecovery?: { forceContinuationOnly?: boolean; beforeDispatch?: () => Promise<void> },
   ): Promise<AutoRetryOutcome> {
     const { outcome } = await this.performRetryLastError(sessionId, {
       usageLimitWait: { token, info, recoveryOwner: 'provider-group' },
+      forceContinuationOnly: accountRecovery?.forceContinuationOnly,
+      beforeRecoveryDispatch: accountRecovery?.beforeDispatch,
     });
     return outcome;
   }
 
   private pendingStartupAdmissionInput(state: SessionInputState): AgentInputQueuedMessage | undefined {
     const recovery = state.recovery;
-    if (state.autoResumePending?.reason !== BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON
+    if (!isStartupTakeoverReason(state.autoResumePending?.reason)
       || recovery?.kind !== 'queue-head') return undefined;
     // Ending ownership must still find the original input after an allowed
     // queue reorder. Retry eligibility separately requires it to be the head.
@@ -8679,6 +9295,7 @@ export class AgentInputCoordinator {
     if (surfacedMessage) {
       state.error = message ?? null;
       clearErrorProjectionSignals(state);
+      if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
     }
     if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
     if (
@@ -8844,6 +9461,14 @@ export class AgentInputCoordinator {
     const sdkSessionId = await this.deps.getSdkSessionId(sessionId).catch(() => undefined);
     const transcriptParentUuid = this.deps.getLastAssistantTranscriptUuid?.(sessionId);
     if (!this.isTurnGenerationCurrent(sessionId, active)) return 'stale';
+    if (
+      active.delivery === 'steer' &&
+      this.getState(sessionId).retractedSteerUuids.has(active.messageUuid)
+    ) {
+      active.persisting = false;
+      this.settlePendingTerminalEventAfterPersist(sessionId, active);
+      return 'stale';
+    }
     this.notifyUserMessagePersisting(sessionId, item);
     try {
       const createUserMessage = this.deps.createUserMessage;
@@ -8878,6 +9503,26 @@ export class AgentInputCoordinator {
       // clean up a file that the row now references.
       this.notifyUserMessagePersisted(sessionId, item);
       const current = this.getState(sessionId);
+      if (
+        active.delivery === 'steer' &&
+        current.retractedSteerUuids.has(active.messageUuid)
+      ) {
+        try {
+          await this.deps.rewindPersistedUserMessageAfterClear?.(sessionId, item.clientId, {
+            discard: true,
+            keepSessionMediaRefs: true,
+          });
+        } catch (err) {
+          log.warn('rewind retracted unconsumed steer after persist failed', {
+            sessionId,
+            clientId: item.clientId,
+            error: errorMessage(err),
+          });
+        }
+        active.persisting = false;
+        this.settlePendingTerminalEventAfterPersist(sessionId, active);
+        return 'stale';
+      }
       if (
         current.clearBoundaryMs !== active.clearBoundaryMs ||
         current.generation !== active.generation
@@ -9059,9 +9704,11 @@ export class AgentInputCoordinator {
         }
         if (deferredPersistSuppressed) {
           const holdId = this.getProviderGroupSwitchHoldId(sessionId);
+          const reconnectHandoff = state.recovery && this.reconnectRecoveries.get(state.recovery);
           this.notifyResumableTurnErrorDiscarded(sessionId, {
             surfaceError: terminalEvent.supersededByUser !== true,
             owner: { generation: active.generation, clientId: active.item!.clientId },
+            ...(reconnectHandoff && reconnectHandoff !== 'accepted' ? { reconnectHandoff } : {}),
             ...(holdId !== null ? { providerGroupSwitchHoldId: holdId } : {}),
           });
         }

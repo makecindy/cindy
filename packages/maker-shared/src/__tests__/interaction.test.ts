@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  askQuestionOptions,
   splitQuestionReferences,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
@@ -144,6 +145,20 @@ describe('interaction shared model', () => {
       .toBe('> Q?\n\nA');
     const unreadable = '<send_user_message_question_reply>\nnot a reply list\n</send_user_message_question_reply>';
     expect(asyncQuestionReplyDisplayText(unreadable)).toBe(unreadable);
+  });
+
+  // Issue #13109: pure-image async answers carry no answer text yet must still quote the question.
+  // Entry: formatAsyncQuestionSupplement / formatAsyncQuestionReplyDisplay; tier: unit.
+  it('formats pure-image async answers with question context and no fabricated path text', () => {
+    const plain = { question: 'Which layout looks right?' };
+    const native = { id: '["request_user_input_async","item",0]', question: 'Which layout looks right?' };
+    expect(formatAsyncQuestionSupplement([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    expect(formatAsyncQuestionReplyDisplay([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    const nativePure = formatAsyncQuestionSupplement([native], {}, { late: true, hasAttachments: true });
+    expect(nativePure).toContain('<send_user_message_question_reply>');
+    expect(nativePure).toContain('"answer":""');
+    expect(nativePure).toContain('<cindy_question_context>');
+    expect(asyncQuestionReplyDisplayText(nativePure)).toBe('> Which layout looks right?');
   });
 
   it('never supplements an accepted native answer', async () => {
@@ -543,14 +558,19 @@ describe('interaction shared model', () => {
         header: '选择',
         multiSelect: true,
         options: [
-          { label: 'React Native', description: '原生端' },
-          { label: 'Expo' },
+          { label: 'React Native', description: '原生端', preview: '  const app = true;\n' },
+          { label: 'Expo', preview: '   \n  ' },
         ],
       },
       { question: 123 },
     ]);
 
     expect(questions).toHaveLength(1);
+    expect(questions[0].options).toEqual([
+      { label: 'React Native', description: '原生端', preview: '  const app = true;\n' },
+      { label: 'Expo' },
+    ]);
+    expect(askQuestionOptions(questions[0])).toEqual(questions[0].options);
     const answer = encodeMultiSelectAnswer(
       questions[0].options ?? [],
       new Set(['Expo']),
@@ -792,7 +812,7 @@ describe('interaction shared model', () => {
     ]);
   });
 
-  it('normalizes issue confirmation and builds bridge-compatible decisions', () => {
+  it.each(['Claude Code', 'ACP'])('normalizes issue confirmation for %s and builds bridge-compatible decisions', (harness) => {
     const payload = normalizeIssueConfirm({
       kind: 'issue_confirm',
       requestId: 'i1',
@@ -801,7 +821,7 @@ describe('interaction shared model', () => {
         appVersion: '0.1.0',
         platform: 'darwin',
         arch: 'arm64',
-        harness: 'Claude Code',
+        harness,
         modelId: ' custom\nmodel ',
       },
     });
@@ -812,7 +832,7 @@ describe('interaction shared model', () => {
         appVersion: '0.1.0',
         platform: 'darwin',
         arch: 'arm64',
-        harness: 'Claude Code',
+        harness,
         modelId: 'custom model',
       },
     });

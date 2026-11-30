@@ -12,7 +12,7 @@ import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
  * that fails only drops its own source; the rest of the panel still renders.
  */
 
-import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { actualSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -25,7 +25,7 @@ import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/m
 
 import type { MenubarModelUsage, MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
-import { isPluginEngineKind, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
@@ -95,6 +95,7 @@ export interface MenubarCollectDeps {
   readCodexResets?(providerId: string): Promise<MenubarResetCredits | null>;
   /** Installed plugin engines on this computer; absent in tests that do not cover them. */
   listPluginEngines?(): Promise<readonly PluginEngineView[]> | readonly PluginEngineView[];
+  readPluginEnginePool?(providerId: string): Promise<SubscriptionPoolView>;
   /** Reads one plugin engine's current account usage; null when unreadable or empty. */
   readPluginEngineUsage?(key: string): Promise<GhostHarnessUsage | null>;
   /** Subscriptions on the user's other computers, already read and mapped. */
@@ -194,15 +195,20 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     }
     return paygSource(provider);
   });
-  const pluginEngineReads = deps.readPluginEngineUsage
-    ? pluginEngines.map(async (engine): Promise<MenubarSubscriptionInput | null> => {
-        if (engine.suspended || engine.availability.state === 'unavailable' || engine.reportsUsage !== true) return null;
-        const usage = await safe(`plugin:${engine.key}`, () => deps.readPluginEngineUsage!(engine.key), null);
-        if (!usage) return null;
-        return pluginEngineSource(engine, usage, deps.nowMs);
-      })
-    : [];
-  for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...(await Promise.all(pluginEngineReads))]) {
+  const pluginEngineReads = pluginEngines.map(async (engine): Promise<MenubarSubscriptionInput[]> => {
+    if (engine.suspended || engine.availability.state === 'unavailable' || !engine.reportsUsage) return [];
+    if (engine.accounts?.methods.length) {
+      const pool = await safe(`plugin-pool:${engine.key}`, async () => deps.readPluginEnginePool?.(engine.providerId), null);
+      if (!pool) return [];
+      const base = engine.accountProviderOf && pluginEngines.find(view => view.key === engine.accountProviderOf);
+      // A detached provider's generated name can contain its literal login. Only the
+      // account field goes through the panel and widget's privacy mask.
+      return pluginEnginePoolSources(base ? { ...engine, name: base.name } : engine, pool, deps.nowMs);
+    }
+    const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key), null);
+    return usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [];
+  });
+  for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...(await Promise.all(pluginEngineReads)).flat()]) {
     if (source) sources.push(source);
   }
 
@@ -223,16 +229,17 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       : task);
   const consuming = consumingSourceIds(tasks, providers, pluginEngines);
   const collectedAt = deps.now?.() ?? deps.nowMs;
+  const currentRemote = remote.map(source => source.family === 'zhipu'
+    ? currentZhipuQuota(source, collectedAt) : source);
   for (const source of sources) {
     // A GLM window may have reset while another provider or task was still loading.
     if (source.kind === 'subscription' && source.family === 'zhipu') {
-      source.windows = source.windows.filter(window => window.resetsAtMs === null || window.resetsAtMs > collectedAt);
-      if (!source.windows.length) source.updatedAtMs = null;
+      Object.assign(source, currentZhipuQuota(source, collectedAt));
     }
     if (consuming.has(source.id) && !(source.kind === 'subscription' && source.pooled)) source.consuming = true;
   }
   const distinct = distinctLocalSubscriptions(sources);
-  sources.splice(0, sources.length, ...distinct, ...distinctRemoteSubscriptions(distinct, remote));
+  sources.splice(0, sources.length, ...distinct, ...distinctRemoteSubscriptions(distinct, currentRemote));
 
   let updatedAtMs: number | null = null;
   for (const source of sources) {
@@ -703,12 +710,20 @@ export function usageScope(
   const scope = emptyScope(days, devices);
   scope.currency = payload?.totals?.today?.currency;
   if (!payload) return scope;
+  // History covers 90 days here. Daily spend is independent of model-level estimates.
+  const month = new Set(days.slice(-30));
+  const monthAmounts = { recorded: 0, estimated: 0 };
+  for (const row of payload.days ?? []) {
+    if (month.has(row.day)) monthAmounts.recorded += finite(row.money.amount);
+  }
+  scope.monthAmounts = monthAmounts;
   const indexOfDay = new Map(days.map((day, index) => [day, index]));
   const windows: Array<keyof MenubarUsageScopeData['models']> = ['7', '30', '90'];
   const modelRows: Record<string, MenubarModelUsage[]> = { '7': [], '30': [], '90': [] };
   for (const row of payload.modelDaily) {
     const index = indexOfDay.get(row.day);
     if (index === undefined) continue;
+    if (month.has(row.day)) monthAmounts.estimated += finite(row.subscriptionEstimateMoney?.amount);
     const daily = scope.daily[index];
     if (row.agentKind === 'auxiliary') {
       daily.tokens[3] = (daily.tokens[3] ?? 0) + finite(row.tokens);
@@ -718,6 +733,8 @@ export function usageScope(
     const money = finite(row.money?.amount);
     if (harness === 'acp') {
       // Keep the three built-in slots and the existing auxiliary slot stable for older clients.
+      if (row.acpHasEstimate) daily.acpEstimate = (daily.acpEstimate ?? 0) + money;
+      if (row.acpMissingPrice || !row.acpHasEstimate) daily.acpMissingPrice = true;
       daily.tokens[3] ??= 0;
       daily.tokens[4] = (daily.tokens[4] ?? 0) + finite(row.tokens);
     } else {
@@ -906,7 +923,12 @@ export function opencodeGoSource(provider: ProviderView, result: ProviderAccount
   };
 }
 
-function zhipuSource(provider: ProviderView, result: ProviderAccountUsageResult | null): MenubarSubscriptionInput {
+function currentZhipuQuota(source: MenubarSubscriptionInput, now: number): MenubarSubscriptionInput {
+  const windows = source.windows.filter(window => window.resetsAtMs === null || window.resetsAtMs > now);
+  return { ...source, windows, updatedAtMs: windows.length ? source.updatedAtMs : null };
+}
+
+export function zhipuSource(provider: ProviderView, result: ProviderAccountUsageResult | null): MenubarSubscriptionInput {
   const snapshot = result?.status === 'ready' && !result.stale
     && result.snapshot.kind === 'zhipu-coding-plan-quota' && !result.snapshot.noPlan ? result.snapshot : null;
   const windows: MenubarWindowInput[] = [];
@@ -929,6 +951,31 @@ function zhipuSource(provider: ProviderView, result: ProviderAccountUsageResult 
     windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
     updatedAtMs: windows.length > 0 ? snapshot?.fetchedAt ?? null : null,
   };
+}
+
+/** Account ids belong to the base engine and survive moves between its providers. */
+export function pluginEnginePoolSources(
+  engine: PluginEngineView, pool: SubscriptionPoolView, nowMs: number, scopeKey = 'local',
+): MenubarSubscriptionInput[] {
+  if (pool.providerId !== engine.providerId) return [];
+  const baseKey = engine.accountProviderOf ?? engine.key;
+  const baseId = pluginEngineProviderId(baseKey);
+  return pool.accounts.flatMap(account => {
+    if (account.paused || (account.status !== 'ready' && account.status !== 'limited')) return [];
+    const usage = parseGhostHarnessUsage(account.usage?.plugin);
+    if (!usage) return [];
+    const source = pluginEngineSource(engine, usage, nowMs, scopeKey);
+    if (!source.windows.length && !source.balances?.length) return [];
+    return [{
+      ...source,
+      id: account.id === 'default' ? baseId : `${baseId}:account:${account.id}`,
+      account: typeof account.identity === 'string' ? account.identity.trim() || null : null,
+      plan: typeof account.plan === 'string' ? account.plan : null,
+      accountKeys: [`plugin:account:${scopeKey}:${baseKey}:${account.id}`],
+      pooled: true,
+      consuming: account.running > 0,
+    }];
+  });
 }
 
 /**

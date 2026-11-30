@@ -1,4 +1,6 @@
 import { Script } from 'node:vm';
+import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
+import { MCP_APP_RESOURCE_PRESENTED_SCRIPT } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
 
@@ -38,6 +40,35 @@ it('changes only the wrapper scheme on an exact theme message from its parent', 
   expect(f.style.colorScheme).toBe('dark');
   expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
   expect(f.fetch).toHaveBeenCalledOnce(); // Only the initial poll.
+});
+
+// Review P1, unit: emitted proxy distinguishes a served document from a failed or replaced frame.
+it('reports a loaded resource only from its own resource window and origin', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const data = { type: 'cindy:resource-presented' };
+  const origin = 'cindy-mcp-app://view-view';
+  receive({ source: f.parent, origin, data });
+  receive({ source: f.frame.contentWindow, origin: 'null', data });
+  receive({ source: f.frame.contentWindow, origin, data: {
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
+  } });
+  const callbacks = new Map<string, () => void>();
+  const script = parseFragment(MCP_APP_RESOURCE_PRESENTED_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing resource-presented script');
+  const resource = script.childNodes.filter(defaultTreeAdapter.isTextNode)
+    .map(defaultTreeAdapter.getTextNodeContent).join('');
+  new Script(resource).runInNewContext({
+    window: { addEventListener: (name: string, callback: () => void) => callbacks.set(name, callback) },
+    parent: { postMessage: (payload: unknown) => receive({ source: f.frame.contentWindow, origin, data: payload }) },
+  });
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  callbacks.get('load')!();
+  expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
+  }, '*');
+  expect(f.fetch).toHaveBeenCalledOnce();
 });
 
 it('ignores forged App requests and Host responses from the Renderer, relaying only the inner window', () => {

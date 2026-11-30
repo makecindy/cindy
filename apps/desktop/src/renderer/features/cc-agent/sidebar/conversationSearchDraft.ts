@@ -1,10 +1,52 @@
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { consumeConversationSearchRequest } from '@/state/conversationSearchRequest';
+
 /** Window-local draft shared by the inline and collapsed sidebar search.
  * Keep it across view remounts, without storing search text on disk.
  */
+export type ProjectSelection = 'all' | 'pinned' | string[];
+
+type ProjectScope = ProjectSelection
+  | {
+      kind: 'project';
+      key: string;
+      name: string | null;
+      sessionIds: string[];
+      workingDir: string | null;
+      deviceId: string | null;
+    }
+  | { kind: 'session-group'; name: string; sessionIds: string[]; machineSelectionKey: string };
+
 let query = '';
+let matchAll = false;
+let projectScope: ProjectScope = 'all';
 const listeners = new Set<() => void>();
 
+let draftOwner = getDataOwnerGeneration().dataOwnerId;
+subscribeDataOwnerGeneration(() => {
+  const nextOwner = getDataOwnerGeneration().dataOwnerId;
+  if (nextOwner === draftOwner) return;
+  draftOwner = nextOwner;
+  query = '';
+  matchAll = false;
+  projectScope = 'all';
+  consumeConversationSearchRequest();
+  for (const listener of listeners) listener();
+});
+
 export const getSearchDraft = () => query;
+export const getSearchProjectScope = () => projectScope;
+export function setSearchProjectScope(next: ProjectScope): void {
+  if (projectScope === next) return;
+  projectScope = next;
+  for (const listener of listeners) listener();
+}
+export const getSearchMatchAll = () => matchAll;
+export function setSearchMatchAll(next: boolean): void {
+  if (matchAll === next) return;
+  matchAll = next;
+  for (const listener of listeners) listener();
+}
 export function setSearchDraft(next: string): void {
   if (query === next) return;
   query = next;

@@ -7,6 +7,37 @@
 > `apps/desktop/src/main/{remote-agent,remote-ssh}/**`、`apps/desktop/src/main/remote-desktop*/**`、
 > `apps/mobile/src/remote-desktop/**`、`apps/desktop/src/preload/preload.ts`
 
+## 被移除的设备：开着时关掉 Agent-Net，打开时先重新加入（2026-11-26）
+
+被删后重新登录的手机 Device Link 照常，但不在账号设备列表里，同账号电脑在 Agent-Net 上都拦它；它打开 Agent-Net 后把这些电脑
+当成在线、请求发出去等不到回应，一台都连不上、干等十几秒。现在手机与电脑打开 Agent-Net 连接时，若成功读到的设备列表里没有
+本机，或官方服务回 `DEVICE_REVOKED`，就不打开这条连接、这次按「被拒」走 Device Link，并把开关关掉、写明重新打开即可重新加入；
+打开开关时同样判断，是就先按「重新加入」接回来。约定与回归见
+[设备移除协议记录](protocol-compatibility/agent-net-device-removal.md)。
+
+故障半径三问：① 证据是官方服务对本机身份的明确回答（`DEVICE_REVOKED`）或一次成功读到、里面没有本机的账号设备列表，只说明
+本机被移除；读不到、超时、断网都不算，不涉及其它设备或连接；② 只关本机的 Agent-Net 开关并让本机主连接改走 Device Link（与人关掉
+开关同一条路），别的账号分享来的连接、其它对端不动；重新加入只在本机的人打开开关时发一轮请求，不重试、不轮询，远程切换不触发；
+「仅使用加密连接」时不关，不会因此改走未加密连接；③ 手机 `agentNetRuntime.test.ts`「turns Agent-Net off as removed …」按列表里没有
+自己／身份被撤销／列表读不到／在列表里／仅加密五格驱动真实 `openMobileAgentNetSocket`，电脑 `agentNetRuntime.test.ts`「reports a
+removal …」与 `selfHostedRelayRuntime.test.ts`「turns Agent-Net off with the removed note …」驱动真实主连接工厂与设置 IPC，修复前前两格
+照样打开连接、开关不变。
+
+## 手机开着 Agent-Net 被拒：签「没开」、写明原因、可重新加入（2026-11-30）
+
+现场：iPhone 开着 Agent-Net 被中转拒绝身份（加密连接连上 0.14 秒即以 1006 关闭），按规则改走 Device Link，签名声明却仍说「开着」：
+Lizi 与 XDMacS 对它每个 Device Link 请求都回「Encrypted transport required」，XDMBP 丢掉它的建链（等满 15 秒），HomeMini 的任务读
+不出；开关照旧开着，界面和手机日志都看不出被拒。现在被拒状态集中在 `agentNetRefusal.ts`：签名声明说「没开」，服务的回答写进手机诊断
+日志，开关下写明并给「重新加入 Agent-Net」，重试走「重新加入」的同一组请求后只重启本机主连接。约定与回归见
+[设备移除协议记录](protocol-compatibility/agent-net-device-removal.md)。
+
+故障半径三问：① 证据是服务对本机身份的明确拒绝（握手 401/403、关闭码 4401/4403/4410、`DEVICE_REVOKED` 等，已有判定不变），只说明
+本机这张证书不被接受，不涉及其它设备或连接；② 声明只改本机签出的「开没开」，不改任何对端的判定；重试只在本机的人点按钮时发一轮
+「重新加入」请求、不重试不轮询，接回后只 `restartConnection` 本机主连接一次（被拒时它在线跑在 Device Link 上），别的账号分享来的连接、
+其它对端不动，接不回就不重启；「仅使用加密连接」与自建中转照旧，不显示；③ 手机 `agentNetRuntime.test.ts`「verifies a failed initial relay
+handshake once via directory」驱动真实 `openMobileAgentNetSocket` 与真实签名声明（修复前被拒两行声明为 `true`），`deviceRejoin.test.ts`
+「brings the main connection back after 「重新加入」 …」驱动真实 `DeviceLinkClient`（修复前在线连接重试后不再建连）。
+
 ## 建连限流的服务端重试期限（2026-11-26，#13041）
 
 分享传输建连（`agentNetSharing.ts` 的 scoped 连接工厂申请租约）收到 429 时，`AgentNetSharingError`
@@ -959,6 +990,26 @@ Agent-Net 时（开关开着，或路由只走 Agent-Net）：这时业务拿到
 
 ### 共享连接静默与请求隔离
 
+正常状态的共享 WebSocket 同样按物理数据帧限制突发：`DeviceLinkClient` 的首发、ACK 后排空、
+定时 drain／重传、直连回退和裸回包逃生共用每 25ms 滚动区间最多 64 帧的预算，按活跃 relay peer
+公平分配。同一轮同步执行也最多写出 64 帧；同步生产者即使运行超过 25ms，也须先让出事件循环
+才恢复这一轮额度，预算复位与连接停止时清理唯一的让出计时器。原子分片可超过单 peer 份额，
+但不能借未来信用突破连接预算；计量保守延续至最后一片
+真实写入后，失败未写出的片退回预算。等待继续使用原有有界 pending 和 retry timer，只有尚未写出的
+突发等待项才临时加快 drain，不增加重试次数或延长已写请求的截止时间。没有可靠 pending 的旧版
+数据路径达到预算时返回既有 `BACKPRESSURE`；已保留可靠副本的裸回包仍保留原副本。
+认证完成后因数据预算尚未写出的旧版帧保留在原认证队列，由原有计时器继续排空；仍复核原请求
+期限、取消与签名身份，队列后方的控制帧可以继续写出。ACK、认证、建链、心跳和直连协商信令
+不受数据预算阻塞，直连数据及 Agent-Net 的逐 peer 可靠虚拟 socket 不占该物理 relay 信用。
+1013／重启后的低速恢复预算继续独立生效，不把正常吞吐永久限制在 8 帧／250ms。
+
+这是本机写出节奏，理论数据帧上限为每秒 2,560 帧，不是服务端确认或端到端 credit：网络缓冲仍可
+合并多个短区间，控制帧也占服务端队列，持续慢授权仍可能触发 1013。不得据此承诺消除任意服务端
+积压。wire、能力和签名不变，自建中转既有 kind／dst 转发直接兼容，无需升级。
+回归见 `packages/device-link/src/__tests__/client.test.ts` 与
+`scripts/device-link/reconnect.test.ts`：9 peer ×16 条小消息在修前一次写出 144 帧，真实回环
+合包触及 128 帧入口硬边界；修后分段交付、原连接保留，另覆盖原子大包、小 peer、直连及取消。
+
 2026-10-30：Desktop 在业务超时时先检查共享 relay 最近是否仍有入站活动；整条连接
 静默时复用现有有界网络探测，不直接累加某台电脑的熔断失败。任一 peer 的有效回包
 都能结束探测；只有共享探测本身超时才恢复整条连接。探测期间后台刷新以未发送的
@@ -1179,15 +1230,21 @@ mDNS 名，解析要靠双方都能收发组播；跨网段、组播被过滤或
   地址时，ICE 仍能由对端打通：控制通道一直能直连，只公布 mDNS 名的文件通道不能。Info.plist
   缺 `NSLocalNetworkUsageDescription` 时系统不弹授权、直接拒绝；正式包由 `forge.config.ts`
   声明，个人版由 `scripts/personal-build/native-capabilities.mjs` 写入运行时，改动后要用
-  更新过的构建工具重新生成运行时才生效。
-- **应用内检测与提醒（2026-11-22）。** Apple 没有本地网络许可的查询接口，也区分不了「未询问」
+  更新过的构建工具重新生成运行时才生效。此外，同版本 Electron 主二进制原厂共享同一个 Mach-O
+  `LC_UUID`，macOS 27.3 实测（2026-11-26）与开发态 `Electron.app` 或其他 Electron 应用撞
+  `LC_UUID` 时，`nehelper` 会静默继承拒绝、不弹系统授权框也不把 Cindy 列进系统设置；两处
+  构建入口都在签名前通过 [`scripts/macos-macho-uuid.mjs`](../../scripts/macos-macho-uuid.mjs)
+  按 `(bundleId, electronVersion)` 为主二进制写入确定且唯一的 `LC_UUID`。
+- **应用内检测与提醒（2026-11-22，2026-11-26 改进）。** Apple 没有本地网络许可的查询接口，也区分不了「未询问」
   与「已拒绝」。Main 的 [`local-network/access.ts`](../../apps/desktop/src/main/local-network/access.ts)
   向物理网卡的默认网关（默认路由在 VPN 上时取 `route -n get -ifscope <en*> default`）发一次
   TCP/53 连接：立即 `EHOSTUNREACH` 判为 `denied`，连通、拒绝或超时判为 `granted`，没有局域网网关
-  判为 `unknown`，界面在 `unknown` 时什么都不显示。这次探测本身也是未决定的 App 触发系统询问的
-  方式；系统已有决定（含缺 `NSLocalNetworkUsageDescription` 时被静默拒绝的旧安装）就不会再询问，
-  所以「去授权」在约 1.2 秒后仍被拒时打开「系统设置 › 隐私与安全性 › 本地网络」，并在 3 分钟内
-  每 2 秒复查一次。由拒绝变为允许时，Device Link 调用与网卡变化相同的 `notifyNetworkChanged()` /
+  判为 `unknown`，界面在 `unknown` 时什么都不显示。这次探测在 App 处于前台时也是未决定的 App 触发
+  系统询问的方式（后台时 `nehelper` 会跳过弹窗）；为避免把刚弹出的原生授权框顶掉，点击「开启」先将
+  窗口拉回前台触发探测并在 3 分钟内每 2 秒复查，不再在 1.2 秒后强跳系统设置。若系统已有决定（不会再弹
+  原框），界面给出「打开系统设置」（二次点击支持「在新窗口打开」避开卡页）与「在访达中显示当前 App」
+  入口，便于在「隐私与安全性 › 本地网络」打开或通过 `+` 添加。由拒绝变为允许时，Device Link 调用与
+  网卡变化相同的 `notifyNetworkChanged()` /
   `agentNetNetworkChanged()`，立即重试直连，不需要重启。缺许可时 LAN 信标收发都被拦住，「对端是否
   在同一局域网」无从观察，所以侧边栏只在两种可观察的代价出现时提醒
   （[`local-network/reminder.ts`](../../apps/desktop/src/main/local-network/reminder.ts)）：用户刚打开
@@ -1839,6 +1896,15 @@ socket 固定限速。最大逻辑消息仍可在排空后原子发送，不改�
 不能误报 `PAYLOAD_TOO_LARGE` 并将原结果压缩或替换成错误。
 实现见 `packages/device-link/src/client.ts` 的 `sendInvokeResult`，多控制端回归见同包
 `src/__tests__/client.test.ts`。
+
+收到明确的对端离线信号时，Host 和 Desktop 使用共享 dispatch 的全量回包 outbox 门禁。
+门禁依据该对端承载连接的当代离线证据，保留原 TTL 和定向建链补发。有可用直连、对端重新建链或
+承载连接换代后，旧证据不再挡住发送。可靠队列入队时先按协商的读截止时间把过期结果改成 skip。
+发送尚未就绪且队头滞留超过 60 秒时，只移除可丢弃前缀。确已断链时，余下帧都已滞留超过阈值且
+没有仍需交付的回包，才允许兜底清空。等待确认的链路保留在途结果，仍靠原确认 ACK 推进。有
+未协商截止时间的回包时，队头年龄不能用来判断它已经过期。裸回包防死锁路径照常可用。
+故障和恢复均限于该 peer，共享 relay 沿用原定时器、预算、帧格式和签名规则。
+Host 的双控制端与全量 outbox 回归见 `apps/host/src/device-link.test.mjs`。
 
 ## 模块通过 Remote Resource 接入移动端
 

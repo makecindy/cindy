@@ -2,6 +2,18 @@ import { historyViewLeaves, historyWorkSummaries, type HistoryFileArtifact, type
 import type { HistoryViewController, HistoryViewSnapshot } from './historyViewController.js';
 import { liveContentWithHistoryOrder } from './historyViewHandoff.js';
 
+const historyArtifactsByItems = new WeakMap<object, readonly HistoryFileArtifact[]>();
+
+function historyArtifactsFor<T extends HistoryMessageSource>(snapshot: HistoryViewSnapshot<T>): readonly HistoryFileArtifact[] {
+  const key = snapshot.items;
+  let cached = historyArtifactsByItems.get(key);
+  if (!cached) {
+    cached = historyWorkSummaries(key).flatMap((summary) => summary.artifacts ?? []);
+    historyArtifactsByItems.set(key, cached);
+  }
+  return cached;
+}
+
 /** The original renderer owns all grouping. References only substitute unread bodies. */
 export function renderHistoryView<T extends HistoryMessageSource, TItem>(options: {
   view: HistoryViewController<T>;
@@ -12,6 +24,8 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   isLive?(message: T): boolean;
   /** Already displayed assistant identities in observation order, awaiting history. */
   pendingHandoff?: ReadonlySet<string>;
+  /** Local send-time evidence for assistant rows still missing from history. */
+  precedingAssistantIds?(message: T): readonly string[] | undefined;
   /** Durable rows newer than a stale snapshot (`HistoryViewHandoff` tail), awaiting history. */
   staleTail?: ReadonlySet<string>;
   isLocalUser?(message: T): boolean;
@@ -118,13 +132,30 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     return row?.role === 'assistant' && !seen.has(id) ? [row] : [];
   });
   let pendingIndex = 0;
+  const beforeAnchor = new Map<string, string>();
+  if (options.precedingAssistantIds) {
+    for (const user of options.liveMessages) {
+      if (user.role !== 'user' || !seen.has(user.clientId)) continue;
+      const preceding = options.precedingAssistantIds(user);
+      if (!preceding) continue;
+      let anchor = user.clientId;
+      for (let i = preceding.length - 1; i >= 0; i--) {
+        const id = preceding[i];
+        if (seen.has(id)) anchor = id;
+        else if (live.get(id)?.role === 'assistant' && !beforeAnchor.has(id)) beforeAnchor.set(id, anchor);
+      }
+    }
+  }
   const orderedLiveMessages = options.liveMessages.map((source) =>
     isPendingHandoff(source) && !seen.has(source.clientId)
       ? pendingTail[pendingIndex++] : source);
   for (const row of orderedLiveMessages) {
     if (!isLive(row) || seen.has(row.clientId)) continue;
     const createdAt = Date.parse(row.createdAt);
-    if (isStaleTail(row) && !isPendingHandoff(row) && createdAt < endMs) {
+    const anchor = beforeAnchor.get(row.clientId);
+    if (anchor !== undefined) {
+      rows.splice(rows.findIndex(known => known.clientId === anchor), 0, row);
+    } else if (isStaleTail(row) && !isPendingHandoff(row) && createdAt < endMs) {
       // The receipt already proves this body arrived after the page read. A
       // delayed/persisted timestamp cannot veto that proof. Insert missing durable
       // rows in time order without reordering the authoritative page itself.
@@ -194,5 +225,5 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
         readsPreview(summary, view.getSnapshot()) ? summary.preview! : summary); },
     });
   };
-  return options.build(rows, options.streaming, historyWorkSummaries(snapshot.items).flatMap((summary) => summary.artifacts ?? [])).map(bind);
+  return options.build(rows, options.streaming, historyArtifactsFor(snapshot)).map(bind);
 }

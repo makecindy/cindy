@@ -7,6 +7,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import { OperationBudget } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,6 +37,8 @@ import {
   normalizeSafeDirectorySpelling,
   safeDirectorySpellings,
 } from '../gitExec';
+import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
+import { runWithLowPriorityGit } from '../gitPriority';
 
 const realPlatform = process.platform;
 
@@ -226,6 +229,18 @@ describe('gitExec timeoutMs', () => {
     await expect(pending).rejects.toMatchObject({
       cleanupUnconfirmed: false, cause: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' },
     });
+  });
+
+  // A ~1M-file repository prints 100+ MB from `ls-files --stage`; recycling such worktrees always
+  // failed at the default ceiling. Minimal input: one byte over 16 MiB with the listing ceiling.
+  it('accepts index-sized listing output up to the caller-provided ceiling', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const pending = gitExec(['ls-files', '--stage', '-z'], '/repo', { maxBuffer: GIT_LISTING_MAX_BUFFER });
+    state.child.stdout.emit('data', Buffer.alloc(16 * 1024 * 1024 + 1, 0x61));
+    state.child.emit('close', 0, null);
+    const { stdout } = await pending;
+    expect(stdout.length).toBe(16 * 1024 * 1024 + 1);
   });
 
   // #7259: unit tier. Explicit abort must kill the tree, not only drop its
@@ -1050,5 +1065,66 @@ describe('safe.directory path spelling', () => {
     setPlatform('win32');
     expect(safeDirectorySpellings('C:\\repo\\s1')).toEqual(['C:/repo/s1', 'C:\\repo\\s1']);
     expect(safeDirectorySpellings('C:/repo/s1')).toEqual(['C:/repo/s1']);
+  });
+});
+
+describe('lowPriority OS process scheduling', () => {
+  it.each(['darwin', 'win32'] as const)(
+    'lowers spawned git priority on %s when lowPriority is enabled or inside runWithLowPriorityGit',
+    async (platform) => {
+      setPlatform(platform);
+      const prioritySpy = vi.spyOn(os, 'setPriority').mockImplementation(() => {});
+      try {
+        // Default call does not touch process priority.
+        const normal = installExecFileMock();
+        const pNormal = gitExec(['status'], '/repo');
+        normal.gitCb!(null, '', '');
+        await pNormal;
+        expect(prioritySpy).not.toHaveBeenCalled();
+
+        // Explicit lowPriority: true sets PRIORITY_BELOW_NORMAL.
+        const explicit = installExecFileMock();
+        const pExplicit = gitExec(['status'], '/repo', { lowPriority: true });
+        expect(prioritySpy).toHaveBeenCalledWith(4242, os.constants.priority.PRIORITY_BELOW_NORMAL);
+        explicit.gitCb!(null, '', '');
+        await pExplicit;
+
+        // AsyncLocalStorage scope applies automatically; lowPriority: false opts out.
+        prioritySpy.mockClear();
+        await runWithLowPriorityGit(async () => {
+          const scoped = installExecFileMock();
+          const pScoped = gitExec(['worktree', 'prune'], '/repo');
+          expect(prioritySpy).toHaveBeenCalledWith(4242, os.constants.priority.PRIORITY_BELOW_NORMAL);
+          scoped.gitCb!(null, '', '');
+          await pScoped;
+
+          prioritySpy.mockClear();
+          const optedOut = installExecFileMock();
+          const pOptOut = gitExec(['status'], '/repo', { lowPriority: false });
+          expect(prioritySpy).not.toHaveBeenCalled();
+          optedOut.gitCb!(null, '', '');
+          await pOptOut;
+        });
+      } finally {
+        prioritySpy.mockRestore();
+      }
+    },
+  );
+
+  it('swallows os.setPriority failures (e.g. ESRCH when child exits immediately)', async () => {
+    setPlatform('darwin');
+    const esrch = Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    const prioritySpy = vi.spyOn(os, 'setPriority').mockImplementation(() => {
+      throw esrch;
+    });
+    try {
+      const state = installExecFileMock();
+      const p = gitExec(['status'], '/repo', { lowPriority: true });
+      state.gitCb!(null, 'ok', '');
+      await expect(p).resolves.toEqual({ stdout: 'ok', stderr: '' });
+      expect(prioritySpy).toHaveBeenCalledOnce();
+    } finally {
+      prioritySpy.mockRestore();
+    }
   });
 });

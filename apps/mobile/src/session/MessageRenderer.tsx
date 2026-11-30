@@ -2,6 +2,7 @@ import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
+import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
 import { resolveAttachmentPreviewSource } from './messagePayload';
 import {
@@ -18,19 +19,22 @@ import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
 import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
 import { RichContentContext } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
 import { MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
-import { MessageContentLongPressContext } from './messageContentLongPress';
+import { MessageContentOpenButton } from './MessageContentOpenButton';
+import { AudioAttachmentCard } from './AudioAttachmentCard';
 import { CompanionLearningFooter } from './CompanionLearningFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import { AgentErrorDetails } from './AgentErrorDetails';
-import { ErrorNotice } from '@/components/ErrorNotice';
+import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
+import { localizeAgentError } from './agentErrorI18n';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { CompanionThreadSummary, type CompanionThreads } from './CompanionThreads';
 import { companionTimeGroupRows, companionTurnContinuations } from './companionConversationPresentation';
@@ -46,10 +50,13 @@ import { messageReadingPosition } from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
+import { isScopedPeer } from '@cindy/device-link';
+import type { PiSubagentTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
+import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
 import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
 import {
@@ -58,15 +65,20 @@ import {
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
 import { collectBotMessageTimeGroups, formatBotMessageGroupTime, type BotTimelineMessage } from '@cindy/maker-shared/botTimeline';
+import { VoiceCallHistoryCard } from './VoiceCallHistoryCard';
 import { CompanionMessageCard } from '@/session/CompanionMessageCard';
 import { CompanionEntering } from '@/session/CompanionEntering';
 import { LOCAL_SEND_FRESH_MS, localSendStartedAt } from '@/session/localSendMotion';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
 import { errorText, resolvedUrlKind } from '@/debug/fileDiagnostics';
-import { createContext, Fragment, memo, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
+import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageLoadingImage, MessageImagePlaceholder } from './MessageLoadingImage';
+import {
+  ATTACHMENT_INTRINSIC_CACHE_MAX,
+  attachmentIntrinsicSizeCache,
+} from './attachmentIntrinsicSizeCache';
 import { InputHandoffRecordRow } from '@/inputHandoff/InputHandoffRecordRow';
 import {
   ArrowLeftRight,
@@ -98,7 +110,6 @@ import {
   Sparkles,
   Timer,
   Trash2,
-  TriangleAlert,
   Undo2,
   X,
 } from 'lucide-react-native';
@@ -154,6 +165,10 @@ import {
 } from '@/platform/chrome';
 import { MessageActionSheet } from '@/session/MessageActionSheet';
 import { MessageUsageCost } from '@/session/MessageUsageCost';
+import { FailedSamplingNotice } from '@/session/FailedSamplingNotice';
+import { ModelMismatchNotice } from '@/session/ModelMismatchNotice';
+import { NoticeExplainButton } from '@/session/NoticeExplainSheet';
+import { resolveMobileErrorExplain } from '@/session/chatErrorExplain';
 import { messageCostParts } from '@cindy/maker-shared/usage-cost-details';
 import { buildMobileMessageMenu, type MobileMessageMenuActionId } from '@/session/messageActionMenu';
 import { isShareableMessage } from '@/session/shareSelectionStore';
@@ -240,7 +255,6 @@ import {
   formatMessageRelativeTime,
   formatMessageTurnCost,
   formatMessageTurnTokens,
-  formatModelShortLabel,
   mobileMessageShowsActionBar,
   writeClipboardText,
   type MobileMessageControlActionId,
@@ -262,7 +276,9 @@ import {
   mobileMarkdownImageTitle,
   mobileMarkdownImageUrlForWorkdir,
   mobileMarkdownInlineImageSize,
+  cachedMobileMarkdownDocument,
   parseMobileMarkdownIncremental,
+  rememberMobileMarkdownDocument,
   parseMobileMarkdownInlines,
   type MobileMarkdownParseResult,
   type MobileMarkdownBlock,
@@ -296,6 +312,9 @@ import {
 } from '@/session/remoteSessionStore';
 import {
   parseSourceSessionTarget,
+  readMessageDispatchRoute,
+  messageDispatchRouteMismatch,
+  messageDispatchRouteLabel,
   shouldShowSourceDevice,
   type MessageSourceDevice,
   type MessageSourcePlugin,
@@ -335,6 +354,7 @@ import {
   type MobileWorkGroupItem,
 } from '@/session/messageRenderModel';
 import {
+  OutboxHistoryConfirmationRow,
   PendingSendBubble,
   type PendingSendBubbleActions,
 } from '@/session/PendingSendBubble';
@@ -441,6 +461,7 @@ import { MathFormulaWebView } from '@/session/mathWebView';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
+  recordMobileMarkdownCacheHit,
   recordMobileMarkdownParse,
   recordMobileMessageRenderItem,
 } from '@/session/mobileMarkdownRenderMetrics';
@@ -458,6 +479,11 @@ import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
 import type { HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
+// The message list is imported by history renderers that never open this sheet.
+const PiSubagentControlSheet = lazy(async () => ({
+  default: (await import('./PiSubagentControlSheet')).PiSubagentControlSheet,
+}));
+
 const MESSAGE_CONTROL_HIT_SLOP = { bottom: 10, left: 10, right: 10, top: 10 };
 const MESSAGE_CONTROL_TOUCH_SIZE = 44;
 const MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD = 5;
@@ -467,6 +493,26 @@ const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 // work/sub-agent cards should not create a second visibility window of their own.
 export const MessageHeavyContentVisibilityContext = createContext(true);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+/**
+ * Teammate progress titles change with every running step. Only the running work row reads
+ * them, so they travel by context: putting them in row actions re-rendered every visible row.
+ */
+const CompanionProgressLabelsContext = createContext<{ working?: string | null; attention?: string }>({});
+
+/**
+ * Row event handler with a fixed identity. The task page rebuilds most handlers whenever the
+ * task summary changes (each activity push); passing those through row actions re-rendered
+ * every visible row. Calls reach the latest handler, and presence still follows the prop so
+ * menus keep the same entries.
+ */
+function useLatestHandler<A extends unknown[], R>(
+  handler: ((...args: A) => R) | undefined,
+): ((...args: A) => R) | undefined {
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
+  const stable = useCallback((...args: A) => handlerRef.current?.(...args) as R, []);
+  return handler ? stable : undefined;
+}
 
 /** 分享模式吸顶 check 与行内 check 共用 44px 触达高度。 */
 const SHARE_STICKY_CHECK_HEIGHT = 44;
@@ -601,6 +647,7 @@ interface CompanionQuoteActions extends CompanionQuoteOptions {
 }
 
 interface MessageActions {
+  onOpenPiSubagent?: (runIdOrAlias: string) => void;
   onRetryImageDelivery?: (imageId: string) => Promise<void>;
   companion?: boolean;
   intermediateProcess?: boolean;
@@ -608,8 +655,6 @@ interface MessageActions {
   companionThreads?: CompanionThreads;
   onCompanionReadThrough?: (at: number) => void;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
-  companionWorkingLabel?: string | null;
-  companionAttentionLabel?: string;
   /** Teammate portrait beside its replies (Desktop withAssistantAvatar). */
   companionAvatar?: ReactNode;
   /** Top-level rows continuing the same teammate turn retain only the avatar inset. */
@@ -690,6 +735,10 @@ interface MessageActions {
   lastUserInputClientId?: string | null;
   /** 已加载窗口里最后一条用户消息(含 steer):只有它挂编辑入口。 */
   lastUserMessageClientId?: string | null;
+  /** 已关闭提示、仍是任务结尾的临时故障:只有这一行历史错误卡显示「重试」。 */
+  retryErrorClientId?: string | null;
+  onRetryError?: () => void;
+  retryErrorBusy?: boolean;
 }
 
 /** Optional-Map content equality for useStableValue: both absent, or same keys with equal values. */
@@ -702,6 +751,8 @@ function sameMapEntries<V>(
 }
 
 export function MessageRenderer({
+  sessionId,
+  parentIsPi = false,
   companion = false,
   companionQuote,
   companionThreads,
@@ -721,6 +772,9 @@ export function MessageRenderer({
   onAddMessageToComposer,
   onSideChatMessage,
   onDiagnoseError,
+  retryErrorClientId,
+  onRetryError,
+  retryErrorBusy,
   onForkMessage,
   onDeleteMessage,
   onLoadEarlier,
@@ -774,6 +828,9 @@ export function MessageRenderer({
   devExposeList,
   devRecycleItems = false,
 }: {
+  /** Data-owning task identity for the durable Pi Subagent detail and control channels. */
+  sessionId?: string;
+  parentIsPi?: boolean;
   companion?: boolean;
   /** Companion private chats only; ordinary tasks keep their existing message actions. */
   companionQuote?: CompanionQuoteOptions;
@@ -1136,6 +1193,18 @@ export function MessageRenderer({
   >([]);
   const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
+  const [piSubagentTarget, setPiSubagentTarget] = useState<PiSubagentTarget | null>(null);
+  const [piSubagentVisible, setPiSubagentVisible] = useState(false);
+  const openPiSubagent = useCallback((runIdOrAlias: string) => {
+    if (!sessionId || !remoteDeviceId || isScopedPeer(remoteDeviceId)) return;
+    setPiSubagentTarget({ deviceId: remoteDeviceId, sessionId, runIdOrAlias });
+    setPiSubagentVisible(true);
+  }, [remoteDeviceId, sessionId]);
+  useEffect(() => {
+    // A retained message list must not carry controls across a task, device, or account switch.
+    setPiSubagentVisible(false);
+    setPiSubagentTarget(null);
+  }, [sessionId, remoteDeviceId, accountGeneration]);
   /** 当前 payload 的点击来源(顶层 render item key);看图器按它取同一条消息的图集。 */
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
   const openPayload = useCallback((next: MessagePayload) => {
@@ -1905,37 +1974,62 @@ export function MessageRenderer({
     isLastReplyFor: (assistantClientId) => lastReplies.has(assistantClientId),
     };
   }, [companion, companionQuote, lastCompanionReplyKey]);
+  const piSubagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
+    ? openPiSubagent : undefined;
+  const stableOpenCompanionSettings = useLatestHandler(onOpenCompanionSettings);
+  const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
+  const stableSideChatMessage = useLatestHandler(onSideChatMessage);
+  const stableDiagnoseError = useLatestHandler(onDiagnoseError);
+  const stableRetryError = useLatestHandler(onRetryError);
+  const stableCopyMessageLink = useLatestHandler(onCopyMessageLink);
+  const stableForkMessage = useLatestHandler(onForkMessage);
+  const stableDeleteMessage = useLatestHandler(onDeleteMessage);
+  const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
+  const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
+  const stableOpenSourceDevice = useLatestHandler(onOpenSourceDevice);
+  const stableOpenSessionLink = useLatestHandler(onOpenSessionLink);
+  const stablePreviewRewind = useLatestHandler(onPreviewRewind);
+  const stableEditMessage = useLatestHandler(onEditMessage);
+  const stableEnterShareSelection = useLatestHandler(onEnterShareSelection);
+  const stableLoadToolInput = useLatestHandler(onLoadToolInput);
+  const stableRetryImageDelivery = useLatestHandler(onRetryImageDelivery);
+  const companionProgressLabels = useMemo(
+    () => ({ working: companionWorkingLabel, attention: companionAttentionLabel }),
+    [companionAttentionLabel, companionWorkingLabel],
+  );
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
+    onOpenPiSubagent: piSubagentOpenAction,
     companion,
     companionQuoteActions,
     companionThreads,
-    companionWorkingLabel,
-    companionAttentionLabel,
-    onOpenCompanionSettings,
+    onOpenCompanionSettings: stableOpenCompanionSettings,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
     remoteDeviceId,
-    onAddMessageToComposer,
-    onSideChatMessage,
-    onDiagnoseError,
-    onCopyMessageLink,
-    onForkMessage,
-    onDeleteMessage,
-    onOpenForkOrigin,
-    onOpenOriginSession,
+    onAddMessageToComposer: stableAddMessageToComposer,
+    onSideChatMessage: stableSideChatMessage,
+    onDiagnoseError: stableDiagnoseError,
+    retryErrorClientId,
+    onRetryError: stableRetryError,
+    retryErrorBusy,
+    onCopyMessageLink: stableCopyMessageLink,
+    onForkMessage: stableForkMessage,
+    onDeleteMessage: stableDeleteMessage,
+    onOpenForkOrigin: stableOpenForkOrigin,
+    onOpenOriginSession: stableOpenOriginSession,
     viewerDeviceId,
-    onOpenSourceDevice,
-    onOpenSessionLink,
-    onPreviewRewind,
-    onEditMessage,
+    onOpenSourceDevice: stableOpenSourceDevice,
+    onOpenSessionLink: stableOpenSessionLink,
+    onPreviewRewind: stablePreviewRewind,
+    onEditMessage: stableEditMessage,
     editingMessageClientId,
-    onEnterShareSelection,
+    onEnterShareSelection: stableEnterShareSelection,
     onShareableMessageViewChange: handleShareableMessageViewChange,
     onOpenPayload: openPayload,
     onOpenPayloadFromItem: openPayloadFromItem,
-    onLoadToolInput,
-    onRetryImageDelivery,
+    onLoadToolInput: stableLoadToolInput,
+    onRetryImageDelivery: stableRetryImageDelivery,
     onResolveRemoteMedia,
     onFollowUpAskUser,
     askUserFollowUpIndex,
@@ -1958,12 +2052,11 @@ export function MessageRenderer({
     isSessionStreaming,
     screenWidth: viewportLayout.contentWidth,
   }), [
+    piSubagentOpenAction,
     companion,
     companionQuoteActions,
     companionThreads,
-    companionWorkingLabel,
-    companionAttentionLabel,
-    onOpenCompanionSettings,
+    stableOpenCompanionSettings,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
@@ -1977,23 +2070,26 @@ export function MessageRenderer({
     lastUserInputClientId,
     lastUserMessageClientId,
     makerTurnRunning,
-    onCopyMessageLink,
-    onAddMessageToComposer,
-    onSideChatMessage,
-    onDiagnoseError,
-    onDeleteMessage,
-    onForkMessage,
-    onOpenForkOrigin,
-    onOpenOriginSession,
+    stableCopyMessageLink,
+    stableAddMessageToComposer,
+    stableSideChatMessage,
+    stableDiagnoseError,
+    retryErrorClientId,
+    stableRetryError,
+    retryErrorBusy,
+    stableDeleteMessage,
+    stableForkMessage,
+    stableOpenForkOrigin,
+    stableOpenOriginSession,
     viewerDeviceId,
-    onOpenSourceDevice,
-    onLoadToolInput,
-    onRetryImageDelivery,
-    onOpenSessionLink,
-    onPreviewRewind,
-    onEditMessage,
+    stableOpenSourceDevice,
+    stableLoadToolInput,
+    stableRetryImageDelivery,
+    stableOpenSessionLink,
+    stablePreviewRewind,
+    stableEditMessage,
     editingMessageClientId,
-    onEnterShareSelection,
+    stableEnterShareSelection,
     handleShareableMessageViewChange,
     onResolveRemoteMedia,
     onFollowUpAskUser,
@@ -2015,9 +2111,9 @@ export function MessageRenderer({
   const selectionQuoteContextValue = useMemo(
     () =>
       selectionQuoteEnabled
-      ? { commitQuote: commitSelectionQuote, askInSideChat: onSideChatMessage }
+      ? { commitQuote: commitSelectionQuote, askInSideChat: stableSideChatMessage }
       : null,
-    [onSideChatMessage, selectionQuoteEnabled, commitSelectionQuote],
+    [stableSideChatMessage, selectionQuoteEnabled, commitSelectionQuote],
   );
   const showJumpToLatest = isAwayFromBottom && !hasNewMessages;
   const focusRunKey = focusedItemKey
@@ -3093,7 +3189,6 @@ export function MessageRenderer({
       // Resource discovery can complete after history has already populated the list.
       // Update visible cells when a task is identified as a companion chat.
       companion,
-      companionWorkingLabel,
       companionPluginWork,
       // Topic capabilities, busy state and reply counts can arrive without new messages.
       companionThreads,
@@ -3102,9 +3197,10 @@ export function MessageRenderer({
       lastCompanionReplyKey,
       companionTimeGroups,
       companionContinuationKeys,
+      contentWidth: viewportLayout.contentWidth,
     }),
-    [pendingSend?.selectedClientId, shareSelectionActive, companion, companionWorkingLabel, companionPluginWork, companionThreads,
-      lastCompanionReplyKey, companionTimeGroups, companionContinuationKeys],
+    [pendingSend?.selectedClientId, shareSelectionActive, companion, companionPluginWork, companionThreads,
+      lastCompanionReplyKey, companionTimeGroups, companionContinuationKeys, viewportLayout.contentWidth],
   );
   // Keep production and regular DEV screens on keyed remounts. With Fabric,
   // recycling an Android container across heterogeneous message trees can race
@@ -3130,6 +3226,7 @@ export function MessageRenderer({
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
+    <CompanionProgressLabelsContext.Provider value={companionProgressLabels}>
     <View
       style={styles.messageFrame}
       onTouchStart={handleHistoryTouchStart}
@@ -3244,6 +3341,11 @@ export function MessageRenderer({
           testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
       ) : null}
+      {piSubagentTarget ? <Suspense fallback={null}><PiSubagentControlSheet
+        key={`${accountGeneration}:${piSubagentTarget.deviceId}:${piSubagentTarget.sessionId}:${piSubagentTarget.runIdOrAlias}`}
+        target={piSubagentTarget} visible={piSubagentVisible} parentIsPi={parentIsPi}
+        onClose={() => setPiSubagentVisible(false)}
+        onClosed={() => setPiSubagentTarget(current => current === piSubagentTarget ? null : current)} /></Suspense> : null}
                 <>
                   {imageLightboxOpen && payload?.kind === 'media' && lightboxImages ? (
         // 图片 / 视频走 IM 级全屏查看器(手势缩放/下滑关闭/横滑翻页);其余 payload 走通用查看器。
@@ -3285,6 +3387,7 @@ export function MessageRenderer({
       )}
                 </>
               </View>
+    </CompanionProgressLabelsContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
@@ -3340,6 +3443,10 @@ const RenderItemView = memo(function RenderItemView({
   let node: ReactNode;
   switch (item.type) {
     case 'message':
+      if (item.message.voiceCall) {
+        node = <VoiceCallHistoryCard record={item.message.voiceCall} />;
+        break;
+      }
       node = item.message.authorization
         ? (
         <AuthorizationMessageCard message={item.message} />
@@ -3389,7 +3496,7 @@ const RenderItemView = memo(function RenderItemView({
       );
       break;
     case 'agent_task':
-      node = <AgentTaskCard item={item} screenWidth={actions.screenWidth} />;
+      node = <AgentTaskCard item={item} actions={actions} screenWidth={actions.screenWidth} />;
       break;
     case 'work_group':
       node = item.teammateJournal ? (
@@ -3849,6 +3956,9 @@ function MessageBubble({
   const isUser = presentation.isUserAligned && !item.message.hookSource;
   const isStreamingAssistant = item.message.kind === 'assistant' && item.message.isStreaming === true;
   const clientId = messageClientId(item);
+  // 关掉结尾提示后，仍是任务结尾的临时故障：这一行历史错误卡显示「重试」。
+  const showErrorRetry = item.message.role === 'error'
+    && !!actions.onRetryError && !!clientId && clientId === actions.retryErrorClientId;
   const shareableMessage = isShareableMessage(item.message);
   const handleShareableMessageViewChange = useCallback((view: ViewInstance | null) => {
     actions.onShareableMessageViewChange?.(clientId, view);
@@ -4392,6 +4502,7 @@ function MessageBubble({
     </View>
   );
 
+  const dispatchRoute = item.message.kind === 'user' ? readMessageDispatchRoute(item.message.source.agentMeta) : undefined;
   const messageNode = (
     <View
       ref={shareableMessage ? handleShareableMessageViewChange : undefined}
@@ -4449,19 +4560,60 @@ function MessageBubble({
         />
       ) : null}
       {attachmentStripNode}
-      {item.message.failedSamplingAttempt ? (
-        <Text style={styles.failedSamplingAttemptText}>
-          {t('message.renderer.failedSamplingAttempt')}
-        </Text>
+      {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
+        <ErrorNotice message={t('session.screen.modelSwitchPreparation.usingPrevious', {
+          actual: messageDispatchRouteLabel(
+            dispatchRoute,
+            t('models.pluginEngines.genericName'),
+            t('models.pluginEngines.defaultModel'),
+          ),
+          target: messageDispatchRouteLabel(
+            dispatchRoute.selected,
+            t('models.pluginEngines.genericName'),
+            t('models.pluginEngines.defaultModel'),
+          ),
+        })}>
+          {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
+        </ErrorNotice>
       ) : null}
+      {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
       {item.message.role === 'error' ? (
-        <ErrorNotice message={displayBubbleBody}>
-          {item.message.rawError ? (
-            <AgentErrorDetails key={item.message.key} message={item.message.rawError}
-            onDiagnose={actions.onDiagnoseError ? () => actions.onDiagnoseError!({
-              message: displayBubbleBody, details: item.message.rawError!,
-            }) : undefined} />
-          ) : null}
+        <ErrorNotice message={showErrorRetry && item.message.rawError
+          ? localizeAgentError(item.message.errorReason, null, item.message.rawError, undefined, undefined, {
+              providerId: item.message.errorProviderId,
+              retry: true,
+            }) ?? displayBubbleBody
+          : displayBubbleBody}>
+          {item.message.rawError ? (() => {
+            const explain = resolveMobileErrorExplain(
+              {
+                message: item.message.rawError,
+                reason: item.message.errorReason,
+                providerId: item.message.errorProviderId,
+              },
+              t,
+            );
+            return (
+              <AgentErrorDetails
+                key={item.message.key}
+                message={item.message.rawError}
+                actions={showErrorRetry ? (
+                  <ErrorNoticeAction
+                    primary
+                    disabled={actions.retryErrorBusy}
+                    busy={actions.retryErrorBusy}
+                    label={t('session.tail.retry')}
+                    onPress={() => actions.onRetryError?.()}
+                    testID="message.errorRetry"
+                  />
+                ) : undefined}
+                explainButton={explain ? <NoticeExplainButton content={explain} /> : undefined}
+                onDiagnose={actions.onDiagnoseError ? () => actions.onDiagnoseError!({
+                  message: displayBubbleBody, details: item.message.rawError!,
+                }) : undefined}
+              />
+            );
+          })() : null}
         </ErrorNotice>
       ) : bubbleShown ? (
         bubble
@@ -4485,19 +4637,12 @@ function MessageBubble({
                 )} />
         )) : null}
       {item.message.kind === 'assistant' && item.message.modelMismatch ? (
-        // 模型降级提示(对齐桌面 AssistantMessage):所选模型本轮被上游静默替换,
-        // 常显在气泡下方,icon 用 warning 橙、文字保持 tertiary 灰阶。
-        <View style={styles.modelMismatchRow} testID="message.modelMismatch">
-          <TriangleAlert color={colors.statusAccent} size={iconSize.xs} strokeWidth={iconStroke.thin} />
-          <Text numberOfLines={2} style={styles.modelMismatchText}>
-            {t('message.renderer.modelMismatch', {
-              actual: formatModelShortLabel(item.message.modelMismatch.actual) || item.message.modelMismatch.actual,
-              selected: formatModelShortLabel(item.message.modelMismatch.selected) || item.message.modelMismatch.selected,
-            })}
-          </Text>
-        </View>
+        <ModelMismatchNotice mismatch={item.message.modelMismatch} />
       ) : null}
-      {hasActions && actions.companion ? (
+      {item.historyConfirmation && actions.pendingSend ? (
+        <OutboxHistoryConfirmationRow clientId={clientId} requested={item.historyConfirmation === 'requested'}
+          onConfirm={actions.pendingSend.onRetryOutbox} onRemove={actions.pendingSend.onRemoveOutbox} />
+      ) : hasActions && actions.companion ? (
         <CompanionMessageActions user={isUser} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
         onCopy={canCopy ? copyMessage : undefined}
         actions={[
@@ -4817,6 +4962,7 @@ function ToolActionRow({
   actions,
   contentLayout,
   onOpenInput,
+  repeatCount,
   row,
   rowKey,
   tool,
@@ -4824,6 +4970,7 @@ function ToolActionRow({
   actions: ToolDetailActions;
   contentLayout: MessageContentLayout;
   onOpenInput?: () => void;
+  repeatCount?: number;
   row: ToolRowPresentation;
   rowKey?: string;
   tool: NormalizedRemoteMessage;
@@ -4832,7 +4979,20 @@ function ToolActionRow({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   // 明确交付媒体仍由 ToolMediaBlock 承载；原生过程媒体留在所属工具步骤内。
-  const hasDetails = !!(row.detail || tool.body || tool.diff || tool.secondaryBody || onOpenInput);
+  const isCollabTool = typeof tool.label === 'string' && tool.label.startsWith('collab:');
+  const visibleSecondaryBody = isCollabTool && typeof tool.secondaryBody === 'string'
+    ? (formatCollabToolResultText(readToolProcessText(tool.secondaryBody) ?? '', (state) => {
+      if (state === 'completed') return t('message.renderer.statusCompleted');
+      if (state === 'failed') return t('message.renderer.statusFailed');
+      if (state === 'running') return t('message.renderer.statusRunning');
+      return t('message.renderer.statusStopped');
+    }) ?? undefined)
+    : tool.secondaryBody;
+  const displayTool = isCollabTool
+    ? { ...tool, label: row.label || tool.label, secondaryBody: visibleSecondaryBody }
+    : tool;
+  const visibleBody = isCollabTool && tool.body === `${tool.label}()` ? '' : tool.body;
+  const hasDetails = !!(row.detail || visibleBody || tool.diff || visibleSecondaryBody || onOpenInput);
   const [expanded, toggleExpanded] = useFoldableExpandedState(`toolrow-${rowKey ?? tool.key}`, false);
   const showDetails = expanded && hasDetails;
   const chevronNode = hasDetails
@@ -4861,6 +5021,9 @@ function ToolActionRow({
       >
         <ToolRowStatusIcon hasError={row.hasError} status={row.status} />
         <Text style={[styles.toolName, styles.toolNameFlex]} numberOfLines={1}>{row.label}</Text>
+        {repeatCount && repeatCount > 1 ? (
+          <Text style={styles.toolInputActionText}>×{repeatCount}</Text>
+        ) : null}
         {chevronNode}
       </Pressable>
       {readToolProcessMedia(tool.secondaryBody).map((entry) => (
@@ -4869,13 +5032,14 @@ function ToolActionRow({
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
             { ...entry, previewable: false }, mediaLabel({ ...entry, previewable: false }),
           )) : undefined}
+          onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
       ))}
       {showDetails ? (
         <View style={styles.toolRowDetails}>
-          {row.detail || tool.body ? (
-            <Text style={styles.toolRowDetailText}>{row.detail ?? tool.body}</Text>
+          {row.detail || visibleBody ? (
+            <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
           ) : null}
           {tool.toolInputProjection ? (
             <ProjectedToolInputButton
@@ -4898,8 +5062,8 @@ function ToolActionRow({
           {tool.diff ? (
             <DiffPreview diff={tool.diff} layout={contentLayout} onOpen={actions.onOpenPayload} />
           ) : null}
-          {tool.secondaryBody ? (
-            <ToolResultPreview layout={contentLayout} tool={tool} onOpen={actions.onOpenPayload} onRetryImageDelivery={actions.onRetryImageDelivery} />
+          {visibleSecondaryBody ? (
+            <ToolResultPreview layout={contentLayout} tool={displayTool} onOpen={actions.onOpenPayload} onRetryImageDelivery={actions.onRetryImageDelivery} />
           ) : null}
         </View>
       ) : null}
@@ -5219,9 +5383,11 @@ function readAgentTaskToolInput(toolCall: MobileAgentTaskItem['toolCall']): unkn
  */
 function AgentTaskCard({
   item,
+  actions,
   screenWidth,
 }: {
   item: MobileAgentTaskItem;
+  actions: MessageActions;
   screenWidth?: number;
 }) {
   const { colors } = useTheme();
@@ -5246,14 +5412,42 @@ function AgentTaskCard({
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
   );
+  const liveActivityLine = useMemo(() => {
+    if (model.status !== 'running') return undefined;
+    const recent = model.recentActivities;
+    if (recent && recent.length > 0) {
+      let current = recent[recent.length - 1];
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        if (recent[i].status === 'running') {
+          current = recent[i];
+          break;
+        }
+      }
+      const parts = [current.toolName, current.detail, current.error].filter(Boolean);
+      return parts.length > 0 ? parts.join(' · ') : undefined;
+    }
+    if (model.lastToolName) {
+      return [model.lastToolName, model.lastToolSummary].filter(Boolean).join(' · ');
+    }
+    return undefined;
+  }, [model.lastToolName, model.lastToolSummary, model.recentActivities, model.status]);
   const hasDetails = !!(
-    model.description || model.summary || model.spawnedAgentName || model.lastToolName || model.outputFile
+    model.description
+    || model.summary
+    || model.spawnedAgentName
+    || model.recentActivities?.length
+    || model.lastToolName
+    || model.outputFile
   );
+  const runAlias = item.toolCall?.source.toolUseId ?? item.update?.parentToolUseId ?? item.update?.taskId;
   return (
     <FoldablePanel
       blockId={item.key}
       title={title}
       subtitle={subtitle || undefined}
+      collapsedBody={liveActivityLine ? (
+        <Text numberOfLines={1} style={styles.toolInputActionText}>{liveActivityLine}</Text>
+      ) : undefined}
       chevronPosition="trailing"
       chevronSize={14}
       leadingIcon={<Bot color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
@@ -5276,8 +5470,24 @@ function AgentTaskCard({
           {model.summary ? (
             <Text style={styles.detailText}>{model.summary}</Text>
           ) : null}
-          {model.lastToolName ? (
-            <Text style={styles.detailText}>{t('message.renderer.recentTool', { name: model.lastToolName })}</Text>
+          {model.recentActivities?.length ? (
+            <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
+              <Text style={styles.toolInputActionText}>{t('message.renderer.recentActivity')}</Text>
+              {model.recentActivities.map((activity) => {
+                const label = [activity.toolName, activity.detail].filter(Boolean).join(' · ');
+                return (
+                  <Text key={activity.id} style={styles.detailText} numberOfLines={2}>
+                    {activity.error ? `${label} — ${activity.error}` : label}
+                  </Text>
+                );
+              })}
+            </View>
+          ) : model.lastToolName ? (
+            <Text style={styles.detailText}>
+              {t('message.renderer.recentTool', {
+                name: [model.lastToolName, model.lastToolSummary].filter(Boolean).join(' · '),
+              })}
+            </Text>
           ) : null}
           {model.outputFile ? (
             <Text style={styles.detailText}>{t('message.renderer.outputFile', { file: model.outputFile })}</Text>
@@ -5286,6 +5496,16 @@ function AgentTaskCard({
       ) : (
         <Text style={styles.detailText}>{t('message.renderer.noMoreDetail')}</Text>
       )}
+      {model.provider === 'pi' && runAlias && actions.onOpenPiSubagent ? (
+        <MessageListActionButton
+          accessibilityLabel={t('message.piSubagentControl.open')}
+          onPress={() => actions.onOpenPiSubagent?.(runAlias)}
+          style={[styles.payloadOpenButton, { minHeight: MESSAGE_CONTROL_TOUCH_SIZE }]}
+          testID="message.piSubagentControlOpen"
+        >
+          <Text style={styles.payloadOpenButtonText}>{t('message.piSubagentControl.open')}</Text>
+        </MessageListActionButton>
+      ) : null}
     </FoldablePanel>
   );
 }
@@ -5294,8 +5514,9 @@ function AgentTaskCard({
 function TeammateProcessCard({ item, actions }: { item: MobileWorkGroupItem; actions: MessageActions;
 }) {
   const title = useTeammateElapsedTitle(item.isStreaming === true, item.startedAtMs, item.durationMs);
+  const attentionLabel = useContext(CompanionProgressLabelsContext).attention;
   return (
-    <TeammateProcess id={item.key} running={item.isStreaming} title={(item.isStreaming && actions.companionAttentionLabel) || title}>
+    <TeammateProcess id={item.key} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
     <TeammateProcessContents item={item} actions={actions} />
   </TeammateProcess>
   );
@@ -5382,6 +5603,7 @@ function WorkGroupCard({
   );
   const header = presentation.header;
   const isStreaming = item.isStreaming === true;
+  const companionWorkingLabel = useContext(CompanionProgressLabelsContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
   const expanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
   const lines = isStreaming ? item.deferred?.lines : undefined;
@@ -5438,7 +5660,7 @@ function WorkGroupCard({
       ].filter((value): value is string => value !== null).join(' · ')
     : '';
   const title = [
-    actions.companion && isStreaming && actions.companionWorkingLabel ? actions.companionWorkingLabel : presentation.title,
+    actions.companion && isStreaming && companionWorkingLabel ? companionWorkingLabel : presentation.title,
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
@@ -5570,6 +5792,9 @@ const WorkLineRow = memo(function WorkLineRow({
         <>
           <ToolRowStatusIcon hasError={line.hasError === true} status={line.status} />
           <Text numberOfLines={1} style={[styles.toolName, styles.toolNameFlex]}>{label}</Text>
+          {line.repeatCount && line.repeatCount > 1 ? (
+            <Text style={styles.toolInputActionText}>×{line.repeatCount}</Text>
+          ) : null}
         </>
       ) : (
         <>
@@ -5620,6 +5845,7 @@ export const WorkToolActivityRow = memo(function WorkToolActivityRow({
       actions={actions}
       contentLayout={contentLayout}
       onOpenInput={onOpenInput}
+      repeatCount={activity.repeatCount}
       row={row}
       rowKey={activity.key}
       tool={tool}
@@ -6155,7 +6381,9 @@ function MobileAutoResumeActionRow({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useRecyclingState(false);
   const presentation = getMobileAutoResumePresentation(data, inFlight);
-  const { canExpand, hasProgress, info, state, summary } = presentation;
+  const { canExpand, hasProgress, info, state } = presentation;
+  const reconnectStalled = data?.reason === 'codex_reconnect_stalled' && !info.groupSwitchPending;
+  const summary = reconnectStalled ? t('session.tail.codexReconnectStalled') : presentation.summary;
 
   if (state === 'separator') {
     const label = t('message.systemCard.autoResume.separator');
@@ -6190,7 +6418,7 @@ function MobileAutoResumeActionRow({
     ? t('message.systemCard.autoResume.usageReset')
     : state === 'live'
     ? hasProgress
-      ? t('message.systemCard.autoResume.pendingWithProgress', {
+      ? t(reconnectStalled ? 'message.systemCard.autoResume.continuingWithProgress' : 'message.systemCard.autoResume.pendingWithProgress', {
           attempt: info.attempt,
           total: info.maxAttempts,
         })
@@ -6388,6 +6616,7 @@ function MarkdownBodyBase({
   codeCopyEnabled = true,
   boundTextRuns = false,
   publicMediaOnly = false,
+  groupExternalLinks,
   markdownImageCacheKey,
   layout,
   onOpenPayload,
@@ -6403,6 +6632,8 @@ function MarkdownBodyBase({
   renderRichAnswers?: boolean;
   /** Shared room bodies cannot resolve task-local media from model-authored paths. */
   publicMediaOnly?: boolean;
+  /** Full group bodies keep the same link labels in reading and image-share selection. */
+  groupExternalLinks?: 'interactive' | 'static';
   /** Persisted row ids may replace stream ids; clientId stays stable across that handoff. */
   richStateKey?: string;
   /** 普通任务的超长展开正文可禁用 UITextView，伙伴改用有界文本分组。 */
@@ -6463,6 +6694,8 @@ function MarkdownBodyBase({
     : styles.messageText, [contentWidth, pinSettledWidth, styles.messageText]);
   const markdownParseRef = useRef<MobileMarkdownParseResult | null>(null);
   const markdownParse = useMemo(() => {
+    const cached = cachedMobileMarkdownDocument(text);
+    if (cached) return { result: cached, durationMs: 0, cached: true };
     const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
@@ -6473,16 +6706,24 @@ function MarkdownBodyBase({
     return {
       result,
       durationMs: Math.max(0, finishedAt - startedAt),
+      cached: false,
     };
   }, [text]);
   useLayoutEffect(() => {
     markdownParseRef.current = markdownParse.result;
-    if (__DEV__ || mobileDebugEnabled()) recordMobileMarkdownParse(markdownParse.result, markdownParse.durationMs);
-    if (mobileDebugEnabled()) mobileDebugLog('debug', 'performance', 'markdown parsed', {
+    if (__DEV__ || mobileDebugEnabled()) {
+      if (markdownParse.cached) recordMobileMarkdownCacheHit();
+      else recordMobileMarkdownParse(markdownParse.result, markdownParse.durationMs);
+    }
+    if (mobileDebugEnabled() && !markdownParse.cached) mobileDebugLog('debug', 'performance', 'markdown parsed', {
       durationMs: markdownParse.durationMs, incremental: markdownParse.result.incremental,
       reusedBlockCount: markdownParse.result.reusedBlockCount, parsedSourceUtf16Length: markdownParse.result.parsedSourceUtf16Length,
     });
   }, [markdownParse]);
+  // Streaming text changes every flush; only a settled body is worth keeping for later mounts.
+  useEffect(() => {
+    if (!streaming && !markdownParse.cached) rememberMobileMarkdownDocument(text, markdownParse.result);
+  }, [markdownParse, streaming, text]);
   const blocks = markdownParse.result.blocks;
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
@@ -6593,6 +6834,7 @@ function MarkdownBodyBase({
     ) =>
       inlines.map((inline, index) => renderInline(inline, index, styles, {
         baseStyle,
+        groupExternalLinks,
         keyPrefix,
         onOpenImage: openMarkdownImage,
         renderManagedImage,
@@ -6605,7 +6847,7 @@ function MarkdownBodyBase({
     ),
     // renderInline also reads translated fallback labels. Invalidate completed
     // memoized text blocks when useTranslation refreshes its bound translator.
-    [onOpenSessionLink, openMarkdownImage, openMarkdownMedia, renderManagedImage, sessionLinkTitles, streaming, styles, t],
+    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, renderManagedImage, sessionLinkTitles, streaming, styles, t],
   );
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
@@ -6756,6 +6998,19 @@ function MarkdownBodyBase({
         </View>
       );
     }
+    if (block.type === 'carousel') {
+      return (
+        <View key={block.key} style={styles.markdownCodeFrame}>
+          <View style={styles.markdownBody}>
+            {block.slides.flatMap((slide, slideIndex) =>
+              slide.map((child) =>
+                renderSingleBlock({ ...child, key: `${block.key}:${slideIndex}:${child.key}` }),
+              ),
+            )}
+          </View>
+        </View>
+      );
+    }
     if (block.type === 'heading') {
       const headingStyle = [
         styles.markdownHeading,
@@ -6819,6 +7074,7 @@ function MarkdownBodyBase({
         rows: block.rows,
         availableWidth: layout.markdownTableAvailableWidth,
         minWidth: layout.markdownTableCellMinWidth,
+        linkText: groupExternalLinks ? groupExternalLinkText : undefined,
       });
       return (
         <View key={block.key} style={styles.markdownTableScroll}>
@@ -7078,6 +7334,7 @@ function renderInline(
   index: number,
   styles: ReturnType<typeof makeStyles>,
   ctx: {
+    groupExternalLinks?: 'interactive' | 'static';
     /** text_run 合并树里,每个 span 都要自带块级基础样式(扁平两级 flatten 不做深层继承)。 */
     baseStyle?: StyleProp<TextStyle>;
     /** text_run 合并树里多个块共父,key 需要块级前缀防冲突。 */
@@ -7198,6 +7455,16 @@ function renderInline(
       const openExternalUrl = () => {
         void Linking.openURL(inline.url).catch(() => undefined);
       };
+      if (ctx.groupExternalLinks && /^https?:\/\//i.test(inline.url)) {
+        const display = groupExternalLinkDisplay(inline);
+        const onPress = ctx.groupExternalLinks === 'interactive' ? openExternalUrl : undefined;
+        return (
+          <SpanText key={spanKey(`link:${index}:${inline.url}`)} onPress={onPress}
+            style={clickableInlineStyle(styles, onPress, ctx.baseStyle, display.github ? styles.sessionLinkChipText : undefined)}>
+            {display.text}
+          </SpanText>
+        );
+      }
       return (
         <MailLinkSpan
           key={spanKey(`link:${index}:${inline.url}`)}
@@ -7396,10 +7663,15 @@ export function AttachmentStrip({
           兜底命中时替换成 file:// 直接渲染(payload 同源替换,点开查看器同图)。 */}
       {imageAttachments.map((item, index) => (
         <MediaPreview
-          key={`${item.kind}:${item.uri ?? item.name}:${index}:${imageReloadKeys?.[index] ?? 0}`}
+          key={`${item.kind}:${item.cacheKey ?? item.uri ?? item.name}:${index}:${imageReloadKeys?.[index] ?? 0}`}
           label={item.name}
           layout={layout}
-          media={{ kind: 'image', url: item.uri ?? '', previewable: item.previewable }}
+          media={{
+            kind: 'image',
+            url: item.uri ?? '',
+            previewable: item.previewable,
+            ...(item.cacheKey ? { cacheKey: item.cacheKey } : {}),
+          }}
           localPreview={clientId ? getImagePreview?.(clientId, index, item.name, undefined, item.sha256, item.uri) : undefined}
           onOpen={onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
           onResolveRemoteMedia={onResolveRemoteMedia}
@@ -7411,10 +7683,7 @@ export function AttachmentStrip({
       {fileAttachments.length > 0 ? (
         <View style={[
           styles.attachmentFileColumn,
-          {
-            gap: layout.attachmentGap,
-            maxWidth: layout.fileChipMaxWidth,
-          },
+          { gap: layout.attachmentGap, maxWidth: layout.markdownTableAvailableWidth },
           align === 'right' && styles.attachmentFileColumnRight,
         ]}>
           {fileAttachments.map((item, index) => (
@@ -7424,6 +7693,11 @@ export function AttachmentStrip({
               name={item.name}
               onOpen={onOpenFile ? () => onOpenFile(index) : onOpen ? () => onOpen(buildAttachmentPayload(item)) : undefined}
               path={item.path}
+              audioSource={item.path || item.uri}
+              audioAlign={align}
+              mimeType={item.mimeType}
+              onOpenAudioPayload={onOpenFile ? undefined : onOpen}
+              onResolveRemoteMedia={onResolveRemoteMedia}
             />
           ))}
         </View>
@@ -7432,13 +7706,7 @@ export function AttachmentStrip({
   );
 }
 
-/**
- * ToolMediaBlock — tool 产出媒体的独立视觉消息(对齐桌面 'tool_media' RenderItem):
- * agent 出的图 / 视频(lizi_art、飞书拉图等)跳出 tool_group 折叠卡,紧跟其后作为
- * 独立块渲染,用户不展开工具行也能一眼看到。图片走 attachment 变体(原始宽高比
- * contain 进 max 框,xdt-image:// 经取件队列懒取缩略图);视频共用正文的原生预览，
- * 音频保留卡片。媒体按 url 去重(与 shared 发射判定同一口径)。
- */
+// Keep tool output visible even when its tool steps are collapsed.
 function ToolMediaBlock({
   item,
   actions,
@@ -7455,6 +7723,7 @@ function ToolMediaBlock({
     [item.tools],
   );
   const openPayload = actions.onOpenPayload;
+  const insetAudio = !!(actions.companion && actions.companionAvatar);
   const files = [...new Map(item.tools.flatMap((tool) => tool.files ?? []).map((file) => [file.url, file])).values()];
   const cards = [...new Map(item.tools.flatMap((tool) => (tool.cardIds ?? []).map((callId) => ({ callId, sessionId: tool.source.sessionId }))).map((card) => [card.callId, card])).values()];
   if (media.length === 0 && files.length === 0 && cards.length === 0) return null;
@@ -7468,7 +7737,8 @@ function ToolMediaBlock({
         excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
       {files.map((file) => (
         <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
-        onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined} />
+        onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined}
+        insetAudio={insetAudio} onOpenAudioPayload={openPayload} onResolveRemoteMedia={actions.onResolveRemoteMedia} />
       ))}
       {media.map((entry, index) => (
         <MediaPreview
@@ -7479,6 +7749,7 @@ function ToolMediaBlock({
           onOpen={openPayload
             ? () => openPayload(buildMediaPayload(entry, entry.title || mediaLabel(entry)))
             : undefined}
+          insetAudio={insetAudio} onOpenAudioPayload={openPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'}
         />
@@ -7521,6 +7792,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions }: {
         return (
             <MediaPreview key={block.id} label={mediaLabel(media)} layout={layout} media={media}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(media, mediaLabel(media))) : undefined}
+          onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia} variant={kind === 'image' ? 'attachment' : 'card'} />
           );
       }
@@ -7548,13 +7820,10 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions }: {
 }
 
 /**
- * 附件图原图尺寸的模块级缓存(键 = 源 media.url,跨 presign 刷新稳定)。
+ * 附件图原图尺寸的模块级缓存(键 = media.cacheKey ?? 源 media.url,跨 presign 刷新稳定)。
  * FlatList 虚拟化反复 unmount/remount MediaPreview,组件态存不住尺寸;
  * 到达上限只逐出最旧记录；清空整表会让已打开的图片再次经历占位尺寸 → 实际尺寸。
  */
-const attachmentIntrinsicSizeCache = new Map<string, AttachmentImageIntrinsicSize>();
-const ATTACHMENT_INTRINSIC_CACHE_MAX = 500;
-
 function rememberAttachmentIntrinsicSize(size: AttachmentImageIntrinsicSize, ...uris: string[]) {
   for (const uri of uris) {
     attachmentIntrinsicSizeCache.delete(uri);
@@ -7608,7 +7877,7 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
  * 图片:可直接预览的(http/data:)直接渲染缩略图;桌面端媒体(xdt-image://)mount 时
  * 经取件队列懒取件后渲染缩略图(取件中为同尺寸静默占位帧,失败回落占位卡片文案但
  * 保持同尺寸帧避免列表 reflow)。点击一律走 onOpen 打开 payload 查看器看原图。
- * 视频与正文组件共用原生首帧预览；audio 与不可预览图片保留占位卡片。
+ * 视频与正文组件共用原生首帧预览，音频使用按需取件的附件卡。
  *
  * variant(对齐桌面版 ChatImageView 的两档):
  *   - 'card'      :工具产出媒体,固定小帧 cover 裁切;
@@ -7620,6 +7889,8 @@ function MediaPreview({
   media,
   label,
   onOpen,
+  onOpenAudioPayload,
+  insetAudio,
   onResolveRemoteMedia,
   onImageError,
   variant = 'card',
@@ -7631,6 +7902,8 @@ function MediaPreview({
   media: NormalizedToolMedia;
   label: string;
   onOpen?: () => void;
+  onOpenAudioPayload?: (payload: MessagePayload) => void;
+  insetAudio?: boolean;
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
   onImageError?: () => void;
   variant?: 'card' | 'attachment';
@@ -7640,7 +7913,8 @@ function MediaPreview({
 }) {
   const styles = useThemedStyles(makeStyles);
   const visible = useContext(MessageHeavyContentVisibilityContext);
-  const preview = summarizeMessagePayloadPreview(buildMediaPayload(media, label));
+  const mediaPayload = buildMediaPayload(media, label);
+  const preview = summarizeMessagePayloadPreview(mediaPayload);
   const durableUri = media.kind === 'image' && variant === 'attachment'
     ? getSentAttachmentThumbUri(localPreview?.sourceRef ?? media.url)
     : null;
@@ -7651,12 +7925,15 @@ function MediaPreview({
   const autoResolve = !localUri && shouldAutoResolveMediaThumbnail(media, !!onResolveRemoteMedia);
   const [resolveState, setResolveState] = usePreviewState<MediaThumbnailResolveState>({ status: 'idle' });
   const resolvedSourceRef = useRef<string | null>(null);
+  const intrinsicSizeKey = media.cacheKey ?? media.url;
   // attachment 变体的原图尺寸。初值走模块级缓存:FlatList 虚拟化会反复
   // unmount/remount 本组件,不缓存的话每次划回都重新 getSize、重演一次
   // 占位帧 → 真图尺寸的切换(规则 7 的跳变)。
   const [intrinsicSize, setIntrinsicSize] = usePreviewState<AttachmentImageIntrinsicSize | null>(
-    () => attachmentIntrinsicSizeCache.get(localPreview?.uri ?? media.url)
-      ?? attachmentIntrinsicSizeCache.get(localCandidate ?? media.url) ?? null,
+    () => attachmentIntrinsicSizeCache.get(localPreview?.uri ?? intrinsicSizeKey)
+      ?? attachmentIntrinsicSizeCache.get(localCandidate ?? intrinsicSizeKey)
+      ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
+      ?? null,
   );
   // Image 加载失败(典型:presign 过期)只强制重取一次,防 onError↔重取死循环。
   const imageRetryUsedRef = useRef(false);
@@ -7728,9 +8005,28 @@ function MediaPreview({
     }) => {
     if (!thumbUri || measuredThumbUri.current === thumbUri || !(width > 0 && height > 0)) return;
     measuredThumbUri.current = thumbUri;
-    rememberAttachmentIntrinsicSize({ width, height }, media.url);
+    rememberAttachmentIntrinsicSize({ width, height }, intrinsicSizeKey);
     setIntrinsicSize({ width, height });
-  }, [media.url, setIntrinsicSize, thumbUri]);
+  }, [intrinsicSizeKey, setIntrinsicSize, thumbUri]);
+
+  if (media.kind === 'audio') {
+    const card = (
+      <AudioAttachmentCard
+        key={media.url}
+        title={preview.title}
+        needsFetch={!isDirectPreviewableMediaUrl(media.url)}
+        availableWidth={layout.markdownTableAvailableWidth}
+        presentationOnly={presentationOnly}
+        prepare={onResolveRemoteMedia && onOpenAudioPayload
+          ? (signal, forceRefresh) => resolveAttachmentPreviewSource(mediaPayload, onResolveRemoteMedia, signal, forceRefresh)
+          : undefined}
+        onOpen={onOpenAudioPayload
+          ? (onAudioPhaseChange, preparedAudioSource) => onOpenAudioPayload({ ...mediaPayload, onAudioPhaseChange, preparedAudioSource })
+          : onOpen}
+      />
+    );
+    return insetAudio ? <View style={[styles.companionAvatarInset, styles.audioReplyInset]}>{card}</View> : card;
+  }
 
   if (media.kind === 'video' && !presentationOnly) {
     return (
@@ -7780,8 +8076,8 @@ function MediaPreview({
           <MessageLoadingImage
             // 尺寸未知时先 contain 进最大框，解码后收敛到真实比例。
             contentFit="contain"
-            recyclingKey={thumbUri}
-            source={{ uri: thumbUri }}
+            recyclingKey={media.cacheKey ?? thumbUri}
+            source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}
             onLoad={handleImageLoad}
             onError={handleImageError}
             style={[styles.attachmentImage, displaySize]}
@@ -7811,8 +8107,8 @@ function MediaPreview({
         {uri ? (
           <MessageLoadingImage
             contentFit="cover"
-            recyclingKey={uri}
-            source={{ uri }}
+            recyclingKey={media.cacheKey ?? uri}
+            source={media.cacheKey ? { uri, cacheKey: media.cacheKey } : { uri }}
             onError={handleImageError}
             style={[styles.imagePreview, frameSize]}
           />
@@ -7885,17 +8181,53 @@ function FileChip({
   name,
   onOpen,
   path,
+  audioSource = path,
+  audioAlign,
+  mimeType,
+  onOpenAudioPayload,
+  insetAudio,
+  onResolveRemoteMedia,
   presentationOnly = false,
 }: {
   layout: MessageContentLayout;
   name: string;
   onOpen?: () => void;
   path?: string;
+  audioSource?: string;
+  audioAlign?: 'left' | 'right';
+  mimeType?: string;
+  onOpenAudioPayload?: (payload: MessagePayload) => void;
+  insetAudio?: boolean;
+  onResolveRemoteMedia?: ResolveRemoteMediaFn;
   presentationOnly?: boolean;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const preview = summarizeMessagePayloadPreview(buildFilePayload(name, path ?? ''));
+  if (audioSource && (attachmentPreviewKind(name, mimeType) === 'audio'
+    || attachmentPreviewKind(previewSourceName(audioSource, '')) === 'audio')) {
+    const direct = isDirectPreviewableMediaUrl(audioSource);
+    const audioPayload = onOpenAudioPayload
+      ? buildMediaPayload({ kind: 'audio', url: audioSource, mimeType, previewable: direct }, name)
+      : undefined;
+    const card = (
+      <AudioAttachmentCard
+        key={audioSource}
+        title={name}
+        needsFetch={!direct}
+        availableWidth={layout.markdownTableAvailableWidth}
+        align={audioAlign}
+        presentationOnly={presentationOnly}
+        prepare={audioPayload && onResolveRemoteMedia
+          ? (signal, forceRefresh) => resolveAttachmentPreviewSource(audioPayload, onResolveRemoteMedia, signal, forceRefresh)
+          : undefined}
+        onOpen={audioPayload && onOpenAudioPayload
+          ? (onAudioPhaseChange, preparedAudioSource) => onOpenAudioPayload({ ...audioPayload, onAudioPhaseChange, preparedAudioSource })
+          : onOpen}
+      />
+    );
+    return insetAudio ? <View style={[styles.companionAvatarInset, styles.audioReplyInset]}>{card}</View> : card;
+  }
   return (
     <MessageContentOpenButton
       presentationOnly={presentationOnly}
@@ -8010,50 +8342,6 @@ function ToolResultPreview({
         <Text style={styles.toolResultHint}>{preview.actionLabel}</Text>
       ) : null}
     </MessageContentOpenButton>
-  );
-}
-
-function MessageContentOpenButton({
-  accessibilityLabel,
-  children,
-  disabled = false,
-  presentationOnly = false,
-  onPress,
-  style,
-  testID,
-}: {
-  accessibilityLabel: string;
-  children: ReactNode;
-  disabled?: boolean;
-  presentationOnly?: boolean;
-  onPress?: () => void;
-  style?: StyleProp<ViewStyle>;
-  testID?: string;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const interactionDisabled = disabled || !onPress;
-  const onLongPress = useContext(MessageContentLongPressContext);
-  if (presentationOnly) return (
-      <View style={style} testID={testID}>{children}</View>
-    );
-  return (
-    <Pressable
-      accessibilityLabel={accessibilityLabel}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: interactionDisabled }}
-      disabled={interactionDisabled}
-      onPress={interactionDisabled ? undefined : onPress}
-      onLongPress={interactionDisabled ? undefined : onLongPress}
-      delayLongPress={350}
-      style={({ pressed }) => [
-        style,
-        pressed && styles.pressed,
-        interactionDisabled && styles.disabled,
-      ]}
-      testID={testID}
-    >
-      {children}
-    </Pressable>
   );
 }
 
@@ -8208,9 +8496,11 @@ export function MessagePayloadModal({
   // mermaid 走沉浸式全屏查看器:图表铺满整个 Modal(标题与源码区都不渲染,
   // 图表最大化优先),仅右上角浮动「复制源码 / 关闭」;源码用复制按钮获取。
   const immersiveMermaid = payload?.kind === 'mermaid';
+  const audio = payload?.kind === 'media' && payload.media.kind === 'audio';
+  const directAudio = audio && isDirectPreviewableMediaUrl(payload.media.url);
   if (
     payload &&
-    onResolveRemoteMedia &&
+    (onResolveRemoteMedia || directAudio) &&
     ((payload.kind === "file" && payload.sourcePath) ||
       (payload.kind === "media" && !isLightboxMediaKind(payload.media.kind)))
   ) {
@@ -8218,9 +8508,12 @@ export function MessagePayloadModal({
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
         name={payload.title}
-        mediaKind={payload.kind === 'media' && payload.media.kind === 'audio' ? 'audio' : undefined}
+        mediaKind={audio ? 'audio' : undefined}
         onClose={onClose}
-        resolve={(signal) => resolveAttachmentPreviewSource(payload, onResolveRemoteMedia, signal)}
+        onAudioPhaseChange={payload.onAudioPhaseChange}
+        resolve={(signal, forceRefresh) => payload.preparedAudioSource && !forceRefresh
+          ? Promise.resolve(payload.preparedAudioSource)
+          : resolveAttachmentPreviewSource(payload, onResolveRemoteMedia, signal, forceRefresh)}
       />
     );
   }
@@ -8488,7 +8781,6 @@ function MessagePayloadBody({
   if (payload.kind === 'media') {
     const resolved = remoteState.status === 'ready' ? remoteState.media : null;
     const displayUrl = resolved?.url ?? payload.media.url;
-    // 聊天里的图片 / 视频已分流到 ImageLightbox 全屏查看器,本查看器主要承载音频与其它媒体。
     const playerKind = payload.media.kind === 'video' || payload.media.kind === 'audio' ? payload.media.kind : null;
     const canInlinePlayer = playerKind !== null
       && isDirectPreviewableMediaUrl(displayUrl)
@@ -9620,23 +9912,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sourceLabelStackUser: {
     alignItems: 'flex-end',
   },
-  modelMismatchRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 4,
-    maxWidth: '86%',
-  },
   failedSamplingAttemptText: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
     fontWeight: fontWeight.regular,
-  },
-  modelMismatchText: {
-    color: colors.textTertiary,
-    flexShrink: 1,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
   },
   collapseMeasureWrap: {
     // left/right 与 `bubble` 基础样式的水平 padding(spacing.md)绑定——
@@ -10085,6 +10365,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   // tool 产出媒体独立块:agent 侧左对齐,逐个竖排(图片 attachment 帧自带圆角)。
   toolMediaBlock: { alignItems: 'flex-start', maxWidth: '100%' },
+  audioReplyInset: { alignSelf: 'stretch' },
   pluginResultCard: {
     alignSelf: 'stretch',
     gap: spacing.sm,
@@ -10681,12 +10962,24 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   );
   const nativeProps = { ...props, androidTableSelection: false };
   const renderMedia = (node: RichNode, visible: boolean) => withVisibility(<RichAnswerMedia node={node} body={nativeProps} />, visible);
+  // The annotation canvas loads its image with the same rules as answer images: task
+  // files and managed media are fetched from the computer like any answer image.
+  const resolveRemoteMedia = useContext(MarkdownRemoteMediaContext);
+  const loadImage = useCallback(async (url: string, signal: AbortSignal) => {
+    if (!resolveRemoteMedia) throw new Error('remote media unavailable');
+    return (await resolveRemoteMedia({ kind: 'image', url, previewable: true }, { signal })).url;
+  }, [resolveRemoteMedia]);
+  const resolveImageUrl = (raw: string): string | null => {
+    if (nativeProps.publicMediaOnly && !/^https?:\/\//i.test(raw)) return null;
+    return /^(?:https?|cindy-media):\/\//.test(raw) ? raw
+      : mobileMarkdownManagedImagePreviewUrl(raw, origin?.workdir, nativeProps.markdownImageCacheKey, origin?.remoteHostId, origin?.sessionId);
+  };
   const parts = useMemo(() => (props.renderRichAnswers ? splitRichAnswer(props.text) : []), [props.text, props.renderRichAnswers]);
   if (!parts.some((part) => part.kind === 'rich')) return <MarkdownBodyBase {...props} />;
   return (
     <View style={{ gap: spacing.lg }}>{parts.map((part) => part.kind === 'rich'
     ? (
-          <RichAnswer renderMedia={renderMedia} key={part.key} source={part.source} complete={part.complete || !props.streaming}
+          <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
@@ -10734,7 +11027,8 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
       typeof visual.height === 'number' ? visual.height : naturalFrameHeight));
   const layout = { ...body.layout, imagePreviewWidth: imageWidth,
     imagePreviewHeight: imageHeight,
-    mediaPreviewWidth: Math.min(body.layout.mediaPreviewWidth, width) };
+    mediaPreviewWidth: Math.min(body.layout.mediaPreviewWidth, width),
+    markdownTableAvailableWidth: Math.min(body.layout.markdownTableAvailableWidth, width) };
   return (
     <View style={{ minWidth: 0 }} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
     {width > 0 && node.kind === 'video' ? (
@@ -10744,7 +11038,8 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
       ) : width > 0 ? (
         <MediaPreview key={previewKey} layout={layout} media={media} label={label} onResolveRemoteMedia={resolver}
       usePreviewState={useState}
-      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined} />
+      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined}
+      onOpenAudioPayload={body.onOpenPayload} />
       ) : null}
   </View>
   );

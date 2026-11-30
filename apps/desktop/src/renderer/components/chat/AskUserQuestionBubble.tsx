@@ -32,6 +32,8 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { makerChatStore, type AskUserQuestionItem, type ChatMessage } from '@/lib/makerChatStore';
+import { ChatImageView } from './ChatImageView';
+import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 
 /** Project Desktop ChatMessages into lightweight context descriptors for source-jump resolution. */
 export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): AskQuestionContextMessage[] {
@@ -136,6 +138,7 @@ export function AskUserQuestionBubble({
   if (status !== 'answered' && status !== 'expired') return null;
   if (classification.items.length === 0) return null;
 
+  const answerImages = status === 'answered' ? (message.askUserImages ?? []) : [];
   const allowFollowUp =
     !readOnly &&
     classification.canFollowUp &&
@@ -215,6 +218,11 @@ export function AskUserQuestionBubble({
   };
 
   const showSourceLink = Boolean(sourceContextTarget && sourceContextTarget.kind === 'image' && onJumpToMessage);
+
+  const answerImageSrcs = answerImages.map((img) =>
+    'url' in img ? img.url : `data:${img.mimeType};base64,${img.base64}`,
+  );
+  const answerImageRepeats = repeatIndexes(answerImageSrcs);
 
   return (
     <div
@@ -298,11 +306,13 @@ export function AskUserQuestionBubble({
 
       {classification.items.map((item, index) => {
         const options = askQuestionOptions(item.question);
+        const showImages = answerImages.length > 0 && index === classification.items.length - 1;
+        const effectiveStatus = showImages && item.status !== 'withdrawn' ? 'answered' : item.status;
         return (
           <div
             key={`${item.key}:${index}`}
             data-testid={`ask-user-history-item-${index}`}
-            data-question-status={item.status}
+            data-question-status={effectiveStatus}
             className={cn(
               'flex min-w-0 flex-col gap-2',
               index > 0 && 'border-t border-[var(--border-default)] pt-2',
@@ -323,41 +333,66 @@ export function AskUserQuestionBubble({
               <span
                 className={cn(
                   'mt-px w-[14px] shrink-0 select-none text-12 font-medium leading-[1.4]',
-                  item.status === 'answered' ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                  effectiveStatus === 'answered' ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
                 )}
               >
-                {item.status === 'answered' ? '✓' : '–'}
+                {effectiveStatus === 'answered' ? '✓' : '–'}
               </span>
-              {item.status === 'withdrawn' ? (
+              {effectiveStatus === 'withdrawn' ? (
                 <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                   {classification.withdrawalReason
                     ? `${t('chat.askUserQuestion.withdrawn')} · ${classification.withdrawalReason}`
                     : t('chat.askUserQuestion.withdrawn')}
                 </span>
-              ) : item.status === 'unanswered' ? (
+              ) : effectiveStatus === 'unanswered' ? (
                 <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                   {t('chat.askUserQuestion.unanswered')}
                 </span>
-              ) : item.status === 'skipped' ? (
+              ) : effectiveStatus === 'skipped' ? (
                 <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-medium italic leading-[1.45] text-[var(--text-tertiary)] [overflow-wrap:anywhere]">
                   {t('chat.askUserQuestion.skippedAnswer')}
                 </span>
               ) : (
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  {item.answerItems.map((ans, ansIndex) => (
-                    <span
-                      key={ansIndex}
-                      className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
-                    >
-                      {ans}
-                    </span>
-                  ))}
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                  {item.answerItems.length > 0 && (
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      {item.answerItems.map((ans, ansIndex) => (
+                        <span
+                          key={ansIndex}
+                          className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
+                        >
+                          {ans}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {showImages && (
+                    <div className="flex flex-wrap items-start gap-2" data-testid="ask-user-answer-images">
+                      {answerImages.map((img, imgIdx) => {
+                        const isUrlMode = 'url' in img;
+                        const src = answerImageSrcs[imgIdx]!;
+                        const filename = img.originalName ?? `image-${imgIdx + 1}`;
+                        return (
+                          <ChatImageView
+                            key={`ask-img-${imgIdx}`}
+                            src={src}
+                            filename={filename}
+                            variant="user-attached"
+                            sessionId={sessionId}
+                            annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
+                            annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
+                            galleryOccurrence={structuredImageOccurrence(answerImageRepeats[imgIdx]!)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
             {/* Inline follow-up editor for genuinely unanswered questions */}
-            {followUpOpen && item.status === 'unanswered' && (
+            {followUpOpen && effectiveStatus === 'unanswered' && (
               <div
                 data-testid={`ask-user-followup-editor-${index}`}
                 className="mt-1 flex flex-col gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/40 p-3"

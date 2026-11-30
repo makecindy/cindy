@@ -84,6 +84,7 @@ import { pluginDetailModel } from "./pluginDetailModel";
 import { PluginDirectoryView } from "./PluginDirectoryView";
 import { PluginDetailView } from "./PluginDetailView";
 import { PluginTaskPicker } from "./PluginTaskPicker";
+import { PluginComputerPicker } from "./PluginComputerPicker";
 import { PluginPage } from "./PluginPage";
 import { invokePlugin } from "./pluginClient";
 import { sortPluginItems } from "./pluginListOrder";
@@ -118,11 +119,17 @@ function PluginDirectory() {
     [devices.devices],
   );
   const list = useRemoteResourceList("plugins", targets);
-  const listFailed = Boolean(
-    devices.error || (targets.length > 0 && list.error),
-  );
-  const directoryLoading = Boolean(devices.loading || list.loading);
   const [deviceId, setDeviceId] = useState("");
+  const selectedComputer = targets.find((host) => host.deviceId === deviceId);
+  const selectedListError = deviceId ? list.errorForDevice(deviceId) : list.error;
+  const listFailed = Boolean(
+    devices.error || (targets.length > 0 && selectedListError),
+  );
+  const oldComputer = !!selectedComputer && /(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED/.test(selectedListError ?? "")
+    && (selectedListError ?? "").includes("channel 'maker:remote-resources:list' not allowed remotely");
+  const partialListFailure = !deviceId && targets.some(host => !!list.errorForDevice(host.deviceId))
+    && targets.some(host => !list.errorForDevice(host.deviceId));
+  const directoryLoading = Boolean(devices.loading || list.loading);
   const [query, setQuery] = useState("");
   const [settingsNotice, setSettingsNotice] = useState("");
   const transientScope = useRef("");
@@ -346,6 +353,10 @@ function PluginDirectory() {
     ),
     recent,
   );
+  const listFailureMessage = oldComputer
+    ? t("plugins.updateComputer", { device: selectedComputer.deviceName })
+    : t(partialListFailure ? "plugins.partialListUnavailable"
+      : items.length ? "plugins.listUnavailable" : "plugins.listLoadFailed");
   const refreshDirectory = async () => {
     devices.refresh();
     await management.controller?.reconcile();
@@ -490,25 +501,20 @@ function PluginDirectory() {
     }
     setDeviceId(id);
   };
-  const selectDevice = () => {
-    const generation = detailGeneration.current;
-    const select = (id: string) => {
-      if (
-        generation !== detailGeneration.current ||
-        !liveSelection.current.focused ||
-        !isMobileAuthOwnerCurrent(recentOwner)
-      )
-        return;
-      selectDirectoryDevice(id);
-    };
-    Alert.alert(t("plugins.computer"), undefined, [
-      { text: t("plugins.allComputers"), onPress: () => select("") },
-      ...targets.map((host) => ({
-        text: host.deviceName,
-        onPress: () => select(host.deviceId),
-      })),
-      { text: t("plugins.cancel"), style: "cancel" },
-    ]);
+  // Android only (iOS uses PluginDirectoryView's native menu). Holds the detail generation seen
+  // when the sheet opened; a choice made after the selection changed is ignored.
+  const [devicePicker, setDevicePicker] = useState<number | null>(null);
+  const selectDevice = () => setDevicePicker(detailGeneration.current);
+  const closeDevicePicker = () => setDevicePicker(null);
+  const chooseDevice = (id: string) => {
+    setDevicePicker(null);
+    if (
+      devicePicker !== detailGeneration.current ||
+      !liveSelection.current.focused ||
+      !isMobileAuthOwnerCurrent(recentOwner)
+    )
+      return;
+    selectDirectoryDevice(id);
   };
   const icon = (row: HostedRemoteCollectionItem) => {
     const uri = row.item.display.avatar?.value;
@@ -590,6 +596,8 @@ function PluginDirectory() {
           selectedKey={wide ? selected?.row.key : undefined}
           loading={directoryLoading}
           error={listFailed}
+          errorMessage={listFailureMessage}
+          retryable={!oldComputer}
           isOnline={(row) => list.isOnline(row.host)}
           onRefresh={refreshDirectory}
           onOpen={open}
@@ -677,13 +685,9 @@ function PluginDirectory() {
           {androidListFailed ? (
             <View>
               <Text style={styles.note}>
-                {t(
-                  items.length
-                    ? "plugins.listUnavailable"
-                    : "plugins.listLoadFailed",
-                )}
+                {listFailureMessage}
               </Text>
-              {!items.length && !androidDirectoryLoading ? (
+              {!oldComputer && !items.length && !androidDirectoryLoading ? (
                 <Pressable
                   accessibilityRole="button"
                   style={styles.button}
@@ -700,6 +704,13 @@ function PluginDirectory() {
             </View>
           ) : null}
         </ScrollView>
+        <PluginComputerPicker
+          visible={devicePicker !== null}
+          targets={targets}
+          deviceId={deviceId}
+          onSelect={chooseDevice}
+          onClose={closeDevicePicker}
+        />
       </View>
     );
   const enable = async (enabled: boolean) => {
@@ -917,8 +928,19 @@ function PluginDirectory() {
     const key = JSON.stringify([selected.row.key, auth.accountGeneration, connectionEpoch, state.operationId]);
     if (failedOperationNotice.current === key) return;
     failedOperationNotice.current = key;
-    Alert.alert(t("plugins.notice.title.managementFailed"));
-  }, [management.state?.outcome, management.state?.operationId, selected?.row.key, focused, auth.accountGeneration, connectionEpoch]);
+    const title = t("plugins.notice.title.managementFailed");
+    switch (state.errorCode) {
+      case "GHOST_REINSTALL_CLEANUP_PENDING":
+        Alert.alert(title, t("plugins.reinstallCleanupPending"));
+        break;
+      case "GHOST_REINSTALL_STARTUP_CLEANUP_PENDING":
+        Alert.alert(title, t("plugins.reinstallStartupCleanupPending"));
+        break;
+      default:
+        Alert.alert(title);
+    }
+  }, [management.state?.outcome, management.state?.operationId, management.state?.errorCode,
+    selected?.row.key, focused, auth.accountGeneration, connectionEpoch, t]);
   const newTask = () => {
     if (!selected || !model || busy || !online || !detail || !enabled) return;
     if (!model.canUseTasks) return;

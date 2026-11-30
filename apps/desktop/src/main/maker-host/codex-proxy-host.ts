@@ -57,6 +57,7 @@ import {
   recoverOversizedMessage,
   createActiveStripTransform,
   createEncryptedContentRecoveryRule,
+  createMissingReasoningItemRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
@@ -263,6 +264,27 @@ function isFullCodexWebSocketReplay(body: unknown): boolean {
   return isPlainObject(body) && !Object.prototype.hasOwnProperty.call(body, 'previous_response_id');
 }
 
+/**
+ * Drop cross-provider `reasoning` items that lack OpenAI's verifiable `encrypted_content`
+ * on self-contained `CODEX_OAUTH_UPSTREAM` WebSocket replays (no `previous_response_id`).
+ *
+ * Native OpenAI subscription threads attach non-empty `encrypted_content` to every
+ * reasoning item. When a thread forked from another provider (e.g. `cindy_gateway` / GLM)
+ * replays summary-only reasoning items (`encrypted_content: null`) over WebSocket, the
+ * initial full replay succeeds and is persisted, then Rustponses rejects the very next
+ * incremental continuation (`previous_response_id`) with HTTP 400
+ * `unsupported_persisted_item_context` ("unverifiable hidden reasoning state").
+ */
+function stripUnverifiableWebSocketReasoning(body: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(body) || body.previous_response_id || !Array.isArray(body.input)) return null;
+  const input = body.input.filter((item) => !(
+    isPlainObject(item)
+    && item.type === 'reasoning'
+    && (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0)
+  ));
+  return input.length === body.input.length ? null : { ...body, input };
+}
+
 export function shouldCompactCodexWebSocketFrame(message: Buffer, limitBytes = CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES): boolean {
   if (message.length <= limitBytes) return false;
   try {
@@ -456,6 +478,24 @@ function subscribeCodexUpstreamCapacity(
     current.delete(listener);
     if (current.size === 0) upstreamCapacityListenersBySession.delete(sessionId);
   };
+}
+
+const CODEX_USAGE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
+
+function observeInboundWebSocketUsage(
+  headers: Readonly<Record<string, string>>,
+  fallbackThreadId: string,
+  message: Buffer,
+): void {
+  if (message.length === 0 || message.length > CODEX_USAGE_WS_INSPECT_MAX_BYTES) return;
+  if (!message.includes('"usage"')) return;
+  if (guardianParentThreadIdFromHeaders(headers)) return;
+  const sessionId = sessionIdFromHeaders(headers);
+  if (!sessionId) return;
+  const parsed = parseJsonObject(message.toString('utf8'));
+  if (!parsed) return;
+  const threadId = fallbackThreadId || selectedThreadIdFromHeaders(headers) || undefined;
+  captureUsagePricing(sessionId, undefined, threadId)(parsed);
 }
 
 function observeInboundWebSocketCapacity(threadId: string, message: Buffer): void {
@@ -657,8 +697,9 @@ let dumpSeq = 0;
 
 const CODEX_RESPONSE_OBSERVER_MAX_BYTES = 2 * 1024 * 1024;
 
+const isSilentEncryptedRetryEnabled = () => readSilentEncryptedRetrySettings().enabled;
 const encryptedContentRecoveryRule = createEncryptedContentRecoveryRule({
-  enabled: () => readSilentEncryptedRetrySettings().enabled,
+  enabled: isSilentEncryptedRetryEnabled,
   onRetry: (threadId, model) => encryptedStripController.markActive(threadId, model),
 });
 const imageGenerationIdRecoveryRule = createImageGenerationIdRecoveryRule({
@@ -695,6 +736,7 @@ const xaiModelInputRecoveryRule = createXaiModelInputRecoveryRule({
 const vllmResponsesCompatibilityRule = createVllmResponsesCompatibilityRule();
 const CODEX_BODY_RECOVERY_RULES = [
   encryptedContentRecoveryRule,
+  createMissingReasoningItemRecoveryRule(isSilentEncryptedRetryEnabled),
   imageGenerationIdRecoveryRule,
   responsesItemIdPrefixRecoveryRule,
   responsesItemIdLengthRecoveryRule,
@@ -724,7 +766,17 @@ function isRepairableToolItemIdError(errorText: string): boolean {
   if (match[1] === 'call' || match[1] === 'msg') return true;
   return ({ fc: 'ctc', fco: 'ctco', ctc: 'fc', ctco: 'fco' } as Record<string, string>)[match[1]!]
     === match[2]!;
-} function armCodexHttpRecovery(args: {
+}
+
+const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_REASON = 'unsupported_persisted_item_context';
+const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
+  /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
+
+function isUnsupportedPersistedItemContextError(errorText: string): boolean {
+  return UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE.test(errorText);
+}
+
+function armCodexHttpRecovery(args: {
   sessionId: string;
   threadId: string;
   message: string;
@@ -740,7 +792,18 @@ function isRepairableToolItemIdError(errorText: string): boolean {
   const rule = CODEX_BODY_RECOVERY_RULES.find(
     (candidate) => candidate.enabled() && candidate.matches(errorText),
   );
-  const reason = rule?.id ?? (isRepairableToolItemIdError(errorText) ? 'tool_item_id' : null);
+  // The OAuth WS upstream may reject item IDs without naming a specific ID, or Rustponses
+  // may refuse `previous_response_id` replay (`unsupported_persisted_item_context`) for
+  // hosted-tool, compaction, or unverifiable reasoning state. Use the existing per-thread
+  // HTTP fallback so Codex switches to stateless HTTP `/responses` without `previous_response_id`;
+  // only a precise HTTP error can authorize body stripping.
+  const reason = isUnsupportedPersistedItemContextError(errorText)
+    ? UNSUPPORTED_PERSISTED_ITEM_CONTEXT_REASON
+    : (rule?.id ?? (
+      /this request does not support user-supplied input item IDs\./i.test(errorText)
+        ? 'responses_input_item_ids_unsupported'
+        : isRepairableToolItemIdError(errorText) ? 'tool_item_id' : null
+    ));
   if (!reason) return null;
 
   const sessionId = args.sessionId.trim();
@@ -3814,7 +3877,7 @@ function createTransformRequestChain(
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
       controller: encryptedStripController,
-      enabled: () => readSilentEncryptedRetrySettings().enabled,
+      enabled: isSilentEncryptedRetryEnabled,
       strip: stripEncryptedContentFromBody,
     }),
     createActiveStripTransform({
@@ -4195,13 +4258,15 @@ async function createCodexProxyHandle(
           upstreamCapacityByThread.delete(wsThreadId);
           const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
           const restricted = restrictSubscriptionRequest(body, context.sessionId ?? guestSessionId, context.providerId ?? guestProviderId ?? 'openai');
-          const next = shortenCodexCallIds(restricted ?? body) ?? restricted;
+          const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
+          const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
           const request = next ? Buffer.from(JSON.stringify(next)) : message;
           const fullReplay = isFullCodexWebSocketReplay(body);
           return fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal);
         },
         (message) => {
           observeInboundWebSocketCapacity(wsThreadId, message);
+          observeInboundWebSocketUsage(ctx.headers, wsThreadId, message);
         },
       );
     },
@@ -4243,12 +4308,33 @@ async function createCodexProxyHandle(
         let model = '';
         try { const body = JSON.parse(ctx.requestBody.toString('utf8')); if (typeof body.model === 'string') model = body.model; } catch { return null; }
         const record = captureGuestRequestUsage(guestSessionId, model);
-        return record ? createUsagePricingObserver(ctx.responseHeaders['content-type'] ?? '', record) : null;
+        return record
+          ? createUsagePricingObserver(
+              ctx.responseHeaders['content-type'] ?? '',
+              record,
+              ctx.responseHeaders['content-encoding'] ?? '',
+            )
+          : null;
       },
       ctx => {
-        const record = pricing.get(ctx.reqId);
-        return record && ctx.status >= 200 && ctx.status < 300
-          ? createUsagePricingObserver(ctx.responseHeaders['content-type'] ?? '', record) : null;
+        if (ctx.status < 200 || ctx.status >= 300) return null;
+        let record = pricing.get(ctx.reqId);
+        if (!record && ctx.method === 'POST') {
+          const reqPath = ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') ?? '';
+          if (reqPath.endsWith('/responses') && !guardianParentThreadIdFromHeaders(ctx.requestHeaders)) {
+            const sessionId = sessionIdFromHeaders(ctx.requestHeaders);
+            if (sessionId) {
+              record = captureUsagePricing(sessionId, undefined, selectedThreadIdFromObserver(ctx) || undefined);
+            }
+          }
+        }
+        return record
+          ? createUsagePricingObserver(
+              ctx.responseHeaders['content-type'] ?? '',
+              record,
+              ctx.responseHeaders['content-encoding'] ?? '',
+            )
+          : null;
       },
       createResponsesCallIdLimitObserver((threadId, model, upstreamBase) =>
         responsesCallIdLengthStripController.markActive(threadId, model, upstreamBase)),

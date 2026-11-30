@@ -20,6 +20,8 @@ import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory
 import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { createLogger } from '../logger';
+import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
+import { isLowPriorityGitScope } from './gitPriority';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
@@ -101,6 +103,16 @@ export interface GitExecOpts {
   signal?: AbortSignal;
   /** Called immediately after the git child is spawned. */
   onSpawn?: (pid: number) => void;
+  /** Output ceiling per stream; see ./gitOutputLimits. Default 16 MiB. */
+  maxBuffer?: number;
+  /**
+   * Run the spawned Git process (and its inherited children, e.g. git-multibox)
+   * at below-normal OS priority. When omitted, inherits the active
+   * `runWithLowPriorityGit` async scope.
+   */
+  lowPriority?: boolean;
+  /** Optional stdin payload written and closed immediately after spawn. */
+  input?: string | Buffer;
 }
 
 /** Check the caller's monotonic budget before starting another repair step. */
@@ -252,7 +264,7 @@ function execDetachedGit(
     stream?.on('data', (chunk: Buffer) => {
       if (done) return;
       size += chunk.length;
-      if (size > (options.maxBuffer ?? 16 * 1024 * 1024)) {
+      if (size > (options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER)) {
         finish(Object.assign(new Error('Git output exceeded maxBuffer'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }));
         return;
       }
@@ -315,8 +327,7 @@ function execFileOnce(
     // POSIX uses spawn through execDetachedGit; execFile does not forward detached.
     const spawnOptions: ExecFileOptions & { detached: boolean } = {
       cwd,
-      // 防止超大输出炸内存。listBranches/listFiles 这类正常情况远低于此。
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: opts?.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
       env: opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined,
       // POSIX 让 git 自成进程组长:超时收口可对**整组**发信号,连
       // git-remote-http/credential helper 后代一起;Windows 的 detached 语义是
@@ -399,7 +410,20 @@ function execFileOnce(
           resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
         },
       );
-      if (child.pid !== undefined) opts?.onSpawn?.(child.pid);
+      if (child.pid !== undefined) {
+        if (opts?.lowPriority ?? isLowPriorityGitScope()) {
+          try {
+            os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+          } catch {
+            // Best-effort: process may have exited already (ESRCH) or OS policy may deny reprioritizing.
+          }
+        }
+        opts?.onSpawn?.(child.pid);
+      }
+      if (opts?.input !== undefined) {
+        child.stdin?.once('error', () => undefined);
+        child.stdin?.end(opts.input);
+      }
     } catch (error) {
       const cause = error instanceof Error ? error : new Error(String(error));
       rejectWithGitError(

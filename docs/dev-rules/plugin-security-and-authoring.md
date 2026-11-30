@@ -398,7 +398,14 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   macOS 以 `disclaim: false` 创建插件 Node 工作进程及宿主代启的 Node 子进程，保留
   宿主的 TCC 责任归属，为插件开放底层系统能力；具体访问仍由系统授权、签名和用途声明
   决定，不自动授予宿主尚未取得的权限。实现见 `nodeRuntimeBroker.ts` 的
-  `createUtilityNodeWorkerProcess`。浏览器沙箱、Host 能力守门和宿主环境变量过滤继续生效。
+  `createUtilityNodeWorkerProcess`。浏览器沙箱与 Host 能力守门继续生效。`node.inheritEnv`
+  省略或 `false` 时保留原有基础环境和代理兼容；显式 `true` 时按整包批准的声明，全量复制
+  执行宿主在进程启动时已有的环境，不增设变量过滤，只覆盖当前插件的 `CINDY_GHOST_ID`。
+  主入口、额外入口、宿主代启子进程和插件执行引擎一致；普通任务终端、定时前置脚本不变。
+  `node:inherit-env` 单列详情与安装权限；普通扩权更新确认、服务端默认下发免确认均复用原流程。
+  不增加分项批准记录、旧声明特殊处理或额外最低版本要求。环境中的凭据也可能交给插件；
+  此模式的 Worker/引擎原始 stderr 沿用现有凭据日志保护，仅留 `[REDACTED]` 标记，
+  不进日志/退出诊断。JSON-RPC 业务返回与子进程 stdio 中继不变，不保证隔离恶意 Node。
 
 ## 3. 权限即授权边界
 
@@ -439,6 +446,13 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
     CLI 仍由已有 Node 工作进程执行，不新增 Host 进程协议或具体命令登记。
   - 插件脱离当前 Agent 调用的自主 Host 能力，必须先在 manifest 以对应顶层字段
     直接声明，通过校验，在插件详情中如实展示，再由 Host 代码强制守门。
+  - **对话组件按钮（2026-11-29）**：用户点击回答里 `call` 按钮时，由运行任务的电脑以该任务
+    身份调用插件工具。只接受当前 Agent 用 `ghost_call` 本就能调用的工具：任务工作目录可见、
+    已批准实例、对模型可见（`audience: 'model'`；只对页面可见的工具不行）。不新增 manifest
+    字段、能力声明或批准记录，存量插件无需重装。每次点击复用交互页面的同一授权路径
+    （`mcp-apps/service.ts` 的 `authorizeCall`），执行复用页面执行器并以 `PluginPageCall.audience`
+    区分可见范围；不借用 Agent 在途 `callId`。SSH 远程任务和共享任务旁观者拒绝。协议见
+    [组件按钮调用插件](protocol-compatibility/plugin-answer-component-call.md)。
 - Agent 调用必须同时满足：`callId` 尚在途、绑定同一插件、绑定本地会话。已交卷、
   他插件、scheduler 脚本、Panel 和后台调用都不得借此绕过自主能力声明。
   对未声明公网目标，Host 必须在每一跳完成代理选择与 DNS/IP 守门后、真正 dispatch
@@ -454,9 +468,12 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   `approvedControlPoints` 记录后才可被任务选用——批准来自安装/更新确认里实际显示过的权限行，
   旧 receipt 缺字段视为未批准但插件照常可用，提前声明 Host 当时不认识的节点不会随 Host 升级
   静默生效，下一次更新会把它作为新增权限复核。随包种子与服务端默认安装视为已批准声明的节点。
-  **伙伴例行任务退役（2026-11-08，存量兼容）**：`will-routine-run` 与 manifest `routineEvents` 照常解析、
-  安装和保留批准记录，但不再触发；`routineEvents` 不再让插件常驻；`routine-request` 管子（`cindy.routines.request`）
-  的 status / publish 照旧校验与限额后返回稳定的空操作（publish 为 `accepted: 0`），不报错。插件与用户无需重装或重新确认。
+  **伙伴例行任务退役（2026-11-08，存量兼容）**：`will-routine-run` 照常解析、安装和保留批准记录，但不再触发。
+  manifest `routineEvents` 与 `routine-request` 管子（`cindy.routines.request`）自 2026-11-23 起改为叫醒用户在自动化
+  「事件」触发里选了该插件的任务（[插件事件触发](../product-rules/plugin-event-triggers.md)）：校验与限额照旧，
+  publish 返回实际入队的自动化数；只读的 `subscriptions` 告诉插件这些自动化选了哪些事件与条件（不含自动化身份和提示词）；
+  只有存在这样的自动化时 `routineEvents` 才让插件的逻辑页保持监听。
+  沿用原有声明与安装批准，插件与用户无需重装或重新确认。
   `will-start-task`（新任务选模型）能回 `route`：只在本机新任务第一条消息发出前、
   用户在模型选择器里选了这个插件发布的模型时询问一次，任务中途和伙伴任务都不问（换模型会让提示缓存失效）。
   Gateway 只保留 route 的 `agentKind` / `model` / `providerId` / `effort` 四个字段；Main 再按当前已连接、
@@ -605,7 +622,15 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   清除只来自显式市场安装／更新成功、历史断开路由的恢复与上述「已安装 + opt-out」修复；
   换源落位前失败的回滚只恢复原有 opt-out 状态。
 - 仍匹配稳定来源的已装插件自动更新，不限 public／organization；更新保持现有启用状态，
-  不弹成功 toast；插件正有调用、派活或 Cindy 工作时跳过，下一轮重试。权限没变多的更新
+  不弹成功 toast；插件正有调用、派活、Cindy 工作、文件/网络/交接/Node 在途请求、打开中的 MCP Apps
+  视图或实时屏幕流，或它的任务执行引擎上有任务回合或回合间后台工作正在运行时跳过
+  （会话建立中、消息准备发送中、回合运行中与回合间后台工作进行中都算忙；任务空闲时保留的引擎进程不算忙，以免更新被无限期推迟；`hasRunningPluginEngineTurn`）。
+  Desktop 运行期后台自动更新统一经闲时更新门禁（`plugin-market/idleUpgradePolicy.ts`）：除冷启动
+  `owner-ready` 仅守单插件与全局任务忙闲外，运行期自动更新须同时满足全局无在跑任务且过静默冷却期、
+  休眠唤醒冷却期已过、单插件近 5 分钟无活跃，常驻／引擎／扩展桥／实时屏幕／订阅／IM 类有状态插件另须
+  系统空闲或锁屏达阈值；不满足时登记到进程内待更新队列（不下载、不计失败退避），进入空闲窗口后仅按
+  已登记条目自动补做落位（不重复全量拉目录），账号切换或用户显式安装／卸载即清空对应条目。
+  最终忙碌与闲时复核紧贴引擎停止，中间不得等待浏览器任务或插件连接；这些等待期间新开始的任务须延后本轮更新。权限没变多的更新
   静默完成；新版本权限变多时（按下载后的真实包判定，策略 `automatic`）放弃本轮、不记失败、
   不退避，同一 release 在当前进程内不再重复下载，旧版本照常可用；市场条目带
   `updateRequiresConsent`，插件页标出「需确认新权限」，用户点更新时再弹确认。Renderer
@@ -812,6 +837,12 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   连接分类、用户名和来源，不返回响应原文。插件设置页只能读取 `hostAvailable`、
   `hostManagedSetup` 布尔与备用 PAT 的 `saved/tail` 状态。该来源
   不允许 `exchange` 或 `setup.requires` 引用。安装确认须说明它能使用本机 GitHub 账号的实际权限。
+- `network.connections[].source: "glab-cli"` 是按声明开放的本机 GitLab CLI 连接来源；仅已批准且身份已确认的实例可用。
+  连接解析与出网注入统一以用户在插件设置页显式添加的同域名连接优先；未单独添加时，Host 从本机 `glab` 配置发现候选 HTTPS
+  域名并经 `glab config get token --host <host>` 校验已登录态，在 `/connections` 中以只读 `source: "glab-cli"` 列出域名
+  （零令牌字节），在 `networkSlot` 中仅向该域名自身的默认端口 HTTPS 请求注入 `Authorization: Bearer` 请求头（逐跳剥除
+  `Authorization` 与声明头），令牌不得进入插件、Renderer、Agent、KV、日志、Node Worker 或跨插件凭证复用。安装/更新确认
+  须单独说明复用本机 `glab` 登录的权限。
 - OAuth 已连接账号复用沿用现有 `source:'oauth'` 服务端点、scope 与注入范围声明，由
   `GhostOauthAccountManager` 管理。只列当前 owner 下已批准、启用的来源，授权/token 端点必须相同，
   注入头形态一致且目标范围不超出原来源，所需 scope 不超出账号授权范围快照（旧账号无快照时
@@ -839,7 +870,12 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   Node Host 通过同一个管理器解析既有引用并注入，来源撤回后拒绝后续请求；不在 Node Host 建立新引用或迁移凭证。
   不新增 manifest 字段、凭证库、授权账本或跨调用批准缓存，手机端建立引用尚未开放。
   来源卸载复用已有 journal：先撤批准并隔离，再清理指向它的账号／已保存凭证引用，最后删除包。
-  消费方锁或 vault 失败保留原 journal 与包，重试／既有启动恢复成功前不能重装；同物理键重装不能继承旧复用。
+  显式卸载在同一 journal 内清理该实例的私有状态。消费方锁、vault 或凭据删除失败会保留日志和包，
+  启动恢复成功前不能重装。此时安装提示 Cindy 会在下次启动时继续清理，清理完成后可重新安装。
+  同物理键重装不能继承旧复用。KV、插件私有文件、交接副本、下载缓存或插件
+  引擎账号清理失败时，卸载照常完成，保留日志供下次启动续跑。重装时，若同一物理实例留有有效的卸载日志且
+  包目录已确认不存在，安装在原变更队列内就地恢复一次。清理完成才继续原安装，仍失败则保留日志并提示稍后重试安装。
+  恢复期间复核账号、日志和包目录，安装的来源及批准检查照常。作品库保留。
   桌面确认 OAuth 账号清单无法解密时，在消费方变更锁内将原密文移入同 owner 的主进程隔离键，再继续卸载。
   隔离记录不参与授权、枚举或自动恢复，随 owner 凭证清理回收。锁内读取成功时只撤销实际命中的复用引用。
   Desktop 和 Node Host 接同一管理器回调；只读 Host 清单没有凭证端口时保留隔离，不提前清掉 journal。
@@ -1522,26 +1558,26 @@ App 双向同步，**不另建存储**：Main 复用 device-link 同一条 owner
 `electronSandboxAdapter.ownerPartition.test.ts`、`modelFavoritesSync.test.ts`、`recentModels.test.ts` 与 `ghost.tasks.test.ts`；
 作者契约见 `cindy-plugin-creator/references/plugin-agent-models.md` §4.0.3c。
 
-### 任务执行引擎（harnesses，新增能力，尚未发布）
+### 任务执行引擎（harnesses）
 
-用途：插件把本机外部 ACP Agent 提供为任务执行引擎（设计见 [ACP 插件桥接层](../plans/acp-plugin-bridge.md)）。边界：
+用途：插件把本机外部 ACP Agent 提供为任务执行引擎（产品规则见[插件引擎与插件模型](../product-rules/plugin-engines-and-models.md)，工程不变量见[ACP 插件执行引擎](acp-plugin-harness.md)）。安全与隔离边界：
 
 - **只启动包内声明的入口**：`spawnHarness` 只接受 `harnesses[].entry`，且必须逐字命中 `node.entries`、解析后不越出安装
   目录；没有命令、参数或 shell 面。与 childSpawn 走同一 utilityProcess「原样 stdio」通道，但由 Main 发起、不挂 worker，
   因此不要求 `node.childSpawn`。fork 前与握手后都现查：已启用、整包批准有效、owner 代次可用、声明且协议为 `acp`、
   receipt `approvedHarnesses` 已批准；握手期间批准版本、目录或停止代次变化即杀进程拒绝。
 - **生命周期**：引擎进程计入 broker 的真实进程账本，`stop`（停用）与 `stopAndWait`（更新、卸载、换源）先结束它们再
-  替换目录；stop 后关闭启动闸，只有「该在场了」的统一入口（`spawnIfResident`：启用、更新／回滚完成、应用启动）重新放行，
-  回滚失败路径保持关闭。启动未产生进程时直接释放本次任务的工作目录保护，已产生进程时以实际退出为准。账号切换随
-  broker 一起销毁。stderr 截断后写插件日志（单段 4096、每进程 64K 字符）。
-- **可用状态**：插件页 `PUT /harnesses` 只发布元数据（`available`、slug `reason`、≤200 `message`、≤64 `version`），整体
+  替换目录；POSIX 上 `adaptPluginNodeProcess.kill` 直接通过 `process.kill(pid, signal)` 非阻塞发信号（不走会同步阻塞主线程的
+  Electron `utilityProcess.kill()`），使多进程 `stopAndWait` 并行收尾而不冻结主事件循环；stop 后关闭启动闸，只有「该在场了」的统一入口（`spawnIfResident`：启用、更新／回滚完成、应用启动）重新放行，
+  回滚失败路径保持关闭。更新时等不到旧进程退出（`stopAndWait` 超时）会放弃这次更新：不能立刻恢复（旧进程可能仍在），
+  由 `whenProcessesExited` 等这些进程真实退出后，若装着的仍是同一份旧版本就走 `spawnIfResident` 恢复并放行；期间又开始
+  新的停止（重试更新、停用、卸载）则作废，由那次操作收尾（2026-11-28 回归：闸一直关着，引擎约 20 分钟不可用）。启动未产生进程时直接释放本次任务的工作目录保护，已产生进程时以实际退出为准。账号切换随
+  broker 一起销毁。stderr 截断后写插件日志（单段 4096、每进程 64K 字符）；
+  `node.inheritEnv: true` 时只记录 `[REDACTED]`，累计上限仍按原始输入长度计算。
+- **可用状态**：插件页 `PUT /harnesses` 只发布元数据（`available`、slug `reason`、≤200 `message`、≤64 `version` 等协议白名单字段），整体
   覆盖、内容不变无副作用，未声明 403、格式错 400 不改原状态；按 owner 单独落盘（`ghost-published-harnesses`），不进插件
   `/kv`，停用保留、卸载删除，读取时按当前清单重新校验。注册表只读这份记录，不调用插件；从未发布为 `unknown`。
-- **替自己的其他电脑运行（2026-11-20）**：任务的文件在同账号另一台电脑时，`spawnHarness` 给入口唯一一个由宿主
-  固定的参数 `--cindy-remote-workspace`，插件没有参数面；只有插件在 `PUT /harnesses` 上报 `remoteWorkspace` 的引擎
-  才能这样启动。「允许被远程调用」逐引擎、默认关、只在本机窗口可改(`maker:set-plugin-engine-remote-use` 不进
-  device-link allowlist)，与供应商的同名开关同一份按账号的存储。受邀者、供应商组与本机应用不提供插件引擎：
-  自带工具是否关掉只能靠插件保证，不得据此把本机开放给其他账号。
+- **同账号远程调用与跨账号分享（2026-11-20 / 11-21）**：任务文件在同账号另一台电脑时，`spawnHarness` 向入口传入宿主固定参数 `--cindy-remote-workspace`，仅允许上报 `remoteWorkspace: true` 且本机已开启「允许被远程调用」的引擎启动；跨账号分享给好友还必须同时上报 `guestWorkspace: true`，启动时一并传入 `--cindy-guest-workspace`（要求插件额外隔离分享者个人配置／技能／记忆／会话并关闭自带网页抓取，改由受邀者本机 `cindy_exec` 提供 `WebFetch`）。未声明 `guestWorkspace` 的引擎在受邀者启动前拒绝；「允许被远程调用」默认关闭、只在本机窗口可改（`maker:set-plugin-engine-remote-use` 不进 device-link allowlist）；供应商组（电脑组）、备用机委托、转分享（`relayKey`）与本机应用仍不提供插件引擎。
 - **在模型供应商里的设置（2026-11-22）**：引擎同时列在「设置 → 模型供应商」，用户可改这台电脑上的显示名、隐藏、
   停用与逐模型关闭，同样只在本机窗口可改(`maker:set-plugin-engine-prefs` 不进 device-link allowlist)。这些是宿主
   按账号保存的用户设置(`plugin-engine-prefs.json`)，插件读不到也改不了，不改 manifest、批准状态或已发布的可用状态；
@@ -1561,6 +1597,31 @@ App 双向同步，**不另建存储**：Main 复用 device-link 同一条 owner
 存量插件影响：无。旧 Host 装下、manifest 已声明 `harnesses` 的插件升级后照常启用，只是引擎不生效；回归见
 `ghostLocalInstallIdentity.test.ts`（旧 receipt 升级）与 `ghostInstallConsent.test.ts`。协议记录见
 [插件任务执行引擎](protocol-compatibility/plugin-harnesses.md)，作者契约见 `cindy-plugin-creator/references/plugin-harnesses.md` §4.6.4。
+
+### 插件页面打开自己引擎的供应商设置（2026-11-27，新增接口，尚未发布）
+
+用途：引擎的账号、用量与模型开关都在「设置 → 模型供应商」，插件设置页不再各做一套，改放一个把用户带过去的
+按钮。页面同源 `POST /harnesses/open-settings`，请求体只有 `{"id":"<引擎 id>"}`。边界：
+
+- **只能指向自己的引擎**：`id` 必须在该物理实例 manifest 的 `harnesses` 里，且引擎当前在注册表中（已启用、
+  整包批准有效、已声明）；引擎 key 由 Main 从注册表取，页面给不出别的插件、内置供应商或任意设置页。
+- **必须紧跟宿主看到的用户操作**：消费 `noteGhostUserGesture` 记下的一次性手势（guest 的 mouseDown／keyDown，
+  3 秒内有效），与派活、任务页跳转共用同一枚，用过即失效；格式错误或未声明的请求在消费之前就拒绝，不耗掉这次点击。
+  没有手势一律 403，页面不能在后台把用户拉去设置页，也不能反复触发。
+- **只导航**：Main 向主窗口发 `deep-link:navigate` 的 `plugin-engine-settings`（只带引擎 key），Renderer 进入
+  `/settings?tab=providers&pluginEngine=<key>`，由供应商页一次性消费并选中。不改任何设置、不回传引擎或账号信息。
+  供应商页等本次订阅读到的引擎列表到了（`usePluginEnginesSettled`）才消费参数：列表仓在无人订阅时留着上次的列表，
+  刚启用的引擎可能不在里面，不能拿旧列表或列表长度判断引擎是否存在。
+  该 payload 只由 Main 在上述校验后发出，`parseDeepLink` 不解析任何对应的 `cindy://` 链接，外部应用无法构造；
+  没有就绪的主窗口时返回 503，不进待处理队列、不在下次启动时重放。
+- **只在本机页面开放**：路由只挂在 Electron 的 `cindy-ghost://` 页面处理器上；手机页与远程设置页的转发入口
+  （`electronSandboxAdapter` 的按路径分发）不认这条路径，Node Host 不提供该端口，一律 404。不进 device-link 白名单。
+
+不增加 manifest 字段、权限行或批准状态，存量插件影响：无。旧 Host 上该路径落到包内文件查找返回 404，页面据此
+保留文字引导。实现见 `runtime/ghostEngineSettingsEndpoint.ts`、`deepLink.ts` 的 `openMainWindowPluginEngineSettings`
+与 `ProvidersSection` 的 `pluginEngine` 参数；回归见 `ghostEngineSettingsEndpoint.test.ts`、`deepLink.test.ts`、
+`providersSectionDeepLink.test.tsx`；作者契约见 `cindy-plugin-creator/references/plugin-harnesses.md`
+「让用户到模型供应商里管理引擎」。
 
 ### 宿主统一模型选择器（新增接口，尚未发布）
 

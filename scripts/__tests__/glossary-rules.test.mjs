@@ -31,6 +31,7 @@ import {
   caseStandardFor,
   sourceMentions,
   makeSourceTermMatcher,
+  countStraightProseQuotes,
 } from '../shared/glossary-rules.mjs';
 import { validateAgainstSchema } from '../shared/json-schema-lite.mjs';
 import { normalizeDocEol, renderGlossaryDoc } from '../shared/glossary-doc.mjs';
@@ -1000,4 +1001,37 @@ test('GLOSSARY.md 不得把 --update-baseline 说成能登记新违规', () => {
   // 照着「再跑 --update-baseline 冻结存量」做只会失败
   assert.ok(!/改为\s*`?decided`?[^\n]*再跑\s*`?--update-baseline`?[^\n]*冻结存量/.test(doc), doc.slice(0, 200));
   assert.ok(doc.includes('只删不加'), '文档要说清 --update-baseline 的方向性');
+});
+
+// ---------------------------------------------------------------------------
+// countStraightProseQuotes:§11.2 非英语语种的正文引号
+// ---------------------------------------------------------------------------
+
+test('countStraightProseQuotes: 带连字符的协议名是代码字面量,不算违规', () => {
+  // 真实踩坑:es/formatEndpoint 列了四个协议名,机翻时曾被改成弯引号;
+  // 若按「小写单词才是代码」判,openai-chat 这类会误报,正常改文案就过不了门禁。
+  const es = 'protocol admite "openai-chat", "openai-responses" y "google-generative-ai".';
+  assert.equal(countStraightProseQuotes(es), 0);
+});
+
+test('countStraightProseQuotes: JSON 示例整条跳过(示例里的引号必须保持 ASCII)', () => {
+  // manifestBody 会把这段原样显示,还会被「复制指南」复制出去,示例必须可直接解析。
+  const es = 'también se admite el formato de objeto {"source": "local", "path": "…"}.';
+  assert.equal(countStraightProseQuotes(es), 0);
+});
+
+test('countStraightProseQuotes: 正文里的普通单词引用要计入(不能当代码)', () => {
+  // 真实踩坑:pt-BR 的「Adicionar condição "somente"」曾被判成代码字面量而漏检。
+  assert.equal(countStraightProseQuotes('Adicionar condição "somente"'), 1);
+  assert.equal(countStraightProseQuotes('Clicar em "Guardar" para continuar'), 1);
+});
+
+test('countStraightProseQuotes: camelCase 与 shell 示例仍不计', () => {
+  assert.equal(countStraightProseQuotes('Defina "apiKey" no campo'), 0);
+  assert.equal(countStraightProseQuotes('$ echo "hello"'), 0);
+});
+
+test('countStraightProseQuotes: 本语言引号本来就不计入', () => {
+  assert.equal(countStraightProseQuotes('Pulse “Guardar” para continuar'), 0);
+  assert.equal(countStraightProseQuotes('Appuyez sur « Enregistrer »'), 0);
 });

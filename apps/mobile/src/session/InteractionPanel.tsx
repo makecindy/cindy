@@ -55,6 +55,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
 import { useAskCardVoice } from '@/session/useAskCardVoice';
+import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import {
@@ -818,6 +819,7 @@ function InteractionItem({
       <AskUserQuestionCard
         busy={busy}
         deviceId={deviceId}
+        sessionId={sessionId}
         item={item}
         onDecision={(decision) => void submitDecision(decision)}
         sourceContextTarget={sourceContextTarget}
@@ -1183,6 +1185,7 @@ function PermissionEvidence({
 type AskUserQuestionCardProps = {
   busy: boolean;
   deviceId?: string;
+  sessionId: string;
   item: PendingInteraction;
   onDecision(decision: Record<string, unknown>): void;
   sourceContextTarget?: AskQuestionContextTarget | null;
@@ -1222,6 +1225,7 @@ function AskUserQuestionCard(props: AskUserQuestionCardProps) {
 function AskUserQuestionForm({
   busy,
   deviceId,
+  sessionId,
   item,
   onDecision,
   sourceContextTarget,
@@ -1237,6 +1241,7 @@ function AskUserQuestionForm({
   const { t, i18n: i18nInstance } = useTranslation();
   const companion = useContext(CompanionInteractionContext);
   const requestId = readRequestId(item) ?? '';
+  const voiceCallTarget = useMobileVoiceCallState().target;
   const draftCompletedRef = useRef(false);
   // 表单按 requestId + 问题内容挂载,草稿在首帧同步恢复,
   // 避免先渲染空状态再被同步 effect 覆盖。
@@ -1511,6 +1516,35 @@ function AskUserQuestionForm({
     }
   };
 
+  const receiveVoiceAnswerRef = useRef<(text: string) => void>(() => undefined);
+  receiveVoiceAnswerRef.current = (text) => {
+    if (busy || !current) return;
+    const spoken = text.trim();
+    if (!spoken) return;
+    const choices = askQuestionOptions(current);
+    if (choices.length === 0) {
+      onStartAnswer();
+      advance(spoken);
+      return;
+    }
+    const normalized = spoken.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
+    const choice = choices.find((option) => option.label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '') === normalized);
+    const ordinal = /^(?:选|選|选择|選擇)?(?:第)?([一二三四五六七八九十]|\d+)(?:个|個|项|項)?$/u.exec(normalized);
+    const ordinalIndex = ordinal ? ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 } as Record<string, number>)[ordinal[1]] ?? Number(ordinal[1]) : null;
+    const answer = choice?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
+    if (answer) {
+      onStartAnswer();
+      advance(answer);
+    }
+  };
+  useEffect(() => {
+    if (!deviceId || voiceCallTarget?.deviceId !== deviceId || voiceCallTarget.sessionId !== sessionId) return;
+    mobileVoiceCallStore.setQuestionBridge(deviceId, sessionId, true, {
+      receive: (text) => receiveVoiceAnswerRef.current(text),
+    });
+    return () => mobileVoiceCallStore.setQuestionBridge(deviceId, sessionId, true, null);
+  }, [deviceId, sessionId, requestId, voiceCallTarget?.deviceId, voiceCallTarget?.sessionId]);
+
   const clearCurrentAnswer = () => {
     setAnswers((prev) => {
       const next = { ...prev };
@@ -1658,11 +1692,9 @@ function AskUserQuestionForm({
             const selected = isMulti
               ? selectedLabels.has(option.label)
               : existingAnswer === option.label;
+            const optionPreview = option.preview?.trim() ? option.preview : undefined;
             return (
-              <View
-                key={option.label}
-                style={[styles.optionItemWrap, selected && styles.optionRowSelected]}
-              >
+              <View key={option.label}>
                 <InteractionTouchButton
                   accessibilityLabel={t('interaction.panel.selectAnswer', { label: option.label })}
                   accessibilityHint={busy ? t('interaction.panel.submittingHint') : undefined}
@@ -1670,12 +1702,14 @@ function AskUserQuestionForm({
                   onPress={() => toggleLabel(option.label)}
                   selected={selected}
                   style={[
-                    styles.optionRowInner,
+                    styles.optionRow,
+                    optionPreview && styles.optionRowWithPreview,
                     {
                       gap: touchLayout.actionGap,
                       minHeight: touchLayout.optionRowMinHeight,
                       paddingHorizontal: touchLayout.cardPadding,
                     },
+                    selected && styles.optionRowSelected,
                   ]}
                   testID={`interaction.ask.option.${index + 1}`}
                 >
@@ -1701,13 +1735,22 @@ function AskUserQuestionForm({
                   <View style={styles.optionCopy}>
                     <Text style={styles.optionTitle}>{option.label}</Text>
                     {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
-                    {option.preview ? (
-                      <View style={styles.optionPreviewBox}>
-                        <Text style={styles.optionPreviewText}>{option.preview}</Text>
-                      </View>
-                    ) : null}
                   </View>
                 </InteractionTouchButton>
+                {optionPreview ? (
+                  <View
+                    style={[
+                      styles.optionPreviewWrap,
+                      { paddingHorizontal: touchLayout.cardPadding },
+                      selected && styles.optionRowSelected,
+                    ]}
+                    testID={`interaction.ask.option.${index + 1}.preview`}
+                  >
+                    <ScrollView nestedScrollEnabled style={styles.optionPreview}>
+                      <Text selectable style={styles.optionPreviewText}>{optionPreview}</Text>
+                    </ScrollView>
+                  </View>
+                ) : null}
               </View>
             );
           })}
@@ -1789,8 +1832,25 @@ function AskUserQuestionForm({
       {validationError ? <Text accessibilityRole="alert" style={styles.voiceNotice} testID="interaction.ask.validationError">{validationError}</Text> : null}
 
       {/* Shown for both layouts: the option-less card has a microphone too. */}
-      {voice.error ? <Text testID="interaction.ask.voiceError">{voice.error}</Text>
-        : voice.speakerFiltered ? <Text style={styles.voiceNotice} testID="interaction.ask.voiceNotice">{t('composer.voice.speakerFiltered')}</Text>
+      {voice.error ? (
+        <View style={styles.voiceErrorRow}>
+          <Text style={styles.voiceErrorText} testID="interaction.ask.voiceError">{voice.error}</Text>
+          {voice.canRetry && !voice.busy ? (
+            <Pressable
+              accessibilityLabel={t('composer.voice.retryRecognition')}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={voice.retry}
+              style={({ pressed }) => [styles.voiceRetryButton, pressed && styles.voiceRetryButtonPressed]}
+              testID="interaction.ask.voiceRetryButton"
+            >
+              <Text numberOfLines={1} style={styles.voiceRetryButtonText}>
+                {t('composer.voice.retryRecognition')}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : voice.speakerFiltered ? <Text style={styles.voiceNotice} testID="interaction.ask.voiceNotice">{t('composer.voice.speakerFiltered')}</Text>
         : null}
 
       <InteractionActions touchLayout={touchLayout}>
@@ -2670,6 +2730,37 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
   },
+  voiceErrorRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  voiceErrorText: {
+    color: colors.textSecondary,
+    flex: 1,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
+  voiceRetryButton: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceChip,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+    justifyContent: 'center',
+    minHeight: 28,
+    paddingHorizontal: spacing.sm,
+  },
+  voiceRetryButtonPressed: {
+    opacity: 0.7,
+  },
+  voiceRetryButtonText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
   taskCollapseText: {
     color: colors.textSecondary,
     fontSize: typeScale.caption,
@@ -2956,18 +3047,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
-  optionItemWrap: {
-    borderBottomColor: colors.border,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  optionRowInner: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-    minHeight: 52,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
   sourceJumpRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2989,20 +3068,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     fontWeight: fontWeight.medium,
   },
-  optionPreviewBox: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderRadius: radius.control,
-    borderWidth: StyleSheet.hairlineWidth,
-    marginTop: spacing.xs,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-  },
-  optionPreviewText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.caption,
-    lineHeight: lineHeight.caption,
-  },
   optionRow: {
     alignItems: 'center',
     borderBottomColor: colors.border,
@@ -3015,6 +3080,29 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   optionRowSelected: {
     backgroundColor: colors.surfaceChip,
+  },
+  optionRowWithPreview: {
+    borderBottomWidth: 0,
+  },
+  optionPreviewWrap: {
+    borderBottomColor: colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingBottom: spacing.sm,
+    paddingHorizontal: spacing.md,
+  },
+  optionPreview: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxHeight: 192,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  optionPreviewText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   optionIndicator: {
     alignItems: 'center',

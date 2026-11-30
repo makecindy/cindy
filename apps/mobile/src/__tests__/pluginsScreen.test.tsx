@@ -32,9 +32,12 @@ const fixture = vi.hoisted(() => ({
   push: vi.fn(),
   blocks: [] as any[],
   extraRows: [] as any[],
+  extraDevices: [] as any[],
   devicesFailed: false,
   devicesAbsent: false,
   listHasRows: true,
+  listError: null as string | null,
+  listFailedDeviceIds: null as string[] | null,
   platform: "ios",
   width: 390,
   storage: new Map<string, string>(),
@@ -111,11 +114,12 @@ vi.mock("react-native", async () => {
       },
     },
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 },
-    useWindowDimensions: () => ({ width: fixture.width }),
+    useWindowDimensions: () => ({ width: fixture.width, height: 800 }),
   };
 });
 vi.mock("react-native-safe-area-context", async () => ({
   SafeAreaView: ({ children }: any) => createElement("div", null, children),
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
 vi.mock("expo-router", () => ({
   Stack: {
@@ -130,7 +134,11 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { device?: string }) =>
+      key === "plugins.updateComputer" && options?.device ? `${key}: ${options.device}` : key,
+    i18n: { language: "en" },
+  }),
 }));
 vi.mock("lucide-react-native", () =>
   Object.fromEntries(
@@ -180,6 +188,7 @@ vi.mock("@/device-link/useDeviceManagement", () => ({
               platform: "darwin",
               remoteControlEnabled: true,
             },
+            ...fixture.extraDevices,
           ],
     refresh() {},
   }),
@@ -204,7 +213,9 @@ vi.mock("@/session/useRemoteResourceList", () => ({
       fixture.devicesFailed || fixture.devicesAbsent || !fixture.listHasRows
         ? []
         : [...fixture.extraRows, row()],
-    error: fixture.devicesFailed || fixture.devicesAbsent ? "noHosts" : null,
+    error: fixture.listError ?? (fixture.devicesFailed || fixture.devicesAbsent ? "noHosts" : null),
+    errorForDevice: (id: string) => fixture.listError && (fixture.listFailedDeviceIds === null || fixture.listFailedDeviceIds.includes(id))
+      ? fixture.listError : null,
     loading: false,
     isOnline: () => fixture.online,
     refresh: fixture.refresh,
@@ -255,6 +266,20 @@ vi.mock("@/plugins/PluginTaskPicker", () => ({
     return null;
   },
 }));
+vi.mock("@/session/SheetModal", () => ({
+  SheetModal: (p: any) => {
+    fixture.props.set("sheet", p);
+    return p.visible ? createElement("div", null, p.children) : null;
+  },
+}));
+vi.mock("@/session/SheetSurface", () => ({
+  SheetSurface: (p: any) => createElement("div", null, p.children),
+}));
+vi.mock("@/session/NewTaskSelectionRow", () => ({
+  NewTaskSelectionRow: (p: any) => createElement("button", {
+    "data-testid": p.testID, "aria-pressed": !!p.selected, onClick: p.onPress,
+  }, p.title),
+}));
 vi.mock("@/plugins/PluginPage", () => ({ PluginPage: () => null }));
 vi.mock("@/plugins/PluginReadmePage", () => ({ PluginReadmePage: () => null }));
 vi.mock("@/plugins/pluginClient", () => ({
@@ -285,9 +310,12 @@ beforeEach(() => {
     });
   fixture.blocks = [];
   fixture.extraRows = [];
+  fixture.extraDevices = [];
   fixture.devicesFailed = false;
   fixture.devicesAbsent = false;
   fixture.listHasRows = true;
+  fixture.listError = null;
+  fixture.listFailedDeviceIds = null;
   fixture.push.mockClear();
   fixture.enabled = true;
   fixture.online = true;
@@ -639,6 +667,37 @@ it("keeps the same confirmed switch behavior on Android", async () => {
     busy: false,
   });
 });
+// Android's system alert shows at most three buttons: with "All computers" + two computers +
+// Cancel it dropped Cancel (Back and the backdrop could not close it) and further computers.
+// The Android picker is a bottom sheet; this fails while the control still opens Alert.alert.
+it("lists every computer in an Android sheet that Back and the backdrop close without choosing", async () => {
+  fixture.platform = "android";
+  fixture.extraDevices = ["Mac Studio", "Windows PC"].map((name, i) => ({
+    deviceId: `pc${i}`, name, platform: "win32", remoteControlEnabled: true,
+  }));
+  await act(async () => root.render(createElement(PluginsScreen)));
+  const buttons = () => [...element.querySelectorAll("button")];
+  // The directory's computer control shows the current choice as its whole label.
+  const control = () => buttons().find((b) => !b.dataset.testid
+    && ["plugins.allComputers", "Windows PC"].includes(b.textContent ?? ""))!;
+  const options = () => buttons().filter((b) => b.dataset.testid?.startsWith("plugins.computer."))
+    .map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
+  for (const close of ["onRequestClose", "onBackdropPress"]) {
+    await act(async () => control().click());
+    expect(options()).toEqual([["plugins.allComputers", "true"], ["Mac", "false"],
+      ["Mac Studio", "false"], ["Windows PC", "false"]]);
+    await act(async () => fixture.props.get("sheet")[close]());
+    expect(options()).toEqual([]);
+    expect(element.textContent).toContain("Demo");
+  }
+  await act(async () => control().click());
+  await act(async () => element.querySelector<HTMLButtonElement>('[data-testid="plugins.computer.pc1"]')!.click());
+  expect(options()).toEqual([]);
+  expect(control().textContent).toBe("Windows PC");
+  // The Mac's plugin is filtered out once another computer is chosen.
+  expect(element.textContent).not.toContain("Demo");
+  expect(fixture.alert).not.toHaveBeenCalled();
+});
 it("keeps plugin task preferences on PC instead of mounting a mobile form", async () => {
   fixture.blocks = [{ id: "capabilities", data: { tasks: true } }];
   await openDetail();
@@ -722,6 +781,30 @@ it("shows a failed computer lookup as an error, suppressing misleading sort noti
     error: true,
     loading: false,
   });
+});
+// Regression: a legacy computer's missing collection hid an empty, healthy US Host.
+// Unit: real PluginsScreen entry; three targets, one failed old peer and one empty healthy peer.
+// The old-peer notice must name the selected computer without offering a retry.
+it("shows the selected computer's empty plugin list despite another computer's unsupported channel", async () => {
+  fixture.extraDevices = [
+    { deviceId: "cloud", name: "Cloud", platform: "linux", remoteControlEnabled: true },
+    { deviceId: "old", name: "Old", platform: "linux", remoteControlEnabled: true },
+  ];
+  fixture.listHasRows = false;
+  fixture.listError = "[CHANNEL_NOT_ALLOWED] channel 'maker:remote-resources:list' not allowed remotely";
+  fixture.listFailedDeviceIds = ["old"];
+  await act(async () => root.render(createElement(PluginsScreen)));
+  expect(fixture.props.get("directory")).toMatchObject({ error: true, errorMessage: "plugins.partialListUnavailable" });
+  await act(async () => fixture.props.get("directory").onDeviceChange("cloud"));
+  expect(fixture.props.get("directory")).toMatchObject({ deviceId: "cloud", items: [], error: false });
+  await act(async () => fixture.props.get("directory").onDeviceChange("old"));
+  expect(fixture.props.get("directory")).toMatchObject({
+    error: true, errorMessage: "plugins.updateComputer: Old", retryable: false,
+  });
+  fixture.platform = "android";
+  await act(async () => root.render(createElement(PluginsScreen)));
+  expect(element.textContent).toContain("plugins.updateComputer: Old");
+  expect(element.textContent).not.toContain("plugins.detail.action.retry");
 });
 it("keeps the shared no-host message as an empty state when the computer lookup succeeds", async () => {
   fixture.devicesAbsent = true;
@@ -1113,10 +1196,16 @@ it("silently reads uncertain configuration once without clearing the detail or r
 });
 
 
-it("reports a failed management operation once without a permanent refresh card", async () => {
-  fixture.management = { state: { outcome: "failed", operationId: "failed-once", busy: false, capability: "supported", online: true, snapshot: null }, controller: null };
+// A failed managed install arrives as a receipt. Keep the existing one-time alert
+// and give only the two recognized uninstall states the matching recovery copy.
+it.each([
+  [null, []],
+  ["GHOST_REINSTALL_CLEANUP_PENDING", ["plugins.reinstallCleanupPending"]],
+  ["GHOST_REINSTALL_STARTUP_CLEANUP_PENDING", ["plugins.reinstallStartupCleanupPending"]],
+] as const)("reports a failed operation with %s once", async (errorCode, details) => {
+  fixture.management = { state: { outcome: "failed", operationId: "failed-once", busy: false, capability: "supported", online: true, snapshot: null, errorCode }, controller: null };
   await openDetail();
-  expect(fixture.alert).toHaveBeenCalledWith("plugins.notice.title.managementFailed");
+  expect(fixture.alert).toHaveBeenCalledWith("plugins.notice.title.managementFailed", ...details);
   await act(async () => root.render(createElement(PluginsScreen)));
   expect(fixture.alert).toHaveBeenCalledTimes(1);
   expect(fixture.invoke).not.toHaveBeenCalled();
@@ -1148,7 +1237,7 @@ it("only shows the Android empty directory after the selected computer replies",
     (button) => button.textContent === "plugins.allComputers",
   );
   await act(async () => selectComputer!.click());
-  await act(async () => fixture.alert.mock.lastCall![2][1].onPress());
+  await act(async () => element.querySelector<HTMLButtonElement>('[data-testid="plugins.computer.mac"]')!.click());
   expect(element.textContent).toContain("Mac");
   expect(element.textContent).toContain("plugins.listLoadFailed");
   expect(element.textContent).not.toContain("plugins.noPlugins");

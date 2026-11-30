@@ -366,7 +366,11 @@
       "close": "Schließen",
       "cancelRename": "Umbenennen abbrechen",
       "createdBy": "Erstellt von {{name}}",
-      "ownedBy": "Gehört zu {{name}}"
+      "ownedBy": "Gehört zu {{name}}",
+      "orcaRemoteLead": "Zusammenarbeit von {{device}}",
+      "createdByTask": "Von einer anderen Aufgabe geöffnet",
+      "createdByTaskNamed": "Von Aufgabe „{{title}}“ geöffnet",
+      "unknownDevice": "einem anderen Computer"
     },
     "accounts": {
       "title": "Konto wechseln",
@@ -389,6 +393,7 @@
       "sortHeading": "Aufgabensortierung",
       "projectOrderHeading": "Projektsortierung",
       "projectOrderManualTip": "Halte eine Projektzeile gedrückt und ziehe sie, um die Reihenfolge zu ändern. Die Aufgaben darin folgen weiterhin der obigen Sortierung.",
+      "pinnedOrderManualTip": "Halte eine angeheftete Aufgabe gedrückt und ziehe sie, um die Reihenfolge zu ändern.",
       "statusHeading": "Aufgabenstatus",
       "showDeviceTasks": "Aufgaben anzeigen",
       "openDevice": "Öffnen",
@@ -422,7 +427,8 @@
         "all": "Alle",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Plugin-Engine"
       },
       "filterLastActivityHeading": "Letzte Aktivität",
       "filterLastActivity": {
@@ -477,7 +483,14 @@
         "nextWeek": "Nächste Woche",
         "indefinite": "Unbefristet",
         "custom": "Benutzerdefiniert…",
-        "invalidTime": "Wähle einen zukünftigen Zeitpunkt innerhalb eines Jahres."
+        "invalidTime": "Wähle einen zukünftigen Zeitpunkt innerhalb eines Jahres.",
+        "pendingSync": "Synchronisierung ausstehend",
+        "pendingArchiveSync": "Wird archiviert, sobald der Computer wieder online ist",
+        "offlineCompleteRejectedDirty": "„{{title}}“ wurde nach Ausstehend zurückgestellt: nicht übertragene Änderungen im Worktree erfordern eine Bestätigung vor dem Archivieren.",
+        "offlineCompleteRejectedNewActivity": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Während der Offline-Zeit gab es neue Aktivitäten auf dem Computer.",
+        "offlineCompleteRejectedRunning": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Die Aufgabe wird derzeit ausgeführt.",
+        "offlineCompleteRejectedAttached": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Die Aufgabe ist verbunden oder geteilt und wurde nicht automatisch archiviert.",
+        "offlineCompleteRejectedPreflight": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Der Worktree-Status konnte vor dem Archivieren nicht geprüft werden."
       },
       "taskListMode": {
         "enterInbox": "Zum Posteingang",
@@ -512,7 +525,8 @@
           "all": "Alle",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "Plugin-Engine"
         },
         "lastActivity": {
           "1d": "1 T",
@@ -521,7 +535,8 @@
           "30d": "30 T",
           "all": "Alle"
         }
-      }
+      },
+      "partial": "Die Ergebnisse sind möglicherweise unvollständig. Verwenden Sie genauere Suchbegriffe oder wählen Sie ein Projekt."
     },
     "renameDevice": {
       "title": "Gerät umbenennen",
@@ -815,7 +830,11 @@
     "offline": "Verbinde dich erneut mit {{deviceName}}, um fortzufahren. Deine Änderungen bleiben erhalten.",
     "hostUpgrade": "Aktualisiere Cindy auf {{deviceName}} und versuche es erneut oder bearbeite die Einstellungen dieses Freundes dort.",
     "readFailed": "Der neueste Stand konnte nicht bestätigt werden. Aktualisiere vor einem erneuten Versuch. Die Aktion wurde möglicherweise bereits abgeschlossen. Deine Änderungen bleiben erhalten.",
-    "deleteFailed": "Der Freund wurde nicht gelöscht.",
+    "deleteFailed": "Freund konnte nicht gelöscht werden",
+    "deleteUnconfirmed": "Löschen nicht bestätigt",
+    "deleteSucceeded": "Assistent gelöscht",
+    "deleteReceiptMissing": "Es ist keine Bestätigung eingegangen. Der Freund wurde möglicherweise bereits gelöscht.",
+    "deleteCheckList": "Kehre zur Liste zurück und aktualisiere sie. Prüfe vor einem erneuten Versuch, ob der Assistent noch angezeigt wird.",
     "artifactsEmpty": "Noch keine Artefakte. Bitte deinen Freund, etwas zu erstellen.",
     "openSourceTask": "Ursprüngliche Sitzung öffnen",
     "modelFollowsDefault": "Standard-Modellkette verwenden",
@@ -828,9 +847,6 @@
     "connectionsEmpty": "Keine Skills oder Verbindungen ausgewählt.",
     "largeProfileRecovery": "Dieses Profil ist zu lang, um es hier zu bearbeiten. Bearbeite das vollständige Profil auf {{deviceName}}.",
     "addModel": "Ersatzmodell hinzufügen",
-    "removeModel": "Modell entfernen",
-    "moveModelUp": "Modell nach oben verschieben",
-    "backupModels": "Ersatzmodelle ({{count}})",
     "settingsTitle": "Freund-Einstellungen",
     "name": "Name",
     "portraitNumber": "Porträt {{number}}",
@@ -851,7 +867,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Sprachanruf"
   },
   "companionImport": {
     "title": "Freund importieren",
@@ -957,16 +974,22 @@
     "timeout": "„{{device}}“ ist noch nicht bereit. Stelle sicher, dass Cindy auf diesem Computer geöffnet und online ist, und versuche es erneut.",
     "conflict": "{{name}} ist bereits zu „{{device}}“ umgezogen.",
     "switchFailed": "Der Hauptcomputer kann gerade nicht geändert werden. Versuche es später erneut.",
-    "skillTargetOutdated": "Ein Skill von {{name}} hat einen Textinhalt von mehr als 64 KB, den die ältere Cindy-Version auf „{{device}}“ nicht empfangen kann. Aktualisiere Cindy auf diesem Computer, bevor du deinen Freund verschiebst. Er bleibt auf dem bisherigen Computer",
-    "skillTargetOutdated_skill": "Die ältere Cindy-Version auf „{{device}}“ kann den Skill „{{slug}}“ nicht empfangen. Sein Text ist {{bodyBytes, number}} Bytes groß und überschreitet das Limit von 64 KB. {{name}} läuft weiter auf dem bisherigen Computer. Aktualisiere Cindy auf dem Zielcomputer und versuche es erneut.",
+    "skillTargetOutdated": "„{{device}}“ kann keine Skills übernehmen, deren Inhalt größer als 64 KB ist. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Wähle einen anderen Computer.",
+    "skillTargetOutdated_skill": "„{{device}}“ kann den Skill „{{slug}}“ nicht übernehmen. Sein Inhalt umfasst {{bodyBytes, number}} Byte und überschreitet das Limit von 64 KB. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Wähle einen anderen Computer.",
     "unknownDevice": "ein anderer Computer",
     "runsOn": "Läuft auf „{{device}}“",
     "homeTitle": "Hauptcomputer",
     "moveTo": "Auf „{{device}}“ verschieben",
     "moveTitle": "{{name}} auf „{{device}}“ ausführen?",
     "moveDescription": "Ab jetzt läuft {{name}} auf „{{device}}“ und der Chatverlauf zieht mit um. Arbeitsverzeichnisse, Verbindungen und lokale Dateien bleiben auf ihrem bisherigen Computer.",
+    "projectMoveRefused": "„{{device}}“ kann {{name}} noch nicht übernehmen. Wähle einen anderen Computer.",
+    "projectUnavailable": "Projektfunktionen eingeschränkt",
+    "projectUnavailableNote": "Der Chatverlauf wird weiter synchronisiert. Projektregeln und Automatisierungen gelten auf „{{device}}“ nicht.",
     "olderTarget": "Ältere Cindy-Version",
-    "olderTargetNote": "Auf „{{device}}“ läuft eine ältere Cindy-Version, daher arbeitet {{name}} dort wie bisher: Der Chatverlauf wird weiter synchronisiert, Projektregeln und Automatisierungen gelten dort aber nicht.",
+    "olderTargetNote": "Der Chatverlauf wird weiter synchronisiert. Sobald du Cindy auf „{{device}}“ aktualisierst, gelten dort die Projektregeln und Automatisierungen.",
+    "targetOutdated": "„{{device}}“ kann {{name}} noch nicht übernehmen. Aktualisiere Cindy auf diesem Computer oder wähle einen anderen.",
+    "desktopSkillTargetOutdated": "„{{device}}“ kann keine Skills übernehmen, deren Inhalt größer als 64 KB ist. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Aktualisiere Cindy auf diesem Computer oder wähle einen anderen.",
+    "desktopSkillTargetOutdated_skill": "„{{device}}“ kann den Skill „{{slug}}“ nicht übernehmen. Sein Inhalt umfasst {{bodyBytes, number}} Byte und überschreitet das Limit von 64 KB. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Aktualisiere Cindy auf diesem Computer oder wähle einen anderen.",
     "moveAction": "Auf „{{device}}“ verschieben",
     "moving": "{{name}} wird zu „{{device}}“ verschoben…",
     "busyTitle": "{{name}} antwortet noch",

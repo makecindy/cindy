@@ -26,7 +26,7 @@ import { type OutputLimitDetails } from '@cindy/maker-shared';
  */
 
 import { hasUserVisibleText } from '../../shared/visibleText.js';
-import type { AgentInputToolLoopDetails } from '../../shared/agentInputQueue.js';
+import type { AgentInputToolLoopDetails, ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 
 import {
@@ -46,6 +46,10 @@ export interface InterruptedTurnErrorSignals {
   reason?: string;
   /** 从错误里抽出的 HTTP 状态码。 */
   errorStatus?: number;
+  /** Tool items whose completion had not been observed at reconnect timeout. */
+  pendingToolCount?: number;
+  /** Main-only sink for the guard decision on this exact terminal event. */
+  recordReconnectHandoff?: (reason: ReconnectHandoff) => void;
   /** Bounded details for the live error projection; never contains raw provider data. */
   toolLoop?: AgentInputToolLoopDetails;
   outputLimit?: OutputLimitDetails;
@@ -57,6 +61,18 @@ export interface InterruptedTurnErrorSignals {
   providerGroupUsageLimit?: ProviderGroupUsageLimit;
   /** Codex app-server 的结构化错误 tag(如 `usageLimitExceeded`)。 */
   codexErrorInfo?: string;
+}
+
+/** Only bounded host facts enter the hidden continuation. Provider error text stays in history. */
+export function codexReconnectRecoveryNote(signals: Pick<InterruptedTurnErrorSignals, 'pendingToolCount' | 'errorStatus'>): string {
+  const status = signals.errorStatus;
+  const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
+    ? ` (HTTP ${status})` : '';
+  return `The model connection stalled during reconnection${http}.`
+    + (signals.pendingToolCount && signals.pendingToolCount > 0
+      ? ' Cindy had unconfirmed tool results at the time of interruption.' : '')
+    + ' Review the recorded tool results and diagnose any reported failure. If a call has no result,'
+    + ' verify its effects before attempting it again. Continue the unfinished work.';
 }
 
 /**
@@ -221,6 +237,38 @@ export function shouldPreserveRuntimeFallbackAutoResume(input: {
     && input.guardIsCurrentAttempt && input.bookIsCurrentAttempt
     && input.coordinatorAttemptToken === input.leasedAttemptToken
     && input.isAutoResumePending && input.hasLiveSchedule;
+}
+
+/**
+ * Keep an in-flight pre-send auto-resume across its own planned runtime
+ * close/rebuild (subscription/plugin account failover, native-session
+ * recovery, project-resource drift recycle, active-session rehydrate, or
+ * closing/error session rebuild).
+ *
+ * Requires the intersection of all three runtime fences so explicit closes
+ * outside the rehydrate suppression window, unrelated concurrent closes
+ * outside the auto-resume send scope, account boundaries, deletes, app quit,
+ * and unexpected crashes still tear down auto-resume.
+ */
+export function shouldPreservePreSendAutoResumeRebuild(input: {
+  closeReason: unknown;
+  isRehydrateCloseSuppressed: boolean;
+  isPreSendAutoResumeRebuild: boolean;
+  hasInFlightPreSendAutoResume: boolean;
+}): boolean {
+  if (
+    !input.hasInFlightPreSendAutoResume ||
+    !input.isPreSendAutoResumeRebuild ||
+    !input.isRehydrateCloseSuppressed
+  ) {
+    return false;
+  }
+  return (
+    input.closeReason === 'requested' ||
+    input.closeReason === 'runtime-refresh' ||
+    input.closeReason === 'agent-switch' ||
+    input.closeReason === 'unexpected'
+  );
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
@@ -397,6 +445,8 @@ export interface InterruptedTurnResumeProgress {
   episodeAttempt: number;
   /** 本次人工介入周期的硬上限（模型组按候选上限计）。 */
   maxEpisodeAttempts: number;
+  /** 本次人工介入周期内是否已经确认切换过来源（用于区分单源过载兜底与多源耗尽）。 */
+  sourceSwitched?: true;
 }
 
 export type InterruptedTurnResumeDecision =
@@ -427,7 +477,11 @@ interface SessionGuardState {
   currentAttemptToken: number | null;
   /** 尚未被新 turn 接走或明确失败的 attempt。 */
   pendingAttemptToken: number | null;
+  /** 本次人工介入周期内已确认切换过一次来源；用户发新消息或重置会话时清零。 */
+  sourceSwitched: boolean;
   exhaustedWarned: boolean;
+  /** Provider-group reservations that have not yet become a real resume. */
+  externalRecoveryClaims: number;
 }
 
 export interface InterruptedTurnAutoResumeGuardDeps {
@@ -484,10 +538,34 @@ export class InterruptedTurnAutoResumeGuard {
     s.consecutiveAttempts += 1;
     s.episodeAttempts += 1;
     s.sessionTotalResumes += 1;
+    s.externalRecoveryClaims += 1;
     return { action: 'allow', attempt: s.consecutiveAttempts,
       maxAttempts: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
       episodeAttempt: s.episodeAttempts,
       maxEpisodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS };
+  }
+
+  /** Return a provider-group reservation declined before it became a real resume. */
+  releaseExternalAutomaticRecovery(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.externalRecoveryClaims <= 0) return false;
+    s.externalRecoveryClaims -= 1;
+    s.consecutiveAttempts = Math.max(0, s.consecutiveAttempts - 1);
+    s.episodeAttempts = Math.max(0, s.episodeAttempts - 1);
+    s.sessionTotalResumes = Math.max(0, s.sessionTotalResumes - 1);
+    if (s.exhaustedWarned && s.episodeAttempts < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
+      && s.consecutiveAttempts < INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS) {
+      s.exhaustedWarned = false;
+    }
+    return true;
+  }
+
+  /** Mark a provider-group reservation as used by a real group handoff. */
+  commitExternalAutomaticRecovery(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.externalRecoveryClaims <= 0) return false;
+    s.externalRecoveryClaims -= 1;
+    return true;
   }
 
   isBudgetExhausted(sessionId: string): boolean {
@@ -513,7 +591,9 @@ export class InterruptedTurnAutoResumeGuard {
         lastUserSendAt: 0,
         currentAttemptToken: null,
         pendingAttemptToken: null,
+        sourceSwitched: false,
         exhaustedWarned: false,
+        externalRecoveryClaims: 0,
       };
       this.sessions.set(sessionId, s);
     }
@@ -547,7 +627,10 @@ export class InterruptedTurnAutoResumeGuard {
 
   /** A confirmed source change starts a fresh consecutive retry budget, but keeps the episode total. */
   noteSourceSwitched(sessionId: string, attemptToken: number): void {
-    this.noteProgress(sessionId, attemptToken);
+    if (this.noteProgress(sessionId, attemptToken)) {
+      const s = this.sessions.get(sessionId);
+      if (s) s.sourceSwitched = true;
+    }
   }
 
   /**
@@ -561,7 +644,9 @@ export class InterruptedTurnAutoResumeGuard {
     s.episodeAttempts = 0;
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
+    s.sourceSwitched = false;
     s.exhaustedWarned = false;
+    s.externalRecoveryClaims = 0;
     s.lastUserSendAt = this.now();
   }
 
@@ -644,7 +729,9 @@ export class InterruptedTurnAutoResumeGuard {
     s.pendingAttemptToken = null;
     s.consecutiveAttempts = 0;
     s.episodeAttempts = 0;
+    s.sourceSwitched = false;
     s.exhaustedWarned = false;
+    s.externalRecoveryClaims = 0;
     s.lastUserSendAt = this.now();
   }
 
@@ -663,7 +750,7 @@ export class InterruptedTurnAutoResumeGuard {
   onInterruptedTurn(
     sessionId: string,
     erroredAt: number,
-    options?: { enabled?: boolean; maxEpisodeAttempts?: number },
+    options?: { enabled?: boolean; maxConsecutiveAttempts?: number; maxEpisodeAttempts?: number },
   ): InterruptedTurnResumeDecision {
     const s = this.state(sessionId);
     if (!(options?.enabled ?? this.deps.isEnabled(sessionId))) {
@@ -684,10 +771,11 @@ export class InterruptedTurnAutoResumeGuard {
       return { action: 'skip', why: 'superseded' };
     }
     const maxEpisodeAttempts = options?.maxEpisodeAttempts ?? INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS;
+    const maxConsecutiveAttempts = options?.maxConsecutiveAttempts ?? INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS;
     const exhaustedReason =
       s.episodeAttempts >= maxEpisodeAttempts
         ? 'episode'
-        : s.consecutiveAttempts >= INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS
+        : s.consecutiveAttempts >= maxConsecutiveAttempts
           ? 'consecutive'
           : null;
     if (exhaustedReason) {
@@ -721,7 +809,7 @@ export class InterruptedTurnAutoResumeGuard {
     this.deps.log.debug('interrupted-turn auto-resume granted', {
       sessionId,
       attempt,
-      maxAttempts: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+      maxAttempts: maxConsecutiveAttempts,
       episodeAttempt: s.episodeAttempts,
       maxEpisodeAttempts,
       sessionTotal: s.sessionTotalResumes,
@@ -731,12 +819,13 @@ export class InterruptedTurnAutoResumeGuard {
     return {
       action: 'resume',
       attempt,
-      maxAttempts: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+      maxAttempts: maxConsecutiveAttempts,
       episodeAttempt: s.episodeAttempts,
       maxEpisodeAttempts,
       sessionTotal: s.sessionTotalResumes,
       attemptToken,
       delayMs,
+      ...(s.sourceSwitched ? { sourceSwitched: true as const } : {}),
     };
   }
 }

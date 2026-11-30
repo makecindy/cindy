@@ -493,6 +493,7 @@ interface MessageStreamProps {
    *  the caller). Local-only capabilities that read this machine's file system
    *  with the session working dir wait for null. */
   ownerDeviceId?: string | null;
+  errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   /** Task origin. Personal WeChat must not be told to switch to Full access. */
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
@@ -522,6 +523,9 @@ interface MessageStreamProps {
   messages: ChatMessage[];
   /** Exact row owned by a rendered replacement error banner; otherwise keep its history card. */
   activeErrorClientId?: string | null;
+  /** Dismissed failure that still ends the idle task; only its history card may offer retry. */
+  retryErrorClientId?: string | null;
+  onRetryError?: () => Promise<void>;
   /** The ongoing call appears only in its transcript popover, including history replays. */
   activeVoiceCallId?: string | null;
   /** This task's preparation card is shown in the composer, including after history reload. */
@@ -878,7 +882,7 @@ export function collectGhostCallsByUserTurn(
     if (
       owner &&
       (m.role === 'tool_use' || m.role === 'assistant') &&
-      isGhostCallToolName(m.toolName) &&
+      isGhostCallToolName(m.mcpToolName ?? m.toolName) &&
       m.toolInput &&
       typeof (m.toolInput as Record<string, unknown>).ghost_id === 'string'
     ) {
@@ -1513,6 +1517,24 @@ export function collectSessionImageSrcs(
             );
           }
         }
+      } else if (msg.role === 'ask_user' && msg.askUserStatus === 'answered' && msg.askUserImages?.length) {
+        for (const img of msg.askUserImages) {
+          if ('url' in img) {
+            const meta =
+              !mediaOrigin && img.annotationSourceUrl && img.annotationStrokes?.length
+                ? {
+                    annotationSourceUrl: img.annotationSourceUrl,
+                    annotationStrokes: img.annotationStrokes,
+                  }
+                : undefined;
+            push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
+          } else {
+            push(
+              `data:${img.mimeType};base64,${img.base64}`,
+              img.originalName ? { name: img.originalName } : undefined,
+            );
+          }
+        }
       } else if (msg.role === 'assistant' && ghostCards) {
         // will-assistant-message 出口钩子的自绘卡以消息 clientId 为根 callId。
         for (const image of collectGhostCardGalleryImages(
@@ -1727,6 +1749,17 @@ function ghostSummonInstanceId(ghostId: string, namespace: unknown): string | nu
   return explicitRoot
     ? pluginInstallStoragePart(pluginNewInstallRelId({ namespace: null, ghostId: id }))
     : id;
+}
+
+function artifactTimeLowerBound(times: readonly number[], value: number): number {
+  let low = 0;
+  let high = times.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (times[mid] < value) low = mid + 1;
+    else high = mid;
+  }
+  return low;
 }
 
 export function buildRenderItems(
@@ -2090,6 +2123,19 @@ export function buildRenderItems(
     pendingSegmentGhostCards = [];
   };
 
+  const historyArtifacts = opts?.historyArtifacts ?? [];
+  type TimedArtifact = { artifact: (typeof historyArtifacts)[number]; index: number; time: number };
+  const datedArtifacts: TimedArtifact[] = [];
+  const undatedArtifacts: TimedArtifact[] = [];
+  historyArtifacts.forEach((artifact, index) => {
+    const time = Date.parse(artifact.createdAt);
+    const entry = { artifact, index, time };
+    if (Number.isFinite(time)) datedArtifacts.push(entry);
+    else undatedArtifacts.push(entry);
+  });
+  datedArtifacts.sort((a, b) => a.time - b.time);
+  const artifactTimes = datedArtifacts.map((entry) => entry.time);
+
   let turnStartIdx = 0;
   const flushTurnEnd = (lo: number, hi: number): void => {
     flushTurnChanges(lo, hi);
@@ -2184,10 +2230,11 @@ export function buildRenderItems(
     if (workingDir) {
       const start = Date.parse(messages[lo]?.createdAt ?? '');
       const end = Date.parse(messages[hi]?.createdAt ?? '');
-      const artifacts = (opts?.historyArtifacts ?? []).filter((artifact) => {
-        const time = Date.parse(artifact.createdAt);
-        return !((Number.isFinite(start) && time < start) || (Number.isFinite(end) && time >= end));
-      });
+      const lower = Number.isFinite(start) ? artifactTimeLowerBound(artifactTimes, start) : 0;
+      const upper = Number.isFinite(end) ? artifactTimeLowerBound(artifactTimes, end) : datedArtifacts.length;
+      const artifacts = [...datedArtifacts.slice(lower, upper), ...undatedArtifacts]
+        .sort((a, b) => a.index - b.index)
+        .map((entry) => entry.artifact);
       const editedPaths = new Set(artifacts.filter((file) => file.exclude && file.ready)
         .map((file) => pathKey(resolveToolFilePath(file.path, workingDir))));
       for (const artifact of artifacts) {
@@ -2353,9 +2400,10 @@ export function buildRenderItems(
       // 最早未认领活卡启发式锚(codex);settle 后 xdt_card_id 自校正。
       let suppressMediaForCard = false;
       let hideRowForCard = false;
+      const cardToolName = msg.mcpToolName ?? toolName;
       const maybeQueueGhostCard = (result: string | undefined): void => {
-        const namedPluginTool = isGhostStartupToolCallName(toolName);
-        if (!ghostCards || (!isGhostCallToolName(toolName) && !namedPluginTool)) return;
+        const namedPluginTool = isGhostStartupToolCallName(cardToolName);
+        if (!ghostCards || (!isGhostCallToolName(cardToolName) && !namedPluginTool)) return;
         const inp = (msg.toolInput ?? null) as Record<string, unknown> | null;
         const ghostIdFromInput = typeof inp?.ghost_id === 'string' ? inp.ghost_id : '';
         const candidateGhostId = ghostCardInstanceId(ghostIdFromInput, inp?.namespace);
@@ -2404,7 +2452,7 @@ export function buildRenderItems(
                   !settledCardIds.has(lc.callId) &&
                   lc.toolUseId === null &&
                   (lc.startupToolName
-                    ? toolName === `mcp__cindy__${lc.startupToolName}` || toolName === `mcp:cindy:${lc.startupToolName}`
+                    ? cardToolName === `mcp__cindy__${lc.startupToolName}` || cardToolName === `mcp:cindy:${lc.startupToolName}`
                     : !namedPluginTool && ((lc.logicalGhostId ?? lc.ghostId) === candidateGhostId ||
                       (lc.logicalGhostId === undefined && inp?.namespace === undefined &&
                         lc.ghostId === candidateGhostId))),
@@ -2439,7 +2487,7 @@ export function buildRenderItems(
           media = media.filter((item) => !inlineMediaUrls.has(item.url));
         }
         if (media.length === 0) return;
-        if (isGhostCallToolName(toolName)) {
+        if (isGhostCallToolName(cardToolName)) {
           const anchor = extractAnchorCardId(result);
           const inp = (msg.toolInput ?? null) as Record<string, unknown> | null;
           const ghostIdFromInput = typeof inp?.ghost_id === 'string' ? inp.ghost_id : '';
@@ -2762,6 +2810,7 @@ export function buildMessageStreamRenderProjection({
         streaming: isSessionStreaming,
         isLive: (row) => row.isStreaming === true,
         pendingHandoff: handoff?.pending,
+        precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: (row) => row.isLocalSystemCard === true,
         isLocalUser: (row) =>
@@ -3085,6 +3134,7 @@ function renderWorkGroupChild(
     sessionTitle?: string | null;
     agentKind?: 'cc' | 'codex' | 'pi';
     remoteHostId?: string | null;
+    errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
     sessionSource?: string | null;
     canConfigureAutoReview?: boolean;
     readOnly?: boolean;
@@ -3138,6 +3188,7 @@ function renderWorkGroupChild(
         sessionTitle={props.sessionTitle}
         agentKind={props.agentKind}
         remoteHostId={props.remoteHostId}
+        errorProviderDirectory={props.errorProviderDirectory}
         sessionSource={props.sessionSource}
         canConfigureAutoReview={props.canConfigureAutoReview}
         readOnly={props.readOnly}
@@ -3273,6 +3324,7 @@ export function MessageStream({
   agentKind,
   remoteHostId,
   ownerDeviceId,
+  errorProviderDirectory,
   sessionSource,
   canConfigureAutoReview,
   readOnly = false,
@@ -3284,6 +3336,8 @@ export function MessageStream({
   onBotReadThrough,
   messages,
   activeErrorClientId = null,
+  retryErrorClientId = null,
+  onRetryError,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
@@ -4873,11 +4927,14 @@ export function MessageStream({
         cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
       }
+      if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
+        return;
+      }
       saveScrollSnapshot(true);
     };
     // sessionId 在本组件生命周期内不变(parent 用 key 重挂载);saveScrollSnapshot
     // 通过 ref 镜像在 cleanup 时读到最新的位置 / 锚点 / nearBottom。
-  }, [saveScrollSnapshot]);
+  }, [saveScrollSnapshot, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -5546,6 +5603,12 @@ export function MessageStream({
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
     }
+    setHighlightMessageClientId(null);
+    lastAppliedFocusRef.current = focusMessageClientId
+      ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}`
+      : null;
+    lastMissingFocusRef.current = null;
+    restoreCancelledRef.current = true;
     setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
@@ -5553,7 +5616,14 @@ export function MessageStream({
     setUnreadKeys(NO_UNREAD_KEYS);
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
-  }, [cancelFocusJump, finishChipJump, followLatestRequestKey, pinToBottom]);
+  }, [
+    cancelFocusJump,
+    finishChipJump,
+    focusMessageClientId,
+    focusMessageRequestId,
+    followLatestRequestKey,
+    pinToBottom,
+  ]);
 
   // F3: 平滑滚到底的按钮回调。
   //   - 乐观更新 unreadCount / isNearBottom / isNearBottomRef → 按钮同一 tick fade-out
@@ -6760,6 +6830,7 @@ export function MessageStream({
       sessionTitle,
       agentKind,
       remoteHostId,
+      errorProviderDirectory,
       sessionSource,
       canConfigureAutoReview,
       readOnly,
@@ -6784,6 +6855,7 @@ export function MessageStream({
       sessionTitle,
       agentKind,
       remoteHostId,
+      errorProviderDirectory,
       sessionSource,
       canConfigureAutoReview,
       readOnly,
@@ -6899,7 +6971,7 @@ export function MessageStream({
     <ChatSessionFileProvider value={sessionFileValue}>
       {/* 文件预览浮层的会话级宿主(issue #12851):预览属于「用户正在看这个文件」,
         不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
-      <FilePreviewLightboxProvider>
+      <FilePreviewLightboxProvider key={sessionId}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
           <div className="relative h-full w-full">
@@ -7218,6 +7290,7 @@ export function MessageStream({
                         sessionTitle={sessionTitle}
                         agentKind={agentKind}
                         remoteHostId={remoteHostId}
+                        errorProviderDirectory={errorProviderDirectory}
                         sessionRunning={isSessionStreaming}
                         assistantForkBlocked={shouldBlockAssistantFork(
                           isSessionStreaming,
@@ -7234,6 +7307,9 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        onRetryError={
+                          msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
+                        }
                         localFileRefs={localFileRefs}
                         assistantAvatar={botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar}
                         simplifiedBotConversation={simplifiedBotConversation}
@@ -7436,6 +7512,7 @@ const MessageItem = memo(function MessageItem({
   sessionTitle,
   agentKind,
   remoteHostId,
+  errorProviderDirectory,
   sessionRunning,
   assistantForkBlocked,
   assistantIsTurnFinal,
@@ -7446,6 +7523,7 @@ const MessageItem = memo(function MessageItem({
   isContinuationTurnOwner,
   continuationInFlightProjectionCapability,
   isActiveError,
+  onRetryError,
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
@@ -7469,6 +7547,7 @@ const MessageItem = memo(function MessageItem({
   /** Owning session's remote SSH host id; forwarded to User/AssistantMessage
    *  to gate Fork/Rewind (unsupported on remote cc daemon sessions). */
   remoteHostId?: string | null;
+  errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   /** Forwarded to User/AssistantMessage so they can read this agent's
    *  capabilities (gates Fork/Rewind icon visibility). */
   agentKind?: 'cc' | 'codex' | 'pi';
@@ -7502,6 +7581,8 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   /** The parent actually renders this exact error in a replacement banner. */
   isActiveError?: boolean;
+  /** Retry entry for this exact error's history card; see MessageStream.retryErrorClientId. */
+  onRetryError?: () => Promise<void>;
   localFileRefs: readonly KnownLocalFileRef[];
   /** Bot 对话:assistant 气泡左侧的伙伴头像。普通任务不传。 */
   assistantAvatar?: ReactNode;
@@ -7571,6 +7652,7 @@ const MessageItem = memo(function MessageItem({
             automationOrigin={message.automationOrigin}
             hookSource={message.hookSource}
             sourceDevice={message.sourceDevice}
+            dispatchRoute={message.dispatchRoute}
             sourcePlugin={message.sourcePlugin}
             delivery={message.delivery}
             goalBadge={message.goalBadge}
@@ -7714,11 +7796,14 @@ const MessageItem = memo(function MessageItem({
           message={message.content}
           reason={message.errorReason}
           providerId={message.errorProviderId}
+          providers={errorProviderDirectory}
+          reconnectHandoff={message.reconnectHandoff}
           toolLoop={message.toolLoop}
           outputLimit={message.outputLimit}
           sessionSource={sessionSource}
           canConfigureAutoReview={canConfigureAutoReview}
           onDiagnose={onDiagnoseError}
+          onRetry={onRetryError}
         />
       );
     case 'thinking':

@@ -3,6 +3,7 @@ import { providerAccounts } from '../../../desktop/src/main/subscription-account
 import { readAccountBinding, readPool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import path from 'node:path';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
 
 /** Read these facts from this owner's task row, never from the wire item. */
 export interface HostTaskExecutionFacts {
@@ -16,13 +17,25 @@ export interface HostTaskExecutionFacts {
 
 /** These runtimes require services which the Node launcher has not wired yet.
  * Checking before send, steer and restore prevents a remote task running here. */
-export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts): void {
+export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false, localCompanionReady = false): void {
   const unsupported = facts.remoteHostId || facts.agentDeviceId ? 'remote execution'
-    : facts.orcaRole || facts.orcaRemoteLead ? 'Orca tasks'
-    : facts.botId || facts.source === 'bot' ? 'teammate tasks'
+    : (facts.botId || facts.source === 'bot') && !localCompanionReady ? 'teammate tasks'
     : facts.source === 'review' || facts.source === 'cindy-make' || facts.source === 'cindy-make-merge' ? 'managed product tasks'
     : null;
   if (unsupported) throwIpcError('UNSUPPORTED_CAPABILITY', `Host does not yet support ${unsupported}`);
+  assertHostOrcaRouteSupported(facts, localOrcaReady);
+}
+
+/** Orca's checks are also used after the stored task has passed Host admission. */
+export function assertHostOrcaRouteSupported(
+  facts: Pick<HostTaskExecutionFacts, 'orcaRole' | 'orcaRemoteLead'>, localOrcaReady: boolean,
+): void {
+  const invalidRemoteWorker = facts.orcaRemoteLead && (
+    !localOrcaReady || facts.orcaRole || !parseOrcaRemoteLead(facts.orcaRemoteLead)
+  );
+  if (invalidRemoteWorker || (facts.orcaRole && (!localOrcaReady ||
+      (facts.orcaRole !== 'lead' && facts.orcaRole !== 'worker'))))
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'This collaboration route is unavailable on this computer');
 }
 
 /**

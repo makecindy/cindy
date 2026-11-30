@@ -27,6 +27,7 @@ export interface ApiFetchOptions {
   bodyFactory?: () => unknown;
   headers?: Record<string, string>;
   cache?: RequestCache;
+  redirect?: RequestRedirect;
   /** 显式传 token；不传则取 authManager.getAccessToken()。 */
   token?: string | null;
   /**
@@ -54,6 +55,12 @@ export interface ApiFetchOptions {
    * 抛出即中止这一跳:异常原样抛给调用方,不会被归一成 status 0 的网络失败。
    */
   beforeHop?: (resolvedBaseUrl: string) => void;
+  /**
+   * Observe a server-provided 429 deadline as soon as headers arrive, before
+   * reading the body. Read-specific throttles can share it with other callers.
+   * Observer failures are logged without details and never change the response.
+   */
+  onRetryAfter?: (retryAt: number, servedBaseUrl: string) => void;
   /** Abort the request after this many milliseconds; 0 disables the deadline. */
   timeoutMs?: number;
   /** Caller lifetime/deadline, including waiting for shared login refresh and retry. */
@@ -100,6 +107,8 @@ interface RawResponse<T> {
   retryAt?: number;
   /** 这一跳真正用的 base URL(每次尝试各自解析,重试可能落在另一个端点上)。 */
   servedBaseUrl: string;
+  /** 这一跳是否确实带出了 Authorization 头（未带凭证的 401 不代表 token 过期，不得触发 refresh）。 */
+  sentAuthorization: boolean;
 }
 
 /**
@@ -157,6 +166,9 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
       headers['Authorization'] = 'Bearer ' + token;
     }
   }
+  const sentAuthorization = Object.entries(headers).some(
+    ([key, value]) => key.toLowerCase() === 'authorization' && value.length > 0,
+  );
   const timeoutMs = opts.timeoutMs ?? 0;
   const controller = timeoutMs > 0 || opts.signal ? new AbortController() : null;
   const abort = () => controller?.abort(opts.signal?.reason);
@@ -174,6 +186,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
       method,
       headers,
       cache: opts.cache,
+      ...(opts.redirect ? { redirect: opts.redirect } : {}),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller?.signal,
     });
@@ -183,6 +196,13 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     const retryAt = response.status === 429 ? retryAfterDeadline(response) : undefined;
     responseRetryAt = retryAt;
     responseStatus = response.ok ? undefined : response.status;
+    if (retryAt !== undefined) {
+      try {
+        opts.onRetryAfter?.(retryAt, baseUrl);
+      } catch {
+        log.warn('rate limit observer failed', opts.logLabel ?? redactedLogPath(apiPath));
+      }
+    }
     let data: T | null = null;
     try {
       data = (await response.json()) as T;
@@ -201,7 +221,14 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
         // 400/403/404 也被当成连不上(Codex review #9360「Preserve HTTP status on
         // internal response-body timeouts」)。只有 200 + 卡住的正文仍是暂时性失败。
         if (responseStatus !== undefined) {
-          return { ok: false, status: responseStatus, data: null, retryAt, servedBaseUrl: baseUrl };
+          return {
+            ok: false,
+            status: responseStatus,
+            data: null,
+            retryAt,
+            servedBaseUrl: baseUrl,
+            sentAuthorization,
+          };
         }
         throw error;
       }
@@ -210,7 +237,14 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
         opts.redactErrorDetails || opts.logLabel ? '[response details hidden]' : requestErrorMessage(error));
       data = null;
     }
-    return { ok: response.ok, status: response.status, data, retryAt, servedBaseUrl: baseUrl };
+    return {
+      ok: response.ok,
+      status: response.status,
+      data,
+      retryAt,
+      servedBaseUrl: baseUrl,
+      sentAuthorization,
+    };
   } catch (err) {
     attachAbortMetadata(opts.signal, responseRetryAt, baseUrl, responseStatus);
     opts.signal?.throwIfAborted();
@@ -223,7 +257,14 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     } else {
       log.error('fetch failed', opts.logLabel ?? apiPath, requestErrorMessage(err));
     }
-    return { ok: false, status: 0, data: null, retryAt: responseRetryAt, servedBaseUrl: baseUrl };
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      retryAt: responseRetryAt,
+      servedBaseUrl: baseUrl,
+      sentAuthorization,
+    };
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId);
     opts.signal?.removeEventListener('abort', abort);
@@ -260,6 +301,7 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
 
   if (
     result.status === 401 &&
+    result.sentAuthorization &&
     !opts.skipAutoRefresh &&
     firstCode !== 'ACCOUNT_UNAVAILABLE' &&
     isRefreshableUnauthorizedCode(firstCode)

@@ -17,6 +17,38 @@
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
+/** Only an absent remote control channel proves that the controlled app needs an update. */
+export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (record?.code === 'CHANNEL_NOT_ALLOWED' || record?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
+  if (record?.code && record.code !== 'IPC_ERROR') return false;
+  const message = typeof record?.message === 'string' ? record.message : '';
+  return /^(?:Error invoking remote method '[^']+': Error: )?\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\](?:\s|$)/.test(message);
+}
+
+/** Legacy desktop refresh markers, also recognized in stop errors after main IPC mapping. */
+export const MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS = [
+  'DbClient not ready',
+  'NOT_CONNECTED',
+  'DEVICE_OFFLINE',
+  'DEVICE_LINK_TIMEOUT',
+] as const;
+
+const RAW_REMOTE_STOP_UNREACHABLE_CODES = ['INVOKE_TIMEOUT', 'BACKPRESSURE', 'LINK_NOT_OPEN', 'PEER_RESET'] as const;
+
+/** Desktop and mobile use the same remote stop failure classification. */
+export function remoteSubagentStopFailureKind(error: unknown): 'unsupported' | 'unreachable' | null {
+  if (isRemoteSubagentControlUpdateRequired(error)) return 'unsupported';
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (RAW_REMOTE_STOP_UNREACHABLE_CODES.some(code => record?.code === code)) return 'unreachable';
+  const message = error instanceof Error ? error.message : String(error);
+  if (record?.code === 'DEVICE_LINK_BUSY' || /\[DEVICE_LINK_BUSY\]/.test(message)) return 'unreachable';
+  if (record?.code === 'REMOTE_DISABLED' || record?.code === 'UNSUPPORTED_CAPABILITY'
+    || message.includes('REMOTE_DISABLED') || message.includes('CHANNEL_NOT_ALLOWED')) return null;
+  return MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS
+    .some(marker => record?.code === marker || message.includes(marker)) ? 'unreachable' : null;
+}
+
 export function normalizeAgentTaskTerminalStatus(
   value: unknown,
 ): AgentTaskTerminalStatus | undefined {
@@ -30,6 +62,56 @@ export interface AgentTaskUsage {
   toolUses?: number;
   durationMs?: number;
   costUsd?: number;
+}
+
+export type SubagentToolActivityStatus = 'running' | 'completed' | 'failed';
+
+/** Bounded, redacted recent tool step emitted by a subagent (e.g. Codex child thread). */
+export interface SubagentRecentActivity {
+  id: string;
+  toolName: string;
+  detail?: string;
+  status: SubagentToolActivityStatus;
+  error?: string;
+}
+
+const SUBAGENT_RECENT_ACTIVITIES_MAX = 6;
+const SUBAGENT_ACTIVITY_ID_MAX = 120;
+const SUBAGENT_ACTIVITY_TOOL_MAX = 80;
+const SUBAGENT_ACTIVITY_DETAIL_MAX = 140;
+const SUBAGENT_ACTIVITY_ERROR_MAX = 160;
+const SUBAGENT_LAST_TOOL_SUMMARY_MAX = 160;
+
+export function normalizeSubagentRecentActivities(
+  raw: unknown,
+): SubagentRecentActivity[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SubagentRecentActivity[] = [];
+  for (const item of raw) {
+    if (out.length >= SUBAGENT_RECENT_ACTIVITIES_MAX) break;
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    const id = clampedString(e.id, SUBAGENT_ACTIVITY_ID_MAX);
+    const toolName = clampedString(e.toolName, SUBAGENT_ACTIVITY_TOOL_MAX);
+    const status = e.status === 'running' || e.status === 'completed' || e.status === 'failed'
+      ? e.status
+      : undefined;
+    if (!id || !toolName || !status) continue;
+    const detail = clampedString(e.detail, SUBAGENT_ACTIVITY_DETAIL_MAX);
+    const error = clampedString(e.error, SUBAGENT_ACTIVITY_ERROR_MAX);
+    out.push({
+      id,
+      toolName,
+      ...(detail ? { detail } : {}),
+      status,
+      ...(error ? { error } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function normalizeSubagentLastToolSummary(value: unknown): string | undefined {
+  return clampedString(value, SUBAGENT_LAST_TOOL_SUMMARY_MAX);
 }
 
 /**
@@ -148,6 +230,8 @@ export interface AgentTaskUpdate {
   outputFile?: string;
   usage?: AgentTaskUsage;
   lastToolName?: string;
+  lastToolSummary?: string;
+  recentActivities?: SubagentRecentActivity[];
   taskType?: string;
   workflowName?: string;
   /** `null` is an explicit live-update instruction to clear a stale model badge. */
@@ -376,6 +460,8 @@ export function normalizeAgentTaskUpdate(
       }
     : undefined;
   const workflowProgress = normalizeWorkflowProgressEntries(raw.workflowProgress);
+  const lastToolSummary = normalizeSubagentLastToolSummary(raw.lastToolSummary);
+  const recentActivities = normalizeSubagentRecentActivities(raw.recentActivities);
   return {
     provider,
     taskId: taskId ?? parentToolUseId!,
@@ -387,6 +473,8 @@ export function normalizeAgentTaskUpdate(
     ...(typeof raw.outputFile === 'string' && raw.outputFile ? { outputFile: raw.outputFile } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName ? { lastToolName: raw.lastToolName } : {}),
+    ...(lastToolSummary ? { lastToolSummary } : {}),
+    ...(recentActivities ? { recentActivities } : {}),
     ...(typeof raw.taskType === 'string' && raw.taskType ? { taskType: raw.taskType } : {}),
     ...(typeof raw.workflowName === 'string' && raw.workflowName ? { workflowName: raw.workflowName } : {}),
     ...(raw.model === null
@@ -407,6 +495,12 @@ export function normalizeAgentTaskUpdate(
 /** Field-wise merge of a newer update over a prior one (newer non-empty fields win). */
 export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: AgentTaskUpdate): AgentTaskUpdate {
   if (!prev) return next;
+  const hasNewToolActivity = next.lastToolName !== undefined || next.recentActivities !== undefined;
+  const lastToolSummary = next.lastToolSummary !== undefined
+    ? next.lastToolSummary
+    : hasNewToolActivity
+      ? undefined
+      : prev.lastToolSummary;
   return {
     ...prev,
     ...next,
@@ -416,6 +510,8 @@ export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: Ag
     summary: next.summary ?? prev.summary,
     outputFile: next.outputFile ?? prev.outputFile,
     lastToolName: next.lastToolName ?? prev.lastToolName,
+    lastToolSummary,
+    recentActivities: next.recentActivities ?? prev.recentActivities,
     // CLI 节流帧不带 workflowProgress(undefined = 沿用旧树),必须保留上一帧。
     workflowProgress: next.workflowProgress ?? prev.workflowProgress,
     createdAt: prev.createdAt ?? next.createdAt,
@@ -510,6 +606,8 @@ export interface AgentTaskCardModel {
    */
   spawnedAgentName?: string;
   lastToolName?: string;
+  lastToolSummary?: string;
+  recentActivities?: SubagentRecentActivity[];
   outputFile?: string;
   totalTokens?: number;
   toolUses?: number;
@@ -651,6 +749,8 @@ export function buildAgentTaskCardModel(input: {
     ...(summary ? { summary } : {}),
     ...(spawnedAgentName ? { spawnedAgentName } : {}),
     ...(update?.lastToolName ? { lastToolName: update.lastToolName } : {}),
+    ...(update?.lastToolSummary ? { lastToolSummary: update.lastToolSummary } : {}),
+    ...(update?.recentActivities ? { recentActivities: update.recentActivities } : {}),
     ...(update?.outputFile ? { outputFile: update.outputFile } : {}),
     ...(typeof update?.usage?.totalTokens === 'number' ? { totalTokens: update.usage.totalTokens } : {}),
     ...(typeof update?.usage?.toolUses === 'number' ? { toolUses: update.usage.toolUses } : {}),

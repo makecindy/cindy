@@ -9,10 +9,11 @@
  * 与现有 ccAgent.types StreamEvent 接近，但精简了未启用字段。
  */
 
+import type { AnnotationRegion } from '@cindy/maker-shared/image-annotation';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 
-import type { WorkflowProgressEntry } from '@cindy/maker-shared/agent-task';
+import type { SubagentRecentActivity, WorkflowProgressEntry } from '@cindy/maker-shared/agent-task';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import type { SubagentObservation } from '@cindy/maker-shared/subagent-observation';
 import {
@@ -136,6 +137,8 @@ export interface AgentTaskUpdateEventData {
   outputFile?: string;
   usage?: AgentTaskUsage;
   lastToolName?: string;
+  lastToolSummary?: string;
+  recentActivities?: SubagentRecentActivity[];
   taskType?: string;
   /**
    * 后台命令（taskType=local_bash）是会自己结束的工作，还是长驻服务。宿主按启动它的
@@ -330,18 +333,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 每个 kind 的 payload + decision 字段不同, 但走同一条 dispatch 通道。
  */
 
+/** Local Desktop image attachment submitted with an async ask_user_question answer. */
+export interface AskUserQuestionImageAttachment {
+  id: string;
+  name: string;
+  path: string;
+  ext: string;
+  size: number;
+  category: 'image';
+  mimeType: string;
+  pathOrigin?: 'desktop-host';
+  url?: string;
+  originalName?: string;
+  base64?: string;
+  annotated?: boolean;
+  annotationSourceUrl?: string;
+  annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  annotationRegions?: AnnotationRegion[];
+}
+
 /** 单道问题(用于 ask_user_question kind) */
 export interface AskUserQuestionItem {
   /** Stable provider identity; absent on legacy questions. */
   id?: string;
   question: string;
   header?: string;
-  options?: Array<{
-    label: string;
-    description?: string;
-    /** Optional Markdown preview (compatible with PR #12995). */
-    preview?: string;
-  }>;
+  options?: Array<{ label: string; description?: string; preview?: string }>;
   multiSelect?: boolean;
   answerConstraints?: import('@cindy/maker-shared').AskAnswerConstraints;
 }
@@ -415,6 +432,8 @@ export type InteractionDecision =
       skippedKeys?: string[];
       /** Main-verified responder attribution for shared tasks; never trusted from client payload. */
       answeredBy?: import('@cindy/maker-shared').AskQuestionResponder;
+      /** Local Desktop async question image attachments bound to this requestId. */
+      attachments?: AskUserQuestionImageAttachment[];
       /**
        * true = 系统性 dismissal(会话 abort/close、turn 失败等自动空答),
        * 不是用户 Skip。Codex detached continuation 据此不发起续跑 turn。

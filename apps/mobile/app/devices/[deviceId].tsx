@@ -48,6 +48,8 @@ import { buildMainWindowLayout } from '@/components/mainWindowLayout';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
+import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
+import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useRemoteSyncTask } from '@/device-link/remoteSyncTask';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
@@ -96,7 +98,11 @@ import { SwipeableSessionRow, type SessionSwipeControls } from '@/session/Swipea
 import type { SessionSwipeAction } from '@/session/swipeRowRegistry';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
-import { isPluginEngineSessionKind, prefetchPluginEngineIcons } from '@/session/pluginEngines';
+import {
+  isPluginEngineSessionKind,
+  prefetchControlledPluginEngineIcons,
+  prefetchPluginEngineIcons,
+} from '@/session/pluginEngines';
 import {
   RemoteSessionStoreSubscriptionGate,
   remoteSessionStore,
@@ -216,13 +222,24 @@ function DeviceDetailScreenContent() {
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],
   );
-  const hasPluginTasks = sessions.some((session) => session.deviceLinkDeviceId === deviceId
-    && session.status === 'active' && isPluginEngineSessionKind(session.agentKind));
+  const hasLocalPluginTasks = sessions.some((session) => session.deviceLinkDeviceId === deviceId
+    && session.status === 'active' && isPluginEngineSessionKind(session.agentKind) && !session.agentDeviceId);
+  const remotePluginAgentIdsKey = [...new Set(sessions
+    .filter((session) => session.deviceLinkDeviceId === deviceId
+      && session.status === 'active'
+      && isPluginEngineSessionKind(session.agentKind)
+      && !!session.agentDeviceId
+      && session.agentDeviceId !== deviceId)
+    .map((session) => session.agentDeviceId!))].sort().join('\n');
   useEffect(() => {
-    if (hasPluginTasks && screenFocused && appStateActive && status === 'online') {
-      void prefetchPluginEngineIcons(deviceId, maker);
+    if (!screenFocused || !appStateActive || status !== 'online') return;
+    if (hasLocalPluginTasks) void prefetchPluginEngineIcons(deviceId, maker);
+    if (remotePluginAgentIdsKey) {
+      for (const agentDeviceId of remotePluginAgentIdsKey.split('\n')) {
+        void prefetchControlledPluginEngineIcons(deviceId, agentDeviceId, invoke);
+      }
     }
-  }, [hasPluginTasks, screenFocused, appStateActive, status, deviceId, maker]);
+  }, [hasLocalPluginTasks, remotePluginAgentIdsKey, screenFocused, appStateActive, status, deviceId, maker, invoke]);
   const projectName = useMemo(() => resolveMobileProjectRouteTitle({
     deviceId,
     workingDir: projectWorkingDir,
@@ -647,6 +664,8 @@ function DeviceDetailScreenContent() {
     targets: readonly RemoteSession[],
   ) => {
     if (bulkActionPending !== null || targets.length === 0) return;
+    const deletionCurrent = action === 'delete' ? captureMobileRemoteControlScope(deviceId) : () => true;
+    if (!deletionCurrent()) return;
     setBulkActionPending(action);
     setBulkNotice(null);
     const patch = mobileSessionBulkPatch(action);
@@ -666,25 +685,29 @@ function DeviceDetailScreenContent() {
     }
     setBulkConfirmAction(null);
     setSelectedSessionIds([]);
-      setSelectionRequested(false);
-      try {
+    setSelectionRequested(false);
+    try {
       const failed: typeof rows = [];
+      const unconfirmed: typeof rows = [];
       await Promise.all(rows.map(async (row) => {
         try {
           const updated = await withNewSessionCreationRemoval(row.session.id, deviceId, patch.status,
-            () => maker.patchSessionMeta(row.session.id, patch));
-          if (updated) remoteSessionStore.applySessionPatch(row.rowDeviceId, row.session.id, updated);
+            async () => { if (deletionCurrent()) return maker.patchSessionMeta(row.session.id, patch); });
+          if (updated && deletionCurrent()) remoteSessionStore.applySessionPatch(row.rowDeviceId, row.session.id, updated);
         } catch (err) {
-          if (isExplicitRemoteNotFoundError(err) && patch.status !== undefined) {
+          if (!deletionCurrent()) return;
+          if (patch.status !== undefined && patch.status !== 'deleted' && isExplicitRemoteNotFoundError(err)) {
             remoteSessionStore.applySessionPatch(row.rowDeviceId, row.session.id, { status: 'deleted' });
             remoteSessionStore.requestReseed(row.rowDeviceId);
             return;
           }
-          failed.push(row);
+          if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) unconfirmed.push(row);
+          else failed.push(row);
         }
       }));
-      if (failed.length > 0) {
-        for (const { session, rowDeviceId } of failed) {
+      if (!deletionCurrent()) return;
+      if (failed.length || unconfirmed.length) {
+        for (const { session, rowDeviceId } of [...failed, ...unconfirmed]) {
           const shardName = remoteSessionStore.getSessions()
             .find((s) => s.deviceLinkDeviceId === rowDeviceId)?.deviceLinkDeviceName
             ?? session.deviceLinkDeviceName
@@ -692,9 +715,11 @@ function DeviceDetailScreenContent() {
           remoteSessionStore.upsertDeviceSession(rowDeviceId, shardName, session);
         }
         setSelectedSessionIds(failed.map(({ session }) => session.id));
-        setBulkNotice(t('devices.detail.bulk.partialFailure', { done: rows.length - failed.length, failed: failed.length }));
+        setBulkNotice(unconfirmed.length
+          ? t('session.screen.deleteUnconfirmed')
+          : t('devices.detail.bulk.partialFailure', { done: rows.length - failed.length, failed: failed.length }));
       }
-      await loadSessions();
+      if (action !== 'delete') await loadSessions();
     } finally {
       setBulkActionPending(null);
     }
@@ -938,6 +963,7 @@ function DeviceDetailScreenContent() {
                   filterActions={searchFilterMenu.filterActions}
                   filterActive={indexedSearch.activeFilterCount > 0}
                   searching={indexedSearch.status === 'searching'}
+                  poolCapped={indexedSearch.poolCapped}
                   onChangeQuery={setSearchQuery}
                   onDismiss={() => setSearchOpen(false)}
                   onFilterAction={searchFilterMenu.onFilterAction}
@@ -1157,6 +1183,7 @@ function DeviceDetailScreenContent() {
             filterActions={searchFilterMenu.filterActions}
             filterActive={indexedSearch.activeFilterCount > 0}
             searching={indexedSearch.status === 'searching'}
+            poolCapped={indexedSearch.poolCapped}
             onChangeQuery={setSearchQuery}
             onFilterAction={searchFilterMenu.onFilterAction}
             onOpenFilter={() => setSearchFilterOpen(true)}
