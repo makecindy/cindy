@@ -103,6 +103,83 @@ describe('resolveHardwareBotNavigationTarget', () => {
     expect(resolveHardwareBotNavigationTarget({ botId: 'returned-bot', deviceId: 'old-mac' }, { localBots, cloud: cloudState, revokedDeviceIds: new Set() }))
       .toEqual({ to: '/bots/returned-bot/session/main', state: { botDirectEntry: true } });
   });
+
+  it('routes stale remote bindings to local recovery on selfDeviceId and preserves B->C, paused return, same-ID, and revocation semantics', () => {
+    const cloudState = cloud({
+      selfDeviceId: 'mac-a',
+      demotedBotIds: ['cloud-recovery'],
+      actors: [
+        { id: 'a1', externalId: 'cloud-bc', name: 'CloudBC', avatar: null, homeDeviceId: 'mac-c' },
+        { id: 'a2', externalId: 'cloud-back-local', name: 'CloudLocal', avatar: null, homeDeviceId: 'mac-a' },
+        { id: 'a3', externalId: 'cloud-back-paused', name: 'CloudPaused', avatar: null, homeDeviceId: 'mac-a' },
+        { id: 'a4', externalId: 'cloud-recovery', name: 'CloudRecovery', avatar: null, homeDeviceId: 'mac-a' },
+      ],
+    });
+    const localBots = [
+      profile('cloud-back-local'),
+      profile('cloud-back-paused', { enabled: false, status: 'paused' }),
+      profile('cloud-recovery'),
+      profile('cindy-default', { name: 'Cindy' }),
+    ];
+
+    // Exact cloud-recovery fixture: binding still points to B while home returned to A needing recovery (without re-saving).
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-recovery', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/remote/mac-a/cloud-recovery' });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-recovery' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/remote/mac-a/cloud-recovery' });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-recovery', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set(['mac-a']) },
+      ),
+    ).toBeNull();
+
+    // Real remote B -> C migration, migrated-back active/paused, and same-ID local vs remote separation.
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-bc', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set(['mac-b']) },
+      ),
+    ).toEqual({ to: '/bots/remote/mac-c/cloud-bc' });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-bc', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set(['mac-c']) },
+      ),
+    ).toBeNull();
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-back-local', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/cloud-back-local/session/main', state: { botDirectEntry: true } });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-back-paused', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/cloud-back-paused' });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cindy-default' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/cindy-default/session/main', state: { botDirectEntry: true } });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cindy-default', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/remote/mac-b/cindy-default' });
+  });
 });
 
 describe('shouldDeferCanonicalBotSessionNavigation', () => {

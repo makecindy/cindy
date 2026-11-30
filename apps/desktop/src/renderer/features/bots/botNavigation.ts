@@ -108,7 +108,7 @@ export function resolveHardwareBotNavigationTarget(
       if (local) return botOpenRoute(local);
     }
     const targetDeviceId =
-      cloudHomeDeviceId && cloudHomeDeviceId !== cloud.selfDeviceId
+      cloudHomeDeviceId && (cloudHomeDeviceId !== cloud.selfDeviceId || isLocalRecovery)
         ? cloudHomeDeviceId
         : action.deviceId;
     if (revokedDeviceIds.has(targetDeviceId)) return null;
