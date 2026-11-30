@@ -88,7 +88,13 @@ import { GHOST_ERRAND_PERMISSION_MODES, type GhostErrandPermissionMode } from '.
 import { resolvePluginWorkerDirectory } from './pluginWorkerDirectory.js';
 import { PluginWriteAccessGate } from './pluginWriteAccessGate.js';
 import { pluginWorkerCompletedAt } from './pluginWorkerCompletion.js';
-import { clearPluginPageActivity, createPluginTaskStore, openPluginPageSession, updatePluginPageSession } from './pluginTaskStore.js';
+import {
+  clearArchivedPluginPageActivity,
+  clearPluginPageActivity,
+  createPluginTaskStore,
+  openPluginPageSession,
+  updatePluginPageSession,
+} from './pluginTaskStore.js';
 import { requirePluginSessionView } from '../mcp-apps/pluginSession.js';
 import { markSessionNeedsAttention } from '../appBadgeService.js';
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
@@ -106,6 +112,7 @@ import {
   assertPluginTargetQueuedDelivery,
   getPluginTaskSourceSessionId,
   setPluginTaskUninstaller,
+  setArchivedPluginPageActivityCleaner,
   setPluginPageActivityCleaner,
   setPluginTaskRelocator,
   pluginTargetAuthorizationRevision,
@@ -16044,6 +16051,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           for (const { id } of rows) broadcastSessionPatched(id, { pluginPageActivityPhase: 'idle' }, ownerScope);
         } catch { log.warn('Could not persist cleared plugin page activity', { pluginId }); }
       },
+      clearArchivedPageActivity: async (archivePluginId) => {
+        const ownerScope = captureDataOwnerBroadcastScope();
+        assertCurrent();
+        const rows = await clearArchivedPluginPageActivity(snapshot.client, archivePluginId);
+        for (const { id } of rows) {
+          try { broadcastSessionPatched(id, { pluginPageActivityPhase: 'idle' }, ownerScope); }
+          catch { log.warn('Could not broadcast cleared archived plugin page activity', { archivePluginId, id }); }
+        }
+      },
       assertHiddenTasksAllowed: pluginId => {
         assertPlugin(pluginId);
         if (!ghostDeclaresHiddenTasks(findGhostForInstanceId(pluginId)?.manifest))
@@ -16825,6 +16841,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   });
   setPluginPageActivityCleaner((pluginId, sourceKey) => pluginTaskServiceForCurrentOwner!().clearPageActivity(pluginId, sourceKey));
+  setArchivedPluginPageActivityCleaner(archivePluginId => pluginTaskServiceForCurrentOwner!().clearArchivedPageActivity(archivePluginId));
   setPluginTaskUninstaller((pluginId, remove, sourceKey) => pluginTaskServiceForCurrentOwner!().withUninstall(pluginId, remove, sourceKey));
   setPluginTaskRelocator((from, to) => pluginTaskServiceForCurrentOwner!().relocatePlugin(from, to));
 

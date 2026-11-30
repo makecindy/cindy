@@ -219,6 +219,7 @@ export interface PluginTaskServiceDeps {
     owner: PluginPageBinding & { pluginId: string },
   ): Promise<void>;
   clearPageActivity?(pluginId: string, sourceKey: string): Promise<void>;
+  clearArchivedPageActivity?(archivePluginId: string): Promise<void>;
   readLiveSession(taskId: string): Pick<Session, 'instanceId' | 'stablePlanModeState'> | undefined;
   assertTeamPlanUnstarted?(taskId: string): Promise<void>;
   dispatch(
@@ -514,6 +515,11 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     clearPageActivity: (pluginId: string, sourceKey: string) => completeOperation(() => lifecycle(pluginId, async () => {
       deps.assertCurrent();
       await deps.clearPageActivity?.(pluginId, sourceKey);
+    })),
+    clearArchivedPageActivity: (archivePluginId: string) => completeOperation(() => lifecycle(archivePluginId, async () => {
+      deps.assertCurrent();
+      if (!deps.clearArchivedPageActivity) throw new Error('Archived plugin page activity cleaner unavailable');
+      await deps.clearArchivedPageActivity(archivePluginId);
     })),
     withUninstall: (pluginId: string, remove: () => Promise<void>, sourceKey?: string) => completeOperation(() => lifecycle(pluginId, () => exclusive(async () => {
       // Background tasks must never outlive the detail page that discloses them.
