@@ -21390,6 +21390,9 @@
     "errors": {
       "piStartupCloudFile": "Um arquivo de instruções disponível apenas na nuvem pode estar atrasando a inicialização do Pi: {{path}}. Baixe este arquivo no Finder, espere até que esteja disponível localmente e tente novamente. O tempo limite excedido pode ter outra causa.",
       "remoteEngineMissing": "O computador remoto não tem um mecanismo disponível. Instale um mecanismo nesse computador, reinicie a Cindy e tente novamente.",
+      "remoteEngineMissingOnDevice": "Nenhum mecanismo está disponível em {{deviceName}}. Instale um mecanismo nesse computador, reinicie a {{appName}} e tente novamente.",
+      "remotePiSelectionInvalid": "A versão selecionada do Pi está indisponível no computador remoto. Restaure uma versão funcional do Pi nesse computador, reinicie a {{appName}} e tente novamente.",
+      "remotePiSelectionInvalidOnDevice": "A versão selecionada do Pi está indisponível em {{deviceName}}. Restaure uma versão funcional do Pi nesse computador, reinicie a {{appName}} e tente novamente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",

@@ -149,14 +149,22 @@ function localRoute(config: ProjectAutomationValue['config'], selfDeviceId: stri
 export async function applyProjectAutomations(input: {
   botId: string; rows: Array<{ id: string; value: unknown }>; io: CompanionProjectIo;
   selfDeviceId: string | null; assertCurrent: () => void; log?: CompanionLog;
-}): Promise<void> {
+}): Promise<string[]> {
   const { io } = input;
+  const unrestored: string[] = [];
   const workingDir = await io.prepareProject(input.botId, input.assertCurrent);
   input.assertCurrent();
   const current = new Map((await io.automations(workingDir)).map(entry => [entry.config.id, entry]));
+  async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined) {
+    // The former local definition may still be active from before a hand-over.
+    // Keep the newer cloud value and prevent the old prompt from running here.
+    input.assertCurrent();
+    if (here && !here.paused) await io.setAutomationPaused(workingDir, id, true);
+    unrestored.push(id);
+  }
   for (const { id, value } of input.rows) {
     input.assertCurrent();
-    if (!CONFIG_ID.test(id)) continue;
+    if (!CONFIG_ID.test(id)) { unrestored.push(id); continue; }
     const here = current.get(id);
     if (value === null) {
       if (here) await io.removeAutomation(workingDir, id);
@@ -164,6 +172,7 @@ export async function applyProjectAutomations(input: {
     }
     const arrived = readAutomation(id, value);
     if (!arrived) {
+      await keepUnrestored(id, here);
       input.log?.warn('Buddy automation skipped: unreadable definition');
       continue;
     }
@@ -175,10 +184,12 @@ export async function applyProjectAutomations(input: {
     if (!here || canonicalJson(here.config) !== canonicalJson(config)) {
       try { await io.upsertAutomation(workingDir, config); } catch (error) {
         if ((error as { code?: unknown } | null)?.code !== 'INVALID_PARAMS') throw error;
+        await keepUnrestored(id, here);
         input.log?.warn('Buddy automation skipped: invalid definition');
         continue;
       }
     }
     if (here ? here.paused !== paused : paused) await io.setAutomationPaused(workingDir, id, paused);
   }
+  return unrestored;
 }
