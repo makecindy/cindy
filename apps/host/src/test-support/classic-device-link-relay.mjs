@@ -3,7 +3,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
 
 /** The Host's classic test relay: synthetic Bearer identity, with src stamped by transport. */
-export async function startClassicDeviceLinkRelay({ devices, onHello = () => {}, duplicateInvoke = () => false, dropFrame = () => false, notifyDisconnect = false } = {}) {
+export async function startClassicDeviceLinkRelay({ devices, onHello = () => {}, duplicateInvoke = () => false, dropFrame = () => false, notifyDisconnect = () => false } = {}) {
   const sockets = new Map();
   const platforms = new Map();
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
@@ -39,7 +39,7 @@ export async function startClassicDeviceLinkRelay({ devices, onHello = () => {},
     socket.once('close', () => {
       if (sockets.get(id) !== socket) return;
       sockets.delete(id);
-      if (!notifyDisconnect) return;
+      if (!notifyDisconnect(socket)) return;
       for (const target of sockets.values()) {
         if (target.readyState === WebSocket.OPEN) target.send(JSON.stringify({
           v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: id, online: false },

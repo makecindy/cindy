@@ -215,9 +215,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     fs.rmSync(profile, { recursive: true, force: true });
   });
   let cutOutboxFrame = () => false;
+  let outboxDisconnectSocket;
   const relay = await startClassicDeviceLinkRelay({
     dropFrame: (...args) => cutOutboxFrame(...args),
-    notifyDisconnect: true,
+    notifyDisconnect: socket => socket === outboxDisconnectSocket,
     devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
@@ -2296,6 +2297,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             return false;
           }
           cutOutboxFrame = () => false;
+          outboxDisconnectSocket = old;
           old.terminate();
           return true;
         };
@@ -2324,6 +2326,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(count(f.first), Number(committed));
         } finally {
           cutOutboxFrame = () => false;
+          outboxDisconnectSocket = undefined;
         }
       }
     });
