@@ -45,7 +45,7 @@ describe("cloud companion device-link contract", () => {
         { deviceId: "" },
         "x",
         { deviceId: "b" },
-        // Version 4 homes list a computer too old for a V2 teammate as not selectable.
+        // Older receivers are selectable with reduced project functionality.
         { deviceId: "c", name: "C", online: true, outdated: true },
         { deviceId: "d", online: true, outdated: "yes" },
       ]),

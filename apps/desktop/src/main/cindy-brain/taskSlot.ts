@@ -256,6 +256,8 @@ export async function handlePluginTaskRequest(
         imProjects: true,
         // imProjectConfig, confirmImPermission and imOverride on create/followImProject.
         imProjectOverrides: true,
+        // followImProject restores an archived task that still belongs to the selected IM project.
+        imProjectRestore: true,
         messageAttachments: {
           kinds: PLUGIN_ATTACHMENT_KINDS, maxCount: PLUGIN_ATTACHMENT_MAX_COUNT, maxBytes: PLUGIN_ATTACHMENT_MAX_BYTES,
           maxItemBytes: PLUGIN_ATTACHMENT_MAX_ITEM_BYTES, attachmentOnly: true,

@@ -25,7 +25,7 @@ const lifecycle = createGhostProductionCallbacks<{ getGhostRuntime(): GhostRunti
 });
 const hostLifecycle = createGhostProductionCallbacks<{ runtime: GhostRuntime }>({
   source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-  variables: ['disposeRuntimeHostServices', 'runtime'],
+  variables: ['disposeRuntimeHostServices', 'chromiumFailure', 'runtime'],
 });
 
 // Test value: the production gateway must preserve raw tool results and enforce §1.2/§3
@@ -297,7 +297,8 @@ describe('plugin Host tool entry', () => {
     const runtime = environment === 'desktop' ? lifecycle(deps).getGhostRuntime() : hostLifecycle({
       GhostRuntime, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
-      options: { publish: noop, onPluginStopped: disposePluginHostTools }, dispatcher: { onRuntimeState: noop },
+      options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
+      dispatcher: { onRuntimeState: noop },
       profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
     }).runtime;
     const ghost = fixture().ghost;

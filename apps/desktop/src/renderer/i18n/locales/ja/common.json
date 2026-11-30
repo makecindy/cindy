@@ -4902,7 +4902,7 @@
       "clearAria": "IM ボットの連携を解除",
       "clearConfirm": {
         "title": "IM ボットの連携を解除しますか？",
-        "description": "連携を解除すると WebSocket 接続が切れ、ローカルに保存された App ID / App Secret / オーナー openId が削除されます。再度使うには、再作成または再入力が必要です。",
+        "description": "連携を解除すると接続が切断され、この端末の認証情報とオーナーの紐付けが削除されます。QR コードまたはリンクから再度認証できます。",
         "confirm": "連携解除",
         "cancel": "キャンセル"
       },
@@ -4917,7 +4917,19 @@
         "hint": "連携済みの Feishu または Lark ボットを通じて DM を送信します。ウィンドウが非アクティブなときのみ送信されます。",
         "disabledHint": "先に Bot を設定し、DM を 1 回送信して連携を完了してください。"
       },
-      "bind": "連携"
+      "bind": "連携",
+      "qr": {
+        "description": "Feishu または Lark で QR コードをスキャンするか、認証リンクを開いてください。承認するとボットが自動で接続されます。",
+        "qrAlt": "Feishu / Lark 認証用 QR コード",
+        "expiresIn": "QR コードはあと {{seconds}} 秒で期限切れになります",
+        "openLink": "認証リンクを開く",
+        "cancel": "認証をキャンセル",
+        "begin": "認証を開始",
+        "retry": "再度認証する",
+        "connecting": "ボットに接続中…",
+        "cardActionHint": "QRコードで作成したボットはメッセージイベントのみ購読します。カードボタンを使うには、オープンプラットフォームでカードアクションのイベントを追加してください。",
+        "cardActionHintAction": "オープンプラットフォームを開く ↗"
+      }
     },
     "wechatBot": {
       "title": "個人 WeChat",
@@ -10178,6 +10190,7 @@
         "storage": "空き容量と権限を確認してください",
         "identity": "ディレクトリの確認が必要",
         "conflict": "未解決のマージ競合があります",
+        "submodule": "初期化済みの Git サブモジュールが含まれています",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -13279,12 +13292,26 @@
       "resumeToMove": "{{name}} を再開してから別のパソコンに移動してください",
       "transferBusy": "{{name}} はまだ返信中です。返信が終わってから移動してください",
       "targetUnavailable": "「{{device}}」は今は使えません。オンラインでリモート操作がオンになっている必要があります",
-      "projectMoveRefused": "「{{device}}」はまだ「{{name}}」を受け取れません。別のデバイスを選んでください。",
-      "skillTargetOutdated": "「{{device}}」は本文が 64 KB を超えるスキルを受け取れません。「{{name}}」は元のパソコンで引き続き動作しています。別のデバイスを選んでください。",
-      "skillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。別のデバイスを選んでください。",
+      "projectMoveRefused": "「{{device}}」はまだ「{{name}}」を受け取れません。別のパソコンを選んでください。",
+      "skillTargetOutdated": "「{{device}}」は本文が 64 KB を超えるスキルを受け取れません。「{{name}}」は元のパソコンで引き続き動作しています。別のパソコンを選んでください。",
+      "skillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。別のパソコンを選んでください。",
       "projectUnavailableItem": "「{{device}}」に移す · プロジェクト機能に制限あり",
       "projectUnavailableMeta": "プロジェクト機能に制限あり",
       "projectUnavailableNote": "チャット履歴は引き続き同期されます。「{{device}}」ではプロジェクトのルールと自動化は適用されません。",
+      "projectDesktopNotificationUnavailable": "プロジェクトの自動化は通常どおり実行されます。クラウドからデスクトップ通知は送信されません。デスクトップに戻すと元の通知設定が適用されます。",
+      "projectSchedules": {
+        "title": "プロジェクトの自動化",
+        "skipped": "このデバイスでは {{count}} 件のスケジュールを利用できません。",
+        "configuration": "設定を読み取れないか、このデバイスで利用できない機能が含まれています。",
+        "empty": "このデバイスで利用できるプロジェクトのスケジュールはありません。",
+        "more": "最初の20件を表示しています。"
+      },
+      "targetOutdatedItem": "「{{device}}」に移す · 旧バージョンの Cindy",
+      "targetOutdatedMeta": "旧バージョンの Cindy",
+      "olderTargetNote": "チャット履歴は引き続き同期されます。「{{device}}」の Cindy を更新すると、プロジェクトのルールと自動化が適用されます。",
+      "targetOutdated": "「{{device}}」はまだ「{{name}}」を受け取れません。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
+      "desktopSkillTargetOutdated": "「{{device}}」は本文が 64 KB を超えるスキルを受け取れません。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
+      "desktopSkillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
       "shadowTitle": "この仲間は「{{device}}」で動作しています",
       "shadowHint": "ここの会話は閲覧のみできます。",
       "openOnHome": "「{{device}}」で開く",
@@ -13538,7 +13565,8 @@
           "label": "接続方法",
           "existing": "Cindy で設定済みのボットを使う",
           "manual": "新しい認証情報を入力",
-          "moveNote": "このボットは 設定 → IM ボット から移され、そちらは空になります。これまでの個人チャットとグループチャットは {{name}} が引き継いで返信します。"
+          "moveNote": "このボットは 設定 → IM ボット から移され、そちらは空になります。これまでの個人チャットとグループチャットは {{name}} が引き継いで返信します。",
+          "manualFeishu": "QR コードで新しいボットを作成"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles サーバー",
@@ -15840,6 +15868,9 @@
       "carryConfirm": "変更を持って切り替え",
       "stashConfirm": "保存して切り替え",
       "startWorktree": "worktree で開始",
+      "remoteAutoWorktreeSub": "最新のマージ済みコードから新しい worktree で開始",
+      "autoWorktreeEnabled": "worktree を有効にしました（{{branch}} から開始）",
+      "autoWorktreeSaveFailed": "worktree の設定を保存できませんでした",
       "showFiles": "表示",
       "hideFiles": "閉じる",
       "running": "実行中",
@@ -18401,6 +18432,7 @@
           "automationMultiDesc": "対象: {{names}}。",
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
           "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
+          "worktreeRecycleSubmoduleDesc": "初期化済みの Git サブモジュールがあるため自動クリーンアップを停止しました。手動で削除するかディレクトリを保持してください。",
           "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
           "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
           "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",
@@ -21084,6 +21116,9 @@
     "errors": {
       "piStartupCloudFile": "クラウド上にのみある指示ファイルが Pi の起動を遅らせている可能性があります：{{path}}。Finder でこのファイルをダウンロードし、ローカルで利用できることを確認してから再試行してください。タイムアウトには別の原因がある可能性もあります。",
       "remoteEngineMissing": "リモートのコンピューターに利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、Cindy を再起動してから再試行してください。",
+      "remoteEngineMissingOnDevice": "「{{deviceName}}」に利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、{{appName}} を再起動してから再試行してください。",
+      "remotePiSelectionInvalid": "リモートのコンピューターで選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」で選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。",
       "remoteCapabilityUnavailable": "現在のサーバーまたはコンピューターは、この操作にまだ対応していません。",
       "scheduleRemoteAgentLocationUnsupported": "このデバイスでは、スケジュールされたタスクの Agent を別のデバイスで実行できません。",
       "scheduleDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません",
@@ -21123,7 +21158,8 @@
       "toolUseLoopDetectedWithCount": "モデルが無効なツール呼び出しを繰り返したため、無限ループを防ぐために {{count}} 回の失敗後にこのターンを停止しました。新しいメッセージを送信して続行できます。",
       "toolUseLoopDetectedConsecutiveWithCount": "モデルが同じツール呼び出しを {{count}} 回繰り返したため、無限ループを防ぐためこのターンを停止しました。新しいメッセージを送信して続行できます。",
       "toolUseLoopDetectedPingPongWithCount": "モデルがツール呼び出しの間を行き来するループを続けたため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。",
-      "toolUseLoopDetectedRotationWithCount": "モデルが複数のツール呼び出しを順番に繰り返したため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。"
+      "toolUseLoopDetectedRotationWithCount": "モデルが複数のツール呼び出しを順番に繰り返したため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。",
+      "credentialSaveFailed": "ボットの認証情報を保存できませんでした。もう一度お試しください。"
     },
     "validation": {
       "feishuFieldsRequired": "App ID と App Secret の両方を入力してください",
@@ -21212,6 +21248,9 @@
       "customRolePredefinedError": "カスタムロール名には既定ロール名を使用できません",
       "agentLabel": "Agent",
       "permissionLabel": "権限モード",
+      "permissionRestoreDefault": "既定の権限に戻す（{{mode}}）",
+      "permissionFollowingDefault": "既定の権限を使用（{{mode}}）",
+      "permissionRestoreFailed": "Worker の権限を既定に戻せませんでした",
       "noAvailableModels": "利用可能な {{agent}} モデルがありません。設定でプロバイダーの接続と認証情報を確認してください。",
       "savedModelUnavailable": "前回選択したモデルまたはその接続元を利用できません。",
       "pluginEngineNoWorktree": "プラグインエンジンの Worker は worktree を使えません。worktree のオプションをオフにしてから作成してください。",

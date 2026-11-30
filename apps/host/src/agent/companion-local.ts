@@ -249,6 +249,12 @@ export function createHostCompanionLocal(ports: {
 
   return {
     host,
+    async readEffectiveBotModelChain(config: Record<string, unknown>) {
+      const owner = captureOwner();
+      const chain = await ports.readEffectiveBotModelChain(config);
+      owner.assertCurrent();
+      return chain;
+    },
     syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void) => {
       const saved = await readCompanionActorProfile(actor.externalId);
       assertCurrent();

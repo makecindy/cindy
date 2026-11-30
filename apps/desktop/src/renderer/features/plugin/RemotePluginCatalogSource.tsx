@@ -96,6 +96,7 @@ export function RemotePluginCatalogSource({
   const catalogOwnerKey = pluginCatalogPartitionKey(JSON.stringify([device.deviceId, getDataOwnerGeneration()]), i18n.language);
   const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, device.deviceId);
   const [snapshot, setSnapshot] = usePluginCatalogState(catalogMemory, 'remoteSnapshot');
+  const supportsFileInstall = snapshot?.installFile !== false;
   const [project, setProject] = useState<PluginManagementProject | null>(null);
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -211,7 +212,7 @@ export function RemotePluginCatalogSource({
     if (!active || !online || !writable() || !catalogPaging) return;
     let alive = true;
     if (catalogMemory.todayLoaded && Date.now() - catalogMemory.recommendationsAt < PLUGIN_CATALOG_REFRESH_MS) return;
-    void invoke('snapshot', { read: 'recommendations' }).then(value => {
+    void invoke('snapshot', { read: 'recommendations', query: { publishers: 'public' } }).then(value => {
       if (alive && writable()) {
         const items = parsePluginManagementRecommendations(value);
         setTodayPool(previous => samePluginValue(previous, items) ? previous : items);
@@ -587,7 +588,7 @@ export function RemotePluginCatalogSource({
     }
   };
   const installFile = async (target?: InstalledGhost) => {
-    if (!writable() || operation.current || preparing.current) return;
+    if (!snapshot || !supportsFileInstall || !writable() || operation.current || preparing.current) return;
     preparing.current = true;
     setPreparingUi(true);
     try {
@@ -946,7 +947,7 @@ export function RemotePluginCatalogSource({
         updateVersion: update?.version,
         onUpdate: () => { if (update) void install(update); },
         onUpdateFromFile: () => void installFile(ghost),
-        remoteFileUpdate: (ghost.namespace === null || ghost.namespace === 'local') && !ghost.builtin,
+        remoteFileUpdate: supportsFileInstall && (ghost.namespace === null || ghost.namespace === 'local') && !ghost.builtin,
         onUninstall: () => void uninstall(ghost),
         onContribute: publicationSupported && publishableGhosts.includes(ghost)
           ? () => setPublicationDialog({ instanceId: installedGhostStoragePart(ghost) }) : undefined,
@@ -1014,8 +1015,8 @@ export function RemotePluginCatalogSource({
           disabled: !online || publicationPending,
         } : undefined,
         notice: publicationUnavailable || publicationProgress ? <>{publicationUnavailable}{publicationProgress}</> : undefined,
-        headerActions: unsupported ? undefined : (
-          <GhostPluginActions disabled={busy} installTarget={device.name} onInstall={() => void installFile()} />
+        headerActions: unsupported || !supportsFileInstall ? undefined : (
+          <GhostPluginActions disabled={busy || !snapshot} installTarget={device.name} onInstall={() => void installFile()} />
         ),
         installedTotal: snapshot?.ghosts.length ?? 0,
         installedCount: unsupported ? (legacy ? filteredLegacy.length : undefined) : filteredGhosts?.length,

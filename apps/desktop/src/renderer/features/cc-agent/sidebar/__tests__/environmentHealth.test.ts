@@ -277,6 +277,17 @@ describe('buildEnvironmentHealthAlerts', () => {
     });
     expect(shouldDismissEnvironmentHealthAlertOnAction(singleConflict[0])).toBe(false);
 
+    const singleSubmodule = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: 'a2', generation: 'g1', name: 'epic-turing', path: '/wt/a2', state: 'paused', failures: 1, reason: 'submodule' },
+      ],
+    });
+    expect(singleSubmodule).toHaveLength(1);
+    expect(singleSubmodule[0]).toMatchObject({
+      kind: 'worktree-recycle',
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc',
+    });
+
     const multi = buildEnvironmentHealthAlerts({
       worktreeRecycles: [
         { id: 'b2', generation: 'g2', name: 'brave-curie', path: '/wt/b2', state: 'paused', failures: 1, reason: 'identity' },

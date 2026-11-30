@@ -1157,6 +1157,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     sessionEntry?: string;
     notificationResponse?: string;
     resourceKind?: string;
+    resourceHistorySessionId?: string;
     resourceCollectionId?: string;
     resourceId?: string;
     deviceId?: string;
@@ -2273,6 +2274,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     (targetDeviceId: string) => createMobileMakerTransport({ deviceId: targetDeviceId, invoke }),
     [invoke],
   );
+  const collabAvailable = !isSharedTaskPeer(deviceId) && readRouteParam(params.resourceHistorySessionId) !== sessionId;
   const collab = useSessionOrcaCollab({
     maker,
     executionMakerForDevice,
@@ -2284,7 +2286,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     connectionEpoch,
     getProviders: () => collabProvidersRef.current,
     // 插件引擎任务同样可以作为协同 Lead（对齐 Desktop PR #13001；旧被控端报错由 describeOrcaError 兜底）。
-    enabled: !isSharedTaskPeer(deviceId) && !sessionManagedByHost,
+    enabled: collabAvailable && !sessionManagedByHost,
+    browseCompanionTeam: collabAvailable && sessionManagedByHost,
     sheetView: contextSheetView === 'collab' || contextSheetView === 'collab-create' ? contextSheetView : null,
     sheetOpen: contextSheetOpen,
     setSheetView: setContextSheetView,
@@ -3758,11 +3761,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     if (!sessionManagedByHost) return;
     setSettingsOpen(false);
-    if (contextSheetView !== 'main') {
+    if (contextSheetView !== 'main' && !(contextSheetView === 'collab' && collab.isLead)) {
       setContextSheetView('main');
       setContextSheetOpen(false);
     }
-  }, [contextSheetView, sessionManagedByHost]);
+  }, [collab.isLead, contextSheetView, sessionManagedByHost]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -8084,7 +8087,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     setStopPending(true);
-    void runQueueAction(() => maker.input.stop(sessionId, stopOptionsForProjection(inputProjection)))
+    void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
   };
 
@@ -11609,6 +11612,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             </>
           ) : contextSheetView === 'collab' && collab.isLead ? (
             <OrcaTeamPanelView
+              readOnly={!collab.eligible}
               busy={collab.busy}
               deviceId={deviceId}
               error={collab.error ?? collab.team.error}
@@ -11636,6 +11640,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onAgentChange={collab.workerForm.changeAgent}
               onChange={collab.workerForm.patch}
               onPermissionChange={(mode) => void collab.workerForm.changePermission(mode)}
+              permissionPreference={collab.workerForm.permissionPreference}
+              onRestoreDefaultPermission={() => void collab.workerForm.restoreDefaultPermission()}
               onRemoveRole={collab.workerForm.removeRole}
               onSelectRole={collab.workerForm.selectRole}
               roles={collab.workerForm.roles}
@@ -12401,7 +12407,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 </Pressable>
               ) : null}
               {/* 协同状态条:Lead 显示 Worker 概况并打开协同面板;Worker 回到所属 Lead。 */}
-              {!companionChat && !shareSelectionActive
+              {!shareSelectionActive
                 && (collab.isLead || (collab.isWorker && collab.workerLeadSessionId)) ? (
                 <Pressable
                   accessibilityRole="button"

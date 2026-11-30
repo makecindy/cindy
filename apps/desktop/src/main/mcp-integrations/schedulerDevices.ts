@@ -1,8 +1,9 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
-import { parseScheduleUnsupportedReason, type ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
+import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerDevice, SchedulerRemoteDeps, SchedulerRemoteOp } from '@cindy/mcps';
 import { classifyRemoteHistoryError } from './remoteChatHistory.js';
+import { scheduleRefusalLabel } from './scheduleRefusalLabelsCore.js';
 
 /**
  * cindy_scheduler 的跨电脑 adapter。复用用户在远程控制里操作定时任务的同一组
@@ -71,17 +72,6 @@ function unknownOutcome(op: SchedulerRemoteOp): { ok: false; code: string; messa
   return WRITE_OPS.has(op)
     ? { ok: false, code: 'REMOTE_RESULT_UNKNOWN', message: MESSAGES.REMOTE_RESULT_UNKNOWN }
     : { ok: false, code: 'REMOTE_UNAVAILABLE', message: '暂时无法取得目标电脑的结果' };
-}
-
-const SCHEDULE_REFUSAL_LABELS = {
-  'agent-location': ['logic.errors.scheduleRemoteAgentLocationUnsupported', '这台设备暂不支持在其他设备上运行定时任务的 Agent'],
-  'desktop-notifications': ['logic.errors.scheduleDesktopNotificationUnsupported', '这台设备暂不支持桌面通知'],
-  'bound-model-selection': ['logic.errors.scheduleBoundModelSelectionUnsupported', '这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置'],
-} as const satisfies Record<ScheduleUnsupportedReason, readonly [string, string]>;
-
-function scheduleRefusalLabel(reason: ScheduleUnsupportedReason, translate?: (key: string) => string): string {
-  const [key, fallback] = SCHEDULE_REFUSAL_LABELS[reason];
-  return translate?.(key) ?? fallback;
 }
 
 function failure(code: string, message: string, translate?: (key: string) => string): { ok: false; code: string; message: string } {
