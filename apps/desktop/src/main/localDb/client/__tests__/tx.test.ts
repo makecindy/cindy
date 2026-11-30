@@ -1955,6 +1955,22 @@ describe('db worker tx handlers', () => {
     },
   );
 
+  // DB tier: deletion clears per-task display text, while archiving retains it.
+  // The View-state cleanup tests do not cover text on a page registration.
+  it.each([false, true])('clears plugin page display metadata only on task deletion (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'page', { source: 'plugin-page' });
+      await client.exec('CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, operation TEXT, payload TEXT)');
+      const binding = { viewId: 'editor', sourceKey: 'local', name: 'Fixture' };
+      const presentation = { ...binding, phase: 'completed', hoverText: 'Private task text' };
+      await client.exec("INSERT INTO plugin_task_requests VALUES ('page', 'createPage', ?)", [JSON.stringify(presentation)]);
+      const read = async () => JSON.parse((await client.queryOne<{ payload: string }>("SELECT payload FROM plugin_task_requests WHERE id = 'page'"))!.payload);
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'page', status: 'archived' });
+      expect(await read()).toEqual(presentation);
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'page', status: 'deleted' });
+      expect(await read()).toEqual(binding);
+    }, { useInlineWorker });
+  });
   // DB tier, #6529: terminal-status writes must delete hidden children in the
   // same commit. Existing closure-fence coverage only seeded a single task.
   // A child UPDATE failure must preserve the parent and all child statuses.
@@ -3611,7 +3627,8 @@ describe('db worker tx handlers', () => {
       await client.exec("INSERT INTO orca_remote_opens VALUES ('remote', 'device', 1)");
       const args = { id: 'w', teamId: 't', sessionId: 'proxy', label: 'dev', role: 'developer',
         remoteExecution: { deviceId: 'device', remoteSessionId: 'remote',
-          proxySession: { title: 'Remote Worker', model: 'remote-model', agentKind: 'codex',
+          proxySession: { title: 'Remote Worker', model: 'remote-model', agentKind: 'acp',
+            providerId: 'acp-plugin:example:engine', agentDeviceId: 'models',
             effort: null, permissionMode: 'auto', fastMode: true } }, now: 2 };
       // Force a failure after the Worker and route writes. None of them may survive.
       await client.exec("CREATE TRIGGER fail_receipt BEFORE DELETE ON orca_remote_opens BEGIN SELECT RAISE(ABORT, 'receipt failure'); END");
@@ -3623,9 +3640,10 @@ describe('db worker tx handlers', () => {
       await client.tx('orca.upsertWorker', args);
       await expect(client.queryOne('SELECT execution_device_id, remote_session_id FROM orca_workers WHERE id = ?', ['w']))
         .resolves.toEqual({ execution_device_id: 'device', remote_session_id: 'remote' });
-      await expect(client.queryOne('SELECT title, working_dir, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role FROM sessions WHERE id = ?', ['proxy']))
+      await expect(client.queryOne('SELECT title, working_dir, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, provider_id, agent_device_id FROM sessions WHERE id = ?', ['proxy']))
         .resolves.toEqual({ title: 'Remote Worker', working_dir: null, model: 'remote-model', effort: 'high',
-          permission_mode: 'auto', fast_mode: 1, status: 'active', agent_kind: 'codex', orca_role: 'worker' });
+          permission_mode: 'auto', fast_mode: 1, status: 'active', agent_kind: 'acp', orca_role: 'worker',
+          provider_id: 'acp-plugin:example:engine', agent_device_id: 'models' });
       await expect(client.query('SELECT * FROM orca_remote_opens')).resolves.toEqual([]);
     }, { useInlineWorker });
   });

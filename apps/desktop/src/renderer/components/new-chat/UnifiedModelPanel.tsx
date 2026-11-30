@@ -12,6 +12,7 @@ import {
   isSamePluginEngineChoice,
   visiblePluginEngineChoices,
 } from '@/lib/pluginEngineSelection';
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   isPluginEngineFavoriteActive,
   matchesPluginEngineFavoriteQuery,
@@ -81,10 +82,15 @@ import { ModelConfigFlyout, type ModelConfigFlyoutState } from './ModelConfigFly
 import type { ModelMemoryAccessors } from './ModelSelector';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
+import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
 import { useUnifiedModelWindow } from './useUnifiedModelWindow';
 import { UnifiedModelRow } from './UnifiedModelRow';
+import {
+  UnifiedQuickConfigFooter,
+  type UnifiedQuickConfigLeading,
+} from './UnifiedQuickConfigFooter';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
   COMPOSER_MENU_ROW,
@@ -281,8 +287,8 @@ export interface UnifiedModelPanelProps {
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
   onPaymentRequired?: () => void;
-  /** false = 只选模型,不出配置浮层(设置类入口的 configurationEnabled)。 */
-  configurationEnabled?: boolean;
+  /** Settings can pick a Harness without editing model preferences. */
+  configurationEnabled?: boolean | 'harness';
   /**
    * 选择真的应用成功后,把该模型记进「最近使用」(见 state/recentModels 的语义边界)。
    * **默认关**:统一面板被对话之外的入口(定时任务 / IM 默认 / Bot / Hook / Worker /
@@ -465,6 +471,14 @@ export interface UnifiedModelPanelProps {
    */
   panelWidthFluid?: boolean;
   readableRows?: boolean;
+  /**
+   * 对话入口(composer)的面板形态。传了它,面板底部渲染一条底栏,只放左侧 `leading`
+   * (「配置模型」/ 远程电脑名)。推理强度与速度不在底栏调:行尾强度标与配置浮层所有入口都有,
+   * 输入框另有胶囊右侧的强度按钮。其它入口(定时任务 / IM / 设置…)不传。
+   */
+  quickConfig?: {
+    leading: UnifiedQuickConfigLeading | null;
+  };
 }
 
 /**
@@ -491,10 +505,23 @@ export function UnifiedModelPanel(props: UnifiedModelPanelProps) {
       count + Object.values(provider.models).reduce((sum, models) => sum + models.length, 0), 0);
     const remoteRows = props.remoteSources?.groups.reduce((count, group) => count + group.entries.length, 0) ?? 0;
     if (localRows + remoteRows >= 80) {
-      return <div ref={panelRoot} role="status" style={{ height: props.listMaxHeight ?? 428 }} className="flex min-h-0 shrink items-center justify-center gap-1.5 px-3 text-13 text-[var(--text-tertiary)]">
-        <Spinner size={14} />
-        {t('newChat.modelSelector.trigger.loading')}
-      </div>;
+      // In a toolbar morph the real rows are not available for intrinsic
+      // measurement yet. Reserve the compact pane’s capped width in its
+      // first measurement so stickyWidth holds it when the rows arrive.
+      return (
+        <div
+          ref={panelRoot}
+          role="status"
+          style={{ height: props.listMaxHeight ?? 428 }}
+          className={cn(
+            'flex min-h-0 shrink items-center justify-center gap-1.5 px-3 text-13 text-[var(--text-tertiary)]',
+            '[[data-morph-side]_&]:w-[min(460px,calc(100vw-48px))] [[data-morph-side]_&]:max-w-full',
+          )}
+        >
+          <Spinner size={14} />
+          {t('newChat.modelSelector.trigger.loading')}
+        </div>
+      );
     }
   }
   return <UnifiedModelPanelContent {...props} panelRoot={panelRoot} />;
@@ -567,6 +594,7 @@ function UnifiedModelPanelContent({
   catalogNotice,
   emptyCatalogNotice,
   remoteSources,
+  quickConfig,
 }: UnifiedModelPanelProps & { panelRoot: React.RefObject<HTMLDivElement | null> }) {
   const { t } = useTranslation();
   const [thinkingMemoryVersion, refreshThinkingMemory] = useState(0);
@@ -679,6 +707,8 @@ function UnifiedModelPanelContent({
   }, [sessionAgent]);
   const [flyAnchor, setFlyAnchor] = useState<UnifiedAnchor | null>(null);
   const [flyAnchorEl, setFlyAnchorEl] = useState<HTMLElement | null>(null);
+  // 行尾强度标点开的小浮层(拉杆 + 速度档):与配置浮层互斥,锚在那枚标上。
+  const [quickMenu, setQuickMenu] = useState<{ anchor: UnifiedAnchor; element: HTMLElement } | null>(null);
   const [justFavorited, setJustFavorited] = useState<string | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -1136,6 +1166,16 @@ function UnifiedModelPanelContent({
     [defaultPluginModelLabel],
   );
 
+  // 已有任务的「推荐」= 当前模型 + 同引擎模型。
+  const liveRecommendation = scope === 'session' && liveEngineAgent
+    ? { agent: liveEngineAgent, providerId: selected.providerId, modelId: selected.modelId }
+    : null;
+  const recommendationKey = liveRecommendation
+    ? `${liveRecommendation.agent}\n${liveRecommendation.providerId ?? ''}\n${liveRecommendation.modelId}`
+    : '';
+  // biome-ignore lint/correctness/useExhaustiveDependencies: recommendationKey 表达推荐口径的身份。
+  const recommendation = useMemo(() => liveRecommendation, [recommendationKey]);
+
   const listedSections = useMemo(
     () =>
       buildUnifiedListSections({
@@ -1159,11 +1199,9 @@ function UnifiedModelPanelContent({
         ...(foldedProviderIds?.size ? { listHiddenProviderIds: foldedProviderIds } : {}),
         ...(resolvableEntries !== entries ? { resolveEntries: resolvableEntries } : {}),
         ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
-        ...(scope === 'session' && liveEngineAgent
-          ? { recommendation: { agent: liveEngineAgent, ...selected } }
-          : {}),
+        ...(recommendation ? { recommendation } : {}),
       }),
-    [entries, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, matchesPluginFavorite, query, effectiveRail, effectiveEngineOf, providerOrder, t, scope, liveEngineAgent, selected.modelId, selected.providerId, foldedProviderIds],
+    [entries, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, matchesPluginFavorite, query, effectiveRail, effectiveEngineOf, providerOrder, t, recommendation, foldedProviderIds],
   );
   // 已隐藏区只跟「全部」与某个供应商的视图走(收藏 / 最近 / 模型组是另一种清单);
   // 搜索时 effectiveRail 已回到「全部」,所以搜索天然覆盖所有被隐藏的模型。
@@ -1392,8 +1430,8 @@ function UnifiedModelPanelContent({
             });
           },
           updateFavoriteEffort: (resolved, nextEffort) => {
-            if (nextEffort === resolved.effort) return;
-            void runExternal(async () => {
+            if (nextEffort === resolved.effort) return true;
+            return runExternal(async () => {
               const live = isPluginEngineFavoriteActive(
                 resolved,
                 pluginEngines.active,
@@ -1429,10 +1467,12 @@ function UnifiedModelPanelContent({
             });
           },
           justFavoritedKey: justFavorited,
-          configurationEnabled,
+          configurationEnabled: configurationEnabled === true,
           interactionDisabled: interactionDisabled || actionPending,
         }
       : undefined;
+
+  const harnessOnly = configurationEnabled === 'harness';
 
   // ── 浮层 ─────────────────────────────────────────────────────────────────
   const flyTarget = useMemo(() => {
@@ -1450,8 +1490,27 @@ function UnifiedModelPanelContent({
     if (flyAnchor && !flyTarget) closeFlyout();
   }, [closeFlyout, flyAnchor, flyTarget]);
 
+  const quickMenuTarget = useMemo(() => {
+    if (!quickMenu) return null;
+    for (const section of sections) {
+      for (const row of section.rows) {
+        if (sameAnchor(row.anchor, quickMenu.anchor)) return row;
+      }
+    }
+    return null;
+  }, [quickMenu, sections]);
+  useEffect(() => {
+    if (quickMenu && !quickMenuTarget) setQuickMenu(null);
+  }, [quickMenu, quickMenuTarget]);
+  const toggleQuickMenu = (anchor: UnifiedAnchor, element: HTMLElement) => {
+    if (configurationEnabled !== true || interactionDisabled) return;
+    closeFlyout();
+    setQuickMenu((current) => (current && sameAnchor(current.anchor, anchor) ? null : { anchor, element }));
+  };
+
   const revealFlyout = (anchor: UnifiedAnchor, element: HTMLElement, toggle = false) => {
     if (!configurationEnabled || interactionDisabled) return;
+    setQuickMenu(null);
     if (toggle && sameAnchor(flyAnchor, anchor)) {
       closeFlyout();
       return;
@@ -1555,7 +1614,7 @@ function UnifiedModelPanelContent({
     enabled: windowEnabled,
     sections: listSections,
     listRef,
-    flyAnchor,
+    flyAnchor: flyAnchor ?? quickMenu?.anchor ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
   });
@@ -1935,8 +1994,8 @@ function UnifiedModelPanelContent({
           : configOf(entry, row.favorite ?? row.recent, RAIL_ALL);
         const price = row.agentDeviceId ? null : priceDisplayOf(entry, config);
         const name = widthMeasure(localizedModelName(entry.displayName, t), 14, 500);
-        const effort = configurationEnabled && config.effort ? 4 + widthMeasure(effortLabelOf(config.agent, config.effort), 12, 400) : 0;
-        const fast = configurationEnabled && config.fast ? 15 : 0;
+        const effort = configurationEnabled === true && config.effort ? 4 + widthMeasure(effortLabelOf(config.agent, config.effort), 12, 400) : 0;
+        const fast = configurationEnabled === true && config.fast ? 15 : 0;
         const star = selectionPolicy === 'personalized' ? 28 : 0;
         const customize = configurationEnabled && !row.agentDeviceId && !row.recent ? 28 : 0;
         const badge = price?.kind === 'free'
@@ -1996,7 +2055,7 @@ function UnifiedModelPanelContent({
           active={sameAnchor(flyAnchor, row.anchor)}
           readable={readableRows}
           usageScope={pluginUsageScope}
-          configurationEnabled={configurationEnabled}
+          configurationEnabled={configurationEnabled === true}
           interactionDisabled={interactionDisabled || actionPending}
           onSelect={() => selectPluginEngineFavorite(row.pluginEngine!)}
           {...(selectionPolicy === 'personalized' && pluginEngineFavoritesController
@@ -2004,6 +2063,10 @@ function UnifiedModelPanelContent({
             : {})}
           onReveal={revealFlyout}
           onRevealForKeyboard={revealFlyoutForKeyboard}
+          {...(pluginEngineFavoritesController ? {
+            onQuickConfig: toggleQuickMenu,
+            quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
+          } : {})}
         />
       );
     }
@@ -2068,7 +2131,7 @@ function UnifiedModelPanelContent({
         // (引擎 / 深度 / Fast 由记录时的选择决定,改配置走模型行或收藏)。
         // 不出配置浮层的行(最近行只读副本、设置类入口)一律 customizable=false：
         // 按钮、← 快捷键与右键浮层都由这一个闸门收掉，不宣告存在却无响应。
-        customizable={configurationEnabled && !recentRow}
+        customizable={!!configurationEnabled && !recentRow}
         interactionDisabled={rowIsDisabled(row, config)}
         paymentRequired={row.entry.availability === 'requires_payment'}
         {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
@@ -2078,10 +2141,13 @@ function UnifiedModelPanelContent({
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
-        onSelect={() =>
-          // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
-          selectRow(row.anchor, config, starredFavorite, row.entry)
-        }
+        // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
+        onSelect={() => selectRow(row.anchor, config, starredFavorite, row.entry)}
+        // 行尾强度标的小浮层:凡是能调配置的入口都给(对话、定时任务、IM、Hook、Worker、插件任务等)。
+        {...(configurationEnabled === true && !recentRow ? {
+          onQuickConfig: toggleQuickMenu,
+          quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
+        } : {})}
         onStar={
           selectionPolicy === 'personalized'
             ? recentRow
@@ -2418,7 +2484,7 @@ function UnifiedModelPanelContent({
                         anchor={row.anchor}
                         active={false}
                         measurementOnly
-                        configurationEnabled={configurationEnabled}
+                        configurationEnabled={configurationEnabled === true}
                         interactionDisabled
                         onSelect={noop}
                         onRemove={noop}
@@ -2445,7 +2511,7 @@ function UnifiedModelPanelContent({
                       {...(priceDisplay ? { priceDisplay } : {})}
 
                       configurationEnabled={configurationEnabled}
-                      customizable={configurationEnabled && !row.recent}
+                      customizable={!!configurationEnabled && !row.recent}
                       interactionDisabled
                       paymentRequired={row.entry.availability === 'requires_payment'}
                       {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
@@ -2533,8 +2599,16 @@ function UnifiedModelPanelContent({
                     config.agent,
                   )
                 }
-                engineLocked={effectiveRail.kind === 'engine'}
+                harnessOnly={harnessOnly}
+                engineLocked={!harnessOnly && effectiveRail.kind === 'engine'}
                 onEngineChange={(engine) => {
+                  if (harnessOnly) {
+                    const next = resolveUnifiedRowConfig({ entry: target.entry, forceEngine: engine });
+                    if (next.engine !== engine || rowIsDisabled(target, next)) return;
+                    // Use the same selection path as the model row, including its wire id and device.
+                    void selectRow(target.anchor, next, undefined, target.entry);
+                    return;
+                  }
                   if (effectiveRail.kind === 'engine') return;
                   applyEngine(target.anchor, target.entry, config, engine);
                 }}
@@ -2574,6 +2648,71 @@ function UnifiedModelPanelContent({
       )}
     </div>
   );
+  // 底栏只留左侧入口(「配置模型」/ 远程电脑名);强度与速度由行尾标、配置浮层和输入框旁的强度按钮调。
+  const quickFooter = quickConfig ? <UnifiedQuickConfigFooter leading={quickConfig.leading} /> : null;
+  const quickMenuPopover = quickMenu && quickMenuTarget && !quickMenuTarget.agentDeviceId
+    ? (() => {
+        const target = quickMenuTarget;
+        const close = () => setQuickMenu(null);
+        if (target.pluginEngine) {
+          // 收藏区里插件引擎的一条收藏:只有强度(引擎没有 Fast),改的是这条收藏副本。
+          const pluginTarget = target.pluginEngine;
+          return (
+            <EffortQuickMenuPopover
+              anchor={quickMenu.element}
+              label={`${pluginEngineModelLabel(pluginTarget.row)} ${t('newChat.modelSelector.options')}`}
+              className={overlayClassName}
+              onClose={close}
+            >
+              <EffortQuickMenu
+                efforts={pluginTarget.row.efforts}
+                effort={pluginTarget.effort}
+                recommended={pluginTarget.row.defaultEffort ?? null}
+                labelOf={(effort) => (isPluginEngineEffort(effort) ? pluginEngineEffortLabel(effort) : effort)}
+                onEffortChange={(effort) => isPluginEngineEffort(effort)
+                  ? (pluginEngineFavoritesController?.updateFavoriteEffort(pluginTarget, effort) ?? false)
+                  : false}
+                speed={null}
+                disabled={interactionDisabled || actionPending}
+              />
+            </EffortQuickMenuPopover>
+          );
+        }
+        const config = withOptimisticConfig(
+          target.anchor,
+          configOf(target.entry, target.favorite ?? target.recent, effectiveRail),
+          optimisticConfig,
+        );
+        const thinkingToggle = config.agent === 'pi' && config.capability?.thinkingToggle === true;
+        return (
+          <EffortQuickMenuPopover
+            anchor={quickMenu.element}
+            label={`${localizedModelName(target.entry.displayName, t)} ${t('newChat.modelSelector.options')}`}
+            className={overlayClassName}
+            onClose={close}
+          >
+            <EffortQuickMenu
+              efforts={thinkingToggle ? [] : config.efforts}
+              effort={config.effort}
+              recommended={config.capability?.defaultEffort ?? null}
+              labelOf={(effort) => effortLabelOf(config.agent, effort)}
+              onEffortChange={(effort) => applyEffort(target.anchor, target.entry, config, effort)}
+              speed={config.fastCapable
+                ? {
+                    value: config.fast,
+                    ultrafast: config.capability?.supportsUltrafastMode === true,
+                    onChange: (enabled) => applyFast(target.anchor, target.entry, config, enabled),
+                  }
+                : null}
+              disabled={
+                interactionDisabled ||
+                !!isRouteDisabled?.(target.entry.providerId, config.wireModelId ?? target.entry.modelId, config.agent)
+              }
+            />
+          </EffortQuickMenuPopover>
+        );
+      })()
+    : null;
   return (
     <ModelSourceUsageProvider
       providers={providers}
@@ -2586,6 +2725,8 @@ function UnifiedModelPanelContent({
         : {})}
     >
       {panelContent}
+      {quickFooter}
+      {quickMenuPopover}
     </ModelSourceUsageProvider>
   );
 }

@@ -1514,6 +1514,21 @@ describe('BotGroupChatView', () => {
     expect(screen.getByRole('complementary')).toBe(panel);
   });
 
+  // #13638: getBotGroup may return a full page of hidden notices. Existing history
+  // cases start from visible messages. Unit: the real timeline must still reach older text.
+  it('loads earlier messages through pages with no visible messages', async () => {
+    mocks.getBotGroup.mockResolvedValueOnce({ ok: true, group: detail({ messages: [], pageOldestSequence: 300, hasMoreBefore: true }) })
+      .mockResolvedValueOnce({ ok: true, group: detail({ messages: [], pageOldestSequence: 200, hasMoreBefore: true }) })
+      .mockResolvedValueOnce({ ok: true, group: detail({ messages: [msg({ content: 'Earlier visible message', sequence: 199 })], hasMoreBefore: false }) });
+    renderView();
+    const earlier = await screen.findByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' });
+    await act(async () => { fireEvent.click(earlier); });
+    await act(async () => { fireEvent.click(earlier); });
+    expect(await screen.findByText('Earlier visible message')).toBeTruthy();
+    expect(mocks.getBotGroup.mock.calls.map(([, options]) => options?.beforeSequence)).toEqual([undefined, 300, 200]);
+    expect(screen.queryByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' })).toBeNull();
+  });
+
   it('updates an attachment on an earlier page when its download finishes', async () => {
     let arrived = false;
     const latest = msg({ id: 'latest', sequence: 300, content: 'Latest question' });
@@ -7271,5 +7286,49 @@ describe('sidebar topic reply navigation', () => {
     await screen.findByTestId('bot-group-thread-list-panel');
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+  });
+
+  // Unit tier: when group.threadsReady is already true (warm cached index), opening and reopening
+  // the 话题 panel must render immediately without issuing redundant getBotGroup IPC round trips.
+  it('opens the 话题 index instantly without refetching when group.threadsReady is true', async () => {
+    const rootId = '80000000-0000-4000-8000-000000000051';
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: {
+        ...detail({
+          serverBacked: true,
+          threadsReady: true,
+          threads: [
+            {
+              rootId,
+              rootAuthorName: 'Alice',
+              rootAuthorBotId: 'alice',
+              rootText: 'Instant cached topic',
+              rootCreatedAt: Date.now() - 60_000,
+              replyCount: 3,
+              following: true,
+              participated: true,
+              unread: { count: 0, mentioned: false },
+              lastReply: { authorName: 'Me', text: 'Ready', createdAt: Date.now() - 10_000 },
+            },
+          ],
+        }),
+      },
+    });
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    mocks.getBotGroup.mockClear();
+
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    expect(within(panel).getByText('Instant cached topic')).toBeTruthy();
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+
+    // Closing and reopening still triggers zero extra reads.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+    fireEvent.click(headerBtn);
+    await screen.findByTestId('bot-group-thread-list-panel');
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
   });
 });

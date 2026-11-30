@@ -16,6 +16,17 @@
   "memberCount_other": "{{count}} Mitglieder",
   "organizer": "Organisator",
   "waitingConfirm": "{{name}} wartet auf dein Okay",
+  "assistantDevice": {
+    "title": "Die Gruppen-Cindy wartet, bis du einen Computer auswählst",
+    "onlyYou": "Nur für dich sichtbar",
+    "request": "„{{request}}“ startet, sobald du einen Computer auswählst.",
+    "requestUnknown": "Deine Anfrage startet, sobald du einen Computer auswählst.",
+    "requests_one": "{{count}} Anfrage wartet und startet, sobald du einen Computer auswählst.",
+    "requests_other": "{{count}} Anfragen warten und starten, sobald du einen Computer auswählst.",
+    "remember": "Deine weiteren Anfragen in dieser Gruppe nutzen denselben Computer. Du kannst ihn in den Gruppeneinstellungen ändern.",
+    "cancel": "Anfrage abbrechen",
+    "continue": "Weiter"
+  },
   "loadFailedTitle": "Dieser Gruppenchat konnte nicht geladen werden",
   "loadFailedDescription": "Dieser Gruppenchat kann gerade nicht von deinem Computer gelesen werden. Versuche es erneut oder gehe zurück zu Freunde.",
   "unavailableTitle": "Dieser Gruppenchat ist nicht mehr verfügbar",
@@ -26,6 +37,7 @@
     "running": "Ein Freund arbeitet"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Freunde, die auf einem Cloud-Computer laufen, können der Gruppe beitreten. Im Gruppenchat können sie noch nicht antworten.",
     "title": "Neuer Gruppenchat",
     "nameLabel": "Gruppenname",
     "namePlaceholder": "z. B. Wochenendtrip",
@@ -360,6 +372,7 @@
     "failedStep": "Schritt {{step}} wurde nicht abgeschlossen"
   },
   "server": {
+    "cloudReadOnly": "Dieser Computer kann noch nicht in Gruppenchats antworten. Du kannst die Gruppe weiterhin ansehen und verwalten.",
     "attachmentTooLarge": "Gruppenanhänge dürfen höchstens {{size}} MB groß sein. Wähle eine kleinere Datei.",
     "offline": "Keine Verbindung zum Gruppenchat möglich. Versuch es erneut.",
     "loadFailed": "Dieser Gruppenchat kann gerade nicht geladen werden. Versuch es erneut.",
@@ -469,7 +482,9 @@
       "file": "Datei",
       "share": "Geteilte Antwort",
       "card": "Karte"
-    }
+    },
+    "selectText": "Text auswählen",
+    "repliedToTopic": "Auf Thema geantwortet"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
@@ -698,5 +713,18 @@
     "add": "Reaktion hinzufügen",
     "count": "{{emoji}} · {{count}} Reaktionen",
     "failed": "Die Reaktion konnte nicht aktualisiert werden. Versuche es erneut."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} weitere Reaktionen",
+    "morePicker": "Weitere Reaktionen",
+    "pickerTitle": "Reaktion hinzufügen",
+    "detailsTitle": "Reaktionen",
+    "addMine": "Mit {{emoji}} reagieren",
+    "removeMine": "{{emoji}} entfernen",
+    "loadReactorsFailed": "Reaktionen konnten nicht geladen werden",
+    "unknownMember": "Mitglied",
+    "you": "Du",
+    "formerMember": "Ehemaliges Mitglied"
   }
 }

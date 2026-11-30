@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   purgeSession: vi.fn(),
   releaseRemoteArchivedTombstone: vi.fn(),
   beginPendingStatus: vi.fn(),
+  applyRemotePatch: vi.fn(),
   completePendingStatus: vi.fn(),
   rollbackPendingStatus: vi.fn(),
   isPendingStatusCurrent: vi.fn(),
@@ -64,6 +65,7 @@ vi.mock('@/lib/makerChatStore', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     beginPendingStatus: mocks.beginPendingStatus,
+    applyPatch: mocks.applyRemotePatch,
     completePendingStatus: mocks.completePendingStatus,
     rollbackPendingStatus: mocks.rollbackPendingStatus,
     isPendingStatusCurrent: mocks.isPendingStatusCurrent,
@@ -317,6 +319,24 @@ describe('archive uses current state after asynchronous checks', () => {
     });
     expect(mocks.setStatus).toHaveBeenCalledWith('session-1', 'archived', expect.anything());
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  // #11574, unit: the ID-only lookup resolves to another computer. Archive and
+  // restore from an explicit inbox row must transition only that row's host.
+  it('archives and restores on the explicit row device when the ID lookup points elsewhere', async () => {
+    mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'other' });
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    const target = { kind: 'device-link', deviceId: 'selected' } as const;
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null, statusWriteTarget: target });
+      await result.current.unarchiveSession('session-1', target);
+    });
+    expect(mocks.setStatus).toHaveBeenNthCalledWith(1, 'session-1', 'archived', target);
+    expect(mocks.setStatus).toHaveBeenNthCalledWith(2, 'session-1', 'active', target);
+    expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(1, 'selected', 'session-1', 'archived');
+    expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(2, 'selected', 'session-1', 'active');
+    expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected');
+    expect(mocks.purgeSession).not.toHaveBeenCalled();
   });
 
   it('keeps a route changed while resolving the status write target', async () => {
@@ -918,4 +938,30 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
 
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.confirmArchive.deleteScheduleFailed');
   });
+});
+
+// Unit, lifecycle UI: if the old controlled end cannot confirm deletion, the
+// sidebar keeps the task and displays an unconfirmed state without a retry.
+it('displays an unconfirmed remote deletion as a warning', async () => {
+  mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
+  mocks.setStatus.mockRejectedValueOnce(new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed'));
+  const { result } = renderHook(() => useSessionLifecycleActions());
+  await act(async () => { await result.current.runSessionAction('session-1', 'delete', { activeSessionId: null }); });
+  expect(mocks.setStatus).toHaveBeenCalledOnce();
+  expect(mocks.purgeSession).not.toHaveBeenCalled();
+  expect(mocks.toastWarning).toHaveBeenCalledWith('ccAgent.sidebar.deleteUnconfirmed');
+  expect(mocks.toastError).not.toHaveBeenCalled();
+});
+
+// Unit, lifecycle UI: a minimal read-back receipt must remove the remote row
+// immediately even when the original response and status push were both lost.
+it('applies a confirmed deletion to the original remote shard without a list read', async () => {
+  mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
+  mocks.setStatus.mockResolvedValueOnce({ id: 'session-1', status: 'deleted' });
+  const { result } = renderHook(() => useSessionLifecycleActions());
+  await act(async () => { await result.current.runSessionAction('session-1', 'delete', { activeSessionId: null }); });
+  expect(mocks.applyRemotePatch).toHaveBeenCalledExactlyOnceWith('device-1', 'session-1', { status: 'deleted' });
+  expect(mocks.refreshSessions).not.toHaveBeenCalled();
+  expect(mocks.toastWarning).not.toHaveBeenCalled();
+  expect(mocks.toastError).not.toHaveBeenCalled();
 });

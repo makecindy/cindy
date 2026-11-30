@@ -30,7 +30,10 @@ import {
   readSubscriptionAccountBlockReason,
   type RemoteSubscriptionInvoke,
 } from './runtime.js';
-import { taskPoolRouteAllowsModel, readTaskPoolAccount, type TaskPoolAccount } from './taskAccount.js';
+import { readTaskPoolAccount, type TaskPoolAccount } from './taskAccount.js';
+import { readSessionSubscriptionAccountBinding } from './session.js';
+import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 
 export interface AccountFailoverSession {
   status: string;
@@ -79,7 +82,7 @@ function boundAccount(sessionId: string, row: AccountFailoverSession): BoundAcco
 
 /** A task leaving a merged connection id also needs the merged route to allow its model. */
 async function routeAdmits(bound: BoundAccount): Promise<boolean> {
-  return taskPoolRouteAllowsModel(bound, bound.model);
+  return subscriptionRouteAllowsModel(bound.providerId, bound.model);
 }
 
 function hasMultiAccountPool(): boolean {
@@ -98,6 +101,32 @@ function hasMultiAccountPool(): boolean {
     }
     return false;
   });
+}
+
+/**
+ * Synchronous hint for a live local pure-subscription multi-account turn (mixed pools use
+ * `isLocalAccountPoolTurn`). `readSubscriptionAccountSwitch` still verifies eligibility,
+ * Smart Routing ownership, and an available sibling account before switching.
+ */
+export function isLocalSubscriptionMultiAccountTurn(sessionId: string): boolean {
+  let binding;
+  try {
+    binding = readSessionSubscriptionAccountBinding(sessionId);
+  } catch {
+    return false;
+  }
+  if (!binding || binding.deviceHosted || binding.mixedOpenAiPool) return false;
+  const provider = binding.account.id.endsWith(`:openai:${binding.poolAccountId}`)
+    ? 'openai'
+    : binding.account.id.endsWith(`:anthropic:${binding.poolAccountId}`)
+      ? 'anthropic'
+      : null;
+  if (!provider) return false;
+  const pool = readPool(provider);
+  if (!pool) return false;
+  const owner = accountProviderId(provider, binding.poolAccountId);
+  if (pool.disconnected && owner === provider) return false;
+  return providerAccounts(provider, pool.accounts, owner).length >= 2;
 }
 
 /**
@@ -125,6 +154,8 @@ export async function readSubscriptionAccountSwitch(
   const agent = row.agentKind === 'pi' ? 'pi' : 'codex';
   const reason = bound && readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
   if (!bound || !reason) return null;
+  // Smart Routing moves its account-source tasks itself, only to sources the route allows (model-groups.md §3.5).
+  if (await readModelGroupRoutedAccount(sessionId, bound.providerId)) return null;
   if (!(await routeAdmits(bound))) return null;
   try {
     await acquireSubscriptionAccount(bound.providerId, bound.model, [], false, {
@@ -226,6 +257,8 @@ export async function prepareSubscriptionAccountFailover(
   const agent = row?.agentKind === 'pi' ? 'pi' : 'codex';
   const reason = readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
   if (!reason) return false;
+  if (await readModelGroupRoutedAccount(sessionId, bound.providerId)) return false;
+  assertOwner();
   if (bound.previousProviderId && !deps.moveRoute) return false;
   if (!(await routeAdmits(bound))) return false;
   assertOwner();

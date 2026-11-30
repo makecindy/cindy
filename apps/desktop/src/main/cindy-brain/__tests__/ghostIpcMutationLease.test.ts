@@ -89,7 +89,7 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     expect(lease).toBeGreaterThan(-1);
     expect(lease).toBeLessThan(fn.indexOf('await '));
     expect(fn).toContain('return setPluginEnabled(');
-    expect(fn).toContain('getGhostManager().setEnabled(relId, next, approval, check)');
+    expect(fn).toContain('getGhostManager().setEnabled(relId, next, approval, check, async () => {');
     // Both launchers use the same transaction; retain the cross-file lease
     // contract instead of requiring the old inline implementation.
     const service = fs.readFileSync(path.join(__dirname, '..', 'pluginEnableService.ts'), 'utf8');

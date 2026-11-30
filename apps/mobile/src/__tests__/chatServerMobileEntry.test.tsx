@@ -51,7 +51,7 @@ import { createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { cacheChatMessages, flushChatMessageCache, peekChatMessages, readChatMessages } from '@/chat/chatMessageCache';
+import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
 import { isRemoteResourceUnread, clearRemoteResourceCache, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 const id = '00000000-0000-4000-8000-000000000001';
@@ -211,6 +211,88 @@ describe('opening a group the account already knows', () => {
     await openIndex();
     expect(requests()).toEqual([]);
     expect(peekChatMessages(id)?.page.cachedMessages?.map(message => message.id) ?? []).not.toContain(reply.id);
+
+    // Leaving and re-entering the group restores the cached 话题 index with zero extra backfill requests.
+    showChat = false;
+    await render();
+    showChat = true;
+    await render();
+    expect(thread()).toMatchObject({ participated: true, refs: [{ kind: 'pr', number: 456 }] });
+    h.auth.apiFetch.mockClear();
+    await openIndex();
+    expect(requests()).toEqual([]);
+  });
+  // Review regression (P1): re-entering after >1 window of offline messages must fill the cursor gap.
+  it('fills the cursor gap on mobile re-entry when offline messages push a new thread past the latest window', async () => {
+    const socket = sockets();
+    const oldRootId = '00000000-0000-4000-8000-000000000031';
+    const gapRootId = '00000000-0000-4000-8000-000000000032';
+    const makeMsg = (msgId: string, seq: number, text: string, threadRootId: string | null = null, replyCount = 0) => ({
+      id: msgId, threadRootId, seq: String(seq), authorId: self, author: { kind: 'human', name: 'Me' },
+      createdAt: `2026-10-09T00:${String(Math.floor(seq / 60)).padStart(2, '0')}:${String(seq % 60).padStart(2, '0')}.000Z`,
+      deleted: false, revision: 1, replyCount, content: [{ type: 'text', text }],
+    });
+    const oldRoot = makeMsg(oldRootId, 10, 'Initial thread', null, 1);
+    const oldReply = makeMsg('00000000-0000-4000-8000-000000000033', 11, 'Initial reply', oldRootId);
+    const gapRoot = makeMsg(gapRootId, 200, 'Offline gap thread', null, 1);
+    const gapReply = makeMsg('00000000-0000-4000-8000-000000000034', 201, 'Offline gap reply', gapRootId);
+    const window1 = Array.from({ length: 100 }, (_, i) => makeMsg(`00000000-0000-4000-8000-00000001${String(i).padStart(4, '0')}`, 51 + i, `m-${51 + i}`)).reverse();
+    const window2 = Array.from({ length: 100 }, (_, i) => makeMsg(`00000000-0000-4000-8000-00000002${String(i).padStart(4, '0')}`, 251 + i, `m-${251 + i}`)).reverse();
+    let phase: 1 | 2 = 1;
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.startsWith('/v1/changes?') && phase === 2 && path.includes(`scope=conversation:${id}`)) {
+        return {
+          head: '350', cursor: '350', hasMore: false,
+          changes: [...window2].reverse().map(message => ({ seq: message.seq, type: 'message.created', entityId: message.id, data: { message } })),
+        };
+      }
+      if (path.endsWith('/snapshot')) {
+        const base = await original(path, options);
+        return { ...base, messages: phase === 1 ? window1 : window2, cursor: phase === 1 ? '150' : '350', reads: [] };
+      }
+      if (path.includes('before=51')) return [oldReply, oldRoot];
+      if (path.includes('before=251')) return [gapReply, gapRoot];
+      if (path.includes(`threadRootId=${oldRootId}`)) return [oldReply];
+      if (path.includes(`threadRootId=${gapRootId}`)) return [gapReply];
+      if (path.endsWith(`/messages/${oldRootId}`)) return oldRoot;
+      if (path.endsWith(`/messages/${gapRootId}`)) return gapRoot;
+      if (path.includes('/messages?limit=100') || path.endsWith('/messages')) return phase === 1 ? window1 : window2;
+      return original(path, options);
+    });
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    await act(async () => { chat.backfillThreads!(); });
+    expect(chat.state.kind === 'ready' && chat.state.group.threads?.map(t => t.rootId)).toContain(oldRootId);
+
+    // Leave, advance >100 messages with a thread in the gap (seq 200), and re-enter.
+    showChat = false;
+    await render();
+    phase = 2;
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    await act(async () => { chat.backfillThreads!(); });
+    const ids = chat.state.kind === 'ready' ? chat.state.group.threads?.map(t => t.rootId) : [];
+    expect(ids).toEqual(expect.arrayContaining([oldRootId, gapRootId]));
+  });
+  // Review regression (P2): mobile threadIndexMemory stays bounded by LRU while evicted rooms still restore from disk.
+  it('bounds mobile in-memory thread index cache by LRU and restores evicted rooms from disk', async () => {
+    for (let i = 0; i < 10; i++) {
+      const roomId = `00000000-0000-4000-8000-00000009${String(i).padStart(4, '0')}`;
+      cacheChatThreadIndex(roomId, {
+        version: 1, roomId, cursor: String(100 + i), revision: 'rev-1', mentionVersion: '',
+        result: { messages: [], roots: {}, retryRoots: [], pendingEdits: new Set() },
+      });
+    }
+    flushChatMessageCache();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const oldest = '00000000-0000-4000-8000-000000090000';
+    const newest = '00000000-0000-4000-8000-000000090009';
+    expect(peekChatThreadIndex(oldest)).toBeNull();
+    expect(peekChatThreadIndex(newest)?.cursor).toBe('109');
+    expect((await readChatThreadIndex(oldest))?.cursor).toBe('100');
   });
   it('reuses the identity and the room the list just verified', async () => {
     await render();

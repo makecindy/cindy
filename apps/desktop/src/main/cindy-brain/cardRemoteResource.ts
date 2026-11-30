@@ -190,10 +190,51 @@ export async function omitUnreadyPrMergeButtons(
   return out;
 }
 
+/**
+ * Top-level visible text pieces inside a labelled button (e.g. a segmented option's short text
+ * without "(current)", or a model picker's model name + effort/speed extras).
+ */
+function buttonDisplayParts(fragment: string): string[] {
+  const parts: string[] = [];
+  const tags = /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gi;
+  let cursor = 0;
+  for (let open = tags.exec(fragment); open; open = tags.exec(fragment)) {
+    const before = decodeText(fragment.slice(cursor, open.index)).trim();
+    if (before) parts.push(before.slice(0, 200));
+    const name = open[2].toLowerCase();
+    if (open[1] || VOID_TAGS.has(name)) {
+      cursor = tags.lastIndex;
+      continue;
+    }
+    const innerStart = tags.lastIndex;
+    let depth = 1;
+    let end = tags.lastIndex;
+    for (let next = tags.exec(fragment); next; next = tags.exec(fragment)) {
+      if (next[2].toLowerCase() !== name) continue;
+      depth += next[1] ? -1 : 1;
+      if (depth === 0) {
+        const text = cardText(fragment.slice(innerStart, next.index), true).replace(/\s+/g, ' ').trim();
+        if (text) parts.push(text.slice(0, 200));
+        end = tags.lastIndex;
+        break;
+      }
+    }
+    if (depth !== 0) {
+      cursor = fragment.length;
+      break;
+    }
+    cursor = end;
+  }
+  const tail = decodeText(fragment.slice(cursor)).trim();
+  if (tail) parts.push(tail.slice(0, 200));
+  return parts.slice(0, 4);
+}
+
 export interface RichCardParts {
   /** Card HTML with the structured parts' contents removed, for the text block. */
   textHtml: string;
   toggles: Map<string, { title: string; hint?: string }>;
+  displayParts: Map<string, string[]>;
   live?: string;
   prStatus: Array<{ key: string; fallback: string[] }>;
 }
@@ -219,10 +260,20 @@ export function projectRichCardParts(html: string): RichCardParts {
     cuts.push([el.innerStart, el.innerEnd]);
   }
   // A labelled button is drawn as its own control from that label; what is inside it (a model
-  // chip, segment text) is only the desktop's picture of the same control.
+  // chip, segment text) is only the desktop's picture of the same control. Keep its visible
+  // pieces when they differ from aria-label so newer phones can show concise labels without
+  // "(current)" or "Change model (now ...)" wrappers.
+  const displayParts = new Map<string, string[]>();
   for (const el of markedElements(source, /(?:^|\s)data-ghost-action="[^"]+"/)) {
-    if (/^<button\b/i.test(source.slice(el.start)) && readAttr(el.attrs, 'aria-label') && readAttr(el.attrs, 'data-ghost-toggle') === undefined)
+    const label = readAttr(el.attrs, 'aria-label');
+    if (/^<button\b/i.test(source.slice(el.start)) && label && readAttr(el.attrs, 'data-ghost-toggle') === undefined) {
+      const action = readAttr(el.attrs, 'data-ghost-action');
+      if (action) {
+        const parts = buttonDisplayParts(source.slice(el.innerStart, el.innerEnd));
+        if (parts.length > 1 || (parts.length === 1 && parts[0] !== label)) displayParts.set(action, parts);
+      }
       cuts.push([el.innerStart, el.innerEnd]);
+    }
   }
   const prStatus: Array<{ key: string; fallback: string[] }> = [];
   for (const el of markedElements(source, /(?:^|\s)data-ghost-pr-status="[^"]+"/)) {
@@ -241,7 +292,7 @@ export function projectRichCardParts(html: string): RichCardParts {
   }
   let textHtml = source;
   for (let i = merged.length - 1; i >= 0; i -= 1) textHtml = textHtml.slice(0, merged[i][0]) + textHtml.slice(merged[i][1]);
-  return { textHtml, toggles, ...(live ? { live } : {}), prStatus: prStatus.slice(0, 4) };
+  return { textHtml, toggles, displayParts, ...(live ? { live } : {}), prStatus: prStatus.slice(0, 4) };
 }
 
 /**
@@ -261,6 +312,8 @@ export interface RemotePluginCardAction {
   /** Phone hints (only for `plugin-card-rich` clients). */
   primary?: true;
   toggle?: { on: boolean; title: string; hint?: string };
+  /** Visible inner text parts of a labelled button (e.g. model name + effort) when distinct from `label`. */
+  displayParts?: string[];
   /** A link to one of this task's GitHub PRs: its current state, from the title bar's status. */
   prState?: PrStatusKind;
 }
@@ -269,7 +322,7 @@ export interface RemotePluginCardAction {
 export function projectGhostCardActions(
   html: string,
   externalLinks: boolean,
-  rich?: { toggles: Map<string, { title: string; hint?: string }> },
+  rich?: { toggles: Map<string, { title: string; hint?: string }>; displayParts?: Map<string, string[]> },
   sessionLinks = false,
 ): RemotePluginCardAction[] {
   const source = stripStyleAndScript(html);
@@ -286,12 +339,14 @@ export function projectGhostCardActions(
     const label = read('aria-label') ?? decodeText(after.slice(0, after.indexOf(`</${match[1]}>`) < 0 ? 256 : after.indexOf(`</${match[1]}>`)).replace(/<[^>]+>/g, '')).trim().slice(0, 512);
     const toggleState = read('data-ghost-toggle');
     const toggle = rich && action && (toggleState === 'on' || toggleState === 'off') ? rich.toggles.get(action) : undefined;
+    const parts = rich && action && !toggle ? rich.displayParts?.get(action) : undefined;
     items.push({ id: action ?? `link:${items.length}`, label: label || action || url!,
       ...(read('data-ghost-submit') === 'true' ? { submit: true } : {}),
       ...(action && read('data-ghost-prompt') !== undefined ? { prompt: read('data-ghost-prompt') } : {}),
       ...(!action && url ? { url } : {}), disabled: /(?:^|\s)disabled(?:\s|$|=)/.test(attrs),
       ...(rich && action && read('data-ghost-primary') !== undefined ? { primary: true as const } : {}),
-      ...(toggle ? { toggle: { on: toggleState === 'on', ...toggle } } : {}) });
+      ...(toggle ? { toggle: { on: toggleState === 'on', ...toggle } } : {}),
+      ...(parts?.length ? { displayParts: parts } : {}) });
     if (items.length >= 64) break;
   }
   return items;
@@ -312,12 +367,21 @@ export function createGhostCardRemoteProvider(deps: {
   captureScope: () => () => boolean;
   interactions?: CardInteractions;
   /** Same session-scoped PR status the task's title bar shows; undefined keeps the plugin's snapshot. */
-  prStatus?: (sessionId: string, key: string) => Promise<PrStatusResult | undefined>;
+  prStatus?: (
+    sessionId: string,
+    key: string,
+    options?: { onWarmed?: () => void },
+  ) => Promise<PrStatusResult | undefined>;
   /**
    * The desktop task page's archive facts: every PR linked to the task is merged (areAllTaskPrsMerged), and whether
    * an IM channel has taken the task over (only this computer can tell, so it is decided here for the phone).
    */
-  taskArchive?: (sessionId: string) => Promise<{ allMerged: boolean; attached: boolean }>;
+  taskArchive?: (
+    sessionId: string,
+    options?: { onWarmed?: () => void },
+  ) => Promise<{ allMerged: boolean; attached: boolean }>;
+  /** Emitted once when a cold/stale background PR status warm produces updated state for this card. */
+  notifyChanged?: (sessionId: string, callId: string) => void;
 }): RemoteResourceProvider {
   const read = async (id: string) => {
     const valid = deps.captureScope();
@@ -337,13 +401,31 @@ export function createGhostCardRemoteProvider(deps: {
     collection: { id: COLLECTION, resourceKind: KIND, title: 'Plugin results' },
     async list() { return { collectionId: COLLECTION, revision: '1', items: [] }; },
     async get(_context, request) {
-      const { card, revision } = await read(request.ref.id);
+      const { card, callId, valid, revision } = await read(request.ref.id);
+      const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
+      // Link addresses leave the text only when an actions block will carry them as controls; a client
+      // without that primitive keeps the address in the text.
+      const linksAsActions = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions');
+      // A replaced card keeps its fallback text for older phones; newer phones hide it through supersededBy.
+      const supersededBy = readGhostCardSupersededBy(card.html);
+      let warmedNotified = false;
+      const onWarmed = deps.notifyChanged && !supersededBy
+        ? () => {
+          if (warmedNotified || !valid()) return;
+          warmedNotified = true;
+          deps.notifyChanged!(card.sessionId!, callId);
+        }
+        : undefined;
+      // Modern clients hide superseded cards immediately; skip PR lookups/warming for them.
       const prStatusCache = new Map<string, Promise<PrStatusResult | undefined>>();
-      const readPrStatus = deps.prStatus
+      const readPrStatus = deps.prStatus && (!supersededBy || !linksAsActions)
         ? (key: string) => {
           let pending = prStatusCache.get(key);
           if (!pending) {
-            pending = deps.prStatus!(card.sessionId!, key).catch(() => undefined);
+            pending = (onWarmed
+              ? deps.prStatus!(card.sessionId!, key, { onWarmed })
+              : deps.prStatus!(card.sessionId!, key)
+            ).catch(() => undefined);
             prStatusCache.set(key, pending);
           }
           return pending;
@@ -363,13 +445,7 @@ export function createGhostCardRemoteProvider(deps: {
         if (status.status !== 'open' || status.mergeState !== undefined) return 'hide';
         return 'fallback';
       });
-      const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
-      // Link addresses leave the text only when an actions block will carry them as controls; a client
-      // without that primitive keeps the address in the text.
-      const linksAsActions = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions');
       const mail = readMailCard(card.html), legacyMail = isLegacyMailCard(card.html);
-      // A replaced card keeps its fallback text for older phones; newer phones hide it through supersededBy.
-      const supersededBy = readGhostCardSupersededBy(card.html);
       const obsolete = !!supersededBy || legacyMail;
       const externalLinks = deps.interactions?.externalLinks(card.ghostId) ?? false;
       const rich = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-rich')
@@ -386,7 +462,10 @@ export function createGhostCardRemoteProvider(deps: {
       const taskArchive = archiveButton ? await (async () => {
         const status = await readPrStatus?.(archiveButton.key);
         if (status?.ok !== true || status.status !== 'merged') return undefined;
-        const facts = await deps.taskArchive!(card.sessionId!).catch(() => undefined);
+        const facts = await (onWarmed
+          ? deps.taskArchive!(card.sessionId!, { onWarmed })
+          : deps.taskArchive!(card.sessionId!)
+        ).catch(() => undefined);
         return facts?.allMerged ? { auto: archiveButton.auto && !facts.attached } : undefined;
       })() : undefined;
       const items = obsolete ? [] : await Promise.all(projectGhostCardActions(html, externalLinks, rich,
@@ -451,8 +530,15 @@ let registered = false;
 export function registerGhostCardRemoteProvider(
   readIdentity: (id: string) => { name: string; iconDataUrl?: string } | undefined,
   interactions?: CardInteractions,
-  prStatus?: (sessionId: string, key: string) => Promise<PrStatusResult | undefined>,
-  taskArchive?: (sessionId: string) => Promise<{ allMerged: boolean; attached: boolean }>,
+  prStatus?: (
+    sessionId: string,
+    key: string,
+    options?: { onWarmed?: () => void },
+  ) => Promise<PrStatusResult | undefined>,
+  taskArchive?: (
+    sessionId: string,
+    options?: { onWarmed?: () => void },
+  ) => Promise<{ allMerged: boolean; attached: boolean }>,
 ): void {
   if (registered) return;
   remoteResourceRegistry.register(createGhostCardRemoteProvider({
@@ -460,6 +546,7 @@ export function registerGhostCardRemoteProvider(
     interactions,
     prStatus,
     taskArchive,
+    notifyChanged: notifyGhostCardRemoteChanged,
     authorize: (sessionId) => assertRemoteBotInvocationAllowed([sessionId]),
     captureScope: () => { const scope = captureDataOwnerBroadcastScope(); return () => isDataOwnerBroadcastScopeCurrent(scope); },
   }));

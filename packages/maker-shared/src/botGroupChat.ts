@@ -98,9 +98,57 @@ export function readBotGroupAssistantNotice(message: {
   return { type: 'executor_unavailable', ...(data.reason === 'unbound' || data.reason === 'offline' ? { reason: data.reason } : {}), requesterId: typeof data.requesterId === 'string' && data.requesterId ? data.requesterId : null };
 }
 
+/**
+ * The group Cindy's computer notices speak to the member who asked, not the room: other members
+ * never see them, and the requester sees an unbound one as a private card above the composer instead.
+ */
+export function isBotGroupAssistantNoticeHidden(notice: { requesterId: string | null; reason?: 'unbound' | 'offline' }, selfId: string): boolean {
+  return notice.requesterId !== selfId || notice.reason === 'unbound';
+}
+
+interface BotGroupAssistantWaitInput { assistant: boolean; requesterId?: string | null; status: string }
+
+/**
+ * Whether one group-Cindy execution waits only on someone else (their computer choice or confirmation).
+ * Nobody else can act on it, so it is not group activity for them: no header status, timeline
+ * progress or running state that would linger while the requester is away.
+ */
+export function isBotGroupAssistantWaitPrivate(execution: BotGroupAssistantWaitInput, selfId: string): boolean {
+  return execution.assistant && execution.status === 'needs_input' && execution.requesterId !== selfId;
+}
+
+/**
+ * The requester's own group-Cindy request held for a computer choice. A member with no computer chosen
+ * in this group cannot have had it claimed, so its waiting execution is exactly that hold.
+ */
+export function isBotGroupAssistantDeviceWait(execution: BotGroupAssistantWaitInput, selfId: string, assistantDeviceId: string | null | undefined): boolean {
+  return execution.assistant && execution.status === 'needs_input' && execution.requesterId === selfId && !assistantDeviceId;
+}
+
+export interface BotGroupAssistantDeviceWait {
+  executionId: string;
+  sourceMessageId: string;
+  /** The request in one line for the requester's own card; empty when its source is unavailable. */
+  requestText: string;
+}
+
 export function groupAssistantNoticeCode(reason: 'unbound' | 'offline' | undefined): BotGroupCapabilityNoticeCode {
   if (reason === 'unbound') return 'GROUP_ASSISTANT_DEVICE_REQUIRED';
   return reason === 'offline' ? 'GROUP_ASSISTANT_DEVICE_OFFLINE' : 'GROUP_ASSISTANT_UNAVAILABLE';
+}
+
+/**
+ * Chat Servers that predate per-member binding send `executor_unavailable` without a `reason`.
+ * The room's own binding is then authoritative: with no computer bound, choosing one is the only
+ * way forward, so the notice must offer the computer choice instead of claiming none is online.
+ * `undefined` means the caller has no room state; keep the server's verdict then.
+ */
+export function groupAssistantNoticeReason(
+  notice: { reason?: 'unbound' | 'offline' },
+  assistantDeviceId: string | null | undefined,
+): 'unbound' | 'offline' | undefined {
+  if (notice.reason) return notice.reason;
+  return assistantDeviceId === null ? 'unbound' : undefined;
 }
 
 /** Public failure categories only; never transport raw Agent errors into a group. */
@@ -719,6 +767,8 @@ export interface BotGroupSummary {
   supportsMemberAvatar?: boolean;
   assistantDeviceId?: string | null;
   assistantComputers?: Array<{ id: string; name: string }>;
+  /** This member's own group-Cindy requests waiting for a computer; shown only to them. Absent on older hosts. */
+  assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
   supportsNotificationSettings?: boolean;
   notificationMode?: ChatGroupNotificationMode;
   /** True when the effective mode is inherited rather than saved. Absent on older hosts. */
@@ -820,6 +870,10 @@ export interface BotGroupDetail extends BotGroupSummary {
   /** Raised by every edit, deletion or reset; an older share view may no longer be true. */
   threadShareVersion?: number;
   hasMoreBefore: boolean;
+  /** Oldest sequence in the server page when notices were hidden, even if no visible rows remain. */
+  pageOldestSequence?: number;
+  /** Newest sequence in that same page, for detecting gaps on refresh. */
+  pageNewestSequence?: number;
   round: BotGroupRoundView;
   /** Plans referenced by the loaded messages, plus the open plan. */
   plans: BotGroupPlanView[];
@@ -835,6 +889,8 @@ export interface BotGroupDetail extends BotGroupSummary {
   readSequence?: string;
   /** True while the client is tracing earlier group history or hydrating historical threads. */
   threadsSyncing?: boolean;
+  /** True once historical thread discovery and summary hydration are complete and cached for this room. */
+  threadsReady?: boolean;
 }
 
 export type BotGroupErrorCode =
@@ -1068,6 +1124,8 @@ export const BOT_GROUP_REMOTE_COLLECTION_ID = 'bot-groups';
 export const BOT_GROUP_REMOTE_RESOURCE_KIND = 'bot-group';
 /** Block primitive whose `data` is `BotGroupRemoteChatData`; only sent to controllers declaring it. */
 export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
+/** Controllers declaring this primitive can render a group timeline without offering Agent execution. */
+export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
 /** Collection item link to each member (`teammates` resource), in member order. */
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 
@@ -1085,6 +1143,8 @@ export type BotGroupRemoteActionId =
   | 'set-assistant'
   | 'notifications'
   | 'assistantDevice'
+  /** `{ executionId }`: end the caller's own group-Cindy request still waiting for a computer. */
+  | 'cancelAssistantDeviceWait'
   | 'mask'
   | 'mask-mentions'
   | 'readers'
@@ -1112,6 +1172,8 @@ export type BotGroupRemoteActionId =
  */
 export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
+  /** Explicit false means this computer only serves group data and management; older hosts omit it. */
+  supportsGroupExecution?: boolean;
   /** Host forwards a measured main-timeline read to the chat server. Older hosts omit it. */
   supportsReadReceipts?: boolean;
   /**
@@ -1281,6 +1343,8 @@ export interface ChatInvitePreview {
 export type ChatGroupAction =
   | { type: 'read'; messageId: string; conversationKind?: 'direct' }
   | { type: 'assistantDevice'; deviceId: string }
+  /** End this account's own group-Cindy request that is still waiting for a computer. */
+  | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
   | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
   | { type: 'nickname'; actorId: string; nickname: string | null }
@@ -1308,6 +1372,9 @@ export interface ChatServerApi {
    */
   thread(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[]; markRead?: boolean }): Promise<ChatServerResult<{
     root: BotGroupMessageView; replies: BotGroupMessageView[]; hasMore: boolean;
+    /** Oldest sequence before filtering hidden notices. */
+    pageOldestSequence?: number;
+    pageNewestSequence?: number;
     /** Same room generation as the main timeline; reset before merging older pages. */
     historyRevision?: string;
     messageUpdates?: BotGroupMessageView[];

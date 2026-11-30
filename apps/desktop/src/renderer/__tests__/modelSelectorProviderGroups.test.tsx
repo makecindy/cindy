@@ -15,10 +15,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
+import type { ModelGroupsConfig } from '../../shared/modelGroups';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
 
 // The shared-quota rail observes auth; this component fixture has no auth host.
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null, useOptionalDataOwnerGeneration: () => 0 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -265,7 +266,8 @@ vi.mock('@/state/modelVisibilityPrefs', () => ({
   useModelVisibilityVersion: () => 0,
 }));
 
-vi.mock('@/state/providerModelMemory', () => ({
+vi.mock('@/state/providerModelMemory', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/state/providerModelMemory')>(),
   useProviderModelMemoryVersion: () => 0,
 }));
 
@@ -273,7 +275,7 @@ vi.mock('@/state/deviceLinkModelMirror', () => ({
   useDeviceLinkModelMirrorVersion: () => 0,
 }));
 
-import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { ModelSelector, ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 
 const requestProviderModelsAutoRefresh = vi.fn(async () => ({ ok: true as const }));
 
@@ -1273,5 +1275,129 @@ describe('ModelSelector composer pill 引擎小标', () => {
       modelGroups: { config: { ...config, sourceRoutes: [{ ...config.sourceRoutes[0], hidden: true }], routes: [{ ...config.routes[0], hidden: true }] }, active: null, onSelect: vi.fn(), onAttach: vi.fn() },
     });
     expect(screen.getByRole('button').getAttribute('title')).toContain('已断开');
+  });
+});
+
+// Unit / engineering conventions §7: the actual picker must keep its row
+// positions if local priorities arrive while it is open. Two models suffice.
+it('applies late Auto priorities on the next opening without moving visible rows', async () => {
+  const models = [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }]
+    .map((model) => ({ ...model, efforts: [], defaultEffort: null }));
+  providersRef.providers = [{
+    id: 'openai', name: 'OpenAI', source: 'builtin', connected: true,
+    agents: ['codex'], models: { codex: models }, routing: { codex: { enabled: true } },
+  }];
+  const config: ModelGroupsConfig = {
+    sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI Auto', strategy: 'expiring', auto: true, sources: [{ providerId: 'openai' }] }],
+    routes: models.map(({ id, name }) => ({
+      id: 'src:' + id, name, strategy: 'expiring',
+      parent: { id: 'auto:openai', name: 'OpenAI Auto' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: id }],
+    })),
+  };
+  const props = { modelId: 'model-a', currentProviderId: 'openai', vendorKey: 'codex' as const,
+    effort: '', onModelChange: vi.fn(), onEffortChange: vi.fn(), remoteAgent: undefined, onUnifiedSelect: vi.fn() };
+  const picker = (next: ModelGroupsConfig) => <ModelSelectorContent {...props}
+    modelGroups={{ config: next, active: null, onSelect: vi.fn(), onAttach: vi.fn() }} />;
+  const rowLabels = () => screen.getAllByRole('option')
+    .map((row) => row.textContent?.match(/Model [AB]/)?.[0]).filter(Boolean);
+
+  const warmConfig = { ...config, autoModelPriorities: { 'model-b': 1 } };
+  const get = vi.fn(async () => warmConfig);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { modelGroups: { get } };
+  const view = render(picker(config));
+  expect(rowLabels()).toEqual(['Model A', 'Model B']);
+  await waitFor(() => expect(get).toHaveBeenCalledOnce());
+  view.rerender(picker(warmConfig));
+  expect(rowLabels()).toEqual(['Model A', 'Model B']);
+  view.unmount();
+  render(picker(warmConfig));
+  expect(rowLabels()).toEqual(['Model B', 'Model A']);
+});
+
+/**
+ * 用户建的路由：保存下来的选择显示路由名与推理强度，不被预览命中的插件引擎盖掉。
+ * 回归(2026-11-29)：设置里选「大神」后，路由此刻挑中插件引擎里的模型，按钮被引擎那一支盖成
+ * 「Gemini 4 Neon · 高」，看起来像选的是具体模型。
+ * unit：真实 ModelSelector 入口，按钮文字是用户直接看到的结果。
+ */
+describe('saved user routes', () => {
+  const routeConfig: ModelGroupsConfig = {
+    routes: [{
+      id: 'dashen',
+      name: '大神',
+      strategy: 'expiring',
+      effort: 'high',
+      candidates: [
+        { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-4-neon' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+      ],
+    }],
+  };
+
+  it('labels a saved route by its name and effort even when it currently resolves to a plugin engine', () => {
+    renderSelector({
+      triggerVariant: 'field',
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn() },
+      pluginEngines: {
+        engines: [],
+        active: { providerId: 'acp-plugin:antigravity', modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      },
+    });
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    expect(trigger.textContent).toContain('大神');
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBeTruthy();
+    expect(trigger.textContent).not.toContain('gemini-4-neon');
+  });
+
+  // model-groups.md §推理强度：按钮显示所有启用来源共同的档位。旧用例只覆盖路由本身设档；
+  // 最小回归输入是路由未设档、两个来源都设 low。unit：从真实 ModelSelector 读取按钮。
+  it('shows the sources’ common effort on a saved route without a route default', () => {
+    const route = routeConfig.routes[0];
+    renderSelector({
+      modelGroups: {
+        config: { routes: [{ ...route, effort: undefined, candidates: route.candidates.map((candidate) => ({ ...candidate, effort: 'low' })) }] },
+        active: { type: 'route', id: route.id },
+        onSelect: vi.fn(),
+      },
+    });
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe('low');
+  });
+
+  // 2026-11-29 用户裁决「只改这一个任务」：草稿选中路由时调的是这个任务的推理强度，按钮跟着写它，路由本身不动。
+  // 2026-11-30 入口从面板底栏的拉杆挪到胶囊右侧的强度按钮（底栏不再放拉杆）。
+  // 最小失败输入：输入框形态（useMorphPopover + showEffortShortcut）选中「大神」，点强度按钮后 ArrowRight。
+  it('lets a route draft set its own effort from the effort button and shows it on the button', async () => {
+    const onChange = vi.fn();
+    const routeDraft = (value: string | null, shortcut: boolean) => renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      ...(shortcut ? { useMorphPopover: true, showEffortShortcut: true } : {}),
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value, onChange } },
+    });
+    const effortOf = () => screen.getByRole('button', { name: /大神/ }).querySelector('[data-model-group-trigger-effort]')?.textContent;
+    // 不拆出强度按钮的入口：强度写在胶囊里，记下路由自己的写法。
+    const plain = routeDraft(null, false);
+    const routeLabel = effortOf();
+    plain.unmount();
+    const view = routeDraft(null, true);
+    const effortButton = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortButton).toBeTruthy();
+    await act(async () => fireEvent.click(effortButton));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    // 路由只有强度，没有速度档。
+    expect(document.querySelector('[data-effort-quick-menu] [role="radio"]')).toBeNull();
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('xhigh');
+    view.unmount();
+    routeDraft('low', false);
+    expect(effortOf()).toBeTruthy();
+    expect(effortOf()).not.toBe(routeLabel);
   });
 });
