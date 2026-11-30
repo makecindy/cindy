@@ -941,7 +941,8 @@ function VoiceInputCollapsibleTextarea({
 export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const { entry: searchEntry, activation } = useSettingsSearchNavigation();
   const { t, i18n } = useTranslation();
-  const supportsGlobalShortcutSetting = window.electronAPI.platform !== 'linux';
+  const supportsGlobalShortcutSetting =
+    window.electronAPI.voiceInput?.supportsGlobalShortcut ?? (window.electronAPI.platform !== 'linux');
   const supportsSystemAudioMuteSetting =
     window.electronAPI.platform === 'darwin' ||
     window.electronAPI.platform === 'win32' ||

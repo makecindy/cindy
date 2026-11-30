@@ -360,6 +360,7 @@ function SettingsViewContent() {
     platform: window.electronAPI?.platform ?? '',
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     voiceRefinementEnabled,
+    voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
     speakerFilter: speakerFilterStatus ? {
       supported: speakerFilterStatus.supported, enrolled: speakerFilterStatus.enrolled,
     } : undefined,

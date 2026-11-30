@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   createVoiceInputShortcutFromMacNativeKeys,
   getDefaultVoiceInputSettings,
+  isLinuxX11GlobalVoiceSupported,
   isVoiceInputBareFunctionKeyShortcut,
   isVoiceInputMacNativeKeyboardShortcutPressed,
   isVoiceInputMacNativeKeyboardShortcutTargetDown,
   isVoiceInputModifierShortcut,
   normalizeVoiceInputSettings,
   normalizeVoiceInputShortcut,
+  supportsGlobalVoiceShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
 } from '../../../shared/voiceInputData';
@@ -258,5 +260,46 @@ describe('voice input shortcut recording helpers', () => {
     expect(isVoiceInputBareFunctionKeyShortcut(modified)).toBe(false);
     expect(voiceInputShortcutNeedsMacNativeListener(modified, 'darwin')).toBe(false);
     expect(voiceInputShortcutNeedsWindowsNativeListener(modified, 'win32')).toBe(false);
+  });
+
+  // Production entry: Linux X11 session gating & shortcut persistence in shared/voiceInputData.ts.
+  // Basis: Linux X11 desktop parity — X11 enables global voice shortcuts (default Ctrl+Shift+Space),
+  // Wayland/XWayland/headless must stay gated off, and saved Linux shortcuts must survive reload.
+  // Gap: existing tests only checked macOS/Windows shortcuts and assumed Linux always returned null.
+  // Minimal failing input: Linux X11 env ({ DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }) + saved shortcut.
+  // Tier: unit.
+  it.each([
+    { label: 'Linux X11 session', platform: 'linux', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }, x11: true, supported: true },
+    { label: 'Linux X11 without XDG_SESSION_TYPE', platform: 'linux', env: { DISPLAY: ':147' }, x11: true, supported: true },
+    { label: 'Linux Wayland session', platform: 'linux', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' }, x11: false, supported: false },
+    { label: 'Linux XWayland via WAYLAND_DISPLAY', platform: 'linux', env: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, x11: false, supported: false },
+    { label: 'Linux headless (no DISPLAY)', platform: 'linux', env: {}, x11: false, supported: false },
+    { label: 'macOS', platform: 'darwin', env: {}, x11: false, supported: true },
+    { label: 'Windows', platform: 'win32', env: {}, x11: false, supported: true },
+  ])('detects global voice shortcut support for $label', ({ platform, env, x11, supported }) => {
+    expect(isLinuxX11GlobalVoiceSupported(platform, env)).toBe(x11);
+    expect(supportsGlobalVoiceShortcut(platform, env)).toBe(supported);
+  });
+
+  it('defaults Linux X11 shortcut to Ctrl+Shift+Space and preserves saved Linux shortcuts across normalization', () => {
+    const x11Default = getDefaultVoiceInputSettings('linux', 'global', { linuxX11Supported: true }).shortcut;
+    expect(x11Default).toEqual({
+      trigger: 'keyboard',
+      code: 'Space',
+      key: ' ',
+      modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
+    });
+    expect(getDefaultVoiceInputSettings('linux', 'global', { linuxX11Supported: false }).shortcut).toBeNull();
+
+    const custom = {
+      trigger: 'keyboard' as const,
+      code: 'KeyD',
+      key: 'd',
+      modifiers: { meta: false, ctrl: true, alt: true, shift: false, fn: false },
+    };
+    expect(normalizeVoiceInputSettings({ shortcut: custom }, 'linux', 'global', { linuxX11Supported: true }).shortcut).toEqual(custom);
+    // Preserves a user's saved X11 shortcut even if inspected/loaded during a Wayland session.
+    expect(normalizeVoiceInputSettings({ shortcut: custom }, 'linux', 'global', { linuxX11Supported: false }).shortcut).toEqual(custom);
+    expect(normalizeVoiceInputSettings({ shortcut: null }, 'linux', 'global', { linuxX11Supported: true }).shortcut).toBeNull();
   });
 });

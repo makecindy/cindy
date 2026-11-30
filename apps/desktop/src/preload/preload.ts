@@ -8,7 +8,10 @@ import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
-import type { VoiceInputDataSnapshot } from '../shared/voiceInputData';
+import {
+  supportsGlobalVoiceShortcut,
+  type VoiceInputDataSnapshot,
+} from '../shared/voiceInputData';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -2137,6 +2140,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   } satisfies VoiceConversationApi,
   voiceInput: {
+    supportsGlobalShortcut: supportsGlobalVoiceShortcut(process.platform, process.env),
     prewarm: (payload?: {
       sourceLanguage?: string;
       refinementEnabled?: boolean;
