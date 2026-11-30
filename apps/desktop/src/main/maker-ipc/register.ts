@@ -758,7 +758,6 @@ import {
 } from './cindyAutoRouteFollow.js';
 import { readEffectiveBotModelChain, readEffectiveBotModelSelection, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
 import {
-  DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   isOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
@@ -921,8 +920,6 @@ import {
   getRemoteNewMakerDefaultsByVendor,
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
-  getWorkerRolesMirror,
-  getWorkerPermissionOverrideMirror,
   getSelectedNewMakerRoute,
   getGroupAssistantPluginSelection,
   GroupCindyRemoteEngineError,
@@ -1198,14 +1195,7 @@ import {
 } from './orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
 import { startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
-import { createWorkerCreationPrefsSyncHandler } from './workerCreationPrefsSyncHandler.js';
-import { assertWorkerPermissionReset } from './workerPermissionPreference.js';
-import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
-import {
-  ORCA_WORKER_ROLES_APPLY,
-  ORCA_WORKER_ROLES_GET,
-  createWorkerRolesHandlers,
-} from './workerRolesSync.js';
+import { registerWorkerCreationPrefsIpc } from './workerCreationPrefsIpc.js';
 import {
   containsManagedAttachment,
   createMakerSendTransaction,
@@ -7306,63 +7296,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
   initRenameSessionsConfirm(renameSessionsConfirmBridge);
 
-  // Worker 创建偏好与模型默认值同样以 renderer localStorage 为真源。main 只保留
-  // 权限与当前账号本机路线镜像，供 Orca UI / MCP 创建路径读取。
-  ipcMain.on(
-    MAKER_SEND.SYNC_WORKER_CREATION_PREFS,
-    createWorkerCreationPrefsSyncHandler({
-      assertTrustedSender: (event) =>
-        assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
-      setWorkerPermissionMode: (workerPermissionMode) =>
-        setWorkerCreationPrefsCache({ workerPermissionMode }),
-      getActiveOwner: getActiveDataOwnerPushStamp,
-      isBoundaryPending: isAppSessionBoundaryPending,
-      setSelection: (selection, ownerStamp, roles) => setWorkerCreationPrefsCache({
-        selection, roles, ownerStamp,
-      }),
-    }),
-  );
+  registerWorkerCreationPrefsIpc();
 
-  // 协同角色清单的远程读写：真源仍是这台电脑 renderer 的 workerCreationPrefs，main 只读镜像、
-  // 把手机或远程控制的电脑发来的改动转给本机 renderer 写回。
-  const workerRoles = createWorkerRolesHandlers<Electron.IpcMainInvokeEvent>({
-    isDeviceLinkInvoke,
-    assertTrustedSender: (event) =>
-      assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
-    getActiveOwner: getActiveDataOwnerPushStamp,
-    isBoundaryPending: isAppSessionBoundaryPending,
-    getRoles: getWorkerRolesMirror,
-    forwardMutation: (mutation, ownerStamp) =>
-      broadcastToAllWindows(MAKER_PUSH.WORKER_ROLES_APPLY_REQUEST, { mutation, ownerStamp }),
-  });
-  ipcMain.handle(ORCA_WORKER_ROLES_GET, (event) => workerRoles.get(event));
-  ipcMain.handle(ORCA_WORKER_ROLES_APPLY, (event, mutation: unknown) => workerRoles.apply(event, mutation));
-
-  const applyWorkerPermissionModePreference = (
-    workerPermissionMode: OrcaWorkerPermissionMode | null,
-  ): void => {
+  // Explicit preferences supplied during Worker creation keep the existing update path.
+  const applyWorkerPermissionModePreference = (workerPermissionMode: OrcaWorkerPermissionMode): void => {
     const ownerStamp = getActiveDataOwnerPushStamp();
     if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Account is changing');
     setWorkerCreationPrefsCache({ workerPermissionMode });
     broadcastToAllWindows(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode, ownerStamp });
   };
-  ipcMain.handle(ORCA_WORKER_PERMISSION_PREFERENCE, (event, raw: unknown) => {
-    const caller = getDeviceLinkInvokeContext();
-    if (caller) {
-      if (!caller.assertWorkerPreferenceAccess)
-        throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
-      caller.assertWorkerPreferenceAccess();
-    } else assertTrustedAppRendererEvent(event);
-    const owner = getActiveDataOwnerPushStamp();
-    const override = getWorkerPermissionOverrideMirror(owner);
-    if (!owner.dataOwnerId || isAppSessionBoundaryPending() || override === undefined)
-      throwIpcError('PRECONDITION_FAILED', 'Worker permission preference is not ready');
-    if (raw !== undefined) {
-      assertWorkerPermissionReset(raw);
-      applyWorkerPermissionModePreference(null);
-    }
-    return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override: raw === undefined ? override : null };
-  });
 
   // device-link:被控端 providerModelMemory(草稿列表行的真实读源)全量镜像给 main。旧的
   // newMakerDraft.effortByModel 已不再写非选中模型,故必须把这一层也同步出去,控制端才能完整镜像

@@ -19,6 +19,7 @@ interface WorkerCreationPrefsSyncDeps<TEvent> {
     /** 角色清单镜像；快照里没带或格式不对时为 null。 */
     roles: OrcaWorkerRoles | null,
   ) => void;
+  onMirrored?: (event: TEvent, mode: OrcaWorkerPermissionMode | null, resetRequestId: unknown) => void;
   setWorkerPermissionMode: (mode: OrcaWorkerPermissionMode | null) => void;
 }
 
@@ -40,7 +41,7 @@ export function createWorkerCreationPrefsSyncHandler<TEvent>(
       deps.setWorkerPermissionMode(mode);
       return;
     }
-    const p = payload as { ownerStamp?: unknown; selection?: unknown; roles?: unknown };
+    const p = payload as { ownerStamp?: unknown; selection?: unknown; roles?: unknown; resetRequestId?: unknown };
     const owner = deps.getActiveOwner?.();
     if (
       !owner ||
@@ -58,5 +59,6 @@ export function createWorkerCreationPrefsSyncHandler<TEvent>(
       // 读不懂的角色清单当作没镜像：远程读取会得到「未就绪」，不会拿到半截数据。
     }
     deps.setSelection?.(normalizeWorkerCreationSelection(p.selection), owner, roles);
+    deps.onMirrored?.(event, mode, p.resetRequestId);
   };
 }
