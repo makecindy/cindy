@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind } from '@cindy/model-providers/types';
-import { parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
+import { isOrcaWorkerPrefsWindowUnavailable, parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
 import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
@@ -964,8 +964,12 @@ export function useOrcaWorkerForm(params: {
       touchedRef.current = true;
       setForm(current => ({ ...current, permissionMode: value.defaultMode, followPermissionDefault: true }));
       setPermissionChosen(false);
-    } catch {
-      if (isCurrent()) Alert.alert(t('session.collab.permissionRestoreFailed'));
+    } catch (error) {
+      if (isCurrent()) {
+        Alert.alert(t(isOrcaWorkerPrefsWindowUnavailable(error)
+          ? 'session.collab.permissionRestoreWindowUnavailable'
+          : 'session.collab.permissionRestoreFailed'));
+      }
     } finally {
       resettingPermission.current = false;
       setRestoringPermission(false);

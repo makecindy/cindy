@@ -22,12 +22,14 @@ export function describeWorkerPermissionPreference(override: OrcaWorkerPermissio
   return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override, canSkipFullAccessConfirmation: true as const };
 }
 
+export type WorkerPermissionResetResult = 'applied' | 'unconfirmed' | 'timed-out';
+
 interface DesktopWorkerPermissionPreferenceDeps<TEvent> {
   assertCaller(event: TEvent): void;
   getActiveOwner(): DataOwnerPushStamp;
   isBoundaryPending(): boolean;
   readOverride(owner: DataOwnerPushStamp): OrcaWorkerPermissionMode | null | undefined;
-  resetOverride(owner: DataOwnerPushStamp, confirmedFullAccess: boolean): Promise<boolean>;
+  resetOverride(owner: DataOwnerPushStamp, confirmedFullAccess: boolean): Promise<WorkerPermissionResetResult>;
 }
 
 export function createDesktopWorkerPermissionPreferenceHandler<TEvent>(deps: DesktopWorkerPermissionPreferenceDeps<TEvent>) {
@@ -68,9 +70,12 @@ export function createDesktopWorkerPermissionPreferenceHandler<TEvent>(deps: Des
 
       const confirmedFullAccess = readWorkerPermissionResetConfirmation(raw);
       assertWorkerPermissionReset(confirmedFullAccess, override);
-      if (!await deps.resetOverride(owner, confirmedFullAccess))
-        throwIpcError('PRECONDITION_FAILED', 'Worker permission preference was not cleared');
+      const result = await deps.resetOverride(owner, confirmedFullAccess);
       assertCurrent();
+      // A normal mirror update can confirm persistence even if its reset acknowledgement was lost.
+      if (result !== 'applied' && (result !== 'timed-out' || deps.readOverride(owner) !== null)) {
+        throwIpcError('PRECONDITION_FAILED', 'Worker permission preference was not cleared');
+      }
       return describeWorkerPermissionPreference(null);
     },
   };

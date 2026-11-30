@@ -839,6 +839,7 @@
     "permissionRestoreDefault": "复从默认（{{mode}}）",
     "permissionFollowingDefault": "从默认（{{mode}}）",
     "permissionRestoreFailed": "未能复 Worker 默认权限，请重开 Worker 表单再试",
+    "permissionRestoreWindowUnavailable": "未能复 Worker 默认权限，请于差事所在之电脑开启 Cindy 主窗口再试",
     "permissionFull": "完全访问",
     "initialTaskLabel": "初始差事（可略）",
     "initialTaskPlaceholder": "书其首事以付之；留空则待命，由 Lead 分派",

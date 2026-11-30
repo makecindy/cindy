@@ -1,6 +1,7 @@
 import {
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
+  ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE,
   parseOrcaWorkerRolesMutation,
   type OrcaWorkerRoles,
   type OrcaWorkerRolesMutation,
@@ -48,7 +49,7 @@ export function createWorkerRolesHandlers<TEvent>(deps: WorkerRolesSyncDeps<TEve
         throwIpcError('INVALID_PARAMS', 'Invalid worker roles operation');
       }
       if (!deps.forwardMutation(operation, owner))
-        throwIpcError('PRECONDITION_FAILED', 'Worker preferences window is not ready');
+        throwIpcError('PRECONDITION_FAILED', ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE);
       return { ok: true };
     },
   };

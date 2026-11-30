@@ -7,6 +7,13 @@
 export const ORCA_WORKER_ROLES_GET = "maker:worker-roles:get";
 export const ORCA_WORKER_ROLES_APPLY = "maker:worker-roles:apply";
 export const ORCA_WORKER_PERMISSION_PREFERENCE = "maker:worker-permission-preference";
+/** Reason carried in the existing PRECONDITION_FAILED IPC message. */
+export const ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE = 'worker-prefs-window-unavailable';
+
+export function isOrcaWorkerPrefsWindowUnavailable(error: unknown): boolean {
+  return error instanceof Error
+    && error.message.endsWith(`[PRECONDITION_FAILED] ${ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE}`);
+}
 
 export const ORCA_WORKER_ROLE_NAME_MAX_LENGTH = 32;
 /** 超过这个长度的任务不记：那样长的内容基本是一次性的。 */

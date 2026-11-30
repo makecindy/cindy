@@ -1,9 +1,36 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { MAKER_SEND } from '../channels.js';
+import { registerWorkerCreationPrefsIpc } from '../workerCreationPrefsIpc.js';
 import { createWorkerCreationPrefsSyncHandler } from '../workerCreationPrefsSyncHandler.js';
 import { createWorkerRolesHandlers } from '../workerRolesSync.js';
 import { createDesktopWorkerPermissionPreferenceHandler } from '../workerPermissionPreference.js';
 import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode.js';
+
+const ipc = vi.hoisted(() => ({
+  invoke: new Map<string, (event: Electron.IpcMainInvokeEvent, payload?: unknown) => unknown>(),
+  send: new Map<string, (event: Electron.IpcMainEvent, payload: unknown) => void>(),
+  owner: { dataOwnerId: 'ipc-owner', ownerGeneration: 1 },
+  mainWindow: null as Electron.BrowserWindow | null,
+}));
+vi.mock('electron', () => ({
+  ipcMain: {
+    handle: (channel: string, callback: (event: Electron.IpcMainInvokeEvent, payload?: unknown) => unknown) => ipc.invoke.set(channel, callback),
+    on: (channel: string, callback: (event: Electron.IpcMainEvent, payload: unknown) => void) => ipc.send.set(channel, callback),
+  },
+}));
+vi.mock('../../appSessionState.js', () => ({
+  getActiveDataOwnerPushStamp: () => ipc.owner,
+  isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../deepLink.js', () => ({ getDeepLinkMainWindow: () => ipc.mainWindow }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: () => undefined,
+  isTrustedAppRendererWindow: () => true,
+}));
+
 
 describe('worker creation prefs sync IPC boundary', () => {
   it('rejects an untrusted sender before parsing or mutating the process-wide cache', () => {
@@ -132,7 +159,7 @@ describe('worker permission preference invoke', () => {
     let current = owner;
     let override: OrcaWorkerPermissionMode | null | undefined;
     const assertCaller = vi.fn();
-    const resetOverride = vi.fn(async () => false);
+    const resetOverride = vi.fn(async () => 'unconfirmed' as const);
     const handler = createDesktopWorkerPermissionPreferenceHandler({
       assertCaller,
       getActiveOwner: () => current,
@@ -170,5 +197,58 @@ describe('worker permission preference invoke', () => {
       .rejects.toThrow('PRECONDITION_FAILED');
     expect(app.resetOverride).toHaveBeenCalledWith(owner, false);
     await expect(app.handler.handle({}, undefined)).resolves.toMatchObject({ override: 'bypassPermissions' });
+  });
+});
+
+
+describe('registered Worker preferences IPC', () => {
+  afterEach(() => {
+    ipc.invoke.clear();
+    ipc.send.clear();
+    ipc.mainWindow = null;
+    vi.useRealTimers();
+  });
+
+  function mountWindow() {
+    const frame = { send: vi.fn() };
+    const webContents = { mainFrame: frame, isCrashed: () => false, isLoadingMainFrame: () => false };
+    ipc.mainWindow = { webContents } as unknown as Electron.BrowserWindow;
+    registerWorkerCreationPrefsIpc();
+    const mirror = (workerPermissionMode: OrcaWorkerPermissionMode | null) => {
+      ipc.send.get(MAKER_SEND.SYNC_WORKER_CREATION_PREFS)!(
+        { sender: webContents, senderFrame: frame } as unknown as Electron.IpcMainEvent,
+        { workerPermissionMode, ownerStamp: ipc.owner },
+      );
+    };
+    mirror('bypassPermissions');
+    const reset = () => runDeviceLinkInvokeContext({
+      controllerDeviceId: 'phone',
+      channel: ORCA_WORKER_PERMISSION_PREFERENCE,
+      assertWorkerPreferenceAccess: () => undefined,
+    }, () => Promise.resolve(ipc.invoke.get(ORCA_WORKER_PERMISSION_PREFERENCE)!(
+      {} as Electron.IpcMainInvokeEvent, { kind: 'reset' },
+    )));
+    return { frame, mirror, reset };
+  }
+
+  // The registered remote invoke must identify a closed task-computer window.
+  // The earlier unit used a false result stub and could not exercise this path.
+  it('returns the window-unavailable reason after the mirrored main window closes', async () => {
+    const app = mountWindow();
+    ipc.mainWindow = null;
+    await expect(app.reset()).rejects.toThrow('[PRECONDITION_FAILED] worker-prefs-window-unavailable');
+    expect(app.frame.send).not.toHaveBeenCalled();
+  });
+
+  // A normal sync can confirm the cleared preference after the correlated
+  // reply was lost. The same invoke succeeds without sending a second write.
+  it('returns the cleared mirror when the renderer acknowledgement times out', async () => {
+    vi.useFakeTimers();
+    const app = mountWindow();
+    const result = app.reset().catch((error: unknown) => error);
+    app.mirror(null);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(result).resolves.toMatchObject({ override: null });
+    expect(app.frame.send).toHaveBeenCalledTimes(1);
   });
 });

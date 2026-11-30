@@ -839,6 +839,7 @@
     "permissionRestoreDefault": "既定の権限に戻す（{{mode}}）",
     "permissionFollowingDefault": "既定の権限を使用（{{mode}}）",
     "permissionRestoreFailed": "Worker の権限を既定に戻せませんでした。Worker フォームを開き直して、もう一度お試しください",
+    "permissionRestoreWindowUnavailable": "Worker の権限を既定に戻せませんでした。タスクがあるコンピューターで Cindy のメインウィンドウを開き、もう一度お試しください",
     "permissionFull": "フルアクセス",
     "initialTaskLabel": "最初のタスク（任意）",
     "initialTaskPlaceholder": "最初に任せることを入力。空欄の場合は待機し、Lead が割り振ります",

@@ -839,6 +839,7 @@
     "permissionRestoreDefault": "기본 권한으로 되돌리기({{mode}})",
     "permissionFollowingDefault": "기본 권한 따르기({{mode}})",
     "permissionRestoreFailed": "Worker 권한을 기본값으로 되돌리지 못했습니다. Worker 양식을 다시 열고 다시 시도하세요",
+    "permissionRestoreWindowUnavailable": "Worker 권한을 기본값으로 되돌리지 못했습니다. 작업이 있는 컴퓨터에서 Cindy 기본 창을 열고 다시 시도하세요",
     "permissionFull": "전체 접근",
     "initialTaskLabel": "초기 작업(선택)",
     "initialTaskPlaceholder": "처음 맡길 일을 입력하세요. 비워 두면 대기하며 Lead가 배분합니다",

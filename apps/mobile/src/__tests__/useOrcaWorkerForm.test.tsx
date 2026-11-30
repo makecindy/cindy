@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { Alert } from 'react-native';
+import { i18n } from '@/i18n';
 import { buildOrcaEnableOptions } from '@/session/orcaTeam';
 
 const storage = new Map<string, string>();
@@ -125,6 +126,26 @@ it.each([false, true])('clears an explicit Full access default with execution-si
   expect(Alert.alert).toHaveBeenCalledTimes(supported ? 0 : 1);
   expect(workerPermissionPreference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: !supported });
   expect(latest!.form.followPermissionDefault).toBe(true);
+});
+
+// The real phone form must point to the task computer only for this reason.
+it.each([
+  ['[PRECONDITION_FAILED] worker-prefs-window-unavailable', 'permissionRestoreWindowUnavailable'],
+  ['[PRECONDITION_FAILED] Worker permission preference was not cleared', 'permissionRestoreFailed'],
+] as const)('shows the appropriate recovery step for %s', async (message, key) => {
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => {
+    if (request) throw new Error(message);
+    return { defaultMode: 'bypassPermissions', override: 'bypassPermissions', canSkipFullAccessConfirmation: true };
+  });
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  vi.mocked(Alert.alert).mockClear();
+  await act(async () => { await latest!.restoreDefaultPermission(); });
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith(i18n.t(`session.collab.${key}`));
+  expect(latest!.form.followPermissionDefault).toBe(false);
 });
 
 // Unit regression: a Worker on B may use C's provider, with model/effort kept
