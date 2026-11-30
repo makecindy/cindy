@@ -3549,4 +3549,93 @@ describe('PI durable subagent run store', () => {
       killSpy.mockRestore();
     }
   });
+
+  it('keeps retrying a locked control receipt within the remaining deadline after terminal status or fast exit', async () => {
+    const root = await makeRoot();
+    const terminalRunId = '123e4567-e89b-42d3-a456-426614174019';
+    const statusPath = path.join(root, terminalRunId, 'status.json');
+    await writeStatus(root, status(terminalRunId, { runnerPid: process.pid, updatedAt: Date.now() }));
+
+    let waitingForReceipt = false;
+    let transitioned = false;
+    let receiptPath = '';
+    // Exceed a single readSmallJson() 5-attempt retry budget so the first
+    // readControlReceipt() call returns 'transient' after runnerStopped is true.
+    let receiptBusyLeft = 6;
+    fsKnobs.onOpen = async (file) => {
+      if (waitingForReceipt && !transitioned && file === statusPath) {
+        transitioned = true;
+        const [control] = await readControls(root, terminalRunId);
+        const requestId = String(control!.requestId);
+        const receiptsDir = path.join(root, terminalRunId, 'control-receipts');
+        receiptPath = path.join(receiptsDir, `${requestId}.json`);
+        await mkdir(receiptsDir, { recursive: true });
+        await writeFile(
+          receiptPath,
+          `${JSON.stringify({ version: 1, requestId, accepted: true })}\n`,
+        );
+        await writeStatus(root, status(terminalRunId, {
+          runnerPid: process.pid,
+          state: 'stopped',
+          stopRequested: true,
+          updatedAt: Date.now(),
+        }));
+        return;
+      }
+      if (receiptPath && file === receiptPath && receiptBusyLeft > 0) {
+        receiptBusyLeft -= 1;
+        throw Object.assign(new Error('EBUSY: prolonged sharing lock on receipt'), { code: 'EBUSY' });
+      }
+    };
+
+    const deliveredAfterTerminal = await controlPiSubagentRuns(root, terminalRunId, 'stop', {
+      onMailboxWritesSettled: () => { waitingForReceipt = true; },
+    });
+    expect(transitioned).toBe(true);
+    expect(receiptBusyLeft).toBe(0);
+    expect(deliveredAfterTerminal).toBe(1);
+
+    // Same prolonged sharing lock on the fast-exit path (runner already gone
+    // before controlPiSubagentRuns checks isProcessAlive).
+    const fastExitRunId = '123e4567-e89b-42d3-a456-426614174020';
+    const runnerPid = 424_243;
+    let runnerAlive = true;
+    let fastExitReceiptPath = '';
+    let fastExitBusyLeft = 6;
+    fsKnobs.onOpen = (file) => {
+      if (fastExitReceiptPath && file === fastExitReceiptPath && fastExitBusyLeft > 0) {
+        fastExitBusyLeft -= 1;
+        throw Object.assign(new Error('EPERM: prolonged sharing lock on fast-exit receipt'), { code: 'EPERM' });
+      }
+    };
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid === runnerPid && signal === 0) {
+        if (runnerAlive) return true;
+        throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+      }
+      return true;
+    }) as typeof process.kill);
+    try {
+      await writeStatus(root, status(fastExitRunId, { runnerPid, updatedAt: Date.now() }));
+      const deliveredAfterFastExit = await controlPiSubagentRuns(root, fastExitRunId, 'stop', {
+        onMailboxWritesSettled: () => {
+          runnerAlive = false;
+          const controlsDir = path.join(root, fastExitRunId, 'controls');
+          const [controlFile] = readdirSync(controlsDir).filter((file) => file.endsWith('.json'));
+          const control = JSON.parse(readFileSync(path.join(controlsDir, controlFile!), 'utf8')) as { requestId: string };
+          const receiptsDir = path.join(root, fastExitRunId, 'control-receipts');
+          fastExitReceiptPath = path.join(receiptsDir, `${control.requestId}.json`);
+          mkdirSync(receiptsDir, { recursive: true });
+          writeFileSync(
+            fastExitReceiptPath,
+            `${JSON.stringify({ version: 1, requestId: control.requestId, accepted: true })}\n`,
+          );
+        },
+      });
+      expect(fastExitBusyLeft).toBe(0);
+      expect(deliveredAfterFastExit).toBe(1);
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
 });

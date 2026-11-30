@@ -2282,6 +2282,8 @@ async function writeRunControl(
   };
 }
 
+const CONTROL_RECEIPT_TIMEOUT_MS = 2_000;
+
 async function readControlReceipt(receiptFile: string): Promise<boolean | 'missing' | 'transient'> {
   try {
     const value = await readSmallJson(receiptFile);
@@ -2299,11 +2301,24 @@ async function readControlReceipt(receiptFile: string): Promise<boolean | 'missi
   }
 }
 
+async function waitForFinalControlReceipt(
+  receiptFile: string,
+  deadline: number,
+): Promise<boolean> {
+  for (;;) {
+    const receipt = await readControlReceipt(receiptFile);
+    if (typeof receipt === 'boolean') return receipt;
+    if (receipt === 'missing') return false;
+    if (Date.now() >= deadline) return false;
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 async function waitForControlReceipt(
   root: string,
   runId: string,
   receiptFile: string,
-  timeoutMs = 2_000,
+  timeoutMs = CONTROL_RECEIPT_TIMEOUT_MS,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -2322,8 +2337,9 @@ async function waitForControlReceipt(
     if (runnerStopped) {
       // The runner writes the control receipt before stopping or exiting, so a
       // terminal status observed right after a 'missing' receipt check may mean
-      // the stop completed between those two reads. Re-check once before giving up.
-      return (await readControlReceipt(receiptFile)) === true;
+      // the stop completed between those two reads. Re-check (and keep riding
+      // out transient sharing locks within the remaining deadline) before giving up.
+      return waitForFinalControlReceipt(receiptFile, deadline);
     }
     if (Date.now() >= deadline) return false;
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
@@ -2430,7 +2446,7 @@ export async function controlPiSubagentRuns(
     // anyone can consume the mailbox. Still check once for a receipt in case a
     // fast stop already finished and the runner exited before this check.
     if (isProcessAlive(entry.run.runnerPid) !== true) {
-      return (await readControlReceipt(entry.request.receiptFile)) === true;
+      return waitForFinalControlReceipt(entry.request.receiptFile, Date.now() + CONTROL_RECEIPT_TIMEOUT_MS);
     }
     return waitForControlReceipt(root, entry.run.runId, entry.request.receiptFile);
   }));

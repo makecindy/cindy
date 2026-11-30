@@ -85,14 +85,17 @@ function sleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (_) {}
 }
 
+function isTransientFileShareError(error) {
+  const code = error && error.code;
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+}
+
 function readJsonWithRetry(file) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return readJson(file);
     } catch (error) {
-      const code = error && error.code;
-      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
-      if (!transient || attempt >= READ_RETRY_ATTEMPTS - 1) throw error;
+      if (!isTransientFileShareError(error) || attempt >= READ_RETRY_ATTEMPTS - 1) throw error;
       sleepSync(Math.min(READ_RETRY_STEP_MS * (attempt + 1), READ_RETRY_MAX_MS));
     }
   }
@@ -104,9 +107,7 @@ function renameWithRetry(tmp, file) {
       fs.renameSync(tmp, file);
       return;
     } catch (error) {
-      const code = error && error.code;
-      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
-      if (!transient || attempt >= RENAME_RETRY_ATTEMPTS - 1) {
+      if (!isTransientFileShareError(error) || attempt >= RENAME_RETRY_ATTEMPTS - 1) {
         // Do not leave the staged copy behind: a caller that swallows this
         // error retries on its next tick and would accumulate one file per try.
         try { fs.unlinkSync(tmp); } catch (_) {}
@@ -709,6 +710,12 @@ function main() {
           try { modifiedAt = fs.statSync(filePath).mtimeMs; } catch (_) {}
           return [{ file: file, filePath: filePath, control: control, modifiedAt: modifiedAt }];
         } catch (error) {
+          if (error && error.code === 'ENOENT') return [];
+          // A transient Windows sharing lock (e.g. AV scanner or concurrent
+          // chmod) can outlast one retry burst. Keep the file for the next
+          // poll rather than treating a valid stop/approval as corrupt and
+          // deleting it.
+          if (isTransientFileShareError(error)) return [];
           safeAppendTranscript(state, {
             type: 'cindy.subagent.control_error',
             at: Date.now(),
