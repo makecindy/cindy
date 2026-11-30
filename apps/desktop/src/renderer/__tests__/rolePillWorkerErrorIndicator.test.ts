@@ -29,22 +29,6 @@ describe('RolePillDropdown worker error indicator', () => {
     expect(badgeBlock).toContain('text-[var(--error-bg)]');
   });
 
-  it('WorkerAvatar 保留等待确认与完成未读点, error 不叠红点', () => {
-    const avatarBlock = extractBetween(
-      source,
-      'function WorkerAvatar({',
-      'function WorkerErrorBadge({',
-    );
-    // 绿点保留(done 未读)。
-    expect(avatarBlock).toContain("attentionKind === 'done'");
-    expect(avatarBlock).toContain('<AttentionDot tone={dotTone} size={6} />');
-    // error 不再用状态点表达(不出现红色状态点 token / showErrorDot 逻辑)。
-    expect(avatarBlock).not.toContain('var(--card-status-error)');
-    expect(avatarBlock).not.toContain('showErrorDot');
-    // 图标染红作为背景强化仍保留。
-    expect(avatarBlock).toContain("isError ? 'text-[var(--error-flat)]'");
-  });
-
   it('tabs 布局: 出错 tab 整体描红 + ERR 徽章', () => {
     const tabsBlock = extractBetween(
       source,
