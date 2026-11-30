@@ -29,6 +29,7 @@ import {
 } from '@/features/model-groups/providerAccountPools';
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
 import { usePluginEngines } from '@/hooks/usePluginEngines';
+import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { useProviders } from '@/hooks/useProviders';
 import { createLogger } from '@/lib/logger';
 import { averageRemainingPercent, tightestRemainingPercent } from '@/lib/quotaHeadline';
@@ -189,9 +190,10 @@ export function remainingFor(
 /**
  * 打开总览时读各条路线每个来源此刻的额度：与「试一下」同一个只看不选的解析(不推进轮流、不记录)。
  * 读两遍：先要手头已有的读数(立刻回来，打开就有数)，再照常读一遍(额度没读全时最多等两秒)把数换成新的。
- * 只在路线或来源变了时重读，不轮询。`refreshKey` 变了也重读一遍(任务右下角的指示器在一轮结束后用：那一轮刚用掉额度)。
+ * 只在路线或来源变了时重读，不轮询。任务右下角传 `passive`：只取已有快照，不续期整份额度采集；
+ * 它用到的订阅账号另走定向读取，`refreshKey` 在一轮结束后重读那些账号。
  */
-export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKey: unknown = null): {
+export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKey: unknown = null, passive = false): {
   quota: ReadonlyMap<string, ModelGroupTraceQuota | null>;
   names: ReadonlyMap<string, string>;
 } {
@@ -202,15 +204,16 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
   const routesKey = routes
     .map((route) => `${route.id}\u0001${route.candidates.map((candidate) => modelGroupCandidateKey(candidate)).join('\u0002')}`)
     .join('\u0003');
+  const foreground = useLiveQuotaForeground(routesKey.length > 0);
   useEffect(() => {
     let cancelled = false;
     const ids = routesKey ? routesKey.split('\u0003').map((entry) => entry.split('\u0001')[0]) : [];
     let settled = false;
     // 这份读数只是辅助显示：读不了(宿主没有这个接口、调用抛错)就当读不到，不能让用到它的界面(模型选择器)跟着坏掉。
     const api = window.electronAPI?.modelGroups;
-    if (!api?.resolve || ids.length === 0) return undefined;
+    if (!api?.resolve || ids.length === 0 || !foreground) return undefined;
     const read = (cachedQuota: boolean) => Promise.all(ids.map((id) => Promise.resolve()
-      .then(() => api.resolve({ selection: { type: 'route', id }, dryRun: true, ...(cachedQuota ? { cachedQuota: true } : {}) }))
+      .then(() => api.resolve({ selection: { type: 'route', id }, dryRun: true, ...(cachedQuota ? { cachedQuota: true } : {}), ...(passive ? { passiveQuota: true } : {}) }))
       .catch((error: unknown) => { log.warn('model group source quota unavailable', error); return null; })))
       .then((results) => {
         // 手头的读数晚于新读数回来时不盖掉新的。
@@ -238,9 +241,9 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
         });
       });
     void read(true);
-    void read(false);
+    if (!passive) void read(false);
     return () => { cancelled = true; };
-  }, [routesKey, refreshKey]);
+  }, [routesKey, refreshKey, foreground, passive]);
   return live;
 }
 
@@ -788,7 +791,7 @@ export function useRelationGraphData(
    * 只要数字的调用方(模型选择器、任务右下角)用：`enabled` 为 false 时一处都不读；`refreshKey` 变了重读一遍来源的额度；
    * `onlyProviders` 给了就只读这几个本机供应商的账号池、只把它们当作单独列着的供应商(一个任务只关心它自己用的那一个)。
    */
-  { enabled = true, refreshKey = null, onlyProviders }: { enabled?: boolean; refreshKey?: unknown; onlyProviders?: readonly string[] } = {},
+  { enabled = true, refreshKey = null, onlyProviders, passiveQuota = false }: { enabled?: boolean; refreshKey?: unknown; onlyProviders?: readonly string[]; passiveQuota?: boolean } = {},
 ) {
   const userRoutes = useMemo(() => config.routes.filter((route) => !route.parent), [config]);
   // 隐藏了的不画；一个模型都展开不出来的(成员都没连上)也不画。路由下不显示的模型照样算：它只是选择器里不列，
@@ -803,7 +806,7 @@ export function useRelationGraphData(
   ], [config, decisions]);
   const namesOf = useModelGroupCandidateNames(candidates);
   const probes = useMemo(() => (enabled ? quotaProbes(userRoutes, providerRoutes) : []), [enabled, userRoutes, providerRoutes]);
-  const live = useLiveSourceQuota(probes, refreshKey);
+  const live = useLiveSourceQuota(probes, refreshKey, passiveQuota);
 
   // 账号那一列：只读这台电脑上可能有几个账号的供应商(账号池管着的、或已核实两个以上登录的，以及支持账号的插件引擎)。
   const { providers } = useProviders();
@@ -819,7 +822,13 @@ export function useRelationGraphData(
   const onlyKey = onlyProviders ? onlyProviders.join('\n') : null;
   const poolIds = useMemo(() => {
     if (!enabled) return [];
-    const ids = [...localPooled.map((provider) => provider.id), ...pooledEngines.map((engine) => engine.providerId)];
+    const ids = [...new Set([
+      ...localPooled.map((provider) => provider.id),
+      ...pooledEngines.map((engine) => engine.providerId),
+      // Task balances do not wake the global quota overview. Read the route's
+      // single-account subscriptions through their existing account channel too.
+      ...(passiveQuota ? localUsable.filter((provider) => isSubscriptionProvider(provider.id)).map((provider) => provider.id) : []),
+    ])];
     if (onlyKey === null) return ids;
     // 路由里用到的本机供应商照样读(它们的账号在路由的那一格后面)，别的只读点名的那几个。
     const wanted = new Set([...onlyKey.split('\n'), ...config.routes.flatMap((route) => route.candidates)
@@ -829,8 +838,8 @@ export function useRelationGraphData(
       for (const member of providerGroups[id]?.members ?? []) if (member.kind === 'local') wanted.add(member.providerId);
     }
     return ids.filter((id) => wanted.has(id));
-  }, [enabled, localPooled, pooledEngines, onlyKey, config, providerGroups]);
-  const pools = useProviderAccountPools(poolIds);
+  }, [enabled, localPooled, pooledEngines, passiveQuota, localUsable, onlyKey, config, providerGroups]);
+  const pools = useProviderAccountPools(poolIds, passiveQuota ? refreshKey : null);
   // 自己的另外几台电脑上的账号(2026-11-30 用户要求)：路由里用到的、那台电脑上有账号池的供应商，以及本机电脑组里的别的电脑。
   // 别人分享来的不读(账号管理通道不对分享开放)；插件引擎在别的电脑上的账号暂不读。
   const remoteTargets = useMemo((): RemoteAccountPoolTarget[] => {
@@ -923,12 +932,12 @@ export const standaloneBalanceKey = (providerId: string): string => nodeId('rout
  */
 export function useRouteBalances(
   config: ModelGroupsConfig | null | undefined,
-  { enabled = true, refreshKey = null, onlyProviders }: { enabled?: boolean; refreshKey?: unknown; onlyProviders?: readonly string[] } = {},
+  { enabled = true, refreshKey = null, onlyProviders, passiveQuota = false }: { enabled?: boolean; refreshKey?: unknown; onlyProviders?: readonly string[]; passiveQuota?: boolean } = {},
 ): ReadonlyMap<string, RouteBalance> {
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const on = enabled && !!config;
-  const data = useRelationGraphData(on ? config : EMPTY_CONFIG, NO_DECISIONS, { enabled: on, refreshKey, ...(onlyProviders ? { onlyProviders } : {}) });
+  const data = useRelationGraphData(on ? config : EMPTY_CONFIG, NO_DECISIONS, { enabled: on, refreshKey, passiveQuota, ...(onlyProviders ? { onlyProviders } : {}) });
   const { userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, payAsYouGo, namesOf, live } = data;
   return useMemo(() => {
     const out = new Map<string, RouteBalance>();
@@ -969,6 +978,6 @@ export function useSelectionBalance(
     // 没绑路由的任务：它的供应商在本机有几个账号(或是个组)时按那个供应商算，与关系图里单独列着的那一格同一个数。
     return providerId ? { key: standaloneBalanceKey(providerId), onlyProviders: [providerId], config: { routes: [] } as ModelGroupsConfig } : null;
   }, [config, routeId, providerId]);
-  const balances = useRouteBalances(scoped?.config, { enabled: (options.enabled ?? true) && !!scoped, refreshKey: options.refreshKey, onlyProviders: scoped?.onlyProviders });
+  const balances = useRouteBalances(scoped?.config, { enabled: (options.enabled ?? true) && !!scoped, refreshKey: options.refreshKey, passiveQuota: true, onlyProviders: scoped?.onlyProviders });
   return scoped ? balances.get(scoped.key) ?? null : null;
 }

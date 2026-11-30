@@ -122,6 +122,8 @@ vi.mock('@/hooks/useDevicesProviders', () => {
 });
 
 import { ModelSelector, ModelSelectorContent } from '../ModelSelector';
+import { MixedBalanceLookupProvider } from '../MixedBalance';
+import { PluginEnginesSection } from '../PluginEnginesSection';
 import { PermissionSelector } from '../PermissionSelector';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -1132,6 +1134,20 @@ describe('a task running on a plugin engine', () => {
     } finally {
       window.electronAPI = prevApi;
     }
+  });
+
+  it('uses the mixed balance in a local multi-account engine header', () => {
+    const reporting = engine('quota-demo:dsh', 'Quota Demo', { reportsUsage: true });
+    render(
+      <MixedBalanceLookupProvider lookup={(id) => id === reporting.providerId
+        ? { name: 'Quota Demo', left: 65, usageCard: { title: 'Quota Demo', windows: [] }, resetSoon: [] }
+        : null}>
+        <PluginEnginesSection picker={{ engines: [reporting], active: null, onSelect: vi.fn() }} query="" onPicked={vi.fn()} />
+      </MixedBalanceLookupProvider>,
+    );
+    const group = screen.getByRole('group', { name: 'Quota Demo' });
+    expect(group.querySelector('[data-mixed-balance-summary]')?.textContent).toContain('65%');
+    expect(group.querySelector('[data-plugin-engine-quota]')).toBeNull();
   });
 
   // 生产入口与可观察结果：真实的 ModelSelectorContent (UnifiedModelRail + PluginEnginesSection) 与 PluginEngineSessionPanel；

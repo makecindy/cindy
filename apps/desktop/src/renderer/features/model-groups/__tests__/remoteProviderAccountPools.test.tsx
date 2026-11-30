@@ -120,5 +120,17 @@ it('lets several surfaces looking at the same computer share one call, and never
   for (const view of [map, picker, chip, late]) {
     expect(view.result.current.get(remoteAccountPoolKey(TARGET))?.accounts[0]?.identity).toBe('second@example.com');
   }
+  // After the minimum gap, one push must still start only one new flight even
+  // though every mounted surface receives its own listener callback.
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  invoke.mockResolvedValue(pool('third@example.com'));
+  await act(async () => {
+    push({ deviceId: 'mini', channel: 'subscription-accounts:changed', payload: { providerId: 'anthropic' } }, null);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(invoke).toHaveBeenCalledTimes(3);
+  for (const view of [map, picker, chip, late]) {
+    expect(view.result.current.get(remoteAccountPoolKey(TARGET))?.accounts[0]?.identity).toBe('third@example.com');
+  }
   for (const view of [map, picker, chip, late]) view.unmount();
 });

@@ -118,6 +118,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         selection,
         dryRun: value.dryRun === true,
         ...(value.cachedQuota === true ? { cachedQuota: true } : {}),
+        ...(value.passiveQuota === true ? { passiveQuota: true } : {}),
         ...(context ? { context: {
           ...(context.hasImages === true ? { hasImages: true } : {}),
           ...(typeof context.effort === 'string' && /^[a-z]{1,32}$/.test(context.effort) ? { effort: context.effort } : {}),

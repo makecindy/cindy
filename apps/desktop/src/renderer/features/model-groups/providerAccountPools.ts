@@ -163,7 +163,7 @@ export function accountResetSoon(account: Pick<SubscriptionAccountView, 'usage'>
 }
 
 /** 这几个本机供应商各自的账号池；读不到或还没读回来的不在结果里。 */
-export function useProviderAccountPools(providerIds: readonly string[]): ReadonlyMap<string, SubscriptionPoolView> {
+export function useProviderAccountPools(providerIds: readonly string[], refreshKey: unknown = null): ReadonlyMap<string, SubscriptionPoolView> {
   const key = [...new Set(providerIds)].sort().join('\n');
   const ids = useMemo(() => (key ? key.split('\n') : []), [key]);
   const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView>>(() => new Map());
@@ -214,7 +214,7 @@ export function useProviderAccountPools(providerIds: readonly string[]): Readonl
       cancelled = true;
       off();
     };
-  }, [ids]);
+  }, [ids, refreshKey]);
   return pools;
 }
 
@@ -323,7 +323,13 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
       if (push.channel !== SUBSCRIPTION_ACCOUNTS_CHANGED) return;
       const providerId = (push.payload as { providerId?: unknown } | null)?.providerId;
       const entry = typeof providerId === 'string' ? state.get(remoteAccountPoolKey({ deviceId: push.deviceId, providerId })) : undefined;
-      if (entry && isDeviceLinkRemotePushCurrent(push, stamp)) void read(entry, true);
+      if (entry && isDeviceLinkRemotePushCurrent(push, stamp)) {
+        // All mounted surfaces receive the same push. Let each mark its read dirty
+        // before any of them starts a new flight, so the second listener joins it.
+        const shared = sharedRemotePoolReads.get(sharedKey(entry.target));
+        if (shared) shared.dirty = true;
+        if (!entry.timer) entry.timer = window.setTimeout(() => { entry.timer = 0; void read(entry); }, 0);
+      }
     });
     const offPresence = link.onPresenceChanged?.((snapshot) => {
       for (const entry of state.values()) {
@@ -331,7 +337,11 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
         // 只在它从读不到变回在线时补读；在线期间的忙闲、改名不触发。
         const was = entry.online;
         if (!snapshot.online) entry.online = false;
-        else if (was === false) void read(entry, true);
+        else if (was === false) {
+          const shared = sharedRemotePoolReads.get(sharedKey(entry.target));
+          if (shared) shared.dirty = true;
+          if (!entry.timer) entry.timer = window.setTimeout(() => { entry.timer = 0; void read(entry); }, 0);
+        }
       }
     });
     return () => {
