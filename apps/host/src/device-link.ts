@@ -35,6 +35,7 @@ import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRe
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import type { TaskTagRequest } from '@cindy/maker-shared';
+import { BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -303,6 +304,8 @@ export interface HostDeviceLinkPorts {
   };
   /** Owner-bound Chat Server identity projected as a read-only remote teammate collection. */
   companionEntry?: RemoteResourceProvider & { dispose(): void };
+  /** Group data and management are assembled by the account owner, never by a controller payload. */
+  groupEntry?: (captureAccess: (peer: string, write: boolean) => () => void) => RemoteResourceProvider & { dispose?(): void };
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -369,8 +372,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const source = getDeviceLinkInvokeContext();
     if (!source || source.channel !== channel || source.sharedTask || isScopedPeer(source.controllerDeviceId))
       throwIpcError('PERMISSION_DENIED', 'An authorized same-account device link is required');
-    if (deps.telegram && !controllerAllowed(source.controllerDeviceId))
-      throwIpcError('PERMISSION_DENIED', 'Remote control is unavailable');
+    assertPeerAccess(source.controllerDeviceId);
     return { controllerDeviceId: source.controllerDeviceId };
   };
   const resourceResult = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -419,7 +421,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const context = remoteResourceContext(REMOTE_RESOURCE_MANIFEST_CHANNEL);
     const request = parseRemoteResourceManifestRequest(raw);
     if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource manifest request');
-    return resources.manifest(context, request);
+    const manifest = resources.manifest(context, request);
+    // A pre-G2 Host cannot present a sendable group to an older controller that does not
+    // understand the read-only chat primitive. Discovery must hide the entry too.
+    return groupEntry && !request.client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE)
+      ? { ...manifest, collections: manifest.collections.filter(item => item.id !== BOT_GROUP_REMOTE_COLLECTION_ID) }
+      : manifest;
   });
   registry.register(REMOTE_RESOURCE_LIST_CHANNEL, ([raw]) => {
     const context = remoteResourceContext(REMOTE_RESOURCE_LIST_CHANNEL);
@@ -712,6 +719,33 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
     };
   }
+  const groupEntry = deps.groupEntry?.(captureControllerAccess);
+  if (groupEntry) resources.register({
+    collection: groupEntry.collection,
+    async list(context, request) {
+      const assertAccess = captureControllerAccess(context.controllerDeviceId, false);
+      assertAccess();
+      const result = await groupEntry.list(context, request);
+      assertAccess();
+      return result;
+    },
+    async get(context, request) {
+      const assertAccess = captureControllerAccess(context.controllerDeviceId, false);
+      assertAccess();
+      if (!groupEntry.get) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Group detail is unavailable');
+      const result = await groupEntry.get(context, request);
+      assertAccess();
+      return result;
+    },
+    async invoke(context, request) {
+      const assertAccess = captureControllerAccess(context.controllerDeviceId, true);
+      assertAccess();
+      if (!groupEntry.invoke) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Group management is unavailable');
+      const result = await groupEntry.invoke(context, request);
+      assertAccess();
+      return result;
+    },
+  });
   deps.getOrca?.()?.register({
     handle(channel, handler) {
       const readOnly = channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
@@ -1608,6 +1642,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     switch (event.type) {
       case 'orca_worker_changed': emit(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: id }); break;
       case 'companion_roster_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' }); break;
+      case 'group_resource_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+        ...(typeof event.groupId === 'string' && event.groupId ? { resourceRefs: [{
+          collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: event.groupId,
+        }] } : {}),
+      }); break;
       case 'task_tags_changed': emit('local-db:task-tags:changed', event.payload); break;
       case 'plugin_push':
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify'].includes(event.channel))
@@ -1893,6 +1933,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (closed) return;
       closed = true; cancelPluginOauth(); sshAccess?.deactivate();
       deps.companionEntry?.dispose();
+      groupEntry?.dispose?.();
       offPluginAccess();
       pluginManagement?.invalidate();
       offRemoteAgentAccess?.(); offRemoteAgentAccess = null;

@@ -37,6 +37,8 @@ import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sh
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
+import { createHostGroupEntry } from './agent/group-entry.ts';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
@@ -443,8 +445,54 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       ]; }
       assert.fail(`unexpected synthetic Chat Server route ${route}`);
     } });
+  const groupId = '10000000-0000-4000-8000-000000000001';
+  const humanId = '10000000-0000-4000-8000-000000000002';
+  const otherHumanId = '10000000-0000-4000-8000-000000000006';
+  const assistantId = '10000000-0000-4000-8000-000000000007';
+  const botIds = ['10000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000004'];
+  const messageId = '10000000-0000-4000-8000-000000000005';
+  const groupRoom = { id: groupId, kind: 'group', state: 'joined', name: 'G1 fixture group', archived: false,
+    created_at: '2026-11-01T00:00:00.000Z', updated_at: '2026-11-01T00:00:01.000Z', revision: 1,
+    response_mode: 'all', speaking_mode: 'auto', head: '1' };
+  const groupMembers = [
+    { id: humanId, kind: 'human', name: 'Fixture human', state: 'joined', role: 'owner', ownerActorId: humanId },
+    { id: botIds[0], kind: 'bot', name: 'Home buddy', state: 'joined', role: 'member', ownerActorId: humanId },
+    { id: botIds[1], kind: 'bot', name: 'Away buddy', state: 'joined', role: 'member', ownerActorId: humanId },
+    { id: assistantId, kind: 'bot', name: 'Group Cindy', state: 'joined', role: 'member', ownerActorId: humanId, assistant: true },
+  ];
+  const groupMessages = [{ id: messageId, seq: '1', authorId: humanId, author: { kind: 'human', name: 'Fixture human' },
+    content: [{ type: 'text', text: 'Fixture timeline row' }], createdAt: '2026-11-01T00:00:01.000Z', deleted: false },
+  { id: '10000000-0000-4000-8000-000000000008', seq: '2', authorId: assistantId,
+    author: { kind: 'bot', name: 'Group Cindy' }, origin: 'bot', createdAt: '2026-11-01T00:00:02.000Z', deleted: false,
+    content: [{ type: 'card', namespace: 'cindy.group-assistant', schemaRevision: 1,
+      fallback: 'Private computer availability', data: { type: 'executor_unavailable', requesterId: otherHumanId, reason: 'offline' } }] }];
+  const groupWrites = [];
+  const groupReads = [];
+  let beforeGroupSnapshot = async () => {};
+  const groupRequest = async (route, _signal, method = 'GET', body, actorId) => {
+    if (method !== 'GET') { groupWrites.push({ route, method, body, actorId });
+      return route === '/conversations' ? { id: groupId } : {}; }
+    groupReads.push(route);
+    if (route === '/me') return { actor: { id: humanId }, groupAssistantActorId: assistantId,
+      capabilities: { groupMemberInvites: 1, groupNotificationSettings: 1, groupAssistant: 1 } };
+    if (route === '/actors') return [
+      { id: botIds[0], kind: 'bot', externalId: 'home-bot', name: 'Home buddy', homeDeviceId: 'host' },
+      { id: botIds[1], kind: 'bot', externalId: 'away-bot', name: 'Away buddy', homeDeviceId: 'desktop' },
+    ];
+    if (route === '/conversations?limit=100') {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return [groupRoom];
+    }
+    if (route === `/conversations/${groupId}/snapshot`) { await beforeGroupSnapshot(); return { room: groupRoom, members: groupMembers,
+      messages: groupMessages, cursor: '1', reads: [{ thread_key: 'main', read_seq: '0' }] }; }
+    if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
+    assert.fail(`unexpected group route ${route}`);
+  };
   host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
     companionEntry,
+    groupEntry: captureAccess => createHostGroupEntry({ captureAccess, request: groupRequest,
+      profileHoldGeneration: () => companionProfileHoldGeneration, profileHeld: () => held !== null,
+      changed: groupId => hub.publish({ type: 'group_resource_changed', groupId }) }),
     getToken: async () => 'synthetic-host', canRegister: () => true,
     telegram: {
       source: () => ({
@@ -727,6 +775,131 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     });
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  });
+  /*
+   * Production entry: a same-account phone and desktop read the Host's group resource through
+   * the real relay, and management is admitted only before the profile is held. The existing
+   * Desktop provider tests never mount createHostDeviceLink. Minimal failure: omit groupEntry
+   * from this fixture; manifest and list then report the old Host's unsupported collection.
+   * Tier: integration, using this file's isolated SQLite and loopback relay.
+   */
+  await t.test('Host group resource serves a bounded list and timeline and guards management', async () => {
+    const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
+      primitives: [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE], locale: 'en' };
+    const ref = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: 'bot-group', id: groupId };
+    const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
+    assert.equal(manifest.ok, true, JSON.stringify(manifest));
+    assert.ok(manifest.result.collections.some(collection => collection.id === BOT_GROUP_REMOTE_COLLECTION_ID));
+    const list = () => clients[0].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+      args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] });
+    const [first, second] = await Promise.all([list(), list()]);
+    for (const reply of [first, second]) {
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      assert.deepEqual(reply.result.items.map(item => item.ref.id), [groupId]);
+    }
+    assert.equal(groupReads.filter(route => route === '/conversations?limit=100').length, 1,
+      'concurrent list refreshes share a single Chat Server read');
+    assert.equal((await list()).ok, true);
+    assert.equal(groupReads.filter(route => route === '/conversations?limit=100').length, 1,
+      'successive controller refreshes within the bounded cache lifetime reuse the list');
+    assert.equal(groupReads.filter(route => route === `/conversations/${groupId}/messages?limit=100`).length, 0,
+      'sidebar summaries use the snapshot and do not read every message page');
+    const detail = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL, args: [{ client, ref }] });
+    assert.equal(detail.ok, true, JSON.stringify(detail));
+    const chat = detail.result.blocks.find(block => block.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE);
+    assert.equal(chat?.data?.messages[0]?.content, 'Fixture timeline row');
+    assert.equal(chat?.data?.messages.length, 1, 'another member’s private computer notice stays out of the timeline');
+    assert.equal(JSON.stringify(first.result.items[0]).includes('Private computer availability'), false,
+      'another member’s private computer notice stays out of the list preview');
+    assert.equal(chat?.data?.supportsGroupExecution, false);
+    assert.equal(chat?.data?.round.canStop, false);
+    const update = input => clients[2].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
+      args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'update', resourceRef: ref, input }] });
+    const changed = await update({ name: 'Renamed fixture', expectedRevision: 1 });
+    assert.equal(changed.ok, true, JSON.stringify(changed));
+    assert.deepEqual(groupWrites.at(-1), { route: `/conversations/${groupId}`, method: 'PATCH', actorId: humanId,
+      body: { operationId: groupWrites.at(-1).body.operationId, expectedRevision: 1, name: 'Renamed fixture' } });
+    const snapshotsBeforeTargetedRefresh = groupReads.filter(route => route === `/conversations/${groupId}/snapshot`).length;
+    assert.equal((await list()).ok, true);
+    assert.equal(groupReads.filter(route => route === '/conversations?limit=100').length, 1,
+      'a targeted group change reuses the room roster instead of re-reading all rooms');
+    assert.equal(groupReads.filter(route => route === `/conversations/${groupId}/snapshot`).length,
+      snapshotsBeforeTargetedRefresh + 1, 'a targeted change refreshes only its group summary');
+    const read = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
+      args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'read', resourceRef: ref,
+        input: { messageId } }] });
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.equal(groupWrites.at(-1).route, `/conversations/${groupId}/read`);
+    const action = (actionId, input, resource = ref) => clients[2].invoke('host', {
+      channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
+      args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId,
+        ...(resource ? { resourceRef: resource } : {}), input }],
+    });
+    assert.equal((await action('create', { name: 'Another group', botIds: ['home-bot', 'away-bot'] }, null)).ok, true);
+    assert.equal(groupWrites.at(-1).route, '/conversations');
+    assert.deepEqual(groupWrites.at(-1).body.participants, botIds);
+    assert.equal((await action('remove-member', { actorId: botIds[0] })).ok, true);
+    assert.deepEqual({ route: groupWrites.at(-1).route, actorId: groupWrites.at(-1).actorId,
+      action: groupWrites.at(-1).body.action }, { route: `/conversations/${groupId}/members`, actorId: botIds[0], action: 'leave' },
+    'an owned companion leaves on its own authority, as on Desktop');
+    assert.equal((await action('set-members', { botIds: ['home-bot'] })).ok, true);
+    assert.deepEqual(groupWrites.at(-1).body, { operationId: groupWrites.at(-1).body.operationId,
+      actorId: botIds[1], action: 'remove' });
+    assert.equal((await action('notifications', { mode: 'mentions' })).ok, true);
+    assert.equal(groupWrites.at(-1).route, `/conversations/${groupId}/read`);
+    assert.equal((await action('delete', { expectedRevision: 1 })).ok, true);
+    assert.equal(groupWrites.at(-1).body.archived, true);
+    assert.equal((await action('leave', {})).ok, true);
+    assert.equal(groupWrites.at(-1).body.action, 'leave');
+    held = projectHold;
+    try {
+      const before = groupWrites.length;
+      const denied = await update({ name: 'Must not write', expectedRevision: 1 });
+      assert.equal(denied.ok, false);
+      assert.equal(groupWrites.length, before);
+    } finally { held = null; }
+    let reached;
+    let releaseSnapshot;
+    const atSnapshot = new Promise(resolve => { reached = resolve; });
+    beforeGroupSnapshot = () => { reached(); return new Promise(resolve => { releaseSnapshot = resolve; }); };
+    const before = groupWrites.length;
+    const inFlight = update({ name: 'Old hold generation', expectedRevision: 1 });
+    await atSnapshot;
+    companionProfileHoldGeneration++;
+    releaseSnapshot();
+    const stale = await inFlight;
+    beforeGroupSnapshot = async () => {};
+    assert.equal(stale.ok, false);
+    assert.equal(groupWrites.length, before, 'a late preflight cannot write under a new profile generation');
+    let snapshots = 0;
+    let innerSnapshotReached;
+    let releaseInnerSnapshot;
+    const waitingForInnerSnapshot = new Promise(resolve => { innerSnapshotReached = resolve; });
+    beforeGroupSnapshot = () => ++snapshots === 2
+      ? (innerSnapshotReached(), new Promise(resolve => { releaseInnerSnapshot = resolve; })) : Promise.resolve();
+    const beforeInner = groupWrites.length;
+    const inInnerManagement = update({ name: 'Stale inner management', expectedRevision: 1 });
+    await waitingForInnerSnapshot;
+    companionProfileHoldGeneration++;
+    releaseInnerSnapshot();
+    const innerStale = await inInnerManagement;
+    beforeGroupSnapshot = async () => {};
+    assert.equal(innerStale.ok, false);
+    assert.equal(groupWrites.length, beforeInner,
+      'a scope change inside group management is rejected before its Chat Server write');
+    const send = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
+      args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'send', resourceRef: ref,
+        input: { text: 'Must not run', clientId: randomUUID() } }] });
+    assert.equal(send.ok, false, 'G1 never advertises group execution before G2');
+    const oldClient = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [BOT_GROUP_CHAT_PRIMITIVE] };
+    const oldManifest = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client: oldClient }] });
+    assert.equal(oldManifest.result.collections.some(item => item.id === BOT_GROUP_REMOTE_COLLECTION_ID), false,
+      'an old phone must not discover a group whose composer it cannot suppress');
+    const oldList = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+      args: [{ client: oldClient, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] });
+    assert.deepEqual(oldList.result.items, []);
+    const oldDetail = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL, args: [{ client: oldClient, ref }] });
+    assert.equal(oldDetail.ok, false);
   });
   await t.test('personal Telegram and Lark expose the desktop IM discovery operation without remote credential writes', async () => {
     const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
@@ -2300,6 +2473,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(count(next), 1);
   });
   await host.revoke('ios');
+  const groupReadsBeforeRevocation = groupReads.length;
+  const revokedGroup = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL,
+    args: [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [BOT_GROUP_CHAT_PRIMITIVE] },
+      ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: 'bot-group', id: groupId } }] }).catch(error => ({ ok: false, error }));
+  assert.equal(revokedGroup.ok, false);
+  assert.equal(groupReads.length, groupReadsBeforeRevocation, 'a revoked controller cannot read the Chat Server through Host');
   const revokedControl = await clients[0].invoke('host', { channel: DL_SESSION_HANDOFF_CHANNEL,
     args: [{ action: 'get-runtime', sessionId: 'task' }] }).catch(error => ({ denied: error }));
   assert.ok(revokedControl.denied || revokedControl.ok === false, 'revoked controllers cannot read v1 runtime');
@@ -2379,6 +2558,7 @@ test('Host device-link refuses provider-share guests and the platform features i
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   const reached = [];
   let chatReads = 0;
+  let scopedGroupReads = 0;
   // A valid Shared Task grant must not imply full roster access.
   // list_machines opens a background link with no subscriptions. Keep the
   // fixture's status reader explicit so a guest cannot reach the OS probes.
@@ -2440,6 +2620,8 @@ test('Host device-link refuses provider-share guests and the platform features i
     },
     companionEntry: createHostCompanionEntry({ selfDeviceId: () => 'host', profileHoldGeneration: () => 0,
       profileHeld: () => false, request: async () => { chatReads++; throw new Error('No scoped caller may read Chat Server'); } }),
+    groupEntry: captureAccess => createHostGroupEntry({ captureAccess, profileHoldGeneration: () => 0,
+      profileHeld: () => false, request: async () => { scopedGroupReads++; throw new Error('No scoped caller may read groups'); } }),
     invoke: async route => { reached.push(route); return { status: 404, body: { message: `unexpected ${route}` } }; },
     readMachineStatus: async () => { machineReads++; return machineStatus; },
     subscribe: () => () => {},
@@ -2533,11 +2715,17 @@ test('Host device-link refuses provider-share guests and the platform features i
   // Shared Task guest has current authority to read that task. Neither may see the manifest.
   const resourceClient = { protocolVersion: 1, primitives: [], locale: 'en' };
   const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'home-bot' };
+  const groupResourceRef = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: 'bot-group',
+    id: '10000000-0000-4000-8000-000000000001' };
   for (const [channel, request] of [
     [REMOTE_RESOURCE_MANIFEST_CHANNEL, { client: resourceClient }],
     [REMOTE_RESOURCE_LIST_CHANNEL, { client: resourceClient, collectionId: 'teammates' }],
     [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: resourceRef }],
     [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: 'teammates', actionId: 'read', resourceRef }],
+    [REMOTE_RESOURCE_LIST_CHANNEL, { client: resourceClient, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }],
+    [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: groupResourceRef }],
+    [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      actionId: 'update', resourceRef: groupResourceRef, input: { name: 'Denied' } }],
   ]) {
     const providerGuest = await guest.invoke(hostKey, { channel, args: [request] });
     assert.equal(providerGuest.error?.code, 'ACCESS_REVOKED', channel);
@@ -2546,6 +2734,7 @@ test('Host device-link refuses provider-share guests and the platform features i
     assert.match(taskGuest.error.message, /PERMISSION_DENIED/, channel);
   }
   assert.equal(chatReads, 0, 'scoped requests cannot refresh the companion identity cache');
+  assert.equal(scopedGroupReads, 0, 'scoped requests cannot read or write group data');
   assert.equal(machineReads, 1, 'only the same-account machine status request reached the reader');
   assert.deepEqual(reached, [], 'no refused channel may reach the Host service');
 

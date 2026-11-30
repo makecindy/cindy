@@ -35,6 +35,7 @@ import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-ident
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
+import { createHostGroupEntry } from './agent/group-entry.js';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -3083,6 +3084,24 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
+    groupEntry: captureAccess => createHostGroupEntry({
+      captureAccess,
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
+      profileHeld: inputQueue.isHeldForDesktop,
+      endpoint: chatEndpoint,
+      token: () => currentSessionToken,
+      openSocket: async url => new WebSocket(url, { handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
+        agent: await createHostWebSocketAgent(url.href) }),
+      subscribeAuth: listener => eventHub.subscribe((event: { type?: string }) => {
+        if (event.type === 'auth_changed') listener();
+      }),
+      request(route, signal, method, body, actorId) {
+        const endpoint = chatEndpoint();
+        if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+        return chatRequest(endpoint, route, signal, method, body, actorId);
+      },
+      changed: groupId => eventHub.publish({ type: 'group_resource_changed', groupId }),
+    }),
     companionControl: {
       receiveVersion: () => companionAssembly?.receiveVersion() ?? 0,
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
