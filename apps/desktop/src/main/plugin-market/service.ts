@@ -174,7 +174,12 @@ import {
 import type { DiscoveredMarketPlugin } from './sources/discover.js';
 import { checkGitPreflight, type GitPreflightResult } from './sources/preflight.js';
 import { MarketSourceManager } from './sources/index.js';
-import { createMarketSourceIdOf, SOURCE_ID_KEY_DIR, type MarketSourceIdOf } from './sources/sourceId.js';
+import {
+  createMarketSourceIdOf,
+  SOURCE_ID_KEY_DIR,
+  SOURCE_ID_KEY_ID_PATTERN,
+  type MarketSourceIdOf,
+} from './sources/sourceId.js';
 import { MarketSourceStore } from './sources/store.js';
 
 const log = createLogger('plugin-market');
@@ -794,6 +799,7 @@ function installedSourceProofOf(
         ? ghostInstallApprovalToken(installed.approval)
         : null;
     const bound = isPluginMarketSourceId(value.sourceId) &&
+      typeof value.keyId === 'string' && SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) &&
       typeof record.sourceKey === 'string' && value.sourceKey === record.sourceKey &&
       typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256 &&
       typeof value.approval === 'string' && currentApproval !== null && value.approval === currentApproval;
@@ -3600,13 +3606,6 @@ export class PluginMarketService {
     // conflict 是「不能作为自动更新」的内部投影，不是不可安装；
     // Renderer 会把它呈现为用户显式的「替换」操作。
     const conflict = Boolean(ghost && !matchesUpdateRoute);
-    const installState: PluginMarketItem['installState'] = conflict
-      ? 'conflict'
-      : !matchesUpdateRoute
-        ? 'not-installed'
-        : record?.releaseId === releaseId
-          ? 'installed'
-          : 'update-available';
     const iconKey = entry.iconKey;
     const { sourceIdentity } = entry;
     // 已装实例的来源：取自这份安装记录（落位时写下的来源标识），只在该实例确由本条目的 pluginId 装入、
@@ -3617,11 +3616,19 @@ export class PluginMarketService {
       : null;
     const installedSourceId = installedSourceProof ? installedSourceIdFromProof(installedSourceProof) : null;
     // 同一路由下候选的实际来源与已装的不同（两边都可核实），或已有来源证明与当前已提交批准回执明确错配：
-    // 不作为可静默套用的后台／闲时更新，标成等待用户确认。
+    // 不作为可静默套用的后台／闲时更新，标成等待用户确认。即使市场仍发布同一 releaseId，也投影为
+    // update-available + updateRequiresConsent，避免详情页按 installed 禁用恢复入口。
     const sourceSwitch = matchesUpdateRoute && (
       installedSourceProof?.kind === 'receipt-mismatch' ||
       isCustomSourceSwitch(installedSourceId, entry.sourceId)
     );
+    const installState: PluginMarketItem['installState'] = conflict
+      ? 'conflict'
+      : !matchesUpdateRoute
+        ? 'not-installed'
+        : record?.releaseId === releaseId && !sourceSwitch
+          ? 'installed'
+          : 'update-available';
     return withInstallSnapshot({
       pluginId,
       ghostId: plugin.ghostId,
