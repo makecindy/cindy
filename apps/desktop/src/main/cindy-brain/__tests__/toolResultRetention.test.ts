@@ -174,4 +174,84 @@ describe('withRetainedToolResults', () => {
     retention.dropSession('session-claude');
     expect(retention.read(token).text).toBe('');
   });
+
+  it('keeps Claude\'s native result shape instead of turning it into a JSON string', async () => {
+    const { control, run } = base(true);
+    const retention = createToolResultRetention();
+    const withRetention = withRetainedToolResults(control, retention);
+    const stdout = 'o'.repeat(2_000_000);
+    await withRetention.run('session-bash', event({
+      engine: 'claude-code',
+      toolName: 'Bash',
+      result: { stdout, stderr: 'warn', interrupted: false, isImage: false },
+    } as unknown as ToolLifecycleEvent), undefined);
+
+    const passed = run.mock.calls[0] as unknown as [string, ToolLifecycleEvent];
+    const shown = passed[1].result as { stdout: string; stderr: string; interrupted: boolean; isImage: boolean };
+    // Same keys, same types: Bash's fields stay readable and only the long string shrinks.
+    expect(typeof shown.stdout).toBe('string');
+    expect(shown.stdout.length).toBeLessThan(5_000);
+    expect(shown.stderr).toBe('warn');
+    expect(shown.interrupted).toBe(false);
+    expect(shown.isImage).toBe(false);
+  });
+
+  it('passes an oversized result through untouched when only non-text blocks remain', async () => {
+    const { control, run } = base(true);
+    const retention = createToolResultRetention();
+    const withRetention = withRetainedToolResults(control, retention);
+    // An image block cannot shrink, so no preview fits the budget. The wrapper must not
+    // throw past the hook: the event goes on so the caller's onFailure handling decides.
+    const data = event({
+      engine: 'claude-code',
+      result: { content: [{ type: 'image', data: 'A'.repeat(2_000_000), mediaType: 'image/png' }], isError: false },
+    } as unknown as ToolLifecycleEvent);
+    // The wrapper must not throw past the hook; the event still reaches the control point
+    // so the caller's onFailure handling decides.
+    await withRetention.run('session-img', data, undefined);
+    const passed = run.mock.calls[0] as unknown as [string, unknown];
+    expect(passed[1]).toBe(data);
+  });
+
+  it('keeps the original readable only by this user', async () => {
+    const { control } = base(true);
+    const withRetention = withRetainedToolResults(control, createToolResultRetention());
+    await withRetention.run('session-mode', event({
+      engine: 'claude-code',
+      result: { stdout: 'x'.repeat(2_000_000) },
+    } as unknown as ToolLifecycleEvent), undefined);
+    const { readdirSync, statSync, rmSync: rm } = await import('node:fs');
+    const root = join(tmpdir(), 'cindy-tool-retention');
+    const file = readdirSync(root).map((name) => join(root, name))
+      .filter((path) => statSync(path).size > 1_000_000)
+      .map((path) => ({ path, mode: statSync(path).mode & 0o777 }))
+      .pop();
+    expect(file).toBeDefined();
+    if (process.platform !== 'win32') expect(file!.mode).toBe(0o600);
+    rm(file!.path, { force: true });
+  });
+
+  it('sweeps originals a crashed run left behind before writing a new one', async () => {
+    const { control } = base(true);
+    const withRetention = withRetainedToolResults(control, createToolResultRetention());
+    const { mkdirSync, readdirSync, rmSync: rm, utimesSync, writeFileSync: write } = await import('node:fs');
+    const root = join(tmpdir(), 'cindy-tool-retention');
+    mkdirSync(root, { recursive: true });
+    const crash = join(root, 'stale-crash.txt');
+    write(crash, Buffer.from('x'.repeat(10), 'utf16le'));
+    const day = 24 * 60 * 60;
+    utimesSync(crash, new Date(Date.now() - day * 1000 - 60_000), new Date(Date.now() - day * 1000 - 60_000));
+
+    await withRetention.run('session-crash', event({
+      engine: 'claude-code',
+      result: { stdout: 'y'.repeat(2_000_000) },
+    } as unknown as ToolLifecycleEvent), undefined);
+
+    expect(readdirSync(root)).not.toContain('stale-crash.txt');
+    for (const name of readdirSync(root)) {
+      const path = join(root, name);
+      const { statSync } = await import('node:fs');
+      if (statSync(path).size > 1_000_000) rm(path, { force: true });
+    }
+  });
 });

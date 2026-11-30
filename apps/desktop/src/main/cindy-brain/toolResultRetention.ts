@@ -1,4 +1,5 @@
-import { closeSync, mkdirSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
@@ -20,6 +21,10 @@ import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_L
 export const TOOL_RESULT_RETENTION_MAX_ENTRIES = 256;
 /** One read page; a plugin loops on `nextOffset` instead of asking for everything. */
 export const TOOL_RESULT_READ_PAGE_CHARS = 20_000;
+/** Preview length for native results; the same size the Pi bridge shows. */
+const NATIVE_PREVIEW_CHARS = 4_000;
+/** Leftover originals older than this are a crashed run, not a live turn. */
+const STALE_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export interface RetainedToolResult {
   sessionId: string;
@@ -165,27 +170,99 @@ function retainLocally(
   // Only engines that can actually hand a replacement back to the model keep an original:
   // writing a file for a verdict that will be rejected would promise a readback nobody needs.
   if (!canRewriteToolResult(event.engine)) return event;
-  const payload = lifecyclePayloadForPlugin(
-    event as unknown, TOOL_LIFECYCLE_PAYLOAD_LIMIT, sessionId, undefined, TOOL_LIFECYCLE_FRAME_LIMIT,
-  );
-  if (!payload.retained || payload.keptText === undefined) return event;
-  const dir = join(tmpdir(), 'cindy-tool-retention');
-  const file = join(dir, payload.retained.token + '.txt');
   try {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(file, Buffer.from(payload.keptText, 'utf16le'));
+    return keepLocally(sessionId, event, retention);
   } catch {
-    // No place to keep the original means no handle: the hook keeps its old behaviour
-    // (budget failure) instead of promising a readback that cannot be served.
+    // Optimisation only: a shape we cannot preview, or a directory we cannot write, must
+    // leave the hook with its old behaviour instead of failing past the callback.
     return event;
   }
-  retention.put(payload.retained.token, {
+}
+
+/** Keep the original beside a preview, in the same file layout the Pi bridge uses. */
+function keepLocally(
+  sessionId: string,
+  event: ToolLifecycleEvent,
+  retention: ToolResultRetention,
+): ToolLifecycleEvent {
+  const ready = nativePreview(event.result, NATIVE_PREVIEW_CHARS);
+  if (!ready) {
+    const payload = lifecyclePayloadForPlugin(
+      event as unknown, TOOL_LIFECYCLE_PAYLOAD_LIMIT, sessionId, undefined, TOOL_LIFECYCLE_FRAME_LIMIT,
+    );
+    if (!payload.retained || payload.keptText === undefined) return event;
+    const file = writeOriginal(payload.retained.token, payload.keptText);
+    if (!file) return event;
+    retention.put(payload.retained.token, {
+      sessionId,
+      toolUseId: event.toolCallId,
+      file,
+      chars: payload.keptText.length,
+    });
+    return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
+  }
+  const token = randomBytes(8).toString('hex');
+  const file = writeOriginal(token, ready.keptText);
+  if (!file) return event;
+  retention.put(token, {
     sessionId,
     toolUseId: event.toolCallId,
     file,
-    chars: payload.keptText.length,
+    chars: ready.keptText.length,
   });
-  return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
+  return { ...event, result: ready.data, retained: { token, chars: ready.keptText.length, file } } as ToolLifecycleEvent;
+}
+
+/**
+ * Native tool results (Claude Code) are plain records — Bash hands back `{ stdout, … }` —
+ * so a preview must shrink the longest string in place instead of replacing the record
+ * with text: the harness reads those fields by name.
+ */
+function nativePreview(
+  result: unknown,
+  keep: number,
+): { data: unknown; keptText: string } | null {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
+  if (Array.isArray((result as { content?: unknown }).content)) return null;
+  let key: string | undefined;
+  let text = '';
+  for (const [name, value] of Object.entries(result as Record<string, unknown>)) {
+    if (typeof value === 'string' && value.length > text.length) {
+      key = name;
+      text = value;
+    }
+  }
+  // Under the budget there is nothing to keep; a preview of it would be the same content.
+  if (!key || text.length <= TOOL_LIFECYCLE_PAYLOAD_LIMIT) return null;
+  return { data: { ...(result as Record<string, unknown>), [key]: text.slice(0, keep) }, keptText: text };
+}
+
+/** Write the original the plugin pages back; `null` when there is no place to keep it. */
+function writeOriginal(token: string, text: string): string | null {
+  const dir = join(tmpdir(), 'cindy-tool-retention');
+  const file = join(dir, token + '.txt');
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    pruneStaleLatest(dir);
+    // 0o600: raw tool output can hold secrets; only this user's sessions may read it.
+    writeFileSync(file, Buffer.from(text, 'utf16le'), { mode: 0o600 });
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+/** Drop originals a crashed process left behind; one day is far past any live turn. */
+function pruneStaleLatest(dir: string): void {
+  const now = Date.now();
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    try {
+      if (now - statSync(path).mtimeMs > STALE_RETENTION_MS) rmSync(path, { force: true });
+    } catch {
+      // Another session removed it between listing and statting.
+    }
+  }
 }
 
 /**
