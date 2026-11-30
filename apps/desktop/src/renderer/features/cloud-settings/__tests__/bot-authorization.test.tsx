@@ -46,9 +46,13 @@ describe('cloud IM authorization', () => {
       const view = render(<CloudBotAuthorization deviceId="cloud-test-device" {...props} />);
       const toggle = await screen.findByRole('switch', { name: label });
       fireEvent.click(toggle);
-      const complete = await screen.findByRole('button', {
-        name: 'cloudSettings.authTrialComplete',
-      });
+      const complete = await screen.findByRole(
+        'button',
+        { name: 'cloudSettings.authTrialComplete' },
+        // 云授权票据要绕一圈才出现：Testing Library 默认只等 1s，Windows runner
+        // 比本地慢（vitest 的 testTimeout 在 win32 已是 60s），这里放宽等待窗口。
+        { timeout: 3000 },
+      );
       fireEvent.click(complete);
       await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
       expect(manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(1);
@@ -148,9 +152,9 @@ it('uses native WeChat authorization and a single unbind confirmation', async ()
   await waitFor(() => expect(confirms.confirm).toHaveBeenCalledTimes(1));
   expect(manage.mock.calls.some(([c]) => c.operation === 'run')).toBe(false);
   fireEvent.click(authorize);
-  await screen.findByText('settings.wechatBot.waiting.heading');
-  fireEvent.click(await screen.findByRole('button', { name: 'cloudSettings.authTrialComplete' }));
-  const unbind = await screen.findByRole('button', { name: 'settings.wechatBot.actions.unbind' });
+  await screen.findByText('settings.wechatBot.waiting.heading', {}, { timeout: 3000 });
+  fireEvent.click(await screen.findByRole('button', { name: 'cloudSettings.authTrialComplete' }, { timeout: 3000 }));
+  const unbind = await screen.findByRole('button', { name: 'settings.wechatBot.actions.unbind' }, { timeout: 3000 });
   expect(confirms.confirm).toHaveBeenCalledTimes(2);
   fireEvent.click(unbind);
   await waitFor(() =>
