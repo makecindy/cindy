@@ -4814,6 +4814,7 @@
         "source": "Fourni par un plugin",
         "declaredName": "Nom dans le plugin : {{name}}",
         "note": "Ce fournisseur provient d’un plugin installé et exécute les tâches avec le moteur du plugin. La connexion se gère dans le plugin. Si vous désactivez ou désinstallez le plugin, il disparaît de cette liste.",
+        "noteAccounts": "Ce fournisseur provient d’un plugin installé et exécute les tâches avec le moteur du plugin. La connexion et les comptes se gèrent ci-dessous, dans « Comptes d’abonnement ». Si vous désactivez ou désinstallez le plugin, il disparaît de cette liste.",
         "openPlugin": "Ouvrir le plugin",
         "resetName": "Rétablir le nom du plugin",
         "suspendedBanner": "Ce fournisseur est désactivé : les nouvelles tâches et les automatisations ne l’utilisent plus, et vos autres ordinateurs comme les personnes avec qui vous partagez ne peuvent plus l’utiliser. Le plugin lui-même n’est pas affecté. Pour simplement le retirer du sélecteur de modèles, masquez-le à la place.",
@@ -12382,7 +12383,6 @@
       "defaultModel": "Modèle par défaut",
       "defaultModelHint": "Pour les amis, indépendamment du modèle choisi pour les nouvelles tâches. Chaque ami peut choisir un autre modèle.",
       "title": "Amis",
-      "description": "Paramètres communs à tous les amis. Ce qui concerne un seul ami se trouve sur sa propre page.",
       "rosterNote": "La liste fournie s'enrichit à chaque version.",
       "showReplyTarget": "Afficher le message auquel chaque réponse se rapporte",
       "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas."
@@ -12710,6 +12710,12 @@
           "NETWORK_ERROR": "{{name}} n'a pas pu répondre : échec de la connexion réseau.\nVérifiez votre réseau ou votre proxy, puis renvoyez votre message.",
           "RUNTIME_TIMEOUT": "{{name}} n'a pas répondu avant l'expiration du délai.\nRenvoyez votre message, ou choisissez un autre modèle disponible.",
           "RUNTIME_ERROR": "{{name}} n'a pas pu répondre cette fois.\nRenvoyez votre message. Si l'échec persiste, consultez les journaux et signalez le problème."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "Voir les détails de l’erreur",
+          "hide": "Masquer les détails de l’erreur",
+          "copy": "Copier",
+          "copied": "Copié"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} n’a pas pu exécuter cet outil : l’autorisation du groupe a expiré ou ne permet pas cette action. Le propriétaire de l’ami peut renouveler la demande dans ce groupe.",
@@ -15477,6 +15483,7 @@
         "railFavorites": "Favoris",
         "railRecent": "Récents",
         "railAll": "Tous",
+        "brandTabs": "Filtrer par éditeur",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Chargement des modèles depuis cet ordinateur…",
         "remoteFavoriteUnavailable": "{{source}} · Impossible de lire les modèles de cet ordinateur pour le moment",
@@ -16397,6 +16404,10 @@
       "close": "Fermer",
       "customAnswer": "Saisir autre chose…",
       "answerPlaceholder": "Saisissez votre réponse…",
+      "addImage": "Ajouter une image",
+      "dropImagesHint": "Déposer pour joindre des images",
+      "imageOnlyRejection": "Les cartes de question acceptent uniquement les images (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "Vous pouvez joindre jusqu’à {{max}} images",
       "validation": {
         "required": "Renseignez ce champ obligatoire.",
         "choice": "Choisissez une des options proposées.",
@@ -16602,6 +16613,7 @@
       "codexUsageLimit": "Le compte Codex connecté a atteint sa limite d'utilisation. Attendez la réinitialisation de la limite ou passez à un autre compte disponible avant de réessayer.",
       "gatewayQuotaExhausted": "Votre solde Cindy AI est épuisé. Ajoutez des fonds pour continuer.",
       "viewBalance": "Voir le solde",
+      "pluginEngineSignIn": "Se connecter",
       "viewBalanceTitle": "Ouvrir Facturation pour consulter votre solde et ajouter des fonds",
       "credentialSwitchBusy": "Une autre tâche Codex est toujours en cours d'exécution : le fournisseur de cette session ne peut donc pas encore être appliqué (le processus Codex partagé doit redémarrer). Réessayez une fois ces tâches terminées.",
       "accountBoundaryPending": "Cindy est encore en train de changer l'état du compte : cette tâche ne peut donc pas encore démarrer. Patientez un instant, puis cliquez sur Réessayer. Si le problème persiste, redémarrez Cindy.",
@@ -16726,6 +16738,7 @@
       "actionScheduled": "L’autorisation pour cette action a expiré. La prochaine exécution reste programmée.",
       "actionExpired": "L’autorisation de la session pour cette action a expiré. Consultez la dernière exécution de l’automatisation.",
       "modelRebuildRetry": "L’instruction n’a pas été envoyée. Ouvrez l’automatisation sur votre ordinateur et sélectionnez « Exécuter maintenant » pour réessayer.",
+      "modelOverloaded": "Le service du modèle sélectionné était temporairement saturé et une exécution automatique n’a pas pu se terminer.",
       "actionRecovered": "L’autorisation pour cette action a expiré. La même automatisation a ensuite réussi.",
       "text": "Une exécution automatique a échoué.",
       "prCheck_dns": "{{device}} ne peut pas résoudre {{host}}. Si le problème persiste, vérifiez le réseau ou le DNS sur cet appareil. Échecs consécutifs : {{failures}}. Les vérifications planifiées pourront reprendre à partir de {{retry}}.",
@@ -19232,6 +19245,8 @@
         "label": "Critères de recherche",
         "active": "{{count}} filtres",
         "reset": "Réinitialiser",
+        "pinnedOnly": "Éléments épinglés uniquement",
+        "removePinned": "Retirer le filtre des éléments épinglés",
         "allProjects": "Tous les projets"
       },
       "match": {
@@ -24603,13 +24618,17 @@
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",
       "mapDescription": "De gauche à droite : la route empruntée par une nouvelle tâche, la source où elle aboutit et, si cette source couvre plusieurs ordinateurs ou comptes, l’ordinateur et le compte qui lui sont attribués. Cliquez sur une route pour la modifier.",
       "columnSources": "Sources",
-      "columnComputers": "Ordinateurs",
       "columnAccounts": "Comptes",
       "columnEmpty": "Aucune pour l'instant",
+      "fold": {
+        "collapse": "Masquer ce qui se trouve derrière {{name}} ({{count}})",
+        "expand": "Afficher ce qui se trouve derrière {{name}} ({{count}})",
+        "collapseAll": "Tout réduire",
+        "expandAll": "Tout développer"
+      },
       "openRoute": "Ouvrir la route « {{name}} »",
       "openProvider": "Ouvrir les réglages du fournisseur {{name}}",
       "balance": {
-        "average": "{{percent}} % restants en moyenne",
         "left": "Quota restant",
         "payg": "À l’usage",
         "paygNote": "Facturation à l’usage, pas de quota d’abonnement",
@@ -24693,6 +24712,18 @@
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
+    },
+    "balance": {
+      "current": "En cours",
+      "sources": "Toutes les sources",
+      "expiringShort": "Expire bientôt",
+      "expiringTitle_one": "{{count}} quota bientôt réinitialisé sans être utilisé",
+      "expiringTitle_many": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringTitle_other": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringMore_one": "{{count}} de plus",
+      "expiringMore_many": "{{count}} de plus",
+      "expiringMore_other": "{{count}} de plus",
+      "expiringHint": "Le quota inutilisé est perdu à la réinitialisation. Utilisez-le maintenant."
     }
   },
   "projectSettings": {

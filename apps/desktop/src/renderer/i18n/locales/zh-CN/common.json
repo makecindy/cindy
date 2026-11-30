@@ -4715,6 +4715,7 @@
         "source": "由插件提供",
         "declaredName": "插件里的名称：{{name}}",
         "note": "这个供应商由已安装的插件提供，用插件自己的引擎运行任务。登录和连接在插件里管理；停用或卸载插件后，它会从这里消失。",
+        "noteAccounts": "这个供应商由已安装的插件提供，用插件自己的引擎运行任务。在下方「订阅账号」里登录和管理账号；停用或卸载插件后，它会从这里消失。",
         "openPlugin": "打开插件",
         "resetName": "恢复插件里的名称",
         "suspendedBanner": "该供应商已停用，新任务和自动化都不会再使用它，你的其他电脑和分享的人也不能调用。插件本身不受影响。如果只是不想在模型选择器里看到它，可以改为隐藏。",
@@ -12238,7 +12239,6 @@
       "defaultModel": "默认模型",
       "defaultModelHint": "仅用于伙伴，与新任务的模型选择独立。单个伙伴可以另选。",
       "title": "伙伴",
-      "description": "和伙伴有关的通用设置。单个伙伴的设置在{{pronoun}}自己的页面里。",
       "rosterNote": "预置阵容会随版本更新。",
       "showReplyTarget": "显示回复对应的消息",
       "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。"
@@ -12560,6 +12560,12 @@
           "NETWORK_ERROR": "{{name}}无法回复：网络连接失败。\n请检查网络或 Proxy 后重新发送。",
           "RUNTIME_TIMEOUT": "{{name}}本次回复超时。\n请重新发送消息，或选择其他可用模型。",
           "RUNTIME_ERROR": "{{name}}这次没能回复。\n请重新发送消息；如果仍失败，请查看日志并反馈问题。"
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "查看错误详情",
+          "hide": "收起错误详情",
+          "copy": "复制",
+          "copied": "已复制"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由伙伴主人在当前群重新发起。",
@@ -15292,6 +15298,7 @@
         "railFavorites": "收藏",
         "railRecent": "最近",
         "railAll": "全部",
+        "brandTabs": "按厂商筛选",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "正在读取那台电脑的模型…",
         "remoteFavoriteUnavailable": "{{source}} · 暂时读不到那台电脑的模型",
@@ -16229,6 +16236,10 @@
       "close": "关闭",
       "customAnswer": "输入其他回答…",
       "answerPlaceholder": "请输入回答…",
+      "addImage": "添加图片",
+      "dropImagesHint": "松开以添加图片",
+      "imageOnlyRejection": "提问卡仅支持添加图片（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "最多可添加 {{max}} 张图片",
       "validation": {
         "required": "请填写此必填项。",
         "choice": "请选择列出的选项。",
@@ -16419,6 +16430,7 @@
       "codexUsageLimit": "当前连接的 Codex 账号已达到用量上限。请等待用量上限重置，或切换其他可用账号后再重试。",
       "gatewayQuotaExhausted": "Cindy AI 余额不足，请充值后继续",
       "viewBalance": "查看余额",
+      "pluginEngineSignIn": "去登录",
       "viewBalanceTitle": "打开「用量和计费」查看余额并充值",
       "credentialSwitchBusy": "其他 Codex 任务仍在运行，暂时无法应用本任务选择的供应商（共享的 Codex 进程需要重启）。等这些任务结束后再点「重试」。",
       "accountBoundaryPending": "Cindy 正在切换账号状态，暂时无法开始这个任务。稍等片刻后点「重试」；如果一直出现，请重启 Cindy。",
@@ -16538,6 +16550,7 @@
       "actionScheduled": "这次操作的任务授权已失效。下一轮仍会按计划运行。",
       "actionExpired": "这次操作的任务授权已失效。请查看自动化最近一次运行的结果。",
       "modelRebuildRetry": "指令未发送。请在电脑端打开自动化，选择「立即运行」重试。",
+      "modelOverloaded": "所选模型服务暂时满载，自动运行未能完成。",
       "actionRecovered": "这次操作的授权已失效。同一自动化后来已成功运行。",
       "text": "此前有自动运行失败。",
       "prCheck_dns": "{{device}} 无法解析 {{host}}。如果问题持续，请检查这台设备的网络或 DNS。已连续失败 {{failures}} 次。从 {{retry}} 起，定时检查可自动重试。",
@@ -18949,6 +18962,8 @@
         "label": "搜索条件",
         "active": "筛选 {{count}}",
         "reset": "重置",
+        "pinnedOnly": "只看置顶",
+        "removePinned": "移除置顶筛选",
         "allProjects": "所有项目"
       },
       "match": {
@@ -24256,13 +24271,17 @@
       "mapTitle": "现在怎么走",
       "mapDescription": "从左到右：走哪个路由，落到哪个来源；来源背后有几台电脑或几个账号时，再分到哪台电脑、哪个账号。点路由可以修改。",
       "columnSources": "来源",
-      "columnComputers": "电脑",
       "columnAccounts": "账号",
       "columnEmpty": "还没有",
+      "fold": {
+        "collapse": "收起「{{name}}」后面的 {{count}} 格",
+        "expand": "展开「{{name}}」后面的 {{count}} 格",
+        "collapseAll": "全部收起",
+        "expandAll": "全部展开"
+      },
       "openRoute": "打开路由「{{name}}」",
       "openProvider": "打开「{{name}}」的供应商设置",
       "balance": {
-        "average": "平均剩余 {{percent}}%",
         "left": "剩余配额",
         "payg": "按量",
         "paygNote": "按量计费，没有订阅余额",
@@ -24334,6 +24353,16 @@
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
+    },
+    "balance": {
+      "current": "正在用",
+      "sources": "全部来源",
+      "expiringShort": "快到期",
+      "expiringTitle_one": "{{count}} 份配额快到期，还没用完",
+      "expiringTitle_other": "{{count}} 份配额快到期，还没用完",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置后不保留，趁现在多用。"
     }
   },
   "projectSettings": {

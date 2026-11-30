@@ -13,7 +13,7 @@ import { createOverrideSettingsFile } from '../maker-host/override-settings-file
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { createLogger } from '../logger.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
-import { providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, providerShareOwnerKey } from './providerShareApi.js';
 import { getProviderShareUsageStore, providerUsageLocalDay } from './providerShareUsageStore.js';
 
 const COUNTERS = ['turns', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens', 'sdkCostUsd'] as const;
@@ -153,6 +153,7 @@ export function flushStandbyUsage(): Promise<void> {
 }
 export async function importStandbyUsage(shareId: string): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
+  if (isAgentNetProviderShare(shareId)) return;
   const usage = getProviderShareUsageStore();
   if (!usage) return;
   const key = usageImportKey(shareId);

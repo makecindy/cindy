@@ -76,7 +76,7 @@ export interface ModelGroupResolverDeps {
    * 各订阅来源当前的额度窗口，键是 modelGroupQuotaKey：本机的按供应商连接 ID，别的电脑上的再加那台的设备 id。
    * 本机连接的额度不会拿去给别的电脑上同 ID 的连接用。
    */
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
   /**
    * 本机近 14 天用量画像（纯内存读，绝不上传）：
    * 正式选路时同步 0ms 返回；仅 dryRun（「试一下」）冷启动时允许短等预热。
@@ -301,6 +301,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     remoteInvocableOnly = false,
     sshHostId?: string,
     dryRun = false,
+    passiveQuota = false,
     continuingSourceKey?: string,
   ): Promise<ModelGroupCandidateFacts[]> {
     const agents = deps.agents();
@@ -319,7 +320,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       : Promise.resolve(null);
     // cachedQuota(只为显示)：用手头的读数，不等一份新的；dryRun(「试一下」)允许取新快照。
     const quota = await deps.quotaWindows(
-      cachedQuota || dryRun ? { ...(cachedQuota ? { cached: true } : {}), ...(dryRun ? { dryRun: true } : {}) } : undefined,
+      cachedQuota || dryRun || passiveQuota ? { ...(cachedQuota ? { cached: true } : {}), ...(dryRun ? { dryRun: true } : {}), ...(passiveQuota ? { passive: true } : {}) } : undefined,
     ).catch(() => new Map<string, never[]>());
     const pricing = route.strategy === 'cheapest' && deps.pricing ? await deps.pricing().catch(() => null) : null;
     const sshCodex = await sshCodexPromise;
@@ -512,6 +513,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         request.remoteInvocableOnly === true,
         request.sshHostId,
         request.dryRun === true,
+        request.passiveQuota === true,
       ),
       route.strategy === 'expiring' && deps.usageProfile
         ? Promise.resolve(deps.usageProfile({ dryRun: request.dryRun === true })).catch(() => null)
@@ -554,7 +556,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     context?: ModelGroupResolveRequest['context'],
     options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]> {
-    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, options?.continuingSourceKey);
+    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, false, options?.continuingSourceKey);
   }
 
   function dispose(): void {

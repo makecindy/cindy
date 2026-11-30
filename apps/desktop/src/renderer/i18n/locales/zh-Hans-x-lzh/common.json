@@ -4715,6 +4715,7 @@
         "source": "法器所供",
         "declaredName": "法器中之名：{{name}}",
         "note": "此供方出于已安设之法器，以法器自身之引擎行差事。登门与连接皆于法器中理之；法器停用或卸除，则此项自此处隐去。",
+        "noteAccounts": "此供方出于已安设之法器，以法器自身之引擎行差事。登录与账号皆于下方「订阅账号」理之；法器停用或卸除，则此项自此处隐去。",
         "openPlugin": "启法器",
         "resetName": "复法器中之名",
         "suspendedBanner": "此供方已停，新差事与自运皆不复用之，君之他机与所共之友亦不得调用。法器自身不受其扰。若但不欲见于模型之选，可改为隐。",
@@ -12238,7 +12239,6 @@
       "defaultModel": "常例模型",
       "defaultModelHint": "仅用于同伴，与新差事之模型择选各自独立。各同伴可另择。",
       "title": "同伴",
-      "description": "关乎同伴之通用规制。单一同伴之设，在{{pronoun}}自家页中。",
       "rosterNote": "预置阵容随版本而增。",
       "showReplyTarget": "显回复所应之讯",
       "showReplyTargetHint": "同伴回复之上，标其所回乃君何讯。较早之回复不显。"
@@ -12560,6 +12560,12 @@
           "NETWORK_ERROR": "{{name}}不能回复：网络连接未成。\n请察网络或 Proxy，再遣之。",
           "RUNTIME_TIMEOUT": "{{name}}此番回复逾时。\n请再遣讯，或择他可用模型。",
           "RUNTIME_ERROR": "{{name}}此番未能回复。\n请再遣讯；若仍未成，请察记录并回报其事。"
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "察错详",
+          "hide": "收错详",
+          "copy": "录之",
+          "copied": "已录"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由伙伴主人在当前群重新发起。",
@@ -15291,6 +15297,7 @@
         "railFavorites": "珍藏",
         "railRecent": "近用",
         "railAll": "尽",
+        "brandTabs": "依厂家而择",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "方读彼机之模型…",
         "remoteFavoriteUnavailable": "{{source}} · 暂读不得彼机之模型",
@@ -16220,6 +16227,10 @@
       "close": "阖",
       "customAnswer": "另书他答…",
       "answerPlaceholder": "请书君答…",
+      "addImage": "附图",
+      "dropImagesHint": "释手以附图",
+      "imageOnlyRejection": "问札唯纳图档（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "至多附 {{max}} 图",
       "validation": {
         "required": "此项必填。",
         "choice": "请择所列之项。",
@@ -16410,6 +16421,7 @@
       "codexUsageLimit": "今所连之 Codex 名籍，耗用已达上限。请俟上限重置，或易他可用名籍，再试。",
       "gatewayQuotaExhausted": "Cindy AI 余资不足，请储值后续之",
       "viewBalance": "览余资",
+      "pluginEngineSignIn": "去登录",
       "viewBalanceTitle": "开「耗用与计费」，览余资并储值",
       "credentialSwitchBusy": "Codex 方行于他差事，暂不能依此差事所择之模型来源而易（须重启共用之 Codex 后台进程）。俟其毕，点「再试」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
@@ -16529,6 +16541,7 @@
       "actionScheduled": "这次操作的任务授权已失效。下一轮仍会按计划运行。",
       "actionExpired": "这次操作的任务授权已失效。请查看自动化最近一次运行的结果。",
       "modelRebuildRetry": "指令未发。请于电脑开此自动化，择「即行」以重试。",
+      "modelOverloaded": "所选模型服务暂满，自动运行未能竟功。",
       "actionRecovered": "这次操作的授权已失效。同一自动化后来已成功运行。",
       "text": "前有自运未成。",
       "prCheck_dns": "{{device}} 未能析 {{host}} 之址。若屡然，宜察此机之网路与 DNS。凡 {{failures}} 次未成。自 {{retry}} 始，循例可复检。",
@@ -18949,6 +18962,8 @@
         "label": "寻之条件",
         "active": "筛 {{count}}",
         "reset": "重设",
+        "pinnedOnly": "只观置顶",
+        "removePinned": "除置顶之筛",
         "allProjects": "诸案"
       },
       "match": {
@@ -24257,13 +24272,17 @@
       "mapTitle": "今如何行",
       "mapDescription": "自左而右：行何路，落何源；源跨数机、数账号者，复分其机、其账号。点路可修之。",
       "columnSources": "源",
-      "columnComputers": "诸机",
       "columnAccounts": "账号",
       "columnEmpty": "尚无",
+      "fold": {
+        "collapse": "收「{{name}}」之后 {{count}} 格",
+        "expand": "展「{{name}}」之后 {{count}} 格",
+        "collapseAll": "尽收",
+        "expandAll": "尽展"
+      },
       "openRoute": "启路「{{name}}」",
       "openProvider": "启「{{name}}」之供应商设定",
       "balance": {
-        "average": "均余 {{percent}}%",
         "left": "余额",
         "payg": "按量",
         "paygNote": "按量计费，无订阅之余",
@@ -24339,6 +24358,16 @@
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
       "imageInput": "此轮夹图，自易善观图之源",
       "cacheExpired": "久置复续，依路法重择其源"
+    },
+    "balance": {
+      "current": "方用",
+      "sources": "诸源",
+      "expiringShort": "将届期",
+      "expiringTitle_one": "{{count}} 份配额将届期而未尽",
+      "expiringTitle_other": "{{count}} 份配额将届期而未尽",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置则不存，宜及今用之。"
     }
   },
   "projectSettings": {
