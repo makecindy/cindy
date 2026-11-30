@@ -23,6 +23,21 @@
 removal …」与 `selfHostedRelayRuntime.test.ts`「turns Agent-Net off with the removed note …」驱动真实主连接工厂与设置 IPC，修复前前两格
 照样打开连接、开关不变。
 
+## 手机开着 Agent-Net 被拒：签「没开」、写明原因、可重新加入（2026-11-30）
+
+现场：iPhone 开着 Agent-Net 被中转拒绝身份（加密连接连上 0.14 秒即以 1006 关闭），按规则改走 Device Link，签名声明却仍说「开着」：
+Lizi 与 XDMacS 对它每个 Device Link 请求都回「Encrypted transport required」，XDMBP 丢掉它的建链（等满 15 秒），HomeMini 的任务读
+不出；开关照旧开着，界面和手机日志都看不出被拒。现在被拒状态集中在 `agentNetRefusal.ts`：签名声明说「没开」，服务的回答写进手机诊断
+日志，开关下写明并给「重新加入 Agent-Net」，重试走「重新加入」的同一组请求后只重启本机主连接。约定与回归见
+[设备移除协议记录](protocol-compatibility/agent-net-device-removal.md)。
+
+故障半径三问：① 证据是服务对本机身份的明确拒绝（握手 401/403、关闭码 4401/4403/4410、`DEVICE_REVOKED` 等，已有判定不变），只说明
+本机这张证书不被接受，不涉及其它设备或连接；② 声明只改本机签出的「开没开」，不改任何对端的判定；重试只在本机的人点按钮时发一轮
+「重新加入」请求、不重试不轮询，接回后只 `restartConnection` 本机主连接一次（被拒时它在线跑在 Device Link 上），别的账号分享来的连接、
+其它对端不动，接不回就不重启；「仅使用加密连接」与自建中转照旧，不显示；③ 手机 `agentNetRuntime.test.ts`「verifies a failed initial relay
+handshake once via directory」驱动真实 `openMobileAgentNetSocket` 与真实签名声明（修复前被拒两行声明为 `true`），`deviceRejoin.test.ts`
+「brings the main connection back after 「重新加入」 …」驱动真实 `DeviceLinkClient`（修复前在线连接重试后不再建连）。
+
 ## 建连限流的服务端重试期限（2026-11-26，#13041）
 
 分享传输建连（`agentNetSharing.ts` 的 scoped 连接工厂申请租约）收到 429 时，`AgentNetSharingError`

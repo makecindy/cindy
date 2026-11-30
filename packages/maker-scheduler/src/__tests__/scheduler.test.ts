@@ -14,7 +14,7 @@ import type {
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import type { FireContext, FireResult, ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
   isTransientPrecheckHookFailure,
@@ -4710,6 +4710,24 @@ describe('Scheduler', () => {
       { plugin: 'public/feishu', filters: [{ field: 'chatId', operator: 'regex' as never, value: '.*' }] }] } } })).rejects.toThrow('operator');
   });
 
+  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). webhookTrigger.maxRuns must
+  // survive edits that omit it, clear explicitly on null, and reject non-positive/out-of-range limits.
+  it('validates, preserves on omit, and clears webhookTrigger.maxRuns', async () => {
+    const source = { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source, maxRuns: 5 } });
+    expect(sch.webhookTrigger?.maxRuns).toBe(5);
+    const preserved = await h.scheduler.update(sch.id, { webhookTrigger: { source } });
+    expect(preserved.webhookTrigger?.maxRuns).toBe(5);
+    expect(preserved.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const updated = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: 10 } });
+    expect(updated.webhookTrigger?.maxRuns).toBe(10);
+    const cleared = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: null } });
+    expect(cleared.webhookTrigger?.maxRuns).toBeUndefined();
+    for (const invalid of [0, -1, 1.5, 1001]) {
+      await expect(h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: invalid } })).rejects.toThrow('maxRuns');
+    }
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });
@@ -5996,6 +6014,33 @@ describe('Scheduler', () => {
     expect(runs[0].status).toBe('aborted');
     expect(runs[0].errorMsg).toMatch(/cancelled by user/);
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
+  });
+
+  // Unit, PR #14017: the queue dropped one heartbeat without pausing the automation.
+  // The pause/delete cases above cannot detect loss of the next slot on an active row.
+  it.each([false, true])('keeps the next timed run after a queue drop (concurrent Run now=%s)', async (runNow) => {
+    const local = makeHarness({
+      runnerImpl: async (schedule, ctx) => {
+        if (!ctx.timed) return { sessionId: 'manual-task' };
+        if (runNow) {
+          local.clock.advance(1_000);
+          await local.scheduler.runNow(schedule.id);
+        }
+        throw new ScheduleQueueInterruptedError('queued heartbeat prompt was dropped (aborted)');
+      },
+    });
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    local.clock.setTo(schedule.nextFireAt!);
+    await local.scheduler.tick();
+
+    const run = (await local.scheduler.listRuns(schedule.id)).find((entry) => entry.firedAt === schedule.nextFireAt)!;
+    expect(run.status).toBe('aborted');
+    expect(run.readAt).toBe(run.finishedAt);
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({
+      status: 'active',
+      lastFiredAt: local.clock.now(),
+      nextFireAt: local.clock.now() + 60_000,
+    });
   });
 
   it('pause aborts in-flight run, keeps schedule with status=paused', async () => {
