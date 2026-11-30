@@ -1,4 +1,8 @@
 {
+  "computerActivity": {
+    "acting": "Cindy is controlling this computer",
+    "paused": "You are using it, so Cindy paused"
+  },
   "antigravityVerification": {
     "title": "Verify your Google account",
     "note": "Scan the code or open the Google page. This task continues when Antigravity confirms access.",

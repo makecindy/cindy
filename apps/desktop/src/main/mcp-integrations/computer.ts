@@ -259,6 +259,22 @@ export interface ComputerRuntimePorts {
   outboundFetch: typeof fetch;
   resolveOutboundProxy(url: string): string | null | undefined | Promise<string | null | undefined>;
   isSecureTarget: NonNullable<ComputerMcpDeps['isSecureTarget']>;
+  /** Desktop only: the on-screen "Cindy is controlling this computer" indicator. */
+  desktopActivity?: ComputerDesktopActivityPort;
+}
+
+/**
+ * The screen-edge indicator seen by the person in front of this computer.
+ * Desktop injects it (Electron windows); Host passes nothing, so headless
+ * servers keep no UI surface. It must never fail a tool call.
+ */
+export interface ComputerDesktopActivityPort {
+  /** A tool that moves the pointer or types is about to run. */
+  actionStarted(): void;
+  /** That tool settled, whether it succeeded or threw. */
+  actionSettled(): void;
+  /** Foreground delivery was refused because the person just used this computer. */
+  userInputRefused(): void;
 }
 /** One runtime per execution owner; a UI attachment must never construct or dispose it. */
 export function createComputerRuntime(ports: ComputerRuntimePorts) {
@@ -4223,7 +4239,19 @@ function getComputerMcpDeps(options: ComputerMcpDepsOptions = {}): ComputerMcpDe
       }
       await ensureRuntime();
       plugin?.assertCurrent();
-      return callComputerDriverTool(name, args, context);
+      // One indicator lease per input action: it covers long typing runs, and a
+      // second action starting early keeps the same lease on screen.
+      const drivesDesktop = getComputerTool(name)?.readOnly !== true;
+      if (drivesDesktop) ports.desktopActivity?.actionStarted();
+      try {
+        return await callComputerDriverTool(name, args, context);
+      } catch (error) {
+        if (error instanceof ComputerDriverError && error.code === 'USER_INPUT_ACTIVE')
+          ports.desktopActivity?.userInputRefused();
+        throw error;
+      } finally {
+        if (drivesDesktop) ports.desktopActivity?.actionSettled();
+      }
     },
     isSecureTarget: async target => { await ensureRuntime(); return ports.isSecureTarget(target); },
     describeDesktop: async () => { await ensureRuntime(); return { screen_locked: isDesktopScreenLocked() }; },

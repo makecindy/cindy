@@ -1,5 +1,6 @@
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { app, powerMonitor } from 'electron';
+import { computerActivity } from '../computer-activity/indicator.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import { createComputerRuntime } from './computer.js';
@@ -63,4 +64,11 @@ export const {
   },
   outboundFetch,
   resolveOutboundProxy: resolveDesktopOutboundProxy,
+  // Desktop shows the person in front of this computer what the Agent is doing
+  // with the pointer and keyboard; Host and remote sessions pass no port.
+  desktopActivity: {
+    actionStarted: () => computerActivity.actionStarted(),
+    actionSettled: () => computerActivity.actionSettled(),
+    userInputRefused: () => computerActivity.userInputRefused(),
+  },
 });

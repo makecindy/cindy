@@ -9,6 +9,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { COMPUTER_TOOLS } from '@cindy/mcps/computer';
 import { readForRecovery } from '../../../../../../packages/lizi-mcps/src/computer/recovery';
 import { HumanDesktopInput, HUMAN_INPUT_QUIET_MS } from '../../remote-desktop/inputOwnership';
+import { computerActivity } from '../../computer-activity/indicator.js';
 import * as inputOwnership from '../../remote-desktop/inputOwnership';
 import { runPluginHostToolCall } from '../hostToolCaller.js';
 import { readComputerStatusForSettings } from '../../maker-ipc/computerStatusHandler.js';
@@ -3725,6 +3726,38 @@ describe('computer mcp integration', () => {
     await deps.callTool('list_windows', {}, { sessionId: 'session-runtime-gate-once' });
 
     expect(prepareRuntimeBeforeUse).toHaveBeenCalledTimes(1);
+  });
+
+  // The person in front of the screen needs to know when the Agent reaches for the
+  // pointer or keyboard: every mutating tool turns the screen-edge indicator on and
+  // off again, including a call that fails, while observations stay dark.
+  it('lights the desktop activity indicator for input tools only', async () => {
+    const started = vi.spyOn(computerActivity, 'actionStarted').mockImplementation(() => {});
+    const settled = vi.spyOn(computerActivity, 'actionSettled').mockImplementation(() => {});
+    try {
+      mcpCallToolMock.mockResolvedValue({
+        content: [{ type: 'text', text: '{"ok":true,"windows":[]}' }],
+      });
+      const deps = getComputerMcpDeps({ isComputerUseEnabled: () => true });
+      const context = { sessionId: 'session-activity-indicator' };
+
+      await deps.callTool('list_windows', {}, context);
+      expect(started).not.toHaveBeenCalled();
+      expect(settled).not.toHaveBeenCalled();
+
+      // Every mutating call holds the indicator for its whole duration, so it stays
+      // lit through long typing runs and releases exactly once when the call ends.
+      await deps.callTool(
+        'click',
+        { delivery_mode: 'background', pid: 4242, window_id: 7, x: 10, y: 10 },
+        context,
+      );
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledTimes(1);
+    } finally {
+      started.mockRestore();
+      settled.mockRestore();
+    }
   });
 
   it('runs the official installer and returns refreshed status', async () => {
