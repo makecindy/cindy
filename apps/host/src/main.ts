@@ -35,6 +35,7 @@ import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-ident
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
+import { createHostGroupEntry } from './agent/group-entry.js';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -249,6 +250,7 @@ import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/created
 import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
+import { runDiscordCommand } from './discord-cli.mjs';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
@@ -270,7 +272,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 
 const command = process.argv[2];
 const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|stop]`;
+const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
 
 /**
  * `cindy-host remote …` arguments → the control request. `ssh-key add` reads the public key file here (bounded, one line
@@ -412,6 +414,18 @@ if (command === '--help' || command === '-h') {
     console.error(process.argv[3] === 'official'
       ? 'Official Feishu command failed. Query local status before retrying.'
       : 'Feishu command failed. Check local Host status and try again.');
+    process.exitCode = 1;
+  }
+} else if (command === 'discord') {
+  try {
+    const result = await runDiscordCommand(resolveHostDataDir(), process.argv.slice(3));
+    if (result !== null) console.log(JSON.stringify(result, null, 2));
+    if (result?.saveErrorStatus || result?.status?.kind === 'error' ||
+      (process.argv[3] === 'connect' && result?.status?.kind !== 'connected')) process.exitCode = 1;
+  } catch {
+    console.error(process.argv[3] === 'official'
+      ? 'Official Discord command failed. Use an interactive terminal for connect and run discord official list to check status.'
+      : 'Discord command failed. Verify the command and check the local Host status.');
     process.exitCode = 1;
   }
 } else if (command === 'login') {
@@ -1335,6 +1349,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         },
       }),
       orca: ownerOrca,
+      readSessionForRun,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       // Coexistence plan A: reading a login state writes nothing the desktop shares (agent/runtime.ts).
@@ -1446,6 +1461,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
     const officialIdentity = currentDeviceId;
     const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
+    // Official hook URLs are cached for this owner runtime. Restart Host to pick up a manifest update.
+    let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
+    const readOfficialEndpoints = () => officialEndpoints ??=
+      readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
@@ -1465,8 +1484,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       publish: event => eventHub.publish(event),
       ...(telegramStorage && officialIdentity && { official: {
         isCurrent: officialCurrent,
-        getTelegramUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').telegramHookWsUrl ?? '',
-        getFeishuUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').feishuHookWsUrl ?? '',
+        getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
+        getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
+        getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
@@ -1745,7 +1765,7 @@ const hostScheduler = createHostScheduler({
       if (!companion) throwIpcError('PRECONDITION_FAILED', 'Companion runtime is not ready');
       return companion.readEffectiveBotModelChain(config);
     },
-    captureHome: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
+    captureHome: async botId => (await companionAssembly?.runtime()?.captureScheduleHome(botId)) ?? null,
   },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   scriptBroker: createHostSchedulerScriptBroker({
@@ -1759,6 +1779,7 @@ const hostScheduler = createHostScheduler({
       ...options, assertSelectionCurrent,
     }),
   readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
+  prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
@@ -2736,6 +2757,10 @@ const server = createHostServer({ ...serverDeps, service, platformClient: () => 
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Feishu is unavailable');
     return telegram.feishuControl(body);
   },
+  discordControl: (body: Record<string, unknown>) => {
+    if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Discord is unavailable');
+    return telegram.discordControl(body);
+  },
   remoteControl: async (action: string, body: { deviceId?: string; publicKey?: unknown; label?: unknown; fingerprint?: unknown }) => {
     if (!deviceLink) throw new Error('Sign in and start the Host runtime first');
     if (action === 'status') return deviceLink.state();
@@ -2967,6 +2992,7 @@ function startDeviceLink(): void {
     return known;
   };
   const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
+  const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
     try {
       return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
@@ -2982,6 +3008,12 @@ function startDeviceLink(): void {
   };
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
+    projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
+    deleteCompanion(...args) {
+      const active = companionAssembly?.runtime();
+      if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      return active.deleteHere(...args);
+    },
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -3007,7 +3039,7 @@ function startDeviceLink(): void {
       enqueueCompanion: inputQueue.enqueueCompanion, stopCompanion: inputQueue.stopCompanion,
       isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
       hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, rebuildCompanionContext: inputQueue.rebuildCompanionContext,
-      closeRuntime: inputQueue.closeRuntime, wakeSession: inputQueue.wakeSession,
+      closeRuntime: inputQueue.closeRuntime, withTaskInputSuspended: inputQueue.withTaskInputSuspended, wakeSession: inputQueue.wakeSession,
       profileHoldGeneration: inputQueue.profileHoldGeneration, isHeldForDesktop: inputQueue.isHeldForDesktop,
     },
     entry: companionEntry,
@@ -3045,6 +3077,11 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       onProjectAliasesChanged,
+      deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
+      onRetiredTasksChanged: (ids, status) => {
+        for (const sessionId of ids) eventHub.publish({ type: 'session_changed', action: 'update',
+          sessionId, status, patch: { status } });
+      },
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
     }),
@@ -3082,6 +3119,26 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
+    groupEntry: (captureAccess, hasViewer) => createHostGroupEntry({
+      captureAccess,
+      hasViewer,
+      untitledAttachment: () => groupI18n.t('bots.groupChat.files.untitled'),
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
+      profileHeld: inputQueue.isHeldForDesktop,
+      endpoint: chatEndpoint,
+      token: () => currentSessionToken,
+      openSocket: async url => new WebSocket(url, { handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
+        agent: await createHostWebSocketAgent(url.href) }),
+      subscribeAuth: listener => eventHub.subscribe((event: { type?: string }) => {
+        if (event.type === 'auth_changed') listener();
+      }),
+      request(route, signal, method, body, actorId) {
+        const endpoint = chatEndpoint();
+        if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+        return chatRequest(endpoint, route, signal, method, body, actorId);
+      },
+      changed: groupId => eventHub.publish({ type: 'group_resource_changed', groupId }),
+    }),
     companionControl: {
       receiveVersion: () => companionAssembly?.receiveVersion() ?? 0,
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
@@ -3099,13 +3156,14 @@ function startDeviceLink(): void {
       officialStatus: () => telegram?.officialStatus(),
       listAdoptable: () => telegram?.listAdoptable() ?? Promise.resolve({ bots: [] }),
     },
+    discord: () => telegram?.discordRemote() ?? null,
     getOrca: () => orca,
     remoteWorker: request => orca && agentGraph ? createHostRemoteWorker({
       input: inputQueue, modelGroups: hostModelGroups.sessionStart, assertProviderExecutionSupported,
       admitLocalRoute: runtimeSelection.admitLocalRoute,
       publish: event => eventHub.publish(event),
     }, request) : null,
-    remoteWorkerDelivery: (id, clientIds) => inputQueue.remoteWorkerDelivery(id, clientIds),
+    inputDelivery: inputQueue.inputDelivery,
     piSubagent: piSubagentControl,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,

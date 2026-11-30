@@ -5,6 +5,8 @@ import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandl
 
 export type DbTxName =
   | 'mcpApps.viewState.save'
+  | 'pluginTasks.createPage'
+  | 'pluginTasks.updatePage'
   | 'usage.recordModelUsage'
   | 'usage.recordPiUsage'
   | 'chatCache.execute'
@@ -1343,6 +1345,8 @@ export interface MediaSpendArgs {
 }
 
 export type DbTxArgsByName = {
+  'pluginTasks.createPage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageRegistration;
+  'pluginTasks.updatePage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageUpdate;
   'mcpApps.viewState.save': { binding: import('../../worker/opHandlers/mcpAppViewState.js').ViewStateBinding; json: string | null; bytes: number };
   'usage.recordMediaSpend': MediaSpendArgs;
   'usage.recordModelUsage': import('../../worker/opHandlers/modelUsageTx.js').ModelUsageWrite;
@@ -1436,6 +1440,8 @@ export type DbTxArgsByName = {
 };
 
 export type DbTxResultByName = {
+  'pluginTasks.createPage': void;
+  'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
   'mcpApps.viewState.save': void;
   'usage.recordModelUsage': void;
   'usage.recordPiUsage': { changed: boolean };

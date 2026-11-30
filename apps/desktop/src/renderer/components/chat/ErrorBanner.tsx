@@ -382,6 +382,12 @@ export function ErrorBanner({
     isLocalAuthSession &&
     ((isCodexOpenAiSource && isCodexSessionExpiredError(error)) ||
       (isClaudeChatgptBridgeModel && isCodexSessionExpiredError(error)));
+  const isDefaultCodexDisconnected =
+    isLocalAuthSession && isCodexOpenAiSource && !isProviderSafetyRefusal &&
+    (authProviderId === null || authProviderId === 'openai') &&
+    /\bcodex not authenticated: user_disconnected\b/.test(error);
+  const canReloginLocalCodex =
+    isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
   const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   // 以共享的 Codex OAuth 状态机为唯一真相源：设置页、横幅或其它入口完成重连时，
   // AUTH_STATE_CHANGED 都会让现存横幅同步恢复 Retry；后续失效 / 登出广播也会撤销恢复态。
@@ -397,7 +403,7 @@ export function ErrorBanner({
     // #10301:共享凭证连不上时也要开着这个 observer —— 下面的「重新登录」入口要经它发起
     // 独立登录,observer 关着时 triggerLogin 会直接返回 cancelled。原有的
     // isOpenAiAuthFailure 路径一个都没多开,只是把这个 reason 也纳进来。
-    enabled: (isOpenAiAuthFailure || isCodexSharedAuthLinkUnavailable) && !independentOpenAiAccount,
+    enabled: (isOpenAiAuthFailure || canReloginLocalCodex) && !independentOpenAiAccount,
     recoveryHint: isOpenAiAuthFailure ? { reason: error } : undefined,
   });
   const openAiConnectionRecoveredSinceError =
@@ -639,6 +645,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexAppServerRetired');
   } else if (isCodexThreadStale) {
     displayError = t('chat.errorBanner.codexThreadStale');
+  } else if (isDefaultCodexDisconnected) {
+    displayError = t('chat.errorBanner.codexTaskLoginDisconnected');
   } else if (isCodexSharedAuthLinkUnavailable) {
     // 保留 Retry:权限补齐(管理员一次 / 开发者模式)后,下一次 reconcile 就能建出链接,
     // 重试是这条文案承诺的动作里唯一能立刻生效的那个。
@@ -878,6 +886,7 @@ export function ErrorBanner({
     isPiImageInputUnsupportedError(error) ||
     isCodexAppServerForceRetired ||
     isCodexThreadStale ||
+    isDefaultCodexDisconnected ||
     isCodexSharedAuthLinkUnavailable ||
     showInvalidEncryptedContentRecovery ||
     isOversizedHistoryError ||
@@ -911,7 +920,8 @@ export function ErrorBanner({
     if (sharedLinkLoginBusy) return;
     setSharedLinkLoginBusy(true);
     try {
-      const outcome = await triggerCodexLogin('local');
+      const mode = isDefaultCodexDisconnected && !openAiAuthState.oauthWritesBlocked ? 'browser' : 'local';
+      const outcome = await triggerCodexLogin(mode);
       if (outcome === 'authenticated') await refreshOpenAiAuth();
       else if (outcome !== 'cancelled') toast.error(t('chatgptAuthRecovery.verificationFailed'));
     } catch {
@@ -1084,7 +1094,7 @@ export function ErrorBanner({
               只给本机任务(isLocalAuthSession):远端会话的凭证在另一台电脑上,控制端的
               「重新登录」写的是控制端自己的 codex-home,修不了被控电脑上那个失败的任务
               (code review P1)—— 那条路上用户该去做的是在出错的那台电脑上重试或重连。 */}
-          {isCodexSharedAuthLinkUnavailable && isLocalAuthSession && (
+          {canReloginLocalCodex && (
             <Button
               size="sm"
               compact

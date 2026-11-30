@@ -637,13 +637,18 @@ describe('materializeCompanion', () => {
     const { api } = cloud([profilePref, { key: readyKey, value: value('daily') },
       { key: unsupportedKey, value: value('other-device') }]);
     const { state } = memoryState();
-    const { host } = fakeLocal({ applyAutomations: vi.fn(async () => ['other-device']) });
+    const { host } = fakeLocal({ applyAutomations: vi.fn(async () => new Map([['other-device', 'agent-location' as const]])) });
     await materializeCompanion({ api, state, host, actor, roomId: async () => ROOM });
     const entry = state.bot('bot_mia');
     expect(entry?.demoted).toBeUndefined();
     expect(entry?.prefs[readyKey]).toMatchObject({ local: true });
     expect(entry?.prefs[unsupportedKey]?.local).not.toBe(true);
     expect(entry?.restoreBlockedKeys).toEqual([unsupportedKey]);
+    expect(entry?.automationRestoreIssues).toEqual({ [unsupportedKey]: 'agent-location' });
+    const updated = fakeLocal({ applyAutomations: vi.fn(async () => new Map()) });
+    await materializeCompanion({ api, state, host: updated.host, actor, roomId: async () => ROOM });
+    expect(state.bot('bot_mia')?.automationRestoreIssues).toBeUndefined();
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toBeUndefined();
   });
 
   describe('capability setup', () => {

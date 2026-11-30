@@ -72,6 +72,7 @@ function makeFilter(overrides: Partial<UseSidebarFilterReturn> = {}): UseSidebar
     lastActivity: 'all',
     groupBy: 'project',
     groupDialogue: true,
+    groupPlugin: false,
     groupDevice: true,
     sortBy: 'priority',
     projectOrder: 'activity',
@@ -185,6 +186,21 @@ describe('sidebar display settings menu', () => {
     expect(screen.getAllByRole('menu')).toHaveLength(2);
   });
 
+  it('toggles the plugin-page grouping in the group submenu while leaving the other checks in place', async () => {
+    const setGroupPlugin = vi.fn();
+    const filter = makeFilter({ groupAutomation: true, groupPlugin: true, setGroupPlugin });
+    const { rerender } = render(<Preview filter={filter} remote={false} />);
+    const submenu = await openSubmenu(/^分组/);
+    const plugin = within(submenu).getByRole('menuitemcheckbox', { name: '插件' });
+    expect(plugin.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(plugin);
+    expect(setGroupPlugin).toHaveBeenCalledWith(false);
+    rerender(<Preview filter={{ ...filter, groupPlugin: false }} remote={false} />);
+    expect(within(submenu).getAllByRole('menuitemcheckbox').map(row => [
+      row.querySelector('span.truncate')?.textContent, row.getAttribute('aria-checked'),
+    ])).toEqual([['项目', 'true'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
+  });
+
   // Harnesses are no longer a fixed list of three: plugins add their own, and several can be chosen.
   it('lists plugin harnesses beside the built-in ones and keeps hiding apart from filtering', async () => {
     const filter = makeFilter({ status: 'archived', vendor: ['pi'], hideAutomations: true });
@@ -275,7 +291,7 @@ describe('sidebar display settings menu', () => {
     render(<Preview filter={filter} remote={false} />);
     expect(within(screen.getByRole('menuitem', { name: /^分组/ })).getByLabelText('对话')).not.toBeNull();
     const group = await openSubmenu(/^分组/);
-    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化']);
+    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
     // Project order only means something while tasks are grouped by project.
     const sort = await openSubmenu(/^排序/);

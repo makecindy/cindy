@@ -3530,10 +3530,13 @@ export class GhostManager {
     enabled: boolean,
     expectedInstalledApproval?: string,
     assertCurrent?: () => void,
+    afterDisabled?: () => Promise<void>,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
-    return this.runExclusiveMutation(() => {
+    return this.runExclusiveMutation(async () => {
       assertCurrent?.();
-      return this.setEnabledUnlocked(id, enabled, expectedInstalledApproval);
+      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval);
+      if (!enabled && 'ok' in result) await afterDisabled?.();
+      return result;
     });
   }
 

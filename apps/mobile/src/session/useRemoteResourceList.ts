@@ -8,6 +8,8 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useRevokedDevices, revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
+import { botGroupViewTopic } from '@cindy/device-link';
+import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import {
   cacheRemoteResourceItems, peekRemoteResourceSnapshot, readRemoteResourceSnapshot,
   remoteResourceCacheRevision, subscribeRemoteResourceCache,
@@ -42,6 +44,7 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
     /** null means a relay-wide failure; otherwise errors belong to individual devices. */
     deviceErrors: Record<string, string> | null;
   }>(() => ({ binding, items: localItems(), replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), loading: true, refreshing: false, error: null, deviceErrors: {} }));
+  const deviceErrorsRef = useRef<Record<string, string> | null>({});
   const generation = useRef(0);
   const active = useRef(false);
   const focusController = useRef(new AbortController());
@@ -65,6 +68,7 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
   void presenceVersion;
   useEffect(() => {
     generation.current += 1;
+    deviceErrorsRef.current = {};
     let cancelled = false;
     const cached = localItems();
     setState({ binding, items: cached, replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), loading: true, refreshing: false, error: null, deviceErrors: {} });
@@ -93,6 +97,7 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
   useEffect(() => {
     if (!enabled || hydrated !== binding || state.settled || (status !== 'stopped' && status !== 'connecting')) return;
     const timer = setTimeout(() => {
+      deviceErrorsRef.current = null;
       setState((old) => old.binding === binding && !old.settled ? {
         ...old, settled: true, loading: false, refreshing: false, error: t('devices.resources.hostOffline'), deviceErrors: null,
       } : old);
@@ -120,9 +125,11 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
     const targetIds = new Set(targets.map(host => host.deviceId));
     const untouchedErrors = (errors: Record<string, string> | null) => retryOnly && errors
       ? Object.fromEntries(Object.entries(errors).filter(([id]) => targetIds.has(id) && !selectedIds.has(id))) : {};
+    const preservedErrors = untouchedErrors(deviceErrorsRef.current);
+    deviceErrorsRef.current = preservedErrors;
     failedHosts.current.clear();
     setState((old) => {
-      const deviceErrors = untouchedErrors(old.deviceErrors);
+      const deviceErrors = preservedErrors;
       return { ...old, loading: true, refreshing: run.reasons.includes('visible'),
         error: Object.values(deviceErrors).slice(0, 2).join('\n') || null, deviceErrors };
     });
@@ -161,9 +168,10 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
     };
     await Promise.all([worker(), worker()]);
     if (!current()) return;
+    const deviceErrors = { ...preservedErrors,
+      ...Object.fromEntries(failures.map(({ deviceId, error }) => [deviceId, formatRemoteError(error)])) };
+    deviceErrorsRef.current = targets.length ? deviceErrors : null;
     setState((old) => {
-      const deviceErrors = { ...untouchedErrors(old.deviceErrors),
-        ...Object.fromEntries(failures.map(({ deviceId, error }) => [deviceId, formatRemoteError(error)])) };
       return { ...old, binding,
         items: mergeRemoteCollectionHostShards(old.items, [], new Set(), targets),
         replies: Object.fromEntries(Object.entries(old.replies).filter(([id]) => targetIds.has(id))),
@@ -173,7 +181,9 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
       };
     });
     if (!failures.length) {
-      validatedRead.current = readKey; validatedChanges.current = changeAtStart; validatedAt.current = Date.now(); validatedSubscription.current = subscriptionAtStart === subscriptionStamp() ? subscriptionAtStart : null;
+      if (!Object.keys(deviceErrors).length) {
+        validatedRead.current = readKey; validatedChanges.current = changeAtStart; validatedAt.current = Date.now(); validatedSubscription.current = subscriptionAtStart === subscriptionStamp() ? subscriptionAtStart : null;
+      }
       recovery.current?.succeeded();
     }
     else failures.forEach(({ error }) => recovery.current?.failed(error));
@@ -222,6 +232,23 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
     }));
     return () => { stop(); foreground.remove(); cleanups.forEach((cleanup) => cleanup()); };
   }, [collectionId, enabled, readKey, refresh, requestRefresh, status, subscribe, targets, unsubscribe]));
+  // A roster refresh or disk hydration does not change which page the user is viewing.
+  useFocusEffect(useCallback(() => {
+    if (!enabled || status !== 'online' || collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) return;
+    let releaseViews: Array<() => void> = [];
+    const sync = () => {
+      if (AppState.currentState === 'active') {
+        if (!releaseViews.length) releaseViews = targets.map(target => startFocusedTopicSubscription({
+          deviceId: target.deviceId, owner: 'bot-groups-list-view', topic: botGroupViewTopic(),
+          subscribe, unsubscribe,
+        }));
+      } else stop();
+    };
+    const stop = () => { releaseViews.forEach(release => release()); releaseViews = []; };
+    sync();
+    const foreground = AppState.addEventListener('change', sync);
+    return () => { foreground.remove(); stop(); };
+  }, [collectionId, enabled, status, subscribe, targets, unsubscribe]));
   const ownState = state.binding === binding;
   const visibleItems = useMemo(() => revoked.size ? state.items.filter(row => !revoked.has(row.host.deviceId)) : state.items, [state.items, revoked]);
   const isOnline = useCallback((host: RemoteResourceHostTarget) => ownState && isRemoteResourceHostOnline(

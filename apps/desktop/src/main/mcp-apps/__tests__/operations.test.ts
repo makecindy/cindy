@@ -8,6 +8,7 @@ function fixture() {
     policy: { connectDomains: ['https://private-app.example.invalid'] } };
   const api = {
     open: vi.fn<McpAppsHost['open']>(async () => document),
+    openResource: vi.fn<McpAppsHost['openResource']>(async () => document),
     dispatch: vi.fn(),
     poll: vi.fn(async () => []),
     context: vi.fn(),
@@ -58,6 +59,30 @@ describe('task-bound MCP App operations', () => {
     await handleMcpAppOperation(f.host, 'device:phone', 'task', { op: 'cancel-open', openId: 'attempt' });
     expect(f.api.cancelOpen).toHaveBeenCalledWith('device:phone', 'task', 'attempt');
   });
+  // User decision (2026-11-27): clicking a page Session opens the provider's declaration.
+  // Unit entrypoint: a session-only request succeeds, but cannot supply a resource override.
+  it('opens the primary page by Session identity and rejects caller-selected metadata', async () => {
+    const f = fixture();
+    const binding = { id: 'provider:editor', title: 'Editor', serverId: 'provider',
+      serverRevision: 'rev', resourceUri: 'ui://provider/editor', readyWhen: 'document-load' as const, assertCurrent() {} };
+    const document = { ...f.document, readyWhen: binding.readyWhen };
+    f.api.openResource.mockResolvedValue(document);
+    const resolve = vi.fn(async () => binding);
+    const input = { op: 'open-session', context: { theme: 'dark' } };
+    await expect(handleMcpAppOperation(f.host, 'renderer:1', 'task', input, f.local, resolve))
+      .resolves.toEqual({ viewId: 'view', transport: 'sandbox', prefersBorder: true, readyWhen: 'document-load' });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('task');
+    expect(f.local.supply).toHaveBeenCalledWith(document, 'renderer:1', { theme: 'dark' });
+    await expect(handleMcpAppOperation(f.host, 'device:phone', 'task', input, undefined, resolve))
+      .resolves.toEqual(document);
+    expect(f.api.openResource).toHaveBeenCalledTimes(2);
+    expect(f.api.open).not.toHaveBeenCalled();
+    for (const override of [{ source: { instanceId: 'impostor', viewId: 'editor' } }, { readyWhen: 'document-load' }])
+      await expect(handleMcpAppOperation(f.host, 'renderer:1', 'task', { ...input, ...override }, f.local, resolve))
+        .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the complete document on the authenticated device transport for Mobile', async () => {
     const f = fixture();
     expect(await handleMcpAppOperation(f.host, 'device:phone', 'task', {

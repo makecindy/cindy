@@ -2851,7 +2851,7 @@
       "openLogsDirError": "로그 디렉터리를 열지 못했습니다",
       "autoUpdateLabel": "유휴 상태일 때 업데이트 설치",
       "autoUpdateDescription": "업데이트 다운로드가 완료된 뒤, 이 컴퓨터가 10분 동안 조작되지 않았고 실행 중인 작업이 없으면 앱을 자동으로 다시 시작해 설치합니다.",
-      "linuxUpdateDescription": "시스템 .deb 설치에는 시스템 비밀번호가 필요하므로 재시작을 선택할 때 업데이트가 적용됩니다. 사용자 설치는 비밀번호가 필요 없고 유휴 상태일 때 자동으로 설치할 수 있습니다. 다른 설치 방식은 패키지 관리자를 사용하세요.",
+      "linuxUpdateDescription": "시스템 .deb 설치는 업데이트 시 시스템 비밀번호 입력이 필요하므로 재시작을 선택할 때 업데이트가 적용됩니다. 다른 설치 방식은 해당 패키지 관리자를 통해 업데이트하세요.",
       "autoUpdateEnabledToast": "유휴 상태 자동 업데이트 설치가 켜졌습니다",
       "autoUpdateDisabledToast": "유휴 상태 자동 업데이트 설치가 꺼졌습니다",
       "autoUpdateSaveFailed": "자동 업데이트 설정을 저장하지 못했습니다",
@@ -4902,7 +4902,7 @@
       "clearAria": "IM 봇 연동 해제",
       "clearConfirm": {
         "title": "IM 봇 연동을 해제하시겠습니까?",
-        "description": "연동을 해제하면 WebSocket 연결이 끊기고, 로컬에 저장된 App ID / App Secret / 소유자 openId가 삭제됩니다. 다시 사용하려면 재생성하거나 자격 증명을 다시 입력해야 합니다.",
+        "description": "연결을 해제하면 봇 연결이 끊기고 이 기기에 저장된 인증 정보와 소유자 연결이 삭제됩니다. QR 코드나 링크로 다시 인증할 수 있습니다.",
         "confirm": "연동 해제",
         "cancel": "취소"
       },
@@ -4917,7 +4917,19 @@
         "hint": "연동된 Feishu 또는 Lark 봇을 통해 DM을 보냅니다. 창이 비활성 상태일 때만 전송됩니다.",
         "disabledHint": "먼저 봇을 설정한 뒤 봇에게 DM을 한 번 보내 연동을 완료하세요."
       },
-      "bind": "연동"
+      "bind": "연동",
+      "qr": {
+        "description": "Feishu 또는 Lark로 QR 코드를 스캔하거나 인증 링크를 여세요. 승인하면 봇이 자동으로 연결됩니다.",
+        "qrAlt": "Feishu / Lark 인증 QR 코드",
+        "expiresIn": "QR 코드가 {{seconds}}초 후 만료됩니다",
+        "openLink": "인증 링크 열기",
+        "cancel": "인증 취소",
+        "begin": "인증 시작",
+        "retry": "다시 인증",
+        "connecting": "봇에 연결 중…",
+        "cardActionHint": "QR 코드로 만든 봇은 메시지 이벤트만 구독합니다. 카드 버튼을 쓰려면 오픈 플랫폼에서 카드 액션 이벤트를 추가하세요.",
+        "cardActionHintAction": "오픈 플랫폼 열기 ↗"
+      }
     },
     "wechatBot": {
       "title": "개인 WeChat",
@@ -9730,6 +9742,8 @@
         "settingsPageUnavailable": "{{device}}의 Cindy에서 이 플러그인의 설정 페이지를 열어 주세요. 대상 컴퓨터의 현재 버전은 원격 표시를 지원하지 않습니다.",
         "offlineNotice": "{{device}}이(가) 오프라인입니다. 연결이 복구되면 관리를 계속할 수 있습니다.",
         "publishOnTarget": "{{device}}의 Cindy에서 플러그인을 게시하거나, 해당 컴퓨터의 Cindy를 업데이트한 후 원격으로 게시하세요.",
+        "updateRequired": "{{device}}에서 Cindy를 업데이트한 후 플러그인 목록을 읽어 주세요.",
+        "fileInstallUnavailable": "{{device}}에서는 지금 파일로 플러그인을 설치할 수 없습니다. 설치된 플러그인의 활성화 및 승인 상태는 유지됩니다. 브라우저가 필요한 플러그인은 일시적으로 실행할 수 없습니다.",
         "managingTarget": "관리 대상: {{device}}",
         "managingDescription": "변경 사항은 이 컴퓨터에 저장됩니다.",
         "viewingTarget": "{{device}}에 설치된 플러그인",
@@ -13285,6 +13299,14 @@
       "projectUnavailableItem": "“{{device}}”(으)로 옮기기 · 프로젝트 기능 제한",
       "projectUnavailableMeta": "프로젝트 기능 제한",
       "projectUnavailableNote": "채팅 기록은 계속 동기화됩니다. “{{device}}”에서는 프로젝트 규칙과 자동화가 적용되지 않습니다.",
+      "projectDesktopNotificationUnavailable": "프로젝트 자동화는 평소대로 실행됩니다. 클라우드에서는 데스크톱 알림을 보내지 않습니다. 데스크톱으로 돌아가면 기존 알림 설정이 다시 적용됩니다.",
+      "projectSchedules": {
+        "title": "프로젝트 자동화",
+        "skipped": "이 기기에서 사용할 수 없는 일정({{count}}개)",
+        "configuration": "설정을 읽을 수 없거나 이 기기에서 지원하지 않는 기능이 포함되어 있습니다.",
+        "empty": "이 기기에서 사용할 수 있는 프로젝트 일정이 없습니다.",
+        "more": "처음 20개의 일정만 표시합니다."
+      },
       "targetOutdatedItem": "“{{device}}”(으)로 옮기기 · 이전 버전의 Cindy",
       "targetOutdatedMeta": "이전 버전의 Cindy",
       "olderTargetNote": "채팅 기록은 계속 동기화됩니다. “{{device}}”에서 Cindy를 업데이트하면 프로젝트 규칙과 자동화가 적용됩니다.",
@@ -13544,7 +13566,8 @@
           "label": "연결 방법",
           "existing": "Cindy에 설정된 봇 사용",
           "manual": "새 인증 정보 입력",
-          "moveNote": "이 봇은 설정 → IM 봇에서 옮겨지며 그곳은 비게 됩니다. 기존 개인 채팅과 그룹 채팅은 {{name}}이(가) 이어서 답합니다."
+          "moveNote": "이 봇은 설정 → IM 봇에서 옮겨지며 그곳은 비게 됩니다. 기존 개인 채팅과 그룹 채팅은 {{name}}이(가) 이어서 답합니다.",
+          "manualFeishu": "QR 코드로 새 봇 만들기"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles 서버",
@@ -13603,7 +13626,11 @@
         "resetReadAloud": "읽어주기 설정 초기화",
         "title": "실시간 음성",
         "add": "실시간 음성 모델 추가",
-        "off": "음성 합성 사용"
+        "off": "음성 합성 사용",
+        "proTitle": "실시간 음성 Pro",
+        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 표준 등급보다 단가가 높고 실제 사용량에 따라 요금이 부과됩니다.",
+        "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
+        "manageByok": "자체 API 키"
       },
       "openConversation": "대화 열기",
       "inCallWith": "{{name}}와(과) 통화 중",
@@ -13667,6 +13694,7 @@
       "catalogError": "음성 설정을 불러오거나 저장하지 못했습니다. 다시 시도하세요.",
       "start": "대화 시작",
       "resume": "계속",
+      "reconnect": "다시 연결",
       "retrySend": "다시 연결하고 보내기",
       "mute": "음소거",
       "interrupt": "읽기 중지",
@@ -13678,11 +13706,12 @@
         "questionElsewhere": "작업에 답변을 기다리는 질문이 있습니다 · 통화 계속 중",
         "idle": "준비되면 시작하세요",
         "connecting": "음성 인식에 연결 중…",
+        "reconnecting": "연결이 끊어졌습니다 · 자동 재연결 중({{attempt}}/{{maxAttempts}})…",
         "listening": "듣는 중",
         "thinking": "생각 중…",
         "speaking": "읽는 중…",
         "paused": "일시 중지 · 마이크 꺼짐",
-        "error": "일시 중지 · 마이크 꺼짐",
+        "error": "음성 연결이 끊어졌습니다 · 마이크 꺼짐",
         "question": "선택 대기 중 · 옵션 번호나 이름을 말하세요",
         "confirmation": "확인 대기 · 마이크 꺼짐",
         "preparing": "음성 준비 중…",
@@ -16253,6 +16282,7 @@
     "imageMissing": {
       "title": "이미지가 손실되었습니다",
       "unavailable": "이미지를 표시할 수 없습니다",
+      "remote": "이 이미지는 다른 기기에 있어 여기에서 표시할 수 없습니다",
       "loading": "이미지 불러오는 중…"
     },
     "newMessageIndicator": {
@@ -16364,6 +16394,7 @@
       "credentialSwitchBusy": "다른 Codex 작업이 실행 중이어서 이 세션에서 선택한 제공자로 아직 전환할 수 없습니다(공유 Codex 프로세스 재시작 필요). 다른 작업이 끝난 후 ‘다시 시도’를 눌러 주세요.",
       "accountBoundaryPending": "Cindy가 계정 상태를 전환하는 중이라 아직 이 작업을 시작할 수 없습니다. 잠시 후 ‘다시 시도’를 눌러 주세요. 계속 표시되면 Cindy를 다시 시작해 주세요.",
       "codexThreadStale": "Codex 인증 모드가 변경되었습니다. 이 세션은 계속할 수 없습니다. 새 세션을 시작하세요.",
+      "codexTaskLoginDisconnected": "이 작업에 사용하는 Codex 연결이 해제되었습니다. ChatGPT에 다시 로그인한 후 재시도하세요.",
       "codexSharedAuthLinkUnavailable": "이 컴퓨터에서 Codex에 로그인되어 있지만 이 세션은 해당 로그인을 사용할 수 없습니다. 그 로그인으로 가는 링크를 만들 수 없기 때문입니다(Windows 표준 계정에서는 보통 만들 수 없습니다). 이 컴퓨터의 {{appName}}이 링크를 만들 수 있는 권한이 있는지 확인해 주세요(Windows에서는 관리자 권한으로 한 번 실행하거나 개발자 모드를 켜면 됩니다). 이후 ‘다시 시도’를 눌러 주세요. ‘ChatGPT 다시 로그인’을 눌러 Cindy가 이 세션을 위해 자체 로그인을 사용하도록 할 수도 있습니다.",
       "codexResumeNotReady": "Codex에서 현재 이 작업을 재개할 수 없습니다. 잠시 후 다시 시도해 주세요.",
       "claudeGatewayOpusPlanMismatch": "이 Opus 요청은 Claude.ai 구독이 아니라 XD Gateway를 통해 전송되었고, 해당 게이트웨이 경로에서 모델을 거부했습니다. Claude.ai 구독으로 전환해 다시 시도하거나 다른 모델을 선택하세요.",
@@ -16641,7 +16672,7 @@
       "fetching": "원격에서 파일을 가져오는 중…",
       "fetchFailed": "원격에서 파일을 가져오지 못했습니다",
       "notFound": "원격에 파일이 없습니다",
-      "outsideWorkdir": "이 파일은 세션 작업 디렉터리 외부에 있어 원격 세션에서는 아직 접근할 수 없습니다",
+      "outsideWorkdir": "이 파일은 세션 작업 디렉터리 외부에 있어 원격 세션에서는 아직 접근할 수 없습니다. 세션 작업 디렉터리에 사본을 두면 열 수 있습니다",
       "staleCopy": "원격 연결을 사용할 수 없어 로컬 캐시 복사본을 표시합니다(최신이 아닐 수 있습니다)",
       "staleBadge": "캐시 복사본",
       "downloadToLocal": "이 컴퓨터로 다운로드",
@@ -18911,6 +18942,7 @@
     "ultra": "극한"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "선택한 원격 컴퓨터의 Pi 세션이 이번 실행 중에 이 오류를 보고했습니다. 해당 컴퓨터에서 Pi 로그와 모델 연결을 확인하세요.",
     "billingWait": "크레딧 또는 구독 복구를 기다리는 중입니다. 복구 후 이 연결로 메시지를 보내면 예약 작업이 재개됩니다.",
     "prTrigger": {
       "fallback": "GitHub App 알림을 받을 수 없어도 정기 확인은 계속됩니다.",
@@ -21089,8 +21121,8 @@
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
-      "remotePiSelectionInvalid": "원격 컴퓨터에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용 가능한 버전으로 복원하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
-      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용 가능한 버전으로 복원하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
+      "remotePiSelectionInvalid": "원격 컴퓨터에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
       "scheduleRemoteAgentLocationUnsupported": "이 기기에서는 예약된 작업의 Agent를 다른 기기에서 실행할 수 없습니다.",
       "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",
@@ -21101,6 +21133,8 @@
       "openFileFailed": "시스템에서 파일을 열 수 없습니다",
       "emptyResponse": "모델이 내용을 반환하지 않았습니다. 다시 시도해 주세요. 컨텍스트가 길면 모델을 바꿔 보세요.",
       "turnFailed": "작업 실행에 실패했습니다(모델이 오류 상세 정보를 반환하지 않았습니다). 다시 시도해 주세요.",
+      "sessionInterrupted": "이번 턴이 끝나기 전에 세션이 예기치 않게 중단되었습니다. 완료 여부를 확인할 수 없으니 지금까지 한 내용을 확인하세요.",
+      "sessionClosedMidTurn": "이번 턴이 끝나기 전에 세션이 종료되었습니다. 완료 여부를 확인할 수 없으니 지금까지 한 내용을 확인하세요.",
       "sendFailed": "전송 실패: {{message}}",
       "steerNoActiveTurn": "현재 실행 중인 작업이 없어 끼어들어 보낼 수 없습니다",
       "steerRequiresRestart": "끼어들기 기능은 데스크톱을 재시작해야 적용됩니다. 이 메시지는 지워지지 않았습니다",
@@ -21130,7 +21164,8 @@
       "toolUseLoopDetectedWithCount": "모델이 잘못된 도구 호출을 반복하여 무한 루프를 방지하기 위해 {{count}}회 실패 후 이번 턴을 중지했습니다. 새 메시지를 보내 계속할 수 있습니다.",
       "toolUseLoopDetectedConsecutiveWithCount": "모델이 동일한 도구 호출을 {{count}}회 반복하여 무한 루프를 막기 위해 이번 턴을 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
       "toolUseLoopDetectedPingPongWithCount": "모델이 여러 도구 호출 사이를 오가며 반복하여 이번 턴에서 {{count}}회의 호출을 감지한 뒤 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
-      "toolUseLoopDetectedRotationWithCount": "모델이 여러 도구 호출을 계속 순환하여 이번 턴에서 {{count}}회의 호출을 감지한 뒤 중단했습니다. 새 메시지를 보내 계속할 수 있습니다."
+      "toolUseLoopDetectedRotationWithCount": "모델이 여러 도구 호출을 계속 순환하여 이번 턴에서 {{count}}회의 호출을 감지한 뒤 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
+      "credentialSaveFailed": "봇 자격 증명을 저장하지 못했습니다. 다시 시도하세요."
     },
     "validation": {
       "feishuFieldsRequired": "App ID와 App Secret 둘 다 입력해야 합니다",
@@ -21219,6 +21254,10 @@
       "customRolePredefinedError": "사용자 지정 역할 이름에는 기본 역할 이름을 사용할 수 없습니다",
       "agentLabel": "Agent",
       "permissionLabel": "권한 모드",
+      "permissionRestoreDefault": "기본 권한으로 되돌리기({{mode}})",
+      "permissionFollowingDefault": "기본 권한 따르기({{mode}})",
+      "permissionRestoreFailed": "Worker 권한을 기본값으로 되돌리지 못했습니다. Worker 양식을 다시 열고 다시 시도하세요",
+      "permissionRestoreWindowUnavailable": "Worker 권한을 기본값으로 되돌리지 못했습니다. 작업이 있는 컴퓨터에서 Cindy 기본 창을 열고 다시 시도하세요",
       "noAvailableModels": "사용 가능한 {{agent}} 모델이 없습니다. 설정에서 제공자 연결과 자격 증명을 확인하세요.",
       "savedModelUnavailable": "이전에 선택한 모델 또는 연결 소스를 사용할 수 없습니다.",
       "pluginEngineNoWorktree": "플러그인 엔진 Worker는 worktree를 사용할 수 없습니다. worktree 옵션을 끄고 Worker를 만드세요.",
@@ -23191,6 +23230,14 @@
     "actionFailed": "플러그인 작업을 완료하지 못했습니다. 다시 시도해 주세요."
   },
   "mcpApps": {
+    "sessionDisabled": "이 작업의 플러그인이 비활성화되어 있습니다.",
+    "sessionUninstalled": "이 작업의 플러그인이 제거되었습니다.",
+    "sessionPluginDetails": "플러그인 관리",
+    "sessionSource": "작업 출처",
+    "sessionSource_all": "모든 작업",
+    "sessionSource_ordinary": "일반 작업",
+    "sessionSource_plugins": "플러그인 작업",
+    "sessionOffline": "이 페이지를 제공하는 컴퓨터가 오프라인입니다.",
     "composerDragFailed": "첨부하지 못했습니다. 다시 드래그하거나 ‘입력창에 추가’를 선택하세요.",
     "composerAttachmentFormat": "이미지, PDF, 일반 텍스트 파일을 각각 최대 64 MiB까지 첨부할 수 있습니다.",
     "composerAttachmentBusy": "잠시 후 첨부 파일을 추가해 주세요.",
@@ -24207,8 +24254,9 @@
       "computers_one": "컴퓨터 {{count}}대",
       "computers_other": "컴퓨터 {{count}}대",
       "hiddenTag": "숨김",
-      "show": "모델 선택에 표시",
-      "routedAccounts": "이 계정들은 스마트 라우팅의 라우트 ‘{{route}}’에서 각각 하나의 소스입니다. 어느 계정을 쓸지와 순서는 그곳에서 정합니다.",
+      "show": "모델을 선택할 때 이 경로 표시",
+      "hiddenHint": "꺼져 있습니다. 모델을 선택할 때 소스가 개별적으로 표시됩니다. 소스와 순서는 유지되며 이미 이 경로를 사용하는 작업은 계속 사용합니다.",
+      "routedAccounts": "스마트 라우팅에서 ‘{{route}}’ 경로를 선택하면 각 계정이 개별 소스가 됩니다. 컴퓨터 그룹이 이 컴퓨터를 선택하면 이 컴퓨터의 계정만 사용합니다.",
       "viewInRouting": "스마트 라우팅에서 보기"
     },
     "sources": {

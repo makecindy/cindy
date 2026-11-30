@@ -3,6 +3,8 @@ import ExpoModulesCore
 
 private let onAudioChunk = "onAudioChunk"
 private let onAudioError = "onAudioError"
+private let onPlaybackLevel = "onPlaybackLevel"
+private let onPlaybackFinished = "onPlaybackFinished"
 
 #if compiler(>=6.2)
 private let bluetoothHfpOption: AVAudioSession.CategoryOptions = .allowBluetoothHFP
@@ -31,6 +33,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var engineStartedAt = 0.0
   private var isCapturing = false
   private var ownsAudioSession = false
+  private var ownedVoiceProcessing = false
   private var previousRecordingHaptics: Bool?
   private var targetSampleRate = 16_000.0
   private var interruptionObserver: NSObjectProtocol?
@@ -57,7 +60,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   public func definition() -> ModuleDefinition {
     Name("XdtMobileRealtimeAudio")
 
-    Events(onAudioChunk, onAudioError)
+    Events(onAudioChunk, onAudioError, onPlaybackLevel, onPlaybackFinished)
 
     AsyncFunction("start") { (options: [String: Any]?) in
       return try self.sessionStateQueue.sync { () -> [String: Any] in
@@ -65,18 +68,48 @@ public class XdtMobileRealtimeAudioModule: Module {
         let session = AVAudioSession.sharedInstance()
         // Port types only: names and UIDs can contain personal information.
         return [
+          "backend": "ios-native",
           "inputPortTypes": session.currentRoute.inputs.map { $0.portType.rawValue },
           "inputSampleRate": session.sampleRate,
           "inputChannels": session.inputNumberOfChannels,
           "ioBufferDurationMs": session.ioBufferDuration * 1000,
           "sessionActivatedAt": self.sessionActivatedAt,
-          "engineStartedAt": self.engineStartedAt
+          "engineStartedAt": self.engineStartedAt,
+          "voiceProcessingActive": self.capture.voiceProcessingActive
         ]
       }
     }
 
     AsyncFunction("stop") {
       self.stopCapture()
+    }
+
+    // Additive full-duplex voice-call playback methods (probed by JS for old binaries).
+    AsyncFunction("enqueuePlayback") { (itemId: String, base64Pcm16: String, sampleRate: Double, done: Bool) in
+      return self.sessionStateQueue.sync { () -> Bool in
+        guard self.isCapturing else { return false }
+        let pcmData = Data(base64Encoded: base64Pcm16) ?? Data()
+        return self.capture.enqueuePlaybackItemId(itemId, pcm16: pcmData, sampleRate: sampleRate, done: done)
+      }
+    }
+
+    AsyncFunction("stopPlayback") { () -> [String: Any] in
+      return self.sessionStateQueue.sync { () -> [String: Any] in
+        return self.capture.stopPlayback() as? [String: Any] ?? ["playedMs": 0]
+      }
+    }
+
+    AsyncFunction("setCaptureMuted") { (muted: Bool) in
+      self.sessionStateQueue.sync {
+        self.capture.captureMuted = muted
+      }
+    }
+
+    AsyncFunction("playCue") { (kind: String) in
+      self.sessionStateQueue.sync {
+        guard self.isCapturing else { return }
+        self.capture.playCueKind(kind)
+      }
     }
 
     // Additive: old installed binaries still use stop(). Only audio not already
@@ -142,33 +175,20 @@ public class XdtMobileRealtimeAudioModule: Module {
     if isCapturing {
       return
     }
-    // A prewarm is speculative: the press may never turn into a recording
-    // (drag-out, cancelled tap, permission denied/pending). Schedule the same
-    // keep-alive deactivation as stopCapture() on EVERY exit below — the
-    // cancel above may have removed the only pending cleanup from a previous
-    // window, so returning without rescheduling (including the
-    // permission-denied early return) would leave an activated session ducking
-    // other audio indefinitely; a subsequent start() cancels the timer.
     defer { scheduleDeactivateLocked() }
     let session = AVAudioSession.sharedInstance()
     if session.recordPermission == .denied {
       return
     }
     do {
-      try activateAudioSessionLocked(session)
+      try activateAudioSessionLocked(session, voiceProcessing: false)
       installAudioSessionObservers()
-      // Deliberately do NOT touch the engine here: engine.prepare() with no
-      // attached nodes raises an uncatchable NSException (AVAudioEngineGraph
-      // Initialize: inputNode != nullptr || outputNode != nullptr). Session
-      // activation is the dominant warm-up cost; the engine spins up in start().
     } catch {
       // Best-effort only; start() reports configuration failures.
     }
   }
 
-  // Must run on sessionStateQueue. The work item also executes on
-  // sessionStateQueue, so it can never interleave with a concurrent
-  // start/stop/prewarm (see sessionStateQueue).
+  // Must run on sessionStateQueue.
   private func scheduleDeactivateLocked() {
     cancelScheduledDeactivateLocked()
     let workItem = DispatchWorkItem { [weak self] in
@@ -196,14 +216,19 @@ public class XdtMobileRealtimeAudioModule: Module {
   // not activate, or one whose configuration has since been taken over.
   private func deactivateOwnedSessionLocked() {
     guard ownsAudioSession else { return }
+    let wasVoiceProcessing = ownedVoiceProcessing
     ownsAudioSession = false
+    ownedVoiceProcessing = false
     let session = AVAudioSession.sharedInstance()
     let previousHaptics = previousRecordingHaptics
     previousRecordingHaptics = nil
-    // The recording preference is ours even when playback has taken over the
-    // session category. Restore it on both exit paths without deactivating playback.
     defer {
       if let previousHaptics { try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics) }
+    }
+    if wasVoiceProcessing {
+      guard session.category == .playAndRecord, session.mode == .voiceChat else { return }
+      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+      return
     }
     // iOS may add mixWithOthers implicitly when duckOthers is requested.
     guard sessionMatchesCaptureConfiguration(session) else { return }
@@ -226,20 +251,19 @@ public class XdtMobileRealtimeAudioModule: Module {
     if let sampleRate = numericOption(options, key: "sampleRate"), sampleRate > 0 {
       targetSampleRate = sampleRate
     }
+    let voiceProcessing = (options?["voiceProcessing"] as? Bool) ?? false
+    let playbackSampleRate = numericOption(options, key: "playbackSampleRate") ?? 24_000.0
     captureId = options?["captureId"] as? String ?? ""
     recentChunks.removeAll()
 
     let session = AVAudioSession.sharedInstance()
     if session.recordPermission == .denied {
-      // A pressIn prewarm may already have activated the session; keep the
-      // deactivation scheduled on every failed start so an aborted start never
-      // leaves the session active (and other apps ducked) indefinitely.
       scheduleDeactivateLocked()
       throw Exception(name: "ERR_MIC_PERMISSION_DENIED", description: "Microphone permission is required for realtime voice input.")
     }
 
     do {
-      try activateAudioSessionLocked(session)
+      try activateAudioSessionLocked(session, voiceProcessing: voiceProcessing)
     } catch {
       scheduleDeactivateLocked()
       throw Exception(name: "ERR_AUDIO_SESSION", description: "Failed to configure audio session: \(error.localizedDescription)")
@@ -247,8 +271,15 @@ public class XdtMobileRealtimeAudioModule: Module {
 
     installAudioSessionObservers()
 
+    capture.onPlaybackLevel = { [weak self] itemId, level, playedMs in
+      self?.sendEvent(onPlaybackLevel, ["itemId": itemId, "level": level, "playedMs": playedMs])
+    }
+    capture.onPlaybackFinished = { [weak self] itemId, playedMs in
+      self?.sendEvent(onPlaybackFinished, ["itemId": itemId, "playedMs": playedMs])
+    }
+
     do {
-      _ = try capture.start(withSampleRate: targetSampleRate)
+      _ = try capture.start(withSampleRate: targetSampleRate, voiceProcessing: voiceProcessing, playbackSampleRate: playbackSampleRate)
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
       let timer = DispatchSource.makeTimerSource(queue: sessionStateQueue)
@@ -271,19 +302,33 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  private func activateAudioSessionLocked(_ session: AVAudioSession) throws {
+  private func activateAudioSessionLocked(_ session: AVAudioSession, voiceProcessing: Bool) throws {
     // Reuse only our live, unchanged session. Interruptions and route loss clear
     // ownership; another playback feature's configuration never counts as warm.
-    let matches = sessionMatchesCaptureConfiguration(session)
-    if !ownsAudioSession || !matches {
-      try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)
-      // A preference, not a promise: report the actual period after activation.
-      try? session.setPreferredIOBufferDuration(0.010)
+    let matches: Bool
+    if voiceProcessing {
+      matches = ownsAudioSession && ownedVoiceProcessing
+        && session.category == .playAndRecord && session.mode == .voiceChat
+    } else {
+      matches = ownsAudioSession && !ownedVoiceProcessing
+        && sessionMatchesCaptureConfiguration(session)
+    }
+    if !matches {
+      if voiceProcessing {
+        try session.setCategory(
+          .playAndRecord,
+          mode: .voiceChat,
+          options: [bluetoothHfpOption, .allowBluetoothA2DP, .defaultToSpeaker]
+        )
+        try? session.setPreferredIOBufferDuration(0.020)
+      } else {
+        try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)
+        // A preference, not a promise: report the actual period after activation.
+        try? session.setPreferredIOBufferDuration(0.010)
+      }
       // A playback takeover can be followed by another recording before the
       // keep-alive cleanup. Preserve the first snapshot across that reacquisition.
       let previousHaptics = previousRecordingHaptics ?? session.allowHapticsAndSystemSoundsDuringRecording
-      // Voice prewarm/capture otherwise suppresses ALL UI haptics, including send.
-      // This changes neither category nor activation during capture; never play a start sound.
       try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
       do {
         try session.setActive(true)
@@ -293,6 +338,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       }
       previousRecordingHaptics = previousHaptics
       ownsAudioSession = true
+      ownedVoiceProcessing = voiceProcessing
     }
     sessionActivatedAt = Date().timeIntervalSince1970 * 1000
   }
@@ -324,12 +370,10 @@ public class XdtMobileRealtimeAudioModule: Module {
     capture.stop()
     collectChunksLocked(emit: false)
     isCapturing = false
-    if deactivateImmediately {
-      // System interruptions and teardown must release the session right away —
-      // holding a keep-alive claim on a session the system just reclaimed (or
-      // while the module is being destroyed) serves nobody.
+    if deactivateImmediately || ownedVoiceProcessing {
       cancelScheduledDeactivateLocked()
       deactivateOwnedSessionLocked()
+      removeAudioSessionObservers()
     } else {
       scheduleDeactivateLocked()
     }
