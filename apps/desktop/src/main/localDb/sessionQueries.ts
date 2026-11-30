@@ -138,7 +138,7 @@ export function projectSessionDetail(
 ) {
   const start = settledProductEndedAt === undefined ? row.activeTurnStartedAt : productStartedAt;
   const end = settledProductEndedAt === undefined ? row.lastTurnEndedAt : settledProductEndedAt;
-  const turnElapsedMs = start != null && start > (row.clearedAt ?? 0)
+  const turnElapsedMs = row.status !== 'deleted' && start != null && start > (row.clearedAt ?? 0)
     ? Math.max(0, (end != null && end >= start ? end : Date.now()) - (productStartedAt ?? start))
     : null;
   return { ...projectSessionReadResult(row, resolve), turnElapsedMs };
