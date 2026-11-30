@@ -6413,6 +6413,18 @@
       "options": {
         "sidebar": "Navigateur intégré",
         "external": "Navigateur par défaut du système"
+      },
+      "customSchemes": {
+        "label": "Schémas d’URL personnalisés autorisés",
+        "description": "Les liens d’applications tierces de confiance (comme eudic://, obsidian://, anki://, pab://) s’ouvrent directement sans redemander. Les autres demandent confirmation.",
+        "placeholder": "ex. eudic, obsidian, anki, pab",
+        "inputAriaLabel": "Schéma d’URL personnalisé",
+        "add": "Ajouter",
+        "empty": "Aucun schéma d’URL personnalisé autorisé pour le moment.",
+        "invalidError": "Saisissez un nom de schéma d’URL valide (lettres, chiffres, +, - ou .).",
+        "blockedError": "Ce protocole est bloqué pour des raisons de sécurité et ne peut pas être ajouté.",
+        "saveFailed": "Impossible d’enregistrer les schémas d’URL personnalisés.",
+        "removeAriaLabel": "Supprimer {{scheme}}"
       }
     },
     "streamFade": {
@@ -19147,7 +19159,8 @@
       "openInSidebarFailed": "Impossible d'ouvrir dans le navigateur de la barre latérale",
       "openInCurrentWindow": "Ouvrir dans la fenêtre actuelle",
       "locateProject": "Localiser le projet",
-      "shiftClick": "Maj+clic"
+      "shiftClick": "Maj+clic",
+      "openCustomSchemeFailed": "Impossible d’ouvrir le lien {{scheme}}. Vérifiez que l’application cible est installée."
     },
     "ghostSummon": {
       "directiveLabel": "Directive ajoutée pour le modèle",
@@ -27650,5 +27663,13 @@
         "countPrefix": "Répéter l’action N fois"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "Ouvrir une application externe",
+    "confirmMessage": "Ouvrir le lien « {{scheme}} » dans une application externe ?",
+    "confirmDetail": "URL cible :\n{{url}}\n\nN’ouvrez que les liens provenant de sources fiables.",
+    "cancel": "Annuler",
+    "openOnce": "Ouvrir une fois",
+    "alwaysAllow": "Toujours autoriser {{scheme}}"
   }
 }

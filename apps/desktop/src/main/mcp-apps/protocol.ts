@@ -1,4 +1,5 @@
 import { isCanonicalBase64 } from '@cindy/maker-shared';
+import { CUSTOM_URL_MAX_LENGTH, parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
 import { validateCspDomains } from '@cindy/plugin-protocol';
 import { Buffer } from 'node:buffer';
 import type { ReadResourceResult, Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -101,19 +102,24 @@ export function readAppResource(
 }
 
 export function safeAppLink(value: string): string {
+  if (typeof value !== 'string' || value.length > CUSTOM_URL_MAX_LENGTH) {
+    throw new Error('MCP_APP_INVALID_LINK');
+  }
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     throw new Error('MCP_APP_INVALID_LINK');
   }
-  if (
-    !['https:', 'http:'].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    value.length > 8192
-  ) {
+  if (url.username || url.password) {
     throw new Error('MCP_APP_INVALID_LINK');
   }
-  return url.href;
+  if (url.protocol === 'https:' || url.protocol === 'http:') {
+    return url.href;
+  }
+  const custom = parseCustomExternalUrl(value);
+  if (!custom) {
+    throw new Error('MCP_APP_INVALID_LINK');
+  }
+  return custom.href;
 }

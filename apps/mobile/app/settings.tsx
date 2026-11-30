@@ -51,6 +51,7 @@ import { SETTINGS_CONTENT_MAX_WIDTH, SettingsPaneHeader, SettingsPaneProvider } 
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { isPushSupported } from '@/notifications/pushNotifications';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
+import { useMobileCustomUrlSchemes } from '@/settings/customUrlSchemesPreference';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
@@ -111,6 +112,7 @@ export default function SettingsScreen() {
   const push = useGuardedPush();
   const auth = useAuth();
   const { t } = useTranslation();
+  const { schemes: allowedCustomUrlSchemes } = useMobileCustomUrlSchemes();
   const { locale, effectiveLocale, setLocale, classicalStyle, setClassicalStyle } = useLocale();
   const classical = isClassicalLocale(locale) ? locale : null;
   const languageOption: LanguageOption = classical ? CLASSICAL_OPTION : locale;
@@ -392,6 +394,16 @@ export default function SettingsScreen() {
         </SettingsGroup>
 
         <PromptRecommendationSettings />
+
+        <SettingsGroup footer={t('settings.customUrlSchemes.entryHint')}>
+          <ActionInfoRow
+            accessibilityLabel={t('settings.customUrlSchemes.title')}
+            label={t('settings.customUrlSchemes.title')}
+            value={allowedCustomUrlSchemes.length > 0 ? String(allowedCustomUrlSchemes.length) : ''}
+            onPress={() => push('/settings/custom-url-schemes')}
+            testID="settings.customUrlSchemes.row"
+          />
+        </SettingsGroup>
 
         <SettingsGroup testID="settings.connectionGroup">
           <ActionInfoRow

@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Linking, Platform, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { CUSTOM_URL_MAX_LENGTH, parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
 import { mcpAppFrameUrlAllowed } from '@cindy/maker-shared/mcp-apps';
 import { navigateRemoteSettings, parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { router } from 'expo-router';
+import { openCustomExternalUrlMobile } from './openCustomExternalUrl';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useTheme } from '@/theme';
@@ -32,6 +34,9 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
   const open = useCallback((deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession = false) => {
     const view = new McpAppView(invoke, deviceId, sessionId, clientId, changed,
       () => { views.current.delete(view); changed(); }, async (url, isCurrent) => {
+        if (typeof url !== 'string' || url.length > CUSTOM_URL_MAX_LENGTH) {
+          throw new Error('MCP_APP_INVALID_LINK');
+        }
         if (url.startsWith('cindy://')) {
           const assertCurrent = () => {
             if (!isCurrent?.() || !mounted.current || AppState.currentState === 'background')
@@ -71,10 +76,31 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
           }
           return;
         }
-        const parsed = new URL(url);
-        if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password)
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
           throw new Error('MCP_APP_INVALID_LINK');
-        await Linking.openURL(parsed.href);
+        }
+        if (parsed.username || parsed.password) {
+          throw new Error('MCP_APP_INVALID_LINK');
+        }
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          await Linking.openURL(parsed.href);
+          return;
+        }
+        const custom = parseCustomExternalUrl(url);
+        if (!custom) throw new Error('MCP_APP_INVALID_LINK');
+        const result = await openCustomExternalUrlMobile(custom.href);
+        if (!result.ok) {
+          throw new Error(
+            result.status === 'cancelled'
+              ? 'MCP_APP_LINK_CANCELLED'
+              : result.status === 'blocked'
+                ? 'MCP_APP_INVALID_LINK'
+                : 'MCP_APP_OPEN_LINK_FAILED',
+          );
+        }
       }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession);
     views.current.add(view);
     changed();

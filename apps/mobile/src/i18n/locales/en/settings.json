@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "Sharing & Gift Cards"
+  },
+  "customUrlSchemes": {
+    "title": "Custom URL Schemes",
+    "entryHint": "Manage third-party app links that open without asking again (e.g. eudic://, obsidian://, anki://, pab://).",
+    "addTitle": "Add Scheme",
+    "listTitle": "Allowed Schemes",
+    "description": "Trusted third-party app links (such as eudic://, obsidian://, anki://, pab://) open directly without asking again. Other custom schemes ask before opening.",
+    "placeholder": "e.g. eudic, obsidian, anki, pab",
+    "add": "Add",
+    "remove": "Remove",
+    "removeAriaLabel": "Remove {{scheme}}",
+    "empty": "No custom URL schemes allowed yet.",
+    "invalidError": "Enter a valid URL scheme name (letters, digits, +, -, or .).",
+    "blockedError": "This protocol is blocked for security reasons and cannot be added.",
+    "saveFailed": "Failed to save custom URL schemes.",
+    "confirmTitle": "Open External App",
+    "confirmDetail": "Open {{scheme}} link in an external app?\n\n{{url}}",
+    "cancel": "Cancel",
+    "openOnce": "Open Once",
+    "alwaysAllow": "Always Allow {{scheme}}",
+    "openFailedTitle": "Unable to Open Link",
+    "openFailedDetail": "Could not open {{scheme}} link. Make sure the target app is installed on this device."
   }
 }

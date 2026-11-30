@@ -3453,6 +3453,17 @@ interface ElectronAPI {
   };
   showOpenDirectoryDialog: () => Promise<{ canceled: boolean; path?: string }>;
   openExternal: (url: string) => Promise<{ success: boolean }>;
+  openCustomExternal: (
+    url: string,
+  ) => Promise<{ ok: boolean; status: 'opened' | 'cancelled' | 'blocked' | 'failed'; scheme?: string }>;
+  customUrlSchemes: {
+    get: () => Promise<{ allowedSchemes: string[] }>;
+    add: (
+      scheme: string,
+    ) => Promise<{ ok: boolean; scheme?: string; allowedSchemes: string[]; reason?: 'invalid' | 'blocked' }>;
+    remove: (scheme: string) => Promise<{ allowedSchemes: string[] }>;
+    reset: () => Promise<{ allowedSchemes: string[] }>;
+  };
   openChatGPTApp: () => Promise<{ success: boolean }>;
 
   // 绝对路径或完整本地 file:// URL;URL 形态用于保留 query/hash 页面状态。

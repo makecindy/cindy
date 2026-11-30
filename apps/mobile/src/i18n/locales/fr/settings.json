@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "Partage et cartes cadeaux"
+  },
+  "customUrlSchemes": {
+    "title": "Schémas d’URL personnalisés",
+    "entryHint": "Gérez les liens d’applications tierces qui s’ouvrent sans redemander (ex. eudic://, obsidian://, anki://, pab://).",
+    "addTitle": "Ajouter un schéma",
+    "listTitle": "Schémas autorisés",
+    "description": "Les liens d’applications tierces de confiance (comme eudic://, obsidian://, anki://, pab://) s’ouvrent directement sans redemander. Les autres demandent confirmation.",
+    "placeholder": "ex. eudic, obsidian, anki, pab",
+    "add": "Ajouter",
+    "remove": "Supprimer",
+    "removeAriaLabel": "Supprimer {{scheme}}",
+    "empty": "Aucun schéma d’URL personnalisé autorisé pour le moment.",
+    "invalidError": "Saisissez un nom de schéma d’URL valide (lettres, chiffres, +, - ou .).",
+    "blockedError": "Ce protocole est bloqué pour des raisons de sécurité et ne peut pas être ajouté.",
+    "saveFailed": "Impossible d’enregistrer les schémas d’URL personnalisés.",
+    "confirmTitle": "Ouvrir une application externe",
+    "confirmDetail": "Ouvrir le lien {{scheme}} dans une application externe ?\n\n{{url}}",
+    "cancel": "Annuler",
+    "openOnce": "Ouvrir une fois",
+    "alwaysAllow": "Toujours autoriser {{scheme}}",
+    "openFailedTitle": "Impossible d’ouvrir le lien",
+    "openFailedDetail": "Impossible d’ouvrir le lien {{scheme}}. Vérifiez que l’application cible est installée sur cet appareil."
   }
 }

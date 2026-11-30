@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "分享与礼品卡"
+  },
+  "customUrlSchemes": {
+    "title": "自定义 URL 协议",
+    "entryHint": "管理点击后无需再次确认即可打开的第三方应用协议（如 eudic://、obsidian://、anki://、pab://）。",
+    "addTitle": "添加协议",
+    "listTitle": "已允许的协议",
+    "description": "已信任的第三方应用链接（如 eudic://、obsidian://、anki://、pab://）点击后直接打开，不再重复确认；其余自定义协议首次打开时会先询问。",
+    "placeholder": "如 eudic、obsidian、anki、pab",
+    "add": "添加",
+    "remove": "移除",
+    "removeAriaLabel": "移除 {{scheme}}",
+    "empty": "尚未添加允许的自定义协议。",
+    "invalidError": "请输入合法的协议名（以字母开头，可含字母、数字、+、- 或 .）。",
+    "blockedError": "出于安全原因，该协议已被禁止，无法添加到白名单。",
+    "saveFailed": "保存自定义 URL 协议失败。",
+    "confirmTitle": "打开外部应用",
+    "confirmDetail": "是否使用外部应用打开 {{scheme}} 链接？\n\n{{url}}",
+    "cancel": "取消",
+    "openOnce": "仅打开一次",
+    "alwaysAllow": "始终允许 {{scheme}}",
+    "openFailedTitle": "无法打开链接",
+    "openFailedDetail": "无法打开 {{scheme}} 链接，请确认此设备已安装对应应用。"
   }
 }

@@ -1,3 +1,4 @@
+import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
 import {
   classifyMarkdownHref,
   looksLikeDirectoryPath,
@@ -24,6 +25,7 @@ export type MarkdownLocalKind = 'image' | 'model' | 'text' | 'directory';
 
 export type MarkdownTarget =
   | { kind: 'external'; href: string }
+  | { kind: 'custom-external'; href: string; scheme: string }
   | { kind: 'anchor'; id: string; href: string }
   | { kind: 'audio'; href: string }
   | { kind: 'local-image-url'; href: string }
@@ -250,6 +252,11 @@ export function classifyMarkdownLinkTarget(
     };
   }
   if (HTTP_URL_RE.test(raw)) return { kind: 'external', href: raw };
+
+  const customExternal = parseCustomExternalUrl(raw);
+  if (customExternal) {
+    return { kind: 'custom-external', href: customExternal.href, scheme: customExternal.scheme };
+  }
 
   if (hasUnsupportedScheme(raw)) {
     return { kind: 'plain-text', href: raw, reason: 'unsupported-scheme' };

@@ -75,6 +75,7 @@ import {
   type KnownLocalFileRef,
   type SmartResolveResult,
 } from '@/lib/localPathResolver';
+import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
 import {
   classifyInlineCodeTarget,
   classifyMarkdownLinkTarget,
@@ -248,6 +249,7 @@ const trustedUrlTransform: UrlTransform = (url, key) => {
     isDeepLinkUrl(url) ||
     url.startsWith('file://') ||
     WINDOWS_ABSOLUTE_HREF_RE.test(url) ||
+    (key !== 'src' && parseCustomExternalUrl(url) !== null) ||
     (key === 'src' && url.startsWith('data:'))
   ) {
     return url;
@@ -1212,6 +1214,23 @@ function MarkdownTargetLink({
   }, [href, localFileRefs, allowPrivilegedLinks]);
   const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming);
   const openInlineTarget = async (browserTarget?: 'external') => {
+    if (target.kind === 'custom-external') {
+      try {
+        const res = await window.electronAPI.openCustomExternal(target.href);
+        if (res.status === 'failed') {
+          toast.error(
+            t('chat.markdownRenderer.openCustomSchemeFailed', { scheme: `${target.scheme}://` }),
+          );
+        } else if (res.status === 'blocked') {
+          toast.error(t('chat.markdownRenderer.openLinkFailed'));
+        }
+      } catch {
+        toast.error(
+          t('chat.markdownRenderer.openCustomSchemeFailed', { scheme: `${target.scheme}://` }),
+        );
+      }
+      return;
+    }
     if (target.kind === 'anchor') {
       if (!target.id) return;
       const element = document.getElementById(target.id);

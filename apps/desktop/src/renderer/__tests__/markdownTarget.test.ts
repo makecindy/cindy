@@ -335,6 +335,38 @@ describe('classifyMarkdownLinkTarget', () => {
       kind: 'external',
     });
   });
+
+  // Basis: Issue #12251 third-party custom URL scheme classification in Desktop chat Markdown.
+  // Gap: Custom schemes like eudic://, obsidian://, anki://, pab:// were previously plain-text.
+  // Minimal failing input: `eudic://dict/cut%20back`, `pab://internal.corp/path`, `smb://host/share`.
+  // Tier: unit.
+  it('classifies valid third-party custom URL schemes as custom-external while blocking dangerous schemes', () => {
+    expect(classifyMarkdownLinkTarget('eudic://dict/cut%20back')).toEqual({
+      kind: 'custom-external',
+      href: 'eudic://dict/cut%20back',
+      scheme: 'eudic',
+    });
+    expect(classifyMarkdownLinkTarget('obsidian://open?vault=Notes')).toEqual({
+      kind: 'custom-external',
+      href: 'obsidian://open?vault=Notes',
+      scheme: 'obsidian',
+    });
+    expect(classifyMarkdownLinkTarget('pab://internal.corp.example/app')).toEqual({
+      kind: 'custom-external',
+      href: 'pab://internal.corp.example/app',
+      scheme: 'pab',
+    });
+    expect(classifyMarkdownLinkTarget('smb://fileserver/share')).toEqual({
+      kind: 'plain-text',
+      href: 'smb://fileserver/share',
+      reason: 'unsupported-scheme',
+    });
+    expect(classifyMarkdownLinkTarget('ms-msdt://id/PCWDiagnostic')).toEqual({
+      kind: 'plain-text',
+      href: 'ms-msdt://id/PCWDiagnostic',
+      reason: 'unsupported-scheme',
+    });
+  });
 });
 
 describe('classifyInlineCodeTarget', () => {

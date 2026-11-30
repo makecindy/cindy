@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "Partilha e cartões-oferta"
+  },
+  "customUrlSchemes": {
+    "title": "Esquemas de URL personalizados",
+    "entryHint": "Gira ligações de aplicações de terceiros que abrem sem voltar a perguntar (ex.: eudic://, obsidian://, anki://, pab://).",
+    "addTitle": "Adicionar esquema",
+    "listTitle": "Esquemas permitidos",
+    "description": "Ligações de aplicações de terceiros fidedignas (como eudic://, obsidian://, anki://, pab://) abrem diretamente sem voltar a perguntar. Outros esquemas pedem confirmação.",
+    "placeholder": "ex.: eudic, obsidian, anki, pab",
+    "add": "Adicionar",
+    "remove": "Remover",
+    "removeAriaLabel": "Remover {{scheme}}",
+    "empty": "Ainda não existem esquemas de URL personalizados permitidos.",
+    "invalidError": "Introduza um nome de esquema de URL válido (letras, dígitos, +, - ou .).",
+    "blockedError": "Este protocolo está bloqueado por motivos de segurança e não pode ser adicionado.",
+    "saveFailed": "Falha ao guardar os esquemas de URL personalizados.",
+    "confirmTitle": "Abrir aplicação externa",
+    "confirmDetail": "Abrir a ligação {{scheme}} numa aplicação externa?\n\n{{url}}",
+    "cancel": "Cancelar",
+    "openOnce": "Abrir uma vez",
+    "alwaysAllow": "Permitir sempre {{scheme}}",
+    "openFailedTitle": "Não foi possível abrir a ligação",
+    "openFailedDetail": "Não foi possível abrir a ligação {{scheme}}. Certifique-se de que a aplicação de destino está instalada neste dispositivo."
   }
 }

@@ -5,6 +5,13 @@ import { createCompanyTokenReporting } from './usage/companyTokenReporting.deskt
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import {
+  addAllowedCustomUrlScheme,
+  readCustomUrlSchemesSettings,
+  removeAllowedCustomUrlScheme,
+  resetCustomUrlSchemesSettings,
+} from './custom-url-schemes-settings-store.js';
+import { openCustomExternalUrl } from './custom-url-schemes-opener.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -7575,6 +7582,52 @@ const registerIpcHandlers = () => {
     },
   );
 
+  // Open a validated third-party custom URL scheme (e.g. eudic://, obsidian://,
+  // anki://, pab://) via native user confirmation + allowlist. Hard-blocked
+  // schemes, embedded credentials, and untrusted senders are rejected fail-closed.
+  ipcMain.handle(
+    'shell:open-custom-external',
+    async (event: Electron.IpcMainInvokeEvent, url: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof url !== 'string') {
+        return { ok: false, status: 'blocked' as const };
+      }
+      const parentWindow = !event.sender.isDestroyed() ? BrowserWindow.fromWebContents(event.sender) : null;
+      return openCustomExternalUrl(url, { parentWindow });
+    },
+  );
+
+  ipcMain.handle('settings:custom-url-schemes:get', (event: Electron.IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    return readCustomUrlSchemesSettings();
+  });
+
+  ipcMain.handle(
+    'settings:custom-url-schemes:add',
+    (event: Electron.IpcMainInvokeEvent, scheme: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof scheme !== 'string') {
+        return { ok: false, allowedSchemes: readCustomUrlSchemesSettings().allowedSchemes, reason: 'invalid' as const };
+      }
+      return addAllowedCustomUrlScheme(scheme);
+    },
+  );
+
+  ipcMain.handle(
+    'settings:custom-url-schemes:remove',
+    (event: Electron.IpcMainInvokeEvent, scheme: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof scheme !== 'string') {
+        return readCustomUrlSchemesSettings();
+      }
+      return removeAllowedCustomUrlScheme(scheme);
+    },
+  );
+
+  ipcMain.handle('settings:custom-url-schemes:reset', (event: Electron.IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    return resetCustomUrlSchemesSettings();
+  });
   ipcMain.handle('shell:open-chatgpt-app', async (event): Promise<{ success: boolean }> =>
     handleOpenChatGPTApp(event, {
       assertTrustedSender: (candidate) => {

@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "共有とギフトカード"
+  },
+  "customUrlSchemes": {
+    "title": "カスタム URL スキーム",
+    "entryHint": "確認なしで開けるサードパーティアプリのリンクを管理します（eudic://、obsidian://、anki://、pab:// など）。",
+    "addTitle": "スキームを追加",
+    "listTitle": "許可されたスキーム",
+    "description": "信頼済みのサードパーティアプリリンク（eudic://、obsidian://、anki://、pab:// など）は確認なしで直接開きます。その他のカスタムスキームは初回に確認します。",
+    "placeholder": "例: eudic, obsidian, anki, pab",
+    "add": "追加",
+    "remove": "削除",
+    "removeAriaLabel": "{{scheme}} を削除",
+    "empty": "許可されたカスタム URL スキームはまだありません。",
+    "invalidError": "有効な URL スキーム名を入力してください（英字で始まり、英数字・+・-・. を使用）。",
+    "blockedError": "セキュリティ上の理由により、このプロトコルは追加できません。",
+    "saveFailed": "カスタム URL スキームの保存に失敗しました。",
+    "confirmTitle": "外部アプリを開く",
+    "confirmDetail": "{{scheme}} リンクを外部アプリで開きますか？\n\n{{url}}",
+    "cancel": "キャンセル",
+    "openOnce": "1 回だけ開く",
+    "alwaysAllow": "{{scheme}} を常に許可",
+    "openFailedTitle": "リンクを開けません",
+    "openFailedDetail": "{{scheme}} リンクを開けませんでした。このデバイスに対象アプリがインストールされているか確認してください。"
   }
 }
