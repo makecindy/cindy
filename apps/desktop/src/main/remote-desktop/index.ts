@@ -1306,8 +1306,14 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     }
     if (cursorOverlay === true && (await x11CursorCapture(displayId))) {
       const frame = await nativeCapture.frame(displayId, true, nativeSettings);
-      // A failed helper falls back to the screenshot below, pointer included.
+      // A failed helper falls back to the screenshot below, pointer included,
+      // unless local-only privacy masks or overlays are up.
       if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+    }
+    if (process.platform === 'linux' && (privacyExcluded.length || awayExcluded.length)) {
+      // Never fall back to Chromium's screenshot while X11 privacy masks are active;
+      // the root thumbnail would expose the local blackout masks to the remote viewer.
+      return null;
     }
     if (process.platform === 'linux' && overlayExcluded.length) {
       // The screenshot would contain the local-only overlay: remove it first.
