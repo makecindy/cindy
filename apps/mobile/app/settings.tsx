@@ -84,6 +84,7 @@ import { AppIconSettings, useAppIconChoice } from '@/settings/AppIconSettings';
 import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting } from '@/settings/ReadingAppearanceSettings';
 import { UserBubbleSettings } from '@/settings/UserBubbleSettings';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
+import { useMobileCustomUrlSchemes } from '@/settings/customUrlSchemesPreference';
 import { shouldCheckBundleUpdate } from '@/update/bundleUpdate';
 import { isGooglePlayInstallation } from '@/update/androidInstallSource';
 import {
@@ -157,6 +158,7 @@ export default function SettingsScreen() {
   const push = useGuardedPush();
   const auth = useAuth();
   const { t } = useTranslation();
+  const { schemes: allowedCustomUrlSchemes } = useMobileCustomUrlSchemes();
   const wallpaperLabel = t('settings.appearance.wallpaper.title');
   const wallpaperName = t(`settings.appearance.wallpaper.options.${wallpaper}`);
   const { locale, effectiveLocale, setLocale, classicalStyle, setClassicalStyle } = useLocale();
@@ -919,6 +921,16 @@ export default function SettingsScreen() {
         </SettingsGroup>
 
         <PromptRecommendationSettings />
+
+        <SettingsGroup footer={t('settings.customUrlSchemes.entryHint')}>
+          <ActionInfoRow
+            accessibilityLabel={t('settings.customUrlSchemes.title')}
+            label={t('settings.customUrlSchemes.title')}
+            value={allowedCustomUrlSchemes.length > 0 ? String(allowedCustomUrlSchemes.length) : ''}
+            onPress={() => push('/settings/custom-url-schemes')}
+            testID="settings.customUrlSchemes.row"
+          />
+        </SettingsGroup>
 
         {/* 显示模式:默认跟随系统,手动选择浅色 / 深色即持久化 override(恢复跟随系统 = 清除 override) */}
         <SettingsGroup title={t('settings.appearance.title')}>

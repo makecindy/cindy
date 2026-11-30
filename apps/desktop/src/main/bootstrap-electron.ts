@@ -1,4 +1,11 @@
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
+import {
+  addAllowedCustomUrlScheme,
+  readCustomUrlSchemesSettings,
+  removeAllowedCustomUrlScheme,
+  resetCustomUrlSchemesSettings,
+} from './custom-url-schemes-settings-store.js';
+import { openCustomExternalUrl } from './custom-url-schemes-opener.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
@@ -8256,6 +8263,53 @@ const registerIpcHandlers = () => {
       }
     },
   );
+
+  // Open a validated third-party custom URL scheme (e.g. eudic://, obsidian://,
+  // anki://, pab://) via native user confirmation + allowlist. Hard-blocked
+  // schemes, embedded credentials, and untrusted senders are rejected fail-closed.
+  ipcMain.handle(
+    'shell:open-custom-external',
+    async (event: Electron.IpcMainInvokeEvent, url: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof url !== 'string') {
+        return { ok: false, status: 'blocked' as const };
+      }
+      const parentWindow = !event.sender.isDestroyed() ? BrowserWindow.fromWebContents(event.sender) : null;
+      return openCustomExternalUrl(url, { parentWindow });
+    },
+  );
+
+  ipcMain.handle('settings:custom-url-schemes:get', (event: Electron.IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    return readCustomUrlSchemesSettings();
+  });
+
+  ipcMain.handle(
+    'settings:custom-url-schemes:add',
+    (event: Electron.IpcMainInvokeEvent, scheme: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof scheme !== 'string') {
+        return { ok: false, allowedSchemes: readCustomUrlSchemesSettings().allowedSchemes, reason: 'invalid' as const };
+      }
+      return addAllowedCustomUrlScheme(scheme);
+    },
+  );
+
+  ipcMain.handle(
+    'settings:custom-url-schemes:remove',
+    (event: Electron.IpcMainInvokeEvent, scheme: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof scheme !== 'string') {
+        return readCustomUrlSchemesSettings();
+      }
+      return removeAllowedCustomUrlScheme(scheme);
+    },
+  );
+
+  ipcMain.handle('settings:custom-url-schemes:reset', (event: Electron.IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    return resetCustomUrlSchemesSettings();
+  });
 
   // ChatGPT Desktop 当前注册 `codex:` 协议（macOS bundle id com.openai.codex；
   // Windows 安装包也由系统协议注册表接管）。独立无参 IPC 保持最小权限，不能借此

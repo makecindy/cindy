@@ -1,3 +1,4 @@
+import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import { isCarouselFenceLanguage, splitCarouselSlides } from '@cindy/maker-shared/markdown-carousel';
@@ -1469,6 +1470,7 @@ function findNextInlineToken(
     // label 采用 CommonMark 方括号平衡回扫(支持 `[\[Schedule\] 标题](url)` /
     // `[[WIP] 标题](url)` 等转义或嵌套方括号,并在展示前反转义 `\[` / `\]`)。
     context.nextLink(from),
+    context.search.next('CustomSchemeLink', from, () => matchCustomSchemeLink(input, from, context)),
     // 本地路径链接:[README.md](/abs/path/README.md:17) 这类模型高频输出形态。
     // URL 经 classifyChatPathLinkTarget 判形状(http/session 之外的路径形态才收),
     // 渲染层再经被控端 stat 决定点亮 chip 还是保持纯文本标签。
@@ -1681,6 +1683,29 @@ function matchMarkdownLink(
 // matcher 会从括号里命中 `src/a.ts`,把它切成「字面 `[源码](` + 可点路径 + 字面 ` "实现")`」
 // 三段(PR #1144 review 实捉)。补上 title 支持后整段正常成链,裸路径 matcher 因起点
 // index 更靠后而天然让位。
+function matchCustomSchemeLink(
+  input: string,
+  from: number,
+  context: InlineParseContext,
+): { index: number; end: number; inline: MobileMarkdownInline } | null {
+  if (!input.includes('://')) return null;
+  const re = /\[([^\]]+)\]\(([a-z][a-z0-9+.-]{1,63}:\/\/[^)\s]+)\)/gi;
+  re.lastIndex = from;
+  let match: RegExpExecArray | null;
+  while ((match = context.search.exec(re)) !== null) {
+    if (match.index > 0 && input[match.index - 1] === '!') continue;
+    const candidate = trimUrlPunctuation(match[2]);
+    const parsed = parseCustomExternalUrl(candidate);
+    if (!parsed) continue;
+    return {
+      index: match.index,
+      end: match.index + match[0].length,
+      inline: { type: 'link', text: match[1], url: parsed.href },
+    };
+  }
+  return null;
+}
+
 function matchLocalPathLink(
   input: string,
   from: number,
