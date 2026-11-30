@@ -8607,6 +8607,22 @@ export class AgentInputCoordinator {
     return Boolean(active?.item?.autoResume && !isActiveTurnDispatched(active));
   }
 
+  /**
+   * An auto-resume item has already entered `sendToAgent` and has not yet
+   * reserved a vendor turn. Planned pre-send runtime refreshes / native-session
+   * rebuilds triggered by that send must preserve its auto-resume bookkeeping,
+   * scheduler claim, and pre-vendor rollback recovery.
+   */
+  hasInFlightPreSendAutoResume(sessionId: string): boolean {
+    const active = this.states.get(sessionId)?.activeTurn;
+    return Boolean(
+      active?.item?.autoResume === true &&
+      active.sendStarted &&
+      !isActiveTurnDispatched(active) &&
+      active.vendorTurnGeneration === null,
+    );
+  }
+
   /** Exact owner for a deferred resumable terminal error, before it is decided. */
   getAutoResumeDeferredOwner(sessionId: string): SuppressedTurnErrorOwner | null {
     const active = this.getState(sessionId).activeTurn;
