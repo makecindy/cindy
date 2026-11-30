@@ -59,7 +59,7 @@ export type CompanionCloudFailureCode =
   | 'HOME_OUTDATED'
   /** The companion (one of the copies, for a merge) is paused: resume it first. */
   | 'PAUSED'
-  /** The chosen computer runs a Cindy too old for a V2 teammate (a project): update it first. */
+  /** A legacy source refused to move a V2 companion to a target without project support. */
   | 'TARGET_OUTDATED'
   /** The chosen computer still rejects imported skills above its 64 KiB body limit. */
   | 'SKILL_TARGET_OUTDATED'
@@ -174,7 +174,7 @@ export interface CompanionTransferTarget {
   online: boolean;
   /** The computer asking (only in `CompanionHomeChoices`). */
   isSelf?: boolean;
-  /** Its Cindy cannot run a V2 teammate yet: shown, not selectable, until it is updated. */
+  /** Selectable target where the companion's project rules and automations do not run. */
   outdated?: boolean;
 }
 

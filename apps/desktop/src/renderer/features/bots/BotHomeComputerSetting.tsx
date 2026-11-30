@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Monitor } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { isCloudDeviceId } from '@cindy/device-link';
 
 import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -58,6 +59,10 @@ const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
   HOME_UNRESPONSIVE: 'bots.cloud.switchOffline',
 };
 
+const DESKTOP_TARGET_ERROR_KEYS: Partial<Record<CompanionCloudFailureCode, string>> = {
+  TARGET_OUTDATED: 'bots.cloud.targetOutdated',
+  SKILL_TARGET_OUTDATED: 'bots.cloud.desktopSkillTargetOutdated',
+};
 export interface CompanionHomeBot {
   id: string;
   name: string;
@@ -181,9 +186,12 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
       }
       if (!result.ok) {
         setRepairAvailable(!!result.profileFailure);
+        const targetErrorKey = !isCloudDeviceId(target.deviceId) && Object.hasOwn(DESKTOP_TARGET_ERROR_KEYS, result.code)
+          ? DESKTOP_TARGET_ERROR_KEYS[result.code]
+          : undefined;
         report(result.profileFailure ? t(result.profileFailure.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: result.profileFailure.maxLength })
           // Own keys only: a code relayed from another computer is untrusted text (`constructor`, `__proto__`…).
-          : t(Object.hasOwn(SWITCH_ERROR_KEYS, result.code) ? SWITCH_ERROR_KEYS[result.code] : 'bots.cloud.switchFailed', {
+          : t(targetErrorKey ?? (Object.hasOwn(SWITCH_ERROR_KEYS, result.code) ? SWITCH_ERROR_KEYS[result.code] : 'bots.cloud.switchFailed'), {
             name: bot.name, device, context: result.oversizedSkill ? 'skill' : undefined, ...result.oversizedSkill,
           }),
           result.profileFailure ? { label: t('bots.cloud.repair.action'), onClick: () => setRepairOpen(true) } : conflict.report(result));
@@ -298,14 +306,17 @@ function HomeMenuItems({ bot, state }: { bot: CompanionHomeBot; state: HomeSwitc
     return <><DropdownMenuItem disabled className="whitespace-normal">{t('bots.cloud.noTargets')}</DropdownMenuItem>{hereOff}</>;
   return (
     <>
-      {choices.targets.map((target) => (
-        <DropdownMenuItem key={target.deviceId} onSelect={() => { state.setError(null); state.setPending(target); }}>
-          <span className={target.outdated ? 'min-w-0 whitespace-normal break-words' : 'min-w-0 truncate'}>
-            {target.isSelf ? t('bots.cloud.switchHere')
-              : t(target.outdated ? 'bots.cloud.projectUnavailableItem' : 'bots.cloud.switchTo', { device: state.targetName(target) })}
-          </span>
-        </DropdownMenuItem>
-      ))}
+      {choices.targets.map((target) => {
+        const limitedItem = isCloudDeviceId(target.deviceId) ? 'bots.cloud.projectUnavailableItem' : 'bots.cloud.targetOutdatedItem';
+        return (
+          <DropdownMenuItem key={target.deviceId} onSelect={() => { state.setError(null); state.setPending(target); }}>
+            <span className={target.outdated ? 'min-w-0 whitespace-normal break-words' : 'min-w-0 truncate'}>
+              {target.isSelf ? t('bots.cloud.switchHere')
+                : t(target.outdated ? limitedItem : 'bots.cloud.switchTo', { device: state.targetName(target) })}
+            </span>
+          </DropdownMenuItem>
+        );
+      })}
       {hereOff}
     </>
   );
@@ -322,6 +333,7 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
   const checkingNote = (forced: boolean) => state.busy && !state.homeHere
     ? <p role="status" className="text-base text-[var(--confirm-desc)]">{t(forced ? 'bots.cloud.checkingHomeForced' : 'bots.cloud.checkingHomeWait')}</p>
     : undefined;
+  const limitedNote = isCloudDeviceId(state.pending?.deviceId) ? 'bots.cloud.projectUnavailableNote' : 'bots.cloud.olderTargetNote';
   return (
     <>
     <CompanionProfileRepairDialog botId={bot.id} name={bot.name} open={state.repairOpen} onOpenChange={state.setRepairOpen} />
@@ -372,7 +384,7 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
       description={t('bots.cloud.switchDescription', { name: bot.name, device })}
       content={state.pending?.outdated || checkingNote(false) ? (
         <div className="space-y-2">
-          {state.pending?.outdated ? <p className="text-base text-[var(--confirm-desc)]">{t('bots.cloud.projectUnavailableNote', { device })}</p> : null}
+          {state.pending?.outdated ? <p className="text-base text-[var(--confirm-desc)]">{t(limitedNote, { device })}</p> : null}
           {checkingNote(false)}
         </div>
       ) : undefined}

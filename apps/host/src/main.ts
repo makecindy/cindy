@@ -157,6 +157,7 @@ import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
@@ -269,7 +270,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 
 const command = process.argv[2];
 const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect]|stop]`;
+const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|stop]`;
 
 /**
  * `cindy-host remote …` arguments → the control request. `ssh-key add` reads the public key file here (bounded, one line
@@ -348,6 +349,8 @@ if (command === '--help' || command === '-h') {
         console.log(`legacy plugins missing approval receipts: ${report ? report.count : 'unchecked'}`);
         for (const id of report?.installIds ?? []) console.log(`  ${id}`);
       }
+      if ('pluginChromium' in state && state.pluginChromium)
+        console.log(state.pluginChromium.available ? 'Chromium sandbox: ready' : state.pluginChromium.message);
       if (state.error) console.error(state.error);
       // Row 25 (25b): an install signed in before the login published the projection owner.
       if (state.authenticated && (state.skillProjectionBoundary === 'missing-or-invalid' || state.skillProjectionBoundary === 'other-owner')) {
@@ -402,11 +405,13 @@ if (command === '--help' || command === '-h') {
 } else if (command === 'feishu') {
   try {
     const result = await runFeishuCommand(resolveHostDataDir(), process.argv.slice(3));
-    console.log(JSON.stringify(result, null, 2));
+    if (result !== null) console.log(JSON.stringify(result, null, 2));
     if (result?.status?.kind === 'error') process.exitCode = 1;
   } catch {
     // A transport or platform error can contain the app secret. Keep CLI failure fixed.
-    console.error('Feishu command failed. Check local Host status and try again.');
+    console.error(process.argv[3] === 'official'
+      ? 'Official Feishu command failed. Query local status before retrying.'
+      : 'Feishu command failed. Check local Host status and try again.');
     process.exitCode = 1;
   }
 } else if (command === 'login') {
@@ -454,6 +459,9 @@ const releaseService = () => {
 };
 process.once('exit', releaseService);
 const layout = hostRuntimeLayout();
+const chromiumExecutable = resolveHostChromiumExecutable(layout.packaged, layout.chromiumExecutable);
+const probeChromium = createHostChromiumProbe({ executablePath: chromiumExecutable, release: layout.chromiumInventory });
+let chromiumReadiness: HostChromiumReadiness | undefined;
 
 interface RuntimeState {
   state: 'uninitialized' | 'ready' | 'error' | 'blocked';
@@ -1109,7 +1117,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       input: id => inputQueue.taskActionInput(id),
     },
   });
+  chromiumReadiness = await probeChromium();
   plugins = await createHostPluginRuntime({ profileDir: dataDir, ownerId, manager: pluginManager, credentials,
+    chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
       localAgents: () => agentGraph?.maker.listAvailableAgents() ?? [],
@@ -1456,6 +1466,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(telegramStorage && officialIdentity && { official: {
         isCurrent: officialCurrent,
         getTelegramUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').telegramHookWsUrl ?? '',
+        getFeishuUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').feishuHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
@@ -1965,6 +1976,7 @@ const runtimePluginSettings = profileServices.plugins({
 });
 const serverDeps = {
   runtimePluginSettings,
+  pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
@@ -3091,8 +3103,8 @@ function startDeviceLink(): void {
     mcpApps: pluginGateway ?? undefined,
     remotePlugins: plugins ? {
       runtime: plugins,
-      transfer: layout.chromiumExecutable || !layout.packaged ? {
-        executablePath: layout.chromiumExecutable ?? undefined,
+      transfer: chromiumReadiness?.available && chromiumExecutable ? {
+        executablePath: chromiumExecutable,
         iceServers: () => resolveDesktopIceServers(() => serverApi(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
           baseUrl: endpoint, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: 'no-store', redactErrorDetails: true,

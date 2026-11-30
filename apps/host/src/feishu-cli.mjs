@@ -1,4 +1,5 @@
 import { requestHostFeishu } from './control.mjs';
+import { FEISHU_APP_ID_RE, parseFeishuConnectUrl } from '../../desktop/src/main/hook-control/feishuDeepLink.js';
 
 const MAX_SECRET_BYTES = 512;
 
@@ -19,7 +20,30 @@ async function readSecret(input) {
   return value;
 }
 
-export async function runFeishuCommand(profile, args, input = process.stdin) {
+export async function runFeishuCommand(profile, args, input = process.stdin, output = process.stdout) {
+  if (args[0] === 'official') {
+    const [, action = 'list', id, ...extra] = args;
+    const bindingAction = action === 'select' || action === 'remove';
+    if (!['list', 'connect', 'cancel', 'select', 'remove'].includes(action) || extra.length ||
+        (action === 'connect' ? !FEISHU_APP_ID_RE.test(id ?? '')
+          : bindingAction ? !id || id.length > 128 : id !== undefined)) {
+      throw new Error('Usage: cindy-host feishu official list|connect <app-id>|cancel|select <binding-id>|remove <binding-id>');
+    }
+    if (action === 'connect' && !output.isTTY) {
+      throw new Error('Use an interactive terminal for the one-time Feishu authorization link.');
+    }
+    const result = await requestHostFeishu(profile, `official-${action}`,
+      action === 'connect' ? { appId: id } : bindingAction ? { bindingId: id } : {});
+    if (action !== 'connect') return result;
+    if (!Number.isSafeInteger(result.expiresAt) || result.expiresAt <= Date.now()) {
+      throw new Error('Feishu authorization expired.');
+    }
+    const link = parseFeishuConnectUrl(result.link);
+    if (link.appId !== id) throw new Error('Feishu authorization application changed.');
+    output.write(`${link.url}
+`);
+    return null;
+  }
   const [action = 'list', brand, appId, ...extra] = args;
   if (!['list', 'connect', 'remove', 'reconnect'].includes(action) || extra.length ||
       (action === 'connect'
