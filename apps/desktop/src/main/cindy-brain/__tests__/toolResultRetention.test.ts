@@ -9,6 +9,7 @@ import {
   createToolResultRetention,
   TOOL_RESULT_READ_PAGE_CHARS,
   withRetainedToolResults,
+  ownerScopeKey,
 } from '../toolResultRetention.js';
 import { TOOL_LIFECYCLE_PAYLOAD_LIMIT } from '@cindy/maker-core/tool-lifecycle';
 
@@ -177,8 +178,8 @@ describe('withRetainedToolResults', () => {
     // The promised readback is real: page 0 repeats exactly what the plugin saw, and the
     // last page ends the original.
     const token = passed[1].retained!.token;
-    expect(retention.read(token, 0, 4_000).text).toBe(shown.content[0].text);
-    const tail = retention.read(token, 1_999_000, TOOL_RESULT_READ_PAGE_CHARS);
+    expect(retention.read(token, 0, 4_000, ownerScopeKey()).text).toBe(shown.content[0].text);
+    const tail = retention.read(token, 1_999_000, TOOL_RESULT_READ_PAGE_CHARS, ownerScopeKey());
     expect(tail.text).toBe(original.slice(1_999_000));
     expect(tail.nextOffset).toBeNull();
     retention.dropSession('session-claude');

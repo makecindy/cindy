@@ -3,6 +3,17 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
+import { activeDataOwnerId, ownerGeneration } from '../ownerContext.js';
+
+/** Account + generation: a stored original is readable only inside the scope that stored it. */
+export function ownerScopeKey(): string {
+  // Owner lookup is bookkeeping, never a reason to skip custody: fall back to a shared scope.
+  try {
+    return `${activeDataOwnerId() ?? 'none'}#${ownerGeneration()}`;
+  } catch {
+    return 'unknown#0';
+  }
+}
 
 /**
  * Host-side custody of oversized tool results (plugin rules「工具结果大载荷」).
@@ -32,6 +43,8 @@ export interface RetainedToolResult {
   /** Absolute path of the utf16le original the Pi bridge wrote. */
   file: string;
   chars: number;
+  /** Account + generation that stored it; a handle survives only inside that scope. */
+  owner?: string;
 }
 
 export interface RetainedToolResultPage {
@@ -45,7 +58,7 @@ export interface RetainedToolResultPage {
 
 export interface ToolResultRetention {
   put(token: string, entry: RetainedToolResult): void;
-  read(token: string, offset?: number, limit?: number): RetainedToolResultPage;
+  read(token: string, offset?: number, limit?: number, owner?: string): RetainedToolResultPage;
   dropSession(sessionId: string): void;
   readonly stats: { chars: number; entries: number };
 }
@@ -115,9 +128,11 @@ export function createToolResultRetention(
       entries.set(token, entry);
       chars += entry.chars;
     },
-    read(token, offset, limit) {
+    read(token, offset, limit, owner) {
       const entry = entries.get(token);
       if (!entry) return EMPTY;
+      // The handle names bytes, not a right to them: a handle from another owner scope is stale.
+      if (entry.owner !== undefined && entry.owner !== owner) return EMPTY;
       const start = Math.max(0, Math.floor(offset ?? 0) || 0);
       const requested = Math.floor(limit ?? pageChars) || pageChars;
       return readPage(entry, start, requested, pageChars);
@@ -200,6 +215,7 @@ function keepLocally(
       toolUseId: event.toolCallId,
       file,
       chars: payload.keptText.length,
+      owner: ownerScopeKey(),
     });
     return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
   }
@@ -211,6 +227,7 @@ function keepLocally(
     toolUseId: event.toolCallId,
     file,
     chars: ready.keptText.length,
+    owner: ownerScopeKey(),
   });
   // The path stays in the table: plugins get a token, never a host path they could read around.
   return { ...event, result: ready.data, retained: { token, chars: ready.keptText.length } } as ToolLifecycleEvent;

@@ -4,7 +4,7 @@ import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghos
 import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
-import { getToolResultRetention, type ToolResultRetention } from './toolResultRetention.js';
+import { getToolResultRetention, ownerScopeKey, type ToolResultRetention } from './toolResultRetention.js';
 import { runPluginHostToolCall } from '../mcp-integrations/hostToolCaller.js';
 
 export interface PluginHostToolPorts {
@@ -39,8 +39,7 @@ function readRetainedOriginal(ghost: InstalledGhost, tool: string, args: Record<
   if (!ghostControlPointActive(ghost, 'did-tool-result')) return fail('PERMISSION_DENIED');
   const { token, offset, limit } = args;
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
-  const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token,
-    typeof offset === 'number' ? offset : undefined, typeof limit === 'number' ? limit : undefined);
+  const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token, typeof offset === 'number' ? offset : undefined, typeof limit === 'number' ? limit : undefined, ownerScopeKey());
   return { isError: false, content: [{ type: 'text' as const,
     text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
 }
