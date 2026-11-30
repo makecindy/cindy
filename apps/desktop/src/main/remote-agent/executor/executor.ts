@@ -301,9 +301,12 @@ export class RemoteExecutor {
     await this.shell.close();
   }
 
-  /** 给 Claude Code 的工具定义(cindy_exec 的 tools/list)。 */
-  toolDefinitions(): ReturnType<typeof executorCcToolDefinitions> {
-    return executorCcToolDefinitions(process.platform, { webFetch: this.opts.webFetch !== undefined });
+  /** 给 Claude Code / ACP 插件引擎的工具定义(cindy_exec 的 tools/list)。 */
+  toolDefinitions(options?: { compact?: boolean }): ReturnType<typeof executorCcToolDefinitions> {
+    return executorCcToolDefinitions(process.platform, {
+      webFetch: this.opts.webFetch !== undefined,
+      compact: options?.compact,
+    });
   }
 
   private ensureOpen(): void {
@@ -569,10 +572,56 @@ class ExecutorDenied extends Error {
   }
 }
 
+function stripSchemaDescriptions(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(stripSchemaDescriptions);
+  if (!schema || typeof schema !== 'object') return schema;
+  const out: Record<string, unknown> = { ...(schema as Record<string, unknown>) };
+  if (typeof out.description === 'string') delete out.description;
+  for (const mapKey of ['properties', 'patternProperties', '$defs', 'definitions'] as const) {
+    const mapValue = out[mapKey];
+    if (mapValue && typeof mapValue === 'object' && !Array.isArray(mapValue)) {
+      out[mapKey] = Object.fromEntries(
+        Object.entries(mapValue as Record<string, unknown>).map(([name, item]) => [name, stripSchemaDescriptions(item)]),
+      );
+    }
+  }
+  if (Array.isArray(out.items)) out.items = out.items.map(stripSchemaDescriptions);
+  else if (out.items && typeof out.items === 'object') out.items = stripSchemaDescriptions(out.items);
+  for (const listKey of ['prefixItems', 'anyOf', 'oneOf', 'allOf'] as const) {
+    if (Array.isArray(out[listKey])) out[listKey] = (out[listKey] as unknown[]).map(stripSchemaDescriptions);
+  }
+  for (const subKey of ['additionalProperties', 'not'] as const) {
+    if (out[subKey] && typeof out[subKey] === 'object' && !Array.isArray(out[subKey])) {
+      out[subKey] = stripSchemaDescriptions(out[subKey]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Antigravity CLI (agy) 把 ACP `session/new` 传入的所有 MCP 工具与宿主全局 Skill 描述放进同一个共享预算，
+ * 超出时从体积最大的工具开始整条剔除(google-antigravity/antigravity-cli#1530)。对远程 Antigravity 任务，
+ * 仅精简说明文案并剥去属性级 `.description` 散文，保留原工具名与 100% 相同的 `inputSchema` 字段名、类型与约束
+ * (包括名为 `description` 的真实入参 `Bash.inputSchema.properties.description`)。
+ */
+function compactExecutorCcToolDescriptions(platform: NodeJS.Platform): Record<ExecutorCcToolName, string> {
+  const bashShell = platform === 'win32' ? 'Git Bash or cmd.exe; timeout in ms' : 'timeout in ms';
+  return {
+    Bash: `Run a shell command in the workspace (${bashShell}).`,
+    BashOutput: 'Read new output from a background command.',
+    KillShell: 'Stop a background command.',
+    Read: 'Read a file (text, image, PDF, notebook) in the workspace.',
+    Write: 'Write or replace a file (read existing files first).',
+    Edit: 'Replace exact text in an existing file (read first; omit Read line numbers).',
+    NotebookEdit: 'Edit, insert, or delete a Jupyter notebook cell.',
+    WebFetch: 'Fetch a web page as text.',
+  };
+}
+
 /** 给 Claude Code 的工具定义(参数名与自带工具一致；说明是 Cindy 自己写的)。 */
 export function executorCcToolDefinitions(
   platform: NodeJS.Platform = process.platform,
-  options: { webFetch?: boolean } = {},
+  options: { webFetch?: boolean; compact?: boolean } = {},
 ): Array<{
   name: ExecutorCcToolName;
   description: string;
@@ -602,9 +651,9 @@ export function executorCcToolDefinitions(
       additionalProperties: false,
     },
   }] : [];
-  return [
+  const tools = [
     {
-      name: 'Bash',
+      name: 'Bash' as const,
       description: [
         `Run a shell command ${where}. ${shellNote}`,
         'The working directory persists between calls; environment variables do not. Prefer absolute paths.',
@@ -625,7 +674,7 @@ export function executorCcToolDefinitions(
       },
     },
     {
-      name: 'BashOutput',
+      name: 'BashOutput' as const,
       description: 'Read new output from a background command started with Bash run_in_background, plus whether it is still running. Each call returns only output produced since the previous call.',
       inputSchema: {
         type: 'object',
@@ -638,7 +687,7 @@ export function executorCcToolDefinitions(
       },
     },
     {
-      name: 'KillShell',
+      name: 'KillShell' as const,
       description: 'Stop a background command started with Bash run_in_background.',
       inputSchema: {
         type: 'object',
@@ -650,7 +699,7 @@ export function executorCcToolDefinitions(
       },
     },
     {
-      name: 'Read',
+      name: 'Read' as const,
       description: [
         `Read a file ${where}. file_path should be absolute.`,
         'Returns up to 2000 lines starting at offset, each prefixed with its line number and a tab; lines longer than 2000 characters are cut.',
@@ -670,7 +719,7 @@ export function executorCcToolDefinitions(
       },
     },
     {
-      name: 'Write',
+      name: 'Write' as const,
       description: `Write a file ${where}, creating parent directories as needed and replacing any existing content. An existing file must have been read first in this task. Prefer Edit for changes to existing files.`,
       inputSchema: {
         type: 'object',
@@ -683,7 +732,7 @@ export function executorCcToolDefinitions(
       },
     },
     {
-      name: 'Edit',
+      name: 'Edit' as const,
       description: [
         `Replace exact text in a file ${where}. The file must have been read first in this task.`,
         'old_string must match the file exactly (do not include the line-number prefix from Read) and be unique unless replace_all is true; add surrounding context to make it unique.',
@@ -702,7 +751,7 @@ export function executorCcToolDefinitions(
       },
     },
     {
-      name: 'NotebookEdit',
+      name: 'NotebookEdit' as const,
       description: `Replace, insert or delete one cell of a Jupyter notebook ${where}. Read the notebook first to get cell IDs.`,
       inputSchema: {
         type: 'object',
@@ -719,4 +768,11 @@ export function executorCcToolDefinitions(
     },
     ...webFetch,
   ];
+  if (!options.compact) return tools;
+  const compactDescriptions = compactExecutorCcToolDescriptions(platform);
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: compactDescriptions[tool.name],
+    inputSchema: stripSchemaDescriptions(tool.inputSchema) as Record<string, unknown>,
+  }));
 }

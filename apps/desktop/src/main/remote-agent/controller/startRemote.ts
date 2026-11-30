@@ -40,6 +40,7 @@ import {
   createAcpMcpResultBackfiller,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
@@ -622,11 +623,17 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments });
-
   // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
+  // 放在 router 之前声明：对方打开会话时的 MCP 预加载请求在首次 open 返回前就会到达 router。
   let model = opts.model;
   let providerId = opts.providerId;
+  const router = createReverseHttpRouter({
+    executor,
+    mcpTarget: (name) => mcp.servers.get(name),
+    hostToolsOnly,
+    attachments,
+    compactExecTools: () => pluginEngine && isAntigravityProviderId(providerId),
+  });
   let effort = opts.effort;
   let fastMode = opts.fastMode;
   let thinkingEnabled = opts.thinkingEnabled;

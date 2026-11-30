@@ -28,6 +28,8 @@ export interface ReverseHttpRouterDeps {
   attachments?: Pick<ReturnType<typeof createAttachmentPreservationReceiver>, 'handle'>;
   /** The caller granted its own tools only, not access to native file/shell tools. */
   hostToolsOnly?: boolean;
+  /** Whether `/mcp/cindy_exec` should serve compact tool descriptions (Antigravity shared budget). */
+  compactExecTools?: () => boolean;
   executor: RemoteExecutor;
   /** 本任务可用的本机 MCP 服务，按名字查。 */
   mcpTarget(name: string): LocalMcpTarget | undefined;
@@ -247,7 +249,9 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
     if (mcpMatch) {
       const name = mcpMatch[1];
       if (name === CINDY_EXEC_MCP_SERVER) {
-        const response = await handleExecMcpRequest(deps.executor, request.method, body, signal);
+        const response = await handleExecMcpRequest(deps.executor, request.method, body, signal, {
+          compactTools: deps.compactExecTools?.() === true,
+        });
         return {
           type: 'http',
           status: response.status,

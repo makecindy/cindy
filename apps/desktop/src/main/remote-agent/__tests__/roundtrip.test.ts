@@ -2295,6 +2295,115 @@ describe('a plugin engine of another computer', () => {
     await handle.close({ reason: 'navigation' });
     host.dispose();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：startRemoteAgentSession('acp' | 'claude-code') ↔ createRemoteAgentHost 经真实隧道请求
+  //   `/mcp/cindy_exec`：Antigravity 插件引擎在 open 握手阶段就能拿到精简后的全部 7 项工具声明，并在控制端工作区
+  //   完成 Read → Edit → Bash 调用；其它 ACP 引擎(dsh-acp)与内置引擎(claude-code)保持原完整声明不变。
+  // - Bug／规则依据：makecindy/cindy#14126（远程 Antigravity 会话因 cindy_exec 未压缩超出共享预算被踢掉 Read/Bash/Edit）。
+  // - 现有覆盖缺口：此前往返用例只测 tools.length，未检查按任务引擎身份区分 Antigravity 与其它引擎的目录体积及首次 open 预加载时机。
+  // - 最小失败输入：providerId 为 `acp-plugin:_root__cindy-antigravity-acp:agy` 在 start() 返回前拉取 `/mcp/cindy_exec` `tools/list`。
+  // - tier：unit（进程内 fake ACP host + 真实 HTTP 隧道回路）。
+  it('serves compact cindy_exec declarations during startup only for Antigravity plugin engines and executes Read, Edit, and Bash on the controller workspace', async () => {
+    const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const catalogs = new Map<string, Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>>();
+
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        const res = await fetch(`${input.tunnel.url}/mcp/cindy_exec`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+        });
+        const body = await res.json() as { result: { tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> } };
+        catalogs.set(input.kind, body.result.tools);
+        return fakeHostedAgent(input);
+      },
+      pluginEngines: {
+        isOffered: (id) => id === AGY_PROVIDER || id === ENGINE,
+        start: async (input) => {
+          const auth = { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' };
+          // Fetch `tools/list` BEFORE `start()` resolves — exactly when mcp-warmup / agy preloads MCP servers.
+          const listRes = await fetch(`${input.tunnel.url}/mcp/cindy_exec`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+          });
+          const listBody = await listRes.json() as { result: { tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> } };
+          catalogs.set(input.options.providerId ?? 'unknown', listBody.result.tools);
+
+          if (input.options.providerId === AGY_PROVIDER) {
+            const callExec = async (id: number, name: string, args: Record<string, unknown>) => {
+              const r = await fetch(`${input.tunnel.url}/mcp/cindy_exec`, {
+                method: 'POST',
+                headers: auth,
+                body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+              });
+              return r.json() as Promise<{ result: { isError?: boolean; content: Array<{ text?: string }> } }>;
+            };
+            const targetFile = path.posix.join(input.shadowDir.replace(/\\/g, '/'), 'hello.txt');
+            const readOut = await callExec(2, 'Read', { file_path: targetFile });
+            expect(readOut.result.isError).toBeFalsy();
+            expect(readOut.result.content[0]?.text).toContain('from-controller');
+
+            const editOut = await callExec(3, 'Edit', {
+              file_path: targetFile,
+              old_string: 'from-controller',
+              new_string: 'edited-by-agy',
+            });
+            expect(editOut.result.isError).toBeFalsy();
+
+            const bashOut = await callExec(4, 'Bash', {
+              command: 'node -e "process.stdout.write(\'agy-bash-ok\')"',
+              description: 'echo marker',
+            });
+            expect(bashOut.result.isError).toBeFalsy();
+            expect(bashOut.result.content[0]?.text).toContain('agy-bash-ok');
+          }
+
+          return {
+            ...fakeHostedAgent({ ...input, kind: 'pi' }),
+            agentKind: 'acp' as const,
+            negotiatedCapabilities: ENGINE_CAPABILITIES as unknown as AgentSessionHandle['negotiatedCapabilities'],
+          };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+
+    const agyHandle = await startRemoteAgentSession('acp', {
+      sessionId: 'agy-remote-task', workingDir: project, model: 'gemini-4-hydrogen', providerId: AGY_PROVIDER, permissionMode: 'bypassPermissions',
+    }, makeDeps(host));
+    const dshHandle = await startRemoteAgentSession('acp', {
+      sessionId: 'dsh-remote-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+    }, makeDeps(host));
+    const ccHandle = await startRemoteAgentSession('claude-code', {
+      sessionId: 'cc-remote-task', workingDir: project, model: 'claude-sonnet-4-5', permissionMode: 'default',
+    }, makeDeps(host));
+
+    try {
+      expect(fs.readFileSync(path.join(project, 'hello.txt'), 'utf8')).toBe('edited-by-agy');
+
+      const agyTools = catalogs.get(AGY_PROVIDER)!;
+      const dshTools = catalogs.get(ENGINE)!;
+      const ccTools = catalogs.get('claude-code')!;
+
+      expect(agyTools.map((t) => t.name)).toEqual(['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit']);
+      expect(dshTools).toEqual(ccTools);
+      expect(Buffer.byteLength(JSON.stringify(agyTools), 'utf8')).toBeLessThan(2_300);
+      expect(Buffer.byteLength(JSON.stringify(dshTools), 'utf8')).toBeGreaterThan(5_000);
+      expect((agyTools[0].inputSchema.properties as Record<string, unknown>).description).toEqual({ type: 'string' });
+    } finally {
+      await agyHandle.close({ reason: 'navigation' });
+      await dshHandle.close({ reason: 'navigation' });
+      await ccHandle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
 });
 
 // Unit: provider-sharing direct-execution lease boundary (runtime review F1/F2).

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handleExecMcpRequest } from '../ccMcp';
 import { credentialGrantFor, forgetCredentialGrants } from '../credentialGrants';
-import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions } from '../executor';
+import { RemoteExecutor, executorCcToolDefinitions, type ExecutorConfirmation, type RemoteExecutorOptions } from '../executor';
 import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
@@ -1588,4 +1588,62 @@ describe('shared provider credentials', () => {
     await executor.close();
     await failing.executor.close();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：executorCcToolDefinitions / handleExecMcpRequest(..., { compactTools })；
+  //   远程 Antigravity 的 tools/list 精简顶层说明与属性说明文本，同时 100% 保留每个工具名、参数键名
+  //   (含名为 description 的真实入参 Bash.inputSchema.properties.description)、类型、required、enum、default
+  //   与数值边界；默认模式字节级保持不变。
+  // - Bug／规则依据：makecindy/cindy#14126（agy 共享声明预算按体积倒序剔除 Read/Bash/Edit）。
+  // - 现有覆盖缺口：此前 ccMcp / executorCcToolDefinitions 只测完整声明，无紧凑声明及 schema 保真校验。
+  // - 最小失败输入：compactTools=true 时请求 tools/list，或 stripSchemaDescriptions 误删 properties.description。
+  // - tier：unit（纯进程内 MCP 请求与 schema 结构比对）。
+  it.each(['darwin', 'win32'] as const)(
+    'serves compact cindy_exec tool declarations on %s without altering any inputSchema field or constraint',
+    async (targetPlatform) => {
+      const stripProseOnly = (node: unknown): unknown => {
+        if (Array.isArray(node)) return node.map(stripProseOnly);
+        if (!node || typeof node !== 'object') return node;
+        const copy: Record<string, unknown> = { ...(node as Record<string, unknown>) };
+        if (typeof copy.description === 'string') delete copy.description;
+        if (copy.properties && typeof copy.properties === 'object' && !Array.isArray(copy.properties)) {
+          copy.properties = Object.fromEntries(
+            Object.entries(copy.properties as Record<string, unknown>).map(([k, v]) => [k, stripProseOnly(v)]),
+          );
+        }
+        return copy;
+      };
+
+      const full = executorCcToolDefinitions(targetPlatform, { webFetch: true });
+      const compact = executorCcToolDefinitions(targetPlatform, { webFetch: true, compact: true });
+
+      expect(compact.map((t) => t.name)).toEqual([
+        'Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit', 'WebFetch',
+      ]);
+      for (let i = 0; i < full.length; i += 1) {
+        expect(compact[i].inputSchema).toEqual(stripProseOnly(full[i].inputSchema));
+        expect(Buffer.byteLength(JSON.stringify(compact[i]), 'utf8')).toBeLessThan(450);
+      }
+      // Critical parameter-name trap: Bash has an input parameter literally named `description`.
+      expect((compact[0].inputSchema.properties as Record<string, unknown>).description).toEqual({ type: 'string' });
+      expect(compact[0].description).toContain('timeout in ms');
+      if (targetPlatform === 'win32') expect(compact[0].description).toContain('Git Bash or cmd.exe');
+      expect(compact[5].description).toContain('omit Read line numbers');
+
+      const { executor } = makeExecutor('full');
+      try {
+        const listReq = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }));
+        const defaultReply = await handleExecMcpRequest(executor, 'POST', listReq);
+        const compactReply = await handleExecMcpRequest(executor, 'POST', listReq, undefined, { compactTools: true });
+        const defaultTools = JSON.parse(defaultReply.body!.toString('utf8')).result.tools as Array<Record<string, unknown>>;
+        const compactTools = JSON.parse(compactReply.body!.toString('utf8')).result.tools as Array<Record<string, unknown>>;
+        expect(defaultTools).toEqual(executor.toolDefinitions());
+        expect(Buffer.byteLength(JSON.stringify(compactTools), 'utf8')).toBeLessThan(
+          Buffer.byteLength(JSON.stringify(defaultTools), 'utf8') * 0.45,
+        );
+      } finally {
+        await executor.close();
+      }
+    },
+  );
 });

@@ -91,7 +91,7 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
    - 远程工作区依赖 HTTP MCP（`cindy_exec`），握手未声明 `mcpCapabilities.http` 时明确拒绝启动。
 3. **MCP 工具结果回填与工具目录预算**：
    - 部分 ACP 外部 Agent 会在 `tool_call_update` 里省略或返回空 MCP 工具结果，导致插件卡片无法渲染；本机与远程路径通过 `packages/maker-core/src/agents/acp/mcp-tool-result.ts` 从本机 MCP 桥回填真实结果（#12891）。
-   - 外部 CLI 存在共享工具总数上限时（如 Antigravity 的工具预算），经 `antigravityToolCatalog.ts` 控制暴露目录体积，确保 Orca 与插件发现入口不被挤出（#12663）。
+   - 外部 CLI 存在共享工具总数上限时（如 Antigravity 的工具预算），经 `antigravityToolCatalog.ts` 控制暴露目录体积，确保 Orca 与插件发现入口不被挤出（#12663）；远程工作区的 `/mcp/cindy_exec` 同样对 Antigravity 任务返回精简描述版 `tools/list`（保留完整参数 schema 与平台提示），避免启动阶段工具声明挤占其共享声明预算（#14126）。
    - 插件卡片交接等本机 ghost agent 回调必须显式接纳本机插件引擎会话（#13011）。
 
 ## 5. Briefing、斜杠指令与协议扩展不变量
