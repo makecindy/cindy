@@ -876,7 +876,8 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
   if (statusFilter === 'archived') return catalog.filter((session) => session.status === 'archived');
   const sessions = [
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
-    visualMockSession(retainedInputSession),
+    { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: retainedInputSession,
+      title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
     { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: 'visual-teammate-process', source: 'bot' as const, title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const } },
     ...catalog.filter((session) => statusFilter === 'all' || session.status === 'active'),
     sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.primary, {
@@ -924,9 +925,6 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
 }
 
 function visualMockSession(id: string): RemoteSession {
-  if (id === retainedInputSession) return {
-    ...visualMockSession('ui-mock-rich-answer'), id, title: '评审记录', _count: { messages: 2 },
-  };
   if (id === outboxConfirmationSession || id === outboxFailureSession || id === outboxRetrySession) {
     return { ...visualMockSession('ui-mock-rich-answer'), id,
       title: id === outboxConfirmationSession ? 'Delivery confirmation'
