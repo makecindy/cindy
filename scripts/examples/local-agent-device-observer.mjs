@@ -4,6 +4,13 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LocalAgentApiError, LocalAgentClient } from './local-agent-client.mjs';
 
+const TRANSIENT_ACTIVITY_CODES = new Set([
+  'LOCAL_AGENT_FAILED',
+  'BUSY',
+  'RESULT_UNKNOWN',
+]);
+const MAX_TRANSIENT_ACTIVITY_RETRIES = 5;
+
 export function formatTasks(tasks, localTime) {
   const count = tasks.length;
   const lines = [`${localTime} | ${count} ${count === 1 ? 'task' : 'tasks'}`];
@@ -100,38 +107,17 @@ export async function main(argv = process.argv.slice(2)) {
     let cursor = 0;
     let hasSnapshot = false;
     let disabledHintPrinted = false;
+    let transientFailures = 0;
     while (!controller.signal.aborted) {
+      let snapshot;
       try {
-        const snapshot = await client.request(
+        snapshot = await client.request(
           'device/activity',
           { cursor, waitMs: 20_000 },
           { signal: controller.signal },
         );
-        if (!hasSnapshot || snapshot.cursor !== cursor) {
-          if (values.json) {
-            console.log(
-              JSON.stringify({
-                cursor: snapshot.cursor,
-                tasks: snapshot.tasks,
-              }),
-            );
-          } else {
-            console.log(
-              formatTasks(snapshot.tasks, new Date().toLocaleTimeString()),
-            );
-          }
-          hasSnapshot = true;
-        }
-        cursor = snapshot.cursor;
-        if (hasFocus) {
-          await client.request(
-            'device/session/focus',
-            { sessionId: values.focus, focus: !values.background },
-            { signal: controller.signal },
-          );
-          return;
-        }
-        if (values.once) return;
+        disabledHintPrinted = false;
+        transientFailures = 0;
       } catch (error) {
         if (controller.signal.aborted) break;
         if (
@@ -151,8 +137,47 @@ export async function main(argv = process.argv.slice(2)) {
           );
           continue;
         }
+        if (
+          error instanceof LocalAgentApiError &&
+          TRANSIENT_ACTIVITY_CODES.has(error.code) &&
+          transientFailures < MAX_TRANSIENT_ACTIVITY_RETRIES
+        ) {
+          transientFailures += 1;
+          const retryMs = Math.min(500 * 2 ** (transientFailures - 1), 4_000);
+          await delay(retryMs, undefined, { signal: controller.signal }).catch(
+            (delayError) => {
+              if (!controller.signal.aborted) throw delayError;
+            },
+          );
+          continue;
+        }
         throw error;
       }
+      if (!hasSnapshot || snapshot.cursor !== cursor) {
+        if (values.json) {
+          console.log(
+            JSON.stringify({
+              cursor: snapshot.cursor,
+              tasks: snapshot.tasks,
+            }),
+          );
+        } else {
+          console.log(
+            formatTasks(snapshot.tasks, new Date().toLocaleTimeString()),
+          );
+        }
+        hasSnapshot = true;
+      }
+      cursor = snapshot.cursor;
+      if (hasFocus) {
+        await client.request(
+          'device/session/focus',
+          { sessionId: values.focus, focus: !values.background },
+          { signal: controller.signal },
+        );
+        return;
+      }
+      if (values.once) return;
     }
   } catch (error) {
     if (!controller.signal.aborted) throw error;

@@ -67,8 +67,9 @@ export function desktopDeviceObserve(assertCurrent: () => void): LocalAgentDevic
         cancelReady = undefined;
       };
     },
-    async focus(sessionId, focus) {
+    async focus(sessionId, focus, assertAuthorized) {
       assertCurrent();
+      assertAuthorized?.();
       try {
         await assertDeviceObservableTask(sessionId);
       } catch (error) {
@@ -78,6 +79,7 @@ export function desktopDeviceObserve(assertCurrent: () => void): LocalAgentDevic
         throw error;
       }
       assertCurrent();
+      assertAuthorized?.();
       openMainWindowSession(sessionId, { focus });
     },
   };

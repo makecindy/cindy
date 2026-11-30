@@ -1072,6 +1072,7 @@ describe('external device task observation', () => {
         'In Cindy Settings > Local App Connections, turn on "Allow viewing and switching sessions on this computer" for Deck.';
       await vi.waitFor(() => expect(processRun.stderr()).toContain(hint), { timeout: 5_000 });
       const connection = f.server().connections()[0];
+      port.tasks.mockRejectedValueOnce(new Error('HOST_NOT_READY'));
       expect(await f.server().setObserveLocalTasks(connection.id, true)).toBe(true);
 
       const outcome = await processRun.completed;
@@ -1082,7 +1083,7 @@ describe('external device task observation', () => {
       expect(JSON.parse(lines[0]!)).toEqual({ cursor: expect.any(Number), tasks: [clean] });
       expect(stderr).toContain(hint);
       expect(port.focus).toHaveBeenCalledTimes(1);
-      expect(port.focus).toHaveBeenCalledWith('task-1', false);
+      expect(port.focus).toHaveBeenCalledWith('task-1', false, expect.any(Function));
       expect(f.server().connections()).toEqual([]);
     },
     10_000,
@@ -1206,7 +1207,7 @@ describe('external device task observation', () => {
       {},
     );
     await f.rpc('device/session/focus', { sessionId: 'task-1', focus: false }, secret);
-    expect(port.focus.mock.calls).toEqual([
+    expect(port.focus.mock.calls.map(([id, fg]) => [id, fg])).toEqual([
       ['task-1', true],
       ['task-1', false],
     ]);

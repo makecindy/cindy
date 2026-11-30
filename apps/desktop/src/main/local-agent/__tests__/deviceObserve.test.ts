@@ -299,4 +299,65 @@ describe('desktopDeviceObserve late island readiness', () => {
     expect(mocks.assertObservable).toHaveBeenCalledWith('task-1');
     expect(mocks.openWindow).toHaveBeenCalledWith('task-1', { focus: false });
   });
+
+  it('aborts an in-flight focus before opening the window when permission is disabled or the grant is revoked', async () => {
+    mocks.rows = [
+      {
+        id: 'task-1',
+        title: 'Visible at snapshot time',
+        agentKind: 'codex',
+        status: 'running',
+        lastActivityAt: 30,
+        startedAt: 20,
+      },
+    ];
+    const f = await fixture();
+    const connectionId = f.server.connections()[0]!.id;
+    await f.rpc('device/activity', {}, f.secret);
+
+    let enteredDisableCheck!: () => void;
+    let releaseDisableCheck!: () => void;
+    const disableCheckEntered = new Promise<void>((resolve) => {
+      enteredDisableCheck = resolve;
+    });
+    mocks.assertObservable.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          enteredDisableCheck();
+          releaseDisableCheck = resolve;
+        }),
+    );
+    const pendingDisabled = f.rpc('device/session/focus', { sessionId: 'task-1' }, f.secret);
+    await disableCheckEntered;
+    expect(await f.server.setObserveLocalTasks(connectionId, false)).toBe(true);
+    releaseDisableCheck();
+    const disabled = await pendingDisabled;
+    expect(disabled.status).toBe(403);
+    expect(disabled.body.error?.code).toBe('DEVICE_OBSERVE_DISABLED');
+    expect(mocks.openWindow).not.toHaveBeenCalled();
+
+    expect(await f.server.setObserveLocalTasks(connectionId, true)).toBe(true);
+    await f.rpc('device/activity', {}, f.secret);
+
+    let enteredRevokeCheck!: () => void;
+    let releaseRevokeCheck!: () => void;
+    const revokeCheckEntered = new Promise<void>((resolve) => {
+      enteredRevokeCheck = resolve;
+    });
+    mocks.assertObservable.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          enteredRevokeCheck();
+          releaseRevokeCheck = resolve;
+        }),
+    );
+    const pendingRevoked = f.rpc('device/session/focus', { sessionId: 'task-1' }, f.secret);
+    await revokeCheckEntered;
+    expect(await f.server.revoke(connectionId)).toBe(true);
+    releaseRevokeCheck();
+    const revoked = await pendingRevoked;
+    expect(revoked.status).toBe(403);
+    expect(revoked.body.error?.code).toBe('UNAUTHORIZED');
+    expect(mocks.openWindow).not.toHaveBeenCalled();
+  });
 });

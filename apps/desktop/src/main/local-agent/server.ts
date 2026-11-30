@@ -88,7 +88,11 @@ export interface LocalAgentDeviceObserve {
   tasks(): Promise<readonly unknown[]>;
   /** Signals that task activity may have changed; carries no data. */
   subscribe(listener: () => void): () => void;
-  focus?(sessionId: string, focus: boolean): void | Promise<void>;
+  focus?(
+    sessionId: string,
+    focus: boolean,
+    assertAuthorized?: () => void,
+  ): void | Promise<void>;
 }
 export interface LocalAgentDeviceTask {
   id: string;
@@ -534,11 +538,17 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       if (p.focus !== undefined && typeof p.focus !== 'boolean')
         throw new LocalAgentError('INVALID_REQUEST', '请求字段无效或过长。');
       await refreshDevice();
-      assertObserver(grant);
-      // Only a task this grant can already see may be opened; ids are never probed blindly.
-      if (!lastDeviceIds.get(grant)?.has(sessionId) || !deviceTasks.some((task) => task.id === sessionId))
+      const assertFocusAllowed = () => {
+        assertObserver(grant);
+        // Only a task this grant can already see may be opened; ids are never probed blindly.
+        if (!lastDeviceIds.get(grant)?.has(sessionId))
+          throw new LocalAgentError('TARGET_UNAVAILABLE', '该任务不存在或不可查看。');
+      };
+      assertFocusAllowed();
+      if (!deviceTasks.some((task) => task.id === sessionId))
         throw new LocalAgentError('TARGET_UNAVAILABLE', '该任务不存在或不可查看。');
-      await device.focus!(sessionId, p.focus !== false);
+      await device.focus!(sessionId, p.focus !== false, assertFocusAllowed);
+      assertFocusAllowed();
       json(res, 200, { result: {} });
       return;
     }
