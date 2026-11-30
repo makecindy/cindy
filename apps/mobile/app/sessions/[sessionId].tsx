@@ -548,7 +548,7 @@ import {
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
-import { useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
+import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
 import { useSessionMessageHistoryRead } from '@/session/useSessionMessageHistoryRead';
 import { canOfferCodexHistoryRecovery } from '@cindy/maker-shared/error-redaction';
 import {
@@ -4667,11 +4667,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // key(reopen 廉价路径也会经远程 getSession 校验缓存是否已含新内容),回执才基于
   // 「已包含本 turn 内容」的窗口发出。attention 回落不触发(那是回执生效后 relay 推回
   // 的收尾)。放在 load 定义之后:effect 依赖里引用 load,先声明会踩 TDZ。
-  const liveActivitySig = useSyncExternalStore(remoteSessionStore.subscribe, () => {
-    const activity = remoteSessionStore.getSessionLiveActivity(sessionId);
-    if (!activity) return 'none';
-    return `${activity.phase}|${activity.attention === true ? 1 : 0}|${activity.compactDetail}`;
-  });
+  const liveActivitySig = useSyncExternalStore(remoteSessionStore.subscribe,
+    () => sessionActivitySignature(remoteSessionStore.getSessionLiveActivity(sessionId)));
   useSessionActivityInvalidation({
     liveActivitySig,
     liveAttention,
