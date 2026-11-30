@@ -450,3 +450,17 @@ describe('messageHandler ambient gate', () => {
     expect(ambientTurnGate).not.toHaveBeenCalled();
   });
 });
+
+// User-reported private-topic misrouting: unlike registered notifications, an ordinary
+// bot-card root has no session link. Production messageHandler must retain its explicit
+// scope through preparation and dispatch. Minimal input: one unlinked private topic.
+// Tier: unit; same harness as the registered-notification regression above.
+it('preserves an unlinked private topic through early persistence and dispatch', async () => {
+  const h = wire({ withPrepare: true });
+  const scopeKey = 'feishu-topic:om_root:omt_topic:oc_chat';
+  h.deliver(makeEvent({ senderId: 'ou_owner', scopeKey,
+    replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic', parentMessageId: 'om_parent' } }));
+  await vi.waitFor(() => expect(h.runAgentTurn).toHaveBeenCalled());
+  expect(h.persistEarly).toHaveBeenCalledWith(expect.objectContaining({ userId: 'ou_owner', scopeKey }));
+  expect(turnArgs(h.runAgentTurn)).toMatchObject({ userId: 'ou_owner', scopeKey });
+});

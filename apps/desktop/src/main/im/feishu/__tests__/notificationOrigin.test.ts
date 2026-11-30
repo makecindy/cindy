@@ -4,33 +4,45 @@ import type { FeishuIM, IMMessageEvent } from '@cindy/im';
 const mocks = vi.hoisted(() => ({
   values: vi.fn(), origin: null as null | { sessionId: string },
   session: { workingDir: '/tmp/task', status: 'active' } as Record<string, unknown>,
+  input: null as null | { agentMeta: string },
+  activeLink: null as null | { botId: string },
   where: vi.fn(),
 }));
 vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), error: vi.fn() }) }));
 vi.mock('drizzle-orm', () => ({
   eq: (column: unknown, value: unknown) => [column, value],
   and: (...conditions: unknown[]) => conditions,
+  isNull: (column: unknown) => [column, null],
 }));
 vi.mock('../../../localDb/schema', () => ({
   imNotificationOrigins: { channel: 'channel', botContextId: 'bot', userId: 'user', messageId: 'message', chatId: 'chat' },
   sessions: { id: 'session' },
+  botSessionLinks: { id: 'link', sessionId: 'linkedSession', botId: 'linkedBot', archivedAt: 'archivedAt' },
+  botProfiles: { id: 'profile', status: 'profileStatus' },
+  messages: { id: 'input', sessionId: 'inputSession', clientId: 'inputClient', role: 'inputRole', rewindAt: 'rewindAt' },
 }));
 vi.mock('../../../localDb/client/current', () => ({
   getDbClient: () => ({ drizzle: {
     insert: () => ({ values: mocks.values }),
-    select: () => ({ from: (table: { id?: string }) => ({ where: (condition: unknown) => {
+    select: () => ({ from: (table: { id?: string }) => ({
+      innerJoin: () => ({ where: (condition: unknown) => {
+        mocks.where(condition);
+        return { limit: async () => mocks.activeLink ? [mocks.activeLink] : [] };
+      } }),
+      where: (condition: unknown) => {
       mocks.where(condition);
-      return { limit: async () => table.id ? [mocks.session] : mocks.origin ? [mocks.origin] : [] };
+      return { limit: async () => table.id === 'input' ? (mocks.input ? [mocks.input] : []) : table.id ? [mocks.session] : mocks.origin ? [mocks.origin] : [] };
     } }) }),
   } }),
 }));
 import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
-import { resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
+import { readFeishuReplyInput, resolveFeishuReplyInput, resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
 
 const sendNotification = vi.fn();
 const im = {
   getStatus: () => ({ kind: 'connected', appId: 'cli_bot' }),
   getOwnerOpenId: () => 'ou_owner', sendNotification,
+  getBotAppId: () => 'cli_bot',
 } as unknown as FeishuIM;
 const event = {
   senderId: 'ou_owner', contextId: 'cli_bot', chatId: 'oc_chat',
@@ -39,14 +51,41 @@ const event = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.activeLink = null;
   activateImAccountBoundary();
   mocks.origin = { sessionId: 'original' };
+  mocks.input = null;
   mocks.session = { workingDir: '/tmp/task', status: 'active' };
   mocks.values.mockResolvedValue(undefined);
   sendNotification.mockResolvedValue({ messageId: 'om_root', chatId: 'oc_chat' });
 });
 
 describe('Feishu notification origins', () => {
+  // Unit regression: two topics share one original task. A callback must resolve its
+  // exact accepted input, not the last topic; prior tests only exercised live inbound lookup.
+  it('restores only the exact stored owner input and rechecks notification ownership', async () => {
+    const input = { im: 'feishu', feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner',
+      scopeKey: 'feishu-topic:om_root:omt_topic:oc_chat' } };
+    mocks.input = { agentMeta: JSON.stringify({ imSource: input }) };
+    expect(await readFeishuReplyInput('original', 'accepted-A')).toEqual(input);
+    expect(mocks.where).toHaveBeenCalledWith([['inputSession', 'original'], ['inputClient', 'accepted-A'],
+      ['inputRole', 'user'], ['rewindAt', null]]);
+    expect(await resolveFeishuReplyInput(im, 'original', input)).toEqual({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
+    // A valid old notification is insufficient after the companion/task binding is revoked.
+    expect(await resolveFeishuReplyInput(im, 'original', input, 'buddy')).toBeNull();
+    mocks.activeLink = { botId: 'buddy' };
+    expect(await resolveFeishuReplyInput(im, 'original', input, 'buddy')).toEqual({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
+    expect(mocks.where).toHaveBeenCalledWith([['linkedSession', 'original'], ['linkedBot', 'buddy'],
+      ['archivedAt', null], ['profileStatus', 'active']]);
+    mocks.activeLink = { botId: 'other-buddy' };
+    expect(await resolveFeishuReplyInput(im, 'original', input, 'buddy')).toBeNull();
+    mocks.origin = { sessionId: 'different-task' };
+    expect(await resolveFeishuReplyInput(im, 'original', input)).toBeNull();
+    expect(await resolveFeishuReplyInput(im, 'original', { ...input, feishuReply: { ...input.feishuReply, ownerId: 'ou_other' } })).toBeNull();
+    expect(await resolveFeishuReplyInput(im, 'original', { ...input, feishuReply: { ...input.feishuReply, botContextId: 'cli_other' } })).toBeNull();
+    expect(await resolveFeishuReplyInput(im, 'original', { im: 'feishu' })).toBeNull();
+    expect(sendNotification).not.toHaveBeenCalled();
+  });
   it('stores the provider receipt and resolves the original session by bot, owner, chat and root', async () => {
     await expect(sendFeishuSessionNotification(im, 'original', 'done')).resolves.toEqual({
       messageId: 'om_root', chatId: 'oc_chat', sessionLinked: true,

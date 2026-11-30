@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@cindy/maker-core';
 import type { IdentityKey } from '@cindy/im';
@@ -12,11 +13,18 @@ const mocks = vi.hoisted(() => ({
   botContextId: vi.fn(),
   attach: vi.fn(),
   note: vi.fn(),
+  replyInput: vi.fn(),
+  hasFeishuAssociation: vi.fn(),
+  resolveReplyInput: vi.fn(),
+  deliveryFailure: vi.fn(),
 }));
+vi.mock('../../feishu/notificationOrigin', () => ({ readFeishuReplyInput: mocks.replyInput, hasFeishuOutputAssociation: mocks.hasFeishuAssociation }));
 vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
-vi.mock('../../../localDb/client/current', () => ({
-  getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: mocks.limit }) }) }) } }),
-}));
+vi.mock('../../../localDb/client/current', () => {
+  const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: mocks.limit }), innerJoin: () => ({ where: () => ({ limit: mocks.limit }) }) }) }) } };
+  return { getDbClient: () => db };
+});
+vi.mock('../../../maker-ipc/taskFileHandoff', () => ({ taskFileHandoffRoot: (id: string) => '/handoff/' + id }));
 vi.mock('../../accountBoundary', () => ({
   captureImAccountGeneration: mocks.capture, isImAccountGenerationCurrent: mocks.current,
 }));
@@ -37,6 +45,7 @@ vi.mock('../messageHandler', () => ({ createMessageHandler: () => vi.fn(() => ()
 vi.mock('../cardActionHandler', () => ({ createCardActionHandler: () => vi.fn() }));
 
 import { createImOrchestrator } from '../orchestrator';
+import { feishuLaneFromRoute } from '../imBotBindingRoute';
 import {
   channelTurnSourceFor,
   publishChannelTurn,
@@ -53,7 +62,9 @@ for (const channel of ['telegram', 'feishu', 'discord', 'wechat', 'wecom', 'ding
   createImOrchestrator({
     channel, im: { getStatus: mocks.status }, sessions: { source: channel },
     output: { kind: 'chunked-text' },
+    ...(channel === 'feishu' ? { reportDeliveryFailure: mocks.deliveryFailure } : {}),
     ...(channel === 'discord' ? { getBotContextId: mocks.botContextId } : {}),
+    ...(channel === 'feishu' ? { replyFileTransport: () => ({ getOwnerOpenId: () => 'ou_owner' }), resolveReplyInput: mocks.resolveReplyInput } : {}),
   } as unknown as ImChannelAdapter);
 }
 const session = { id: 'desktop-task' } as Session;
@@ -72,9 +83,86 @@ beforeEach(() => {
   mocks.binding.mockReturnValue(null);
   mocks.botContextId.mockReturnValue('bot');
   mocks.limit.mockResolvedValue([nativeRow]);
+  mocks.replyInput.mockResolvedValue(null);
+  mocks.hasFeishuAssociation.mockResolvedValue(false);
+  mocks.resolveReplyInput.mockResolvedValue(null);
+  mocks.note.mockReturnValue(true);
+  mocks.deliveryFailure.mockResolvedValue(undefined);
 });
 
 describe('background output route recovery', () => {
+  // Unit: a cold harness wake cannot attach before its first event. Missing routing must
+  // remain locally visible, while an account switch must suppress that old-owner notice.
+  it.each([true, false])('records only a local cold-wake failure in the same account (%s)', async current => {
+    mocks.note.mockReturnValue(false);
+    mocks.hasFeishuAssociation.mockImplementation(async () => {
+      mocks.current.mockReturnValue(current);
+      return true;
+    });
+    await publishProviderInitiatedTurn(session, true);
+    expect(mocks.deliveryFailure).toHaveBeenCalledTimes(current ? 1 : 0);
+    expect(mocks.attach).not.toHaveBeenCalled();
+  });
+  // Unit: restored legacy queue items have no input reference. They must fail
+  // before provider output, rather than borrowing the last shared-task topic.
+  it('rejects a restored scheduler input without a verifiable shared-task source', async () => {
+    mocks.limit.mockResolvedValue([{ source: 'bot', status: 'active' }]);
+    mocks.hasFeishuAssociation.mockResolvedValue(true);
+    const source = channelTurnSourceFor({ kind: 'scheduler', scheduleId: 'old' }, false);
+    expect(source).toBe('scheduled-followup');
+    await expect(withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting')))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(mocks.attach).not.toHaveBeenCalled();
+  });
+  // Unit regression: a registered notification task has several topics; completion
+  // for input A must not reuse B's cached destination or a missing-source DM fallback.
+  it('uses the exact input reference for a shared-task reply and stops when that route is revoked', async () => {
+    mocks.limit.mockResolvedValue([{ source: 'bot', status: 'active' }]);
+    const request = { sessionId: session.id, clientId: 'accepted-A' };
+    const input = { im: 'feishu', feishuReply: { botContextId: 'bot', ownerId: 'ou_owner',
+      scopeKey: 'feishu-topic:om_A:omt_A:oc_private' } };
+    mocks.replyInput.mockResolvedValue(input);
+    mocks.resolveReplyInput.mockResolvedValue({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
+    await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
+    expect(mocks.replyInput).toHaveBeenCalledWith(session.id, 'accepted-A');
+    expect(mocks.attach).toHaveBeenCalledWith(session, 'ou_owner', { attached: false,
+      scopeKey: input.feishuReply.scopeKey, replyInputBound: true, replyRequest: request }, 'other-task');
+    mocks.attach.mockClear(); mocks.note.mockClear();
+    mocks.resolveReplyInput.mockResolvedValue(null);
+    await expect(withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(mocks.attach).not.toHaveBeenCalled();
+    expect(mocks.note.mock.calls.every(call => call[1] === undefined)).toBe(true);
+  });
+  // Integration: production recovery registration must reauthorize a persisted task and lane without an inbound turn.
+  // Existing hot-route tests do not invoke this callback or revoke its account/route after restart.
+  it('reauthorizes pending attachments against the active original lane and source root', async () => {
+    let authorize!: Parameters<NonNullable<ImChannelAdapter['startFileRecovery']>>[0];
+    const realpath = vi.spyOn(fs, 'realpath').mockResolvedValue('/task');
+    const output = createImOrchestrator({
+      channel: 'feishu', im: { getStatus: mocks.status }, sessions: { source: 'feishu' },
+      output: { kind: 'chunked-text' },
+      startFileRecovery: (callback: typeof authorize) => { authorize = callback; return () => {}; },
+      connectedChatForLane: (bot: string, key: string) => bot === 'buddy' && key === 'route' ? 'g/group' : undefined,
+    } as unknown as ImChannelAdapter, { instanceKey: 'recovery-test' });
+    const payload = { sessionId: 'task', lane: 'g/group', root: '/task', name: 'report.md', filePath: '/task/report.md', identity: 'identity', digest: 'digest', base64: '', createdAt: Date.now() };
+    const row = { id: 'task', status: 'active', source: 'bot', workingDir: '/task' };
+    const route = { botId: 'buddy', routeKey: 'route' };
+    try {
+      mocks.limit.mockResolvedValueOnce([row]).mockResolvedValueOnce([route]);
+      expect(await authorize(payload)).toBe(true);
+      mocks.limit.mockResolvedValueOnce([row]).mockResolvedValueOnce([]);
+      expect(await authorize(payload)).toBe(false);
+      mocks.limit.mockResolvedValueOnce([row]);
+      expect(await authorize({ ...payload, root: '/another-task' })).toBe(false);
+      mocks.limit.mockResolvedValueOnce([{ ...row, remoteHostId: 'remote' }]);
+      expect(await authorize(payload)).toBe(false);
+      mocks.limit.mockResolvedValueOnce([row]).mockResolvedValueOnce([route]);
+      mocks.current.mockReturnValue(false);
+      expect(await authorize(payload)).toBe(false);
+    } finally { output.unregister(); realpath.mockRestore(); }
+  });
+
   // Tier 1: an iMessage group schedule was reported successful after restart but no
   // transport received it until the next human message. The canonical buddy has no single destination.
   it('restores a dedicated companion output before the first incoming chat message', async () => {
@@ -95,6 +183,38 @@ describe('background output route recovery', () => {
       await publishChannelTurn(session, 'starting');
       expect(mocks.attach).not.toHaveBeenCalled();
     } finally { output.unregister(); }
+  });
+
+  // User-reported async private-topic regression. Production channel-start recovery
+  // must use the persisted topic without any incoming human event. Existing group
+  // recovery cannot prove owner/root/thread preservation. Tier: unit.
+  it.each(['other-task', undefined] as const)('restores a private topic for background source %s', async source => {
+    const topic = 'feishu-topic:om_root:omt_topic:oc_private';
+    const output = createImOrchestrator({
+      channel: 'feishu', im: { getStatus: mocks.status }, sessions: { source: 'feishu' },
+      output: { kind: 'chunked-text' },
+      connectedChatForLane: (_bot: string, key: string) => feishuLaneFromRoute('bot', key, 'ou_owner'),
+    } as unknown as ImChannelAdapter, { instanceKey: 'private-topic-recovery' });
+    try {
+      mocks.limit.mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: 'im:feishu:bot:p:ou_owner:' + topic }]);
+      await withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'));
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, topic,
+        { attached: false, companionChannel: true }, source);
+    } finally { output.unregister(); }
+  });
+
+  // Native private-topic recovery must not revive the previous owner's route
+  // after the connection owner changes. Same cold-recovery production entry, unit tier.
+  it.each(['ou_owner', 'ou_previous'])('checks native private-topic owner %s before cold output', async owner => {
+    const topic = 'feishu-topic:om_root:omt_topic:oc_private';
+    mocks.limit.mockResolvedValue([{ ...nativeRow, feishuOpenId: topic, imUserId: owner }]);
+    await publishChannelTurn(session, 'starting');
+    if (owner === 'ou_owner') {
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, topic, { attached: false, scopeKey: undefined }, undefined);
+    } else {
+      expect(mocks.attach).not.toHaveBeenCalled();
+    }
   });
 
   it.each(['desktop', 'feishu'])('prefers takeover identity over %s source', async (source) => {
@@ -120,7 +240,7 @@ describe('background output route recovery', () => {
     // Internal delegation coordination and guest-projected origins are not other-task mail.
     expect(channelTurnSourceFor(other, true)).toBeUndefined();
     expect(channelTurnSourceFor({ ...other, senderSessionId: '' }, false)).toBeUndefined();
-    expect(channelTurnSourceFor({ kind: 'scheduler', scheduleId: 's' }, false)).toBeUndefined();
+    expect(channelTurnSourceFor({ kind: 'scheduler', scheduleId: 's' }, false)).toBe('scheduled-followup');
   });
 
   it.each([true, false])('marks a harness wake-up synchronously without a cold lookup (relay: %s)', (relay) => {

@@ -43,7 +43,7 @@ const SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
  * 同一棵树的 `plugin/` 下: 消息本身的文件随即领养进任务目录, 只给模型的参考文件
  * 留在 staging 按龄回收, 任务删除时由 `removeImSessionAttachmentDirs` 一并清理。
  */
-type Integration = Parameters<IMHostFileStaging['stage']>[0]['integration'] | 'plugin';
+type Integration = Parameters<IMHostFileStaging['stage']>[0]['integration'] | 'plugin' | 'handoff';
 
 const lastSweepAt = new Map<string, number>();
 const UUID_PREFIX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;

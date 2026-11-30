@@ -538,6 +538,7 @@ export interface XdtHelperMcpDeps {
    * 路由的原语, 放在 essential 的 cindy_helper 下常开保证 skill 永不断。
    */
   sendToSession?: SendToSessionCallback;
+  supportsFileHandoff?: boolean;
   /** Read-only catalog shared with ordinary task creation; does not enable collaboration. */
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   /** 另一台电脑上的既有任务(send_to_session 的 deviceId::sessionId 目标)。 */
@@ -847,6 +848,7 @@ export function createXdtHelperMcpServer(
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
+      supportsFileHandoff: deps.supportsFileHandoff,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
     });

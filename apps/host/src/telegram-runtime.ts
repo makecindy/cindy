@@ -1,3 +1,4 @@
+import { createId } from '@paralleldrive/cuid2';
 import path from 'node:path';
 import fs from 'node:fs';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -324,6 +325,13 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
               ),
               log: { warn: () => log.warn('Feishu group context request failed') },
               contextFailureDetail: () => 'The platform request failed.',
+              reportDeliveryFailure: (id, text) => writeBehind(id, 'im-delivery-unconfirmed', async () => {
+                assertCurrent();
+                await ports.createMessage(id, {
+                  clientId: createId(), role: 'assistant', content: text,
+                  agentMeta: { imDelivery: { state: 'unconfirmed', channel: 'feishu' } },
+                }, { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
+              }),
             },
             companionBotId: () => readPersonalChannelChoice('feishu', ports.ownerRoot).companionBotId,
           });

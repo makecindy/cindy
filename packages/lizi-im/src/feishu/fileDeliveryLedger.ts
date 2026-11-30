@@ -1,0 +1,142 @@
+/** Durable attachment receipts. A crashed/ambiguous POST is never blindly repeated. */
+export interface FileDeliveryReceipt { ok: boolean; messageId?: string; reason?: string }
+export interface UnknownTopicReceipt { key: string; digest: string; messageId?: string }
+/** Only unresolved topic writes; no message bodies or general sending authority. */
+export class UnknownTopicReceipts {
+  constructor(private readonly storage: { read(): string | null; write(value: string): void }) {}
+  private read(): UnknownTopicReceipt[] {
+    const raw = this.storage.read();
+    if (raw !== null && raw.length > 2 * 1024 * 1024) throw new Error('DELIVERY_STORAGE_INVALID');
+    const data = raw === null ? { version: 1, entries: [] } : JSON.parse(raw);
+    if (data?.version !== 1 || !Array.isArray(data.entries) || data.entries.length > 4096 ||
+        data.entries.some((e: UnknownTopicReceipt) => !e || typeof e.key !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(e.key) || typeof e.digest !== 'string' || !/^[a-f0-9]{64}$/.test(e.digest) ||
+          (e.messageId !== undefined && (typeof e.messageId !== 'string' || e.messageId.length > 256 || !/^om_[A-Za-z0-9_-]+$/.test(e.messageId)))) ||
+        new Set(data.entries.map((e: UnknownTopicReceipt) => e.key)).size !== data.entries.length) {
+      throw new Error('DELIVERY_STORAGE_INVALID');
+    }
+    return data.entries;
+  }
+  get(key: string): UnknownTopicReceipt | undefined { return this.read().find(entry => entry.key === key); }
+  put(entry: UnknownTopicReceipt): void {
+    const entries = this.read();
+    const index = entries.findIndex(current => current.key === entry.key);
+    if (index < 0) {
+      if (entries.length >= 4096) throw new Error('DELIVERY_STORAGE_FULL');
+      entries.push(entry);
+    } else entries[index] = entry;
+    this.storage.write(JSON.stringify({ version: 1, entries }));
+  }
+  remove(key: string): void {
+    this.storage.write(JSON.stringify({ version: 1, entries: this.read().filter(entry => entry.key !== key) }));
+  }
+}
+export interface FileDeliveryPayload {
+  sessionId: string; lane: string; root: string; name: string; filePath: string;
+  identity: string; digest: string; base64: string; createdAt: number;
+}
+export interface FileDeliveryEntry {
+  key: string;
+  state: 'pending' | 'sending' | 'sent' | 'uncertain';
+  messageId?: string;
+  reason?: string;
+  payload?: FileDeliveryPayload;
+}
+export class FileDeliveryLedger {
+  private tail: Promise<unknown> = Promise.resolve();
+  constructor(private readonly storage: {
+    read(): string | null;
+    write(value: string): void;
+  }) {}
+  private read(): { version: number; entries: FileDeliveryEntry[] } {
+    const raw = this.storage.read();
+    const ledger = raw ? JSON.parse(raw) : { version: 1, entries: [] };
+    if (ledger?.version !== 1 || !Array.isArray(ledger.entries) || ledger.entries.length > 4096 ||
+        ledger.entries.some((e: FileDeliveryEntry) => !e || typeof e.key !== 'string' ||
+          !['pending', 'sending', 'sent', 'uncertain'].includes(e.state) ||
+          (e.messageId !== undefined && (typeof e.messageId !== 'string' || !e.messageId)))) {
+      throw new Error('DELIVERY_STORAGE_INVALID');
+    }
+    if (new Set(ledger.entries.map((e: FileDeliveryEntry) => e.key)).size !== ledger.entries.length)
+      throw new Error('DELIVERY_STORAGE_INVALID');
+    return ledger;
+  }
+  pending(): Promise<FileDeliveryEntry[]> {
+    return this.recoveryEntries().then(entries => entries.filter(e => e.state === 'pending' && e.payload));
+  }
+  /** Includes unknown outcomes for read-only reconciliation, never for another POST. */
+  recoveryEntries(): Promise<FileDeliveryEntry[]> {
+    const run = this.tail.then(() => {
+      const ledger = this.read();
+      let changed = false;
+      for (const entry of ledger.entries) {
+        if (entry.state === 'sending') { entry.state = 'uncertain'; entry.reason = 'DELIVERY_UNKNOWN'; changed = true; }
+      }
+      if (changed) this.storage.write(JSON.stringify(ledger));
+      return ledger.entries.filter(e => e.state !== 'sent');
+    });
+    this.tail = run.catch(() => undefined);
+    return run;
+  }
+  /** A lookup may confirm an existing message. Absence/error is not proof that POST failed. */
+  reconcile(key: string, assertCurrent: () => void, verify: (entry: FileDeliveryEntry) => Promise<boolean>): Promise<FileDeliveryReceipt> {
+    const run = this.tail.then(async () => {
+      assertCurrent();
+      const ledger = this.read();
+      const entry = ledger.entries.find(e => e.key === key);
+      if (entry?.state === 'sent' && entry.messageId) return { ok: true, messageId: entry.messageId };
+      if (!entry?.messageId || !['sending', 'uncertain'].includes(entry.state))
+        return { ok: false, reason: 'DELIVERY_UNKNOWN' };
+      let verified = false;
+      try { verified = await verify(structuredClone(entry)); } catch { /* Keep unknown. */ }
+      assertCurrent();
+      if (!verified) return { ok: false, reason: 'DELIVERY_UNKNOWN' };
+      entry.state = 'sent'; delete entry.reason; delete entry.payload;
+      this.storage.write(JSON.stringify(ledger));
+      return { ok: true, messageId: entry.messageId };
+    });
+    this.tail = run.catch(() => undefined);
+    return run;
+  }
+  deliver(key: string, assertCurrent: () => void, send: () => Promise<FileDeliveryReceipt>, payload?: FileDeliveryPayload): Promise<FileDeliveryReceipt> {
+    const run = this.tail.then(async () => {
+      assertCurrent();
+      const ledger = this.read();
+      const save = () => { assertCurrent(); this.storage.write(JSON.stringify(ledger)); };
+      let entry = ledger.entries.find(e => e.key === key);
+      if (entry?.state === 'sent') return entry.messageId
+        ? { ok: true, messageId: entry.messageId } : { ok: false, reason: 'DELIVERY_UNKNOWN' };
+      if (entry?.state === 'sending' || entry?.state === 'uncertain') {
+        entry.state = 'uncertain'; save();
+        return { ok: false, reason: 'DELIVERY_UNKNOWN' };
+      }
+      if (!entry) {
+        // Never evict receipts silently: doing so would turn a retry into a duplicate send.
+        if (ledger.entries.length >= 4096) throw new Error('DELIVERY_STORAGE_FULL');
+        if (payload && (payload.base64.length > 42 * 1024 * 1024 ||
+          ledger.entries.reduce((n, e) => n + (e.payload?.base64.length ?? 0), 0) + payload.base64.length > 64 * 1024 * 1024)) {
+          throw new Error('DELIVERY_STORAGE_FULL');
+        }
+        entry = { key, state: 'pending', ...(payload ? { payload } : {}) };
+        ledger.entries.push(entry); save();
+      }
+      entry.state = 'sending'; save();
+      let receipt: FileDeliveryReceipt;
+      try { receipt = await send(); }
+      catch { receipt = { ok: false, reason: 'DELIVERY_UNKNOWN' }; }
+      if (receipt.ok && receipt.messageId) {
+        entry.state = 'sent'; entry.messageId = receipt.messageId; delete entry.reason; delete entry.payload;
+      } else {
+        if (receipt.messageId) entry.messageId = receipt.messageId;
+        const safeToRetry = !receipt.messageId && ['UPLOAD_FAIL', 'NOT_FOUND', 'EMPTY', 'TOO_LARGE', 'PERMISSION_DENIED', 'NO_ACTIVE_FEISHU_SCOPE'].includes(receipt.reason ?? '');
+        entry.state = safeToRetry ? 'pending' : 'uncertain';
+        entry.reason = safeToRetry ? receipt.reason : 'DELIVERY_UNKNOWN';
+        receipt = { ok: false, reason: entry.reason };
+      }
+      save();
+      return receipt;
+    });
+    this.tail = run.catch(() => undefined);
+    return run;
+  }
+}

@@ -81,7 +81,7 @@ import {
 } from './extraDirsValidator.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy } from './telegramQuestionReply.js';
-import { channelTurnSourceFor, withChannelTurnSource } from './channelTurnSignal.js';
+import { channelReplyRequestFor, channelTurnSourceFor, scheduledChannelReplyRequest, withChannelTurnSource } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
@@ -2347,7 +2347,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               );
             }
           },
-        })));
+        })), channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence) : send());
         if (sendEvidence?.failure?.kind === 'unconfirmed') throw sendEvidence.failure.error;

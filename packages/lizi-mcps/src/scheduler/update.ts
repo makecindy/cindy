@@ -288,7 +288,7 @@ export function registerScheduleUpdateTool(
           }
           input = { ...input, targetSessionId: sessionId };
         }
-        const updated = await scheduler.updateFromCurrent(id, async (existing) => {
+        const update = () => scheduler.updateFromCurrent(id, async (existing) => {
           // worktree 模式以 workingDir 为基仓(workdir-resolver 会拒绝无目录的 worktree
           // 任务,每次 fire 都失败)。清目录时若任务仍开着 useWorktree 且本次没关,
           // 明确拒绝而不是写出一条跑不动的任务(codex review)。
@@ -336,6 +336,9 @@ export function registerScheduleUpdateTool(
             stabilizeCommand: deps.hookScript.stabilizeCommand,
           });
         }, expected);
+        const caller = getSessionContext?.().sessionId;
+        const updated = await (bindToCurrentSession && caller && deps.withReplyOrigin
+          ? deps.withReplyOrigin(caller, update) : update());
         return attachMultiPrSessionWarning(scheduler, updated);
       });
     },

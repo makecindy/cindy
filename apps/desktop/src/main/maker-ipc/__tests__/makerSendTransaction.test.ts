@@ -8,7 +8,7 @@ import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
-import { createChannelTurnObserver, onChannelTurn } from '../channelTurnSignal';
+import { createChannelTurnObserver, onChannelTurn, withChannelTurnSource } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
@@ -614,6 +614,30 @@ it('inherits provider-wake delivery from an admitted question answer and clears 
     }
     expect(seen.mock.calls.filter(call => call[2]?.startsWith('provider-wake')).map(call => call[2]))
       .toEqual(['provider-wake', 'provider-wake-local', 'provider-wake-local']);
+  } finally { unsubscribe(); }
+});
+
+// Unit: the callback reference survives provider wakes and rolls back with an
+// undispatched input. Existing tests only classified the relay boolean.
+it('preserves the dispatched input reference on a provider wake', async () => {
+  const { session } = createDeps();
+  Object.assign(session, { getCurrentTurnOrigin: () => undefined });
+  const target = session as unknown as Session;
+  const observer = createChannelTurnObserver(target);
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  const request = { sessionId: target.id, clientId: 'input-A' };
+  try {
+    await withChannelTurnSource(target.id, 'other-task', async () => {
+      await observer.beforeProviderStart(); observer.onDispatching();
+    }, request);
+    observer.onProviderInitiatedTurn();
+    expect(seen).toHaveBeenLastCalledWith(target, 'starting', 'provider-wake', request);
+    await withChannelTurnSource(target.id, 'other-task', async () => {
+      await observer.beforeProviderStart(); observer.onDispatching(); await observer.onUndispatched();
+    }, { ...request, clientId: 'cancelled-B' });
+    observer.onProviderInitiatedTurn();
+    expect(seen).toHaveBeenLastCalledWith(target, 'starting', 'provider-wake', request);
   } finally { unsubscribe(); }
 });
 

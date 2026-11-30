@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 import path from 'node:path';
 import { activateTelegramQuestionReply } from '../../../maker-ipc/telegramQuestionReply';
-import { readTelegramReplyMediaScope, readChannelToolScope } from '../channelToolScope';
+import { readFeishuReplyFileScope, readTelegramReplyMediaScope, readChannelToolScope } from '../channelToolScope';
+import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
 import type { ChannelIM } from '@cindy/im';
@@ -967,6 +968,43 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }
   });
 
+  // Unit regression: a second input must not retarget the first input's unfinished output.
+  // Existing cold-route cases only reattach an idle session to the same destination.
+  it('rejects topic rebinding while the previous callback output is active', () => {
+    const h = makeSessionHarness('two-topics');
+    runner.attachSessionOutput(h.session, 'U1', { attached: true, scopeKey: 'topic-A', replyInputBound: true }, 'other-task');
+    h.emit({ type: 'text', data: { text: 'result A' } });
+    expect(() => runner.attachSessionOutput(h.session, 'U1', {
+      attached: true, scopeKey: 'topic-B', replyInputBound: true,
+    }, 'other-task')).toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  });
+
+  // Unit: a harness wake may retain an already authorized input, but cannot use
+  // another topic's input or a replaced account. Existing callback tests use Session.send.
+  it.each(['exact', 'other-input', 'changed-account'])('binds provider wake output to its original input (%s)', async mode => {
+    activateImAccountBoundary();
+    try {
+      const notice = vi.fn(async () => {});
+      runner = createTurnRunner({ ...fakeAdapter, reportDeliveryFailure: notice }, fakeRepo, fakeCards);
+      const h = makeSessionHarness('wake-input');
+      const stub = streamingHandleStub();
+      mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+      const request = { sessionId: h.session.id, clientId: 'input-A' };
+      runner.attachSessionOutput(h.session, 'U1', { attached: true, scopeKey: 'topic-A', replyInputBound: true, replyRequest: request }, 'other-task');
+      if (mode === 'changed-account') { deactivateImAccountBoundary(); activateImAccountBoundary(); }
+      runner.noteChannelTurnSource(h.session, 'provider-wake', { ...request,
+        clientId: mode === 'other-input' ? 'input-B' : request.clientId });
+      h.emit({ type: 'text', data: { text: 'wake result', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      if (mode === 'exact') {
+        await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledWith('wake result'));
+        expect(mocks.slackIm.startStreamingText).toHaveBeenCalledWith('U1', undefined, { threadTs: 'topic-A' });
+      } else expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+      if (mode === 'other-input') expect(notice).toHaveBeenCalledExactlyOnceWith(h.session.id);
+      else expect(notice).not.toHaveBeenCalled();
+    } finally { activateImAccountBoundary(); }
+  });
+
   it('重启后仅恢复输出监听，不新建会话；重复恢复不会重复回复', async () => {
     const h = makeSessionHarness('cold-session');
     const stub = streamingHandleStub();
@@ -1053,6 +1091,36 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       mediaRunner.noteChannelTurnSource(h.session, 'other-task');
     } finally { await mediaRunner.disposeAllSessions(); }
     expect(readTelegramReplyMediaScope(ctx)).toBeNull();
+  });
+
+  // Unit regression: completion mail grants a file-only lease; no new Feishu user message.
+  // Existing Telegram media tests do not cover the Feishu attachment port or owner replacement.
+  it('Feishu completion mail grants only a live original-lane attachment lease', async () => {
+    const h = await channelAndIdle('desktop');
+    let owner = 'owner';
+    const sendReplyFile = vi.fn(async (...args: unknown[]) => { void args; return { ok: true, messageId: 'receipt' }; });
+    const adapter = {
+      ...fakeAdapter,
+      im: { ...fakeAdapter.im, getStatus: () => ({ kind: 'connected' as const, appId: 'bot' }) },
+      replyFileTransport: () => ({ getBotAppId: () => 'bot', getOwnerOpenId: () => owner, sendReplyFile }),
+    };
+    const fileRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+    const ctx = { sessionId: h.session.id, sessionInstanceId: h.session.instanceId };
+    try {
+      fileRunner.attachSessionOutput(h.session, 'g/original', undefined, 'other-task');
+      const lease = readFeishuReplyFileScope(ctx)!;
+      expect(lease).not.toBeNull(); expect(readChannelToolScope(ctx)).toBeNull();
+      expect(readFeishuReplyFileScope({ ...ctx, sessionInstanceId: 'old' })).toBeNull();
+      expect(await lease.sendFile('/report.md')).toEqual({ ok: true, messageId: 'receipt' });
+      expect(sendReplyFile.mock.calls[0]?.[0]).toBe('g/original');
+      owner = 'replacement';
+      expect(readFeishuReplyFileScope(ctx)).toBeNull();
+      expect(await lease.sendFile('/report.md')).toEqual({ ok: false, reason: 'NO_ACTIVE_FEISHU_SCOPE' });
+      owner = 'owner'; h.emit({ type: 'done', data: {} });
+      expect(readFeishuReplyFileScope(ctx)).toBeNull();
+      fileRunner.noteChannelTurnSource(h.session, undefined);
+      expect(readFeishuReplyFileScope(ctx)).toBeNull();
+    } finally { await fileRunner.disposeAllSessions(); }
   });
 
   it('桌面输入发起的轮次不回传，下一次其它任务来信仍回传', async () => {
@@ -1227,6 +1295,22 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     h.emit({ type: 'text', data: { text: '结果' } });
     h.emit({ type: 'done', data: {} });
     await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('transpond finalize failed')));
+  });
+
+  // Unit: background output failure must produce a local visible status, not
+  // merely a swallowed transport error or a fallback to another conversation.
+  it('records an unconfirmed background delivery once on the original task', async () => {
+    const notice = vi.fn(async () => {});
+    runner = createTurnRunner({ ...fakeAdapter, reportDeliveryFailure: notice }, fakeRepo, fakeCards);
+    const h = makeSessionHarness('unconfirmed-output');
+    mocks.slackIm.startStreamingText.mockRejectedValue(new Error('receipt unavailable'));
+    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    h.emit({ type: 'text', data: { text: 'result' } });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(notice).toHaveBeenCalledExactlyOnceWith(h.session.id));
+    h.emit({ type: 'done', data: {} });
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
   });
 });
 

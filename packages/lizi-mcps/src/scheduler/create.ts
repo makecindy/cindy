@@ -339,7 +339,9 @@ export function registerScheduleCreateTool(
           const source = await deps.getSessionProject(caller);
           if (!source.remoteHostId && source.projectDir) input = { ...input, inheritedProjectDir: source.projectDir };
         }
-        const created = await scheduler.create(input);
+        const created = await (caller && input.targetSessionId === caller && deps.withReplyOrigin
+          ? deps.withReplyOrigin(caller, () => scheduler.create(input))
+          : scheduler.create(input));
         return attachMultiPrSessionWarning(scheduler, created);
       });
     },

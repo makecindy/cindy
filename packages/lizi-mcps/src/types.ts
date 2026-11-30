@@ -172,7 +172,13 @@ export interface FeishuBotLaneScope {
   workingDir?: string;
 }
 
+export interface FeishuReplyFileScope {
+  /** Host pins the original lane and confines files to the task directory. */
+  sendFile(path: string, displayName?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }>;
+}
+
 export interface FeishuBotMcpHostDeps {
+  readReplyFileScope?(session: FeishuBotHostSession): FeishuReplyFileScope | null;
   /**
    * 读取当前 session 的飞书逐轮作用域;非飞书轮次 / 轮次已结束返回 null。宿主实现
    * 用 `session.sessionId` + `sessionInstanceId` 查租约(旧实例借不到新实例权限)。
@@ -302,6 +308,8 @@ export interface SlackHookMcpDeps {
  * @cindy/maker-scheduler still has zero runtime deps per Phase 1).
  */
 export interface SchedulerMcpDeps {
+  /** Host captures the accepted input before creating/rebinding a local followup. */
+  withReplyOrigin?<T>(sessionId: string, work: () => Promise<T>): Promise<T>;
   getSessionProject?: (sessionId: string) => Promise<{ projectDir: string | null; remoteHostId: string | null }>;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
