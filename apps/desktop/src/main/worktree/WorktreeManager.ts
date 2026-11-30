@@ -1286,6 +1286,7 @@ async function createWorktreeInner(
             withMultiboxHeavyOpQueue(
               () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, createGitOpts),
               {
+                baseRepo,
                 signal,
                 onQueueWaitStart: () => options?.onStageChange?.('queued'),
                 onQueueAcquired: () => options?.onStageChange?.('creating'),
