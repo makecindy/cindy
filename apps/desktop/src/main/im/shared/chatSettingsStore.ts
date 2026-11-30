@@ -30,7 +30,7 @@ import {
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { createLogger } from '../../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWriteFile.js';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage.js';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 
 const log = createLogger('im/chat-settings');
 const VERSION = 1;

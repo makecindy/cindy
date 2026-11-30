@@ -18,6 +18,7 @@ import { restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../a
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
+import { createOrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const compile = (code: string) => ts.transpileModule(code, {
@@ -88,6 +89,7 @@ it.each([false, true])('preserves target scope through accepted delivery (delega
   let review!: ReturnType<typeof createPluginTaskReviewResolver>;
   const bindings = {
     createPluginTargetReviewLoader, createPluginTaskReviewResolver,
+    orcaWorkerApproval: createOrcaWorkerApprovalContext({ readInput: () => null, captureTargetScope: () => () => null }),
     setAutoReviewContextResolver: (resolver: typeof review) => { review = resolver; },
     getCurrentDbClientSnapshot: () => owner, drainPersistQueue: vi.fn(), assertPluginTargetQueuedDelivery: vi.fn(),
     pluginDelegationAuthorizationRevision: () => 'approved', getPluginTaskDefaults: vi.fn(), inputCoordinator,
@@ -203,8 +205,8 @@ it('uses accepted plugin task text for Auto review and preserves it through queu
   // Context may decorate the model message; the reviewed task instruction is the plugin's text.
   expect(pluginDispatch).toContain('autoReviewUserText: text, forceQueue: true');
   const queues = [...dispatch.matchAll(/await enqueueSendToSessionMessage\(\{([\s\S]*?)\}\);/g)];
-  // Verified create handoffs add a fifth durable entry; all must retain provenance.
-  expect(queues).toHaveLength(5);
+  // Worktree provisioning adds two durable queue paths; all must retain provenance.
+  expect(queues).toHaveLength(7);
   for (const call of queues) {
     expect(call[1]).toContain('autoReviewUserText: params.autoReviewUserText');
     // 插件来源随每个入队回退分支传递(含 queued-before-dispatch 竞态),排队项不丢插件身份。
@@ -240,6 +242,7 @@ it('queues attachment-only internal sends while rejecting empty and context-only
     waitForSendToSessionLock: async () => {}, scheduledModelScope: { restore: async () => {} },
     getSessionRowSnapshot: async () => ({ status: 'active', title: 'task', userSendAt: null }),
     inputCoordinator: { ensureQueueRestored: async () => {} },
+    handoffProvisioningHolder: null,
     enqueueSendToSessionMessage: enqueue,
     trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
   };

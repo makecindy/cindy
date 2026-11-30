@@ -127,7 +127,14 @@ type FamilyMember = {
   agentDeviceId?: string;
   accountId?: string;
   account?: SourceCatalogAccount;
+  /** 别家的插件引擎，只在与这一家同名的模型上参与(ModelGroupSource.sameModelsOnly)。 */
+  sameModelsOnly?: true;
 };
+
+/** 一个插件执行引擎此刻可以选用的模型各自的身份(与供应商的模型按同一把尺对得上的那些；「默认模型」没有身份，不算)。 */
+function pluginEngineModelKeys(engine: PluginEngineView): Set<string> {
+  return new Set(engine.models.filter((model) => isPluginEngineModelSelectable(engine, model.id)).map((model) => pluginEngineSourceModelKey(model.id)));
+}
 
 const memberSourceKey = (member: Pick<FamilyMember, 'id' | 'agentDeviceId' | 'accountId'>) =>
   modelGroupSourceKey({
@@ -286,7 +293,7 @@ function withoutRepeatedAccounts(
  */
 export function buildAutoSourceRoutes(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts' | 'pluginEngines' | 'remotePluginEngines'>,
-  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions'>,
+  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions' | 'autoModelShown'>,
   /** 只要只剩一个能用成员的那几家(见 effectiveModelGroupsConfig 的 forSelected)。 */
   single = false,
 ): ModelGroupSourceRoute[] {
@@ -315,11 +322,40 @@ export function buildAutoSourceRoutes(
     }
     families.set(family, [...(families.get(family) ?? []), { id: view.id, name: view.name, view, ...(agentDeviceId ? { agentDeviceId } : {}) }]);
   };
+  // 能用的插件引擎连同它提供的模型：别家(Anthropic、OpenAI)的合并路由按同名模型把它算作一个来源。
+  const engineOffers: { engine: PluginEngineView; agentDeviceId?: string; family: string | null; keys: ReadonlySet<string> }[] = [];
   const addPluginEngine = (engine: PluginEngineView, agentDeviceId?: string) => {
     const ok = agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine);
     const hasModels = engine.models.length > 0 || engine.defaultModelAllowed !== false;
     const family = ok && hasModels ? pluginEngineFamily(engine) : null;
     if (family) families.set(family, [...(families.get(family) ?? []), { id: engine.providerId, name: engine.name, ...(agentDeviceId ? { agentDeviceId } : {}) }]);
+    const keys = ok ? pluginEngineModelKeys(engine) : null;
+    if (keys && keys.size > 0) engineOffers.push({ engine, ...(agentDeviceId ? { agentDeviceId } : {}), family, keys });
+  };
+  /**
+   * 别家的插件引擎里与这一家同名的模型(2026-11-29 用户裁决：Antigravity 里的 Claude、GPT 自动算进 Anthropic、OpenAI)：
+   * 这一家的成员此刻能跑的模型里，有哪个引擎也提供，那个引擎就是这一家的一个来源，只在同名的那几个模型上参与。
+   * 认的是模型的身份(sourceModelKey 与 pluginEngineSourceModelKey 同一把尺)，不靠显示名猜；插件引擎自己那一家不反过来收供应商。
+   */
+  const sameModelSources = (family: string, members: readonly FamilyMember[]): FamilyMember[] => {
+    if (engineOffers.length === 0) return [];
+    const keys = new Set<string>();
+    for (const member of members) {
+      if (!member.view) continue;
+      const source = {
+        ...(member.agentDeviceId ? { agentDeviceId: member.agentDeviceId } : {}),
+        ...(member.accountId ? { accountId: member.accountId } : {}),
+      };
+      for (const item of runnableProviderModels(catalog, member.view, source, member.account)) keys.add(item.key);
+    }
+    if (keys.size === 0) return [];
+    return engineOffers
+      .filter((offer) => offer.family !== family && [...offer.keys].some((key) => keys.has(key)))
+      .map((offer): FamilyMember => ({
+        id: offer.engine.providerId, name: offer.engine.name,
+        ...(offer.agentDeviceId ? { agentDeviceId: offer.agentDeviceId } : {}),
+        sameModelsOnly: true,
+      }));
   };
   for (const view of views) if (!folds.hiddenBase.has(view.id)) add(view);
   for (const { deviceId, providers } of others) {
@@ -350,12 +386,16 @@ export function buildAutoSourceRoutes(
       };
       if (savedFor(source)?.source.off) offKeys.add(memberSourceKey(member));
     }
-    const members = withoutRepeatedAccounts(found, catalog, offKeys);
+    const own = withoutRepeatedAccounts(found, catalog, offKeys);
+    if (own.length === 0) continue;
+    // 只并同名模型的来源排在这一家自己的成员后面(用户排过的按他排的)，同样算一个来源：自己一个连接 + 一个这样的来源也合成一条。
+    const members = [...own, ...sameModelSources(family, own)];
     if (single ? members.length !== 1 : members.length < 2) continue;
-    const detected = members.map(({ id: providerId, agentDeviceId, accountId }): ModelGroupSource => ({
+    const detected = members.map(({ id: providerId, agentDeviceId, accountId, sameModelsOnly }): ModelGroupSource => ({
       providerId,
       ...(agentDeviceId ? { agentDeviceId } : {}),
       ...(accountId ? { accountId } : {}),
+      ...(sameModelsOnly ? { sameModelsOnly } : {}),
     }));
     const ordered = detected
       .map((source, index) => ({ source, index, saved: savedFor(source) }))
@@ -365,11 +405,12 @@ export function buildAutoSourceRoutes(
       }));
     routes.push({
       id,
-      name: members[0].name.slice(0, MODEL_GROUP_LIMITS.name),
+      name: own[0].name.slice(0, MODEL_GROUP_LIMITS.name),
       strategy: config.autoStrategy?.[id] ?? 'expiring',
       sources: ordered.slice(0, MODEL_GROUP_LIMITS.candidates),
       ...(switchOff.has(id) ? { autoSwitch: false as const } : {}),
       ...(config.autoExceptions?.[id]?.length ? { exceptions: config.autoExceptions[id] } : {}),
+      ...(Object.keys(config.autoModelShown?.[id] ?? {}).length > 0 ? { modelShown: config.autoModelShown![id] } : {}),
       auto: true,
       ...(hidden.has(id) ? { hidden: true as const } : {}),
     });
@@ -434,15 +475,43 @@ function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
   return changed ? { ...route, sources: flattened.slice(0, MODEL_GROUP_LIMITS.candidates) } : route;
 }
 
-/** 一条供应商路由展开成每个模型一条普通路由：成员里谁提供这个模型，谁就是这条的来源(顺序同成员顺序)。 */
-export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceCatalog): ModelGroupRoute[] {
+/**
+ * 一条供应商路由展开成每个模型一条普通路由：成员里谁提供这个模型，谁就是这条的来源(顺序同成员顺序)。
+ *
+ * 「不显示」与「停用」是两件事(2026-11-29 用户裁决，与供应商页的两根轴同义)：
+ *   - 显示只管模型选择器里列不列，真源在界面那一侧：选择器按成员各自的显示开关判断(有一个参与的成员显示就显示)，
+ *     这里不读那些开关，只带上用户在这条路由里单独定的(route.modelShown)——定为不显示的标为隐藏(照样展开、照样带上
+ *     全部来源，已经选了它的任务照样解析)，定为显示的标上 shown(选择器不再按成员的开关把它收起)。
+ *   - 停用：成员里停用的模型不成为这条路由的来源；提供它的参与成员都停用了，就不展开，记在 stopped 里给设置页单独列出。
+ */
+export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: SourceCatalog): {
+  routes: ModelGroupRoute[];
+  stopped: { model: string; name: string }[];
+} {
   type ExpandedItem = { candidate: ModelGroupCandidate; view?: ProviderView; account?: SourceCatalogAccount; off?: boolean };
-  const byModel = new Map<string, { name: string; items: ExpandedItem[] }>();
+  // whole：有整个并进来的成员提供这个模型。只并同名模型的来源(source.sameModelsOnly)不带来新模型：只有它提供的不展开。
+  const byModel = new Map<string, { name: string; items: ExpandedItem[]; whole: boolean }>();
+  const stopped = new Map<string, string>();
+  const push = (key: string, name: string, item: ExpandedItem, whole: boolean) => {
+    const entry = byModel.get(key) ?? { name, items: [], whole };
+    // 名字用整个并进来的成员的叫法(这一家自己的叫法)，不管谁排在前面。
+    if (whole && !entry.whole) { entry.name = name; entry.whole = true; }
+    entry.items.push(item);
+    byModel.set(key, entry);
+  };
   for (const source of route.sources) {
+    const whole = !source.sameModelsOnly;
     if (pluginEngineKeyFromProviderId(source.providerId)) {
       const engine = locationPluginEngines(catalog, source.agentDeviceId).find((item) => item.providerId === source.providerId);
       const ok = engine && (source.agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine));
       if (!engine || !ok) continue;
+      // 插件引擎的模型只有「关闭」一种(收在「已停用」里)，没有单独的显示开关。
+      // 被取消参与的成员停用了什么与这条路由无关：到它那里启用也不会让路由多一个能用的来源。
+      // 只并同名模型的来源停用了什么也无关：那个模型在这条路由里有没有，看的是这一家自己的成员。
+      for (const model of source.off || !whole ? [] : engine.disabledModels ?? []) {
+        const key = pluginEngineSourceModelKey(model.id);
+        if (!stopped.has(key)) stopped.set(key, model.displayName || model.id);
+      }
       const models = engine.models.length > 0
         ? engine.models
         : (engine.defaultModelAllowed !== false ? [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }] : []);
@@ -458,9 +527,7 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
         };
         if (catalog.pluginEngineAvailable && !catalog.pluginEngineAvailable(candidate, engine)) continue;
         seen.add(key);
-        const entry = byModel.get(key) ?? { name: model.displayName || model.id, items: [] };
-        entry.items.push({ candidate, off: source.off });
-        byModel.set(key, entry);
+        push(key, model.displayName || model.id, { candidate, off: source.off }, whole);
       }
       continue;
     }
@@ -470,12 +537,18 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
     const account = !source.agentDeviceId && source.accountId
       ? catalog.localAccounts?.get(source.providerId)?.find((item) => item.id === source.accountId)
       : undefined;
+    const allowed = locationAgents(catalog, source.agentDeviceId).filter((agent): agent is AgentKind => agent in GROUP_KIND);
+    for (const agent of source.off || !whole ? [] : allowed) {
+      for (const model of view.models?.[agent] ?? []) {
+        const key = sourceModelKey(view, agent, model.id);
+        if (model.disabled && !stopped.has(key)) stopped.set(key, model.name ?? key);
+      }
+    }
     for (const { key, name, candidate } of runnableProviderModels(catalog, view, source, account)) {
-      const entry = byModel.get(key) ?? { name, items: [] };
-      entry.items.push({ candidate, view, account, off: source.off });
-      byModel.set(key, entry);
+      push(key, name, { candidate, view, account, off: source.off }, whole);
     }
   }
+  const expanded = [...byModel].filter(([, entry]) => entry.whole);
   const deduplicateCandidates = (items: readonly ExpandedItem[]): ModelGroupCandidate[] => {
     if (!route.auto || items.length < 2) return items.map((item) => item.candidate);
     const keysOf = items.map((item) => accountKeysFor(item.view, item.candidate.accountId, item.account));
@@ -508,7 +581,7 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
         && !items.some((_, at) => at !== index && singleCovers(at, index) && (at < index || !singleCovers(index, at))))
       .map((item) => item.candidate);
   };
-  return [...byModel].map(([key, entry]): ModelGroupRoute => ({
+  const routes = expanded.map(([key, entry]): ModelGroupRoute => ({
     id: expandedId(route.id, key),
     name: entry.name.slice(0, MODEL_GROUP_LIMITS.name),
     strategy: route.strategy,
@@ -516,9 +589,19 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
     ...(route.effort ? { effort: route.effort } : {}),
     ...(route.autoSwitch === false ? { autoSwitch: false as const } : {}),
     ...(route.exceptions?.length ? { exceptions: route.exceptions } : {}),
-    parent: { id: route.id, name: route.name },
-    ...(route.hidden ? { hidden: true as const } : {}),
+    parent: { id: route.id, name: route.name, model: key },
+    ...(route.hidden || route.modelShown?.[key] === false ? { hidden: true as const } : {}),
+    ...(route.modelShown?.[key] === true ? { shown: true as const } : {}),
   }));
+  return {
+    routes,
+    stopped: [...stopped].filter(([key]) => !byModel.get(key)?.whole)
+      .map(([model, name]) => ({ model, name: name.slice(0, MODEL_GROUP_LIMITS.name) })),
+  };
+}
+
+export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceCatalog): ModelGroupRoute[] {
+  return expandSourceRouteDetail(route, catalog).routes;
 }
 
 /**
@@ -531,16 +614,41 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
  */
 export function effectiveModelGroupsConfig(stored: ModelGroupsConfig, catalog: SourceCatalog | null, options?: { forSelected?: boolean }): ModelGroupsConfig {
   if (!catalog) return stored;
-  const manualSourceRoutes = (stored.sourceRoutes ?? []).map((route) => flattenManualSourceRoute(route, catalog));
-  const sourceRoutes = [...manualSourceRoutes, ...buildAutoSourceRoutes(catalog, stored)];
-  const expanded = sourceRoutes.flatMap((route) => expandSourceRoute(route, catalog)).slice(0, MODEL_GROUP_EXPANDED_LIMIT);
+  const details = [...(stored.sourceRoutes ?? []).map((route) => flattenManualSourceRoute(route, catalog)), ...buildAutoSourceRoutes(catalog, stored)]
+    .map((route) => ({ route, ...expandSourceRouteDetail(route, catalog) }));
+  const sourceRoutes = details.map(({ route, stopped }): ModelGroupSourceRoute => (stopped.length > 0 ? { ...route, stoppedModels: stopped } : route));
+  const expanded = details.flatMap((detail) => detail.routes).slice(0, MODEL_GROUP_EXPANDED_LIMIT);
   const kept = options?.forSelected
     ? buildAutoSourceRoutes(catalog, stored, true).flatMap((route) => expandSourceRoute(route, catalog))
       .slice(0, MODEL_GROUP_EXPANDED_LIMIT).map((route): ModelGroupRoute => ({ ...route, hidden: true }))
     : [];
+  // 一个品牌原本只有一条连接 + 别家插件引擎借出的同名模型时，连接断开后新任务不再列出该路由；
+  // 已绑定的任务仍应能接替到引擎。只在按已选路由解析时借断开的目录作模型身份锚点，展开后只保留真实可用的插件候选。
+  const anchors = options?.forSelected
+    ? catalog.views.filter((view) => !usable(view) && !view.removed && !view.subscriptionPoolAlias && providerFamily(view))
+    : [];
+  const anchorIds = new Set(anchors.map((view) => view.id));
+  const recoveryCatalog: SourceCatalog | null = anchors.length > 0 ? {
+    ...catalog,
+    views: catalog.views.map((view) => anchorIds.has(view.id) ? { ...view, connected: true, suspended: false } : view),
+    available: (candidate, views, agents) =>
+      (!candidate.agentDeviceId && anchorIds.has(candidate.providerId)) || catalog.available(candidate, views, agents),
+  } : null;
+  const recovered = recoveryCatalog
+    ? buildAutoSourceRoutes(recoveryCatalog, stored)
+      .filter((route) => !sourceRoutes.some((listed) => listed.id === route.id) && route.sources.some((source) => source.sameModelsOnly))
+      .flatMap((route) => {
+        const lending = new Set(route.sources.filter((source) => source.sameModelsOnly && !source.off).map(modelGroupSourceKey));
+        return expandSourceRoute(route, recoveryCatalog).map((child) => ({
+          ...child,
+          candidates: child.candidates.filter((candidate) => candidate.agentKind === 'acp' && lending.has(modelGroupSourceKey(candidate))),
+          hidden: true as const,
+        })).filter((child) => child.candidates.length > 0 && !kept.some((item) => item.id === child.id));
+      })
+    : [];
   return {
     ...stored,
-    routes: [...stored.routes, ...expanded, ...kept],
+    routes: [...stored.routes, ...expanded, ...kept, ...recovered.slice(0, MODEL_GROUP_EXPANDED_LIMIT)],
     ...(sourceRoutes.length > 0 ? { sourceRoutes } : {}),
   };
 }

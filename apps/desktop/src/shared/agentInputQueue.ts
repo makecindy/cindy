@@ -12,7 +12,7 @@ import { coordinationModelPrefix, type BotTaskCoordination } from './botTaskCoor
  */
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
-import { isSharedTaskPeer, type InputDeliveryProjection } from '@cindy/device-link';
+import { isSharedTaskPeer, type InputDeliveryProjection, type UnsentInput } from '@cindy/device-link';
 
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import type { SharedTaskAuthor } from '@cindy/maker-shared';
@@ -305,6 +305,8 @@ export interface RecoveryCheckpoint {
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
 export interface AgentInputQueuedMessage {
+  /** A recovered direct agent message retains the original turn's lack of account authority. */
+  directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
   /** Rejection marker only. The positive authorization is a Main-only, non-persisted guard. */
   taskActionRequiresAuthorization?: true;
@@ -547,6 +549,8 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
 
 export interface AgentInputProjection extends InputDeliveryProjection {
   sessionId: string;
+  /** Owner-only rows which cannot dispatch without an explicit retry. */
+  unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
   /** Recent explicit withdrawals. Older hosts omit this field. */
   withdrawnQueueClientIds?: string[];
   /** Snapshot order within a coordinator lifetime. Dispatch ownership is omitted until queue restore succeeds. */

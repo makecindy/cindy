@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { StartSessionOptions } from '@cindy/maker-core';
+import type { AcpAgentDeps, StartSessionOptions } from '@cindy/maker-core';
 
-import { hasRunningPluginEngineTurn, resetPluginEngineSessionsForTests } from '../../cindy-brain/pluginHarnesses.js';
-import { buildAcpAgentCore } from '../acpHostCore.js';
+import {
+  getPluginHarnessRegistry,
+  hasRunningPluginEngineTurn,
+  resetPluginEngineSessionsForTests,
+} from '../../cindy-brain/pluginHarnesses.js';
+import { buildAcpAgentCore, installPluginEnginesCore } from '../acpHostCore.js';
+import {
+  getDesktopMcpToolApprovalEvidence,
+  getDesktopMcpToolApprovalPolicy,
+} from '../mcp-tool-approval-policy.js';
 
 // 测试价值
 // - 生产入口与可观察结果：buildAcpAgentCore（installPluginEngines 注册的 ACP 引擎）开出的任务会话，
@@ -17,6 +25,7 @@ import { buildAcpAgentCore } from '../acpHostCore.js';
 // - tier：unit（AcpAgent 用内存 fake 代替，不起真实进程）。独立成文件：acpHostCore 没有现成测试文件，
 //   需要在模块级替换 AcpAgent。
 
+const capturedDeps = vi.hoisted((): AcpAgentDeps[] => []);
 const fakeSessions = vi.hoisted((): Array<{
   isTurnRunning: () => boolean;
   hasActiveBackgroundWork: () => boolean;
@@ -30,6 +39,9 @@ const startGate = vi.hoisted((): { wait: Promise<void> | null } => ({ wait: null
 vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   class FakeAcpAgent {
+    constructor(deps: AcpAgentDeps) {
+      capturedDeps.push(deps);
+    }
     async startSession(_options: StartSessionOptions) {
       if (startGate.wait) await startGate.wait;
       const session = {
@@ -49,6 +61,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
 
 afterEach(() => {
   fakeSessions.length = 0;
+  capturedDeps.length = 0;
   startGate.wait = null;
   resetPluginEngineSessionsForTests();
 });
@@ -118,5 +131,66 @@ describe('plugin engine turn tracking', () => {
     fakeSessions[0].running = false;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(false);
     await handle.close();
+  });
+
+  // 回归：buildAcpAgentCore 与 installPluginEnginesCore 必须把自动审批与 MCP 审批策略/证据透传给 AcpAgent
+  it('forwards reviewAutoPermissionAction and MCP approval policy/evidence to AcpAgent', () => {
+    const reviewer = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const customPolicy = vi.fn(() => 'auto-approve' as const);
+    const customEvidence = vi.fn(() => ({ ghost_id: 'g1', tool: 'run', args: {} }));
+
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      reviewAutoPermissionAction: reviewer,
+      getMcpToolApprovalPolicy: customPolicy,
+      getMcpToolApprovalEvidence: customEvidence,
+    });
+
+    expect(capturedDeps).toHaveLength(1);
+    expect(capturedDeps[0].reviewAutoPermissionAction).toBe(reviewer);
+    expect(capturedDeps[0].getMcpToolApprovalPolicy).toBe(customPolicy);
+    expect(capturedDeps[0].getMcpToolApprovalEvidence).toBe(customEvidence);
+
+    // installPluginEnginesCore defaults MCP policy/evidence to Desktop's helpers and respects explicit undefined.
+    const registry = getPluginHarnessRegistry();
+    const listSpy = vi.spyOn(registry, 'list').mockReturnValue([{ key: '_root__engine-plugin:agy' } as never]);
+    const onChangeSpy = vi.spyOn(registry, 'onChange').mockReturnValue(() => {});
+    try {
+      const disposeDesktop = installPluginEnginesCore({
+        maker: { registerAgent: vi.fn(() => true) },
+        logger: { child: () => ({}), info: vi.fn() } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        reviewAutoPermissionAction: reviewer,
+        wrapAgent: (agent) => agent,
+      });
+      disposeDesktop();
+
+      expect(capturedDeps).toHaveLength(2);
+      expect(capturedDeps[1].reviewAutoPermissionAction).toBe(reviewer);
+      expect(capturedDeps[1].getMcpToolApprovalPolicy).toBe(getDesktopMcpToolApprovalPolicy);
+      expect(capturedDeps[1].getMcpToolApprovalEvidence).toBe(getDesktopMcpToolApprovalEvidence);
+
+      const disposeHost = installPluginEnginesCore({
+        maker: { registerAgent: vi.fn(() => true) },
+        logger: { child: () => ({}), info: vi.fn() } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        reviewAutoPermissionAction: reviewer,
+        getMcpToolApprovalEvidence: undefined,
+        wrapAgent: (agent) => agent,
+      });
+      disposeHost();
+
+      expect(capturedDeps).toHaveLength(3);
+      expect(capturedDeps[2].reviewAutoPermissionAction).toBe(reviewer);
+      expect(capturedDeps[2].getMcpToolApprovalEvidence).toBeUndefined();
+    } finally {
+      listSpy.mockRestore();
+      onChangeSpy.mockRestore();
+    }
   });
 });

@@ -5,7 +5,7 @@
  * 未登录不发起连接、setEnabled(false) 停线。依赖全部注入, 不需要 Electron。
  */
 
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Agent, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { Duplex } from 'node:stream';
 
@@ -66,10 +66,22 @@ import {
   telegramGroupMessageOwner,
   type HookControlManagerDeps,
 } from '../manager';
-import { computeBackoffDelayMs, createHookTransport, type HookTransportOpts } from '../transport';
+import {
+  computeBackoffDelayMs,
+  createHookTransport as createTransport,
+  type HookTransportOpts,
+  type HookTransportPorts,
+} from '../transport';
 import type { SlackHookStore, SlackHookConfigState } from '../store';
 
 const noopLog = { info: () => {}, warn: () => {} };
+
+function createHookTransport(
+  options: HookTransportOpts,
+  ports: HookTransportPorts = { resolveOutboundAgent: async () => undefined },
+) {
+  return createTransport(options, ports);
+}
 
 /** 内存版单配置 store。 */
 function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): SlackHookStore {
@@ -479,6 +491,24 @@ function transportOpts(url: string, overrides: Partial<HookTransportOpts> = {}):
 }
 
 describe('hook-control transport handshake recovery', () => {
+  // Real socket and parser, integration tier. An invalid envelope must not
+  // copy server-controlled fields into logs while dropping the frame.
+  it('drops invalid frames without logging a binding link', async () => {
+    const { wss, url } = await startServer();
+    const warnings: string[] = [];
+    const transport = createHookTransport(transportOpts(url, {
+      log: { info() {}, warn: message => warnings.push(message) },
+    }));
+    cleanups.push(() => transport.dispose());
+
+    const [socket] = (await once(wss, 'connection')) as [ServerSocket];
+    const bindingLink = 'https://t.me/SyntheticTestBot?start=' + 'X'.repeat(43);
+    socket.send(JSON.stringify({ ...makePing(), type: bindingLink }));
+
+    await expect.poll(() => warnings.length).toBe(1);
+    expect(warnings[0]).not.toContain(bindingLink);
+  });
+
   it('upgrade 401 只刷新一次凭证，并立即用新 token 重连', async () => {
     let upgrades = 0;
     const authHeaders: Array<string | undefined> = [];
@@ -499,6 +529,10 @@ describe('hook-control transport handshake recovery', () => {
     let token = 'stale-token';
     let refreshes = 0;
     const statuses: string[] = [];
+    const agent = new Agent();
+    cleanups.push(() => agent.destroy());
+    const createConnection = vi.spyOn(agent, 'createConnection');
+    const resolveOutboundAgent = vi.fn(async (_url: string) => agent);
     const transport = createHookTransport(
       transportOpts(url, {
         getAuthToken: async () => token,
@@ -509,6 +543,7 @@ describe('hook-control transport handshake recovery', () => {
         },
         onStatus: (status) => statuses.push(status),
       }),
+      { resolveOutboundAgent },
     );
     cleanups.push(() => transport.dispose());
 
@@ -517,6 +552,9 @@ describe('hook-control transport handshake recovery', () => {
     await expect.poll(() => statuses.at(-1), { timeout: 3000 }).toBe('connected');
     expect(refreshes).toBe(1);
     expect(authHeaders).toEqual(['Bearer stale-token', 'Bearer fresh-token']);
+    // The Host needs its own proxy policy on both upgrades through the real transport.
+    expect(resolveOutboundAgent.mock.calls).toEqual([[url], [url]]);
+    expect(createConnection).toHaveBeenCalledTimes(2);
   });
 
   it('服务端 close 4000 进入 standby，且仅按低频周期探测接管', async () => {
@@ -559,6 +597,27 @@ describe('hook-control transport handshake recovery', () => {
     expect(statuses).toContain('error');
     expect(statuses).not.toContain('standby');
   });
+
+  it('upgrade 403 preserves the terminal device identity result', async () => {
+    let upgrades = 0;
+    const { url } = await startUpgradeServer((_req, socket) => {
+      upgrades += 1;
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    });
+    const onIdentityRejected = vi.fn();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    cleanups.push(() => timers.mockRestore());
+    const transport = createHookTransport(transportOpts(url, {
+      timing: { backoffBaseMs: 13, backoffMaxMs: 91 },
+      random: () => 0.999999,
+      onIdentityRejected,
+    }));
+    cleanups.push(() => transport.dispose());
+
+    await expect.poll(() => onIdentityRejected.mock.calls).toEqual([[{ stage: 'upgrade', code: 403 }]]);
+    expect(upgrades).toBe(1);
+    expect(timers.mock.calls.some(([, delay]) => delay === 13)).toBe(false);
+  });
 });
 
 describe('hook-control transport backoff jitter', () => {
@@ -599,6 +658,62 @@ describe('hook-control transport backoff jitter', () => {
     );
     expect(spread.size).toBeGreaterThan(1);
   });
+
+  // Integration through the real transport. A welcome and its initial state
+  // can arrive together on a socket that immediately dies. Only a stable
+  // socket or a business frame should erase the previous retry delay.
+  it.each(['business frame', '30 seconds'] as const)(
+    'keeps increasing retry after brief welcomes until %s proves recovery',
+    async recovery => {
+      const { wss, url } = await startServer();
+      const timers = vi.spyOn(globalThis, 'setTimeout');
+      let now = 0;
+      const time = vi.spyOn(performance, 'now').mockImplementation(() => now);
+      cleanups.push(() => { timers.mockRestore(); time.mockRestore(); });
+      let connections = 0;
+      let stableTimeAdvanced = false;
+      const onMessage = vi.fn();
+      wss.on('connection', socket => {
+        const attempt = ++connections;
+        if (attempt > 3) return;
+        socket.once('message', () => {
+          const welcome = serializeHookMessage(makeWelcome({ serverName: 'fixture', features: [] }));
+          socket.send(welcome);
+          socket.send(serializeHookMessage(makePing()));
+          socket.send(serializeHookMessage(makeBindState({ bindings: [] })));
+          if (attempt === 3) {
+            if (recovery === 'business frame') {
+              socket.send(serializeHookMessage(makeTaskDispatch({
+                requestId: 'recovered', externalKey: 'T1:C1:1.1', workspace: 'chat', prompt: 'fixture',
+              })));
+            } else {
+              // Capability refresh can deliver another welcome on this socket.
+              socket.send(welcome);
+            }
+          }
+          socket.close(1011);
+        });
+      });
+      const transport = createHookTransport(transportOpts(url, {
+        timing: { backoffBaseMs: 13, backoffMaxMs: 91 },
+        random: () => 0.999999,
+        onMessage,
+        onStatus(status) {
+          if (status === 'connected' && connections === 3 && recovery === '30 seconds' && !stableTimeAdvanced) {
+            now += 30_000;
+            stableTimeAdvanced = true;
+          }
+        },
+      }));
+      cleanups.push(() => transport.dispose());
+
+      await expect.poll(() => connections).toBe(4);
+      const delays = timers.mock.calls.map(([, delay]) => delay).filter(delay => [13, 26, 52, 91].includes(delay ?? -1));
+      expect(delays).toEqual([13, 26, 13]);
+      expect(onMessage.mock.calls.filter(([message]) => message.type === 'task.dispatch'))
+        .toHaveLength(recovery === 'business frame' ? 1 : 0);
+    },
+  );
 
   it('生产缺省不注入 random 时也能建连（Math.random 兜底）', async () => {
     const { wss, url } = await startServer();
@@ -2121,6 +2236,32 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(store.get()).toMatchObject({ enabled: true, telegramEnabled: true });
     expect(manager.snapshot().binding?.state).toBe('pending');
     expect(manager.snapshot().telegram.status).toBe('connected');
+  });
+
+  // The local Host binding command must wait for the authority on the live
+  // socket. A welcome alone does not retire a previous binding cache.
+  it('only reports current Telegram binding authority after its live snapshot', async () => {
+    const { wss, url } = await startServer();
+    const store = memoryStore({ url, enabled: false, telegramEnabled: true });
+    const manager = makeManager(store);
+    cleanups.push(() => manager.dispose());
+    const connected = once(wss, 'connection');
+    manager.sync();
+    const [socket] = await connected as [ServerSocket];
+    const server = collectFrames(socket);
+    await server.waitFor('hello');
+    socket.send(serializeHookMessage(
+      makeWelcome({ serverName: 'telegram-server', features: TELEGRAM_FEATURES }),
+    ));
+    await expect.poll(() => manager.snapshot().telegram.status).toBe('connected');
+    expect(manager.providerBindingIsCurrent('telegram')).toBe(false);
+    expect(server.frames.some(frame => frame.type === 'provider.bind.start')).toBe(false);
+
+    socket.send(serializeHookMessage(makeProviderBindState(TELEGRAM_CONFIRMED)));
+    await expect.poll(() => manager.providerBindingIsCurrent('telegram')).toBe(true);
+    expect(manager.snapshot().telegram.binding?.state).toBe('confirmed');
+    manager.setProviderEnabled('telegram', false);
+    expect(manager.providerBindingIsCurrent('telegram')).toBe(false);
   });
 
   it('Telegram 服务能力不匹配时保留用户开关，Slack 连接与帧边界保持独立', async () => {

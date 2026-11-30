@@ -33,7 +33,7 @@ import type { PermissionMode } from '@/lib/userPreferences.types';
 
 interface PermissionSelectorProps {
   /** Optional Host task action, mounted only while the menu is visible. */
-  footer?: ReactNode;
+  footer?: ReactNode | ((close: () => void) => ReactNode);
   permissionMode: PermissionMode;
   onPermissionModeChange: (mode: PermissionMode) => void;
   vendorKey?: 'cc' | 'codex' | 'pi';
@@ -141,6 +141,9 @@ export function PermissionSelector({
 }: PermissionSelectorProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const footerContent = open && !disabled
+    ? typeof footer === 'function' ? footer(() => setOpen(false)) : footer
+    : null;
   const [focusedOptionId, setFocusedOptionId] = useState<string | null>(null);
   const selectedOptionRef = useRef<HTMLButtonElement>(null);
   // The panel's glide highlight follows keyboard focus; MorphPopover owns the width.
@@ -432,7 +435,7 @@ export function PermissionSelector({
           )}
         >
           {optionsList}
-          {open && !disabled ? footer : null}
+          {footerContent}
         </PopoverContent>
       </Popover>
     );
@@ -452,7 +455,7 @@ export function PermissionSelector({
       trigger={triggerButton}
     >
       {optionsList}
-      {open && !disabled ? footer : null}
+      {footerContent}
     </MorphPopover>
   );
 }

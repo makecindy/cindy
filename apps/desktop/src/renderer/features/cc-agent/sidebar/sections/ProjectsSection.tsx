@@ -44,6 +44,7 @@ import {
   Hammer,
   MessagesSquare,
   MonitorSmartphone,
+  Puzzle,
   SquarePen,
   Timer,
 } from 'lucide-react';
@@ -94,6 +95,7 @@ import {
 import {
   AUTOMATIONS_GROUP_KEY,
   CINDY_MAKE_GROUP_KEY,
+  PLUGINS_GROUP_KEY,
   dialogueGroupActionSessions,
   getMainListEntrySessions,
   holdViewedPriorityRank,
@@ -671,6 +673,7 @@ export function ProjectsSection({
     groupBy: filter.groupBy,
     groupDialogue: filter.groupDialogue,
     groupAutomation: filter.groupAutomation,
+    groupPlugin: filter.groupPlugin,
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
@@ -823,12 +826,13 @@ export function ProjectsSection({
   // 组层 = 项目行 + 自动任务组 + 「对话」组行。项目侧复用 ProjectNode 折叠状态,
   // 自动任务组复用 owner-scoped 持久化状态,对话组沿用本地显示偏好。
   const hasGroupLayer = mixedEntries.some((entry) => entry.kind !== 'session');
-  // 对话与 Cindy Make 分组按各自命名空间、设备段记忆折叠。
+  // 会话分组按各自命名空间、设备段记忆折叠。
   // 「收起/展开所有分组」只作用于这些可见 key,不动其它模式下的记忆。
   const visibleSessionGroupKeys = useMemo<string[]>(() => {
     const keysFor = (entries: readonly MainListEntry[], scope: string) =>
       entries.flatMap((entry) => {
         if (entry.kind === 'dialogue-group') return [scope];
+        if (entry.kind === 'plugin-group') return [`${PLUGINS_GROUP_KEY}:${scope}`];
         if (entry.kind === 'cindy-make-group') return [`${CINDY_MAKE_GROUP_KEY}:${scope}`];
         if (entry.kind === 'automations-group') return [`${AUTOMATIONS_GROUP_KEY}:${scope}`];
         return [];
@@ -1041,8 +1045,10 @@ export function ProjectsSection({
         />
       );
     }
-    if (entry.kind === 'automations-group') {
-      const groupKey = `${AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
+    if (entry.kind === 'automations-group' || entry.kind === 'plugin-group') {
+      const isPlugin = entry.kind === 'plugin-group';
+      const GroupIcon = isPlugin ? Puzzle : Timer;
+      const groupKey = `${isPlugin ? PLUGINS_GROUP_KEY : AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
       const isCollapsed = collapsedDialogueGroups.has(groupKey);
       return (
         <SessionGroupNode
@@ -1050,8 +1056,8 @@ export function ProjectsSection({
           sessions={entry.sessions}
           lamp={lampAgg(entry.sessions)}
           foldExemptSessionIds={lampFoldExemptIds}
-          groupTitle={t('ccAgent.layout.automations')}
-          groupIcon={<Timer size={15} strokeWidth={1.8} className="shrink-0" aria-hidden />}
+          groupTitle={t(isPlugin ? 'sidebar.tabs.plugins' : 'ccAgent.layout.automations')}
+          groupIcon={<GroupIcon size={15} strokeWidth={1.8} className="shrink-0" aria-hidden />}
           collapsed={isCollapsed}
           onToggle={() => setDialogueCollapsed([groupKey], !isCollapsed)}
           isCreateDisabled={false}

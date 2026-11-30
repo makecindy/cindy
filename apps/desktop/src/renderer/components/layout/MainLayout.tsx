@@ -1,4 +1,5 @@
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
+import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
@@ -448,28 +449,7 @@ export function MainLayout() {
   // 经 Outlet context 下发给聊天视图 —— 折叠态的展开入口要留守面板消失的那一侧。
   const rightSidebarSide: 'left' | 'right' = rightResizeEdge === 'left' ? 'right' : 'left';
 
-  // host 端 resize 期间(左栏 / RSB resize handle 被拖)给 document.body 挂
-  // `resizing-pane` class,globals.css 据此让所有 RSB 内置 webview wrapper
-  // (`#browser-webview-pool` + `[data-pool-tab-id]`)pointer-events: none。
-  //
-  // 必要原因:Electron `<webview>` 是独立 webContents,host 端的 pointer 移到
-  // webview 区域后,guest 接管 mousemove,host 全局 document pointermove 监听
-  // 收不到事件 → resize handler 卡住(2026-07-01 用户实测:RSB 浏览器 tab
-  // 拖不动 resize handle)。pointer-events: none 让 host 端事件穿过 webview
-  // 不命中,guest 也不收,host pointermove 能正常拿到。
-  //
-  // 用 useEffect 同步 body class —— 不直接 inline 写,因为 MainLayout 不直接
-  // 渲染 webview wrapper(pool 是 vanilla DOM,React 跟它没引用);CSS 规则在
-  // globals.css 里基于 body class 选 wrapper 是最简单的路径。
-  useEffect(() => {
-    // 左栏拖宽期间 webview 指针穿透;内容区缝把手/拖面板期间的同款 class 由
-    // 引擎(LayoutRoot RootDivider / PanelDragController)自己挂,不经这里。
-    if (isDragging) {
-      document.body.classList.add('resizing-pane');
-      return () => document.body.classList.remove('resizing-pane');
-    }
-    return undefined;
-  }, [isDragging]);
+  // 左栏拖宽期间 webview 指针穿透(body.resizing-pane)由 useHorizontalResize 自己挂。
   const isMac = window.electronAPI?.platform === 'darwin';
   const { isFullscreen } = useMacFullscreen();
   const {
@@ -1147,11 +1127,10 @@ export function MainLayout() {
   // - true:`<main>` 加 hidden(display:none),RSB 走 flex-1 占满整个非左栏区
   // - 全局 Esc 拦截退出 maximize(只在 maximize 态绑监听,避免抢占其它 Esc 行为)
   // - 折叠 RSB 时自动退出(否则 maximize 状态下点折叠会导致主区 hidden + RSB 也 0 宽 → 全黑)
-  // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致
+  // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致;
+  //   例外是插件页签:用户亲手最大化过的插件,其页签再成为当前页签时自动最大化
+  //   (useRememberedPluginMaximize,记忆存在插件放置记忆里)
   const [isRightSidebarMaximized, setIsRightSidebarMaximized] = useState(false);
-  const handleMaximizeRightSidebar = useCallback(() => {
-    setIsRightSidebarMaximized((v) => !v);
-  }, []);
   // 左 / 上 / 下边页签组:按「组里有没有可见页签」注册 / 注销 pane,并保证树里有它。
   const globalRightViewAvailable = useTabGroupPanes({
     sessionId: rightSidebarSessionId,
@@ -1181,7 +1160,21 @@ export function MainLayout() {
       loaded: rsbWindow.loaded,
       detached: rsbDetached,
     });
-  const exitRightSidebarMaximize = useCallback(() => setIsRightSidebarMaximized(false), []);
+  const {
+    onActiveTabChange: handleRightSidebarActiveTabChange,
+    toggleMaximize: handleMaximizeRightSidebar,
+    exitMaximize: exitRightSidebarMaximize,
+  } = useRememberedPluginMaximize({
+    sessionId: rightSidebarSessionId,
+    maximized: isRightSidebarMaximized,
+    setMaximized: setIsRightSidebarMaximized,
+    canMaximize:
+      rightSidebarMounted &&
+      rightSidebarPaneAvailable &&
+      !rightSidebarForceCollapsed &&
+      !isRightSidebarCollapsed &&
+      !rsbDetached,
+  });
   useRightSidebarMaximizeEscape(isRightSidebarMaximized, exitRightSidebarMaximize);
   // 折叠 RSB / session 切换 / 主路由切走聊天视图 → 自动退出 maximize。
   useEffect(() => {
@@ -2048,6 +2041,7 @@ export function MainLayout() {
                   // 面板自属的分离、最大化和关闭按钮随面板停靠位置移动。
                   panelSide={rightSidebarSide}
                   onAllTabsClosed={handleRightSidebarEmptied}
+                  onActiveTabChange={handleRightSidebarActiveTabChange}
                 />
               ) : null,
           }}
