@@ -9125,6 +9125,8 @@
         "agentModelPreferencesDetail": "Can read the model favorites and recently used models on this computer, including effort and Fast settings, and add, change or remove favorites. Changes also appear in Cindy’s model picker. Models chosen in the plugin are not added to recently used. Models on your other computers or shared with you are not included, and no credentials are shared.",
         "harnesses": "Provides task engines: {{names}}",
         "harnessesDetail": "In your tasks, it can read and write the working directory, run commands and use the same Cindy tools as the built-in Pi.",
+        "piExtensions": "Loads packaged Pi extensions: {{count}}",
+        "piExtensionsDetail": "Given to every Pi task as an extra extension. It runs inside the agent process with your own permissions, sees complete tool input and results, and is not limited by the plugin sandbox.",
         "agentErrand": "Create tasks, perform work, and read results",
         "agentErrandDetail": "Created tasks appear in Cindy’s task list, where you can view progress and continue the conversation.",
         "agentSchedule": "Can ask you to create an automation",

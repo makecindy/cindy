@@ -415,6 +415,12 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
    不传入。root 仍回装 Cindy 自有 bridge/subagent 与 pinned plan-mode；按普通任务装配的伙伴会话另挂伙伴自有技能（`ownSkills`）。Review、Bot、子代理、
    离线 `forkSdkSession` 克隆进程与远端会话不带这些项目资源。随后以 `resumeSessionId`
    恢复的本地根任务（含 fork 之后的恢复）与普通本地任务相同，加载项目资源。
+   插件随包的 Pi 扩展（`manifest.piExtensions`）在同一段参数里追加：路径由宿主在每个插件安装
+   目录内解成绝对路径（`apps/desktop/src/main/maker-host/pluginPiExtensions.ts`），仍是重复的
+   `--extension`，不写用户 Pi 目录、不进项目 `.pi/extensions` 发现路径；只在本机、非 Review、
+   非受邀者、非 `hostToolsOnly` 的普通任务里加载，拿不到文件就跳过而不影响任务启动。这类扩展
+   在 agent 进程内以当前用户的权限运行，它的准入与解释见
+   [`plugin-security-and-authoring.md`](plugin-security-and-authoring.md#12-manifest-v3-直接能力声明)。
    不得读取/复制项目 `.pi/settings.json`，不得传 `--approve`，
    不得依赖 `PI_OFFLINE=1` 代替该 settings 硬门。root 不传 `--no-skills`，以保留现有
    user/global skill 行为；项目 skill 的 `loaded` 由当前会话 `get_commands` 对原路径 provenance

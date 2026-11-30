@@ -181,6 +181,13 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   v3 **没有** `slots`；
   `tools`、`card`、`panel`、`mainView`、`taskView`、`subscribe`、`skill`、`cindy`、`agent`、`node`、`network`、
   `preview`、`mcpApps`、`browserExtension` 等顶层字段本身就是插件贡献项或自主 Host 能力的直接声明。
+- `piExtensions`（v3，最多 4 个 `.ts`/`.js`/`.mjs` 包内相对路径）把插件随包的 Pi 扩展直接交给
+  本机普通 Pi 任务：宿主在每个插件的安装目录内解析成绝对路径，作为重复 `--extension` 追加
+  （`apps/desktop/src/main/maker-host/pluginPiExtensions.ts` → `pluginExtensionPaths` →
+  `packages/maker-core/src/agents/pi/index.ts`）。它是**独立一条安装权限行**：确认页逐项列文件名，
+  新增或替换文件按指纹重新审批；Review、受邀访客、SSH、远程与 `hostToolsOnly` 会话不加载；
+  文件缺失就跳过而不阻碍任务启动。扩展代码在 agent 进程内以当前用户权限运行，与内置
+  bridge/plan-mode 同层，所以不写入用户 Pi 目录，也不进入项目 `.pi/extensions` 发现链。
 - `browserExtension` 是宿主承接随包浏览器扩展连接的直接字段（2026-10-27 由 Cindy Chrome
   插件自带接线进程迁入宿主）：`protocol` 必须是当前宿主实现的 `cindy-browser-extension/3`，
   `extensionIds` 是允许连接的扩展 id（装入时逐条展示并钉死），可选 `nativeHost{name,binary}`
