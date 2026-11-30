@@ -117,7 +117,7 @@ export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
 
   return <>
     <DropdownMenu open={open} onOpenChange={next => { setOpen(next); if (!next) reset(); }}>
-      {variant === 'icon' ? <Tip text={label}><DropdownMenuTrigger asChild>{triggerButton}</DropdownMenuTrigger></Tip>
+      {variant === 'icon' ? <DropdownMenuTrigger asChild><Tip text={label}>{triggerButton}</Tip></DropdownMenuTrigger>
         : <DropdownMenuTrigger asChild>{triggerButton}</DropdownMenuTrigger>}
       <DropdownMenuContent align="end" sideOffset={6} className="w-72 p-1.5" data-testid="chat-group-invite-menu"
         onEscapeKeyDown={event => { if (view === 'bots') { event.preventDefault(); reset(); } }}

@@ -850,6 +850,10 @@ describe('BotGroupChatView', () => {
   // Unit, reviewed desktop creation design: outlet plus actual header and Radix menu.
   // Unlike private-chat creation above, even a delayed first cloud snapshot should
   // open only the menu. Replaying the history entry must not open it or write links.
+  // PR #14061 / DESIGN §4: the real group invitation's selected paint uses
+  // Radix data-state. The old auto-open test checked contents only, missing the
+  // outer Tooltip overwriting that signal. Minimum: one new server group;
+  // tier: unit/jsdom, with actual paint measured in the group-mask UI fixture.
   it('opens the header invite menu on the first created-group entry until dismissed', async () => {
     const initial = { openGroupInviteMenu: { groupId: 'g1', owner: mocks.ownerGeneration } };
     const pending = Promise.withResolvers<{ ok: true; group: BotGroupDetail }>();
@@ -863,6 +867,7 @@ describe('BotGroupChatView', () => {
     const group = detail({ serverBacked: true, canInvite: true });
     pending.resolve({ ok: true, group });
     const menu = await screen.findByRole('menu');
+    expect(screen.getByTestId('chat-group-invite').getAttribute('data-state')).toBe('open');
     expect(within(menu).getByRole('menuitem', { name: /inviteFriendsItem/ })).toBeTruthy();
     expect(within(menu).getByRole('menuitem', { name: /inviteBotsItem/ })).toBeTruthy();
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/g1', {
@@ -872,6 +877,7 @@ describe('BotGroupChatView', () => {
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(screen.getByTestId('chat-group-invite').getAttribute('data-state')).toBe('closed');
     mocks.groupId = 'g2';
     mocks.navigationType = 'POP';
     mocks.locationState = null;

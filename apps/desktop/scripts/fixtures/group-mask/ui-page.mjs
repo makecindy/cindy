@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { checkHeaderIconStates } from '../header-icon-states.mjs';
+import { checkHeaderIconStates, readHeaderIconStyle } from '../header-icon-states.mjs';
 import { readFileSync } from 'node:fs';
 // Personal media is provided only by the local test command, never committed.
 const selfAvatar = process.env.CINDY_MASK_PREVIEW_AVATAR
@@ -22,9 +22,14 @@ export default {
       const settings = page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true });
       const invite = page.getByTestId('chat-group-invite');
       const header = page.getByTestId('bot-group-content-header');
-      await checkHeaderIconStates(page, ui, { controls: [invite, history, topics, settings], header, widths: [32, 28, 28, 28] });
+      const states = await checkHeaderIconStates(page, ui, { controls: [invite, history, topics, settings], header, widths: [32, 28, 28, 28] });
       await invite.click();
       await page.getByTestId('chat-group-invite-menu').waitFor();
+      await page.mouse.move(0, 0);
+      const selected = await readHeaderIconStyle(invite);
+      assert.equal(selected.color, states.hover[0].color, 'open invitation keeps the selected foreground after the pointer leaves');
+      assert.equal(selected.background, states.hover[0].background, 'open invitation keeps the selected face');
+      assert.notEqual(selected.background, states.default[0].background, 'selected invitation is visibly painted');
       await ui.capture('header-invite-open', { locator: header });
       await page.keyboard.press('Escape');
       await topics.click();

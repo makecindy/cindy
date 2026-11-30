@@ -81,7 +81,7 @@ export function BotAddToGroupMenu({ botId }: { botId: string }) {
         if (open) refreshBotGroups();
         setMenuOpen(open);
       }}>
-        <Tip text={label}><DropdownMenuTrigger asChild>
+        <DropdownMenuTrigger asChild><Tip text={label}>
           <button
             ref={trigger}
             type="button"
@@ -92,7 +92,7 @@ export function BotAddToGroupMenu({ botId }: { botId: string }) {
           >
             <UserPlus size={15} aria-hidden />
           </button>
-        </DropdownMenuTrigger></Tip>
+        </Tip></DropdownMenuTrigger>
         <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (creating) event.preventDefault(); }}>
           <DropdownMenuItem onSelect={() => setCreating(true)}>
             <Users size={14} className="mr-2" />
