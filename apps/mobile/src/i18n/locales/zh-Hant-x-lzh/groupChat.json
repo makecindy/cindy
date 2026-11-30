@@ -37,6 +37,7 @@
     "running": "有同伴方忙"
   },
   "create": {
+    "cloudBuddyReplyLimit": "以雲端電腦為主力之同伴可入群，暫未能於群中作答。",
     "title": "新立群議",
     "nameLabel": "群議之名",
     "namePlaceholder": "如：週末踏青",
@@ -371,6 +372,7 @@
     "failedStep": "第 {{step}} 步未竟"
   },
   "server": {
+    "cloudReadOnly": "此電腦暫未能於群中作答，仍可閱覽及管理此群。",
     "attachmentTooLarge": "群議附件不得逾 {{size}} MB，請擇較小之卷。",
     "offline": "群議暫不能連線，請再試。",
     "loadFailed": "群議暫不能讀取，請再試。",

@@ -30,7 +30,7 @@ import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
+import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
@@ -340,6 +340,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 无本机 UI 副作用)。老被控端无此 handler → 控制端收 CHANNEL_NOT_ALLOWED → 只显示内置角色、不记忆。
   'maker:worker-roles:get',
   'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   // device-link 草稿「每个模型 effort/fast」写穿(控制端 → 被控端):控制端在远程项目草稿里改
   // 选中 / 非选中模型的 effort/fast 时通知被控端,被控端调它原来的本地 setter(setEffortForModel /
   // setFastModeForModel)写真实草稿;被控端 newMakerDraft 变更自动经既有 maker:sync-new-maker-draft
@@ -902,6 +903,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   // Device-level runtime Agent roster changes; controllers refresh their local availability cache.
   'maker:agents:changed',
   'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   // Host-owned resource provider 的通用失效通知；payload 只含 collection/ref/revision。
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   'maker:status-changed',

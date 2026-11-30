@@ -84,6 +84,16 @@ export async function readLinuxDesktopInputSupport(gnome = false): Promise<boole
 
 /** Electron exposes X11 bounds in DIP; XTest needs pixels relative to the root.
  * Reject ambiguous mixed scaling instead of clicking the wrong monitor. */
+/** X11 pixel rectangle of an Electron display, relative to the top-left of
+ * the whole X screen (Electron bounds are divided by scaleFactor). */
+export function x11PhysicalBounds(
+  displays: Parameters<typeof x11InputGeometry>[0],
+  displayId: string,
+): { x: number; y: number; width: number; height: number } {
+  const [x, y, width, height] = x11InputGeometry(displays, displayId).map(Number);
+  return { x, y, width, height };
+}
+
 export function x11InputGeometry(
   displays: readonly {
     id: number;

@@ -3,7 +3,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
 
 /** The Host's classic test relay: synthetic Bearer identity, with src stamped by transport. */
-export async function startClassicDeviceLinkRelay({ devices, onHello = () => {}, duplicateInvoke = () => false } = {}) {
+export async function startClassicDeviceLinkRelay({ devices, onHello = () => {}, duplicateInvoke = () => false, dropFrame = () => false, notifyDisconnect = () => false } = {}) {
   const sockets = new Map();
   const platforms = new Map();
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
@@ -14,6 +14,7 @@ export async function startClassicDeviceLinkRelay({ devices, onHello = () => {},
     sockets.set(id, socket);
     socket.on('message', raw => {
       const frame = JSON.parse(raw.toString());
+      if (dropFrame(id, frame)) return;
       if (frame.kind === 'hello') {
         onHello(id, frame.payload);
         platforms.set(id, frame.payload.platform);
@@ -35,7 +36,16 @@ export async function startClassicDeviceLinkRelay({ devices, onHello = () => {},
         if (frame.kind === 'invoke' && duplicateInvoke()) sockets.get(frame.dst).send(stamped);
       }
     });
-    socket.once('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.once('close', () => {
+      if (sockets.get(id) !== socket) return;
+      sockets.delete(id);
+      if (!notifyDisconnect(socket)) return;
+      for (const target of sockets.values()) {
+        if (target.readyState === WebSocket.OPEN) target.send(JSON.stringify({
+          v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: id, online: false },
+        }));
+      }
+    });
   });
   await once(wss, 'listening');
   return {

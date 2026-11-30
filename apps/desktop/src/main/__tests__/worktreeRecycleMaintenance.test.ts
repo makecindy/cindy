@@ -424,8 +424,9 @@ describe('durable worktree maintenance', () => {
       { ...record('kept'), reason: 'user-kept', retryPolicy: { state: 'kept', failures: 0, failedWorkMs: 0 } },
       { ...record('identity'), reason: 'directory-replaced', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
       { ...record('conflict'), reason: 'unmerged-conflict', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('submodule'), reason: 'submodule-unsupported', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
     ];
-    state.rows = ['kept', 'identity', 'conflict'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+    state.rows = ['kept', 'identity', 'conflict', 'submodule'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
     await maintenance.start();
     expect(write).not.toHaveBeenCalled();
     expect(closeAndRecycle).not.toHaveBeenCalled();
@@ -474,6 +475,76 @@ describe('durable worktree maintenance', () => {
       maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
       await maintenance.start();
       expect(closeAndRecycle).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // Historical pre-snapshot recycle-failed pauses in sparse-checkout or submodule repositories
+  // get one fresh budget on startup after verifying on disk, while ordinary repos stay paused.
+  it('unpauses historical recycle-failed pauses once for sparse-checkout or submodule worktrees only', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-sub-migrate-'));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const sparsePath = path.join(repoDir, '.cindy-worktrees', 'sparse-wt');
+      const submodulePath = path.join(repoDir, '.cindy-worktrees', 'submodule-wt');
+      const plainPath = path.join(repoDir, '.cindy-worktrees', 'plain-wt');
+      for (const wt of [sparsePath, submodulePath, plainPath]) {
+        await fs.mkdir(wt, { recursive: true });
+        await fs.writeFile(path.join(wt, '.git'), 'gitdir: ../../.git/worktrees/x\n');
+      }
+      const makePaused = (id: string, wtPath: string): WorktreeRecycleRecord => ({
+        ...record(id),
+        meta: { ...record(id).meta, baseRepo: repoDir, path: wtPath },
+        reason: 'recycle-failed',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+        legacyArchiveRetry: true,
+        largeListingRetry: true,
+        deviceIdDriftRetry: true,
+      });
+      state.records = [
+        makePaused('sparse-wt', sparsePath),
+        makePaused('submodule-wt', submodulePath),
+        makePaused('plain-wt', plainPath),
+      ];
+      state.rows = ['sparse-wt', 'submodule-wt', 'plain-wt'].map((id) => ({
+        id, status: 'archived', source: 'desktop', currentDatabase: true,
+      }));
+      git.mockImplementation(async (args: string[], cwd: string) => {
+        if (args[0] === 'config' && args.includes('core.sparseCheckout')) {
+          return { stdout: cwd === sparsePath ? 'true\n' : 'false\n' };
+        }
+        if (args[0] === 'ls-files' && args.includes('--stage')) {
+          return { stdout: cwd === submodulePath ? `160000 ${'a'.repeat(40)} 0\tXDial\0` : '' };
+        }
+        return { stdout: '' };
+      });
+      closeAndRecycle.mockImplementation(async (sessionId: string) => {
+        const idx = state.records.findIndex((item) => item.meta.sessionId === sessionId);
+        if (idx >= 0) {
+          state.records[idx] = {
+            ...state.records[idx],
+            reason: 'recycle-failed',
+            retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 10 },
+          };
+        }
+      });
+
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledTimes(2);
+      expect(closeAndRecycle).toHaveBeenCalledWith('sparse-wt', 'archived');
+      expect(closeAndRecycle).toHaveBeenCalledWith('submodule-wt', 'archived');
+      expect(state.records[0].sparseOrSubmoduleRetry).toBe(true);
+      expect(state.records[1].sparseOrSubmoduleRetry).toBe(true);
+      expect(state.records[2].sparseOrSubmoduleRetry).toBeUndefined();
+      expect(state.records[2].retryPolicy?.state).toBe('paused');
+
+      // One-shot budget: a second restart does not loop if recycling pauses again.
+      maintenance.stop();
+      maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledTimes(2);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
