@@ -15,6 +15,8 @@ export type PrivacyInputWatcher = (
   failed: () => void,
   /** Physical pointer movement: brings the dimmed notice back to full brightness. */
   pointer: () => void,
+  /** Native window IDs of the privacy masks (kept above popups on Linux X11). */
+  maskWindowIds?: readonly number[],
 ) => Promise<PrivacyInputMonitor>;
 
 /** Reloading the page restarts its full-brightness period; at most this often. */
@@ -47,8 +49,12 @@ export class PrivacyScreen {
     /** Returns false to keep the masks up (the away guard could not lock). */
     private readonly stopped: () => void | false | Promise<void | false>,
     private readonly suspendInput: () => Promise<() => Promise<void>>,
-    private readonly watchInput: PrivacyInputWatcher = (localInput, failed, pointer) =>
-      watchPrivacyInput(localInput, failed, undefined, pointer),
+    private readonly watchInput: PrivacyInputWatcher = (
+      localInput,
+      failed,
+      pointer,
+      maskWindowIds,
+    ) => watchPrivacyInput(localInput, failed, undefined, pointer, maskWindowIds),
     private readonly options: {
       /** Page shown on the masks; the away guard uses its own black cover. */
       html?: () => string;
@@ -272,7 +278,7 @@ export class PrivacyScreen {
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       this.excluded(ids);
       this.page = html;
-      const monitor = await this.watch(generation);
+      const monitor = await this.watch(generation, ids);
       if (!current() || generation !== this.generation) {
         monitor.stop();
         throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -309,7 +315,13 @@ export class PrivacyScreen {
       throw error;
     }
   }
-  private watch(generation: number): Promise<PrivacyInputMonitor> {
+  private maskWindowIds(): number[] {
+    return this.windows
+      .filter((window) => !window.isDestroyed())
+      .map((window) => Number(window.getMediaSourceId().split(':')[1]))
+      .filter((id) => Number.isSafeInteger(id) && id > 0);
+  }
+  private watch(generation: number, maskWindowIds: readonly number[]): Promise<PrivacyInputMonitor> {
     const inputGeneration = ++this.inputGeneration;
     const current = () => generation === this.generation && inputGeneration === this.inputGeneration;
     return this.watchInput(
@@ -322,6 +334,7 @@ export class PrivacyScreen {
       () => {
         if (current()) this.wake();
       },
+      maskWindowIds,
     );
   }
 
@@ -351,7 +364,7 @@ export class PrivacyScreen {
   async rearmInput(): Promise<void> {
     if (!this.windows.length || this.monitor) return;
     const generation = this.generation;
-    const monitor = await this.watch(generation);
+    const monitor = await this.watch(generation, this.maskWindowIds());
     if (generation !== this.generation || !this.windows.length) {
       void monitor.stop();
       return;

@@ -52,7 +52,14 @@ from ctypes import (
 from typing import Any
 
 # X11 / XInput2 protocol constants
+MAP_NOTIFY = 19
+CONFIGURE_NOTIFY = 22
 GENERIC_EVENT = 35
+SUBSTRUCTURE_NOTIFY_MASK = 1 << 19
+NO_EVENT_MASK = 0
+IS_VIEWABLE = 2
+INPUT_OUTPUT = 1
+
 XI_ALL_DEVICES = 0
 XI_SLAVE_POINTER = 3
 XI_SLAVE_KEYBOARD = 4
@@ -77,6 +84,67 @@ SCROLL_POINTS_PER_TICK = 15
 SCROLL_TRIGGER_POINTS = 30
 GRAB_RETRY_ATTEMPTS = 10
 GRAB_RETRY_SLEEP = 0.02
+RAISE_DEBOUNCE_SECONDS = 0.025
+RAISE_MIN_INTERVAL_SECONDS = 0.05
+MAX_MASK_WINDOWS = 16
+
+
+class XWindowAttributes(Structure):
+    _fields_ = [
+        ("x", c_int),
+        ("y", c_int),
+        ("width", c_int),
+        ("height", c_int),
+        ("border_width", c_int),
+        ("depth", c_int),
+        ("visual", c_void_p),
+        ("root", c_ulong),
+        ("c_class", c_int),
+        ("bit_gravity", c_int),
+        ("win_gravity", c_int),
+        ("backing_store", c_int),
+        ("backing_planes", c_ulong),
+        ("backing_pixel", c_ulong),
+        ("save_under", c_int),
+        ("colormap", c_ulong),
+        ("map_installed", c_int),
+        ("map_state", c_int),
+        ("all_event_masks", c_long),
+        ("your_event_mask", c_long),
+        ("do_not_propagate_mask", c_long),
+        ("override_redirect", c_int),
+        ("screen", c_void_p),
+    ]
+
+
+class XMapEvent(Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("event", c_ulong),
+        ("window", c_ulong),
+        ("override_redirect", c_int),
+    ]
+
+
+class XConfigureEvent(Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("event", c_ulong),
+        ("window", c_ulong),
+        ("x", c_int),
+        ("y", c_int),
+        ("width", c_int),
+        ("height", c_int),
+        ("border_width", c_int),
+        ("above", c_ulong),
+        ("override_redirect", c_int),
+    ]
 
 
 class XErrorEvent(Structure):
@@ -107,6 +175,8 @@ class XGenericEventCookie(Structure):
 class XEvent(Union):
     _fields_ = [
         ("type", c_int),
+        ("xmap", XMapEvent),
+        ("xconfigure", XConfigureEvent),
         ("xcookie", XGenericEventCookie),
         ("pad", c_long * 24),
     ]
@@ -178,7 +248,7 @@ def _make_mask(event_types: list[int]) -> tuple[Any, XIEventMask]:
 
 
 class XInput2PrivacyGuard:
-    def __init__(self) -> None:
+    def __init__(self, mask_windows: list[int] | None = None) -> None:
         self._x11 = ctypes.CDLL("libX11.so.6")
         self._xi = ctypes.CDLL("libXi.so.6")
         self._configure_ctypes()
@@ -216,6 +286,9 @@ class XInput2PrivacyGuard:
             self._x11.XKeysymToKeycode(self.display, c_ulong(XK_CAPS_LOCK))
         )
         self.grabbed_ids: set[int] = set()
+        self.mask_windows: list[int] = list(mask_windows or [])
+        self.mask_toplevels: set[int] = set(self.mask_windows)
+        self.substructure_selected = False
         self.mode = "idle"  # "watch" | "confirm" | "idle"
 
     def _configure_ctypes(self) -> None:
@@ -256,6 +329,21 @@ class XInput2PrivacyGuard:
         x11.XFree.restype = c_int
         x11.XSync.argtypes = [c_void_p, c_int]
         x11.XSync.restype = c_int
+        x11.XSelectInput.argtypes = [c_void_p, c_ulong, c_long]
+        x11.XSelectInput.restype = c_int
+        x11.XRaiseWindow.argtypes = [c_void_p, c_ulong]
+        x11.XRaiseWindow.restype = c_int
+        x11.XQueryTree.argtypes = [
+            c_void_p,
+            c_ulong,
+            POINTER(c_ulong),
+            POINTER(c_ulong),
+            POINTER(c_void_p),
+            POINTER(c_uint),
+        ]
+        x11.XQueryTree.restype = c_int
+        x11.XGetWindowAttributes.argtypes = [c_void_p, c_ulong, POINTER(XWindowAttributes)]
+        x11.XGetWindowAttributes.restype = c_int
 
         xi.XIQueryVersion.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
         xi.XIQueryVersion.restype = c_int
@@ -369,8 +457,117 @@ class XInput2PrivacyGuard:
         buf, mask = _make_mask([XI_HIERARCHY_CHANGED])
         mask.deviceid = XI_ALL_DEVICES
         self._xi.XISelectEvents(self.display, c_ulong(self.root), byref(mask), 1)
+        if self.mask_windows:
+            self._x11.XSelectInput(self.display, c_ulong(self.root), SUBSTRUCTURE_NOTIFY_MASK)
+            self.substructure_selected = True
         self._x11.XSync(self.display, 0)
         _ = buf  # keep alive until XISelectEvents completes
+
+    def _toplevel_of(self, win: int) -> int:
+        cur = win
+        for _ in range(32):
+            root_ret = c_ulong(0)
+            parent_ret = c_ulong(0)
+            children_ptr = c_void_p(None)
+            nchildren = c_uint(0)
+            self._error_flag = False
+            ok = self._x11.XQueryTree(
+                self.display,
+                c_ulong(cur),
+                byref(root_ret),
+                byref(parent_ret),
+                byref(children_ptr),
+                byref(nchildren),
+            )
+            if children_ptr.value:
+                self._x11.XFree(children_ptr)
+            if not ok or self._error_flag:
+                return 0
+            if int(parent_ret.value) == self.root:
+                return cur
+            if int(parent_ret.value) == 0:
+                return 0
+            cur = int(parent_ret.value)
+        return 0
+
+    def _is_viewable_input_output(self, win: int) -> bool:
+        attrs = XWindowAttributes()
+        self._error_flag = False
+        ok = self._x11.XGetWindowAttributes(self.display, c_ulong(win), byref(attrs))
+        return (
+            bool(ok)
+            and not self._error_flag
+            and int(attrs.map_state) == IS_VIEWABLE
+            and int(attrs.c_class) == INPUT_OUTPUT
+            and int(attrs.width) > 0
+            and int(attrs.height) > 0
+        )
+
+    def refresh_mask_toplevels(self) -> list[tuple[int, int]]:
+        pairs: list[tuple[int, int]] = []
+        tops: set[int] = set(self.mask_windows)
+        for mask_id in self.mask_windows:
+            top = self._toplevel_of(mask_id)
+            if top > 0:
+                pairs.append((mask_id, top))
+                tops.add(top)
+        self.mask_toplevels = tops
+        return pairs
+
+    def raise_masks_if_needed(self) -> bool:
+        if self.mode != "watch" or not self.mask_windows:
+            return False
+        pairs = self.refresh_mask_toplevels()
+        if not pairs:
+            return False
+
+        root_ret = c_ulong(0)
+        parent_ret = c_ulong(0)
+        children_ptr = c_void_p(None)
+        nchildren = c_uint(0)
+        self._error_flag = False
+        ok = self._x11.XQueryTree(
+            self.display,
+            c_ulong(self.root),
+            byref(root_ret),
+            byref(parent_ret),
+            byref(children_ptr),
+            byref(nchildren),
+        )
+        if not ok or self._error_flag or not children_ptr.value or nchildren.value == 0:
+            if children_ptr.value:
+                self._x11.XFree(children_ptr)
+            return False
+
+        try:
+            arr = cast(children_ptr, POINTER(c_ulong))
+            stack = [int(arr[i]) for i in range(int(nchildren.value))]
+        finally:
+            self._x11.XFree(children_ptr)
+
+        mask_top_set = {top for _, top in pairs}
+        viewable_mask_indices = [
+            idx
+            for idx, win in enumerate(stack)
+            if win in mask_top_set and self._is_viewable_input_output(win)
+        ]
+        if not viewable_mask_indices:
+            return False
+
+        lowest_mask_idx = min(viewable_mask_indices)
+        obscured = any(
+            win not in mask_top_set and self._is_viewable_input_output(win)
+            for win in stack[lowest_mask_idx + 1 :]
+        )
+        if not obscured:
+            return False
+
+        for mask_id, top_id in pairs:
+            self._x11.XRaiseWindow(self.display, c_ulong(top_id))
+            if top_id != mask_id:
+                self._x11.XRaiseWindow(self.display, c_ulong(mask_id))
+        self._x11.XSync(self.display, 0)
+        return True
 
     def ungrab_all(self) -> None:
         for dev_id in list(self.grabbed_ids):
@@ -429,6 +626,9 @@ class XInput2PrivacyGuard:
     def close(self) -> None:
         if self.display:
             try:
+                if self.substructure_selected:
+                    self._x11.XSelectInput(self.display, c_ulong(self.root), NO_EVENT_MASK)
+                    self.substructure_selected = False
                 self.ungrab_all()
             except Exception:
                 pass
@@ -455,7 +655,25 @@ def run_check() -> int:
         guard.close()
 
 
-def run_privacy_input() -> int:
+def _parse_mask_windows(raw: str) -> list[int]:
+    ids: list[int] = []
+    seen: set[int] = set()
+    for part in raw.split(","):
+        text = part.strip()
+        if not text:
+            continue
+        val = int(text, 10)
+        if val <= 0 or val > 0xFFFFFFFF:
+            raise ValueError("invalid_mask_window_id")
+        if val not in seen:
+            seen.add(val)
+            ids.append(val)
+        if len(ids) > MAX_MASK_WINDOWS:
+            raise ValueError("too_many_mask_windows")
+    return ids
+
+
+def run_privacy_input(mask_windows: list[int]) -> int:
     if not _is_native_x11_session():
         return 2
 
@@ -469,7 +687,7 @@ def run_privacy_input() -> int:
     signal.signal(signal.SIGINT, _on_signal)
 
     try:
-        guard = XInput2PrivacyGuard()
+        guard = XInput2PrivacyGuard(mask_windows=mask_windows)
     except Exception:
         return 1
 
@@ -477,6 +695,7 @@ def run_privacy_input() -> int:
         guard.select_hierarchy_events()
         if not guard.sync_grabs_for_mode("watch"):
             return 1
+        guard.raise_masks_if_needed()
         _emit("ready")
 
         x11_fd = guard.fd()
@@ -484,6 +703,8 @@ def run_privacy_input() -> int:
         stdin_buf = b""
         last_heartbeat = time.monotonic()
         last_pointer_emit = 0.0
+        pending_raise_at: float | None = None
+        last_raise_at = 0.0
         scroll_events: deque[tuple[float, int]] = deque()
         ev = XEvent()
 
@@ -492,7 +713,16 @@ def run_privacy_input() -> int:
             if now - last_heartbeat > WATCHDOG_SECONDS:
                 break
 
-            ready_fds, _, _ = select.select([x11_fd, stdin_fd], [], [], 0.2)
+            if pending_raise_at is not None and now >= pending_raise_at:
+                pending_raise_at = None
+                if guard.raise_masks_if_needed():
+                    last_raise_at = time.monotonic()
+
+            select_timeout = 0.2
+            if pending_raise_at is not None:
+                select_timeout = min(select_timeout, max(0.0, pending_raise_at - time.monotonic()))
+
+            ready_fds, _, _ = select.select([x11_fd, stdin_fd], [], [], select_timeout)
 
             if stdin_fd in ready_fds:
                 chunk = os.read(stdin_fd, 4096)
@@ -508,14 +738,18 @@ def run_privacy_input() -> int:
                     if cmd == "ping":
                         continue
                     if cmd == "confirm":
+                        pending_raise_at = None
                         if not guard.sync_grabs_for_mode("confirm"):
                             stopping = True
                             break
                         _emit("confirmed")
                     elif cmd == "resume":
+                        pending_raise_at = None
                         if not guard.sync_grabs_for_mode("watch"):
                             stopping = True
                             break
+                        if guard.raise_masks_if_needed():
+                            last_raise_at = time.monotonic()
                         _emit("ready")
                     elif cmd:
                         stopping = True
@@ -523,6 +757,19 @@ def run_privacy_input() -> int:
 
             while not stopping and guard._x11.XPending(guard.display) > 0:
                 guard._x11.XNextEvent(guard.display, byref(ev))
+                if ev.type in (MAP_NOTIFY, CONFIGURE_NOTIFY):
+                    if guard.mode == "watch" and guard.mask_windows:
+                        win = int(ev.xmap.window if ev.type == MAP_NOTIFY else ev.xconfigure.window)
+                        if win in guard.mask_toplevels:
+                            if ev.type == MAP_NOTIFY:
+                                guard.refresh_mask_toplevels()
+                        elif pending_raise_at is None:
+                            now_ev = time.monotonic()
+                            pending_raise_at = max(
+                                now_ev + RAISE_DEBOUNCE_SECONDS,
+                                last_raise_at + RAISE_MIN_INTERVAL_SECONDS,
+                            )
+                    continue
                 if ev.type != GENERIC_EVENT:
                     continue
                 cookie = ev.xcookie
@@ -577,8 +824,16 @@ def main() -> int:
     args = sys.argv[1:]
     if args == ["--check"]:
         return run_check()
-    if args == ["--privacy-input"]:
-        return run_privacy_input()
+    if args and args[0] == "--privacy-input":
+        mask_windows: list[int] = []
+        if len(args) == 3 and args[1] == "--mask-windows":
+            try:
+                mask_windows = _parse_mask_windows(args[2])
+            except ValueError:
+                return 2
+        elif len(args) != 1:
+            return 2
+        return run_privacy_input(mask_windows)
     return 2
 
 

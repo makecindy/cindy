@@ -9,7 +9,20 @@ import { isX11Desktop } from './linuxInput';
 
 const exec = promisify(execFile);
 const LINUX_X11_PRIVACY_SCRIPT = 'linux-x11-privacy-input.py';
+const LINUX_X11_MAX_MASK_WINDOWS = 16;
 let x11PrivacyInputReady: Promise<boolean> | null = null;
+
+export function formatLinuxX11MaskWindowArgs(maskWindowIds: readonly number[]): string[] {
+  const unique: number[] = [];
+  const seen = new Set<number>();
+  for (const id of maskWindowIds) {
+    if (!Number.isInteger(id) || id <= 0 || id > 0xffff_ffff || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+    if (unique.length >= LINUX_X11_MAX_MASK_WINDOWS) break;
+  }
+  return unique.length > 0 ? ['--mask-windows', unique.join(',')] : [];
+}
 
 export function resolveLinuxX11PrivacyInputScript(options?: {
   isPackaged?: boolean;
@@ -66,7 +79,16 @@ export interface PrivacyInputMonitor {
 export async function watchPrivacyInput(
   localInput: () => void,
   failed: () => void,
-  runtime = {
+  runtime?: {
+    resolveBinary: () => Promise<string>;
+    spawn: (binary: string) => ChildProcessWithoutNullStreams;
+  },
+  /** Physical pointer movement (never a lock trigger): the screen's notice brightens. */
+  pointer: () => void = () => {},
+  /** Native X11 window IDs of the privacy masks (kept above popups via SubstructureNotify). */
+  maskWindowIds: readonly number[] = [],
+): Promise<PrivacyInputMonitor> {
+  const effectiveRuntime = runtime ?? {
     resolveBinary: async () => {
       if (process.platform === 'linux' && isX11Desktop()) {
         const script = resolveLinuxX11PrivacyInputScript();
@@ -78,16 +100,17 @@ export async function watchPrivacyInput(
     },
     spawn: (binary: string): ChildProcessWithoutNullStreams =>
       process.platform === 'linux' && isX11Desktop()
-        ? spawn('/usr/bin/python3', ['-I', '-u', binary, '--privacy-input'], {
-            stdio: 'pipe',
-            env: process.env,
-          })
+        ? spawn(
+            '/usr/bin/python3',
+            ['-I', '-u', binary, '--privacy-input', ...formatLinuxX11MaskWindowArgs(maskWindowIds)],
+            {
+              stdio: 'pipe',
+              env: process.env,
+            },
+          )
         : spawn(binary, ['--privacy-input'], { stdio: 'pipe', windowsHide: true }),
-  },
-  /** Physical pointer movement (never a lock trigger): the screen's notice brightens. */
-  pointer: () => void = () => {},
-): Promise<PrivacyInputMonitor> {
-  const child = runtime.spawn(await runtime.resolveBinary());
+  };
+  const child = effectiveRuntime.spawn(await effectiveRuntime.resolveBinary());
   // Process close proves the OS has removed its hooks, unlike merely sending EOF.
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   let stopped = false;

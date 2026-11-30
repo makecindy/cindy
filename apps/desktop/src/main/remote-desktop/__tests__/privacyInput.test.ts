@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
+  formatLinuxX11MaskWindowArgs,
   readLinuxX11PrivacyInputSupport,
   resolveLinuxX11PrivacyInputScript,
   watchAwayGuardInput,
@@ -269,4 +270,19 @@ it('resolves the Linux X11 privacy input script and probes XInput2 readiness fai
     if (prevSession === undefined) delete process.env.XDG_SESSION_TYPE;
     else process.env.XDG_SESSION_TYPE = prevSession;
   }
+});
+
+// Production entry: formatLinuxX11MaskWindowArgs in privacyInput.ts.
+// Basis: X11 popups/override-redirect windows map above the privacy mask unless
+// linux-x11-privacy-input.py receives the validated mask XIDs to re-raise via SubstructureNotify.
+// Gap: privacyInput.ts previously forwarded no mask XIDs to the X11 helper.
+// Minimal failing input: [41943041, 41943050] -> ['--mask-windows', '41943041,41943050'].
+// Tier: unit.
+it('formats validated 32-bit X11 mask window IDs for the privacy helper and ignores invalid IDs', () => {
+  expect(formatLinuxX11MaskWindowArgs([])).toEqual([]);
+  expect(formatLinuxX11MaskWindowArgs([0, -1, 1.5, 0x1_0000_0000])).toEqual([]);
+  expect(formatLinuxX11MaskWindowArgs([41943041, 41943050, 41943041])).toEqual([
+    '--mask-windows',
+    '41943041,41943050',
+  ]);
 });
