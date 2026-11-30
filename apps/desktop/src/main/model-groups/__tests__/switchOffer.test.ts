@@ -40,6 +40,7 @@ vi.mock('../../ownerContext.js', () => ({
 
 import {
   bindModelGroupSession,
+  markModelGroupSessionTaskEffort,
   clearModelGroupSessionState,
   isModelGroupSessionDetached,
   isModelGroupSessionDetachedForDispatch,
@@ -454,6 +455,37 @@ describe('model group session bindings', () => {
     paths.owner = 'owner-2';
     paths.file = path.join(dir, 'other-owner.json');
     expect(await readModelGroupBindingForDispatch('other')).toBeNull();
+  });
+
+  // 2026-11-29「只改这一个任务」：新建时调过的推理强度记在绑定上。每轮换来源、出错接替都会重绑同一条路由
+  // (不带标记)，标记要留着；改选别的路由时随之清掉。最小失败输入：带标记绑定后同路由重绑。tier: unit(临时目录)。
+  it('keeps the task-effort mark when the same route rebinds and drops it for another route', () => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 6);
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true });
+    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 7);
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 7 });
+  });
+
+  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记；没有托管绑定时不建绑定。
+  it('marks a managed task when the user changes its effort, and never creates a binding', () => {
+    expect(markModelGroupSessionTaskEffort('none')).toBe(false);
+    expect(readModelGroupSessionBinding('none')).toBeNull();
+    bindModelGroupSession('s2', { type: 'route', id: 'r1' }, CURRENT, 5);
+    expect(markModelGroupSessionTaskEffort('s2')).toBe(true);
+    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true });
+  });
+
+  // 同上：下一轮发前选路把任务此刻的档位当作「任务自己选的」传给选路，换来源也不退回来源 / 路由的推理强度。
+  it.each([true, false])('passes the task effort to the next turn only for a marked binding (marked=%s)', async (marked) => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true } : {});
+    const contexts: unknown[] = [];
+    await evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch, config: () => ({ routes: [route('expiring')] }), now: () => NOW,
+      candidateFacts: async (_route, context) => { contexts.push(context); return FACTS; },
+    }, 's1', { source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', effort: 'high' });
+    expect(contexts[0]).toEqual(marked ? { effort: 'high', taskEffort: true } : { effort: 'high' });
   });
 
   it('neither reads nor writes before an account is signed in', () => {

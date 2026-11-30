@@ -440,6 +440,12 @@ function guardAccountSwitch(
           const nextDefault = next && isSubscriptionProvider(next) && (!readPool(next) || next === legacyDefaultProvider)
             ? next : undefined;
           const result = await target.setModel!(args[0], toEngine(args[1]), ...(args.slice(2) as []));
+          // A different provider is handed to the engine unchanged (toEngine maps only the current
+          // one), so the engine now runs on it. Keeping the start route here sent every later call
+          // naming the new provider back to the old one: after a smart-route fallback from ai-kimi to
+          // ai-deepseek, re-applying that route reached Pi as (deepseek, ai-kimi) and every message
+          // failed (2026-11-29 user report).
+          if (nextProviderId !== providerId) engineId = nextProviderId;
           providerId = nextProviderId;
           legacyDefaultProvider = nextDefault;
           return result;

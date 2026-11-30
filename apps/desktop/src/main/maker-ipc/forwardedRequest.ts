@@ -1,4 +1,4 @@
-import { getResolvedMainLocale } from '../i18n.desktop.js';
+import { DEFAULT_LOCALE, type SupportedLocale } from '../../shared/locale.js';
 import type { AutoReviewHistoryMessage } from './autoReviewUserIntent.js';
 import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 
@@ -22,6 +22,13 @@ export interface CapturedAgentRequest {
 /** Who the hand-off goes to. A reply to where the request came from never carries authority. */
 export interface DelegationTarget {
   sessionId?: string;
+}
+
+// The common request formatter is used by the headless Host as well as Desktop.
+// Desktop installs its live UI locale at composition time; Node never imports Electron.
+let readLocale: () => SupportedLocale = () => DEFAULT_LOCALE;
+export function setForwardedRequestLocaleReader(reader: () => SupportedLocale): void {
+  readLocale = reader;
 }
 
 export function requestSourceFromInput(sessionId: string, input: RequestInputEvidence): ForwardedRequestSource {
@@ -110,5 +117,5 @@ export async function captureAgentRequest(
 /** Quote only a real owner request. Missing-source envelopes remain readable through the shared legacy validator. */
 export function formatForwardedRequest(source: ForwardedRequestSource, supplement: string): string {
   return source.plainBody || source.userText == null ? supplement
-    : formatLocalizedForwardedRequest(source, supplement, getResolvedMainLocale());
+    : formatLocalizedForwardedRequest(source, supplement, readLocale());
 }

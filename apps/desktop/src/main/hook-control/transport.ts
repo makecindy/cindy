@@ -29,8 +29,6 @@ import {
   type WelcomePayload,
 } from '@cindy/slack-hook-protocol';
 
-import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
-
 /** transport 对外状态(manager 映射为 HookConnectionStatus)。 */
 export type HookTransportStatus = 'connecting' | 'connected' | 'standby' | 'error' | 'stopped';
 
@@ -41,8 +39,8 @@ export interface HookTransportOpts {
    */
   getAuthToken: () => Promise<string | null>;
   /**
-   * WS upgrade 被 401 拒绝时强制刷新一次登录凭证。单个 transport 生命周期内
-   * 最多调用一次，避免坏凭证形成 refresh 风暴；成功后立即用新 token 重连。
+   * WS upgrade 被 401 拒绝时强制刷新登录凭证。成功后立即用新 token 重连。
+   * 需要区分明确身份拒绝的宿主在刷新暂时失败时才随既有退避重试。
    */
   refreshAuthToken: () => Promise<boolean>;
   /** 每次连接成功后发送的 hello 内容(重读配置, 别名变更即时生效)。 */
@@ -55,6 +53,8 @@ export interface HookTransportOpts {
    */
   onWelcome?: (payload: WelcomePayload) => void;
   onStatus: (status: HookTransportStatus, lastError: string | null) => void;
+  /** When supplied, definitive device rejection is terminal for this transport. */
+  onIdentityRejected?(failure: HookIdentityRejection): void;
   /** 测试注入重连时间参数；生产缺省 1s → 30s。 */
   timing?: { backoffBaseMs?: number; backoffMaxMs?: number; standbyRetryMs?: number };
   /** 测试注入退避抖动的随机源（返回 [0,1)）；生产缺省 Math.random。 */
@@ -62,9 +62,16 @@ export interface HookTransportOpts {
   log: { info(msg: string): void; warn(msg: string): void; debug?(msg: string): void };
 }
 
+export type HookIdentityRejection = { stage: 'upgrade'; code: 401 | 403 }
+  | { stage: 'hello'; code: 4001 };
+
 export interface HookTransport {
   send(msg: HookMessage): boolean;
   dispose(): void;
+}
+
+export interface HookTransportPorts {
+  resolveOutboundAgent(url: string): Promise<WebSocket.ClientOptions['agent']>;
 }
 
 /**
@@ -116,7 +123,7 @@ const PING_INTERVAL_MS = 25_000;
 /** 空闲看门狗: 超过该时长没收到任何帧视为死链, 主动断开触发重连。 */
 const IDLE_TIMEOUT_MS = 65_000;
 
-export function createHookTransport(opts: HookTransportOpts): HookTransport {
+export function createHookTransport(opts: HookTransportOpts, ports: HookTransportPorts): HookTransport {
   const { url, getAuthToken, refreshAuthToken, buildHello, onMessage, onStatus, log } = opts;
   const standbyRetryMs = opts.timing?.standbyRetryMs ?? STANDBY_RETRY_MS;
   const retry = new ConnectionRetry({
@@ -210,8 +217,17 @@ export function createHookTransport(opts: HookTransportOpts): HookTransport {
       });
   }
 
+  function identityRejected(failure: HookIdentityRejection): boolean {
+    if (!opts.onIdentityRejected) return false;
+    opts.onIdentityRejected(failure);
+    lastError = 'Device identity rejected';
+    setStatus('error');
+    return true;
+  }
+
   function handleUnauthorized(): void {
     if (authRefreshAttempted) {
+      if (identityRejected({ stage: 'upgrade', code: 401 })) return;
       lastError = 'Unexpected server response: 401';
       setStatus('error');
       scheduleRetry();
@@ -227,6 +243,9 @@ export function createHookTransport(opts: HookTransportOpts): HookTransport {
           connect();
           return;
         }
+        // An unsuccessful refresh may be a network outage or account backoff.
+        // Only a 401 after a successful refresh confirms device rejection.
+        if (opts.onIdentityRejected) authRefreshAttempted = false;
         lastError = 'Unexpected server response: 401';
         setStatus('error');
         scheduleRetry();
@@ -237,7 +256,7 @@ export function createHookTransport(opts: HookTransportOpts): HookTransport {
     let socket: WebSocket;
     try {
       // `ws` 不吃系统代理;直连时 agent 为 undefined,行为与不传一致。
-      const agent = await createOutboundHttpAgent(url);
+      const agent = await ports.resolveOutboundAgent(url);
       // 代理解析是一次异步往返,期间可能已 stop 或又发起了一次 connect —— 都不再建连。
       if (stopped || epoch !== connectEpoch) return;
       socket = new WebSocket(url, {
@@ -280,7 +299,8 @@ export function createHookTransport(opts: HookTransportOpts): HookTransport {
       lastFrameAt = Date.now();
       const parsed = parseHookMessage(typeof data === 'string' ? data : data.toString('utf-8'));
       if (!parsed.ok) {
-        log.warn(`bad frame dropped: ${parsed.error}`);
+        // Parser diagnostics may contain fields from an invalid envelope.
+        log.warn('Invalid hook frame dropped');
         return;
       }
       const msg = parsed.message;
@@ -330,6 +350,10 @@ export function createHookTransport(opts: HookTransportOpts): HookTransport {
         scheduleRetry(standbyRetryMs);
         return;
       }
+      // The hook relay uses 4001 when hello.deviceId differs from
+      // the authenticated device claim. Never expose the reason string.
+      if (code === 4001 && identityRejected({ stage: 'hello', code: 4001 })) return;
+      if (unexpectedHttpStatus === 403 && identityRejected({ stage: 'upgrade', code: 403 })) return;
       if (unexpectedHttpStatus === 401) {
         unexpectedHttpStatus = null;
         handleUnauthorized();

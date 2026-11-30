@@ -64,6 +64,7 @@ export function isModelGroupRecoverySource(source: string | null | undefined): b
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;
   visited: ReadonlySet<string>;
+  coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
   hasImages?: boolean;
   /**
@@ -178,18 +179,20 @@ export async function computeModelGroupSwitchOffer(
       ...(recovery?.scheduled ? { scheduled: true } : {}),
       ...(wanted.effort ? { effort: wanted.effort } : {}),
       ...(wanted.fastMode ? { fastMode: wanted.fastMode } : {}),
+      ...(storedBinding?.taskEffort && wanted.effort ? { taskEffort: true as const } : {}),
     } : undefined,
     sshHostId ? { sshHostId } : undefined,
   );
 
+  const needsImage = recovery?.hasImages === true && (
+    !!route.exceptions?.some((item) => item.when.type === 'image')
+    || route.candidates.some((item, index) => !item.off && facts[index]?.acceptsImage === true)
+  );
   // 「轮流」从正在用的这个往后数；不读也不改新任务用的轮流位置。
   const pickFrom = (candidates: ModelGroupRoute) => pickModelGroupCandidate(candidates, facts, {
     now,
     lastPickedKey,
-    needsImage: recovery?.hasImages === true && (
-      !!route.exceptions?.some((item) => item.when.type === 'image')
-      || route.candidates.some((item, index) => !item.off && facts[index]?.acceptsImage === true)
-    ),
+    needsImage,
   });
   // 能用的都撞了上限时 pick 仍会选最早恢复的那个(带 limitedUntilMs)；换过去一样要等，不算选到。
   const usablePick = (pick: ReturnType<typeof pickFrom>) =>
@@ -199,9 +202,13 @@ export async function computeModelGroupSwitchOffer(
     b: { agentKind: ModelGroupAgentKind; providerId: string },
   ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
 
-  const filterRoute = (predicate: (candidate: ModelGroupRoute['candidates'][number]) => boolean): ModelGroupRoute => ({
-    ...eligible,
-    candidates: eligible.candidates.map((candidate) => (predicate(candidate) ? candidate : { ...candidate, off: true })),
+  const filterRoute = (
+    source: ModelGroupRoute,
+    predicate: (candidate: ModelGroupRoute['candidates'][number], index: number) => boolean,
+  ): ModelGroupRoute => ({
+    ...source,
+    candidates: source.candidates.map((candidate, index) =>
+      candidate.off || predicate(candidate, index) ? candidate : { ...candidate, off: true }),
   });
   const tryBucket = (bucket: ModelGroupRoute) =>
     (bucket.candidates.some((candidate) => !candidate.off) ? usablePick(pickFrom(bucket)) : null);
@@ -213,15 +220,28 @@ export async function computeModelGroupSwitchOffer(
     // 2. 同引擎 + 跨位置(自有电脑可原生迁移历史，分享走有界交接)
     // 3. 跨引擎 + 同位置
     // 4. 跨引擎 + 跨位置
-    picked =
-      tryBucket(filterRoute((c) => isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation))
-      ?? tryBucket(filterRoute((c) => isSameEngine(c, current)))
-      ?? tryBucket(filterRoute((c) => (c.agentDeviceId || undefined) === currentLocation))
-      ?? usablePick(pickFrom(eligible));
+    const pickAutomatic = (source: ModelGroupRoute) =>
+      tryBucket(filterRoute(source, (c) => isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation))
+      ?? tryBucket(filterRoute(source, (c) => isSameEngine(c, current)))
+      ?? tryBucket(filterRoute(source, (c) => (c.agentDeviceId || undefined) === currentLocation))
+      ?? tryBucket(source);
+
+    const cooling = new Set(recovery.coolingRoutes?.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000')));
+    if (cooling.size && eligible.candidates.some((c) => !c.off && cooling.has(modelGroupCandidateKey(c)))) {
+      const withoutCooldown = (source: ModelGroupRoute) =>
+        filterRoute(source, (c) => !cooling.has(modelGroupCandidateKey(c)));
+      if (needsImage) {
+        // Check vision across the full eligible route before falling back to a text-only source.
+        const vision = filterRoute(eligible, (_candidate, index) => facts[index]?.acceptsImage === true);
+        picked = pickAutomatic(withoutCooldown(vision)) ?? pickAutomatic(vision);
+      }
+      picked ??= pickAutomatic(withoutCooldown(eligible));
+    }
+    picked ??= pickAutomatic(eligible);
   } else {
     // 手动横幅提议：按路由自身顺序优先本位置，没有才跨位置，由用户点击确认。
     picked =
-      tryBucket(filterRoute((c) => (c.agentDeviceId || undefined) === currentLocation))
+      tryBucket(filterRoute(eligible, (c) => (c.agentDeviceId || undefined) === currentLocation))
       ?? usablePick(pickFrom(eligible));
   }
   if (!picked || picked.index === null) return null;

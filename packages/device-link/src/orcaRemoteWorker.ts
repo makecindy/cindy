@@ -93,6 +93,8 @@ export interface OrcaRemoteWorkerModelsRequest {
 
 export interface OrcaRemoteWorkerModelsResult {
   agentDeviceId?: string | null;
+  /** The execution computer publishes changes to its local built-in model catalog. */
+  modelCatalogInvalidations?: true;
   locations?: Array<{ agentDeviceId: string; name: string }>;
   codex?: OrcaRemoteWorkerModel[];
   claude_code?: OrcaRemoteWorkerModel[];
