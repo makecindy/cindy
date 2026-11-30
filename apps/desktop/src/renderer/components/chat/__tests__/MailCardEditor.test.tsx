@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MailCardEditor } from '../GhostToolCard';
+import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
 import { ingestCardPush } from '@/cindy-brain/ghostCardStore';
 import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
@@ -316,4 +317,36 @@ it('reconciles non-mail card updates in place without reloading srcdoc and clear
   fireEvent.click(repoTab);
   await act(async () => {});
   expect(dispatch).toHaveBeenLastCalledWith('pr-fast-card', 'prset:scope:repo');
+});
+
+// Unit regression (#14199): reusing a card image node must keep the click aligned with the
+// task gallery. A second image appended to a live iframe used to reopen the first one.
+it('opens the appended card image at its current position in the task gallery', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const callId = 'photo-card';
+  const images = ['a', 'b'].map((char, index) => ({
+    src: `cindy-media://blobs/${char.repeat(64)}.png`,
+    galleryId: `ghost-card:${callId}:${index}`,
+  }));
+  const card = (count: number) => (
+    <ImageGalleryContext.Provider value={images.slice(0, count)}>
+      <MailCardEditor callId={callId} sessionId="photo-session" height={120} html={images.slice(0, count).map(({ src }) => `<img src="${src}">`).join('')} />
+    </ImageGalleryContext.Provider>
+  );
+  const view = render(card(1));
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  const complete = vi.spyOn(Object.getPrototypeOf(doc.createElement('img')), 'complete', 'get').mockReturnValue(true);
+  try {
+    fireEvent.load(frame);
+    const first = doc.querySelector('img');
+    view.rerender(card(2));
+    const [retained, appended] = doc.querySelectorAll('img');
+    expect(retained).toBe(first);
+    fireEvent.click(appended);
+    expect(screen.getByText('2 / 2')).toBeTruthy();
+  } finally {
+    complete.mockRestore();
+  }
 });

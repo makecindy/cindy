@@ -270,7 +270,8 @@ describe("rich plugin card hints", () => {
       { id: 'prset:archive', label: 'Archive', disabled: false, toggle: { on: true, title: 'Archive after merge' } },
       { id: 'prset:modelTask', label: 'Follow task', disabled: false },
       { id: 'prset:model', label: 'Custom (current)', disabled: false },
-      { id: 'prset:modelPick', label: 'Change model: Sonnet', disabled: false },
+      { id: 'prset:modelPick', label: 'Change model: Sonnet', disabled: false,
+        clearAction: { id: 'prset:clearModel', label: 'Use the task model', selected: false } },
     ] };
     await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
       text: '#42 Fix layout\no/r · Merged\nfeature → main\nPR settings\nFollow-up model', data })));
@@ -278,7 +279,7 @@ describe("rich plugin card hints", () => {
     expect(container.querySelector('[role=radio][aria-checked=true]')?.textContent).toBe('Custom');
     expect(container.querySelector('[role=radio][aria-checked=true]')?.getAttribute('aria-label')).toBe('Custom (current)');
     expect(container.textContent?.indexOf('Archive after merge')).toBeLessThan(container.textContent!.indexOf('Follow-up model'));
-    for (const [label, actionId] of [['Change model: Sonnet', 'prset:modelPick'], ['Hide PR settings', 'prui:settings']]) {
+    for (const [label, actionId] of [['Change model: Sonnet', 'prset:modelPick'], ['Use the task model', 'prset:clearModel'], ['Hide PR settings', 'prui:settings']]) {
       await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
       expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId })], expect.any(Object));
     }
@@ -410,7 +411,8 @@ describe("rich plugin card hints", () => {
 
   // New 3-scope PR settings on mobile: render scope tabs, context hint + restore all, per-row reset,
   // followMode choices, inline global auto-merge confirm, and model clearAction without leaking controls
-  // into the card footer.
+  // into the card footer. Unit regression: the host has removed the settings notes from the card
+  // body, so verify the confirmation rationale and manual schedule guidance are still shown.
   it('renders 3-scope PR settings natively and routes scope, reset, followMode and clear actions', async () => {
     h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {
       if (args[0].collectionId === 'plugin-results') return { effects: [] };
@@ -424,14 +426,16 @@ describe("rich plugin card hints", () => {
       data: {
         pluginId: 'cindy-github',
         revision: '1',
-        prSettings: { title: 'PR 设置', lines: ['生效范围', '仅对 #559 生效，优先于 xindong/xdt'] },
+        prSettings: { title: 'PR 设置', lines: ['生效范围', '仅对 #559 生效，优先于 xindong/xdt',
+          '这会影响所有任务。', '在自动化中管理现有调度。'] },
         items: [
           { id: 'prui:settings', label: '收起 PR 设置', disabled: false },
           { id: 'prset:scope:pr', label: '本 PR（当前）', selected: true, displayParts: ['本 PR'], disabled: false },
           { id: 'prset:scope:repo', label: '本仓库', displayParts: ['本仓库'], disabled: false },
           { id: 'prset:scope:global', label: '所有任务', displayParts: ['所有任务'], disabled: false },
           { id: 'prset:resetAll', label: '恢复继承 (1)', displayParts: ['恢复继承 (1)'], disabled: false },
-          { id: 'prset:autoMerge', label: '全绿后自动合并', disabled: false, toggle: { on: true, title: '全绿后自动合并' } },
+          { id: 'prset:autoMerge', label: '全绿后自动合并', disabled: false, toggle: { on: false, title: '全绿后自动合并' } },
+          { id: 'prset:autoMergeConfirm', label: '确认开启', primary: true, disabled: false },
           { id: 'prset:reset:autoMerge', label: '恢复「全绿后自动合并」继承', disabled: false },
           { id: 'prset:follow', label: '发完自动跟进', disabled: false, toggle: { on: true, title: '发完自动跟进' } },
           { id: 'prset:followMode:current', label: '当前任务（当前）', selected: true, displayParts: ['当前任务'], disabled: false },
@@ -449,6 +453,9 @@ describe("rich plugin card hints", () => {
     })));
     expect(container.querySelectorAll('[role=tab]')).toHaveLength(3);
     expect(container.textContent).toContain('仅对 #559 生效，优先于 xindong/xdt');
+    expect(container.textContent).toContain('在自动化中管理现有调度。');
+    expect(container.textContent!.indexOf('这会影响所有任务。')).toBeLessThan(container.textContent!.indexOf('确认开启'));
+    expect(container.textContent).toContain('这会影响所有任务。');
     for (const [selector, actionId] of [
       ['[aria-label="本仓库"]', 'prset:scope:repo'],
       ['[aria-label="恢复继承 (1)"]', 'prset:resetAll'],

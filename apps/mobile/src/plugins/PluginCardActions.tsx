@@ -321,6 +321,10 @@ function CardControls({
   const autoMergeConfirmActions = settingsOpen && hasScopedSettings
     ? items.filter(action => action.id === 'prset:autoMergeConfirm' || action.id === 'prset:autoMergeCancel')
     : [];
+  const settingsNotes = prSettings?.lines.slice(hasScopedSettings ? 2 : 0) ?? [];
+  // The scoped panel places the confirmation explanation immediately after its scope context.
+  const confirmationNote = autoMergeConfirmActions.length ? settingsNotes[0] : undefined;
+  const remainingSettingsNotes = confirmationNote ? settingsNotes.slice(1) : settingsNotes;
   // Rich projection removes control text but retains panel headings and model descriptions in
   // document order (at the end of the settings panel, or between header and footer on older
   // cindy-github 1.5.44–1.5.55 builds that emitted an inline model row before follow starts).
@@ -1033,6 +1037,7 @@ function CardControls({
               </View>
               {action.id === 'prset:autoMerge' && autoMergeConfirmActions.length > 0 ? (
                 <View style={styles.confirmBanner}>
+                  {confirmationNote ? <Text style={styles.note}>{confirmationNote}</Text> : null}
                   <View style={styles.actions}>
                     {autoMergeConfirmActions.map((confirmAction) => (
                       <Pressable
@@ -1135,9 +1140,10 @@ function CardControls({
           {modelPicker ? (() => {
             const picker = modelPickerDisplay(modelPicker);
             const resetModel = resetByKey.get('followModel') ?? scopedModelReset;
-            const clearTaskAction = hasScopedSettings && modelPicker.clearAction && !modelPicker.clearAction.selected
-              ? modelPicker.clearAction
-              : undefined;
+            const clearTaskAction = modelPicker.clearAction;
+            const showClearAction = clearTaskAction && !clearTaskAction.selected
+              && resetModel?.id !== clearTaskAction.id
+              && !modelChoices.some(choice => choice.id === clearTaskAction.id);
             return (
               <View style={styles.modelPickerGroup}>
                 <View style={styles.modelPickerRow}>
@@ -1173,7 +1179,7 @@ function CardControls({
                     </Pressable>
                   ) : null}
                 </View>
-                {clearTaskAction && (!resetModel || resetModel.id !== clearTaskAction.id) ? (
+                {showClearAction ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={clearTaskAction.label}
@@ -1191,6 +1197,9 @@ function CardControls({
             );
           })() : null}
         </View> : null}
+        {settingsOpen ? remainingSettingsNotes.map((note, index) => (
+          <Text key={index} style={styles.note}>{note}</Text>
+        )) : null}
         </View> : null}
         {archiveHint ? <View ref={noticeRef} onLayout={checkNoticeSeen} style={styles.archiveHint} accessibilityLiveRegion="polite">
           <Text style={[styles.note, styles.archiveHintText]}>{t(archiveHint === "pending" ? "plugins.taskArchive.pending" : "plugins.taskArchive.cancelled")}</Text>
@@ -1553,7 +1562,7 @@ const makeStyles = (c: ThemeColors) =>
     resetLinkButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingVertical: 2 },
     resetLinkLabel: { color: c.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
     resetIconButton: { width: 32, height: 32, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
-    confirmBanner: { paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.control, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, backgroundColor: c.surface, marginBottom: spacing.sm },
+    confirmBanner: { gap: spacing.xs, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.control, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, backgroundColor: c.surface, marginBottom: spacing.sm },
     followSubRow: { paddingLeft: spacing.md, paddingBottom: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.border },
     followSubControls: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
     followSubSegment: { flex: 1 },

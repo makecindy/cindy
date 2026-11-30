@@ -93,6 +93,7 @@ import { fillGhostCardIcons } from '@/cindy-brain/ghostCardIcons';
 import { usePrStatuses, useTaskPrArchiveEligibility } from '@/contexts/PrRefsContext';
 import {
   extractGhostCardGallerySrcs,
+  getGhostCardGalleryImages,
   ghostCardGalleryId,
 } from '@/cindy-brain/ghostCardGallery';
 import {
@@ -368,7 +369,7 @@ function GhostCardCanvas({
       setFormBusy(false);
     }
   }, [html, mail]);
-  const [lightbox, setLightbox] = useState<{ src: string; galleryId: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ src: string; galleryId?: string } | null>(null);
   // data-ghost-model 声明的 3D 预览:点击开应用内 3D 查看器(GLB 已在媒体
   // 总仓,blob 来源直读,预览图作 poster)。
   const [modelView, setModelView] = useState<{ url: string; poster: string } | null>(null);
@@ -690,7 +691,6 @@ function GhostCardCanvas({
     fillPrStatus(doc);
     fillGhostCardIcons(doc);
     const imgs = doc.querySelectorAll<HTMLImageElement>('img[src^="cindy-media://"]');
-    let galleryImageIndex = 0;
     imgs.forEach((img) => {
       if (!img.closest('[data-ghost-action], [data-ghost-link]')) {
         img.style.cursor = 'pointer';
@@ -717,22 +717,24 @@ function GhostCardCanvas({
       // 图片点击的四级路由:data-ghost-action(动作按钮)> data-ghost-link
       // (外链,均由下面的循环挂)> data-ghost-model(3D 预览 → 应用内 3D
       // 查看器)> 普通看大图 lightbox。
-      if (!img.closest('[data-ghost-action], [data-ghost-link]')) {
-        img.style.cursor = 'pointer';
+      img.addEventListener('click', (e) => {
+        if (img.closest('[data-ghost-action], [data-ghost-link]')) return;
+        e.stopPropagation();
+        // 焦点从 iframe 回到宿主，Esc／方向键／缩放键才能进入查看器。
+        iframeRef.current?.blur();
         const modelUrl = img.dataset.ghostModel;
-        const galleryId = modelUrl
-          ? null
-          : ghostCardGalleryId(callId, galleryImageIndex++);
-        img.addEventListener('click', (e) => {
-          e.stopPropagation();
-          // 点击发生在 iframe 里,焦点会留在 guest 文档——keydown 不跨文档冒泡,
-          // 不挪回宿主的话 Esc/方向键/缩放键都进不了 lightbox(与
-          // GhostMediaLightboxHost 同坑同解:blur 掉 iframe,键盘立即归位)。
-          iframeRef.current?.blur();
-          if (modelUrl) setModelView({ url: modelUrl, poster: img.src });
-          else if (galleryId) setLightbox({ src: img.src, galleryId });
+        if (modelUrl) {
+          setModelView({ url: modelUrl, poster: img.src });
+          return;
+        }
+        // 原地更新可以保留、插入或移除图片。点击时按当前 DOM 顺序定位，
+        // 和任务图库共用筛选条件，避免把相同 URL 的不同位置混为一张。
+        const index = getGhostCardGalleryImages(img.ownerDocument).indexOf(img);
+        setLightbox({
+          src: img.src,
+          galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
         });
-      }
+      });
       // 右键 → 宿主图片菜单(复制图片 / 打开所在目录,与基座 ChatImageView 同
       // 交互;动作图也给——右键不该触发动作)。事件坐标是 iframe 文档视口系,
       // 加 iframe 自身视口偏移换算成宿主视口坐标(菜单 fixed 定位)。
