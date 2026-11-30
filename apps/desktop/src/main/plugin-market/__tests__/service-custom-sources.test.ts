@@ -2553,16 +2553,16 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     expect((await h.service.detail(pluginId)).installedSourceId).toBe(detail.sourceIdentity?.sourceId);
   });
 
-  /* 测试价值（PR #12731 复审 6117034564 P2-2：市场详情与换源判断必须核对 sourceIdBinding.approval 与当前回执一致）
-   * - 生产入口与可观察结果：PluginMarketService.detail / snapshot / install（含确认前与提交锁内 beforeCommitInLock），
-   *   验证 installedSourceId、updateRequiresConsent 与 sourceChanged。
-   * - 缺口：同清单原位更新但账本写入失败时，rawManifestSha256 不变、批准修订已轮换；先前 installedSourceIdOf 未核对
-   *   approval，导致 detail 继续投影上一安装的 installedSourceId，且换源判断拿旧证明误判同源或换源。
+  /* 测试价值（PR #12731 复审 6117748940 / 6117890833 P1：已有 sourceIdBinding 与当前批准回执错配是独立恢复状态）
+   * - 生产入口与可观察结果：PluginMarketService.detail / snapshot（后台自动更新）/ install（含确认前与提交锁内
+   *   beforeCommitInLock），验证 installedSourceId、updateRequiresConsent、prompt（originSourceChanged / freshGrant）与 sourceChanged。
+   * - 缺口：同清单原位更新但账本写入失败时，rawManifestSha256 不变、批准修订已轮换；此前错配被折叠成普通「无证明」，
+   *   导致 detail 省略 updateRequiresConsent、后台静默落位且显式恢复不确认不隔离，使新仓库继承旧授权与私有数据。
    * - 最小失败输入：相同 ghost.json 字节但当前实例 approval 修订与账本 sourceIdBinding.approval 不一致；
-   *   对照已对齐回执与无 sourceIdBinding 的旧账本记录。
+   *   以及确认前对齐、提交锁内发现账本错配的竞态；对照已对齐回执与从未记录 sourceIdBinding 的旧账本。
    * - tier：unit（临时目录，本地/Git 记录字段模拟，无外网）。
    */
-  it('ignores stale sourceIdBinding in market detail and source-switch checks when approval revision mismatches under the same manifest', async () => {
+  it('pauses background updates and requires isolated confirmation when sourceIdBinding mismatches the committed approval under the same manifest', async () => {
     const keyId = await currentSourceKeyId();
     const { h, pluginId } = await installedAlphaWithUpdate({
       source: 'git-market',
@@ -2585,33 +2585,89 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     const candidateSourceId = alignedDetail.sourceIdentity!.sourceId;
 
     // 2. Same manifest bytes, but committed approval revision rotated (ledger write failed window):
-    // neither detail nor pre-consent / in-lock source-switch checks may trust the stale sourceIdBinding.
+    // detail hides stale installedSourceId AND marks updateRequiresConsent; background snapshot skips.
     const rotatedApproval = { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000002' };
     const rotatedToken = ghostInstallApprovalToken(rotatedApproval);
     runtime.ghosts = [{ ...runtime.ghosts[0]!, approval: rotatedApproval }];
 
     const mismatchedDiffSourceDetail = await h.service.detail(pluginId);
-    expect(mismatchedDiffSourceDetail).toMatchObject({ installState: 'update-available' });
+    expect(mismatchedDiffSourceDetail).toMatchObject({
+      installState: 'update-available',
+      updateRequiresConsent: true,
+    });
     expect(mismatchedDiffSourceDetail).not.toHaveProperty('installedSourceId');
-    expect(mismatchedDiffSourceDetail).not.toHaveProperty('updateRequiresConsent');
 
-    // Even when the stale binding happens to match the candidate's sourceId, mismatched approval must not project it.
+    const heldSnapshot = await h.service.snapshot();
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(heldSnapshot.items[0]).toMatchObject({
+      installState: 'update-available',
+      updateRequiresConsent: true,
+    });
+    expect(heldSnapshot.items[0]).not.toHaveProperty('installedSourceId');
+
+    // Even when the stale binding happens to match the candidate's sourceId, mismatched approval must
+    // still hide installedSourceId, require consent, and pause background updates.
     const recordBefore = h.ledger.installationForGhost('alpha')!;
     h.ledger.upsertInstallation({
       ...recordBefore,
       sourceIdBinding: { ...recordBefore.sourceIdBinding!, sourceId: candidateSourceId },
     });
-    expect(await h.service.detail(pluginId)).not.toHaveProperty('installedSourceId');
+    const mismatchedSameSourceDetail = await h.service.detail(pluginId);
+    expect(mismatchedSameSourceDetail).toMatchObject({
+      installState: 'update-available',
+      updateRequiresConsent: true,
+    });
+    expect(mismatchedSameSourceDetail).not.toHaveProperty('installedSourceId');
+    await h.service.snapshot();
+    expect(runtime.install).not.toHaveBeenCalled();
 
-    // Missing approval on sourceIdBinding is also rejected (never projects stale source).
+    // Missing approval on sourceIdBinding is also treated as a mismatch, never as legacy unverified.
     const bindingWithoutApproval = { ...recordBefore.sourceIdBinding! };
     delete bindingWithoutApproval.approval;
     h.ledger.upsertInstallation({ ...recordBefore, sourceIdBinding: bindingWithoutApproval });
-    expect(await h.service.detail(pluginId)).not.toHaveProperty('installedSourceId');
+    const missingApprovalDetail = await h.service.detail(pluginId);
+    expect(missingApprovalDetail).toMatchObject({
+      installState: 'update-available',
+      updateRequiresConsent: true,
+    });
+    expect(missingApprovalDetail).not.toHaveProperty('installedSourceId');
+    await h.service.snapshot();
+    expect(runtime.install).not.toHaveBeenCalled();
 
-    // Restore mismatched different-source binding and verify pre-consent + in-lock beforeCommitInLock
-    // do not treat the stale binding as a confirmed source switch.
+    // 3. Commit-time race: review sees aligned same-source proof (no prompt, replacesSource=false),
+    // then the ledger binding becomes mismatched before beforeCommitInLock -> commit lock MUST reject.
+    h.ledger.upsertInstallation({
+      ...recordBefore,
+      sourceIdBinding: { ...recordBefore.sourceIdBinding!, sourceId: candidateSourceId, approval: rotatedToken },
+    });
+    const alignedSameDetail = await h.service.detail(pluginId);
+    expect(alignedSameDetail).toMatchObject({ installState: 'update-available', installedSourceId: candidateSourceId });
+    expect(alignedSameDetail).not.toHaveProperty('updateRequiresConsent');
+
+    runtime.install.mockImplementationOnce(async (_filePath: string, options: { beforeCommitInLock?: () => void }) => {
+      // Simulate ledger binding mismatching the committed receipt right before commit.
+      h.ledger.upsertInstallation(recordBefore);
+      options.beforeCommitInLock?.();
+      throw new Error('should have rejected in beforeCommitInLock');
+    });
+    const racePrompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => true);
+    await expect(
+      h.service.install(
+        pluginId,
+        {
+          expectedReleaseId: alignedSameDetail.releaseId,
+          expectedManifest: alignedSameDetail.manifest,
+          expectedInstalledApproval: rotatedToken,
+        },
+        { consent: { prompt: racePrompt, initiator: 'user' } },
+      ),
+    ).rejects.toThrow('The installed Plugin came from another source');
+    expect(racePrompt).not.toHaveBeenCalled();
+
+    // 4. Explicit safe recovery while mismatched: MUST re-confirm like a fresh install with source isolation
+    // (originSourceChanged: true, facts.kind: 'install', sourceChanged: true).
     h.ledger.upsertInstallation(recordBefore);
+    runtime.install.mockReset();
     runtime.install.mockImplementation(async (_filePath: string, options: { beforeCommitInLock?: () => void }) => {
       options.beforeCommitInLock?.();
       const upgraded = {
@@ -2631,15 +2687,22 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
       },
       { consent: { prompt, initiator: 'user' } },
     );
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(prompt.mock.calls[0]?.[0]).toMatchObject({
+      origin: 'custom-market',
+      originSourceChanged: true,
+      originSource: mismatchedDiffSourceDetail.sourceIdentity,
+      facts: { kind: 'install', version: '2.0.0' },
+    });
     expect(runtime.install).toHaveBeenCalledTimes(1);
-    expect(runtime.install.mock.calls[0]?.[1]).not.toHaveProperty('sourceChanged');
-    expect(prompt).not.toHaveBeenCalled();
+    expect(runtime.install.mock.calls[0]?.[1]).toMatchObject({ sourceChanged: true });
 
-    // After the update commits and rewrites the ledger with the new approval, detail projects the aligned sourceId.
+    // After explicit recovery commits and writes the aligned binding, detail projects the verified sourceId.
     const afterUpdateDetail = await h.service.detail(pluginId);
     expect(afterUpdateDetail).toMatchObject({ installState: 'installed', installedSourceId: candidateSourceId });
+    expect(afterUpdateDetail).not.toHaveProperty('updateRequiresConsent');
 
-    // 3. Legacy pre-sourceIdBinding ledger contrast: omitting sourceIdBinding still preserves legacy behavior
+    // 5. Legacy pre-sourceIdBinding ledger contrast: omitting sourceIdBinding still preserves legacy behavior
     // (git-market -> no installedSourceId, local-market -> recomputed from sourceKey).
     const latestRecord = h.ledger.installationForGhost('alpha')!;
     const legacyGit = { ...latestRecord, source: 'git-market' as const };
@@ -2649,6 +2712,86 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
 
     h.ledger.upsertInstallation({ ...legacyGit, source: 'local-market' });
     expect((await h.service.detail(pluginId)).installedSourceId).toBe(candidateSourceId);
+  });
+
+  /* 测试价值（PR #12731 复审 6117890833 P1：闲时补跑队列恢复时同样必须拦截来源证明与批准回执错配）
+   * - 生产入口与可观察结果：configureIdleUpgradeGate + snapshot（入队）+ runIdleUpgradeCheck（drainIdleAutomaticUpgrades），
+   *   验证 runtime.install 调用次数、pendingIdleUpgradeCount 与 detail 投影。
+   * - 缺口：更新在回执尚对齐时因忙碌进入闲时队列，随后发生同清单原位更新但账本写入失败导致回执错配；
+   *   队列恢复时若把错配折叠成普通无证明，会静默按同源落位并沿用旧授权与私有状态。
+   * - 最小失败输入：同源已核实安装先入闲时队列，再轮换已提交 approval 制造错配，随后恢复空闲触发补跑；
+   *   对照从未记录 sourceIdBinding 的旧账本在空闲后正常补跑。
+   * - tier：unit（临时目录 + 确定性虚拟时钟，无定时器等待或外网）。
+   */
+  it('blocks a queued idle custom update when the approval receipt mismatches sourceIdBinding before drain, while still draining legacy unverified records', async () => {
+    const keyId = await currentSourceKeyId();
+    const { h, pluginId } = await installedAlphaWithUpdate({
+      source: 'git-market',
+      binding: (sourceKey, rawManifestSha256) => ({
+        sourceId: 'AAAAAAAAAAAAAAAAAAAAAA',
+        sourceKey,
+        rawManifestSha256,
+        keyId,
+        approval: APPROVED_INSTALL_TOKEN,
+      }),
+    });
+    const candidateSourceId = (await h.service.detail(pluginId)).sourceIdentity!.sourceId;
+    const recordV1 = h.ledger.installationForGhost('alpha')!;
+    h.ledger.upsertInstallation({
+      ...recordV1,
+      sourceIdBinding: { ...recordV1.sourceIdBinding!, sourceId: candidateSourceId },
+    });
+
+    let globalBusy = true;
+    let nowMs = 1_000_000;
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => globalBusy,
+      readAsyncGlobalBusy: async () => globalBusy,
+      readPluginLastActivityAt: () => null,
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+      now: () => nowMs,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    try {
+      // 1. Aligned same-source update is deferred to the idle queue while globally busy.
+      await h.service.snapshot({ trigger: 'foreground' });
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      // 2. Receipt rotates under the same manifest while the ledger still holds v1's sourceIdBinding.
+      const rotatedApproval = { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000002' };
+      runtime.ghosts = [{ ...runtime.ghosts[0]!, approval: rotatedApproval }];
+
+      // 3. System becomes idle and drains the queue: MUST NOT install, and must clear the stale queue entry.
+      globalBusy = false;
+      nowMs += 10 * 60_000;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+      const detailAfterDrain = await h.service.detail(pluginId);
+      expect(detailAfterDrain).toMatchObject({ installState: 'update-available', updateRequiresConsent: true });
+      expect(detailAfterDrain).not.toHaveProperty('installedSourceId');
+
+      // 4. Legacy pre-sourceIdBinding contrast: a git-market record that never had sourceIdBinding
+      // enters the idle queue while busy and completes normally without sourceChanged once idle.
+      const legacyRecord = { ...h.ledger.installationForGhost('alpha')! };
+      delete legacyRecord.sourceIdBinding;
+      h.ledger.upsertInstallation(legacyRecord);
+      globalBusy = true;
+      await h.service.snapshot({ trigger: 'foreground' });
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      globalBusy = false;
+      nowMs += 10 * 60_000;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(runtime.install.mock.calls[0]?.[1]).not.toHaveProperty('sourceChanged');
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
   });
 
   it('rejects the install when the source vanishes before the commit point', async () => {

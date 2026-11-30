@@ -748,22 +748,46 @@ function customSourceIdsOf(manager: MarketSourceManager): CustomSourceIds {
   return { keyId: manager.sourceKeyId(), localSourceIdOf: (sourceKey) => manager.localSourceIdOf(sourceKey) };
 }
 
+type InstalledCustomSourceProof =
+  /** 账本 sourceIdBinding 与当前记录、当前已提交批准回执及当前密钥全部对齐，可核实已装来源。 */
+  | { kind: 'verified'; sourceId: string }
+  /** 从未记录 sourceIdBinding（升级前旧账本），或与当前回执对齐的绑定因本机密钥轮换无法复算；按存量兼容处理。 */
+  | { kind: 'unverified'; localSourceId: string | null }
+  /**
+   * 账本已有 sourceIdBinding，但与当前记录或当前已提交批准回执不对齐（例如同清单原位更新提交新回执后
+   * 账本写入失败，或绑定字段损坏）。此时作为独立恢复状态处理：不投影旧来源、暂停后台与闲时自动更新，
+   * 显式恢复须重新确认并隔离旧授权与数据，直至回执重新对齐或隔离落位。
+   */
+  | { kind: 'receipt-mismatch' };
+
+function installedSourceIdFromProof(proof: InstalledCustomSourceProof): string | null {
+  if (proof.kind === 'verified') return proof.sourceId;
+  if (proof.kind === 'unverified') return proof.localSourceId;
+  return null;
+}
+
 /**
- * 已装实例在当前密钥下的来源标识，取自安装记录的 `sourceIdBinding`：绑定的 `sourceKey`、raw manifest 摘要
- * 与批准令牌（`approval`）必须仍等于记录与当前已提交实例回执的值，且 `keyId` 等于当前密钥，否则缺省
- * （防止同清单原位更新但账本写入失败或某条写入保留旧标识时，把上一安装的来源误用于当前实例的详情投影与换源判断；
- * 密钥重建后旧绑定一律无法核实，而不是「来源不同」）。本地来源在记录本身未写绑定（升级前旧账本）或有效绑定因密钥
- * 换过而无法复用时，由记录的来源指纹现算（不涉及 git 改写，结果等价）；Git 来源缺省，控制端按未确认处理，
- * 换源判断也不成立。
+ * 核对已装实例在当前密钥与当前已提交批准回执下的来源证明状态：
+ * - `verified`：绑定的 `sourceKey`、raw manifest 摘要与批准令牌（`approval`）均等于记录与当前已提交回执，且 `keyId` 等于当前密钥。
+ * - `receipt-mismatch`：账本已记录 `sourceIdBinding` 但字段损坏或与当前记录／当前批准回执错配；绝不降级成普通「无证明」，
+ *   避免后台或闲时自动更新沿用旧授权与私有数据。
+ * - `unverified`：升级前从未记录 `sourceIdBinding`，或有效绑定仅因本机密钥重建而无法复算（不是回执错配）；
+ *   本地来源可由记录的来源指纹现算，Git 来源按未确认处理并保持存量更新兼容。
  */
-function installedSourceIdOf(
+function installedSourceProofOf(
   record: PluginMarketInstallationRecord,
   sourceIds: CustomSourceIds,
   installed: Pick<InstalledGhost, 'approval'>,
-): string | null {
+): InstalledCustomSourceProof {
+  const localFallback = (): string | null =>
+    record.source === 'local-market' && typeof record.sourceKey === 'string' && record.sourceKey
+      ? sourceIds.localSourceIdOf(record.sourceKey)
+      : null;
   const binding: unknown = record.sourceIdBinding;
   if (binding !== undefined) {
-    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return null;
+    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) {
+      return { kind: 'receipt-mismatch' };
+    }
     const value = binding as Record<string, unknown>;
     const currentApproval =
       installed.approval?.state === 'approved' && installed.approval.revision
@@ -773,12 +797,13 @@ function installedSourceIdOf(
       typeof record.sourceKey === 'string' && value.sourceKey === record.sourceKey &&
       typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256 &&
       typeof value.approval === 'string' && currentApproval !== null && value.approval === currentApproval;
-    if (!bound) return null;
-    if (sourceIds.keyId && value.keyId === sourceIds.keyId) return value.sourceId as string;
+    if (!bound) return { kind: 'receipt-mismatch' };
+    if (sourceIds.keyId && value.keyId === sourceIds.keyId) {
+      return { kind: 'verified', sourceId: value.sourceId as string };
+    }
+    return { kind: 'unverified', localSourceId: localFallback() };
   }
-  return record.source === 'local-market' && typeof record.sourceKey === 'string' && record.sourceKey
-    ? sourceIds.localSourceIdOf(record.sourceKey)
-    : null;
+  return { kind: 'unverified', localSourceId: localFallback() };
 }
 
 interface CustomMarketEntry {
@@ -3098,11 +3123,17 @@ export class PluginMarketService {
         if (existing && !matchesSelectedRoute && options.allowSourceReplacement !== true) {
           throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
         }
-        // 同一路由（同一配置）下实际来源是否已变：已装实例的标识取自安装记录并核对当前实例回执，候选取自这份打包所用的缓存版本。
-        const installedSourceIdAtReview = matchesSelectedRoute && currentRecord && existing
-          ? installedSourceIdOf(currentRecord, customSourceIdsOf(manager), existing)
+        // 同一路由（同一配置）下实际来源是否已变或存在来源证明回执错配：已装实例的证明取自安装记录并核对当前实例回执，
+        // 候选取自这份打包所用的缓存版本。回执明确错配时不得沿用旧信任，后台／闲时必须暂停，显式恢复须重新确认并隔离旧数据。
+        const installedProofAtReview = matchesSelectedRoute && currentRecord && existing
+          ? installedSourceProofOf(currentRecord, customSourceIdsOf(manager), existing)
           : null;
-        const sourceSwitch = isCustomSourceSwitch(installedSourceIdAtReview, discovered.sourceId);
+        const installedSourceIdAtReview = installedProofAtReview
+          ? installedSourceIdFromProof(installedProofAtReview)
+          : null;
+        const sourceSwitch =
+          installedProofAtReview?.kind === 'receipt-mismatch' ||
+          isCustomSourceSwitch(installedSourceIdAtReview, discovered.sourceId);
         if (automatic && sourceSwitch) throw new CustomSourceSwitchConsentRequiredError();
         // 「这次是否换源」只在这里判定一次：显式跨路由替换（服务端 ↔ 自定义、自定义 A ↔ B，要求 allowSourceReplacement）
         // 与同一路由下实际来源变化都算。它同时决定确认内容（按首装展示完整权限并提示数据隔离）、授予范围与运行时归档；
@@ -3253,10 +3284,16 @@ export class PluginMarketService {
             if (current && !routeStillMatches && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin source changed');
             }
-            // 提交前再按现读的安装记录与当前实例回执比较实际来源（同一密钥下两边都可核实且不相等）：后台路径一律不换源；
-            // 显式路径只放行确认时已提示过的换源。
-            const actualSourceSwitch = Boolean(routeStillMatches && record && current &&
-              isCustomSourceSwitch(installedSourceIdOf(record, customSourceIdsOf(manager), current), sourceId));
+            // 提交前再按现读的安装记录与当前实例回执核对实际来源与回执错配状态：后台／闲时路径一律暂停；
+            // 显式路径只放行确认时已按换源／隔离恢复提示并授予的操作，禁止把锁内新发现的错配降级成原位继承。
+            const installedProofAtCommit = routeStillMatches && record && current
+              ? installedSourceProofOf(record, customSourceIdsOf(manager), current)
+              : null;
+            const actualSourceSwitch = Boolean(
+              installedProofAtCommit &&
+              (installedProofAtCommit.kind === 'receipt-mismatch' ||
+                isCustomSourceSwitch(installedSourceIdFromProof(installedProofAtCommit), sourceId)),
+            );
             if (actualSourceSwitch && (automatic || !sourceSwitch)) {
               if (automatic) throw new CustomSourceSwitchConsentRequiredError();
               throwIpcError('PRECONDITION_FAILED', 'The installed Plugin came from another source');
@@ -3290,6 +3327,32 @@ export class PluginMarketService {
             );
             if (existing && !routeStillMatches && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin source changed');
+            }
+            const currentInLock = installedGhostMatchingMarketPluginNow(plugin);
+            if (Boolean(currentInLock) !== Boolean(existing)) {
+              throwIpcError(
+                'PRECONDITION_FAILED',
+                currentInLock
+                  ? 'A local Plugin appeared with this Plugin ID during the install'
+                  : 'Plugin was uninstalled while the install was packaging',
+              );
+            }
+            assertCustomApprovalStateUnchanged(currentInLock ?? null);
+            const installedProofInLock = routeStillMatches && record && currentInLock
+              ? installedSourceProofOf(record, customSourceIdsOf(manager), currentInLock)
+              : null;
+            const actualSourceSwitchInLock = Boolean(
+              installedProofInLock &&
+              (installedProofInLock.kind === 'receipt-mismatch' ||
+                isCustomSourceSwitch(installedSourceIdFromProof(installedProofInLock), sourceId)),
+            );
+            if (actualSourceSwitchInLock && (automatic || !sourceSwitch)) {
+              if (automatic) throw new CustomSourceSwitchConsentRequiredError();
+              throwIpcError('PRECONDITION_FAILED', 'The installed Plugin came from another source');
+            }
+            const sourceChangedInLock = Boolean(currentInLock && (!routeStillMatches || actualSourceSwitchInLock));
+            if (sourceChangedInLock !== replacesSource) {
+              throwIpcError('PRECONDITION_FAILED', 'The installed Plugin source changed during the update');
             }
             if (existing && record?.installed && !routeStillMatches) {
               replacedRouteWasSuppressed = this.detachMarketRouteForReplacement(
@@ -3548,12 +3611,17 @@ export class PluginMarketService {
     const { sourceIdentity } = entry;
     // 已装实例的来源：取自这份安装记录（落位时写下的来源标识），只在该实例确由本条目的 pluginId 装入、
     // 磁盘上的包仍是记录里那份且批准回执一致时给出。它只说明来自哪里；回执过期后的核实用 installedOperationId（契约 V2.9）。
-    const installedSourceId = ghost && record?.installed && record.pluginId === pluginId && identity &&
+    const installedSourceProof = ghost && record?.installed && record.pluginId === pluginId && identity &&
       verifyInstalledMarketManifest(record, identity)
-      ? installedSourceIdOf(record, entry.sourceIds, ghost)
+      ? installedSourceProofOf(record, entry.sourceIds, ghost)
       : null;
-    // 同一路由下候选的实际来源与已装的不同（两边都可核实）：不作为可静默套用的更新，标成等待用户确认。
-    const sourceSwitch = matchesUpdateRoute && isCustomSourceSwitch(installedSourceId, entry.sourceId);
+    const installedSourceId = installedSourceProof ? installedSourceIdFromProof(installedSourceProof) : null;
+    // 同一路由下候选的实际来源与已装的不同（两边都可核实），或已有来源证明与当前已提交批准回执明确错配：
+    // 不作为可静默套用的后台／闲时更新，标成等待用户确认。
+    const sourceSwitch = matchesUpdateRoute && (
+      installedSourceProof?.kind === 'receipt-mismatch' ||
+      isCustomSourceSwitch(installedSourceId, entry.sourceId)
+    );
     return withInstallSnapshot({
       pluginId,
       ghostId: plugin.ghostId,
