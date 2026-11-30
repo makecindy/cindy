@@ -483,8 +483,9 @@ Git worktree，不改变供应商、模型与 Worker 创建权限偏好。
 
 3a. **回复引用协议外派发结果值才纠正，编号一律不核对（状态：不变量）**<br>
    收口核对只判闭集，不读 Lead 的散文，也不查账本：`wake_kind=<值>` 的值不在协议会返回的
-   集合（`resumed`／`already-active`／`queued`／`created`）里，那它就不可能是任何一次派发的
-   结果——这个判断不依赖账本里存了多少条，也不依赖会话是否重启过。一条回复里引用多处时，
+   集合（`resumed`／`already-active`／`queued`／`created`／`provisioning`／`accepted`）里，那它就不可能是任何一次派发的
+   结果——`provisioning` 是 `send_to_session` 建任务时 worktree 后台准备中的返回，`accepted` 是共享任务投递被接受的返回，两者也按同一套宿主投递协议放行。
+   这个判断不依赖账本里存了多少条，也不依赖会话是否重启过。一条回复里引用多处时，
    逐处把值读完再判：`queued_v2` 不能被截成 `queued` 而放行；第一处合法不能掩盖后面那处。
    编号（`queued_message_id`／`message_id`／`dispatch_id`）一律不核对：账本只在内存里
    （24 小时、200 条），重启之后或过了保留期，一条真实编号与编造的编号在账本里长得完全

@@ -464,14 +464,30 @@ describe('dispatch claim reminder on lead turn settle', () => {
     await service.handleLeadTurnSettled({
       leadSessionId: 'lead-1',
       turnGeneration: 3,
-      finalText: '已派修（wake_kind=accepted），等它交回。',
+      finalText: '已派修（wake_kind=dispatched），等它交回。',
     });
 
     expect(deps.sendAutoBridgeToLead).toHaveBeenCalledTimes(1);
     const call = vi.mocked(deps.sendAutoBridgeToLead).mock.calls[0];
     expect(call?.[0]).toBe('lead-1');
-    expect(call?.[1]).toContain('wake_kind=accepted');
+    expect(call?.[1]).toContain('wake_kind=dispatched');
   });
+
+  it.each(['provisioning', 'accepted'])(
+    'stays silent when the lead cites a real send_to_session wake_kind: %s',
+    async (token) => {
+      resetDispatchClaimState();
+      const { deps, service } = createDeps();
+
+      await service.handleLeadTurnSettled({
+        leadSessionId: 'lead-1',
+        turnGeneration: 3,
+        finalText: `已派修（wake_kind=${token}），等它交回。`,
+      });
+
+      expect(deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
+    },
+  );
 
   it('stays silent for an id the host dispatched in an earlier turn', async () => {
     resetDispatchClaimState();

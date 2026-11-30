@@ -153,11 +153,20 @@ export interface UnbackedDispatchClaim {
 const WAKE_KIND_PATTERN = /\bwake_kind\s*[=:]\s*`?([A-Za-z][A-Za-z0-9_-]*)/g;
 
 /**
- * 宿主会发出的 wake_kind 值（`send_to_worker` / `create_worker` 的返回闭集）。
+ * 宿主会发出的 wake_kind 值（`send_to_worker` / `create_worker` / `send_to_session` 的返回闭集）。
+ * `provisioning` 来自新任务 worktree 后台准备，`accepted` 来自共享任务投递被接受；
+ * 两者都是真实投递结果，不是协议外的值。
  *
  * 不在这个集合里的值不可能来自任何一次派发，所以判它不需要账本、也不怕账本丢失。
  */
-const ISSUED_WAKE_KINDS = new Set(['resumed', 'already-active', 'queued', 'created']);
+const ISSUED_WAKE_KINDS = new Set([
+  'resumed',
+  'already-active',
+  'queued',
+  'created',
+  'provisioning',
+  'accepted',
+]);
 
 /**
  * 找出回复里「引用了协议之外派发结果值」的那一处。

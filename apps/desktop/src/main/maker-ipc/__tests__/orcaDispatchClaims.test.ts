@@ -93,9 +93,9 @@ describe('host dispatch fact ledger', () => {
 
 describe('unbacked dispatch claim detection', () => {
   it('flags a wake_kind the protocol never issues', () => {
-    expect(findUnbackedDispatchClaim('已派修（wake_kind=accepted），等它交回。')).toEqual({
+    expect(findUnbackedDispatchClaim('已派修（wake_kind=dispatched），等它交回。')).toEqual({
       kind: 'wake-kind',
-      token: 'accepted',
+      token: 'dispatched',
       label: 'wake_kind',
     });
   });
@@ -103,8 +103,8 @@ describe('unbacked dispatch claim detection', () => {
   it('flags a protocol-external value in a later reference', () => {
     // 只看第一处会漏检：第一处合法就放行，后面的假值再也没人看。
     expect(
-      findUnbackedDispatchClaim('A: wake_kind=queued；B: wake_kind=accepted'),
-    ).toMatchObject({ kind: 'wake-kind', token: 'accepted' });
+      findUnbackedDispatchClaim('A: wake_kind=queued；B: wake_kind=dispatched'),
+    ).toMatchObject({ kind: 'wake-kind', token: 'dispatched' });
   });
 
   it('reads the whole value before checking it', () => {
@@ -125,7 +125,15 @@ describe('unbacked dispatch claim detection', () => {
   });
 
   it('accepts every wake_kind value the protocol can return', () => {
-    for (const token of ['resumed', 'already-active', 'queued', 'created']) {
+    // provisioning = send_to_session 的 worktree 后台准备；accepted = 共享任务投递被接受。
+    for (const token of [
+      'resumed',
+      'already-active',
+      'queued',
+      'created',
+      'provisioning',
+      'accepted',
+    ]) {
       expect(findUnbackedDispatchClaim(`已派（wake_kind=${token}）。`)).toBeNull();
     }
   });
