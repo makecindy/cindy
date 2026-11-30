@@ -53,6 +53,7 @@ export async function resolveCompanionSkillFiles(values: CompanionPreferenceValu
   gaps?: CompanionSkillFileGaps;
   /** A complete pass replaces receipts/gaps; a partial pass only adds receipts, preserving prior state. */
   retain: (media: Record<string, string>, gaps: CompanionSkillFileGaps, preserveExisting?: boolean) => void;
+  assertActor?: () => void;
   log?: CompanionLog;
 }): Promise<CompanionPreferenceValue[]> {
   const inUse: Record<string, string> = {};
@@ -90,9 +91,11 @@ export async function resolveCompanionSkillFiles(values: CompanionPreferenceValu
       if (deps.gaps?.[slug]?.stale?.[file.path] === file.sha256) { stale[file.path] = file.sha256; omitted.push(file.path); continue; }
       let mediaId = file.size === 0 ? '' : deps.known(file.sha256) ?? inUse[file.sha256];
       if (mediaId === undefined && !storageMissing) {
+        deps.assertActor?.();
         try {
           mediaId = await deps.upload!({ name: file.path.split('/').pop()!, size: file.size, path: absolutePath, sha256: file.sha256 });
         } catch (error) {
+          deps.assertActor?.();
           // A server without file storage refuses every file; asking once per pass is enough.
           if (chatRejection(error, 503, 'MEDIA_STORAGE_UNAVAILABLE')) storageMissing = true;
           // Media prepare already tried one stable recovery ID. A remaining operation
@@ -102,6 +105,7 @@ export async function resolveCompanionSkillFiles(values: CompanionPreferenceValu
           else if (isTransientAttachmentFailure(error)) { retry = true; break; }
           deps.log?.warn('Companion skill file not uploaded', { code: errorCode(error) });
         }
+        deps.assertActor?.();
       }
       if (mediaId === undefined) { omitted.push(file.path); continue; }
       if (mediaId) inUse[file.sha256] = mediaId;

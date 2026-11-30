@@ -1190,14 +1190,33 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     // Only the confirmed home installation publishes (same predicate as claiming work).
     if (companionHome && (found.homeDeviceId !== selfDeviceId || !!companion?.isShadowed(profile.id)
       || !companion?.installConfirmed(profile.id))) return;
+    const assertCurrent = () => {
+      if (!current()) throw new Error('OWNER_CHANGED');
+      if (!companionHome) return;
+      const liveActor = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
+      const entry = companion?.state.bot(profile.id);
+      if (!liveActor || liveActor.id !== found.id || liveActor.homeDeviceId !== selfDeviceId
+        || !!companion?.isShadowed(profile.id) || !companion?.installConfirmed(profile.id)
+        || (entry && entry.actorId !== found.id)) {
+        throw new Error('NOT_HOME');
+      }
+    };
+    assertCurrent();
     const saved = companionHome ? await readCompanionActorProfile(profile.id) : { profile, keepCloudAvatar: false };
+    assertCurrent();
     if (saved.profile.status !== 'active') return;
-    const assertCurrent = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
     await publishCompanionActorProfile({
       actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
       async uploadAvatar(media) {
-        const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
-          { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
+        assertCurrent();
+        const uploaded = await uploadPublicAsset({
+          fetchImpl: (url, init) => {
+            assertCurrent();
+            return net.fetch(url, init);
+          },
+          getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'),
+          getToken: getAccessToken,
+        }, { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
         if (!uploaded.ok) throw new Error('AVATAR_UPLOAD_FAILED');
         return uploaded.publicUrl;
       },
@@ -1361,10 +1380,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       // A copy that stops or starts being hidden changes who can follow tasks (the built-in follow-up routine).
       onShadowChanged: signalBotProfilesChanged,
       // The owner's attachments go with the conversation; other devices download them from the room.
-      media: { upload: async (room, source, files, author) => {
+      media: { upload: async (room, source, files, author, assertCurrent) => {
         // The conversation mirror is not a file backup: large files stay a name in the room.
-        for (const file of files) if (file.path && (await fsp.stat(file.path)).size > MIRROR_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
-        return media.upload(room, source, files, author);
+        for (const file of files) {
+          await assertCurrent?.();
+          if (file.path) {
+            const stat = await fsp.stat(file.path);
+            await assertCurrent?.();
+            if (stat.size > MIRROR_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
+          }
+        }
+        return media.upload(room, source, files, author, assertCurrent);
       }, download: (room, mediaId) => media.download(room, mediaId) },
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
     const runtime = companion;
@@ -1388,11 +1414,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup }));
   }
   /** Publish name and avatar now (before handing `botId` over); unlike refreshHomes, its failure surfaces. */
-  async function syncActorProfiles(botId: string) {
+  async function syncActorProfiles(botId: string, options?: { expectedActorId?: string; assertActor?: () => void }) {
+    options?.assertActor?.();
     actorsStale = true;
     // A pass already in flight may have read the profiles before the latest edit.
     await groupIdentity.pending()?.catch(() => undefined);
+    options?.assertActor?.();
     await register('foreground');
+    options?.assertActor?.();
     const failure = profileFailures.get(botId);
     if (failure) throw failure;
   }

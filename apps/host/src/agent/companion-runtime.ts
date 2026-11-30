@@ -252,12 +252,23 @@ export function startHostCompanionRuntime(ports: {
           invalidate();
           await refresh();
         },
-        syncProfile: ports.syncProfile && (async botId => {
-          const actor = registry?.registeredActors.find(candidate => candidate.externalId === botId && candidate.kind === 'bot');
+        syncProfile: ports.syncProfile && (async (botId, options) => {
+          const expectedActorId = options?.expectedActorId;
+          const actor = registry?.registeredActors.find(candidate =>
+            candidate.externalId === botId && candidate.kind === 'bot' && !candidate.disabled
+            && (!expectedActorId || candidate.id === expectedActorId));
           const assertCurrent = () => {
             check();
             assertActionAccess();
-            if (!actor || !canRun(botId) || actor.homeDeviceId !== ports.selfDeviceId) throw new Error('NOT_HOME');
+            options?.assertActor?.();
+            const liveActor = registry?.registeredActors.find(candidate =>
+              candidate.externalId === botId && candidate.kind === 'bot' && !candidate.disabled);
+            const homeActor = registry?.actors.get(botId);
+            if (!actor || !canRun(botId)
+              || !liveActor || liveActor.id !== actor.id || liveActor.homeDeviceId !== ports.selfDeviceId
+              || !homeActor || homeActor.id !== actor.id || homeActor.homeDeviceId !== ports.selfDeviceId) {
+              throw new Error('NOT_HOME');
+            }
           };
           assertCurrent();
           await ports.syncProfile!(actor!, api, assertCurrent);

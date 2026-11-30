@@ -1,3 +1,6 @@
+import os from 'node:os';
+import path from 'node:path';
+import fsp from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_VERSION, DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, parseCompanionCloudRemoteActionResult, type DeviceLinkErrorCode, type Envelope, type InvokeResultPayload, type WsLike } from '@cindy/device-link';
 import { createIpcError, missingBotModelError } from '../../../shared/ipc-errors.js';
@@ -10,6 +13,7 @@ import { readTranscriptPage } from '../room.js';
 import { askCompanionHome, coalesceHomeStatus, companionHomeProbe, startCompanionCloud, type CompanionCloudHost, type CompanionDeviceDirectory, type CompanionHomeAnswer, type CompanionHomeProbeMode, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
 import type { CompanionApi } from '../types.js';
 import type { CompanionPreferenceValue } from '../uploader.js';
+import { createChatMediaCore } from '../../maker-ipc/chatServerMediaCore.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../maker-ipc/chatWorkPolling.js';
 import { fakeApi, fakeLocal, memoryState, rejection, type ApiHandler } from './fakes.js';
 
@@ -2942,6 +2946,160 @@ describe('switch home from any computer', () => {
         }
       } finally {
         runtimeA.dispose();
+      }
+    },
+  );
+
+  // #11999 review (zqchris, P1), unit tier: while chatServerMediaCore is paused reading a skill
+  // file or mirrored conversation attachment, rebinding botId to a replacement actor must abort
+  // before POST /conversations/:roomId/media, PUT, or /complete so the old room never gains media.
+  it.each(['skill-file-read', 'conversation-attachment-read'] as const)(
+    'aborts media upload before creating media in old room when botId rebinds during %s',
+    async rebindMode => {
+      const oldActor: CompanionRuntimeActor = { id: 'actor-old', kind: 'bot', externalId: 'bot_mia', name: 'Mia', homeDeviceId: 'laptop' };
+      const replacementActor: CompanionRuntimeActor = { id: 'actor-replacement', kind: 'bot', externalId: 'bot_mia', name: 'Mia', homeDeviceId: 'laptop' };
+      const aActors: CompanionRuntimeActor[] = [oldActor];
+      const aBots = [{ botId: 'bot_mia', actorId: oldActor.id, name: 'Mia' }];
+      const aState = memoryState();
+      aState.state.update('bot_mia', oldActor.id, entry => {
+        entry.roomId = 'room-old';
+        entry.mirror = { sessionId: 'sess-old', createdAt: 1, id: 'm0' };
+      });
+
+      const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-media-rebind-'));
+      const skillFilePath = path.join(tmpDir, 'helper.txt');
+      await fsp.writeFile(skillFilePath, 'old skill file bytes');
+
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+      let notifyReadStarted!: () => void;
+      const readStarted = new Promise<void>(resolve => { notifyReadStarted = resolve; });
+
+      const originalReadFile = fsp.readFile.bind(fsp);
+      const readFileSpy = rebindMode === 'skill-file-read'
+        ? vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
+            if (args[0] === skillFilePath) {
+              notifyReadStarted();
+              await readGate;
+            }
+            return originalReadFile(...args);
+          }) as typeof fsp.readFile)
+        : null;
+
+      const oldRoomMediaPosts: string[] = [];
+      const fetchCalls: string[] = [];
+      const aApi = fakeApi((route, method) => {
+        if (route.startsWith('/conversations/room-old/media') && method === 'POST') {
+          oldRoomMediaPosts.push(route);
+          if (route === '/conversations/room-old/media') return { id: 'media-leaked', uploadUrl: 'https://upload.example/leaked' };
+          return { ok: true };
+        }
+        if (route === '/preferences' && (!method || method === 'GET')) {
+          return [{ key: 'companion.profile.v1', revision: 1, value: MIA }];
+        }
+        return { ok: true };
+      });
+
+      const mediaCore = createChatMediaCore({
+        fetch: async url => {
+          fetchCalls.push(url);
+          return new Response(null, { status: 200 });
+        },
+        readMedia: async url => {
+          if (rebindMode === 'conversation-attachment-read' && url === 'cindy-media://blobs/att.png') {
+            notifyReadStarted();
+            await readGate;
+          }
+          return { buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]) };
+        },
+        supportedMime: () => true,
+        cacheGeneration: () => 0,
+        captureCacheValidity: () => () => undefined,
+        isTransientGetTransportReset: () => false,
+        persistentImageCache: () => null,
+      }, aApi.api, () => true, 'https://chat.example');
+
+      const runtimeA = startCompanionCloud({
+        api: aApi.api, endpoint: 'https://chat.example', humanActorId: 'human', selfDeviceId: 'laptop', current: () => true,
+        bots: () => aBots,
+        actors: () => aActors,
+        media: { upload: mediaCore.upload, download: mediaCore.download },
+        host: {
+          homes: createCompanionHomeRegistry(),
+          openState: () => aState.state,
+          canonicalSession: async () => (rebindMode === 'conversation-attachment-read' ? 'sess-old' : null),
+          rowsAfter: async (_sessionId, after) => (rebindMode === 'conversation-attachment-read' && after.id === 'm0'
+            ? [{
+                id: 'm1',
+                clientId: 'user-1',
+                role: 'user',
+                content: JSON.stringify({
+                  text: 'photo',
+                  images: [{ url: 'cindy-media://blobs/att.png', mimeType: 'image/png', originalName: 'att.png', size: 4 }],
+                }),
+                agentMeta: null,
+                createdAt: 2,
+              }]
+            : []),
+          latestRows: async () => [],
+          readValues: async (_botId, scope) => {
+            if (scope === 'skills') return [];
+            if (rebindMode === 'skill-file-read') {
+              return [
+                { key: 'companion.profile.v1', value: MIA },
+                {
+                  key: 'companion.skill-files.v1:demo',
+                  value: null,
+                  localFiles: [{ path: 'helper.txt', absolutePath: skillFilePath, size: 20, sha256: 'a'.repeat(64) }],
+                },
+              ];
+            }
+            return [{ key: 'companion.profile.v1', value: MIA }];
+          },
+          isBotBusy: async () => false,
+          stopBotTurns: async () => undefined,
+          deliverToCanonical: async () => ({ ok: true as const }),
+          receiveCompanionVersion: async () => 6,
+          listDevices: async () => [device('laptop', { isSelf: true }), device('desk')],
+        },
+        initialKick: false,
+      });
+
+      try {
+        const pending = runtimeA.transfer('bot_mia', 'desk', {
+          profileCorrection: { actorId: oldActor.id, version: 'v1', values: { identitySource: 'trimmed on B' } },
+        });
+        await readStarted;
+
+        // Rebind bot_mia to replacementActor and overwrite the file with replacement content while read is paused.
+        aActors.splice(0, aActors.length, replacementActor);
+        aBots.splice(0, aBots.length, { botId: 'bot_mia', actorId: replacementActor.id, name: 'Mia' });
+        await fsp.writeFile(skillFilePath, 'replacement secret bytes');
+        aState.state.update('bot_mia', replacementActor.id, entry => {
+          entry.roomId = 'room-replacement';
+          entry.mirror = { sessionId: 'sess-replacement', createdAt: 999, id: 'm-replacement' };
+          entry.prefs['companion.profile.v1'] = { hash: 'hash-replacement', revision: 7, local: true };
+          entry.prefsSeeded = true;
+        });
+
+        releaseRead();
+        expect(await pending).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+        expect(oldRoomMediaPosts).toEqual([]);
+        expect(fetchCalls).toEqual([]);
+        expect(aApi.calls.some(call => call.method === 'PATCH')).toBe(false);
+        expect(aState.state.bot('bot_mia')).toEqual({
+          actorId: replacementActor.id,
+          roomId: 'room-replacement',
+          mirror: { sessionId: 'sess-replacement', createdAt: 999, id: 'm-replacement' },
+          prefs: {
+            'companion.profile.v1': { hash: 'hash-replacement', revision: 7, local: true },
+          },
+          prefsSeeded: true,
+        });
+      } finally {
+        readFileSpy?.mockRestore();
+        runtimeA.dispose();
+        await fsp.rm(tmpDir, { recursive: true, force: true });
       }
     },
   );

@@ -476,7 +476,7 @@ export function startCompanionCloud(input: {
   /** The set of hidden local copies changed (a copy was demoted or taken over): what depends on it re-reads. */
   onShadowChanged?: () => void;
   /** Publish the companions' actor name and avatar now (they sync outside the preferences). */
-  syncProfile?: (botId: string) => Promise<void>;
+  syncProfile?: (botId: string, options?: { expectedActorId?: string; assertActor?: () => void }) => Promise<void>;
   /** Room files (chatServerMedia): the mirror uploads the owner's attachments; readers download them. */
   media?: { upload: CompanionMediaUpload; download: CompanionRoomDownload };
   /** The server's companion store (capability `companionStore`); without it only preferences are used. */
@@ -512,8 +512,11 @@ export function startCompanionCloud(input: {
           const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId), assertActor);
           assertActor?.();
           // As the owner: a room file with no message is readable only by whoever uploaded it.
-          const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
-            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
+          const attachment = { id: file.sha256, name: file.name, category: 'file' as const,
+            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path };
+          const [block] = await (assertActor
+            ? input.media!.upload(roomId, `skill-file:${file.sha256}`, [attachment], input.humanActorId, assertActor)
+            : input.media!.upload(roomId, `skill-file:${file.sha256}`, [attachment], input.humanActorId));
           assertActor?.();
           if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
           return block.mediaId;
@@ -533,6 +536,7 @@ export function startCompanionCloud(input: {
           if (canonicalJson([nextMedia, nextGaps]) === canonicalJson([knownMedia ?? {}, knownGaps ?? {}])) return;
           state.update(botId, actorId, entry => { entry.skillFileMedia = nextMedia; entry.skillFileGaps = nextGaps; });
         },
+        ...(assertActor ? { assertActor } : {}),
         ...(input.log ? { log: input.log } : {}),
       });
     },
@@ -1092,7 +1096,9 @@ export function startCompanionCloud(input: {
     options.assertActor?.();
     // The actor's name and avatar too (once demoted, this copy may no longer publish them). Before
     // the values: an avatar upload takes a while, and an edit made meanwhile must still go up.
-    await input.syncProfile?.(bot.botId);
+    await (options.assertActor
+      ? input.syncProfile?.(bot.botId, { expectedActorId: bot.actorId, assertActor: options.assertActor })
+      : input.syncProfile?.(bot.botId));
     options.assertActor?.();
     // Every portable value must reach the server: a skipped one would be lost by the move. Repeat
     // until a pass writes nothing, so the move starts from what is on disk right now; that last pass

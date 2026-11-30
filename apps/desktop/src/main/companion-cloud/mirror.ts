@@ -176,8 +176,13 @@ interface ImportMessage {
 }
 
 /** Room media blocks of uploaded files, in order (chatServerMedia upload). */
-export type CompanionMediaUpload = (roomId: string, source: string, attachments: CompanionMirrorAttachment[], authorId: string) =>
-  Promise<Array<{ type: string; mediaId?: string; caption?: string }>>;
+export type CompanionMediaUpload = (
+  roomId: string,
+  source: string,
+  attachments: CompanionMirrorAttachment[],
+  authorId: string,
+  assertCurrent?: () => void | Promise<void>,
+) => Promise<Array<{ type: string; mediaId?: string; caption?: string }>>;
 
 export function createCompanionMirror(deps: {
   api: CompanionApi;
@@ -265,8 +270,13 @@ export function createCompanionMirror(deps: {
       for (const file of deps.uploadMedia ? [...mirrorAttachments(row), ...replyFiles] : []) {
         if (file.size > MIRROR_ATTACHMENT_MAX_BYTES) continue;
         assertActor?.();
-        try { media.push(...await deps.uploadMedia!(roomId, sourceId, [file], authorId)); uploaded.push(file.name); }
-        catch (error) {
+        try {
+          media.push(...await (assertActor
+            ? deps.uploadMedia!(roomId, sourceId, [file], authorId, assertActor)
+            : deps.uploadMedia!(roomId, sourceId, [file], authorId)));
+          uploaded.push(file.name);
+        } catch (error) {
+          assertActor?.();
           // A file that may still go up stops this pass (the cursor stays), so the retry sends it.
           if (isTransientAttachmentFailure(error)) throw error;
           deps.log?.warn('Companion attachment upload skipped; name only', { code: errorCode(error) });
