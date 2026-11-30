@@ -5,8 +5,8 @@
  *
  * 版本：1 = 能接手伙伴；2 = 另外接受其他电脑发来的「换主力电脑」、合并 Cindy 与合并前同步的请求（下面几个 channel）；
  * 3 = 另外能从伙伴大内容存储恢复资料，允许主力电脑交出超过偏好上限的值；
- * 4 = 另外能运行伙伴 V2（伙伴 = 一个项目）：接手时带上项目规则、项目自动化与项目记忆。V2 主力电脑只交给
- *     声明 ≥ 4 的电脑（旧电脑接住的是 V1 伙伴，不认识项目），可选目标里低于 4 的标 `outdated`。
+ * 4 = 另外能运行伙伴 V2（伙伴 = 一个项目）：接手时带上项目规则、项目自动化与项目记忆。低于 4 的目标
+ *     标 `outdated`。新版桌面允许确认后按旧方式运行，项目规则和自动化不生效。
  * 5 = 另外能原文恢复超过编辑器 64 KiB 正文限制的导入技能。
  */
 export const COMPANION_CLOUD_CAPS_CHANNEL = 'maker:companion-cloud:caps';
@@ -19,7 +19,9 @@ export const COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES = 64 * 1024;
 export const COMPANION_CLOUD_RECEIVE_VERSION = 1;
 /** 主力电脑接受其他电脑发起换主力电脑的最低版本。 */
 export const COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION = 2;
-/** 能接手伙伴 V2（项目伙伴）的最低版本：V2 主力电脑只交给它。 */
+/** 能从伙伴大内容存储恢复资料的最低版本。 */
+export const COMPANION_CLOUD_STORE_READ_VERSION = 3;
+/** 能完整运行伙伴 V2（项目伙伴）的最低版本。 */
 export const COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION = 4;
 
 /**
@@ -35,7 +37,7 @@ export const COMPANION_LIVE_VERSION = 1;
 /**
  * 在主力电脑上读取伙伴可以换到的电脑（只读，主力电脑视角：发起方自己也在其中）。
  * 入参无；返回 `CompanionCloudRemoteTarget[]`。版本 4 起，Cindy 太旧、接不住 V2 伙伴的电脑也列出，
- * 带 `outdated: true`（不能选，提示先更新那台电脑）；旧发起方忽略这个字段，选了也会被主力电脑拒绝。
+ * 带 `outdated: true`（新版发起方提示旧版运行方式）；旧发起方可以忽略这个字段。
  */
 export const COMPANION_CLOUD_TARGETS_CHANNEL = 'maker:companion-cloud:targets';
 /**
@@ -65,13 +67,15 @@ export const COMPANION_CLOUD_FLUSH_CHANNEL = 'maker:companion-cloud:flush';
 
 export interface CompanionCloudCaps {
   companionCloud: number;
+  /** A receiver can restore this version without implementing remote hand-over or merge. */
+  companionCloudReceive?: number;
 }
 
 export interface CompanionCloudRemoteTarget {
   deviceId: string;
   name: string;
   online: boolean;
-  /** That computer's Cindy cannot run a V2 teammate yet: listed, not selectable (version 4+ homes). */
+  /** Selectable target where the companion's project rules and automations do not run. */
   outdated?: boolean;
 }
 
@@ -82,13 +86,21 @@ export interface CompanionOversizedSkill {
 
 export type CompanionCloudRemoteActionResult =
   | { ok: true }
-  | { ok: false; code: string; homeDeviceId?: string | null; oversizedSkill?: CompanionOversizedSkill };
+  | { ok: false; code: string; homeDeviceId?: string | null; oversizedSkill?: CompanionOversizedSkill; handOverFailure?: 'HOME_NOT_READY' };
 
 /** Declared cloud-companion version, or 0 when the answer is not a caps record. */
 export function companionCloudCapsVersion(value: unknown): number {
   if (!value || typeof value !== 'object') return 0;
   const version = (value as { companionCloud?: unknown }).companionCloud;
   return typeof version === 'number' && Number.isFinite(version) ? version : 0;
+}
+
+/** Receive versions are additive; older Desktop replies contain the bidirectional version. */
+export function companionCloudReceiveVersion(value: unknown): number {
+  const legacy = companionCloudCapsVersion(value);
+  if (!value || typeof value !== 'object') return legacy;
+  const version = (value as { companionCloudReceive?: unknown }).companionCloudReceive;
+  return typeof version === 'number' && Number.isSafeInteger(version) && version >= 0 ? version : legacy;
 }
 
 /** True when the remote answer declares cloud-companion support. */
@@ -116,6 +128,9 @@ export function parseCompanionCloudRemoteActionResult(value: unknown): Companion
   const code = typeof record.code === 'string' && /^[A-Z_]{1,40}$/.test(record.code) ? record.code : 'FAILED';
   const homeDeviceId = typeof record.homeDeviceId === 'string' ? record.homeDeviceId : record.homeDeviceId === null ? null : undefined;
   const failure = { ok: false as const, code, ...(homeDeviceId !== undefined ? { homeDeviceId } : {}) };
+  if (record.ok === false && record.code === 'FAILED' && record.handOverFailure === 'HOME_NOT_READY') {
+    return { ...failure, handOverFailure: 'HOME_NOT_READY' };
+  }
   if (code === 'SKILL_TARGET_OUTDATED' && record.oversizedSkill && typeof record.oversizedSkill === 'object') {
     const { slug, bodyBytes } = record.oversizedSkill as Record<string, unknown>;
     if (typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(slug)

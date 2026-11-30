@@ -34,6 +34,8 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
   native?: { binding: NodeNativeBinding | string; onFallback?(code: string): void };
   portMapping?: boolean;
   onLog?: TransportOptions['onLog'];
+  webrtcRuntime?: TransportOptions['webrtcRuntime'];
+  webrtcRole?: TransportOptions['webrtcRole'];
 }
 /** Node bindings; device-link routing and framing are shared with mobile. */
 export class AgentNetSocket extends PortableSocket {
@@ -70,6 +72,7 @@ export class AgentNetSocket extends PortableSocket {
           bindAddress: options.bindAddress, bindPort: options.bindPort, udp: options.udp, stunServers: options.stunServers, tap: options.tap,
           udpTraffic: options.udpTraffic, onLog: options.onLog, portMapping: options.portMapping,
           relayUdpServer: options.relayUdpServer, publicCandidatesOnly: options.publicCandidatesOnly,
+          webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
         });
       },
       createDiscovery: request => {
@@ -135,6 +138,7 @@ async function createNativeTransport(options: AgentNetSocketOptions, native: Non
   const enablePortMap = options.udp !== false && !options.publicCandidatesOnly && options.portMapping !== false;
   return NativeTransport.create(engine, { ...request, stunServers: options.stunServers, relayUdpServer: options.relayUdpServer,
     udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, onLog: options.onLog,
+    webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
     ...(enablePortMap ? { createPortMap: createPortMapSession } : {}) },
     interfaceAddresses, true);
 }

@@ -25,6 +25,8 @@ export interface FireContext {
   deferToCaller?: boolean;
   /** Internal caller validity, checked at the accepted -> vendor-dispatch boundary. Never persisted. */
   canDispatch?: () => boolean;
+  /** Refresh local dispatch eligibility before the final synchronous validity check. */
+  confirmDispatch?: () => Promise<boolean>;
   /** Events that woke this run. Untrusted external data; never persisted with the run. */
   webhook?: { events: ScheduleWebhookEvent[]; omitted: number };
   /** Bound pre-run hooks must execute in the directory shown in the approval card. */

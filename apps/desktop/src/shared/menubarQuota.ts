@@ -170,10 +170,13 @@ export interface MenubarActivity {
 }
 
 export interface MenubarUsageScopeData {
+  monthSummary?: string[];
   /** One entry per day, oldest first, aligned with `MenubarUsage.days`. */
   daily: {
     /** Subscription-equivalent value by harness: claude-code, codex, pi. */
     money: [number, number, number];
+    acpEstimate?: number;
+    acpMissingPrice?: boolean;
     /** Actually paid (API) part of `money`, summed across harnesses. */
     paid: number;
     tokens: [number, number, number, ...number[]];

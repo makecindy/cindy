@@ -150,7 +150,8 @@ export interface PluginTaskServiceDeps {
     agentDeviceId?: string | null;
     inheritedDefault?: string;
   };
-  resolveRoute(pluginId: string, route?: PluginTaskRoute, callId?: string): Promise<PluginTaskRoute>;
+  resolveRoute(pluginId: string, route?: PluginTaskRoute, callId?: string, purpose?: 'switch'): Promise<PluginTaskRoute>;
+  readModelGroupId?(taskId: string): string | undefined;
   resolveImProjectPermission?(pluginId: string, project: string): Promise<Omit<PluginTaskProject, 'route'>>;
   resolveImProject?(pluginId: string, project: string, selectedRoute?: PluginTaskRoute): Promise<PluginTaskProject>;
   /** `granted` is a valid user-confirmed looser permission for this task's conversation, if any. */
@@ -183,6 +184,13 @@ export interface PluginTaskServiceDeps {
   revealPluginTasks?(pluginId: string): Promise<void>;
   /** Host archive writer (same path as the sidebar); `assertAllowed` runs right before the write. */
   archive?(taskId: string, assertAllowed: () => void): Promise<void>;
+  /**
+   * Restore this plugin's own archived local task under the session route lock before IM
+   * continuation. `assertAllowed` rechecks ownership/project/permission inside the lock without
+   * entering `exclusive()`; `beforeWrite` runs synchronously right before the status write.
+   * Returns false when the archived task's directory is no longer usable (leaving it archived).
+   */
+  restoreArchived?(taskId: string, assertAllowed: () => Promise<void>, beforeWrite: () => void): Promise<boolean>;
   /** Live execution or queued input right now; read synchronously so it can run under the write lock. */
   isBusy?(taskId: string): boolean;
   setModel?(taskId: string, route: PluginTaskRoute, assertCurrent: () => Promise<void>, permissionMode?: GhostErrandPermissionMode): Promise<{ status: string }>;
@@ -610,26 +618,38 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     assertDispatch,
     followImProject: (pluginId: string, request: { taskId: string; expectedRevision: number; imProject: string; imOverride?: PluginImProjectOverride }) => completeOperation(() => lifecycle(pluginId, async () => {
       // Same-task continuation only. Changing projects is an explicit new-task boundary.
+      // An archived task still belonging to the selected project is restored before continuing,
+      // matching Cindy's built-in and hook IM bots.
       // The project's settings, or this conversation's own model/permission on top of them;
       // filled once resolved, read by the guard at the runtime writer's boundaries.
       const effective: { route?: PluginTaskRoute; permissionMode?: GhostErrandPermissionMode } = {};
       const matchesRoute = (task: PluginTaskView) => !!effective.route && (['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const)
         .every(key => task.resolvedConfig[key] === effective.route![key]);
-      const readIdleTask = async () => {
+      const readIdleTask = async (allowArchived = false) => {
         const task = await ownTask(pluginId, request.taskId);
-        if (task.status !== 'active' || deps.isBusy?.(task.taskId)) return fail('TASK_BUSY', 'Wait for the current task to finish');
+        const resumable = task.status === 'active' || (allowArchived && task.status === 'archived');
+        if (!resumable || deps.isBusy?.(task.taskId)) return fail('TASK_BUSY', 'Wait for the current task to finish');
         return task;
       };
-      const initial = await exclusive(async () => {
-        const task = await readIdleTask();
+      const { initial, initialModelGroupId } = await exclusive(async () => {
+        const task = await readIdleTask(Boolean(deps.restoreArchived));
         if (task.revision !== request.expectedRevision) return fail('STALE_REVISION', 'Task settings changed');
-        return task;
+        return { initial: task, initialModelGroupId: deps.readModelGroupId?.(task.taskId) };
       });
-      const assertTask = async () => {
-        const task = await readIdleTask();
+      let expectedRevision = request.expectedRevision;
+      const sameNonStatusConfig = (task: PluginTaskView) =>
+        (['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const)
+          .every(key => task.resolvedConfig[key] === initial.resolvedConfig[key]) &&
+        task.workingDir === initial.workingDir &&
+        task.workspaceKind === initial.workspaceKind &&
+        task.planModeEnabled === initial.planModeEnabled &&
+        task.permissionMode === initial.permissionMode &&
+        deps.readModelGroupId?.(task.taskId) === initialModelGroupId;
+      const assertTask = async (allowArchived = false) => {
+        const task = await readIdleTask(allowArchived);
         // The shared runtime writer applies the route before the permission and invokes
         // this guard at both boundaries. Admit only that exact intermediate configuration.
-        if (task.revision !== request.expectedRevision && !(matchesRoute(task) &&
+        if (task.revision !== expectedRevision && !(matchesRoute(task) &&
           task.workingDir === initial.workingDir && task.workspaceKind === initial.workspaceKind &&
           task.planModeEnabled === initial.planModeEnabled &&
           (task.permissionMode === initial.permissionMode || task.permissionMode === effective.permissionMode)))
@@ -637,12 +657,12 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         return task;
       };
       if (!deps.resolveImProject) return fail('HOST_NOT_READY', 'Shared IM projects are unavailable');
-      const selectedRoute = request.imOverride?.route && await deps.resolveRoute(pluginId, request.imOverride.route);
+      const selectedRoute = request.imOverride?.route && await deps.resolveRoute(pluginId, request.imOverride.route, undefined, 'switch');
       const selected = await deps.resolveImProject(pluginId, request.imProject, selectedRoute);
       const override = await resolveImOverride(pluginId, request.imProject, selected, request.imOverride);
       Object.assign(effective, { route: override.route, permissionMode: override.permissionMode });
-      const assertUnchanged = async () => {
-        const task = await assertTask();
+      const assertUnchanged = async (allowArchived = false) => {
+        const task = await assertTask(allowArchived);
         selected.assertCurrent();
         if (!selected.matches(task)) return fail('PROJECT_MISMATCH', 'Start a new task in the selected project');
         await override.assertPermission();
@@ -651,7 +671,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy');
         return task;
       };
-      const task = await exclusive(assertUnchanged);
+      let task = await exclusive(() => assertUnchanged(initial.status === 'archived'));
       const recordProject = () => exclusive(async () => {
         await ownTask(pluginId, task.taskId);
         selected.assertCurrent();
@@ -662,12 +682,51 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (data.imProject !== next.imProject || previousGrant !== override.grant || imProjectTransition) await save(row, next);
       });
       const same = (['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const)
-        .every(key => task.resolvedConfig[key] === override.route[key]) && task.permissionMode === override.permissionMode;
+        .every(key => task.resolvedConfig[key] === override.route[key]) && task.permissionMode === override.permissionMode
+        && deps.readModelGroupId?.(task.taskId) === override.route.modelGroup;
       if (!same && !deps.setModel) return fail('HOST_NOT_READY', 'Task model service is unavailable');
       // Dispatch waits for the runtime and project receipt to agree.
       updatingImProjects.add(task.taskId);
       let stagedProject = false;
       try {
+        if (task.status === 'archived') {
+          if (!deps.restoreArchived) return fail('TASK_BUSY', 'Wait for the current task to finish');
+          // Serialize restore with archive/delete/worktree-recycle under the session route lock.
+          // Never enter `exclusive()` inside the route lock (`archive` holds exclusive -> route lock).
+          const restored = await deps.restoreArchived(task.taskId, async () => {
+            const current = await ownTask(pluginId, task.taskId);
+            if (deps.isBusy?.(task.taskId)) return fail('TASK_BUSY', 'Wait for the current task to finish');
+            if (current.status === 'archived') {
+              if (current.revision !== expectedRevision) return fail('STALE_REVISION', 'Task settings changed');
+            } else if (current.status !== 'active' || !sameNonStatusConfig(current)) {
+              return fail('STALE_REVISION', 'Task settings changed');
+            }
+            selected.assertCurrent();
+            if (!selected.matches(current)) return fail('PROJECT_MISMATCH', 'Start a new task in the selected project');
+            await override.assertPermission();
+            const ceiling = deps.readPermissionMode(pluginId);
+            if (ceiling !== undefined && !isPluginTaskPermissionAllowed(override.permissionMode, ceiling))
+              return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy');
+          }, () => {
+            deps.assertCurrent();
+            deps.assertAuthorized(pluginId);
+            selected.assertCurrent();
+            if (deps.isBusy?.(task.taskId)) return fail('TASK_BUSY', 'Wait for the current task to finish');
+          });
+          if (!restored) return fail('PROJECT_MISMATCH', 'Archived task directory is unavailable; start a new task');
+          task = await exclusive(async () => {
+            const current = await readIdleTask(false);
+            if (!sameNonStatusConfig(current)) return fail('STALE_REVISION', 'Task settings changed');
+            selected.assertCurrent();
+            if (!selected.matches(current)) return fail('PROJECT_MISMATCH', 'Start a new task in the selected project');
+            await override.assertPermission();
+            const ceiling = deps.readPermissionMode(pluginId);
+            if (ceiling !== undefined && !isPluginTaskPermissionAllowed(override.permissionMode, ceiling))
+              return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy');
+            return current;
+          });
+          expectedRevision = task.revision;
+        }
         if (!same && override.grant) await exclusive(async () => {
           await assertUnchanged();
           const row = (await deps.store.get(task.taskId))!;
@@ -737,6 +796,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (preference) {
           const current = deps.readModelPreference(pluginId);
           if (modelFields.some(key => preference[key] !== current[key])
+            || preference.modelGroup !== current.modelGroup
             || preference.inheritedDefault !== current.inheritedDefault)
             return fail('STALE_REVISION', '插件模型设置已变化，请重试以使用当前设置');
         }
@@ -746,10 +806,10 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       // Opt-in: persistent plugin workflows can re-read the user's current
       // plugin selection before each new input, using the same resolver as create.
       // Ordinary tasks and explicit routes retain their existing semantics.
-      const route = await deps.resolveRoute(pluginId, request.route === 'plugin-default' ? undefined : request.route);
+      const route = await deps.resolveRoute(pluginId, request.route === 'plugin-default' ? undefined : request.route, undefined, 'switch');
       const task = await exclusive(assertUnchanged);
-      if (followDefault && modelFields
-        .every(key => task.resolvedConfig[key] === route[key])) return { status: 'unchanged', task };
+      if (followDefault && modelFields.every(key => task.resolvedConfig[key] === route[key])
+        && deps.readModelGroupId?.(task.taskId) === route.modelGroup) return { status: 'unchanged', task };
       if (!deps.setModel) return fail('HOST_NOT_READY', '任务模型服务尚未就绪');
       const result = await deps.setModel(request.taskId, route, async () => { await exclusive(assertUnchanged); });
       return { ...result, task: await exclusive(() => ownTask(pluginId, request.taskId)) };

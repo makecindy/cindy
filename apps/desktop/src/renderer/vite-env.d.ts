@@ -107,6 +107,8 @@ type RemoteHostSnapshot = {
     source: 'ssh-config' | 'manual';
     managedByCindy: boolean;
     managedAliasConflict?: boolean;
+    /** 「来自我的设备」:Cindy 按那台设备维护连接信息,这里不能改连接字段。 */
+    deviceHost?: true;
   };
   status: import('@cindy/maker-remote-ssh').RemoteStatus;
   lastError?: string;
@@ -118,6 +120,10 @@ type RemoteHostSnapshot = {
   agentProxy: AgentProxyPrefPayload | null;
   /** 隧道实时状态 (main 进程内存态); 无记录 → null。 */
   agentProxyTunnel: AgentProxyTunnelStatePayload | null;
+  /** 来自我的设备(SSH 访问控制端维护的主机)及其此刻是否可用。 */
+  device?: import('../shared/sshAccess').SshHostDeviceLabel;
+  /** 这台设备主机的主机密钥确实已固定(「主机指纹已核对」):配置块要求已知密钥,且 Cindy 的主机密钥记录里有它。 */
+  hostKeyPinned?: true;
 };
 /** 设备互联:REST 设备视图(同 shared/deviceLinkIpc.ts DeviceLinkDeviceView) */
 interface DeviceLinkDeviceInfo {
@@ -283,7 +289,6 @@ type VoiceInputSettingsData = import('../shared/voiceInputData').VoiceInputSetti
 type VoiceSpeakerFilterStatusData = import('../shared/voiceSpeakerFilter').VoiceSpeakerFilterStatus;
 type VoiceSpeakerEnrollResultData = import('../shared/voiceSpeakerFilter').VoiceSpeakerEnrollResult;
 type VoiceLocalAsrStatusData = import('../shared/voiceLocalAsr').VoiceLocalAsrStatus;
-type VoiceLocalAsrChooseDirResultData = import('../shared/voiceLocalAsr').VoiceLocalAsrChooseDirResult;
 type VoiceInputSettingsPatchData = import('../shared/voiceInputData').VoiceInputSettingsPatch;
 type VoiceInputHistoryEntryData = import('../shared/voiceInputData').VoiceInputHistoryEntry;
 type VoiceInputDataSnapshot = import('../shared/voiceInputData').VoiceInputDataSnapshot;
@@ -333,11 +338,7 @@ type VoiceInputModelSelectionResultData = {
     settingsTab: 'api-keys' | 'connections' | 'providers';
     error?: string;
     failureReason?:
-      | 'custom-asr-config-missing'
-      | 'custom-asr-key-missing'
-      | 'codex-realtime-unsupported'
-      | 'local-asr-model-missing'
-      | 'local-asr-unsupported';
+      'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
   };
   customAsrApiKeyConfigured: boolean;
 };
@@ -1234,6 +1235,7 @@ type ElectronLocalDbSessionListUsageOptions = Omit<
 };
 
 interface ElectronAPI {
+  workerPrefsOwnerScopeKey: (ownerId: string) => string;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
   localAgent: import('../shared/localAgent').LocalAgentSettingsApi;
@@ -1412,10 +1414,16 @@ interface ElectronAPI {
       sessionId: string;
       selection: import('../shared/modelGroups').ModelGroupSelection;
       route: Pick<import('../shared/modelGroups').ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId'>;
+      taskEffort?: true;
     }) => Promise<void>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
-    switchOffer: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
+    applySwitchOffer: (request: {
+      sessionId: string;
+      offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
+      providerGroupExhausted?: boolean;
+    }) => Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult>;
   },
 
   ghosts: {
@@ -1956,11 +1964,7 @@ interface ElectronAPI {
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        | 'custom-asr-config-missing'
-        | 'custom-asr-key-missing'
-        | 'codex-realtime-unsupported'
-        | 'local-asr-model-missing'
-        | 'local-asr-unsupported';
+        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
     }>;
     getReadinessCached: () => {
       ok: boolean;
@@ -1972,11 +1976,7 @@ interface ElectronAPI {
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        | 'custom-asr-config-missing'
-        | 'custom-asr-key-missing'
-        | 'codex-realtime-unsupported'
-        | 'local-asr-model-missing'
-        | 'local-asr-unsupported';
+        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
     setModelSelection: (patch: {
@@ -1997,7 +1997,6 @@ interface ElectronAPI {
     openSettings: (tab: 'voice-input' | 'providers') => Promise<{ ok: true }>;
     start: (params?: {
       recordingId?: string;
-      mode?: 'dictation' | 'rewrite';
       sourceLanguage?: string;
       refinementEnabled?: boolean;
       refinementCacheScope?: string;
@@ -2025,15 +2024,9 @@ interface ElectronAPI {
     >;
     deleteDictionaryEntries: (entryIds: string[]) => Promise<VoiceInputSettingsData>;
     addDictionaryEntry: (text: string) => Promise<VoiceInputSettingsData>;
-    importDictionaryEntries: (
-      entries: Array<string | { text: string; aliases?: string[] }>,
-    ) => Promise<VoiceInputSettingsData>;
+    importDictionaryEntries: (texts: string[]) => Promise<VoiceInputSettingsData>;
     promoteDictionaryCandidate: (text: string) => Promise<VoiceInputSettingsData>;
     deleteDictionaryCandidate: (text: string) => Promise<VoiceInputSettingsData>;
-    restoreSuppressedDictionaryTerm: (
-      text: string,
-      options?: { addToDictionary?: boolean },
-    ) => Promise<VoiceInputSettingsData>;
     renameDictionaryEntry: (entryId: string, text: string) => Promise<VoiceInputSettingsData>;
     editDictionaryEntry: (
       entryId: string,
@@ -2060,11 +2053,11 @@ interface ElectronAPI {
       deleteProfile: () => Promise<VoiceSpeakerFilterStatusData>;
       onStatusChanged: (callback: (status: VoiceSpeakerFilterStatusData) => void) => () => void;
     };
-    /** 本地离线语音识别（sherpa-onnx）：纯端侧推理，无需云账号与 API Key。 */
+    /** 离线语音识别：模型由 Cindy 下载，推理在本机完成，音频不离开这台电脑。 */
     localAsr: {
       getStatus: () => Promise<VoiceLocalAsrStatusData>;
-      chooseModelDir: () => Promise<VoiceLocalAsrChooseDirResultData>;
-      clearModelDir: () => Promise<VoiceLocalAsrStatusData>;
+      downloadModel: () => Promise<VoiceLocalAsrStatusData>;
+      cancelDownload: () => Promise<VoiceLocalAsrStatusData>;
       onStatusChanged: (callback: (status: VoiceLocalAsrStatusData) => void) => () => void;
     };
     /** options.suspend = 录制期挂起（故意与存盘不同）；不带它的请求会被 main 按存盘校验。 */
@@ -2350,6 +2343,7 @@ interface ElectronAPI {
     setEnabled: (enabled: boolean) => Promise<{ ok: true }>;
     consumeEntryAlert: (sessionId: string, islandEntryId: string) => Promise<{ ok: true; consumed: boolean }>;
     setRemoteSessions: (sessions: AgentIslandRemoteSessionInput[]) => Promise<{ ok: true }>;
+    setSidebarVisibility?: (snapshot: import('../shared/agentIsland').AgentIslandSidebarVisibilityInput) => Promise<{ ok: true }>;
     setSoundSettings: (settings: AgentIslandSoundSettings) => Promise<{ ok: true }>;
     setMascotSkin: (skin: AgentIslandMascotSkin) => Promise<{ ok: true }>;
     setSubtleReminders: (enabled: boolean) => Promise<{ ok: true }>;
@@ -4861,7 +4855,7 @@ interface ElectronAPI {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
   // P1: 删除/归档确认预检
-  worktreeRemovalPreview: (sessionId: string) => Promise<{ hasWorktree: boolean; dirty: boolean; canDiscardChanges?: true }>;
+  worktreeRemovalPreview: (sessionId: string) => Promise<{ hasWorktree: boolean; dirty: boolean; unmerged?: true; canDiscardChanges?: true }>;
   // P1: worktree 回收后的可恢复状态 + 一键恢复
   worktreeRestoreStatus: (
     sessionId: string,
@@ -4879,6 +4873,22 @@ interface ElectronAPI {
   }>;
   /** worktree 回收完成后，按实际受影响的 sessionId 增量更新本机缓存。 */
   onWorktreeChanged: (callback: (payload: { sessionId: string }) => void) => () => void;
+  /** 后台异步 worktree 创建态查询、重试与实时推送。 */
+  worktreeListProvisioning?: () => Promise<
+    import('../shared/worktreeProvisioning').WorktreeProvisioningSnapshot[]
+  >;
+  worktreeRetryProvisioning?: (sessionId: string) => Promise<{
+    ok: boolean;
+    snapshot?: import('../shared/worktreeProvisioning').WorktreeProvisioningSnapshot;
+    errorCode?: string;
+    message?: string;
+  }>;
+  onWorktreeProvisioningChanged?: (
+    callback: (payload: {
+      sessionId: string;
+      snapshot: import('../shared/worktreeProvisioning').WorktreeProvisioningSnapshot | null;
+    }) => void,
+  ) => () => void;
 
   // ── Slack Hook(中心 slack-hook-server 接入) ── 类型正本在 shared/hookControlIpc.ts
   hookControl: {
@@ -5139,6 +5149,8 @@ interface ElectronAPI {
     }) => Promise<import('@/lib/gitReview.types').ReviewPushResult>;
   };
 
+  sshAccess: import('../shared/sshAccess').SshAccessApi;
+  sshDeviceHosts: import('../shared/sshAccess').SshDeviceHostsApi;
   taskManagement: import('../shared/taskManagement').TaskManagementApi;
   sidebarSettings: {
     claimLegacyRendererOwner: () => import('../shared/sidebarSettings').SidebarLegacyRendererOwnerClaim;
@@ -6310,6 +6322,7 @@ interface ElectronAPI {
     onProvidersChanged: (cb: () => void) => () => void;
 
     mcpApps: (sessionId: string | null, input: unknown) => Promise<unknown>;
+    answerPluginCall: (sessionId: string, request: import('@cindy/maker-shared/rich-answer').RichCallRequest) => Promise<import('@cindy/maker-shared/rich-answer').RichPluginCallResult>;
     redeemComposerAttachmentDrag: (input: { sessionId: string; ticket: string }) => Promise<void>;
     onMcpAppComposerAttachment: (cb: (input: import('../shared/mcpApps').McpAppComposerAttachment) => void) => () => void;
     onPluginUiAction: (callback: (input: unknown) => void) => () => void;
@@ -7095,7 +7108,8 @@ interface ElectronAPI {
       fastMode?: boolean | 'ultrafast';
     } | null>;
     // effort/mode 透传 string —— 合法值由 maker capabilities 决定, vite-env 不重复枚举
-    setEffort: (sessionId: string, effort: string) => Promise<void>;
+    /** options.taskChoice：用户在输入框里自己调的深度(托管中的任务之后换来源沿用)。 */
+    setEffort: (sessionId: string, effort: string, options?: { taskChoice?: true }) => Promise<void>;
     /** 输入框开始打字时提前启动 Agent；尽力而为。 */
     prewarmSession?: (sessionId: string, createOpts: unknown) => Promise<{ accepted: boolean; piRuntimePrepared?: true }>;
     /** 新建页的未发送任务：清空输入时删除 / 第一次发送前转为普通任务（仅本机）。 */

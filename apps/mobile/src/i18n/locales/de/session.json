@@ -365,6 +365,7 @@
     "resetResultTitle": "Ergebnis des Zurücksetzens",
     "resetFailedTitle": "Zurücksetzen fehlgeschlagen",
     "operationFailed": "Vorgang fehlgeschlagen",
+    "deleteUnconfirmed": "Die Löschung wurde noch nicht bestätigt. Aktualisiere die Aufgabenliste später, um den Status zu prüfen.",
     "sessionDeviceNotFound": "Das Gerät dieser Sitzung wurde nicht gefunden. Stelle sicher, dass es verbunden ist, und versuch es erneut.",
     "deleteMessageTitle": "Diese Nachricht löschen?",
     "deleteMessageBody": "Wenn du eine Nutzernachricht löschst, wird nur diese Nachricht entfernt. Wenn du eine KI-Nachricht löschst, wird die gesamte nach der vorherigen Nutzereingabe generierte Antwort entfernt. Spätere Nachrichten bleiben erhalten. Beim nächsten Senden wird der KI-Kontext aus den verbleibenden Einträgen neu aufgebaut.",
@@ -504,7 +505,8 @@
     "worktreeUnsupported": "Cindy auf deinem Computer kann Worktrees nicht sicher erstellen. Deaktiviere Worktree, um fortzufahren, oder aktualisiere Cindy auf deinem Computer.",
     "worktreeCreateFailed": "Worktree konnte nicht erstellt werden: {{message}}",
     "worktreeRecoveryStateFailed": "Der Wiederherstellungsstatus des Worktrees konnte nicht gespeichert werden. Versuch es erneut.",
-    "worktreeCleanupPending": "Der vorherige Worktree wartet noch auf die Bereinigung. Verbinde das Gerät erneut und versuch es noch einmal."
+    "worktreeCleanupPending": "Der vorherige Worktree wartet noch auf die Bereinigung. Verbinde das Gerät erneut und versuch es noch einmal.",
+    "createRejectedResend": "Dein Inhalt ist wieder da. Passe ihn bei Bedarf an und sende ihn erneut."
   },
   "menu": {
     "moveToProject": "Aufgabe verschieben",

@@ -92,7 +92,7 @@ import {
 } from './UnifiedModelPanel';
 import { matchPluginModels, PluginModelIcon, PluginModelsSection, type PluginModelsPickerProps } from './PluginModelsSection';
 import { useFavoritePluginModelCount } from '@/features/cc-agent/pluginModelFavorites';
-import { MODEL_GROUPS_DEFAULTS } from '../../../shared/modelGroups';
+import { MODEL_GROUPS_DEFAULTS, modelGroupUniformEffort } from '../../../shared/modelGroups';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import {
   buildPanelModelGroups,
@@ -102,11 +102,14 @@ import {
   useModelSelectorSmartRouting,
 } from './modelSelectorSmartRouting';
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
-import { buildModelGroupPickerRows, matchModelGroupRows, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
+import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { UnifiedQuickConfigFooter } from './UnifiedQuickConfigFooter';
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
   usePluginEngineChoiceLabel,
+  usePluginEngineEffortLabel,
   type PluginEnginePendingSelection,
   type PluginEngineSessionPickerProps,
   type PluginEnginesPickerProps,
@@ -296,6 +299,12 @@ const MODEL_DISCOVERY_INDICATOR_DELAY_MS = 300;
 export const UNIFIED_COMPACT_PANEL_MAX_WIDTH_PX = 460;
 export const UNIFIED_COMPACT_PANEL_WIDTH_CLASS =
   'w-max min-w-[300px] max-w-[min(460px,calc(100vw-48px))]';
+/**
+ * 输入框入口(带快速配置底栏)的面板固定取上限宽度,不按内容伸缩:同一个输入框里,浏览分享来的
+ * 供应商、另一台电脑或插件引擎时行里没有价格,按内容算会缩到 300px,和草稿里的 460px 不一样宽,
+ * 底栏的「配置模型」也被挤成图标(2026-11-29 用户反馈「应该一样宽」)。视口不够时同样收窄。
+ */
+export const UNIFIED_COMPOSER_PANEL_WIDTH_CLASS = 'w-[min(460px,calc(100vw-48px))]';
 
 /**
  * 标签降级按选择器 pane 宽度生效。这里的 width 是整个 pane 宽度，不是模型名
@@ -1040,8 +1049,8 @@ export interface ModelSelectorBaseProps {
    * 不传时沿用通用面板的 300px 上限，供 Settings 等紧凑场景按行数收窄。
    */
   maxVisibleModelRows?: number;
-  /** 关闭模型的 effort / Fast 编辑入口与行内状态摘要；只选择模型 id 的设置项使用。 */
-  configurationEnabled?: boolean;
+  /** false hides configuration; 'harness' lets the caller select a model with a Harness. */
+  configurationEnabled?: UnifiedModelPanelProps['configurationEnabled'];
   /** Restrict Fast to the Harnesses this entry can persist and dispatch; false disables it. */
   fastModeConfigurable?: boolean | readonly AgentKind[];
   /** 语义同 ModelSelectorContentProps.unifiedPanel（统一模型选择器面板，默认开启）。 */
@@ -1054,6 +1063,8 @@ export interface ModelSelectorBaseProps {
   unifiedSelectionPolicy?: UnifiedModelPanelProps['selectionPolicy'];
   /** 语义同 ModelSelectorContentProps.recordRecentUsage（选中成功后记入「最近使用」）。 */
   recordRecentUsage?: boolean;
+  /** 语义同 ModelSelectorContentProps.quickConfig(对话入口的快速配置底栏)。 */
+  quickConfig?: ModelSelectorContentBaseProps['quickConfig'];
   /**
    * composer pill 尾部的**引擎小标**(model-selector-unified §1.1)。
    *
@@ -1203,7 +1214,7 @@ export interface ModelSelectorContentBaseProps {
    */
   followSession?: { active: boolean; label: string; onFollow: () => void | boolean | Promise<void | boolean> };
   /** 是否显示模型的 effort / Fast 编辑入口。 */
-  configurationEnabled?: boolean;
+  configurationEnabled?: UnifiedModelPanelProps['configurationEnabled'];
   /** Restrict Fast to the Harnesses this entry can persist and dispatch; false disables it. */
   fastModeConfigurable?: boolean | readonly AgentKind[];
   /** A is the default for every entry. False is reserved for capabilities-only remote compatibility. */
@@ -1242,6 +1253,11 @@ export interface ModelSelectorContentBaseProps {
    * (ChatInput 的新任务草稿与会话内)开启,且 SSH / device-link 远程不开启。
    */
   recordRecentUsage?: boolean;
+  /**
+   * 对话入口的统一面板**快速配置底栏**(Harness · 推理强度 · 速度,单击选中留面板)。只有
+   * ChatInput 传;`device` = 远程控制的那台电脑(底栏左侧写它的名字,替代「配置模型」)。
+   */
+  quickConfig?: { device?: { deviceId: string; name: string | null } | null };
   /**
    * 统一面板里被选中的**收藏锚点** uid(规格 §1.5:选中的是那一条收藏副本,不是模型本体)。
    * 由调用方持有(草稿层),因为它与 (来源, 模型) 一样属于「当前选了什么」这份状态。
@@ -1466,6 +1482,7 @@ function ModelSelectorContentView({
   unifiedAgents: requestedUnifiedAgents,
   unifiedSelectionPolicy = 'personalized',
   recordRecentUsage = false,
+  quickConfig,
   selectedFavoriteUid = null,
   onSessionFavoriteAnchorChange,
   onUnifiedSelect: onUnifiedSelectProp,
@@ -1759,7 +1776,7 @@ function ModelSelectorContentView({
     [deviceId, mixedCatalog, subscriptionTaskId, remoteAgent, remoteBrowse],
   );
   // Old device-link hosts expose capabilities only. Never substitute local routes.
-  const unifiedPanel = useUnifiedPanel && !(deviceId && remoteProviders.unsupported);
+  const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || !(deviceId && remoteProviders.unsupported));
   const providersLoading = deviceId ? remoteProviders.loading : !providersOverride && localProviders.loading;
   const remoteModelListStatus = resolveRemoteModelListStatus({
     deviceId,
@@ -2907,7 +2924,7 @@ function ModelSelectorContentView({
         !!selectedModel &&
         (selectedModel.efforts.length > 0 || fastEditable(providerId, selectedModel));
       const opensConfiguration =
-        !unifiedPanel && selectedRowClickOpensConfiguration && configurationEnabled && selectedModelHasConfiguration;
+        !unifiedPanel && selectedRowClickOpensConfiguration && configurationEnabled === true && selectedModelHasConfiguration;
       // A selected row can be the effective fallback for a stale explicit
       // provider.  Repair that route before opening its configuration, but do
       // not persist the row's derived/default effort just by opening the card.
@@ -3106,7 +3123,7 @@ function ModelSelectorContentView({
     !editingIsActive && !!modelMemory && !!currentAgentKind && !!editingProviderId;
   const canConfigure =
     !interactionDisabled &&
-    configurationEnabled &&
+    configurationEnabled === true &&
     !!editingModel &&
     (editingIsActive || inactiveProviderCanSelectEffort || inactiveProviderHasMemory);
   const editShowFast =
@@ -3464,8 +3481,8 @@ function ModelSelectorContentView({
     // 只选择模型 id 的入口没有 effort / Fast 语义；继续展示目录默认档会让用户
     // 误以为该值可在当前入口调整。选择事务仍由 handleRowSelect 独立解析 effort，
     // 此处只收窄可见摘要，不改变支持配置入口的行为。
-    const rowEffort = configurationEnabled ? rowEffortOf(providerId, model) : null;
-    const rowFastOn = configurationEnabled ? fastOnOf(providerId, model) : false;
+    const rowEffort = configurationEnabled === true ? rowEffortOf(providerId, model) : null;
+    const rowFastOn = configurationEnabled === true ? fastOnOf(providerId, model) : false;
     const rowPrice = pricePresentationOf(providerId, model.id);
     const rowPromotionLabel =
       rowPrice?.kind === 'free'
@@ -3891,7 +3908,10 @@ function ModelSelectorContentView({
     const withAgentDevice = remoteAgent ? { agentDevice: remoteBrowseDevice } : {};
     // 浏览的不是草稿当前落点的目录时,没有任何一行是「正在用的那一行」;归组的任务在组那一项里显示为正在用的。
     const panelSelection = browsingSelectionCatalog
-      ? { providerId: activeSourceId, modelId: shownModelId }
+      ? {
+          providerId: configurationEnabled === 'harness' ? (currentProviderId ?? null) : activeSourceId,
+          modelId: configurationEnabled === 'harness' ? modelId : shownModelId,
+        }
       : browsingBoundGroupEntry
         ? { providerId: boundEntry!.providerId, modelId }
         : { providerId: null, modelId: '' };
@@ -3899,6 +3919,27 @@ function ModelSelectorContentView({
     // 在别的电脑上或是分享来的时，那一行列在任务所在电脑的目录里(见 selectionCatalogDeviceId)：只按运行位置判断的话，
     // 选中行读不到实际档位，滑杆显示推荐档，松手写进去了却弹回(2026-11-27 用户录屏)。
     const browsingLiveCatalog = browsingSelectedCatalog || browsingSelectionCatalog || browsingBoundGroupEntry;
+    // 草稿选中智能路由(不是供应商路由、不是托管中的任务)：底栏拉杆只改这个任务的推理强度。路由没定档又没调过时
+    // 拉杆停在「中」只作起点，不发出去；选中的模型不支持某一档时按它自己的默认档(主进程核对)。
+    const routeTaskEffortControl = modelGroups?.taskEffort;
+    const activeRouteForTask = routeTaskEffortControl && modelGroups?.active && effectiveModelGroupsActive && !activeSourceRoute && !modelGroups.managedMeta
+      ? (modelGroups.active.deviceId
+          ? modelGroups.devices?.find((device) => device.deviceId === modelGroups.active?.deviceId)?.config
+          : modelGroups.config
+        )?.routes.find((route) => route.id === modelGroups.active?.id) ?? null
+      : null;
+    const routeTaskLevel = activeRouteForTask && routeTaskEffortControl && configurationEnabled === true
+      ? {
+          mark: <ModelGroupIcon size={14} />,
+          title: t('newChat.modelSelector.unified.routeTaskEffort', { name: activeRouteForTask.name }),
+          efforts: MODEL_GROUP_EFFORTS,
+          effort: routeTaskEffortControl.value ?? modelGroupUniformEffort(activeRouteForTask) ?? 'medium',
+          recommended: modelGroupUniformEffort(activeRouteForTask),
+          labelOf: (value: string) => t(`effortLevels.${value}`, { defaultValue: value }),
+          disabled: interactionDisabled,
+          onChange: (value: string) => routeTaskEffortControl.onChange(value),
+        }
+      : null;
     // 归组的任务在组那一项里选模型:留在此刻运行的那台(换成那台上这个供应商的 id),只换模型,不挪 Agent。
     const currentAgentDevice: UnifiedSelectionAgentDevice = remoteAgentDeviceId
       ? {
@@ -4047,8 +4088,13 @@ function ModelSelectorContentView({
             // popover 裁掉超出部分,用户就翻不到最后几行(2026-08-13 实测)。列表侧配
             // min-h-0 + flex-1 收缩并内部滚动,搜索框与底部 footer 始终露着。
             'max-h-[min(560px,calc(100vh-120px))]',
-            // 紧凑宽度契约见 UNIFIED_COMPACT_PANEL_WIDTH_CLASS；field 入口仍绑 trigger。
-            fluidWidth ? 'w-full min-w-0' : UNIFIED_COMPACT_PANEL_WIDTH_CLASS,
+            // 紧凑宽度契约见 UNIFIED_COMPACT_PANEL_WIDTH_CLASS；field 入口仍绑 trigger；
+            // 输入框入口固定宽度(UNIFIED_COMPOSER_PANEL_WIDTH_CLASS)。
+            fluidWidth
+              ? 'w-full min-w-0'
+              : quickConfig
+                ? UNIFIED_COMPOSER_PANEL_WIDTH_CLASS
+                : UNIFIED_COMPACT_PANEL_WIDTH_CLASS,
           )}
         >
           {/* 设计稿 .search-wrap:无框平铺行 + 底部 hairline(不是独立的胶囊输入框)。 */}
@@ -4195,7 +4241,8 @@ function ModelSelectorContentView({
             selectedFavoriteUid={browsingSelectionCatalog && !pluginModels?.active && !(effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta) && !pluginEngines?.active
               ? selectedFavoriteUid : null}
             liveAgentKind={
-              unifiedSelectionPolicy === 'official' || !browsingLiveCatalog ? null : currentAgentKind
+              !browsingLiveCatalog || (unifiedSelectionPolicy === 'official' && configurationEnabled !== 'harness')
+                ? null : currentAgentKind
             }
             fastMode={unifiedSelectionPolicy === 'official' || !browsingLiveCatalog ? false : fastMode}
             selectedEffort={
@@ -4427,9 +4474,34 @@ function ModelSelectorContentView({
             {...(overlayContentClassName !== undefined
               ? { overlayClassName: overlayContentClassName }
               : {})}
+            {...(quickConfig ? {
+              quickConfig: {
+                open: pickerOpen,
+                // 远程控制另一台电脑:左侧写那台的名字(那台的供应商要到那台上改,「配置模型」本来也不显示)。
+                // 正在看自己另一台电脑上的目录(Agent 在那台运行)时同样写那台的名字，不留空；分享来的供应商照旧给「配置模型」。
+                leading: quickConfig.device && deviceId
+                  ? { kind: 'device' as const, deviceId: quickConfig.device.deviceId, name: quickConfig.device.name }
+                  : showProvidersEntry
+                    ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }
+                    : remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
+                      ? {
+                          kind: 'device' as const,
+                          deviceId: remoteBrowse.deviceId,
+                          name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
+                        }
+                      : null,
+                // 右侧控件只调「正在用的那一行」:浏览别的目录、官方推荐口径、只选 Harness 的入口都不给。
+                controls: browsingLiveCatalog && unifiedSelectionPolicy === 'personalized' && configurationEnabled === true,
+                level: routeTaskLevel,
+                onClose: () => {
+                  closeOptionsPanel();
+                  onDismiss?.();
+                },
+              },
+            } : {})}
           />
-          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。 */}
-          {showProvidersEntry && (
+          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。快速配置底栏自带这一入口。 */}
+          {!quickConfig && showProvidersEntry && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--model-dropdown-border)] px-3.5 py-2">
               <button
                 type="button"
@@ -4764,6 +4836,7 @@ export function ModelSelector({
   unifiedSelectionPolicy = 'personalized',
   engineMarkVendor = null,
   recordRecentUsage = false,
+  quickConfig,
   selectedFavoriteUid = null,
   onSessionFavoriteAnchorChange,
   onUnifiedSelect,
@@ -4789,6 +4862,7 @@ export function ModelSelector({
   const { t, i18n } = useTranslation();
   // 插件引擎的显示名：在自己另一台电脑上的带电脑名。
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
+  const pluginEngineEffortLabel = usePluginEngineEffortLabel();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
   const sshCodexRefresh = sshCodex?.refresh;
@@ -5220,6 +5294,11 @@ export function ModelSelector({
     activeRouteBadgeName,
     shownModelGroupRow,
   } = triggerRouting;
+  // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的。
+  const routeTaskEffort = shownModelGroupRow ? modelGroups?.taskEffort?.value ?? null : null;
+  const shownModelGroupEffortLabel = routeTaskEffort
+    ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
+    : shownModelGroupRow?.effortLabel;
   // 已建任务的断开态保留模型身份；菜单同时提供重新连接与改选其他来源。
   // 草稿处于未隐藏的供应商路由下时，单个成员断开由路由在发送时改走其他可用成员，不误报整条断连。
   const showSourceDisconnected = !noSource && !!currentProviderId &&
@@ -5325,7 +5404,8 @@ export function ModelSelector({
         effort: resolvePluginEngineEffort(pluginEngineSession.engine, pluginEngineSession.modelId, pluginEngineSession.effort, 'session'),
       }
     : (() => {
-        const active = pluginEngines?.active;
+        // 存下的是用户建的路由(设置项、草稿)：它此刻解析到插件引擎也只是预览，按钮写路由名，不写引擎里的模型。
+        const active = shownModelGroupRow ? null : pluginEngines?.active;
         const engine = active ? pluginEngines?.engines.find((item) => isSamePluginEngineChoice(item, active)) : undefined;
         return active
           ? {
@@ -5671,11 +5751,25 @@ export function ModelSelector({
           </span>
         </>
       ) : shownModelGroupRow ? (
+        // 选的是路由：按钮只写路由名(与路由定的推理强度)，不写它此刻解析出的模型——真正用哪个由路由在开任务时决定。
         <>
           <ModelGroupIcon size={14} />
           <span ref={pillLabelRef} className={cn('min-w-0 truncate font-medium text-[var(--text-primary)]', dense ? 'text-12' : 'text-13')}>
             {shownModelGroupRow.name}
           </span>
+          {shownModelGroupEffortLabel && showTriggerTailContent && (
+            <>
+              <span className={cn('shrink-0 font-normal text-[var(--model-trigger-meta)]', dense ? 'text-12' : 'text-13')} aria-hidden="true">
+                ·
+              </span>
+              <span
+                data-model-group-trigger-effort
+                className={cn('shrink-0 whitespace-nowrap font-normal text-[var(--text-primary)]', dense ? 'text-12' : 'text-13')}
+              >
+                {shownModelGroupEffortLabel}
+              </span>
+            </>
+          )}
         </>
       ) : noSource ? (
         <>
@@ -5930,6 +6024,34 @@ export function ModelSelector({
       usageScope={!deviceId && providersOverride ? null : { deviceId: deviceId ?? null }}
       selectionPolicy={unifiedSelectionPolicy}
       onPicked={() => setOpenWithoutAutoRefresh(false)}
+      // 输入框入口:与统一面板同宽,底栏只调这个模型的档位(插件引擎没有 Harness 可换,也没有 Fast)。
+      {...(quickConfig ? {
+        quick: {
+          widthClassName: UNIFIED_COMPOSER_PANEL_WIDTH_CLASS,
+          renderFooter: (level) => (
+            <UnifiedQuickConfigFooter
+              leading={null}
+              target={null}
+              levelTarget={level ? {
+                mark: <PluginEngineIcon size={14} iconDataUrl={level.engine.iconDataUrl} />,
+                title: `${t('newChat.agentSelect.label')} · ${pluginEngineChoiceLabel(level.engine)}`,
+                efforts: level.efforts,
+                effort: level.effort,
+                recommended: level.recommended,
+                labelOf: (value) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
+                disabled: level.disabled,
+                onChange: (value) => {
+                  if (isPluginEngineEffort(value)) level.onChange(value);
+                },
+              } : null}
+              effortLabelOf={(_agent, value) => value}
+              onEngineChange={() => {}}
+              onEffortChange={() => {}}
+              onFastChange={() => {}}
+            />
+          ),
+        },
+      } : {})}
     />
   ) : (
     <>
@@ -5994,6 +6116,7 @@ export function ModelSelector({
       unifiedAgents={unifiedAgents}
       unifiedSelectionPolicy={unifiedSelectionPolicy}
       recordRecentUsage={recordRecentUsage}
+      {...(quickConfig ? { quickConfig } : {})}
       // 浏览其他电脑目录时的禁记门在 Content 内按 remoteAgent 派生(它才知道 remoteBrowse)。
       selectedFavoriteUid={selectedFavoriteUid}
       onSessionFavoriteAnchorChange={onSessionFavoriteAnchorChange}
@@ -6113,24 +6236,47 @@ export function ModelSelector({
   }
 
   return (
-    <Popover open={open || keepOpenForAgentSwitch} onOpenChange={handleOpenChange}>
+    <ModelSelectorPopover
+      open={open || keepOpenForAgentSwitch}
+      onOpenChange={handleOpenChange}
+      side={popoverSide}
+      width={isFieldTrigger ? fieldPanelWidth : undefined}
+      trigger={trigger}
+    >
+      {content}
+    </ModelSelectorPopover>
+  );
+}
+
+/** Shared popover for the picker, including settings rows that already have a display label. */
+export function ModelSelectorPopover({ open, onOpenChange, side, width, trigger, children }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  side: ModelSelectorBaseProps['popoverSide'];
+  width?: ModelSelectorBaseProps['fieldPanelWidth'];
+  trigger: React.ReactElement;
+  children: React.ReactNode;
+}) {
+  const readable = width === 'readable';
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
-        side={popoverSide}
+        side={side}
         align="end"
         sideOffset={4}
-        collisionPadding={readableFieldPanel ? 12 : 8}
+        collisionPadding={readable ? 12 : 8}
         className={cn(
-          readableFieldPanel ? 'w-[max(var(--radix-popover-trigger-width),440px)] max-w-[calc(100vw-24px)]'
-            : fieldPanelFollowsTrigger ? 'w-[var(--radix-popover-trigger-width)]'
-            : isFieldTrigger ? 'w-auto min-w-[var(--radix-popover-trigger-width)]' : 'w-auto',
+          readable ? 'w-[max(var(--radix-popover-trigger-width),440px)] max-w-[calc(100vw-24px)]'
+            : width === 'trigger' ? 'w-[var(--radix-popover-trigger-width)]'
+            : width ? 'w-auto min-w-[var(--radix-popover-trigger-width)]' : 'w-auto',
           'flex min-h-0 max-h-[var(--radix-popover-content-available-height)] flex-col overflow-hidden rounded-xl p-0',
           'bg-[var(--model-dropdown-bg)]',
           'border border-[var(--model-dropdown-border)]',
         )}
       >
-        <ProviderShareQuotaViewingContext.Provider value={open || keepOpenForAgentSwitch}>
-          {content}
+        <ProviderShareQuotaViewingContext.Provider value={open}>
+          {children}
         </ProviderShareQuotaViewingContext.Provider>
       </PopoverContent>
     </Popover>

@@ -365,6 +365,7 @@
     "resetResultTitle": "Resultado da redefinição",
     "resetFailedTitle": "Falha na redefinição",
     "operationFailed": "Falha na operação",
+    "deleteUnconfirmed": "A exclusão ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
     "sessionDeviceNotFound": "Não foi possível encontrar o dispositivo desta sessão; verifique se ele está conectado e tente novamente.",
     "deleteMessageTitle": "Excluir esta mensagem?",
     "deleteMessageBody": "Excluir uma mensagem do usuário remove apenas essa mensagem; excluir uma mensagem da IA remove todo o turno gerado após a entrada anterior do usuário. As mensagens posteriores são mantidas. No próximo envio, o contexto da IA será reconstruído a partir dos registros restantes.",
@@ -505,7 +506,8 @@
     "worktreeUnsupported": "O Cindy no seu computador não pode criar worktrees com segurança. Desative o worktree para continuar ou atualize o Cindy no seu computador.",
     "worktreeCreateFailed": "Falha ao criar worktree: {{message}}",
     "worktreeRecoveryStateFailed": "Não foi possível salvar o estado de recuperação do worktree. Tente novamente.",
-    "worktreeCleanupPending": "O worktree anterior ainda aguarda limpeza. Reconecte o dispositivo e tente novamente."
+    "worktreeCleanupPending": "O worktree anterior ainda aguarda limpeza. Reconecte o dispositivo e tente novamente.",
+    "createRejectedResend": "Seu conteúdo foi restaurado. Ajuste se precisar e envie de novo."
   },
   "menu": {
     "moveToProject": "Mover tarefa",

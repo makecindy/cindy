@@ -272,6 +272,12 @@ export interface SchedulerOptions {
   runner: ScheduleRunner;
   /** Capture host state before asynchronous fire preparation. */
   captureFireContext?: () => () => void;
+  /** A launcher sharing the owner profile can defer tick work until it regains the profile. */
+  canTick?: () => boolean;
+  /** Launcher-specific capabilities; omitted where all schedule paths are assembled. */
+  assertScheduleAvailable?: (schedule: Schedule) => void;
+  /** Skip definitions this launcher cannot own before changing their automatic timing. */
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   clock?: Clock;
   logger?: Logger;
   tickIntervalMs?: number;
@@ -644,6 +650,9 @@ export class Scheduler extends EventEmitter {
   private readonly storage: ScheduleStorage;
   private readonly runner: ScheduleRunner;
   private readonly captureFireContext?: () => () => void;
+  private readonly canTick?: SchedulerOptions['canTick'];
+  private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
+  private readonly canManageAutomaticSchedule?: SchedulerOptions['canManageAutomaticSchedule'];
   private readonly clock: Clock;
   private readonly logger?: Logger;
   private readonly tickIntervalMs: number;
@@ -913,6 +922,9 @@ export class Scheduler extends EventEmitter {
     this.storage = opts.storage;
     this.runner = opts.runner;
     this.captureFireContext = opts.captureFireContext;
+    this.canTick = opts.canTick;
+    this.assertScheduleAvailable = opts.assertScheduleAvailable;
+    this.canManageAutomaticSchedule = opts.canManageAutomaticSchedule;
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.logger = opts.logger;
     this.tickIntervalMs = opts.tickIntervalMs ?? DEFAULT_TICK_MS;
@@ -996,6 +1008,7 @@ export class Scheduler extends EventEmitter {
     const now = this.clock.now();
     this.lastTickAt = now;
     for (const sch of actives) {
+      if (this.canManageAutomaticSchedule?.(sch) === false) continue;
       if (await this.expireSchedule(sch, this.clock.now())) continue;
       // 注意：这里**不做** intervalMs 回填。曾有一段"老数据迁移"逻辑会把 interval
       // 形态 cron（`*/10 * * * *` 等）的任务在启动时打上 intervalMs——但它无法区分
@@ -1008,6 +1021,13 @@ export class Scheduler extends EventEmitter {
       // not recreate its initial prompt while preserving the active schedule
       // and original lastFiredAt ownership used by recovery completion.
       const unfinishedOnce = await this.hasUnfinishedOnceClaim(current);
+      // A second instance must not turn another owner's in-flight claim into a
+      // fresh periodic slot merely because claimDueFire cleared nextFireAt.
+      if (current.recurring && current.nextFireAt === undefined &&
+        await this.storage.hasFreshRunningRuns(current.id, now - RUN_HEARTBEAT_STALE_MS)) {
+        this.activeSchedules.set(current.id, current);
+        continue;
+      }
       try {
         next = unfinishedOnce ? undefined : computeNextFireAt(current, now);
         this.invalidScheduleIds.delete(current.id);
@@ -1171,6 +1191,7 @@ export class Scheduler extends EventEmitter {
   // the real interval, then call tick() directly with a fake clock. Production code should
   // rely on the interval scheduled in start(); use runNow() (not tick) for force-fire.
   async tick(): Promise<void> {
+    if (this.canTick?.() === false) return;
     // stop clears this existing interval identity; a restart installs another.
     // A late callback/snapshot must never acquire work for the new lifecycle.
     const tickHandle = this.tickHandle;
@@ -1360,6 +1381,7 @@ export class Scheduler extends EventEmitter {
     if (this.tickHandle !== tickHandle) return;
     const due: Schedule[] = [];
     for (const sch of this.activeSchedules.values()) {
+      if (this.canManageAutomaticSchedule?.(sch) === false) continue;
       if (await this.expireSchedule(sch, this.clock.now(), preGateDeadline)) continue;
       if (this.tickHandle !== tickHandle) return;
       if (sch.nextFireAt !== undefined && sch.nextFireAt <= now && !this.inflightByschedule.has(sch.id)) {
@@ -1946,7 +1968,7 @@ export class Scheduler extends EventEmitter {
 
   /** 并发登记包装:同步注册/释放让 tick 的槽位计算无超发窗口(见字段注释)。 */
   private async fireOne(schedule: Schedule, tickHandle: ReturnType<typeof setInterval> | null): Promise<void> {
-    if (this.tickHandle !== tickHandle) return;
+    if (this.tickHandle !== tickHandle || this.canTick?.() === false) return;
     const runId = this.generateId();
     const now = this.clock.now();
     this.beginInflightAttempt({
@@ -1985,7 +2007,9 @@ export class Scheduler extends EventEmitter {
     if (schedule.nextFireAt !== undefined) {
       let claimed: Schedule | null;
       try {
-        claimed = await this.storage.claimDueFire(schedule.id, schedule.nextFireAt);
+        // An edit can change the required capabilities while retaining this slot.
+        const expectedUpdatedAt = this.canManageAutomaticSchedule ? schedule.updatedAt : undefined;
+        claimed = await this.storage.claimDueFire(schedule.id, schedule.nextFireAt, expectedUpdatedAt);
       } catch (err) {
         // DB 竞争(如另一进程持写锁)拿不到结论 → 原样放回内存,下个 tick 重试。
         this.logger?.warn?.('scheduler: claimDueFire errored, retry next tick', {
@@ -2527,6 +2551,7 @@ export class Scheduler extends EventEmitter {
     if (!schedule || (schedule.source === 'bot' && !options?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(options?.expectedSchedule, schedule);
+    this.assertScheduleAvailable?.(schedule);
     const assertAgentContext = schedule.executionMode === 'script' ? undefined : assertFireContext;
     if (recovery && schedule.status !== 'active') {
       await this.storage.updateRun(runId, { status: 'interrupted', errorMsg: 'app restarted' });
@@ -2963,6 +2988,7 @@ export class Scheduler extends EventEmitter {
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
     }
+    this.assertScheduleAvailable?.(schedule);
     await this.validateModelSelection?.(schedule);
     const inserted = await this.storage.insert(schedule);
     this.schedulesWithKnownCleanCheck.add(id);
@@ -3107,6 +3133,7 @@ export class Scheduler extends EventEmitter {
     if (candidate.targetSessionId) {
       await this.validateTargetSession?.(candidate.targetSessionId, 'update', candidate);
     }
+    this.assertScheduleAvailable?.(candidate);
     await this.validateModelSelection?.(candidate, existing);
     // 到期但尚未执行的 Once 可以通过修改截止时间恢复；已经消费的 Once 保持终态。
     // 改成循环任务也可恢复。状态恢复集中在引擎层，让各调用方共享相同语义。
@@ -3292,6 +3319,9 @@ export class Scheduler extends EventEmitter {
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
+    // A host that cannot execute a desktop-only definition may still change
+    // its paused state. Automatic dispatch remains gated by canManageAutomaticSchedule.
+    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing);
     const now = this.clock.now();
     // 与 create/update 对齐：恢复 interval 任务前也验证它保留的 cron 元数据，不能
     // 重新激活一条未来清 interval 后必坏的记录。
@@ -3627,7 +3657,7 @@ export class Scheduler extends EventEmitter {
   private async rescheduleAfterSweep(scheduleId: string, now: number): Promise<void> {
     try {
       const schedule = await this.storage.get(scheduleId);
-      if (!schedule || schedule.status !== 'active') return;
+      if (!schedule || schedule.status !== 'active' || this.canManageAutomaticSchedule?.(schedule) === false) return;
       if (await this.expireSchedule(schedule, now)) return;
       // nextFireAt 仍在 = 悬置的不是认领(如 runNow 僵尸),排期没坏,不动。
       if (schedule.nextFireAt !== undefined) return;

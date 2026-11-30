@@ -24,11 +24,13 @@
  * 不接受 URL、不直接打开系统设置/请求 OS 授权、不修改开关;系统权限按钮仅本机可信
  * Renderer 可调用。它由业务 dispatch 拦截,绝不放行通用 UI / shell IPC。
  */
+import { SESSION_DELETE_STATUS_CHANNEL } from './sessionDeletion.js';
 import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
+import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
+import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
@@ -217,6 +219,9 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:send',
   // Task-bound official MCP App bridge. No credentials or arbitrary endpoint selection.
   'maker:mcp-apps:v1',
+  // Answer-component plugin calls: the task's computer resolves the plugin, runs the
+  // task's own permission check and executes; a viewer cannot pick another computer.
+  'maker:answer-plugin-call:v1',
   DL_SESSION_HANDOFF_CHANNEL,
   'maker:steer',
   // 控制端输入框开始打字时，请被控端提前启动该任务的 Agent。被控端只对普通任务、
@@ -389,6 +394,8 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'local-db:sessions:list',
   'local-db:task-tags:execute',
   'local-db:sessions:get',
+  // Only authorized same-account controllers can check a committed deletion.
+  SESSION_DELETE_STATUS_CHANNEL,
   // Bounded metadata reconciliation. Old hosts reject this; controllers fall back to GET.
   'local-db:sessions:get-many',
   // Read-only indexed task search for the remote Composer @ palette and the
@@ -464,6 +471,13 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 拦截执行，只给同账号电脑(共享任务访客与供应商分享受邀者再拒一次)。打开后必须在期限内经 Agent-Net
   // 收到同一发起端的确认，否则被控端自己退回。老版本无 handler → CHANNEL_NOT_ALLOWED,发起端显示需要更新。
   AGENT_NET_SWITCH_CHANNEL,
+  // 允许我的其他设备 SSH 到这台电脑(docs/dev-rules/protocol-compatibility/device-link-ssh-access.md，2026-11-26 用户确认):
+  // 同账号电脑读这台电脑的 SSH 状态与连接地址，登记 / 撤回它自己的 Cindy 专用 ed25519 公钥。准入论证同 desktop-cmd:run:
+  // 同账号 + 被控端打开「允许同账号设备控制本机」且未撤销时，控制端本就能在这台电脑上执行任意命令(包括自己往
+  // authorized_keys 写公钥)，SSH 不多给权限；被控端只改 Cindy 管理的那一段，本机 SSH 设置关着时拒绝登记。被控端 dispatch
+  // 拦截执行，只给同账号电脑：共享任务访客、供应商分享受邀者与手机返回 CHANNEL_NOT_ALLOWED。老版本无此 channel →
+  // CHANNEL_NOT_ALLOWED，控制端按对方版本记住「需要更新」，版本变化前不再重试。
+  SSH_ACCESS_CHANNEL,
   // 远程检查并触发同账号电脑的应用更新(2026-11-26 用户确认):只提供 status 只读检查与锁定
   // expectedVersion 的 install 触发，走对端既有的 updateService 内置更新链路；裸 update-* IPC
   // 仍然永不放行。被控端 dispatch 拦截执行，只给同账号电脑(共享任务访客与供应商分享受邀者再拒一次)。
@@ -888,6 +902,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   // Device-level runtime Agent roster changes; controllers refresh their local availability cache.
   'maker:agents:changed',
   'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   // Host-owned resource provider 的通用失效通知；payload 只含 collection/ref/revision。
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   'maker:status-changed',
@@ -1035,6 +1050,10 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // Persist drain + credentials refresh + 12s model request + return delivery.
   // Shared by desktop/mobile; only this invoke gets the longer wait, no peer reset.
   'maker:predict-prompt': 45_000,
+  // A component call can wait for the user to confirm on any device, then for the
+  // plugin (the task's computer stops at 5 min); a shorter wait would report a
+  // delivered submission as failed and invite a duplicate click.
+  'maker:answer-plugin-call:v1': 5 * 60_000 + 30_000,
   // 被控端先等 Lead history 最多 30s，再 resume/queue Worker；默认 30s 会与服务端
   // deadline 对撞，把边沿成功误报成 DEVICE_LINK_TIMEOUT。留出派发和回程余量。
   'maker:worker:dispatch-ui-assignment': 65_000,
@@ -1058,6 +1077,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // 不吃满超时),不会误伤首拉重试。
   'local-db:sessions:list': 12_000,
   'local-db:sessions:get': 12_000,
+  [SESSION_DELETE_STATUS_CHANNEL]: 12_000,
   'local-db:sessions:get-many': 12_000,
 };
 

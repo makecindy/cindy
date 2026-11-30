@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
+  isAcpAccountVerificationRequiredError,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -88,6 +89,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (isProviderSafetyRefusalError(message, reason)) {
     return 'chat.errorBanner.providerSafetyRefusal';
+  }
+  if (isAcpAccountVerificationRequiredError(message, reason)) {
+    return 'chat.subscriptionAccountError.verificationRequired';
   }
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;
 }

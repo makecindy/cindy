@@ -24,7 +24,7 @@ const UUID = '11111111-1111-4111-8111-111111111111';
 
 function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
   const sessionId = 'sessionId' in (opts ?? {}) ? opts?.sessionId : 'disp-1';
-  const sendToSession = vi.fn(
+  const sendToSession = vi.fn<SendToSessionCallback>(
     async (): Promise<SendResult> =>
       opts?.result ?? {
         ok: true,
@@ -261,8 +261,8 @@ describe('send_to_session tool', () => {
     expect(payload.note).toContain('list_sessions');
   });
 
-  it('jump 成功返回不带 note(resumed / already-active / queued 都是投给既有任务)', async () => {
-    for (const wakeKind of ['resumed', 'already-active', 'queued'] as const) {
+  it('已唤醒的既有任务不返回入队提示', async () => {
+    for (const wakeKind of ['resumed', 'already-active'] as const) {
       const { registry } = setup({
         result: {
           ok: true,
@@ -640,6 +640,7 @@ describe('send_to_session tool', () => {
       ok: true,
       wake_kind: 'queued',
       queued_message_id: 'queued-by-session-1',
+      note: expect.stringContaining('list_session_queue'),
     });
   });
 
@@ -774,6 +775,7 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(sent).toEqual({
       ok: true, target_session_id: remoteId, target_device_id: 'mbp', agent_kind: 'codex',
       wake_kind: 'queued', target_title: 'remote task', target_last_user_send_at: null,
+      note: expect.stringContaining('get_chat_history'),
     });
   });
 
@@ -825,5 +827,80 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(rejected.isError).toBe(true);
     expect(parse(rejected)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(s.sendToSession).not.toHaveBeenCalled();
+  });
+});
+
+// P1-1 async worktree provisioning contract (unit): when a large/Multibox repo yields after the
+// 3s fast-path, send_to_session returns wake_kind='provisioning' and worktree_status='provisioning'
+// with a guidance note pointing to get_task_digest, instead of timing out as DELIVERY_UNKNOWN.
+describe('send_to_session · async worktree provisioning', () => {
+  it('returns wake_kind=provisioning and worktree_status=provisioning for local async worktree', async () => {
+    const { registry } = setup({
+      result: {
+        ok: true,
+        targetSessionId: 'prov-local-1',
+        agentKind: 'codex',
+        wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning',
+        worktreePath: null,
+        targetTitle: '大仓修复',
+        targetLastUserSendAt: null,
+        projectDir: '/repo',
+        workingDir: '/repo',
+        workspaceKind: 'project',
+      },
+    });
+    const res = parse(await registry.call('send_to_session', {
+      project_path: '/repo',
+      message: '修一下编译错误',
+      use_worktree: true,
+    }));
+    expect(res).toMatchObject({
+      ok: true,
+      target_session_id: 'prov-local-1',
+      wake_kind: 'provisioning',
+      worktree_status: 'provisioning',
+      worktree_path: null,
+    });
+    expect(String(res.note)).toContain('get_task_digest');
+    expect(String(res.note)).toContain('worktree');
+  });
+
+  it('surfaces wake_kind=provisioning and worktree_status=provisioning for remote async worktree create', async () => {
+    const { registry, sendToSession } = setup({
+      result: {
+        ok: true,
+        targetSessionId: 'mac-mini::prov-remote-1',
+        targetDeviceId: 'mac-mini',
+        agentKind: 'codex',
+        wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning',
+        worktreePath: null,
+        targetTitle: '远端大仓任务',
+        targetLastUserSendAt: null,
+        projectDir: '/remote/xdt',
+        workingDir: '/remote/xdt',
+      },
+    });
+    const res = parse(await registry.call('send_to_session', {
+      device: 'mac-mini',
+      project_path: '/remote/xdt',
+      message: '查下 Unity 资源问题',
+      use_worktree: true,
+    }));
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({
+      device: 'mac-mini',
+      projectDir: '/remote/xdt',
+      useWorktree: true,
+    }));
+    expect(res).toMatchObject({
+      ok: true,
+      target_session_id: 'mac-mini::prov-remote-1',
+      target_device_id: 'mac-mini',
+      wake_kind: 'provisioning',
+      worktree_status: 'provisioning',
+      worktree_path: null,
+    });
+    expect(String(res.note)).toContain('get_task_digest');
   });
 });

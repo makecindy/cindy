@@ -169,6 +169,8 @@ export interface PluginHarnessUsageReadOptions {
 
 export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry {
   readUsage(key: string, accountDir?: string, options?: PluginHarnessUsageReadOptions): Promise<GhostHarnessUsage | null>;
+  /** Forget one account's quota after an external verification changes what the plugin can read. */
+  invalidateUsage(key: string, accountDir?: string): void;
   /** Records real task/turn activity for a plugin engine (optionally scoped to an account dir). */
   recordActivity(key: string, accountDir?: string): void;
   /** The plugin's view of one account (no `accountDir` = the agent's original login). */
@@ -415,6 +417,10 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const entry = getOrCreateUsageEntry(usageCacheKey(key, accountDir));
       entry.activitySeq += 1;
     },
+    invalidateUsage(key, accountDir) {
+      syncUsageOwnerScope();
+      invalidateUsageCacheKey(usageCacheKey(key, accountDir));
+    },
     async readUsage(key, accountDir, options) {
       const read = deps.readUsage;
       if (!read) return null;
@@ -655,6 +661,10 @@ export function readPluginHarnessUsage(
   return registry.readUsage(key, accountDir, options);
 }
 
+export function invalidatePluginHarnessUsage(key: string, accountDir?: string): void {
+  registry.invalidateUsage(key, accountDir);
+}
+
 export function recordPluginHarnessActivity(key: string, accountDir?: string): void {
   registry.recordActivity(key, accountDir);
 }
@@ -684,8 +694,8 @@ export function trackPluginEngineSession(ghostId: string, session: PluginEngineT
 }
 
 /**
- * 该插件实例的引擎上是否有任务回合正在运行。只看回合:任务空闲时引擎进程会保留一段时间,
- * 停掉它不丢工作(下一条消息会重新接上),不能因此无限期推迟插件更新。
+ * 该插件实例的引擎上是否有任务回合或回合间后台工作正在运行。只看活跃工作:任务空闲时
+ * 引擎进程会保留一段时间,停掉它不丢工作(下一条消息会重新接上),不能因此无限期推迟插件更新。
  */
 export function hasRunningPluginEngineTurn(ghostId: string): boolean {
   for (const session of liveEngineSessions.get(ghostId) ?? []) {

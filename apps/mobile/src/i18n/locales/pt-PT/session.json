@@ -365,6 +365,7 @@
     "resetResultTitle": "Resultado da reposição",
     "resetFailedTitle": "Falha na reposição",
     "operationFailed": "Falha na operação",
+    "deleteUnconfirmed": "A eliminação ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
     "sessionDeviceNotFound": "Não foi possível encontrar o dispositivo a que esta sessão pertence; certifique-se de que o dispositivo está ligado e tente novamente.",
     "deleteMessageTitle": "Eliminar esta mensagem?",
     "deleteMessageBody": "Eliminar uma mensagem do utilizador remove apenas essa mensagem; eliminar uma mensagem da IA remove todo o turno gerado após a entrada anterior do utilizador. As mensagens posteriores são mantidas. No próximo envio, o contexto da IA é reconstruído a partir dos registos restantes.",
@@ -505,7 +506,8 @@
     "worktreeUnsupported": "O Cindy no seu computador não consegue criar worktrees em segurança. Desative o worktree para continuar ou atualize o Cindy no seu computador.",
     "worktreeCreateFailed": "Falha ao criar o worktree: {{message}}",
     "worktreeRecoveryStateFailed": "Não foi possível guardar o estado de recuperação do worktree. Tente novamente.",
-    "worktreeCleanupPending": "O worktree anterior ainda aguarda limpeza. Volte a ligar o dispositivo e tente novamente."
+    "worktreeCleanupPending": "O worktree anterior ainda aguarda limpeza. Volte a ligar o dispositivo e tente novamente.",
+    "createRejectedResend": "O seu conteúdo foi restaurado. Ajuste se necessário e envie novamente."
   },
   "menu": {
     "moveToProject": "Mover tarefa",

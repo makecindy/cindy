@@ -628,6 +628,24 @@ describe('materializeCompanion', () => {
     expect(state.bot('bot_mia')?.demoted).toBe(true);
   });
 
+  // cloud-companions.md §2.1: taking over a valid sibling must not grant
+  // deletion authority over a definition this computer could not install.
+  it('keeps an unsupported automation in the cloud when its sibling is installed', async () => {
+    const readyKey = 'companion.automation.v1:daily';
+    const unsupportedKey = 'companion.automation.v1:other-device';
+    const value = (id: string) => ({ config: { id, name: id, prompt: 'p', cronExpr: '0 9 * * *' }, paused: false });
+    const { api } = cloud([profilePref, { key: readyKey, value: value('daily') },
+      { key: unsupportedKey, value: value('other-device') }]);
+    const { state } = memoryState();
+    const { host } = fakeLocal({ applyAutomations: vi.fn(async () => ['other-device']) });
+    await materializeCompanion({ api, state, host, actor, roomId: async () => ROOM });
+    const entry = state.bot('bot_mia');
+    expect(entry?.demoted).toBeUndefined();
+    expect(entry?.prefs[readyKey]).toMatchObject({ local: true });
+    expect(entry?.prefs[unsupportedKey]?.local).not.toBe(true);
+    expect(entry?.restoreBlockedKeys).toEqual([unsupportedKey]);
+  });
+
   describe('capability setup', () => {
     const capabilitiesPref = (value: unknown) => ({ key: 'companion.capabilities.v1', value });
     const setup = (overrides: Parameters<typeof fakeLocal>[0] = {}) => {

@@ -52,6 +52,17 @@ function call(source: string, start: string): string {
 }
 
 describe('Host main.ts wiring', () => {
+  // #13877: if reconciliation rejects inside input.releaseDesktopHold, the
+  // monitor skips every release callback, including IM and scheduler recovery.
+  it('leaves worktree reconciliation to the profile monitor after input release', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
+    const input = call(monitor, 'input:{');
+    assert.match(input, /releaseDesktopHold/);
+    assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
+  });
+
   // 放行表第 33 项：两端必须共享同一个裁决、超时和熔断工厂。行为测试能证明单个输入的
   // 结果相同，不能隔离“另一端改用独立工厂”的结构变化。
   it('builds the desktop and Host plugin controls from the same factory', () => {
@@ -1032,6 +1043,36 @@ function hostImportGraph(): Promise<string[]> {
     return Object.keys(result.metafile.inputs).filter(file => /\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(file));
   })();
 }
+
+// The official runner is shared. Resolving its desktop assembler would pull
+// Electron UI and credential services into the Linux Host import graph.
+it('loads official hook logic without its desktop assembly', async () => {
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/hook-control/session-runner.ts');
+  expect(graph.filter(file => /\/hook-control\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
+
+/**
+ * Feishu and Telegram share the Host's IM boundary. If profile release moves
+ * worktree reconciliation back into releaseDesktopHold, a write failure skips
+ * IM resume (and other release callbacks). The smallest failure is that single
+ * moved call; this guard complements the profile release integration test.
+ * Tier: source contract for the main.ts composition root.
+ */
+it('keeps Host IM pause and resume wired outside worktree reconciliation', async () => {
+  const main = read(path.join(hostSrc, 'main.ts'));
+  const monitor = between(main, 'async function startProfileCoexistence(', '\nconst eventHub = createEventHub();');
+  const release = between(main, 'async releaseDesktopHold() {', '\n      },');
+  expect(release).toContain('await telegramPausing;');
+  expect(release).toContain('inputQueue.releaseDesktopHold()');
+  expect(release).not.toContain('reconcileForCurrentOwner');
+  expect(monitor).toContain('reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner()');
+  expect(monitor).toContain('telegram?.start();');
+  expect(main).toContain('await attempt(() => telegram?.close());');
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/im/feishu/adapterCore.ts');
+  expect(graph.filter(file => /\/im\/feishu\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
 
 /**
  * Rule: a shared module may keep a port in a module variable that the desktop fills once at startup

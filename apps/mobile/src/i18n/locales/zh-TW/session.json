@@ -365,6 +365,7 @@
     "resetResultTitle": "重置結果",
     "resetFailedTitle": "重置失敗",
     "operationFailed": "操作失敗",
+    "deleteUnconfirmed": "暫未確認刪除，請稍後重新整理任務列表查看",
     "sessionDeviceNotFound": "未找到這個任務所屬的裝置，請確認對應裝置已連線後重試。",
     "deleteMessageTitle": "刪除本條訊息？",
     "deleteMessageBody": "使用者訊息只刪除本條；AI 訊息會刪除上一次使用者輸入之後產生的整輪輸出。之後的訊息繼續保留。下次傳送時，AI 上下文會從剩餘記錄重建。",
@@ -504,7 +505,8 @@
     "worktreeUnsupported": "電腦端目前的 Cindy 無法安全建立 worktree，請關閉 worktree 後繼續，或更新電腦上的 Cindy。",
     "worktreeCreateFailed": "worktree 建立失敗：{{message}}",
     "worktreeRecoveryStateFailed": "無法儲存 worktree 恢復狀態，請重試。",
-    "worktreeCleanupPending": "上一次 worktree 仍待回收，請重新連線裝置後再試。"
+    "worktreeCleanupPending": "上一次 worktree 仍待回收，請重新連線裝置後再試。",
+    "createRejectedResend": "內容已帶回，可調整後重新傳送。"
   },
   "menu": {
     "moveToProject": "移動任務",
