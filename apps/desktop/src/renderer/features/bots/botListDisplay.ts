@@ -101,8 +101,11 @@ export function botListSubtitle(bot: BotListSubtitleSource): BotListSubtitle {
 
 const log = createLogger('teammateRowPreview');
 
-/** Last logged shape per row: re-renders must not repeat the same line. Bounded by the roster. */
-const loggedPreviewShapes = new Map<string, string>();
+/** Recent logged shapes per row: re-renders must not repeat the same line. Bounded by the roster. */
+const loggedPreviewShapes = new Map<string, Set<string>>();
+
+/** A row alternates between its sidebar and island inputs; remember a few so neither repeats. */
+const LOGGED_SHAPES_PER_ROW = 4;
 
 /**
  * Degraded-row diagnosis, never the text itself. When a second line comes out blank this shape
@@ -116,10 +119,22 @@ function logRowPreview(bot: BotListSubtitleSource): void {
   const first = preview.codePointAt(0);
   const previewFirstChar = first === undefined ? '' : String.fromCodePoint(first);
   const shape = `${preview.length}:${previewFirstChar}`;
-  const key = `${source}:${bot.id}`;
-  if (loggedPreviewShapes.get(key) === shape) return;
-  if (loggedPreviewShapes.size > 512) loggedPreviewShapes.clear();
-  loggedPreviewShapes.set(key, shape);
+  // Same bot id can live on two computers, and the sidebar row and the island card hand in
+  // different inputs for the same row. Both belong to the identity, otherwise they overwrite
+  // each other's shape and log an unchanged preview on every render.
+  const identity = `${source}:${bot.deviceId ?? ''}:${bot.id}`;
+  const logged = loggedPreviewShapes.get(identity);
+  if (logged?.has(shape)) return;
+  if (!logged) {
+    if (loggedPreviewShapes.size > 512) loggedPreviewShapes.clear();
+    loggedPreviewShapes.set(identity, new Set([shape]));
+  } else {
+    logged.add(shape);
+    if (logged.size > LOGGED_SHAPES_PER_ROW) {
+      const [oldest] = logged;
+      if (oldest !== undefined) logged.delete(oldest);
+    }
+  }
   log.info('row preview', { botId: bot.id, previewLen: preview.length, previewFirstChar, source });
 }
 

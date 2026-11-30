@@ -110,6 +110,7 @@ vi.mock('../BotDeleteDialog', () => ({
 }));
 
 import { TeammatesSection } from '../TeammatesSection';
+import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
@@ -981,6 +982,19 @@ describe('TeammatesSection rows', () => {
       botId: 'log-bot', previewLen: 3, previewFirstChar: ' ', source: 'local',
     })}`);
     expect(JSON.stringify(rows)).not.toContain('Delivery steward');
+  });
+
+  // 同一个伙伴有两个入口：侧栏行与灵动岛。它们对「最后一条是不是伙伴回复」的处理不同，会交替
+  // 传真实预览和空预览；只按 (local|remote, botId) 记去重时两边互相覆盖，每帧都把没变的预览
+  // 重记一遍（Greptile P2，PR #14135）。远程行同一 id 还可能存在于两台电脑上，deviceId 也要进身份。
+  it('logs each distinct preview shape once when the row and the island alternate', () => {
+    const logged = () => mocks.logToMain.mock.calls.filter(([, scope, message]) =>
+      scope === 'teammateRowPreview' && String(message).includes('dedupe-bot'));
+    for (let round = 0; round < 3; round += 1) {
+      botListSubtitleText({ id: 'dedupe-bot', lastMessagePreview: 'a reply' }, 'Start chat');
+      botListSubtitleText({ id: 'dedupe-bot', lastMessagePreview: null }, 'Start chat');
+    }
+    expect(logged()).toHaveLength(2);
   });
 
   it('never marks a row with the hands-on ⚠ badge', async () => {
