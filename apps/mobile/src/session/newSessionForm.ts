@@ -9,6 +9,12 @@ import {
   type NewSessionDraft,
   type NewSessionRemoteAgentPick,
 } from "./newSession";
+import {
+  isPluginEngineEffort,
+  isPluginEngineProviderId,
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  type MobilePluginEngineSelection,
+} from "./pluginEngines";
 import { isRemoteTaskSuggestionId } from "./remoteTaskSuggestionsModel";
 import { appendComposerPluginTrigger } from "./composerPlugins";
 import {
@@ -55,6 +61,12 @@ export type NewSessionRemoteAgentChoice = {
   pick: NewSessionRemoteAgentPick;
   restored?: true;
 } | null;
+export type NewSessionPluginEngineChoice = {
+  controlledDeviceId: string;
+  selection: MobilePluginEngineSelection;
+  permissionMode: string | null;
+  restored?: true;
+} | null;
 
 export interface NewSessionDraftRestoreTarget {
   userTouchedWorkspaceRef: RefObject<boolean>;
@@ -66,6 +78,7 @@ export interface NewSessionDraftRestoreTarget {
   attachmentsRef: RefObject<RemoteSerializedAttachment[]>;
   prePlanPermissionModeRef: RefObject<string | null>;
   setRemoteAgentChoice: (choice: NewSessionRemoteAgentChoice) => void;
+  setPluginEngineChoice: (choice: NewSessionPluginEngineChoice) => void;
   setFirstMessageSelection: (selection: NewSessionSelection) => void;
   setAttachments: (files: RemoteSerializedAttachment[]) => void;
   setPlanModeDraftOn: (enabled: boolean) => void;
@@ -80,9 +93,51 @@ export function restoreNewSessionDraft(
   plan?: { enabled: boolean; restorePermissionMode: string | null },
   controlledDeviceId?: string,
 ): void {
-  const { agentDeviceId, ...recovered } = saved;
+  const { agentDeviceId, pluginEngine, ...recovered } = saved;
+  const pluginProviderId =
+    pluginEngine && isPluginEngineProviderId(pluginEngine.providerId)
+      ? pluginEngine.providerId
+      : null;
+  const rawPluginDeviceId =
+    pluginEngine?.agentDeviceId === null
+      ? null
+      : (
+          (typeof pluginEngine?.agentDeviceId === "string"
+            ? pluginEngine.agentDeviceId.trim()
+            : "") ||
+          (typeof agentDeviceId === "string" ? agentDeviceId.trim() : "") ||
+          null
+        );
+  const pluginDeviceId =
+    rawPluginDeviceId && rawPluginDeviceId !== controlledDeviceId
+      ? rawPluginDeviceId
+      : null;
+  const pluginModelId =
+    typeof pluginEngine?.model === "string"
+      ? pluginEngine.model.trim() || PLUGIN_ENGINE_DEFAULT_MODEL
+      : PLUGIN_ENGINE_DEFAULT_MODEL;
+  const pluginPermissionMode =
+    typeof pluginEngine?.permissionMode === "string"
+      ? pluginEngine.permissionMode.trim() || null
+      : null;
+  target.setPluginEngineChoice(
+    pluginEngine && pluginProviderId && controlledDeviceId
+      ? {
+          controlledDeviceId,
+          selection: {
+            providerId: pluginProviderId,
+            modelId: pluginModelId,
+            ...(isPluginEngineEffort(pluginEngine.effort)
+              ? { effort: pluginEngine.effort }
+              : {}),
+            ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
+          },
+          permissionMode: pluginPermissionMode,
+        }
+      : null,
+  );
   target.setRemoteAgentChoice(
-    agentDeviceId && controlledDeviceId
+    !pluginEngine && agentDeviceId && controlledDeviceId
       ? {
           controlledDeviceId,
           pick: {
