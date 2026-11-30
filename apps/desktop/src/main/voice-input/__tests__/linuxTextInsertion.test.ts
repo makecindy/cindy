@@ -1,20 +1,24 @@
 /**
- * Production entry: LinuxTextInsertionClient, executeLinuxX11GuardedInsertion,
- * normalizeLinuxFocusedFrame, and resolveLinuxTextInsertionHelperPath in
- * main/voice-input/linuxTextInsertion.ts.
+ * Production entry: LinuxTextInsertionClient, executeLinuxX11GuardedPaste,
+ * buildLinuxX11HelperEnv, resolveLinuxPythonBin, normalizeLinuxFocusedFrame,
+ * and resolveLinuxTextInsertionHelperPath in main/voice-input/linuxTextInsertion.ts.
  *
- * Basis: Linux X11 global voice input parity — verifies X11 active window/PID
- * capture, DIP frame conversion, zero-clipboard UTF-8 insertion, fail-closed
- * refusal for password fields / unverified AT-SPI2 focus / focus drift / held
- * modifiers, and non-replaying failure handling on insert-verified.
+ * Basis: Linux X11 global voice input parity — verifies fixed-path python3
+ * resolution (no PATH fallback), minimal helper spawn env allowlist, X11 active
+ * window/PID/WM_CLASS capture, DIP frame conversion, guarded clipboard paste
+ * with synchronous rollback on focus drift / held modifiers / readback mismatch /
+ * helper failure, delayed clipboard restore on success, and non-replaying
+ * failure handling on paste-verified.
  *
- * Gap: Linux previously had no verified text insertion client and fell back to
- * clipboard mutation + xdotool.
+ * Gap: Linux previously used XTest key-by-key typing + AT-SPI2 gating, which
+ * broke CJK IMEs, multiline/tab payloads, non-group-1 layouts, and Chromium/Electron
+ * apps without AT-SPI2 focus exposure, and forwarded full process.env.
  *
- * Minimal failing input: insert-verified returning password_field / unverified_focus
- * / target_changed / modifiers_held, or helper exiting mid-insert.
+ * Minimal failing input: paste-verified returning target_changed / modifiers_held,
+ * clipboard readback mismatch, full process.env containing secrets, or missing
+ * /usr/bin/python3 & /bin/python3.
  *
- * Tier: unit (< 100ms, injected transport, zero Python/X11 spawn).
+ * Tier: unit (< 100ms, injected transport/clipboard/access, zero Python/X11 spawn).
  */
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,8 +26,10 @@ import type { Rectangle } from 'electron';
 
 import {
   LinuxTextInsertionClient,
-  executeLinuxX11GuardedInsertion,
+  buildLinuxX11HelperEnv,
+  executeLinuxX11GuardedPaste,
   normalizeLinuxFocusedFrame,
+  resolveLinuxPythonBin,
   resolveLinuxTextInsertionHelperPath,
   type LinuxX11HelperTransport,
 } from '../linuxTextInsertion.js';
@@ -69,6 +75,76 @@ describe('resolveLinuxTextInsertionHelperPath', () => {
   });
 });
 
+describe('resolveLinuxPythonBin', () => {
+  it('picks the first executable fixed system python3 path', async () => {
+    const access = vi.fn(async (file: string) => {
+      if (file !== '/bin/python3') {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+    });
+    await expect(resolveLinuxPythonBin(access)).resolves.toBe('/bin/python3');
+    expect(access).toHaveBeenCalledWith('/usr/bin/python3', expect.any(Number));
+    expect(access).toHaveBeenCalledWith('/bin/python3', expect.any(Number));
+  });
+
+  it('refuses to fall back to PATH lookup when fixed python3 binaries are absent', async () => {
+    const access = vi.fn(async () => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    await expect(resolveLinuxPythonBin(access)).rejects.toThrow('system python3 not found');
+  });
+});
+
+describe('buildLinuxX11HelperEnv', () => {
+  it('forwards only X11/locale/session allowlisted variables and strips secrets and PATH', () => {
+    const env = buildLinuxX11HelperEnv({
+      DISPLAY: ':147',
+      XAUTHORITY: '/tmp/.Xauth',
+      HOME: '/home/tester',
+      LANG: 'zh_CN.UTF-8',
+      LC_ALL: 'zh_CN.UTF-8',
+      LC_CTYPE: 'UTF-8',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+      XDG_SESSION_TYPE: 'x11',
+      WAYLAND_DISPLAY: '',
+      PATH: '/tmp/evil:/usr/bin',
+      PYTHONPATH: '/tmp/hijack',
+      LD_PRELOAD: '/tmp/evil.so',
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+      OPENAI_API_KEY: 'sk-secret',
+    });
+
+    expect(env).toEqual({
+      DISPLAY: ':147',
+      XAUTHORITY: '/tmp/.Xauth',
+      HOME: '/home/tester',
+      LANG: 'zh_CN.UTF-8',
+      LC_ALL: 'zh_CN.UTF-8',
+      LC_CTYPE: 'UTF-8',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+      XDG_SESSION_TYPE: 'x11',
+    });
+    expect(env).not.toHaveProperty('PATH');
+    expect(env).not.toHaveProperty('PYTHONPATH');
+    expect(env).not.toHaveProperty('LD_PRELOAD');
+    expect(env).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS');
+    expect(env).not.toHaveProperty('OPENAI_API_KEY');
+  });
+
+  it('preserves WAYLAND_DISPLAY when set so the helper Wayland guard still trips', () => {
+    const env = buildLinuxX11HelperEnv({
+      DISPLAY: ':0',
+      WAYLAND_DISPLAY: 'wayland-0',
+      XDG_SESSION_TYPE: 'wayland',
+    });
+    expect(env).toEqual({
+      DISPLAY: ':0',
+      WAYLAND_DISPLAY: 'wayland-0',
+      XDG_SESSION_TYPE: 'wayland',
+    });
+  });
+});
+
 describe('normalizeLinuxFocusedFrame', () => {
   it('converts X11 physical pixels into DIP and rejects degenerate frames', () => {
     const dip = normalizeLinuxFocusedFrame(
@@ -86,12 +162,16 @@ describe('normalizeLinuxFocusedFrame', () => {
 });
 
 describe('LinuxTextInsertionClient', () => {
-  it('captures active X11 target, AT-SPI2 summary, and DIP window frame', async () => {
+  it('captures active X11 target with WM_CLASS and DIP window frame without AT-SPI2', async () => {
     const transport = createFakeTransport(async () => ({
       id: 1,
       ok: true,
-      target: { processName: 'code', pid: 4321, xid: '41943045' },
-      a11y: { verified: true, isPassword: false, roleName: 'text' },
+      target: {
+        processName: 'gnome-terminal-server',
+        pid: 4321,
+        xid: '41943045',
+        wmClass: ['gnome-terminal-server', 'Gnome-terminal'],
+      },
       frame: { x: 1920, y: 0, width: 1200, height: 900 },
     }));
     const client = new LinuxTextInsertionClient(transport);
@@ -100,13 +180,18 @@ describe('LinuxTextInsertionClient', () => {
       physicalToDip: (rect) => ({ ...rect, x: rect.x / 2, width: rect.width / 2 }),
     });
     expect(captured).toEqual({
-      target: { processName: 'code', bundleId: 'code', pid: 4321, xid: '41943045' },
-      a11y: { verified: true, isPassword: false, roleName: 'text', reason: undefined },
+      target: {
+        processName: 'gnome-terminal-server',
+        bundleId: 'gnome-terminal-server',
+        pid: 4321,
+        xid: '41943045',
+        wmClass: ['gnome-terminal-server', 'Gnome-terminal'],
+      },
       frame: { x: 960, y: 0, width: 600, height: 900 },
     });
   });
 
-  it('retries capture after helper exit, but never replays an ambiguous insert-verified', async () => {
+  it('retries capture after helper exit, but never replays an ambiguous paste-verified', async () => {
     let calls = 0;
     const transport = createFakeTransport(async () => {
       calls += 1;
@@ -116,13 +201,44 @@ describe('LinuxTextInsertionClient', () => {
 
     const client = new LinuxTextInsertionClient(transport);
     await expect(
-      client.insertVerified({ processName: 'gedit', bundleId: 'gedit', pid: 100, xid: '12345' }, 'hello'),
+      client.pasteVerified({ processName: 'gedit', bundleId: 'gedit', pid: 100, xid: '12345' }),
     ).rejects.toThrow('helper exited');
     expect(calls).toBe(1);
 
     const captured = await client.captureTarget();
     expect(calls).toBe(2);
     expect(captured).toBeNull();
+  });
+
+  it('reports command_issued and paste shortcut returned by the X11 helper', async () => {
+    const transport = createFakeTransport(async () => ({
+      id: 1,
+      ok: true,
+      outcome: 'command_issued',
+      reason: 'xtest_paste_ok',
+      commandIssued: true,
+      shortcut: 'ctrl+shift+v',
+      currentXid: '12345',
+      currentPid: 100,
+      currentProcessName: 'gnome-terminal-server',
+    }));
+    const client = new LinuxTextInsertionClient(transport);
+    const result = await client.pasteVerified({
+      processName: 'gnome-terminal-server',
+      bundleId: 'gnome-terminal-server',
+      pid: 100,
+      xid: '12345',
+    });
+    expect(result).toEqual({
+      ok: true,
+      outcome: 'command_issued',
+      reason: 'xtest_paste_ok',
+      commandIssued: true,
+      shortcut: 'ctrl+shift+v',
+      currentXid: '12345',
+      currentPid: 100,
+      currentProcessName: 'gnome-terminal-server',
+    });
   });
 
   it('restores focus only when target XID or PID is present', async () => {
@@ -146,39 +262,46 @@ describe('LinuxTextInsertionClient', () => {
   });
 });
 
-describe('executeLinuxX11GuardedInsertion', () => {
+describe('executeLinuxX11GuardedPaste', () => {
   const target = { processName: 'code', bundleId: 'code', pid: 123, xid: '41943045' };
 
-  it('inserts verified UTF-8 text without touching clipboard', async () => {
-    const insertVerified = vi.fn(async () => ({
+  it('writes text, verifies readback, pastes via helper, and schedules delayed clipboard restore', async () => {
+    let clipboardText = 'SENTINEL_BEFORE_PASTE';
+    const restoreSync = vi.fn();
+    const scheduleRestore = vi.fn();
+    const pasteVerified = vi.fn(async () => ({
       ok: true,
-      outcome: 'inserted' as const,
+      outcome: 'command_issued' as const,
+      reason: 'xtest_paste_ok',
+      commandIssued: true,
+      shortcut: 'ctrl+v' as const,
       currentProcessName: 'code',
     }));
-    const result = await executeLinuxX11GuardedInsertion({
-      text: 'Hello 世界!',
+
+    const payload = '第一行中文\n\t第二行缩进';
+    const result = await executeLinuxX11GuardedPaste({
+      text: payload,
       target,
-      client: { insertVerified },
+      client: { pasteVerified },
+      clipboard: {
+        writeText: (value) => { clipboardText = value; },
+        readText: () => clipboardText,
+        clear: () => { clipboardText = ''; },
+      },
+      captureSnapshot: () => ({ text: 'SENTINEL_BEFORE_PASTE' }),
+      restoreSnapshotSync: restoreSync,
+      scheduleSnapshotRestore: scheduleRestore,
     });
-    expect(result).toEqual({ ok: true, currentProcessName: 'code' });
-    expect(insertVerified).toHaveBeenCalledWith(target, 'Hello 世界!');
+
+    expect(result).toEqual({ ok: true, currentProcessName: 'code', shortcut: 'ctrl+v' });
+    expect(pasteVerified).toHaveBeenCalledWith(target);
+    expect(restoreSync).not.toHaveBeenCalled();
+    expect(scheduleRestore).toHaveBeenCalledWith({ text: 'SENTINEL_BEFORE_PASTE' }, payload);
   });
 
   it.each([
     {
-      label: 'password field focused',
-      outcome: 'password_field' as const,
-      reason: 'password_field_focused',
-      expectedCode: 'unavailable' as const,
-    },
-    {
-      label: 'AT-SPI2 focus unverified (fail closed)',
-      outcome: 'unverified_focus' as const,
-      reason: 'atspi_bus_unavailable',
-      expectedCode: 'unavailable' as const,
-    },
-    {
-      label: 'active window drifted before insertion',
+      label: 'active window drifted before paste',
       outcome: 'target_changed' as const,
       reason: 'active_window_changed',
       expectedCode: 'unavailable' as const,
@@ -192,28 +315,94 @@ describe('executeLinuxX11GuardedInsertion', () => {
     {
       label: 'X11 helper internal failure',
       outcome: 'failed' as const,
-      reason: 'x11_error',
+      reason: 'paste_keycode_unavailable',
       expectedCode: 'failed' as const,
     },
-  ])('fails closed when $label', async ({ outcome, reason, expectedCode }) => {
-    const result = await executeLinuxX11GuardedInsertion({
-      text: 'secret-free text',
+  ])('rolls back clipboard synchronously and aborts when $label', async ({ outcome, reason, expectedCode }) => {
+    let clipboardText = 'SENTINEL_ORIGINAL';
+    const restoreSync = vi.fn((snapshot: { text: string }, expected: string) => {
+      if (clipboardText === expected) clipboardText = snapshot.text;
+    });
+    const scheduleRestore = vi.fn();
+
+    const result = await executeLinuxX11GuardedPaste({
+      text: '你好\n世界',
       target,
       client: {
-        insertVerified: vi.fn(async () => ({ ok: false, outcome, reason })),
+        pasteVerified: vi.fn(async () => ({
+          ok: false,
+          outcome,
+          reason,
+          commandIssued: false,
+        })),
       },
+      clipboard: {
+        writeText: (value) => { clipboardText = value; },
+        readText: () => clipboardText,
+        clear: () => { clipboardText = ''; },
+      },
+      captureSnapshot: () => ({ text: 'SENTINEL_ORIGINAL' }),
+      restoreSnapshotSync: restoreSync,
+      scheduleSnapshotRestore: scheduleRestore,
     });
+
     expect(result).toMatchObject({ ok: false, code: expectedCode, detail: reason });
+    expect(restoreSync).toHaveBeenCalledTimes(1);
+    expect(scheduleRestore).not.toHaveBeenCalled();
+    expect(clipboardText).toBe('SENTINEL_ORIGINAL');
   });
 
-  it('fails closed without invoking helper when target is missing', async () => {
-    const insertVerified = vi.fn();
-    const result = await executeLinuxX11GuardedInsertion({
+  it('aborts without issuing paste when clipboard readback does not match', async () => {
+    const pasteVerified = vi.fn();
+    let cleared = false;
+    const result = await executeLinuxX11GuardedPaste({
+      text: 'dictated',
+      target,
+      client: { pasteVerified },
+      clipboard: {
+        writeText: () => undefined,
+        readText: () => 'owned-by-other-app',
+        clear: () => { cleared = true; },
+      },
+      captureSnapshot: () => null,
+      restoreSnapshotSync: vi.fn(),
+      scheduleSnapshotRestore: vi.fn(),
+    });
+
+    expect(result).toMatchObject({ ok: false, code: 'unavailable', detail: 'clipboard_readback_mismatch' });
+    expect(pasteVerified).not.toHaveBeenCalled();
+    expect(cleared).toBe(false);
+  });
+
+  it('fails closed without touching clipboard when target or text is missing', async () => {
+    const pasteVerified = vi.fn();
+    const writeText = vi.fn();
+    const captureSnapshot = vi.fn();
+
+    const missingTarget = await executeLinuxX11GuardedPaste({
       text: 'hello',
       target: null,
-      client: { insertVerified },
+      client: { pasteVerified },
+      clipboard: { writeText, readText: () => '', clear: vi.fn() },
+      captureSnapshot,
+      restoreSnapshotSync: vi.fn(),
+      scheduleSnapshotRestore: vi.fn(),
     });
-    expect(result).toMatchObject({ ok: false, code: 'unavailable', detail: 'missing_target' });
-    expect(insertVerified).not.toHaveBeenCalled();
+    expect(missingTarget).toMatchObject({ ok: false, code: 'unavailable', detail: 'missing_target' });
+
+    const emptyText = await executeLinuxX11GuardedPaste({
+      text: '',
+      target,
+      client: { pasteVerified },
+      clipboard: { writeText, readText: () => '', clear: vi.fn() },
+      captureSnapshot,
+      restoreSnapshotSync: vi.fn(),
+      scheduleSnapshotRestore: vi.fn(),
+    });
+    expect(emptyText).toMatchObject({ ok: false, code: 'failed', detail: 'empty_text' });
+
+    expect(writeText).not.toHaveBeenCalled();
+    expect(captureSnapshot).not.toHaveBeenCalled();
+    expect(pasteVerified).not.toHaveBeenCalled();
   });
 });

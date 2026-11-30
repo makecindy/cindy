@@ -1,17 +1,36 @@
 import { app, type Rectangle } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import { access as fsAccess } from 'node:fs/promises';
 import path from 'node:path';
 
 import { createLogger } from '../logger.js';
+import {
+  executeGuardedClipboardPaste,
+  type GuardedClipboardPort,
+  type GuardedPasteResult,
+} from './guardedClipboardPaste.js';
 import { normalizeFocusedWindowFrame } from './overlayPlacement.js';
 
 const log = createLogger('voice-input-linux-insertion');
 
 const DEFAULT_START_TIMEOUT_MS = 4000;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 1200;
-const DEFAULT_INSERT_TIMEOUT_MS = 6000;
+const DEFAULT_PASTE_TIMEOUT_MS = 2500;
 const DEFAULT_RESTORE_TIMEOUT_MS = 1500;
 const SCRIPT_NAME = 'linux-x11-text-insertion.py';
+
+const FIXED_LINUX_PYTHON_PATHS = ['/usr/bin/python3', '/bin/python3'] as const;
+
+const ALLOWED_HELPER_ENV_EXACT = new Set([
+  'DISPLAY',
+  'XAUTHORITY',
+  'HOME',
+  'LANG',
+  'XDG_RUNTIME_DIR',
+  'XDG_SESSION_TYPE',
+  'WAYLAND_DISPLAY',
+]);
 
 export type LinuxX11PasteTarget = {
   processName: string;
@@ -19,34 +38,30 @@ export type LinuxX11PasteTarget = {
   pid?: number;
   /** X11 Window ID (XID) serialized as decimal string. */
   xid?: string;
-};
-
-export type LinuxX11A11ySnapshot = {
-  verified: boolean;
-  isPassword: boolean;
-  roleName?: string;
-  reason?: string;
+  /** X11 WM_CLASS strings (instance / class) for terminal paste shortcut detection. */
+  wmClass?: string[];
 };
 
 export type LinuxX11CapturedOverlayTarget = {
   target: LinuxX11PasteTarget;
-  a11y: LinuxX11A11ySnapshot;
   /** Physical screen coordinates returned by X11 (converted to DIP by caller). */
   frame: Rectangle | null;
 };
 
-export type LinuxX11InsertOutcome =
-  | 'inserted'
+export type LinuxX11PasteOutcome =
+  | 'command_issued'
   | 'target_changed'
-  | 'password_field'
-  | 'unverified_focus'
   | 'modifiers_held'
   | 'failed';
 
-export type LinuxX11InsertVerificationResult = {
+export type LinuxX11PasteShortcut = 'ctrl+v' | 'ctrl+shift+v';
+
+export type LinuxX11PasteVerificationResult = {
   ok: boolean;
-  outcome: LinuxX11InsertOutcome;
+  outcome: LinuxX11PasteOutcome;
   reason?: string;
+  commandIssued: boolean;
+  shortcut?: LinuxX11PasteShortcut;
   currentXid?: string;
   currentPid?: number;
   currentProcessName?: string;
@@ -61,7 +76,7 @@ export type LinuxX11FocusRestoreResult = {
 
 type HelperRequestPayload =
   | { id: number; command: 'capture-target'; withFocusedFrame: boolean }
-  | { id: number; command: 'insert-verified'; xid?: string; pid?: number; processName?: string; text: string }
+  | { id: number; command: 'paste-verified'; xid?: string; pid?: number; processName?: string }
   | { id: number; command: 'restore-focus'; xid?: string; pid?: number };
 
 type HelperRawResponse = {
@@ -70,16 +85,13 @@ type HelperRawResponse = {
   ok?: boolean;
   reason?: string;
   outcome?: string;
+  commandIssued?: boolean;
+  shortcut?: string;
   target?: {
     processName?: string;
     pid?: number;
     xid?: string;
-  };
-  a11y?: {
-    verified?: boolean;
-    isPassword?: boolean;
-    roleName?: string;
-    reason?: string;
+    wmClass?: unknown;
   };
   frame?: unknown;
   currentXid?: string;
@@ -106,6 +118,42 @@ export function resolveLinuxTextInsertionHelperPath(options?: {
   return path.join(options?.appPath ?? app.getAppPath(), 'native', 'voice-input', SCRIPT_NAME);
 }
 
+/**
+ * Resolve the system python3 binary from fixed absolute paths only.
+ * Never falls back to PATH lookup so an untrusted PATH entry cannot be executed.
+ */
+export async function resolveLinuxPythonBin(
+  accessImpl: (filePath: string, mode: number) => Promise<void> = fsAccess,
+): Promise<string> {
+  for (const candidate of FIXED_LINUX_PYTHON_PATHS) {
+    try {
+      await accessImpl(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch {
+      // try next fixed path
+    }
+  }
+  throw new Error('system python3 not found');
+}
+
+/**
+ * Build a minimal environment for the X11 helper subprocess.
+ * Only forwards display, locale, and session detection variables — never
+ * credentials, PATH, PYTHONPATH, LD_PRELOAD, or D-Bus addresses.
+ */
+export function buildLinuxX11HelperEnv(
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (typeof value !== 'string' || value.length === 0) continue;
+    if (ALLOWED_HELPER_ENV_EXACT.has(key) || key.startsWith('LC_')) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
 export function normalizeLinuxFocusedFrame(
   rawFrame: unknown,
   physicalToDip?: (rect: Rectangle) => Rectangle,
@@ -118,6 +166,15 @@ export function normalizeLinuxFocusedFrame(
   } catch {
     return physical;
   }
+}
+
+function normalizeWmClass(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items = raw
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return items.length > 0 ? items : undefined;
 }
 
 class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
@@ -142,13 +199,26 @@ class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
   async start(): Promise<void> {
     if (this.isAlive && !this.startPromise) return;
     if (this.startPromise) return this.startPromise;
-    this.startPromise = new Promise<void>((resolve, reject) => {
+    this.startPromise = this.startInternal();
+    return this.startPromise;
+  }
+
+  private async startInternal(): Promise<void> {
+    let pythonBin: string;
+    try {
+      pythonBin = await resolveLinuxPythonBin();
+    } catch (error) {
+      this.startPromise = null;
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+
+    return new Promise<void>((resolve, reject) => {
       let settled = false;
       let child: ChildProcessWithoutNullStreams;
       try {
-        child = spawn('/usr/bin/python3', ['-I', '-u', this.scriptPath()], {
+        child = spawn(pythonBin, ['-I', '-u', this.scriptPath()], {
           stdio: ['pipe', 'pipe', 'pipe'],
-          env: process.env,
+          env: buildLinuxX11HelperEnv(process.env),
         });
       } catch (error) {
         this.startPromise = null;
@@ -249,7 +319,6 @@ class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
         }
       });
     });
-    return this.startPromise;
   }
 
   async send(payload: HelperRequestPayload, timeoutMs: number): Promise<HelperRawResponse> {
@@ -317,11 +386,9 @@ class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
   }
 }
 
-const VALID_INSERT_OUTCOMES = new Set<LinuxX11InsertOutcome>([
-  'inserted',
+const VALID_PASTE_OUTCOMES = new Set<LinuxX11PasteOutcome>([
+  'command_issued',
   'target_changed',
-  'password_field',
-  'unverified_focus',
   'modifiers_held',
   'failed',
 ]);
@@ -360,6 +427,7 @@ export class LinuxTextInsertionClient {
     const xid = typeof response.target.xid === 'string' && response.target.xid.trim() && response.target.xid.trim() !== '0'
       ? response.target.xid.trim()
       : undefined;
+    const wmClass = normalizeWmClass(response.target.wmClass);
     if (!processName && !pid && !xid) return null;
     return {
       target: {
@@ -367,47 +435,42 @@ export class LinuxTextInsertionClient {
         bundleId: processName,
         pid,
         xid,
-      },
-      a11y: {
-        verified: response.a11y?.verified === true,
-        isPassword: response.a11y?.isPassword === true,
-        roleName: typeof response.a11y?.roleName === 'string' && response.a11y.roleName.trim()
-          ? response.a11y.roleName.trim()
-          : undefined,
-        reason: typeof response.a11y?.reason === 'string' && response.a11y.reason.trim()
-          ? response.a11y.reason.trim()
-          : undefined,
+        ...(wmClass ? { wmClass } : {}),
       },
       frame: normalizeLinuxFocusedFrame(response.frame, options?.physicalToDip),
     };
   }
 
-  async insertVerified(
+  async pasteVerified(
     target: LinuxX11PasteTarget | null | undefined,
-    text: string,
     options?: { timeoutMs?: number },
-  ): Promise<LinuxX11InsertVerificationResult> {
+  ): Promise<LinuxX11PasteVerificationResult> {
     const response = await this.sendWithRetry(
       {
         id: this.nextRequestId++,
-        command: 'insert-verified',
+        command: 'paste-verified',
         xid: target?.xid,
         pid: target?.pid,
         processName: target?.processName,
-        text,
       },
-      options?.timeoutMs ?? DEFAULT_INSERT_TIMEOUT_MS,
+      options?.timeoutMs ?? DEFAULT_PASTE_TIMEOUT_MS,
     );
     const rawOutcome = typeof response.outcome === 'string' ? response.outcome : '';
-    const outcome: LinuxX11InsertOutcome = VALID_INSERT_OUTCOMES.has(rawOutcome as LinuxX11InsertOutcome)
-      ? (rawOutcome as LinuxX11InsertOutcome)
+    const outcome: LinuxX11PasteOutcome = VALID_PASTE_OUTCOMES.has(rawOutcome as LinuxX11PasteOutcome)
+      ? (rawOutcome as LinuxX11PasteOutcome)
       : response.ok
-        ? 'inserted'
+        ? 'command_issued'
         : 'failed';
+    const shortcut: LinuxX11PasteShortcut | undefined =
+      response.shortcut === 'ctrl+v' || response.shortcut === 'ctrl+shift+v'
+        ? response.shortcut
+        : undefined;
     return {
-      ok: Boolean(response.ok) && outcome === 'inserted',
+      ok: Boolean(response.ok) && outcome === 'command_issued',
       outcome,
       reason: typeof response.reason === 'string' && response.reason ? response.reason : undefined,
+      commandIssued: response.commandIssued === true,
+      ...(shortcut ? { shortcut } : {}),
       currentXid: typeof response.currentXid === 'string' && response.currentXid ? response.currentXid : undefined,
       currentPid: typeof response.currentPid === 'number' && response.currentPid > 0 ? response.currentPid : undefined,
       currentProcessName: typeof response.currentProcessName === 'string' && response.currentProcessName
@@ -451,9 +514,9 @@ export class LinuxTextInsertionClient {
     try {
       return await this.transport.send(payload, timeoutMs);
     } catch (firstError) {
-      // Never replay insert-verified after an ambiguous failure: a lost ACK
-      // does not prove keystrokes were not injected.
-      if (payload.command === 'insert-verified') throw firstError;
+      // Never replay paste-verified after an ambiguous failure: a lost ACK
+      // does not prove XTest paste keys were not issued.
+      if (payload.command === 'paste-verified') throw firstError;
       if (this.transport.isAlive) throw firstError;
       const retryPayload = { ...payload, id: this.nextRequestId++ };
       return await this.transport.send(retryPayload, timeoutMs);
@@ -461,31 +524,34 @@ export class LinuxTextInsertionClient {
   }
 }
 
-export type LinuxX11InsertGuardResult =
-  | { ok: true; currentProcessName?: string }
-  | { ok: false; code: 'unavailable' | 'failed'; message: string; detail: string };
+export type LinuxX11ClipboardPort = GuardedClipboardPort;
+export type LinuxX11PasteGuardResult = GuardedPasteResult;
 
 /**
- * Execute zero-clipboard Linux X11 verified text insertion:
- * - Never reads or writes the system clipboard.
- * - Fails closed when target is missing, focus shifted, AT-SPI2 cannot verify
- *   the focused element, a password field is focused, or modifiers are held.
+ * Execute a guarded Linux X11 clipboard paste:
+ * - Fails closed before touching the clipboard when text or target XID/PID is missing.
+ * - Reuses the shared guarded clipboard paste critical section (snapshot -> write &
+ *   read-back verify -> helper XGrabServer focus/modifier check + XTest Ctrl+V /
+ *   Ctrl+Shift+V -> delayed restore on success or synchronous rollback on failure).
  */
-export async function executeLinuxX11GuardedInsertion(params: {
+export async function executeLinuxX11GuardedPaste<TSnapshot>(params: {
   text: string;
   target: LinuxX11PasteTarget | null;
-  client: Pick<LinuxTextInsertionClient, 'insertVerified'>;
-}): Promise<LinuxX11InsertGuardResult> {
-  const { text, target, client } = params;
-  if (!text) {
+  client: Pick<LinuxTextInsertionClient, 'pasteVerified'>;
+  clipboard: LinuxX11ClipboardPort;
+  captureSnapshot: () => TSnapshot | null;
+  restoreSnapshotSync: (snapshot: TSnapshot, expectedTemporaryText: string) => void;
+  scheduleSnapshotRestore: (snapshot: TSnapshot | null, expectedTemporaryText: string) => void;
+}): Promise<LinuxX11PasteGuardResult> {
+  if (!params.text) {
     return {
       ok: false,
       code: 'failed',
-      message: 'There is no text to insert.',
+      message: 'There is no text to paste.',
       detail: 'empty_text',
     };
   }
-  if (!target?.xid && !target?.pid) {
+  if (!params.target?.xid && !params.target?.pid) {
     return {
       ok: false,
       code: 'unavailable',
@@ -493,60 +559,16 @@ export async function executeLinuxX11GuardedInsertion(params: {
       detail: 'missing_target',
     };
   }
-
-  let result: LinuxX11InsertVerificationResult;
-  try {
-    result = await client.insertVerified(target, text);
-  } catch (error) {
-    return {
-      ok: false,
-      code: 'failed',
-      message: 'Could not insert text into the current app.',
-      detail: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  if (result.ok && result.outcome === 'inserted') {
-    return { ok: true, currentProcessName: result.currentProcessName };
-  }
-
-  switch (result.outcome) {
-    case 'password_field':
-      return {
-        ok: false,
-        code: 'unavailable',
-        message: 'Automatic input is disabled in password fields.',
-        detail: result.reason || 'password_field_focused',
-      };
-    case 'unverified_focus':
-      return {
-        ok: false,
-        code: 'unavailable',
-        message: 'Could not verify the focused input field via accessibility.',
-        detail: result.reason || 'atspi_unverified',
-      };
-    case 'target_changed':
-      return {
-        ok: false,
-        code: 'unavailable',
-        message: 'The target window changed before automatic input completed.',
-        detail: result.reason || 'target_changed',
-      };
-    case 'modifiers_held':
-      return {
-        ok: false,
-        code: 'unavailable',
-        message: 'Release held modifier keys before automatic input.',
-        detail: result.reason || 'physical_modifiers_held',
-      };
-    default:
-      return {
-        ok: false,
-        code: 'failed',
-        message: 'Could not insert text into the current app.',
-        detail: result.reason || 'linux_x11_insert_failed',
-      };
-  }
+  return executeGuardedClipboardPaste({
+    text: params.text,
+    target: params.target,
+    pasteVerified: (target) => params.client.pasteVerified(target),
+    clipboard: params.clipboard,
+    captureSnapshot: params.captureSnapshot,
+    restoreSnapshotSync: params.restoreSnapshotSync,
+    scheduleSnapshotRestore: params.scheduleSnapshotRestore,
+    defaultFailureDetail: 'linux_x11_paste_failed',
+  });
 }
 
 export const linuxTextInsertionClient = new LinuxTextInsertionClient();
