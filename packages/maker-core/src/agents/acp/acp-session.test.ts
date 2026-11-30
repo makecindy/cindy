@@ -3356,15 +3356,22 @@ describe('AcpSession turnChangeCapture', () => {
     });
     expect(noteOpaqueWrite).not.toHaveBeenCalled();
 
-    // Update delivers structured diffs (modify + create) — must record preimages and stay non-opaque.
+    // Some providers replace the preview with a plain-text result on completion.
     agent.update({
       sessionUpdate: 'tool_call_update',
       toolCallId: 'tc-diff',
-      status: 'completed',
+      status: 'in_progress',
       content: [
         { type: 'diff', path: 'src/app.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n' },
         { type: 'diff', path: 'src/new.ts', oldText: null, newText: 'export const x = 1;\n' },
       ],
+    });
+    expect(recordKnownFilePreimage).not.toHaveBeenCalled();
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-diff',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'Done' } }],
     });
     expect(recordKnownFilePreimage).toHaveBeenCalledWith({
       sessionId: 'biz-session-2',

@@ -751,6 +751,7 @@ export class AcpSession {
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
   private readonly inFlightCaptures = new Map<string, Promise<void>>();
+  private readonly pendingDiffsByTool = new Map<string, AcpStructuredDiff[]>();
   private readonly reliablePathsByTool = new Map<string, Set<string>>();
   private readonly capturedOpaqueTools = new Set<string>();
   private readonly pendingOpaqueTools = new Set<string>();
@@ -2225,6 +2226,7 @@ export class AcpSession {
 
   private resetTurnChangeCaptureState(): void {
     this.inFlightCaptures.clear();
+    this.pendingDiffsByTool.clear();
     this.reliablePathsByTool.clear();
     this.capturedOpaqueTools.clear();
     this.pendingOpaqueTools.clear();
@@ -2254,6 +2256,7 @@ export class AcpSession {
 
   private notePermissionRejected(toolCallId: string): void {
     if (this.reliablePathsByTool.has(toolCallId) || this.capturedOpaqueTools.has(toolCallId)) return;
+    this.pendingDiffsByTool.delete(toolCallId);
     this.rejectedTools.add(toolCallId);
     this.pendingOpaqueTools.delete(toolCallId);
   }
@@ -2369,7 +2372,7 @@ export class AcpSession {
       this.markToolOpaque(toolCall.toolCallId);
       return;
     }
-    const diffs = extractAcpStructuredDiffs(toolCall.content);
+    const diffs = this.captureDiffsForTool(toolCall);
     const isMutation = kind !== undefined && ACP_FILE_MUTATION_KINDS.has(kind);
     if (!isMutation && diffs.length === 0) return;
     // Permission pauses execution, so disk still holds the authoritative whole file.
@@ -2386,10 +2389,21 @@ export class AcpSession {
     }
   }
 
+  private captureDiffsForTool(toolCall: AcpToolCallFields): AcpStructuredDiff[] {
+    const diffs = extractAcpStructuredDiffs(toolCall.content);
+    return diffs.length ? diffs : this.pendingDiffsByTool.get(toolCall.toolCallId) ?? [];
+  }
+
   private captureFromToolCallUpdate(toolCall: AcpToolCallFields): void {
     if (!this.turn || !this.turnChangeCapture) return;
     if (this.rejectedTools.has(toolCall.toolCallId)) return;
-    const diffs = extractAcpStructuredDiffs(toolCall.content);
+    const diffs = this.captureDiffsForTool(toolCall);
+    if (toolCall.status === 'completed' || toolCall.status === 'failed') {
+      this.pendingDiffsByTool.delete(toolCall.toolCallId);
+    } else if (diffs.length) {
+      // A provider can replace the preview with a text-only completion message.
+      this.pendingDiffsByTool.set(toolCall.toolCallId, diffs);
+    }
     if (toolCall.status === 'completed') {
       const uniquePaths = new Map<string, AcpStructuredDiff | null>();
       for (const diff of diffs) {
