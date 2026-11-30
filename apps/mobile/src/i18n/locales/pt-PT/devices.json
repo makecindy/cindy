@@ -338,7 +338,7 @@
       "actionFailed": "A ação falhou",
       "renameFailed": "Não foi possível mudar o nome",
       "deleteTitle": "Eliminar sessão?",
-      "deleteMessage": "Esta ação elimina \"{{title}}\" e não pode ser anulada."
+      "deleteMessage": "Esta ação elimina «{{title}}» e não pode ser anulada."
     },
     "a11y": {
       "selectScope": "Selecionar o âmbito das sessões",
@@ -556,7 +556,7 @@
     },
     "revoked": {
       "title": "Acesso revogado",
-      "body": "\"{{deviceName}}\" revogou o acesso remoto deste dispositivo. Volte a autorizar este dispositivo nas definições de {{appName}} nesse computador e toque em \"Tentar acesso novamente\".",
+      "body": "«{{deviceName}}» revogou o acesso remoto deste dispositivo. Volte a autorizar este dispositivo nas definições de {{appName}} nesse computador e toque em «Tentar acesso novamente».",
       "retry": "Tentar aceder novamente"
     },
     "viewAllConversations": "Ver as {{count}} sessões",
@@ -838,7 +838,11 @@
     "offline": "Volte a ligar-se a {{deviceName}} para continuar. As suas edições foram mantidas.",
     "hostUpgrade": "Atualize o Cindy em {{deviceName}} e tente novamente, ou edite as definições deste amigo nesse dispositivo.",
     "readFailed": "Não foi possível confirmar o estado mais recente. Atualize antes de tentar novamente; a ação pode já ter sido concluída. As suas alterações foram mantidas.",
-    "deleteFailed": "O amigo não foi eliminado.",
+    "deleteFailed": "Não foi possível eliminar o amigo",
+    "deleteUnconfirmed": "Eliminação não confirmada",
+    "deleteSucceeded": "Companheiro eliminado",
+    "deleteReceiptMissing": "A confirmação da eliminação não chegou. O amigo pode já ter sido eliminado.",
+    "deleteCheckList": "Volte à lista e atualize-a. Verifique se o companheiro ainda aparece antes de tentar novamente.",
     "artifactsEmpty": "Ainda não há artefactos. Peça ao seu amigo para criar algo.",
     "openSourceTask": "Abrir sessão de origem",
     "modelFollowsDefault": "Seguir a cadeia de modelos predefinida",
@@ -871,7 +875,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Chamada de voz"
   },
   "companionImport": {
     "title": "Importar um amigo",
@@ -979,16 +984,22 @@
     "timeout": "«{{device}}» ainda não está pronto. Certifique-se de que o Cindy está aberto e online nesse computador e tente novamente.",
     "conflict": "{{name}} já foi transferido para «{{device}}».",
     "switchFailed": "Não é possível alterar o computador principal neste momento. Tente mais tarde.",
-    "skillTargetOutdated": "Uma Skill de {{name}} tem um corpo de texto superior a 64 KB que a versão antiga do Cindy em «{{device}}» não consegue receber. Atualize o Cindy nesse computador antes de mover o seu amigo. O amigo permanece no computador original",
-    "skillTargetOutdated_skill": "A versão antiga do Cindy em «{{device}}» não consegue receber a Skill «{{slug}}». O texto tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua no computador original. Atualize o Cindy no computador de destino e tente novamente.",
+    "skillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
+    "skillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
     "unknownDevice": "outro computador",
     "runsOn": "Em execução em «{{device}}»",
     "homeTitle": "Computador principal",
     "moveTo": "Mover para «{{device}}»",
     "moveTitle": "Executar {{name}} em «{{device}}»?",
     "moveDescription": "A partir de agora, {{name}} é executado em «{{device}}» e o histórico da conversa vai junto. Os diretórios de trabalho, as ligações e os ficheiros locais permanecem no computador onde estão.",
-    "olderTarget": "Cindy antigo",
-    "olderTargetNote": "«{{device}}» tem uma versão antiga do Cindy, por isso {{name}} funcionará aí como antes: o histórico da conversa continua sincronizado, mas as regras e automatizações do projeto não se aplicam aí.",
+    "projectMoveRefused": "«{{device}}» ainda não pode receber {{name}}. Escolha outro computador.",
+    "projectUnavailable": "Funcionalidades de projeto limitadas",
+    "projectUnavailableNote": "O histórico da conversa continua sincronizado. As regras e automatizações do projeto não se aplicam em «{{device}}».",
+    "olderTarget": "Versão anterior do Cindy",
+    "olderTargetNote": "O histórico da conversa continua sincronizado. As regras e automatizações do projeto ficam disponíveis quando atualizar o Cindy em «{{device}}».",
+    "targetOutdated": "«{{device}}» ainda não pode receber {{name}}. Atualize o Cindy nesse computador ou escolha outro.",
+    "desktopSkillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
+    "desktopSkillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
     "moveAction": "Mover para «{{device}}»",
     "moving": "A mover {{name}} para «{{device}}»…",
     "busyTitle": "{{name}} ainda está a responder",

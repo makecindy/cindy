@@ -49,17 +49,18 @@ export function PluginModelPickerPopover({
       undefined,
       request.allowRemote ? undefined : { agentDeviceId: null },
     );
-    if (resolved?.outcome !== 'routed' || resolved.route.agentKind === 'acp') {
+    if (resolved?.outcome !== 'routed') {
       setError(true);
       return;
     }
+    const isAcp = resolved.route.agentKind === 'acp';
     const next: PluginModelPickerRoute = {
       ...(resolved.route.agentDeviceId ? { agentDeviceId: resolved.route.agentDeviceId } : {}),
       providerId: resolved.route.providerId,
-      model: resolved.route.model,
+      model: isAcp ? (resolved.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : resolved.route.model,
       agentKind: resolved.route.agentKind,
       effort: resolved.route.effort ?? '',
-      fastMode: resolved.route.fastMode ?? false,
+      fastMode: isAcp ? false : (resolved.route.fastMode ?? false),
       modelGroup: selection.id,
     };
     update(next);
@@ -225,6 +226,7 @@ export function PluginModelPickerPopover({
         className="flex min-h-0 w-auto max-h-[var(--radix-popover-content-available-height)] flex-col overflow-hidden rounded-xl border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)] p-0"
       >
         <ModelRouteSelectorContent
+          purpose="one-shot"
           sshRemote={!request.allowRemote}
           preferenceStore={preferenceStore}
           agentDeviceId={isAcpRoute ? undefined : route?.agentDeviceId}
@@ -237,12 +239,12 @@ export function PluginModelPickerPopover({
           pluginEngines={pluginEngines}
           modelGroups={{
             config: localGroupsConfig,
-            active: !isAcpRoute && route?.modelGroup && localGroupsConfig.routes.some((r) => r.id === route.modelGroup)
+            active: route?.modelGroup && localGroupsConfig.routes.some((r) => r.id === route.modelGroup)
               ? { type: 'route', id: route.modelGroup }
               : null,
             onSelect: (selection) => { void pickPopoverGroup(selection); },
             onAttach: (selection) => {
-              if (!draft.current || draft.current.agentKind === 'acp') return;
+              if (!draft.current) return;
               const next: PluginModelPickerRoute = { ...draft.current, modelGroup: selection.id };
               update(next);
               void answer(next);
@@ -324,17 +326,18 @@ export function PluginModelPickerDialog({
     const resolved = deviceId
       ? await resolveDeviceModelGroup(deviceId, selection, undefined, location)
       : await resolveModelGroup(selection, undefined, location);
-    if (resolved?.outcome !== 'routed' || resolved.route.agentKind === 'acp') {
+    if (resolved?.outcome !== 'routed') {
       setError(true);
       return;
     }
+    const isAcp = resolved.route.agentKind === 'acp';
     setRoute({
       ...(resolved.route.agentDeviceId ? { agentDeviceId: resolved.route.agentDeviceId } : {}),
       providerId: resolved.route.providerId,
-      model: resolved.route.model,
+      model: isAcp ? (resolved.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : resolved.route.model,
       agentKind: resolved.route.agentKind,
       effort: resolved.route.effort ?? '',
-      fastMode: resolved.route.fastMode ?? false,
+      fastMode: isAcp ? false : (resolved.route.fastMode ?? false),
       modelGroup: selection.id,
     });
     setError(false);
@@ -375,6 +378,7 @@ export function PluginModelPickerDialog({
       content={
         <>
           <ModelRouteSelectorContent
+            purpose="one-shot"
             sshRemote={!request.allowRemote}
             preferenceStore={preferenceStore}
             deviceId={deviceId}
@@ -390,12 +394,12 @@ export function PluginModelPickerDialog({
             {...(dialogGroupsAvailable ? {
               modelGroups: {
                 config: dialogGroupsConfig,
-                active: !isAcpRoute && route?.modelGroup && dialogGroupsConfig.routes.some((r) => r.id === route.modelGroup)
+                active: route?.modelGroup && dialogGroupsConfig.routes.some((r) => r.id === route.modelGroup)
                   ? { type: 'route' as const, id: route.modelGroup }
                   : null,
                 onSelect: (selection: ModelGroupSelection) => { void pickDialogGroup(selection); },
                 onAttach: (selection: ModelGroupSelection) => {
-                  setRoute((current) => (current && current.agentKind !== 'acp' ? { ...current, modelGroup: selection.id } : current));
+                  setRoute((current) => (current ? { ...current, modelGroup: selection.id } : current));
                 },
               },
             } : {})}

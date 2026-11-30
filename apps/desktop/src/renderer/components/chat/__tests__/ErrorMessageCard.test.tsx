@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -94,6 +94,33 @@ describe('ErrorMessageCard', () => {
     expect(screen.queryByText(STREAM_RAW)).toBeNull();
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     expect(screen.getByText(STREAM_RAW)).toBeTruthy();
+  });
+
+  // Unit: after the user closes the banner, the dismissed tail failure keeps its retry entry
+  // (user report 2026-11-29: an overloaded provider left a history card with no way to retry).
+  // Before the fix the card ignored onRetry and always showed the NoRetry copy.
+  it.each([
+    ['overload', 'The plugin engine service is temporarily busy.', 'acp-overloaded', 'chat.errorBanner.overloadBusy'],
+    ['stream interrupt', STREAM_RAW, UPSTREAM_STREAM_INTERRUPTED_REASON, 'chat.errorBanner.streamInterrupted'],
+    ['network', 'fetch failed: ECONNRESET', undefined, 'chat.errorBanner.networkUnreachable'],
+    ['upstream 5xx', '550 status code (no body)', undefined, 'chat.errorBanner.upstreamStatusError'],
+  ])('offers retry on a dismissed %s tail failure', async (_kind, message, reason, copy) => {
+    let finish!: () => void;
+    const onRetry = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(createElement(ErrorMessageCard, { message, reason, onRetry }));
+    expect(screen.getByText(copy)).toBeTruthy();
+    const button = screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(onRetry).toHaveBeenCalledOnce();
+    await act(async () => finish());
+  });
+
+  it('does not add retry to failures whose recovery is not a retry', () => {
+    const onRetry = vi.fn(async () => undefined);
+    render(createElement(ErrorMessageCard, { message: 'OpenAI API error (400): invalid_prompt', onRetry }));
+    expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
   });
 
   it('localizes tool-loop terminal errors without exposing the internal category', () => {

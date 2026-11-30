@@ -25,7 +25,9 @@ export interface SchedulerScriptRuntime {
   findTrustedXdGhostForScript: typeof import('../cindy-brain/index.js').findTrustedXdGhostForScript;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
-  tryGetOrcaCollabService: typeof import('../maker-ipc/register.js').tryGetOrcaCollabService;
+  tryGetOrcaCollabService: () => Pick<NonNullable<ReturnType<typeof import('../maker-ipc/register.js').tryGetOrcaCollabService>>, 'sendToSession'> | null;
+  /** Host can omit the Desktop collaboration service without advertising dispatch. */
+  sessionDispatchAvailable?: () => boolean;
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   settings?: {
@@ -313,7 +315,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           methods: SCRIPT_METHOD_CATALOG.map((entry) => ({
             ...entry,
             available: entry.capability === null || (granted.has(entry.capability)
-              && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)),
+              && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
+              && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)),
           })),
         };
       case 'settings.list_provider_share_members':
@@ -490,6 +493,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       }
       case 'sessions.dispatch': {
         requireCapability(granted, 'sessions.dispatch');
+        if (this.runtime.sessionDispatchAvailable?.() === false)
+          fail('UNSUPPORTED_CAPABILITY', 'Session dispatch is unavailable on this device');
         rejectHostOwnedParams(params, [
           'agent_kind',
           'dispatcher_session_id',

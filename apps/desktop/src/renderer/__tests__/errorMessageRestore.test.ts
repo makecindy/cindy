@@ -97,8 +97,13 @@ describe('mapServerMessages — persisted terminal error rows', () => {
     );
   });
 
-  it('maps an event-loop crash to the generic terminal failure copy', () => {
-    expect(ERROR_REASON_I18N_KEYS.session_event_loop_crashed).toBe('logic.errors.turnFailed');
+  it('maps an event-loop crash to the unfinished-turn copy, not the model-failure copy', () => {
+    expect(ERROR_REASON_I18N_KEYS.session_event_loop_crashed).toBe('logic.errors.sessionInterrupted');
+    expect(ERROR_REASON_I18N_KEYS.session_event_loop_crashed).not.toBe('logic.errors.turnFailed');
+  });
+
+  it('maps a session closed mid-turn to its own copy', () => {
+    expect(ERROR_REASON_I18N_KEYS.session_closed_mid_turn).toBe('logic.errors.sessionClosedMidTurn');
   });
 
   it('restores a Pi output limit for localized history rendering', () => {

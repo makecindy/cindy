@@ -4,11 +4,15 @@
  * 在这里改、保存到那台电脑，不跳到伙伴的设置页。伙伴的设置页里只留一行说明和入口。
  * 存下的形状与伙伴自己的设置相同(botModelChainPatch)。
  */
-import { useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
-import { capabilitiesFollowingDefault, capabilitiesWithModelChain } from '@/features/bots/botModelChainPatch';
+import {
+  capabilitiesFollowingDefault,
+  capabilitiesWithModelChain,
+  createBuddyModelSaveQueue,
+} from '@/features/bots/botModelChainPatch';
 import {
   isBotGlobalModelChainCustomized,
   resetBotGlobalModelChain,
@@ -50,6 +54,27 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));
+  const latestRef = useRef({ roster, defaultChain, failed });
+  latestRef.current = { roster, defaultChain, failed };
+  const saveQueueRef = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
+  useEffect(() => {
+    const queue = createBuddyModelSaveQueue({
+      async save(id, chain) {
+        const bot = latestRef.current.roster.find((item) => item.id === id);
+        if (!bot) return;
+        const next = chain
+          ? capabilitiesWithModelChain(bot.capabilities, chain)
+          : capabilitiesFollowingDefault(bot.capabilities, latestRef.current.defaultChain);
+        if (next) await localBotSettingsTarget.profile.update(bot.id, { capabilities: next });
+      },
+      onError: () => latestRef.current.failed(),
+    });
+    saveQueueRef.current = queue;
+    return () => {
+      queue.dispose();
+      if (saveQueueRef.current === queue) saveQueueRef.current = null;
+    };
+  }, []);
 
   return (
     <div id={modelGroupsSettings.buddies.targetId}>
@@ -59,12 +84,7 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
           onDefaultChange={(chain) => { void setBotGlobalModelChain(chain).catch(failed); }}
           {...(defaultCustomized ? { onDefaultRestore: () => { void resetBotGlobalModelChain().catch(failed); } } : {})}
           buddies={roster.map((bot) => ({ id: bot.id, name: bot.name, avatar: bot, capabilities: bot.capabilities }))}
-          onSetBuddy={(id, chain) => {
-            const bot = roster.find((item) => item.id === id);
-            if (!bot) return;
-            const next = chain ? capabilitiesWithModelChain(bot.capabilities, chain) : capabilitiesFollowingDefault(bot.capabilities, defaultChain);
-            if (next) void localBotSettingsTarget.profile.update(bot.id, { capabilities: next }).catch(failed);
-          }}
+          onSetBuddy={(id, chain) => saveQueueRef.current?.enqueue(id, chain)}
           hiddenVendors={hiddenVendors}
           onNavigateToProviders={() => navigate('/settings?tab=providers')}
         />

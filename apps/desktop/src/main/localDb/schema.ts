@@ -118,6 +118,7 @@ const SESSION_SOURCES = [
   'side-chat',
   'shared',
   'plugin',
+  'plugin-page',
   'bot',
   'cindy-make',
   'cindy-make-merge',
@@ -142,6 +143,7 @@ export const sessions = sqliteTable(
     model: text('model').notNull().default('claude-sonnet-4-6'),
     /** Owner's selection while an automation temporarily uses another runtime. */
     scheduledModelBaseline: text('scheduled_model_baseline'),
+    pendingModelChoice: text('pending_model_choice'),
     effort: text('effort', {
       enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     })
@@ -2029,6 +2031,7 @@ export const dailyModelUsage = sqliteTable(
       .notNull()
       .default('USD'),
     costIsApproximate: integer('cost_is_approximate', { mode: 'boolean' }).notNull().default(false),
+    acpMissingPrice: integer('acp_missing_price', { mode: 'boolean' }),
     inputTokens: integer('input_tokens').notNull().default(0),
     outputTokens: integer('output_tokens').notNull().default(0),
     cacheReadTokens: integer('cache_read_tokens').notNull().default(0),
@@ -2602,7 +2605,7 @@ export const pluginTaskRequests = sqliteTable('plugin_task_requests', {
   pluginId: text('plugin_id').notNull(),
   // imPermission: a looser IM-project permission the user allowed in Cindy (TypeScript-only enum).
   // followUp: a task a plugin run's turn opened, whose word back becomes a follow-up run (targetId = that task).
-  operation: text('operation', { enum: ['create', 'send', 'target', 'imPermission', 'followUp'] }).notNull(),
+  operation: text('operation', { enum: ['create', 'createPage', 'send', 'target', 'imPermission', 'followUp'] }).notNull(),
   targetId: text('target_id').notNull(),
   requestKey: text('request_key').notNull(),
   fingerprint: text('fingerprint').notNull(),

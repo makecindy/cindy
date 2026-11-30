@@ -12,12 +12,13 @@ import type { PeerRule } from './socketPorts.js';
 import { DRAIN_LOW_WATER_BYTES, type PathPreference, type RelayRoute, type UdpRebindReason } from './types.js';
 import type { SessionConfig, SessionHandle } from './session/peer.js';
 import { WorkerSessions } from './session/workerSessions.js';
+import { createAgentNetRtcHost } from './webrtcBridge.js';
 
 export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
   'send' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
     /** Session requests to a relayed peer timed out (AgentNetWorkerSocket.relayStalled). */
-    relayStalled?(): void;
+    relayStalled?(deviceId?: string): void;
     on(event: string, listener: (...args: any[]) => void): void;
     once(event: string, listener: (...args: any[]) => void): void;
     removeListener(event: string, listener: (...args: any[]) => void): void;
@@ -115,8 +116,10 @@ interface PeerStatus {
   directRttMs?: number | null;
   relayRttMs?: number | null;
   pathPreference?: PathPreference;
-  /** How the peer's datagrams reach the relay, as it said on the control stream (pathRouter.ts `relayVia`). */
-  peerRelayVia?: 'udp' | 'websocket' | null;
+  /** How the peer's datagrams reach the relay, as it said on the control stream (pathRouter.ts `relayVia`), or `'webrtc'` for TURN. */
+  peerRelayVia?: 'udp' | 'websocket' | 'webrtc' | null;
+  directTransport?: 'udp' | 'webrtc';
+  usesSharedRelay?: boolean;
   dialing: boolean;
 }
 
@@ -133,6 +136,7 @@ function peerRoutesChanged(previous: ReadonlyMap<string, PeerStatus>, next: Read
     if ((status.directRttMs != null) !== (prev?.directRttMs != null)) return true;
     if ((status.relayRttMs != null) !== (prev?.relayRttMs != null)) return true;
     if ((status.peerRelayVia ?? null) !== (prev?.peerRelayVia ?? null)) return true;
+    if ((status.directTransport ?? null) !== (prev?.directTransport ?? null)) return true;
   }
   for (const [id, status] of previous) if (!next.has(id) && peerRoute(status)) return true;
   return false;
@@ -171,6 +175,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   /** Sessions run in the worker beside the core; this side gets decoded messages (session/workerSessions.ts). */
   private readonly sessions = new WorkerSessions((message) => { if (!this.closed) this.worker.postMessage(message); },
     (deviceId, session) => this.emit('session', deviceId, session));
+  private rtcHost: ReturnType<typeof createAgentNetRtcHost> | null = null;
   private constructor(private readonly options: AgentNetWorkerSocketOptions, private client: AgentNetClient) { super(); }
   static async open(options: AgentNetWorkerSocketOptions & { workerFile: string | URL }): Promise<AgentNetWorkerSocket> {
     options.assertCurrent?.();
@@ -193,7 +198,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     });
     const { onDirectory: _directory, onDelegationRequests: _requests, onDelegations: _grants, onPathChanged: _path, onRelayReplaced, tap: _tap, client: _client, workerFile: _file, assertCurrent: _guard,
       log: _log, onLog: _onLog, uplinkKeepalive: _keepalive, uplinkMaxQueueDelayMs: _queueDelay, networkChangeProbeMs: _probe, pathMoveLogIntervalMs: _moveLog,
-      relayStuckMs: _stuck, onRelayClosed: _relayClosed, onUdpRebound: _udpRebound, observeUdpTraffic, native, ...portable } = options;
+      relayStuckMs: _stuck, onRelayClosed: _relayClosed, onUdpRebound: _udpRebound, observeUdpTraffic, native, webrtcRuntime, webrtcRole, ...portable } = options;
+    if (webrtcRuntime) {
+      socket.rtcHost = createAgentNetRtcHost(webrtcRuntime, (event) => {
+        if (!socket.closed) socket.worker.postMessage({ type: 'rtc-event', event });
+      });
+    }
     if (observeUdpTraffic) {
       // Only two integers cross the thread boundary. Sampling doesn't copy packets or post per-datagram messages.
       const bytes = new BigUint64Array(new SharedArrayBuffer(2 * BigUint64Array.BYTES_PER_ELEMENT));
@@ -205,6 +215,8 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     // engine it runs on (`engine`).
     socket.worker.postMessage({ type: 'init', options: portable, client: workerClient(options.client), tap: !!options.tap,
       reportRelayReplacements: !!onRelayReplaced,
+      webrtcEnabled: Boolean(webrtcRuntime),
+      ...(webrtcRole ? { webrtcRole } : {}),
       nativeBinding: typeof native?.binding === 'string' ? native.binding : undefined });
     try { await ready; socket.watchRelayRestart(); setImmediate(() => { if (!socket.closed) socket.emit('open'); }); return socket; }
     catch (error) { socket.dispose(1006); throw error; }
@@ -232,12 +244,14 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     this.worker.postMessage({ type: 'set-stun-servers', servers: [...servers] });
   }
   /** Session requests to a relayed peer timed out: let the transport judge whether relay UDP carries data (relayUdp.ts). */
-  relayStalled(): void {
+  relayStalled(deviceId?: string): void {
     if (this.closed) return;
+    // Only implicate the shared Agent-Net relay when this side is actually sending to `deviceId` over it.
+    if (deviceId && this.status.get(deviceId)?.usesSharedRelay === false) return;
     if (this.relayVia === 'websocket') {
       for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a relayed request timeout');
     }
-    this.worker.postMessage({ type: 'relay-stalled' });
+    this.worker.postMessage({ type: 'relay-stalled', ...(deviceId ? { deviceId } : {}) });
   }
   private readonly probing = new WeakSet<WebSocket>();
   /** Relay connections open now. The socket stays open without one (direct peers keep working); `relay` reports the change. */
@@ -414,8 +428,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     directRttMs?: number | null;
     relayRttMs?: number | null;
     pathPreference?: PathPreference;
-    /** The peer's own leg to the relay, once it said (older peers never do). */
-    peerRelayVia?: 'udp' | 'websocket';
+    /** The peer's own leg to the relay, once it said (older peers never do), or `'webrtc'` for TURN. */
+    peerRelayVia?: 'udp' | 'websocket' | 'webrtc';
+    directTransport?: 'udp' | 'webrtc';
   }> {
     if (this.closed || this.closeTimer) return [];
     const routes = [];
@@ -431,6 +446,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           ...(status.relayRttMs !== undefined ? { relayRttMs: status.relayRttMs } : {}),
           ...(status.pathPreference !== undefined ? { pathPreference: status.pathPreference } : {}),
           ...(status.peerRelayVia ? { peerRelayVia: status.peerRelayVia } : {}),
+          ...(status.directTransport ? { directTransport: status.directTransport } : {}),
         });
       }
     }
@@ -456,8 +472,20 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   }
   private receive(message: any): void {
     // 已经报告关闭、还在等 worker 发完关闭包（见 terminate）：它关完就结束线程。
-    if (this.closed) { if (message?.type === 'closed') void this.worker.terminate(); return; }
+    if (this.closed) {
+      if (message?.type === 'rtc-command' && (message.command?.action === 'send' || message.command?.action === 'close')) {
+        void this.rtcHost?.command(message.command);
+        return;
+      }
+      if (message?.type === 'closed') {
+        this.rtcHost?.dispose();
+        this.rtcHost = null;
+        void this.worker.terminate();
+      }
+      return;
+    }
     if (this.sessions.receive(message)) return;
+    if (message.type === 'rtc-command') { void this.rtcHost?.command(message.command); return; }
     if (message.type === 'http-request') { void this.controlRequest(message); return; }
     if (message.type === 'http-cancel') { this.http.get(message.id)?.abort(); return; }
     if (message.type === 'ack') { this.queued = Math.max(0, this.queued - message.bytes); this.drained(); return; }
@@ -677,8 +705,17 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     for (const request of this.renewals.values()) { clearTimeout(request.timer); request.reject(new Error('AGENT_NET_SOCKET_CLOSED')); }
     this.renewals.clear(); this.status.clear(); this.delegations = []; this.queued = 0; this.remoteQueued = 0;
     this.sessions.closeAll('DEVICE_OFFLINE');
-    if (drainWorker) setTimeout(() => void this.worker.terminate(), TERMINATE_DRAIN_MS).unref();
-    else void this.worker.terminate();
+    if (drainWorker) {
+      setTimeout(() => {
+        this.rtcHost?.dispose();
+        this.rtcHost = null;
+        void this.worker.terminate();
+      }, TERMINATE_DRAIN_MS).unref();
+    } else {
+      this.rtcHost?.dispose();
+      this.rtcHost = null;
+      void this.worker.terminate();
+    }
     setImmediate(() => this.emit('close', code, ''));
   }
   close(code = 1000) { if (!this.closed && !this.closeTimer) { this.worker.postMessage({ type: 'close', code }); this.closeTimer = setTimeout(() => this.dispose(code), 2000); this.closeTimer.unref(); } }

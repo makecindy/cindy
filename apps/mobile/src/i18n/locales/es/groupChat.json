@@ -38,6 +38,7 @@
     "running": "Un amigo está trabajando."
   },
   "create": {
+    "cloudBuddyReplyLimit": "Los amigos que se ejecutan en un ordenador en la nube pueden unirse al grupo, pero aún no pueden responder en el chat.",
     "title": "Nuevo chat grupal",
     "nameLabel": "Nombre del grupo",
     "namePlaceholder": "p. ej., Viaje de fin de semana",
@@ -288,7 +289,7 @@
     "replyMode": "Cuando no se @menciona a nadie",
     "replyModeAll": "Cualquiera puede responder",
     "replyModeMentioned": "Solo responden los @mencionados",
-    "replyModeNote": "Los amigos que no tienen nada que añadir se quedan callados. Cada ronda ejecuta hasta 3 pases y 10 mensajes, luego espera a que hagas clic en \"Continuar discusión\".",
+    "replyModeNote": "Los amigos que no tienen nada que añadir se quedan callados. Cada ronda ejecuta hasta 3 pases y 10 mensajes, luego espera a que hagas clic en “Continuar discusión”.",
     "replyModeNoteQueue": "Los amigos responden uno a la vez; los primeros cinco continúan solos. Citar a un amigo o responder en su hilo también lo llama.",
     "replyModeSaveFailed": "No se pudo guardar la configuración de respuesta. Inténtalo de nuevo.",
     "delete": "Eliminar chat grupal",
@@ -378,6 +379,7 @@
     "failedStep": "El paso {{step}} no finalizó"
   },
   "server": {
+    "cloudReadOnly": "Este ordenador aún no puede responder en chats de grupo. Puedes ver y gestionar este grupo.",
     "attachmentTooLarge": "Los archivos adjuntos del grupo no pueden superar los {{size}} MB. Elige un archivo más pequeño.",
     "offline": "No se puede conectar al chat grupal. Inténtalo de nuevo.",
     "loadFailed": "No se puede cargar este chat grupal en este momento. Inténtalo de nuevo.",
@@ -490,7 +492,9 @@
       "file": "Archivo",
       "share": "Respuesta compartida",
       "card": "Tarjeta"
-    }
+    },
+    "selectText": "Seleccionar texto",
+    "repliedToTopic": "Respondió al tema"
   },
   "mask": {
     "toolAccess": "Acceso a herramientas",
@@ -720,5 +724,18 @@
     "add": "Agregar reacción",
     "count": "{{emoji}} · {{count}} reacciones",
     "failed": "No se pudo actualizar la reacción. Vuelve a intentarlo."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} reacciones más",
+    "morePicker": "Más reacciones",
+    "pickerTitle": "Añadir reacción",
+    "detailsTitle": "Reacciones",
+    "addMine": "Reaccionar con {{emoji}}",
+    "removeMine": "Quitar {{emoji}}",
+    "loadReactorsFailed": "No se pudo cargar quién reaccionó",
+    "unknownMember": "Miembro",
+    "you": "Tú",
+    "formerMember": "Exmiembro"
   }
 }

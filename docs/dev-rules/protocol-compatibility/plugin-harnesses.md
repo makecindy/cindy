@@ -74,9 +74,10 @@ renderer `scheduleFormLogic.test.ts`「plugin engine selection」。
 Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[跨电脑 Worker](orca-remote-worker.md)能力协商；SSH Lead 仍不支持插件引擎 Worker（`INVALID_PARAMS`）；2026-11-25 起接受 `worktree`（旧版拒绝）。`maker:worker:list` 与团队快照里这种 Worker 的 `session.agentKind = acp`，并追加可选
 `session.providerId`；`list_workers` / `get_workspace_info` 的 agent 字段同样可为 `acp`。共享解析器 `parseOrcaTeamWorkers` 给手机追加可选
 `pluginEngineProviderId`，`agentKind` 仍是旧端可用的占位值；已发布的手机把它显示为 Claude Code，查看与派活不受影响，新版手机按 `pluginEngineProviderId` 解析真实插件引擎名与模型名。2026-11-27 起（#13001 / #13331）插件引擎任务当 Lead 在新版电脑端与手机端均已放开（同时补齐 ACP `elicitation/create` 问题卡、plan 更新、分叉／回退与手动压缩），旧版被控端仍以 `[PLUGIN_ENGINE_CANNOT_LEAD]` 拒绝并由手机端给出场景化提示；`set_worker_runtime` 对插件引擎 Worker 仍返回 UNSUPPORTED_CAPABILITY，远端 Worker
-主动回报通道（`orcaRemoteWorkerBridge`）仍拒绝插件引擎 Worker，跨电脑 Worker 继续使用现有的完成后自动回报。maker-core 内部新增 `StartSessionOptions.pluginEngineBriefing` /
+主动回报使用 `orcaRemoteWorkerBridge`。Lead 核对调用设备与当前成员绑定，执行设备从活跃的来源绑定恢复本机 ACP Worker 的调用者证明。完成后也沿用自动回报。maker-core 内部新增 `StartSessionOptions.pluginEngineBriefing` /
 `pluginEngineTrustedCaller`（只 acp 引擎读取，不跨端）。回归见 `orcaWorkerCreationService.test.ts`「plugin engine Worker」、maker-core
 `acp-session.test.ts`（briefing / trusted caller / elicitation）、renderer `CreateWorkerPopover.test.tsx` 与 maker-shared `orcaTeam.test.ts`。
+旧桌面 Lead 遇到 ACP Worker 主动回报时沿旧准入拒绝，Worker 完成后走既有自动回报，仍按派活身份去重。
 
 ## 免装远程调用与跨账号分享插件引擎（2026-11-21）
 
@@ -465,3 +466,26 @@ Cindy 自己的系统提示词仍不交给插件引擎；「个性化 → 自定
 2. **整个代理重建**：原代理的设置缓存不会随之恢复，待交付的说明会丢失。与 `main` 一致。
 3. **团队已撤销**：即使代理把旧说明和撤销字段一起重放，旧说明也不会再进入提示。
    这是本次改进；`main` 在这种情况下仍会注入旧说明。
+
+## ACP 每轮用量参考价
+
+ACP 连接可以在模型选择项（含分组中的具体选项）的 `_meta.cindy.referencePrice` 声明该项
+`value` 对应模型的参考价。币种 `currency` 支持 `USD`、`CNY`。可选字段
+`inputPerMtok`、`outputPerMtok`、`cacheReadPerMtok`、`cacheWritePerMtok` 分别为每百万
+非缓存输入、输出、缓存读、缓存写 token 的币种金额。零表示已知免费，省略表示未知。
+会话发送 `session/prompt` 时从该连接当前模型的唯一匹配项取价。该轮实际用到的分项都有
+有效报价时，持有任务账本的电脑记录参考估值。相同模型名的其他连接或 API 报价不参与。
+账号验证后在同一回合续跑时，每次原生请求分别冻结报价。终态事件保留汇总 token；若两次回报的模型或报价不同，另附可选的 `usageParts`，账本按各自模型、币种和用量入账。旧引擎继续上报 token，缺价的回合保留用量。旧客户端忽略额外元数据。
+
+每日小组件快照沿用版本 1 和原有三个金额槽、实际支出 `paid`。新增可选 `acpEstimate`
+（当前币种的已知 ACP 估值之和，含零）和 `acpMissingPrice`（有用量未计入估值）。
+旧读取方可以忽略两项，新读取方收到只有 ACP token 的旧快照时显示暂无估值。自建中转透明传递快照。
+
+## ACP 逐请求生成速度上报（2026-11-30）
+
+插件引擎无需新增扩展即可通过 `agent_message_chunk`、`agent_thought_chunk`、`tool_call` / `tool_call_update` 与回合末 `PromptResponse.usage` 获得实时生成速度与轮次结束后的消息级速度曲线（口径见 [live-generation-speed.md](live-generation-speed.md)）。
+
+能观察到每次内部模型请求完成的入口（例如官方 Antigravity 插件），可在 `session/update` 的 `usage_update` 中附带可选扩展 `_meta.cindy.requestUsage = { outputTokens, thoughtTokens?, durationMs? }`（其中 `outputTokens` 为该次模型请求的正整数输出 token，含思考；`thoughtTokens`、`durationMs` 可选；也可在省略 `used`/`size` 时单独发送）。该字段仅供实时测速与速度曲线打点，不参与计费、额度或上下文窗口统计；计费与用量账本仍只以 `PromptResponse.usage` 结算。
+
+- **旧 Host 兼容**：旧版 Host 的 `usage_update` 处理只读取 `used`/`size`/`cost`，忽略 `_meta`，缺 `used`/`size` 时直接返回且不改变后台活跃态，无任何副作用。
+- **旧插件 / 无扩展引擎兼容**：不上报 `_meta.cindy.requestUsage` 时，新 Host 按标准 ACP 流式增量与 `PromptResponse.usage` 测速，含未流式工具步骤的混合回合对 `durationMs` fail-closed，不虚高速度。自建中转透明透传既有 `status.data.tokenSpeed` 与 `turnUsageDetails`。

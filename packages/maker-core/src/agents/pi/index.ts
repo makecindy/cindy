@@ -4574,6 +4574,7 @@ export class PiAgent extends BaseAgent {
         model: mutableModel,
         userIntent: currentAutoReviewIntent,
         precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
+        ...(subagentCall ? { subagentCall: true as const } : {}),
         ...((agentContext) => agentContext ? { agentContext } : {})(autoReviewAgentText.snapshot(undefined, !subagentCall)),
         ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
         action,
@@ -4627,6 +4628,167 @@ export class PiAgent extends BaseAgent {
       'runId' | 'taskId' | 'state' | 'startedAt' | 'updatedAt' | 'title' | 'description'>;
     const piSubagentStatuses = new Map<string, PiSubagentStatusSummary>();
     const piSubagentFingerprints = new Map<string, string>();
+    const piDetachedSubagentReceiptIds = new Set<string>();
+    const piDetachedSubagentIncompleteRunIds = new Set<string>();
+    const piDetachedSubagentTotals = new Map<
+      string,
+      { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }
+    >();
+    const piDetachedSubagentFallbackSeq = new Map<string, number>();
+    const emitDetachedPiSubagentUsage = (status: PiSubagentRunStatus): void => {
+      // Sync subagent runs (`interactiveOwner === 'extension'`) stream their
+      // usageSegments through tool_execution_update → applyDelegatedUsage.
+      // Only detached/async runs (`interactiveOwner !== 'extension'`) bypass the
+      // extension's onUpdate channel and must settle their receipts here.
+      if (status.interactiveOwner === 'extension') return;
+      const runId = status.runId;
+      const taskId = status.taskId;
+      if (!runId || !taskId) return;
+      const segments = status.usageSegments?.length
+        ? status.usageSegments
+        : status.tasks.flatMap((task) => task.usageSegments ?? []);
+      const cumulative = status.usage
+        ? {
+            input: Number(status.usage.input ?? 0) || 0,
+            output: Number(status.usage.output ?? 0) || 0,
+            cacheRead: Number(status.usage.cacheRead ?? 0) || 0,
+            cacheWrite: Number(status.usage.cacheWrite ?? 0) || 0,
+            cost: Number(status.usage.cost ?? 0) || 0,
+          }
+        : undefined;
+      const segmentTotals = segments.length > 0
+        ? segments.reduce(
+            (sum, seg) => ({
+              input: sum.input + seg.input,
+              output: sum.output + seg.output,
+              cacheRead: sum.cacheRead + seg.cacheRead,
+              cacheWrite: sum.cacheWrite + seg.cacheWrite,
+              cost: sum.cost + seg.cost,
+            }),
+            { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+          )
+        : undefined;
+      const segmentsMatchCumulative =
+        cumulative === undefined ||
+        (segmentTotals !== undefined &&
+          segmentTotals.input === cumulative.input &&
+          segmentTotals.output === cumulative.output &&
+          segmentTotals.cacheRead === cumulative.cacheRead &&
+          segmentTotals.cacheWrite === cumulative.cacheWrite &&
+          Math.abs(segmentTotals.cost - cumulative.cost) < 1e-9);
+
+      const recordedAt = Date.now();
+      const newReceipts: Array<{
+        id: string;
+        model?: string;
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheCreateTokens: number;
+        costUsd?: number;
+        unpriced?: true;
+        recordedAt: number;
+      }> = [];
+
+      if (
+        segments.length > 0 &&
+        segmentsMatchCumulative &&
+        !piDetachedSubagentIncompleteRunIds.has(runId)
+      ) {
+        for (const seg of segments) {
+          const identity = `${runId}:${seg.id}`;
+          if (piDetachedSubagentReceiptIds.has(identity)) continue;
+          piDetachedSubagentReceiptIds.add(identity);
+          const previous = piDetachedSubagentTotals.get(runId);
+          piDetachedSubagentTotals.set(runId, {
+            input: (previous?.input ?? 0) + seg.input,
+            output: (previous?.output ?? 0) + seg.output,
+            cacheRead: (previous?.cacheRead ?? 0) + seg.cacheRead,
+            cacheWrite: (previous?.cacheWrite ?? 0) + seg.cacheWrite,
+            cost: (previous?.cost ?? 0) + seg.cost,
+          });
+          ctx.requestUsageTracker.ingest({
+            model: seg.model,
+            inputTokens: seg.input,
+            outputTokens: seg.output,
+            cacheReadTokens: seg.cacheRead,
+            cacheCreateTokens: seg.cacheWrite,
+          });
+          newReceipts.push({
+            id: `pi-child:${taskId}:${seg.id}`,
+            ...(seg.model ? { model: seg.model } : {}),
+            inputTokens: seg.input,
+            outputTokens: seg.output,
+            cacheReadTokens: seg.cacheRead,
+            cacheCreateTokens: seg.cacheWrite,
+            ...(seg.cost > 0 ? { costUsd: seg.cost } : {}),
+            recordedAt,
+          });
+        }
+      } else {
+        if (segments.length > 0 && !segmentsMatchCumulative) {
+          piDetachedSubagentIncompleteRunIds.add(runId);
+        }
+        if (cumulative) {
+          const previous = piDetachedSubagentTotals.get(runId);
+          const delta = {
+            input: Math.max(0, cumulative.input - (previous?.input ?? 0)),
+            output: Math.max(0, cumulative.output - (previous?.output ?? 0)),
+            cacheRead: Math.max(0, cumulative.cacheRead - (previous?.cacheRead ?? 0)),
+            cacheWrite: Math.max(0, cumulative.cacheWrite - (previous?.cacheWrite ?? 0)),
+            cost: Math.max(0, cumulative.cost - (previous?.cost ?? 0)),
+          };
+          if (delta.input || delta.output || delta.cacheRead || delta.cacheWrite || delta.cost) {
+            piDetachedSubagentIncompleteRunIds.add(runId);
+            piDetachedSubagentTotals.set(runId, {
+              input: (previous?.input ?? 0) + delta.input,
+              output: (previous?.output ?? 0) + delta.output,
+              cacheRead: (previous?.cacheRead ?? 0) + delta.cacheRead,
+              cacheWrite: (previous?.cacheWrite ?? 0) + delta.cacheWrite,
+              cost: (previous?.cost ?? 0) + delta.cost,
+            });
+            ctx.requestUsageTracker.ingest({
+              inputTokens: delta.input,
+              outputTokens: delta.output,
+              cacheReadTokens: delta.cacheRead,
+              cacheCreateTokens: delta.cacheWrite,
+            });
+            const seq = (piDetachedSubagentFallbackSeq.get(runId) ?? 0) + 1;
+            piDetachedSubagentFallbackSeq.set(runId, seq);
+            newReceipts.push({
+              id: `pi-unattributed:${runId}:${seq}`,
+              model: 'unknown',
+              unpriced: true,
+              inputTokens: delta.input,
+              outputTokens: delta.output,
+              cacheReadTokens: delta.cacheRead,
+              cacheCreateTokens: delta.cacheWrite,
+              recordedAt,
+            });
+          }
+        }
+      }
+
+      if (newReceipts.length === 0) return;
+      const settlementId = `pi-subagent:${runId}`.slice(0, 128);
+      queue.push({
+        type: 'account_usage',
+        source: 'pi',
+        data: {
+          type: 'pi/request_usage',
+          usage: {
+            settlementId,
+            receipts: newReceipts,
+            inputTokens: newReceipts.reduce((sum, r) => sum + r.inputTokens, 0),
+            outputTokens: newReceipts.reduce((sum, r) => sum + r.outputTokens, 0),
+            cacheReadTokens: newReceipts.reduce((sum, r) => sum + r.cacheReadTokens, 0),
+            cacheCreationTokens: newReceipts.reduce((sum, r) => sum + r.cacheCreateTokens, 0),
+            segments: newReceipts.filter((r) => !r.unpriced),
+            segmentsComplete: newReceipts.every((r) => !r.unpriced),
+          },
+        },
+      });
+    };
     const piSubagentApprovalRequests = new Set<string>();
     const piSubagentApprovalDeliveries = new Set<string>();
     const piSubagentApprovalDecisions = new Map<string, PiPermissionResolution>();
@@ -5322,7 +5484,7 @@ export class PiAgent extends BaseAgent {
       let succeeded = false;
       try {
         const seenRunIds = new Set<string>();
-        for await (const status of scanPiSubagentRuns(subagentRunRoot, { latestPerTask: true })) {
+        for await (const status of scanPiSubagentRuns(subagentRunRoot, { latestPerTask: true, onRead: emitDetachedPiSubagentUsage })) {
           if (closed) break;
           seenRunIds.add(status.runId);
           const previous = piSubagentStatuses.get(status.taskId);
@@ -5337,6 +5499,7 @@ export class PiAgent extends BaseAgent {
             startedAt: status.startedAt, updatedAt: status.updatedAt,
             ...(!terminal ? { title: status.title, description: status.description } : {}),
           });
+          emitDetachedPiSubagentUsage(status);
           emitPiSubagentStatus(status);
           for (const task of status.tasks) dispatchPiSubagentApproval(status, task);
         }

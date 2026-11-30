@@ -22,6 +22,8 @@
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import type { ChatMessage } from '@/lib/makerChatStore';
+import { ChatImageView } from './ChatImageView';
+import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -29,6 +31,7 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 
 interface AskUserQuestionBubbleProps {
   message: ChatMessage;
+  sessionId?: string;
 }
 
 interface QuestionAnswerPair {
@@ -61,7 +64,7 @@ function parseAnswerItems(answer: string): string[] {
   return [trimmed];
 }
 
-function buildQuestionAnswerPairs(message: ChatMessage): QuestionAnswerPair[] {
+function buildQuestionAnswerPairs(message: ChatMessage, hasAnswerImages: boolean): QuestionAnswerPair[] {
   const {
     askUserQuestions: questions,
     askUserAnswers: answersMap,
@@ -69,25 +72,26 @@ function buildQuestionAnswerPairs(message: ChatMessage): QuestionAnswerPair[] {
   } = message;
 
   if (questions && questions.length > 0) {
-    return questions.map((q) => {
+    return questions.map((q, index) => {
       const rawAnswer = (q.id ? answersMap?.[q.id] : undefined) ?? answersMap?.[q.question] ?? '';
       const answerItems = parseAnswerItems(rawAnswer);
+      const carriesImages = hasAnswerImages && index === questions.length - 1;
       return {
         question: q.question,
         answerItems,
-        skipped: answerItems.length === 0,
+        skipped: answerItems.length === 0 && !carriesImages,
       };
     });
   }
 
-  if (legacyReply == null) return [];
+  if (legacyReply == null && !hasAnswerImages) return [];
 
-  const answerItems = parseAnswerItems(legacyReply);
+  const answerItems = parseAnswerItems(legacyReply ?? '');
   return [
     {
       question: message.content.trim(),
       answerItems,
-      skipped: answerItems.length === 0,
+      skipped: answerItems.length === 0 && !hasAnswerImages,
     },
   ];
 }
@@ -96,16 +100,22 @@ function buildQuestionAnswerPairs(message: ChatMessage): QuestionAnswerPair[] {
 // Component
 // ---------------------------------------------------------------------------
 
-export function AskUserQuestionBubble({ message }: AskUserQuestionBubbleProps) {
+export function AskUserQuestionBubble({ message, sessionId }: AskUserQuestionBubbleProps) {
   const { t } = useTranslation();
   const { askUserStatus: status } = message;
 
   // Preserve unanswered history as well as answers and explicit withdrawals.
   if (status !== 'answered' && status !== 'expired') return null;
 
-  const pairs = buildQuestionAnswerPairs(message);
+  const answerImages = status === 'answered' ? (message.askUserImages ?? []) : [];
+  const pairs = buildQuestionAnswerPairs(message, answerImages.length > 0);
 
   if (pairs.length === 0) return null;
+
+  const answerImageSrcs = answerImages.map((img) =>
+    'url' in img ? img.url : `data:${img.mimeType};base64,${img.base64}`,
+  );
+  const answerImageRepeats = repeatIndexes(answerImageSrcs);
 
   return (
     <div
@@ -116,7 +126,9 @@ export function AskUserQuestionBubble({ message }: AskUserQuestionBubbleProps) {
         'select-text',
       )}
     >
-      {pairs.map((pair, index) => (
+      {pairs.map((pair, index) => {
+        const showImages = answerImages.length > 0 && index === pairs.length - 1;
+        return (
         <div
           key={index}
           className={cn(
@@ -150,20 +162,46 @@ export function AskUserQuestionBubble({ message }: AskUserQuestionBubbleProps) {
                 {t('chat.askUserQuestion.skippedAnswer')}
               </span>
             ) : (
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                {pair.answerItems.map((item, itemIndex) => (
-                  <span
-                    key={itemIndex}
-                    className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
-                  >
-                    {item}
-                  </span>
-                ))}
+              <div className="flex min-w-0 flex-1 flex-col gap-2">
+                {pair.answerItems.length > 0 && (
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    {pair.answerItems.map((item, itemIndex) => (
+                      <span
+                        key={itemIndex}
+                        className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
+                      >
+                        {item}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {showImages && (
+                  <div className="flex flex-wrap items-start gap-2" data-testid="ask-user-answer-images">
+                    {answerImages.map((img, imgIdx) => {
+                      const isUrlMode = 'url' in img;
+                      const src = answerImageSrcs[imgIdx]!;
+                      const filename = img.originalName ?? `image-${imgIdx + 1}`;
+                      return (
+                        <ChatImageView
+                          key={`ask-img-${imgIdx}`}
+                          src={src}
+                          filename={filename}
+                          variant="user-attached"
+                          sessionId={sessionId}
+                          annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
+                          annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
+                          galleryOccurrence={structuredImageOccurrence(answerImageRepeats[imgIdx]!)}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

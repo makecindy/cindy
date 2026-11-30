@@ -77,12 +77,15 @@ export interface HostCoordinatorContext {
   /** The scheduler bridge, assembled after the coordinator; read when a port runs. */
   scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
   assertCurrent(): void;
-  mayStartQueuedDispatch(): boolean;
+  mayStartQueuedDispatch(id: string): boolean;
   /** Starts an abort and remembers it, so a stop can wait for it (input-queue.mjs stop). */
   noteAborting(sessionId: string, aborting: Promise<void>): void;
   publish: Deps['emitProjection'];
   persist: NonNullable<Deps['persistQueueSnapshot']>;
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
+  loadQueueSnapshot: Deps['loadQueueSnapshot'];
+  restoreQueueAttachments: Deps['restoreQueueAttachments'];
+  sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): void;
   /** Runs once the coordinator's next snapshot is durable (input-queue.mjs afterSnapshot). */
   afterSnapshot(sessionId: string, action: () => unknown): void;
   attachmentOwnership: QueuedAttachmentOwnershipRegistry;
@@ -118,7 +121,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
   return explicitPorts<AgentInputCoordinatorDeps>({
     mayStartQueuedDispatch: ctx.mayStartQueuedDispatch,
     async assertQueuedOrcaAuthority(id, item) {
-      if (!ctx.mayStartQueuedDispatch()) throw new Error('The service is not accepting new input');
+      if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
       if (item.origin?.kind === 'orca') await deps.getOrca?.()?.assertQueuedExecution(id, item.origin, item);
     },
     sendToAgent: async (id, message, createOpts, sendOpts) => {
@@ -127,7 +130,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
         await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
           () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
         ctx.assertCurrent();
-        if (!ctx.mayStartQueuedDispatch()) throw new Error('The service is not accepting new input');
+        if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
         if (deps.readModelGroupAutoSwitchMode && createOpts && typeof createOpts === 'object') {
           const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts as { agentKind?: string | null; providerId?: string | null; model?: string | null }).catch(() => null);
           ctx.markModelGroupInput?.(createOpts, mode);
@@ -177,7 +180,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     emitProjection: ctx.publish,
     persistQueueSnapshot: ctx.persist,
     awaitQueuePersistence: ctx.flushed,
-    loadQueueSnapshot: deps.loadQueueSnapshot,
+    loadQueueSnapshot: ctx.loadQueueSnapshot,
+    getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
+    restoreQueueAttachments: ctx.restoreQueueAttachments,
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
@@ -241,7 +246,10 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
     },
-    onDiscardedQueuedMessage: (id, item) => {
+    onDiscardedQueuedMessage: (id, item, opts) => {
+      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+        ctx.sealDiscardedInput(id, item);
+      }
       // As register.ts: settle a task-action input that will not run.
       void settleTaskActionInput(item).catch(() => undefined);
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.discardClient(id, item.clientId));

@@ -5,7 +5,10 @@ import {
   modelGroupFailureScope,
 } from '../botCandidateRecovery';
 import { InterruptedTurnAutoResumeGuard, isInterruptedTurnError, isContinuationOnlyAutoResumeReason } from '../interruptedTurnAutoResume';
-import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks';
+import {
+  ACCOUNT_SWITCH_RESUME_DELAY_MS,
+  createInterruptedTurnAutoResumeHooks,
+} from '../interruptedTurnAutoResumeHooks';
 
 
 /** Execute the production auto-resume hooks (interruptedTurnAutoResumeHooks.ts) without starting Electron or touching accounts. */
@@ -448,7 +451,10 @@ it.each([
 describe('model group failure handling', () => {
   it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
-    ['an overload', { reason: 'upstream-overload' }, 'transient'],
+    ['an overload', { reason: 'upstream-overload' }, 'overload'],
+    ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
+    ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
+    ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
     ['a provider 5xx', { reason: 'provider_server_error' }, 'transient'],
     ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
     ['a turn without events', { reason: 'turn_no_event_timeout' }, 'transient'],
@@ -723,5 +729,140 @@ describe('model group failure handling', () => {
     const h = groupHarness();
     await h.fail({ errorStatus: 503 });
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1]);
+  });
+
+  // 测试价值：依据 model-groups.md §4.1（2026-11-30），过载（529 / upstream-overload）有备用来源时应 0ms 立即换源
+  // 且不封禁整条连接（accountUnavailable: false）、活动行原因记为 overload；换完后全部耗尽即停下报错；
+  // 若已是路由里唯一可用来源，则退回最多两次原地重试并在重试间隔退避，产出进展后重新获得预算。
+  // 生产入口 createInterruptedTurnAutoResumeHooks / modelGroupFailureScope；最小失败输入为 upstream-overload；tier: unit。
+  it('switches immediately on overload with cause overload, then stops when later candidates are exhausted', async () => {
+    const h = groupHarness('enabled', false);
+    const signals = { reason: 'upstream-overload', message: 'Selected model is at capacity. Please try a different model.' };
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome: 'switched', sourceSwitch: { from: 'GPT · A', to: 'GPT · B' },
+    });
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: true,
+      recovery: { retrySameSource: false, accountUnavailable: false },
+    });
+    expect(h.delays).toEqual([0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, {
+      agentSwitch: { from: 'GPT · A', to: 'GPT · B', cause: 'overload' },
+    }]);
+
+    // Second source also overloads and no third candidate exists: stop cleanly without retrying B in place.
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted' });
+    await h.fail(signals);
+    expect(h.delays).toEqual([0, 0]);
+    expect(h.resume).toHaveBeenCalledTimes(1);
+    expect(h.finalize).toHaveBeenCalledWith('s', 2, { surfaceBanner: true });
+  });
+
+  it.each(['exhausted', 'unchanged'] as const)(
+    'falls back to bounded same-source retries on overload when sole source returns %s',
+    async outcome => {
+      const h = groupHarness('enabled', false);
+      const signals = { reason: 'upstream-overload', errorStatus: 529 };
+      h.fallback.mockResolvedValue({ session: null, outcome });
+
+      // Attempt 1 checks for another source at 0ms, finds none, and retries in place once.
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(1);
+      expect(h.resume.mock.calls[0]).toEqual(['s', 1]);
+      expect(h.delays).toEqual([0]);
+
+      // Attempt 2 backs off before checking again and performing the 2nd same-source retry.
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(2);
+      expect(h.delays).toEqual([0, 6000]);
+
+      // Attempt 3 exceeds MODEL_GROUP_SAME_SOURCE_RETRIES and surfaces the error cleanly.
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(2);
+      expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
+
+      // Substantive progress on a sole source restores same-source retry budget.
+      const progressed = groupHarness('enabled', false);
+      progressed.fallback.mockResolvedValue({ session: null, outcome });
+      await progressed.fail(signals);
+      expect(progressed.noteProgress()).toBe(true);
+      await progressed.fail(signals);
+      expect(progressed.resume).toHaveBeenCalledTimes(2);
+      expect(progressed.finalize).not.toHaveBeenCalled();
+    },
+  );
+
+  // Same-pool account failover (e.g. plugin-engine pool, remote multi-account pool, or
+  // non-Smart-Routing fallback): when an overload error can immediately move to another healthy
+  // account, shorten the 3s–20s backoff to ACCOUNT_SWITCH_RESUME_DELAY_MS; otherwise keep backoff.
+  // Smart Routing overload switching (groupScope='overload') handles switching at 0ms and skips this probe.
+  it.each([
+    ['expedites when a sibling account is ready', undefined, () => Promise.resolve(true), 1, 1],
+    ['keeps normal backoff when no sibling account is ready', undefined, () => Promise.resolve(false), 1, 0],
+    ['keeps normal backoff when the probe rejects', undefined, () => Promise.reject(new Error('probe failed')), 1, 0],
+    ['skips account probe when Smart Routing owns overload switching', 'enabled' as const, () => Promise.resolve(true), 0, 0],
+  ])('%s on upstream overload', async (_label, modelGroupPolicy, probeFactory, expectedProbes, expectedReschedules) => {
+    const canSwitchAccountNow = vi.fn(() => probeFactory());
+    const rescheduleWaitingDelay = vi.fn(() => true);
+    const guard = new InterruptedTurnAutoResumeGuard({
+      isEnabled: () => true,
+      log: { debug: vi.fn(), warn: vi.fn() },
+      random: () => 0.5,
+    });
+    const item = { clientId: 'i1', createOpts: {} } as never;
+    const modelGroupMap = new WeakMap<object, 'enabled' | 'disabled'>();
+    if (modelGroupPolicy) modelGroupMap.set((item as { createOpts: object }).createOpts, modelGroupPolicy);
+    const hooks = createInterruptedTurnAutoResumeHooks({
+      inputCoordinator: {
+        isExecutionPaused: () => false,
+        isAutoResumeAttemptCurrent: () => true,
+        autoRetryLastError: vi.fn(async () => 'resumed' as const),
+      },
+      interruptedTurnAutoResumeGuard: guard,
+      autoResumeBookkeeping: {
+        takeDeferredError: vi.fn(() => null),
+        surfaceSuppressedError: vi.fn(() => false),
+        flushSuppressedError: vi.fn(() => false),
+        beginAttempt: vi.fn(),
+        schedule: vi.fn(),
+        rescheduleWaitingDelay,
+        finalizeSuppressedError: vi.fn(() => true),
+        abandonUnconfirmedPersistedResume: vi.fn(() => true),
+        surfaceSuppressedErrorForRetry: vi.fn(() => true),
+      },
+      botFallbackInputs: new WeakSet<object>(),
+      ...(modelGroupPolicy ? {
+        modelGroupInputs: {
+          get: (createOpts: object) => modelGroupMap.get(createOpts),
+          isInterruptedTurnAutoResumeEnabled: () => true,
+        },
+      } : {}),
+      canSwitchAccountNow,
+      saveTurnStartedAtForDeferred: vi.fn(),
+      beginSchedulerAutoResume: vi.fn(),
+      getStableSessionForTurnBoundary: () => null,
+      pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      maybeApplySessionRuntimeFallback: vi.fn(async () => ({ session: null, outcome: 'unchanged' as const })),
+      pendingSessionRuntimeFallbackRebuilds: new WeakMap(),
+      providerGroupHeldErrors: { stash: vi.fn() },
+      providerGroupHeldTerminals: { stash: vi.fn() },
+      pendingSchedulerAutoResumeRunBySession: new Map(),
+      notifySchedulerAutoResumeFailed: vi.fn(),
+      autoResumeAttemptToken: () => null,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = hooks.onResumableTurnError(
+      's1',
+      { reason: 'upstream-overload', message: 'Selected model is at capacity.' },
+      item,
+    );
+    expect(result).toBeTruthy();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(canSwitchAccountNow).toHaveBeenCalledTimes(expectedProbes);
+    expect(rescheduleWaitingDelay).toHaveBeenCalledTimes(expectedReschedules);
+    if (expectedReschedules > 0) {
+      expect(rescheduleWaitingDelay).toHaveBeenCalledWith('s1', 1, ACCOUNT_SWITCH_RESUME_DELAY_MS);
+    }
   });
 });
