@@ -1493,6 +1493,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         createDraft: draft => telegramStorage.create(draft),
         touchUserSendInDb: touchUserSend,
         restoreArchivedSession: taskRestore.restoreArchivedSessionForSend,
+        isBusyForArchive: isHostTaskBusyForArchive,
         readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
         worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
         subscribeProjectsChanged: notify => eventHub.subscribe((event: Record<string, unknown>) => {
