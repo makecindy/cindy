@@ -1358,7 +1358,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         assertRemoteControlTargetEnabled(deviceId);
       };
       await ensureInvokeLinkReady(
-        () => probeClient.needsLinkRecovery(deviceId),
+        () => probeClient.needsLinkRecovery(deviceId)
+          || (isProviderSharePeer(deviceId) && !probeClient.isLinkReady(deviceId)),
         () => openRemoteLink(deviceId, { observed: false }),
         assertCurrent,
       );
@@ -2810,6 +2811,22 @@ export async function openRemoteLink(
   // 等待结束后复验代次,把「用户刚关闭的链路被迟到的建链重新建立」挡在发送前
   // (review P2:close-during-reconnect)。
   const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
+  const observed = opts?.observed !== false;
+  // Idle delegated executors are excluded from background probeTick so unleased
+  // peers do not loop link-open refusals. When a fresh task grant explicitly
+  // opens a circuit-open provider-share host, complete one bounded single-flight
+  // probe on demand before entering guardInvoke (respecting backoff & eligibility).
+  if (observed && responsivenessTracker?.isUnresponsive(deviceId) && parseProviderSharePeer(deviceId)?.role === 'host') {
+    await responsivenessTracker.probeDevice(deviceId);
+    assertNotStandby();
+    assertRemoteControlTargetEnabled(deviceId);
+    if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
+    }
+    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    const existingAfterProbe = openLinkInFlight.get(deviceId);
+    if (existingAfterProbe) return existingAfterProbe;
+  }
   const doOpen = async (): Promise<LinkAcceptPayload> => {
     await ensureOnlineForRequest(deviceId);
     // fail-closed 边界不得跨 await 失效:1.5s 等待期间用户可能已在设置里关闭
@@ -2835,7 +2852,6 @@ export async function openRemoteLink(
   // 结算所有权由 tracker.guardInvoke 统一声明(第一个 settle 的 guard 打标,
   // 后续 guard 见标不定论):observed 发起、unobserved 发起被多个业务加入者
   // 复用等全部形态都收敛到同一判据,这里不再自行打标。
-  const observed = opts?.observed !== false;
   const request =
     observed && responsivenessTracker
       ? responsivenessTracker.guardInvoke(deviceId, OPEN_LINK_OBSERVATION_CHANNEL, doOpen)

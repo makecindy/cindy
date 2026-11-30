@@ -235,13 +235,15 @@ export async function authorizeSharedTaskHistory(
     } catch (error) {
       signal?.throwIfAborted();
       // After an M restart the scoped handshake can fail before caps/open
-      // can report a missing task grant. Ask O for a real replacement, pinned
-      // to the same M, then require M's fresh handshake and caps. A timeout
-      // alone grants nothing; explicit denials and offline verdicts propagate.
+      // can report a missing task grant (either via timeout/breaker or fast
+      // LINK_NOT_OPEN when M closes the unleased link-open with 'user'). Ask O
+      // for a real replacement, pinned to the same M, then require M's fresh
+      // handshake and caps. Local close bumps openLinkCloseEpochs so
+      // retained.current() rejects it; explicit denials and offline propagate.
       const code = (error as { code?: unknown })?.code;
       const peer = parseProviderSharePeer(retained.target);
       if (!retained.current() || !peer || peer.role !== 'host'
-        || !['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE'].includes(String(code))) {
+        || !['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN'].includes(String(code))) {
         if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
         throw sharedTaskRecoveryError('capability', sharedTaskFailureReason(error), error);
       }
