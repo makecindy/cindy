@@ -38,7 +38,7 @@ describe('conversationSearch source invariants', () => {
   // renderer 渲染同一个 conversationSearchTitle,两端逐字一致(PR #1031)。
   it('matches session titles through the shared display projection', () => {
     expect(conversationSearchSource).toContain(
-      'fuzzyTitleMatch(conversationSearchTitle(row.title, request.unnamedLabel), query)',
+      'conversationSearchTitle(row.title, request.unnamedLabel);',
     );
   });
 
@@ -153,6 +153,7 @@ function createSearchDb(): Database.Database {
       color TEXT NOT NULL, favorite_order INTEGER, sort_order INTEGER, revision INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE session_task_tags (session_id TEXT NOT NULL, tag_id TEXT NOT NULL);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE project_aliases (
       project_key TEXT PRIMARY KEY, alias TEXT NOT NULL, updated_at INTEGER NOT NULL
     );
@@ -183,6 +184,54 @@ afterEach(() => {
   clearCurrentDbClient();
   vi.useRealTimers();
   mocks.searchChatHistoryHybrid.mockReset();
+});
+
+// Tier: unit. The public search path can find a page with no AI history by
+// its stored provider and must exclude it when a specific Agent is selected.
+it('finds a pure page task by its persisted plugin name', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, source, agent_kind, model, created_at, updated_at)
+        VALUES ('page', 'New Maker', 'plugin-page', '', '', 100, 100);
+      INSERT INTO plugin_task_requests VALUES
+        ('page', 'fixture', 'createPage', '{"name":"Boards by Example","viewId":"editor","sourceKey":"local"}');
+    `);
+    const hit = (await searchConversations({ query: 'Boards', unnamedLabel: 'Unnamed task' })).results[0];
+    expect(hit?.session).toMatchObject({ id: 'page', title: 'New Maker', source: 'plugin-page',
+      pluginSession: { instanceId: 'fixture', name: 'Boards by Example' } });
+    expect((await searchConversations({ query: 'Boards', filters: { agentKind: 'cc' } })).results).toEqual([]);
+  } finally { db.close(); }
+});
+
+// Review P1, unit: SQLite candidate discovery and ranking through production search.
+it.each(['ordinary', 'specific'] as const)('applies the %s task source before ranking the top 24', async (scope) => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  const addPage = (id: string, plugin: string, updatedAt: number) => {
+    db.prepare("INSERT INTO sessions (id, title, source, agent_kind, created_at, updated_at) VALUES (?, 'needle', 'plugin-page', '', ?, ?)")
+      .run(id, updatedAt, updatedAt);
+    db.prepare("INSERT INTO plugin_task_requests VALUES (?, ?, 'createPage', ?)").run(id, plugin, '{"name":"Editor"}');
+  };
+  try {
+    for (let index = 0; index < 24; index++) {
+      if (scope === 'ordinary') addPage('other-' + index, 'other', 200 + index);
+      else insertSearchSession(db, 'other-' + index, 200 + index, null);
+    }
+    if (scope === 'ordinary') insertSearchSession(db, 'target', 100, null);
+    else {
+      addPage('target', 'editor', 100);
+      addPage('other-plugin', 'other', 300);
+    }
+    const pluginSource = scope === 'ordinary' ? 'ordinary' : ['editor'];
+    const filters = { pluginSource } satisfies NonNullable<Parameters<typeof searchConversations>[0]['filters']>;
+    const request = { query: 'needle', limit: 24, sortBy: 'activityDesc' as const };
+    expect((await searchConversations(request)).results).toHaveLength(24);
+    expect((await searchConversations({ ...request, filters })).results.map(hit => hit.session.id)).toEqual(['target']);
+  } finally { db.close(); }
 });
 
 // Explicit search must narrow by visible phrase and by message before limiting.

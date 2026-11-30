@@ -1,5 +1,10 @@
 import { apiFetchRaw } from '@/api/client';
-import { assertMobileLegacyMediaAllowed, canUploadEncryptedMobileMedia, tryUploadEncryptedMobileMedia } from '@/device-link/agentNetMediaRegistry';
+import {
+  assertMobileLegacyMediaAllowed,
+  canUploadEncryptedMobileMedia,
+  prepareMobileAgentNetMedia,
+  tryUploadEncryptedMobileMedia,
+} from '@/device-link/agentNetMediaRegistry';
 import { fromBase64Url } from '@cindy/agent-net/portable';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { canMobilePeerUpload, tryMobilePeerUpload } from '@/device-link/peerFileRegistry';
@@ -71,6 +76,7 @@ export async function presignMobileAttachmentUpload(
   candidate: MobileAttachmentUploadCandidate,
   options: { token: string | null; sharedTaskId?: string; deps?: UploadDeps },
 ): Promise<MobileAttachmentPresignResult> {
+  await prepareMobileAgentNetMedia();
   assertMobileLegacyMediaAllowed();
   const apiFetch = options.deps?.apiFetch ?? apiFetchRaw;
   const result = await withTransientRemoteRetry(
@@ -371,6 +377,7 @@ export async function uploadMobileAttachmentFromFile(
   const isActive = () => !!owner.accountKey && isMobileAuthOwnerCurrent(owner)
     && !options.signal?.aborted && (options.isActive?.() ?? true);
   assertMobileDocumentSize(candidate.size);
+  await prepareMobileAgentNetMedia();
   // 直连不设体积上限;超过 OSS 上限的附件只能直连——先确认直连可用(只查对端能力),
   // 不可用就在快照和摘要之前失败,不白复制、白读一遍数 GB 的文件。
   const peerCandidate = !!options.deviceId && !options.sharedTaskId;

@@ -7,6 +7,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
   compareCindyVersions,
+  isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
   isValidPluginResourceId,
@@ -17,6 +18,7 @@ import {
   type GhostReadmeContent,
   type PluginReadmeDelivery,
   type PluginRemovalNotice,
+  type PluginRecommendationPublishers,
   type VisiblePluginDetail,
   type VisiblePluginSummary,
   type PluginResolveTarget,
@@ -83,6 +85,7 @@ import {
   republishGhostRoster,
   uninstallGhostAndCleanup,
 } from '../cindy-brain/index.js';
+import { hasRunningPluginEngineTurn } from '../cindy-brain/pluginHarnesses.js';
 import {
   hasCindyOfficialTrustMetadata,
   isCindyOfficialTrustInfo,
@@ -607,7 +610,9 @@ function isGhostBusy(
   return (
     hasPendingGhostCalls(runtimeId) ||
     hasRunningGhostErrand(runtimeId) ||
-    hasRunningGhostCindyWork(runtimeId)
+    hasRunningGhostCindyWork(runtimeId) ||
+    // 更新会停掉插件全部进程；引擎上有任务回合在跑时延后，不打断正在用的旧版本。
+    hasRunningPluginEngineTurn(runtimeId)
   );
 }
 
@@ -1532,7 +1537,7 @@ export class PluginMarketService {
       customSourceNames, unavailableCustomSourceNames: discovery.unavailableSourceNames, organizationAccessError };
   }
 
-  async recommendations(pluginIds?: unknown): Promise<PluginMarketItem[]> {
+  async recommendations(pluginIds?: unknown, publishers: PluginRecommendationPublishers = 'official'): Promise<PluginMarketItem[]> {
     const renewalIds = Array.isArray(pluginIds) ? pluginIds : null;
     if (pluginIds !== undefined && (!renewalIds || renewalIds.length > 3 || !renewalIds.every(isValidPluginResourceId))) {
       throwIpcError('INVALID_PARAMS', 'Invalid recommendation Plugin IDs');
@@ -1544,8 +1549,8 @@ export class PluginMarketService {
     try {
       const plugins = renewalIds
         ? (await this.api.resolve([...new Set<string>(renewalIds)].map((pluginId, index) => ({ key: String(index), pluginId })))).results
-          .flatMap(row => row.status === 'available' && row.plugin.scope === 'public' && row.plugin.publisherKind === 'official' ? [row.plugin] : [])
-        : (await this.api.recommendations()).plugins;
+          .flatMap(row => row.status === 'available' && isPluginRecommendationSource(row.plugin.scope, row.plugin.publisherKind, publishers) ? [row.plugin] : [])
+        : (await this.api.recommendations(publishers)).plugins;
       if (owner) requireSameMarketOwner(owner);
       else if (canCaptureMarketOwner() || isAppSessionBoundaryPending()) return [];
       if (key !== (owner ? marketOwnerKey(owner) : getClientEndpoint('pluginApiBaseUrl'))) return [];
@@ -1994,12 +1999,13 @@ export class PluginMarketService {
     pluginId: string,
     includeReadme: boolean,
     includeUpdates: boolean,
+    usage: 'none' | 'week',
   ): Promise<PluginMarketDetail> {
     const catalog = await this.resolveSummary(pluginId);
     const requested = catalog.plugins.find(
       (plugin) => plugin.id === pluginId && plugin.scope === 'public',
     );
-    const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates));
+    const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
     // Plugin Server resolves canonical/historical IDs into the active regional view.
     const summary = requested ?? catalog.plugins.find(
       (item) => item.id === plugin.id && item.scope === 'public',
@@ -2047,10 +2053,11 @@ export class PluginMarketService {
    */
   async detail(
     pluginId: string,
-    options?: { includeReadme?: boolean; includeUpdates?: boolean },
+    options?: { includeReadme?: boolean; includeUpdates?: boolean; usage?: 'none' | 'week' },
   ): Promise<PluginMarketDetail> {
     const includeReadme = options?.includeReadme === true;
     const includeUpdates = options?.includeUpdates === true;
+    const usage = options?.usage ?? 'week';
     // 自定义市场插件走本地发现，不要求服务端可用，也不受 CUID 形状约束。
     const customRef = parseCustomMarketPluginId(pluginId);
     if (customRef) {
@@ -2065,7 +2072,7 @@ export class PluginMarketService {
       if (isAppSessionBoundaryPending()) {
         throwIpcError('PRECONDITION_FAILED', 'Plugin market requires a stable app session');
       }
-      return this.detailPublicCatalogWithoutOwner(pluginId, includeReadme, includeUpdates);
+      return this.detailPublicCatalogWithoutOwner(pluginId, includeReadme, includeUpdates, usage);
     }
     return this.runForOwner(async (owner) => {
       // 本地(免账号)模式只对 public 插件暴露详情;目录 summary 也是 detail 身份
@@ -2078,7 +2085,7 @@ export class PluginMarketService {
       if (!requested && listed.organizationAccessError) {
         throwListedPluginUnavailable(listed.organizationAccessError);
       }
-      const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates));
+      const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
       requireSameMarketOwner(owner);
       const summary = requested ?? catalog.find((candidate) => candidate.id === plugin.id);
       if (!summary) throwListedPluginUnavailable(listed.organizationAccessError);
@@ -2785,6 +2792,13 @@ export class PluginMarketService {
               replacedRoute = record;
             }
           },
+          ...(automatic ? {
+            beforeRuntimeStopInLock: () => {
+              if (isGhostBusy(plugin, listMarketInstallations())) {
+                throw new SilentUpgradeBusyError('Plugin is busy');
+              }
+            },
+          } : {}),
           onPackagePlaced: () => {
             packageLanded = true;
           },
@@ -3078,6 +3092,7 @@ export class PluginMarketService {
       /** 是否保留现有来源，或按明确意图切换来源。 */
       sourceReplacementMode?: ServerSourceReplacementMode;
       beforeCommitInLock?: () => void;
+      beforeRuntimeStopInLock?: () => void;
       assertCurrent?: () => void;
       /** 发起操作时的安装意图;下载窗口期目标被另一窗口卸载时拒绝滑入首装。 */
       expectedInstalled: boolean;
@@ -3247,6 +3262,7 @@ export class PluginMarketService {
               ? { expectedInstalledApproval: options.expectedInstalledApproval }
               : {}),
             sourceReplacementMode,
+            beforeRuntimeStopInLock: options.beforeRuntimeStopInLock,
             beforeCommitInLock: namespaceFromLogin
               ? () => {
                   assertInstallIdentityCurrent();
@@ -3293,6 +3309,7 @@ export class PluginMarketService {
       expectedInstalledApproval?: string;
       sourceReplacementMode: ServerSourceReplacementMode;
       beforeCommitInLock?: () => void;
+      beforeRuntimeStopInLock?: () => void;
       assertCurrent?: () => void;
       expectedInstalled: boolean;
       verifiedServerRoot?: string;
@@ -3405,6 +3422,9 @@ export class PluginMarketService {
           : {}),
         ...(options.beforeCommitInLock || replacingSource
           ? { beforeCommitInLock: detachPreviousRoute }
+          : {}),
+        ...(options.beforeRuntimeStopInLock
+          ? { beforeRuntimeStopInLock: options.beforeRuntimeStopInLock }
           : {}),
         ...(replacingSource
           ? {
@@ -4284,6 +4304,11 @@ export class PluginMarketService {
                   freshState === 'conflict'
                     ? 'organization-default-takeover'
                     : 'preserve-existing-source',
+                beforeRuntimeStopInLock: () => {
+                  if (isGhostBusy(freshSummary, freshLocal.ghosts)) {
+                    throw new SilentUpgradeBusyError('Plugin is busy');
+                  }
+                },
                 // 下载期间用户可能从本地插件页完成显式卸载。最终落位前在
                 // ghostId 锁内重读卸载意图，不能让旧 snapshot 把插件装回来。
                 beforeCommitInLock: () => {
@@ -4474,6 +4499,11 @@ export class PluginMarketService {
               expectedInstalled: true,
               expectedInstalledApproval: ghostInstallApprovalToken(freshInstalled.approval),
               beforeCommitInLock: () => {
+                if (isGhostBusy(fresh.target, freshLocal.ghosts)) {
+                  throw new SilentUpgradeBusyError('Plugin is busy');
+                }
+              },
+              beforeRuntimeStopInLock: () => {
                 if (isGhostBusy(fresh.target, freshLocal.ghosts)) {
                   throw new SilentUpgradeBusyError('Plugin is busy');
                 }
@@ -4823,9 +4853,9 @@ export class PluginMarketService {
 }
 
 /** 详情页才请求介绍；服务端据此按界面语言选介绍文件。 */
-function detailRequestArgs(includeReadme: boolean, includeUpdates: boolean): [] | [NonNullable<Parameters<PluginMarketApi['detail']>[1]>] {
-  if (!includeReadme && !includeUpdates) return [];
+function detailRequestArgs(includeReadme: boolean, includeUpdates: boolean, usage: 'none' | 'week'): [NonNullable<Parameters<PluginMarketApi['detail']>[1]>] {
   return [{
+    usage,
     ...(includeReadme ? { readmeLocale: ghostReadmeLocale(getResolvedMainLocale()) } : {}),
     ...(includeUpdates ? { includeUpdates: true } : {}),
   }];

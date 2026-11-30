@@ -9,6 +9,7 @@ import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } 
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() }, Platform: { OS: 'ios' } }));
@@ -339,4 +340,47 @@ it.each([
     status: 'active',
     archivedAt: null,
   });
+});
+
+// Unit, native alert and list projection after the same receipt the remote
+// transport returns. A timeout used to replay an ordinary delete in this hook.
+it.each(['confirmed', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {
+  const original = { ...task, title: 'Fixture', status: 'active' } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
+  vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  mocks.invoke.mockImplementation(async (_host, channel) => {
+    if (channel !== 'local-db:sessions:patch-meta') return;
+    if (outcome === 'revoked') {
+      markDeviceAccessRevoked('host');
+      clearDeviceAccessRevoked('host');
+    }
+    if (outcome === 'unknown' || outcome === 'revoked') {
+      throw new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed');
+    }
+    if (outcome === 'timeout') throw new Error('[INVOKE_TIMEOUT] original response lost');
+    return { id: original.id, status: 'deleted' };
+  });
+  mount();
+  await act(async () => { actions.showSessionOptions(original); });
+  await act(async () => { actions.handleSessionSheetAction('delete'); });
+  await act(async () => { actions.handleSessionSheetClosed(); });
+  const confirm = vi.mocked(Alert.alert).mock.calls[0]?.[2]?.find(button => button.style === 'destructive');
+  vi.mocked(Alert.alert).mockClear();
+  const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
+  try {
+    await act(async () => { confirm?.onPress?.(); });
+    if (outcome === 'unknown') expect(reseed).not.toHaveBeenCalled();
+  } finally {
+    reseed.mockRestore();
+  }
+  const writes = mocks.invoke.mock.calls.filter(call => call[1] === 'local-db:sessions:patch-meta');
+  expect(writes).toHaveLength(1);
+  if (outcome === 'unknown') {
+    expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('session.screen.deleteUnconfirmed');
+  } else if (outcome === 'timeout') {
+    expect(Alert.alert).toHaveBeenCalledOnce();
+  } else {
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getSessions().some(s => s.id === original.id)).toBe(false);
+  }
 });

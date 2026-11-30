@@ -108,6 +108,7 @@ export interface AcpEndpointConnectOptions {
 export interface AcpEndpointLauncher {
   /** Known failures carry startup exit proof or the failed process's cleanup receipt. */
   connect(harnessKey: string, options?: AcpEndpointConnectOptions): Promise<AcpLineTransport>;
+  imagePromptByteLimit?(harnessKey: string): number | undefined;
 }
 
 export interface AcpAgentDeps extends AgentDeps {
@@ -438,6 +439,7 @@ export class AcpAgent extends BaseAgent {
       try {
         return await openAcpSession({
           transport: tracked.transport,
+          imagePromptByteLimit: this.acpDeps.endpoints.imagePromptByteLimit?.(harnessKey),
           cwd: opts.workingDir,
           clientInfo: this.acpDeps.clientInfo,
           ...(!hosted && opts.sessionId ? { recoverVerification: this.acpDeps.verificationForTask?.(harnessKey, opts.sessionId) } : {}),
@@ -459,6 +461,18 @@ export class AcpAgent extends BaseAgent {
           // where RemoteExecutor captures pre-write snapshots on the real workspace.
           ...(!reviewMode && !hosted && opts.sessionId && this.deps.turnChangeCapture
             ? { captureSessionId: opts.sessionId, turnChangeCapture: this.deps.turnChangeCapture }
+            : {}),
+          ...(opts.sessionId ? { cindySessionId: opts.sessionId } : {}),
+          ...(opts.providerId !== undefined ? { providerId: opts.providerId } : {}),
+          ...(hosted?.workingDir ? { deviceHostedWorkingDir: hosted.workingDir } : {}),
+          ...(this.deps.reviewAutoPermissionAction
+            ? { reviewAutoPermissionAction: this.deps.reviewAutoPermissionAction }
+            : {}),
+          ...(this.deps.getMcpToolApprovalPolicy
+            ? { getMcpToolApprovalPolicy: this.deps.getMcpToolApprovalPolicy }
+            : {}),
+          ...(this.deps.getMcpToolApprovalEvidence
+            ? { getMcpToolApprovalEvidence: this.deps.getMcpToolApprovalEvidence }
             : {}),
           ...(personalSystemPrompt ? { personalSystemPrompt } : {}),
           briefing,

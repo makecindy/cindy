@@ -1225,21 +1225,40 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // PR #11776 review: a plugin engine's reply between turns has no done to commit it, so it stayed
-  // in memory and was lost on restart. Its final segment commits it; deltas and turn text do not.
-  it('commits a plugin engine reply written between turns at its final segment only', async () => {
-    const h = harness();
-    Object.defineProperty(h.session, 'agentKind', { value: 'acp' });
-    try {
-      h.emit(event('text', { text: 'The content', isFinal: false }, { turnScope: 'background' }));
-      h.emit(event('text', { text: 'In a turn', isFinal: true, isFullText: true }));
-      expect(effects.fn('flushAssistantBlock')).not.toHaveBeenCalled();
-      h.emit(event('text', { text: 'The content is `finished`', isFinal: true, isFullText: true }, { turnScope: 'background' }));
-      expect(effects.fn('flushAssistantBlock')).toHaveBeenCalledOnce();
-    } finally {
-      await h.dispose();
-    }
-  });
+  // AcpUpdateTranslator closes each assistant segment with an authoritative
+  // isFinal + isFullText snapshot (before thinking, tool updates, messageId
+  // changes, steering, background idle, or prompt end) and clears its segment
+  // buffer. Commit both in-turn and background segments here so a later segment
+  // in the same turn cannot overwrite the prior one, while keeping the turn open
+  // until done (PR #11776 covered background; foreground multi-segment turns need
+  // the same boundary).
+  it.each(['turn', 'background'] as const)(
+    'commits plugin engine authoritative text segments in %s scope without closing the turn',
+    async (scope) => {
+      const h = harness();
+      Object.defineProperty(h.session, 'agentKind', { value: 'acp' });
+      const turnMeta = scope === 'background' ? { turnScope: 'background' as const } : {};
+      try {
+        if (scope === 'turn') h.emit(event('status', { isRunning: true }));
+        effects.calls.length = 0;
+        h.emit(event('text', { text: 'The content', isFinal: false }, turnMeta));
+        h.emit(event('text', { text: 'Partial non-full', isFinal: true, isFullText: false }, turnMeta));
+        expect(effects.fn('flushAssistantBlock')).not.toHaveBeenCalled();
+
+        effects.calls.length = 0;
+        h.emit(event('text', { text: 'The content is `finished`', isFinal: true, isFullText: true }, turnMeta));
+        expect(effects.fn('flushAssistantBlock')).toHaveBeenCalledOnce();
+        expect(effects.fn('onAssistantTextEvent').mock.invocationCallOrder.at(-1))
+          .toBeLessThan(effects.fn('flushAssistantBlock').mock.invocationCallOrder[0]);
+        ordered('flushAssistantBlock', 'broadcast');
+        expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
+        expect(effects.fn('resetTurnPersistState')).not.toHaveBeenCalled();
+        expect(h.activity.isSessionInTurn('task')).toBe(scope === 'turn');
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
 
   it('preserves ordinary Pi text without the Host recovery marker', async () => {
     const h = harness();
@@ -2446,6 +2465,7 @@ describe('usage through the production event pipeline', () => {
     Object.defineProperty(h.session, 'agentDeviceId', { value: agentDeviceId });
     const done = { type: 'done', sessionTurnGeneration: 1, data: {
       type: 'acp/prompt_end', status: 'completed', usageModel: 'original-model',
+      usagePrice: { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4, cacheReadPerMtok: 1 },
       usage: { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 },
     } } satisfies AgentEvent;
     try {
@@ -2455,6 +2475,7 @@ describe('usage through the production event pipeline', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         agentKind: 'acp', model: 'original-model', sessionId: 'task',
+        money: expect.objectContaining({ kind: 'value-estimate', currency: 'USD', amount: expect.closeTo(0.013841, 10) }),
         inputTokensDelta: 2161, outputTokensDelta: 15, cacheReadTokensDelta: 9459, cacheCreateTokensDelta: 0,
       }));
       expect(effects.fn('rebroadcastTodaySpend').mock.invocationCallOrder[0])
@@ -2464,19 +2485,52 @@ describe('usage through the production event pipeline', () => {
       } } });
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(2);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ amount: 0, kind: 'value-estimate' }),
         inputTokensDelta: 0, outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0,
       }));
+      // A positive cache-write count needs its own rate even with an input rate.
+      h.emit({ ...done, sessionTurnGeneration: 4, data: { ...done.data, usage: { ...done.data.usage, cacheCreationTokens: 5 } } });
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({ money: undefined, cacheCreateTokensDelta: 5 }));
+      h.emit({ ...done, sessionTurnGeneration: 5, data: { ...done.data,
+        usagePrice: { currency: 'USD', inputPerMtok: 0, outputPerMtok: 0, cacheReadPerMtok: 0 } } });
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ amount: 0, kind: 'value-estimate' }), cacheReadTokensDelta: 9459,
+      }));
+      h.emit({ ...done, sessionTurnGeneration: 6, data: { ...done.data,
+        usagePrice: { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4 } } });
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        money: undefined, cacheReadTokensDelta: 9459,
+      }));
       // #13373: a failed verification terminates with an error after a billed first prompt.
-      const error = { ...done, type: 'error', sessionTurnGeneration: 4, data: {
-        type: 'acp/prompt_end', usage: done.data.usage, usageModel: done.data.usageModel,
+      const error = { ...done, type: 'error', sessionTurnGeneration: 7, data: {
+        type: 'acp/prompt_end', usage: done.data.usage, usageModel: done.data.usageModel, usagePrice: done.data.usagePrice,
         isTerminal: true, message: 'Verification failed', reason: 'acp-auth-required',
       } } satisfies AgentEvent;
       h.emit(error);
-      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(3);
-      h.emit({ ...done, sessionTurnGeneration: 4 });
-      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(3);
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(6);
+      h.emit({ ...done, sessionTurnGeneration: 7 });
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(6);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ currency: 'USD', amount: expect.closeTo(0.013841, 10) }),
         model: 'original-model', inputTokensDelta: 2161, cacheReadTokensDelta: 9459,
+      }));
+      // One verification turn used two different quotes. Settle each native prompt exactly once.
+      const usage = { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
+      const resumed = { ...done, sessionTurnGeneration: 8, data: { type: 'acp/prompt_end',
+        usage: { ...usage, inputTokens: 2 }, usageModel: 'first', usageParts: [
+          { usage, usageModel: 'first', usagePrice: { currency: 'USD', inputPerMtok: 2 } },
+          { usage, usageModel: 'second', usagePrice: { currency: 'CNY', inputPerMtok: 7 } },
+        ],
+      } } satisfies AgentEvent;
+      h.emit(resumed);
+      h.emit(resumed);
+      const writes = effects.fn('recordModelTurnUsage');
+      expect(writes).toHaveBeenCalledTimes(8);
+      expect(writes).toHaveBeenNthCalledWith(7, expect.objectContaining({
+        model: 'first', inputTokensDelta: 1, money: expect.objectContaining({ amount: 0.000002, currency: 'USD' }),
+      }));
+      expect(writes).toHaveBeenNthCalledWith(8, expect.objectContaining({
+        model: 'second', inputTokensDelta: 1, money: expect.objectContaining({ amount: 0.000007, currency: 'CNY' }),
       }));
     } finally {
       await h.dispose();
@@ -3154,12 +3208,14 @@ describe('usage through the production event pipeline', () => {
   // Replaces the source-text Codex guard in makerEventHotPathOrdering.test.ts.
   // Unit: a delayed gateway quote must not delay token persistence or count the
   // same tokens again when cost arrives. Immediate-price coverage misses this.
-  it('persists Codex tokens before a cold price lookup and later writes only money', async () => {
+  it.each(['available', 'unavailable'] as const)('preserves scheduled Codex usage with a %s quote', async (quote) => {
     const h = harness();
     pricing(false);
     const pendingPrice = deferred<unknown>();
     effects.fn('getGatewayModelPricingForModel').mockReturnValue(pendingPrice.promise);
-    h.emit(event('done', { usage: { ...usage('codex'), reasoningTokens: 5 } }));
+    if (quote === 'unavailable') effects.fn('getModelPriceQuote').mockReturnValue(undefined);
+    const turnOrigin = { kind: 'scheduler', scheduleId: 'test-schedule', scheduleName: 'Test', runId: 'test-run' } as const;
+    h.emit(event('done', { usage: { ...usage('codex'), reasoningTokens: 5 } }, { turnOrigin }));
     await microtasks();
     expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledExactlyOnceWith('task', 130);
     expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -3171,6 +3227,16 @@ describe('usage through the production event pipeline', () => {
     expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
     pendingPrice.resolve({});
     await microtasks();
+    if (quote === 'unavailable') {
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'task', clientId: 'assistant-row', turnOrigin,
+        turnUsageDetails: expect.objectContaining({ totalTokens: 130 }),
+      }));
+      expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
+      expect(effects.fn('recordTurnSpend')).not.toHaveBeenCalled();
+      await h.dispose();
+      return;
+    }
     expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(2);
     expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
       model: 'test-model#billing=api', money: expect.objectContaining({ kind: 'actual-cost' }),
@@ -3180,7 +3246,7 @@ describe('usage through the production event pipeline', () => {
     expect(effects.fn('recordTurnSpend')).toHaveBeenCalledOnce();
     expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledOnce();
     expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
-      clientId: 'assistant-row', money: expect.objectContaining({ kind: 'actual-cost' }),
+      clientId: 'assistant-row', turnOrigin, money: expect.objectContaining({ kind: 'actual-cost' }),
     }));
     await h.dispose();
   });

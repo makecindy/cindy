@@ -1,12 +1,15 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Select } from '@/components/ui/select';
 import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { voiceModelKey } from '@/../shared/voiceConversation';
 import {
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_REALTIME_PRO_MODEL_ID,
   normalizeRealtimeVoiceSelection,
   realtimeSystemVoices,
   COMPATIBLE_REALTIME_PROTOCOLS,
@@ -17,12 +20,13 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 
 /** Independent from TTS: changing call transport must not change message read-aloud. */
-export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, children }: {
+export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, onOpenProviders, children }: {
   botId: string;
   disabled: boolean;
   preview: VoicePreviewController;
   previewDisabled: boolean;
   beforeLeaveRef: { current: (() => Promise<boolean>) | null };
+  onOpenProviders?(): void;
   children: (readAloudOnly: boolean, hidden: boolean) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -146,6 +150,19 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
     else setSelection(next);
   };
   const hideSpeech = loading || (!!selection && !readAloudOpen);
+  const gatewayAliasLabel = (modelId: string, fallbackName: string, providerName: string) => {
+    const modelLabel =
+      modelId === CINDY_REALTIME_MODEL_ID
+        ? t('bots.voiceMode.realtime.title')
+        : modelId === CINDY_REALTIME_PRO_MODEL_ID
+          ? t('bots.voiceMode.realtime.proTitle')
+          : fallbackName;
+    return [modelLabel, providerDisplayName({ id: 'xd', name: providerName }, t)]
+      .filter(Boolean)
+      .join(' · ');
+  };
+  const isProTier =
+    selection?.providerId === 'xd' && selection.modelId === CINDY_REALTIME_PRO_MODEL_ID;
   return (
     <>
       <section
@@ -163,15 +180,25 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                 { value: 'speech', label: t('bots.voiceMode.realtime.off') },
                 ...Array.from(visible.values(), (m) => ({
                   value: voiceModelKey(m),
-                  label: [
-                    m.name,
-                    providerDisplayName({ id: m.providerId, name: m.providerName }, t),
-                  ]
-                    .filter(Boolean)
-                    .join(' · '),
+                  label:
+                    m.providerId === 'xd'
+                      ? gatewayAliasLabel(m.id, m.name, m.providerName)
+                      : [
+                          m.name,
+                          providerDisplayName({ id: m.providerId, name: m.providerName }, t),
+                        ]
+                          .filter(Boolean)
+                          .join(' · '),
                 })),
                 ...(selection && !selectedModel
-                  ? [{ value: voiceModelKey(selection), label: selection.modelId, disabled: true }]
+                  ? [{
+                      value: voiceModelKey(selection),
+                      label:
+                        selection.providerId === 'xd'
+                          ? gatewayAliasLabel(selection.modelId, selection.modelId, '')
+                          : selection.modelId,
+                      disabled: true,
+                    }]
                   : []),
               ]}
               disabled={disabled || loading || saving}
@@ -200,6 +227,11 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
             />
           )}
         </FormField>
+        {isProTier && (
+          <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
+            {t('bots.voiceMode.realtime.proCostHint')}
+          </p>
+        )}
         {selection && (
           <div className="flex flex-wrap items-start gap-3">
             {!selectedModel?.protocolLocked && (
@@ -233,6 +265,16 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
               manualInput={manualInput} model={selectedModel} selection={selection} disabled={disabled || saving || !selectedModel}
               onSelect={(voice) => void save({ ...selection, voice })}
             />
+          </div>
+        )}
+        {onOpenProviders && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <p className="min-w-0 flex-1 text-12 leading-relaxed text-[var(--text-tertiary)]">
+              {t('bots.voiceMode.realtime.byokHint')}
+            </p>
+            <Button variant="secondary" tone="quiet" size="sm" compact onClick={onOpenProviders}>
+              {t('bots.voiceMode.realtime.manageByok')}
+            </Button>
           </div>
         )}
         {error && (

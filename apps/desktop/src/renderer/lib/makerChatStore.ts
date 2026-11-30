@@ -2,6 +2,7 @@ import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
+import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
@@ -58,7 +59,7 @@ import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal } from '@cindy/device-link';
+import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
@@ -504,6 +505,8 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  /** Presentation-only timestamp for placing a retained row in the message stream. */
+  unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
   cacheReceipt?: HistoryCacheReceipt;
   /** Private Bot reply provenance, projected from persisted/live agent metadata. */
@@ -594,6 +597,7 @@ export interface ChatMessage {
   isPendingPersist?: boolean;
   /** Renderer-only position; DB acknowledgement does not yet transfer ownership to history. */
   localSendPrecedingClientIds?: readonly string[];
+  awaitingPrecedingAssistantIds?: readonly string[];
   /**
    * 意识拦截(订阅槽①):本条用户消息被某意识钩子拦下(未入库、未起 turn)。
    * 气泡照常显示(未发出),其下渲一条 error 红条,内容 = 意识返回的文本
@@ -2939,6 +2943,7 @@ export interface SessionChatState {
    * it.
    */
   pendingQueue: QueuedMessage[];
+  unsentInputs?: AgentInputProjection['unsentInputs'];
   /**
    * Messages currently being delivered as same-turn 插话.
    *
@@ -3144,6 +3149,7 @@ export type SessionChatLightState = Pick<
   | 'planViewerState'
   | 'lastExpandedPlanViewerState'
   | 'pendingQueue'
+  | 'unsentInputs'
   | 'steeringQueueClientIds'
   | 'steerUnsupported'
   | 'queuePaused'
@@ -5514,6 +5520,10 @@ function applyInputProjection(
   const remoteProjection = isRemoteSessionSticky(projection.sessionId);
   const optimisticRecords = remoteOptimisticSendRecords(projection.sessionId);
   const withdrawnIds = new Set(remoteProjection ? projection.withdrawnQueueClientIds : undefined);
+  const unsentClientIds = new Set(projection.unsentInputs?.map(({ item }) => item.clientId));
+  for (const clientId of unsentClientIds) {
+    if (optimisticRecords?.has(clientId)) clearRemoteOptimisticSend(projection.sessionId, clientId);
+  }
   for (const clientId of withdrawnIds) {
     if (optimisticRecords?.has(clientId)) clearRemoteOptimisticSend(projection.sessionId, clientId);
   }
@@ -5574,6 +5584,7 @@ function applyInputProjection(
     externalQueueDeparted = remoteProjection && s.pendingQueue.some(
       (item) => !optimisticRecords?.has(item.clientId)
         && !withdrawnIds.has(item.clientId)
+        && !unsentClientIds.has(item.clientId)
         && !currentQueueIds.has(item.clientId)
         && !persistedMessageIds.has(item.clientId),
     );
@@ -5614,6 +5625,7 @@ function applyInputProjection(
       (item) =>
         item.isPendingEnqueue === true &&
         !withdrawnIds.has(item.clientId) &&
+        !unsentClientIds.has(item.clientId) &&
         !currentQueueIds.has(item.clientId) &&
         !persistedMessageIds.has(item.clientId),
     );
@@ -5646,6 +5658,7 @@ function applyInputProjection(
     // 保留, 之后 localDb.messages.onCreated 广播按 clientId dedupe 不会重复。
     const queuedIds = new Set(pendingQueue.map((q) => q.clientId));
     for (const clientId of withdrawnIds) queuedIds.add(clientId);
+    for (const clientId of unsentClientIds) queuedIds.add(clientId);
     const dedupedMessages =
       queuedIds.size > 0 && s.messages.some((m) => m.isPendingPersist && queuedIds.has(m.clientId))
         ? s.messages.filter((m) => !(m.isPendingPersist && queuedIds.has(m.clientId)))
@@ -5728,6 +5741,7 @@ function applyInputProjection(
       remoteQueueSnapshot: snapshot,
       messages,
       pendingQueue,
+      unsentInputs: projection.unsentInputs,
       steeringQueueClientIds: projection.steeringQueueClientIds,
       // Older hosts omit it: steer stays available, as before.
       steerUnsupported: projection.steerUnsupported === true,
@@ -11194,6 +11208,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     planViewerState: state.planViewerState,
     lastExpandedPlanViewerState: state.lastExpandedPlanViewerState,
     pendingQueue: state.pendingQueue,
+    unsentInputs: state.unsentInputs,
     steeringQueueClientIds: state.steeringQueueClientIds,
     steerUnsupported: state.steerUnsupported,
     queuePaused: state.queuePaused,
@@ -11300,6 +11315,26 @@ function getSnapshot(sessionId: string): SessionChatState {
 function hasPausedQueue(sessionId: string): boolean {
   const state = sessions.get(sessionId);
   return state ? isQueuePausedWithPending(state) : false;
+}
+
+/**
+ * 会话级「还在等」的事实：队列里还有没派发的输入，且队列或执行未被暂停。
+ *
+ * 与气泡上的「排队中」标签同一份数据（都读这里的 pendingQueue）：会话不能显示
+ * 成空闲，否则「排队中」这条消息会不会被执行只能靠猜(#11299)。侧栏行与底部状态栏
+ * 共用队列判定。
+ *
+ * 与 `hasPausedQueue` 一样是 NON-creating read（sessions.get，不 getOrCreateState），
+ * 侧栏对每个列出的会话都会查一次。
+ */
+function hasQueuedInput(sessionId: string): boolean {
+  const state = sessions.get(sessionId);
+  if (!state) return false;
+  return hasUnpausedQueuedInput({
+    queuedCount: state.pendingQueue.length,
+    queuePaused: state.queuePaused,
+    queueInteractionLocks: state.queueInteractionLocks,
+  });
 }
 
 /**
@@ -13441,6 +13476,7 @@ function createRemoteHistoryView(sessionId: string) {
       let messages = confirmRemoteUsers(
         mergeMessages(borrowed, rawMessages, { addOnly: true }),
         new Set(available.filter((message) => message.role === 'user').map((message) => message.clientId)),
+        new Set(available.map(message => message.clientId)),
       );
       if (!snapshot.stale && !snapshot.error) {
         const availableIds = new Set(available.map(row => row.clientId));
@@ -16129,6 +16165,13 @@ function removeFromQueue(sessionId: string, clientId: string): void {
     });
 }
 
+async function mutateUnsentInput(sessionId: string, unsentInput: UnsentInputMutation): Promise<void> {
+  await runInputProjectionOperation(sessionId, input => input.remove(sessionId, null, {
+    ...getRemoteInputClearBoundaryOpts(sessionId),
+    unsentInput,
+  }));
+}
+
 /**
  * F-QUEUE-DEFER: 编辑一条已入队但尚未派发的消息文本。仅替换 text/persistedContent/
  * chatMessage.content，附件、@mention、model、effort、permissionMode、workingDir
@@ -17778,13 +17821,9 @@ function stopSession(
   supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
   const operation = beginInputProjectionOperation(sessionId, remoteDeviceId);
   const clearBoundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const stopOpts =
-    opts || clearBoundaryOpts
-      ? {
-          ...(opts ?? {}),
-          ...(clearBoundaryOpts ?? {}),
-        }
-      : undefined;
+  const stopRequestId = crypto.randomUUID().slice(0, 8);
+  const stopOpts = { ...opts, ...clearBoundaryOpts, stopRequestId };
+  log.info('explicit stop sent', { request: stopRequestId });
   operation.api.input
     .stop(sessionId, stopOpts)
     .then((projection) => {
@@ -19606,10 +19645,11 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
  * Called on session delete/archive. Does NOT clear in-memory chat state
  * (the caller navigates away or refreshes the session list).
  */
-function closeSessionQuery(sessionId: string): void {
+function closeSessionQuery(sessionId: string, origin?: string | null): void {
   if (!sessionId) return;
-  makerApiFor(sessionId)
-    .closeSession(sessionId)
+  const maker = origin === undefined ? makerApiFor(sessionId)
+    : origin ? makerApiForDevice(origin) : window.electronAPI.maker;
+  maker.closeSession(sessionId)
     .catch((err) => log.warn('maker.closeSession failed:', err));
 }
 
@@ -20113,6 +20153,12 @@ export const makerChatStore = {
   getLightSnapshot,
   /** Non-creating read: session has a paused, non-empty pending queue (sidebar indicator). */
   hasPausedQueue,
+  /**
+   * Non-creating read: session still has undispatched queued input (not paused).
+   * The sidebar row and the session status bar share this fact so a queued
+   * message never renders as an idle session (#11299).
+   */
+  hasQueuedInput,
   /** Read only the presence of an existing feedback request, without creating chat state. */
   hasPendingIssueConfirm: (sessionId: string): boolean =>
     sessions.get(sessionId)?.pendingIssueConfirm != null,
@@ -20202,6 +20248,7 @@ export const makerChatStore = {
   setQueueEditLock,
   /** F-QUEUE-DEFER: remove a single queued message by clientId (✕ button). */
   removeFromQueue,
+  mutateUnsentInput,
   /** F-QUEUE-DEFER: edit a single queued message's text (✏️ button). */
   updateQueueItem,
   updateQueueItemContent,

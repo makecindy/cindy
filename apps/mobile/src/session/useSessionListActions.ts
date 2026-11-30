@@ -1,10 +1,12 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import {
   getMobileOfflineInboxIntent,
@@ -95,6 +97,8 @@ export function useSessionListActions(options?: {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) throw new Error(t('devices.list.error.sessionDeviceNotFound'));
     const { rpcDeviceId, shardId } = devices;
+    const deletionCurrent = patch.status === 'deleted' ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
+    if (!deletionCurrent()) return;
     // Snooze and archive timestamps are host-derived; mask, settle and roll them back with status.
     const localPatch = patch.status !== undefined
       ? {
@@ -134,7 +138,7 @@ export function useSessionListActions(options?: {
       applied = true;
     };
     const releasePending = sessionPendingWrites.track(session.id, fields);
-    const restoreSession = () => {
+    const restoreSession = (reseed: boolean) => {
       const shardName = remoteSessionStore.getSessions()
         .find((s) => s.deviceLinkDeviceId === shardId)?.deviceLinkDeviceName
         ?? session.deviceLinkDeviceName
@@ -142,7 +146,7 @@ export function useSessionListActions(options?: {
       releasePending();
       const rollback = () => {
         remoteSessionStore.upsertDeviceSession(shardId, shardName, rollbackSession);
-        remoteSessionStore.requestReseed(shardId);
+        if (reseed) remoteSessionStore.requestReseed(shardId);
       };
       if (animateListChange) animateListChange(rollback);
       else rollback();
@@ -171,19 +175,19 @@ export function useSessionListActions(options?: {
         : undefined;
       const updated = await withNewSessionCreationRemoval(session.id, rpcDeviceId, patch.status,
         () => sessionMetaWriteQueue.enqueue(session.id, fields, () => retryPatchWhileLatest(
-        write.isLatest,
+        () => write.isLatest() && deletionCurrent(),
         (assertStillLatest) => patchSessionWithDeleteTarget(patch, deleteTarget, body => invoke<RemoteSession>(
           rpcDeviceId,
           'local-db:sessions:patch-meta',
           [session.id, body],
           { preSend: assertStillLatest },
         )),
-        deleteTarget ? 1 : undefined,
-      )), write.isLatest);
+        patch.status === 'deleted' ? 1 : undefined,
+      )), () => write.isLatest() && deletionCurrent());
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
         throw new Error('UNSUPPORTED_CAPABILITY');
       }
-      if (updated && write.isLatest()) {
+      if (updated && write.isLatest() && deletionCurrent()) {
         const currentUpdatedAt = remoteSessionStore.getSessions()
           .find((s) => s.id === session.id)?.updatedAt ?? null;
         const settled = pickWriteFields(updated, fields, currentUpdatedAt);
@@ -195,23 +199,25 @@ export function useSessionListActions(options?: {
           session.id,
           settled,
         );
-        if (sessionPendingWrites.consumeMaskedPush(session.id, fields)) {
+        if (sessionPendingWrites.consumeMaskedPush(session.id, fields) && patch.status !== 'deleted') {
           remoteSessionStore.requestReseed(shardId);
         }
       }
     } catch (err) {
+      if (!deletionCurrent()) return;
+      const reseed = patch.status !== 'deleted' || !isRemoteSessionDeletionUnknown(err);
       if (!applied) {
         releasePending();
-        remoteSessionStore.requestReseed(shardId);
+        if (reseed) remoteSessionStore.requestReseed(shardId);
       } else if (write.isLatest()) {
         if (fields.includes('status')) {
-          if (isExplicitRemoteNotFoundError(err)) {
+          if (patch.status !== 'deleted' && isExplicitRemoteNotFoundError(err)) {
             remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
             remoteSessionStore.requestReseed(shardId);
             return;
           }
           // 先释放本笔在途登记:upsertDeviceSession 会挡掉 status 在途、已被乐观移出的行。
-          restoreSession();
+          restoreSession(reseed);
         } else {
           const rollback = () => {
             const currentUpdatedAt = remoteSessionStore.getSessions()
@@ -227,7 +233,7 @@ export function useSessionListActions(options?: {
           if (fields.includes('pinnedAt') && animateListChange) animateListChange(rollback);
           else rollback();
         }
-      } else {
+      } else if (reseed) {
         remoteSessionStore.requestReseed(shardId);
       }
       throw err;
@@ -325,7 +331,11 @@ export function useSessionListActions(options?: {
         return;
       }
       swipeRegistry.closeOpenRow();
-      Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
+      if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) {
+        Alert.alert(t('session.screen.deleteUnconfirmed'));
+      } else {
+        Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
+      }
     });
   }, [applyOfflineInboxAction, invoke, isSessionHostOffline, patchSession, preferredRpcDeviceId, swipeRegistry, t]);
 

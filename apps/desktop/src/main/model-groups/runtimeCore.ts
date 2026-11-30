@@ -23,6 +23,7 @@ import { readModelGroupsConfigForSelected, setModelGroupSourceCatalog } from './
 import {
   computeModelGroupSwitchOffer,
   type ModelGroupRecoveryRequest,
+  type ModelGroupSwitchOfferHint,
   type ModelGroupSwitchOfferSessionRow,
 } from './switchOffer.js';
 import {
@@ -50,18 +51,19 @@ export interface ModelGroupRuntimePorts {
   localAccounts?(views: readonly ProviderView[]): ReadonlyMap<string, readonly SourceCatalogAccount[]>;
   warmLocalAccounts?(views: readonly ProviderView[]): Promise<void>;
   localAccount?: ModelGroupResolverDeps['localAccount'];
+  localCandidateAvailable?: ModelGroupResolverDeps['localCandidateAvailable'];
   /** 任务在本机账号池里实际绑定的账号(订阅账号池的任务绑定)。 */
   taskAccount?(sessionId: string, providerId: string): string | undefined;
   pluginEngines?(): readonly PluginEngineView[];
   localAgents(): readonly string[];
   harnessInstalled(agent: string, agentDeviceId?: string): Promise<boolean>;
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
   innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null>;
   usageProfile?(options?: { dryRun?: boolean }): AutoUsageProfileSnapshot | null | Promise<AutoUsageProfileSnapshot | null>;
   runningSessions(): readonly ModelGroupRunningSession[];
   onCommitPick?(candidate: { providerId: string; agentDeviceId?: string | null; model: string }): void;
   onDispose?(): void;
-  remoteInvocable?(providerId: string): boolean;
+  remoteInvocable?: ModelGroupResolverDeps['remoteInvocable'];
   locations?(): Promise<{
     status?: 'complete' | 'degraded';
     locations: readonly {
@@ -232,11 +234,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     recordDecision: recordModelGroupDecision,
     views: readLocalViews,
     pluginEngines: ports.pluginEngines ? () => ports.pluginEngines!() : undefined,
-    remoteInvocable: ports.remoteInvocable ? (providerId) => ports.remoteInvocable!(providerId) : undefined,
+    remoteInvocable: ports.remoteInvocable ? (providerId, model) => ports.remoteInvocable!(providerId, model) : undefined,
     agents: () => ports.localAgents(),
     harnessInstalled: (agent, agentDeviceId) => ports.harnessInstalled(agent, agentDeviceId),
     quotaWindows: (options) => ports.quotaWindows(options),
-    localAccount: ports.localAccount ? (providerId, accountId, model) => ports.localAccount!(providerId, accountId, model) : undefined,
+    localCandidateAvailable: ports.localCandidateAvailable ? (view, agent) => ports.localCandidateAvailable!(view, agent) : undefined,
+    localAccount: ports.localAccount ? (providerId, accountId, model, agent) => ports.localAccount!(providerId, accountId, model, agent) : undefined,
     innerQuota: ports.innerQuota ? (source) => ports.innerQuota!(source) : undefined,
     usageProfile: ports.usageProfile ? (options) => ports.usageProfile!(options) : undefined,
     runningSourceCounts: () => {
@@ -271,9 +274,9 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     now,
   };
 
-  async function readModelGroupRecoveryOffer(sessionId: string, recovery?: ModelGroupRecoveryRequest) {
+  async function readModelGroupRecoveryOffer(sessionId: string, recovery?: ModelGroupRecoveryRequest, hint?: ModelGroupSwitchOfferHint) {
     await refreshAutoModelGroupRoutes({ waitRemote: true });
-    return computeModelGroupSwitchOffer(switchOfferDeps, sessionId, recovery);
+    return computeModelGroupSwitchOffer(switchOfferDeps, sessionId, recovery, hint);
   }
 
   async function evaluateTurnRouting(

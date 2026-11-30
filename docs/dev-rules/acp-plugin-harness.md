@@ -82,6 +82,7 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
 
 1. **进程托管与回收**：
    - Main 只启动包内声明且逐字命中 `node.entries` 的 JS 入口，无命令／参数面；停用、更新、卸载与切账号前必须先结束引擎进程并关闭启动闸。
+   - 后台自动更新在该插件引擎会话建立、消息准备发送、任务回合运行或回合间后台工作（`hasActiveBackgroundWork`）进行时延后；停止引擎前再同步复核一次，覆盖浏览器与插件连接的等待窗口。更新因旧进程没及时退出而放弃时，等进程真实退出后恢复旧版本并重新放行启动（见[插件运行时安全](plugin-security-and-authoring.md#任务执行引擎harnesses)）。
    - 不对插件引擎进程设固定 8 进程硬上限（#12798）；普通任务空闲 90 分钟后自动释放引擎进程（绑定活跃 PR/webhook 触发或 ≤60 分钟间隔的自动调度时保持常驻，避免重启打断提示缓存）。
    - 长期常驻的 ACP 引擎服务不计入桌面「未完成工作」提示（#13012）。
    - 超过 utilityProcess 管道单帧上限的 ACP JSON-RPC 行必须切分为多帧 stdin 写入（#12061），避免大提示词或大上下文被截断／报错。
@@ -115,6 +116,11 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
    - 本机从已有 ACP `usage_update.size` 记下目标供应商和实际模型最近一次有效的窗口。只留在宿主内存，不随会话退出清除；宿主重启或切换登录状态后不复用旧值。只接受正整数，最多 4,000,000 token（内置模型目录最大为 3,500,000，向上取整留余量）。无效更新不覆盖已有的有效值。
    - 用同一套交接长度算法：窗口的 30%，最多 100,000 估算 token 和 250,000 字符；已知下一条输入长度时额外留出空间。没有可匹配的窗口（包括未报告实际模型或选择默认模型但尚不知实际路由）则保持 16,000 字符。
    - 另一台电脑执行和分享执行的目录不提供这个运行期窗口，继续使用 16,000 字符。不新增远程请求，也不把本机同名模型的窗口当作远端窗口。
+
+5. **手动压缩（2026-11-30）**：
+   - `manualCompact` 只在对端最近一次 `available_commands_update` 含 `compact` 时为支持，随上报变化；同名的 Cindy Skill 不算。
+   - 支持时 `AcpSession.compactSession` 在同一原生会话里发裸 `/compact` 作为宿主回合，不关会话、不写交接；这一轮的回复、思考与工具输出不展示也不保存，事件只有 `turnScope: 'background'` 的压缩状态、`trigger: 'manual'` 的 `compact_boundary` 与收尾状态（与 Pi 空闲手动压缩同形），不发 `done`。聚焦指令一律拒绝（`UNSUPPORTED_CAPABILITY`），不拼到命令后面。
+   - 对端未上报时保持 Desktop 原有交接重建；远程、SSH 与正在运行的任务保持原有拒绝。行为与实测依据见 [ACP 插件桥接「插件引擎原生压缩」](../plans/acp-plugin-bridge.md#插件引擎原生压缩2026-11-30)。
 
 ## 6. Review 清单与最小回归入口
 

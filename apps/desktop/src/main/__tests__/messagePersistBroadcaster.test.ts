@@ -35,6 +35,7 @@ import { readTaskResultsForReply } from '../botTaskReplyResults.js';
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
@@ -380,6 +381,81 @@ it('persists Claude multi-block plugin progress once at the tool boundary', asyn
       content: 'First. Second.',
       agentMeta: expect.objectContaining({ pluginProgressInputId: inputId }),
     }),
+  ]);
+});
+
+// Unit: AcpUpdateTranslator flushes each assistant segment (isFinal + isFullText)
+// before a later thinking block, steer, messageId switch, or tool update in the
+// same turn and resets its segment buffer. Without committing the first segment,
+// the second segment reuses the same persistId and overwrites the first report.
+it('preserves earlier ACP in-turn assistant segments when a later thinking block and segment follow', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'acp' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const replyMeta = { replyToClientId: 'user-msg-1' };
+  const emit = (event: Args[2]['event']) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: replyMeta });
+
+  const firstDelta = emit({ type: 'text', data: { text: 'Full report part 1. ', isFinal: false } });
+  const secondDelta = emit({ type: 'text', data: { text: 'Full report part 2.', isFinal: false } });
+  const firstFinal = emit({
+    type: 'text',
+    data: { text: 'Full report part 1. Full report part 2.', isFinal: true, isFullText: true },
+  });
+  expect(firstDelta.persistId).toBeDefined();
+  expect(secondDelta.persistId).toBe(firstDelta.persistId);
+  expect(firstFinal.persistId).toBe(firstDelta.persistId);
+
+  // Mid-turn reactive wakeup (e.g. background task finished in agy): thinking then a short follow-up.
+  emit({ type: 'thinking', data: { stage: 'start', blockId: 'acp-s-think-2', startedAt: 2000 } });
+  emit({ type: 'thinking', data: { stage: 'delta', blockId: 'acp-s-think-2', text: 'Checking done.' } });
+  emit({
+    type: 'thinking',
+    data: { stage: 'final', blockId: 'acp-s-think-2', text: 'Checking done.', durationMs: 800 },
+  });
+
+  const followUpDelta = emit({ type: 'text', data: { text: '\n\nBackground check done.', isFinal: false } });
+  const followUpFinal = emit({
+    type: 'text',
+    data: { text: '\n\nBackground check done.', isFinal: true, isFullText: true },
+  });
+  expect(followUpDelta.persistId).toBeDefined();
+  expect(followUpDelta.persistId).not.toBe(firstFinal.persistId);
+  expect(followUpFinal.persistId).toBe(followUpDelta.persistId);
+
+  // Terminal done flush must be idempotent and seal the final segment.
+  persistence.flushAssistantBlock(SESSION, replyMeta);
+  expect(persistence.consumeLastTopLevelAssistantPersistId(SESSION)).toBe(followUpFinal.persistId);
+  await drainPersistQueue();
+
+  const persisted = vi.mocked(createMessage).mock.calls.map(([, row]) => ({
+    clientId: row.clientId,
+    role: row.role,
+    content: row.content,
+  }));
+  expect(persisted).toEqual([
+    {
+      clientId: firstFinal.persistId,
+      role: 'assistant',
+      content: 'Full report part 1. Full report part 2.',
+    },
+    {
+      clientId: 'acp-s-think-2',
+      role: 'thinking',
+      content: expect.objectContaining({ kind: 'thinking', text: 'Checking done.' }),
+    },
+    {
+      clientId: followUpFinal.persistId,
+      role: 'assistant',
+      content: '\n\nBackground check done.',
+    },
   ]);
 });
 
@@ -3863,6 +3939,46 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {
+  it.each([
+    ['immediate', 'turn_no_event_timeout'],
+    ['provider-switch', 'bridge_turn_no_event_timeout'],
+    ['auto-resume', 'turn_no_event_timeout'],
+    ['auto-resume', 'turn-failed'],
+    ['immediate', 'turn-failed'],
+  ])('persists bounded watchdog diagnostics through %s for %s', async (path, reason) => {
+    const data = {
+      message: 'interrupted', reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', 'sk-syntheticexample', '/private/file', 'x'.repeat(1024), 'call_5', 'call_6'],
+      toolInput: 'private prompt',
+    };
+    const expected = reason === 'turn-failed' ? { message: data.message, reason } : {
+      message: data.message, reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', '[REDACTED_KEY]', 'call_5'],
+    };
+    if (path === 'auto-resume') {
+      const persist = vi.fn(onTurnErrorEvent);
+      const book = new AutoResumeBookkeeping({
+        persistSuppressedError: persist, markOutcome: vi.fn(),
+        rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+      });
+      book.stashSuppressedError(SESSION, data);
+      data.activeToolIds[0] = 'new turn';
+      book.finalizeSuppressedError(SESSION, { surfaceError: false });
+      expect(persist).toHaveBeenCalledWith(SESSION, expected);
+    } else if (path === 'provider-switch') {
+      const row = captureDeferredTurnError(SESSION, data)!;
+      data.activeToolIds[0] = 'new turn';
+      persistDeferredTurnError(SESSION, row);
+    } else {
+      onTurnErrorEvent(SESSION, data);
+    }
+    await flushWrites();
+    const [, body] = vi.mocked(createMessage).mock.calls[0];
+    expect(body.content).toEqual(expected);
+  });
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });

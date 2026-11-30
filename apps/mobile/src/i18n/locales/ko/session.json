@@ -365,6 +365,7 @@
     "resetResultTitle": "재설정 결과",
     "resetFailedTitle": "재설정 실패",
     "operationFailed": "작업 실패",
+    "deleteUnconfirmed": "아직 삭제를 확인하지 못했어요. 잠시 후 세션 목록을 새로고침해 확인해 주세요.",
     "sessionDeviceNotFound": "이 세션이 속한 기기를 찾을 수 없습니다. 해당 기기가 연결되어 있는지 확인하고 다시 시도하세요.",
     "deleteMessageTitle": "이 메시지를 삭제할까요?",
     "deleteMessageBody": "사용자 메시지는 이 항목만 삭제됩니다. AI 메시지의 경우 이전 사용자 입력 이후 생성된 전체 턴이 삭제됩니다. 이후 메시지는 유지됩니다. 다음 전송 시 남은 기록에서 AI 컨텍스트가 다시 구성됩니다.",
@@ -504,7 +505,8 @@
     "worktreeUnsupported": "컴퓨터의 Cindy에서는 worktree를 안전하게 만들 수 없습니다. 계속하려면 worktree를 끄거나 컴퓨터의 Cindy를 업데이트하세요.",
     "worktreeCreateFailed": "worktree 생성 실패: {{message}}",
     "worktreeRecoveryStateFailed": "worktree 복구 상태를 저장할 수 없습니다. 다시 시도하세요.",
-    "worktreeCleanupPending": "이전 worktree가 아직 정리 대기 중입니다. 기기를 다시 연결한 후 재시도하세요."
+    "worktreeCleanupPending": "이전 worktree가 아직 정리 대기 중입니다. 기기를 다시 연결한 후 재시도하세요.",
+    "createRejectedResend": "내용을 되돌려 놓았습니다. 필요하면 수정한 뒤 다시 보내세요."
   },
   "menu": {
     "moveToProject": "세션 이동",
@@ -834,6 +836,10 @@
     "modelDefault": "기본값",
     "modelDefaultHint": "컴퓨터의 Worker 기본 모델을 사용합니다",
     "permissionAuto": "자동 승인",
+    "permissionRestoreDefault": "기본 권한으로 되돌리기({{mode}})",
+    "permissionFollowingDefault": "기본 권한 따르기({{mode}})",
+    "permissionRestoreFailed": "Worker 권한을 기본값으로 되돌리지 못했습니다. Worker 양식을 다시 열고 다시 시도하세요",
+    "permissionRestoreWindowUnavailable": "Worker 권한을 기본값으로 되돌리지 못했습니다. 작업이 있는 컴퓨터에서 Cindy 기본 창을 열고 다시 시도하세요",
     "permissionFull": "전체 접근",
     "initialTaskLabel": "초기 작업(선택)",
     "initialTaskPlaceholder": "처음 맡길 일을 입력하세요. 비워 두면 대기하며 Lead가 배분합니다",

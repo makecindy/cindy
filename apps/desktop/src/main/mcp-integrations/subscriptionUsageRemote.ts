@@ -1,0 +1,107 @@
+import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
+
+/**
+ * `get_subscription_usage`（Agent 工具、插件与自动化脚本共用）的本机 / 跨电脑分发器。
+ * 跨电脑复用既有白名单通道 `maker:subscription-accounts` 的只读 `action: 'usage'`，
+ * 由目标电脑直接生成已脱敏的白名单投影（不含邮箱、目录、账号指纹与凭证）。
+ */
+export interface SubscriptionUsageRemotePorts {
+  local(providerId?: string): Promise<Record<string, unknown>>;
+  remote?(
+    deviceId: string,
+    payload: { action: 'usage'; providerId?: string },
+    preSend: () => void,
+  ): Promise<InvokeResultPayload>;
+}
+
+function codedError(code: string, message: string): Error & { code: string } {
+  const error = new Error(`[${code}] ${message}`) as Error & { code: string };
+  error.code = code;
+  return error;
+}
+
+function encodedIpcCode(message: string): string | null {
+  return /(?:^|:\s*(?:Error:\s*)?)\[([A-Z0-9_]+)]/.exec(message)?.[1] ?? null;
+}
+
+function mapRemoteUsageError(code: string, message: string): Error {
+  const actual = code === 'IPC_ERROR' ? (encodedIpcCode(message) ?? code) : code;
+  if (
+    actual === 'CHANNEL_NOT_ALLOWED'
+    || actual === 'VERSION_MISMATCH'
+    || actual === 'UNSUPPORTED_CAPABILITY'
+    || (actual === 'INVALID_PARAMS' && /Invalid (subscription provider|account command)/.test(message))
+    || (actual === 'NOT_FOUND' && message.includes(`'${SUBSCRIPTION_ACCOUNTS_CHANNEL}'`))
+  ) {
+    return codedError('REMOTE_UNSUPPORTED', 'Destination computer does not support remote subscription usage reads');
+  }
+  if (actual === 'DEVICE_OFFLINE') {
+    return codedError('REMOTE_DEVICE_OFFLINE', 'Destination computer is offline');
+  }
+  if (actual === 'ACCESS_REVOKED') {
+    return codedError('REMOTE_ACCESS_REVOKED', 'Remote control access to destination computer was revoked');
+  }
+  if (actual === 'PERMISSION_DENIED' || actual === 'REMOTE_DISABLED' || actual === 'DEVICE_LINK_CONTROL_DISABLED') {
+    return codedError('REMOTE_DISABLED', 'Remote control is not permitted on destination computer');
+  }
+  if (
+    actual === 'LINK_NOT_OPEN'
+    || actual === 'NOT_CONNECTED'
+    || actual === 'BACKPRESSURE'
+    || actual === 'DEVICE_LINK_NOT_CONNECTED'
+    || actual === 'DEVICE_LINK_STANDBY'
+    || actual === 'DEVICE_UNRESPONSIVE'
+    || actual === 'TIMEOUT'
+    || actual === 'DEVICE_LINK_TIMEOUT'
+  ) {
+    return codedError('REMOTE_UNAVAILABLE', 'Destination computer is currently unreachable');
+  }
+  return new Error('SUBSCRIPTION_USAGE_UNAVAILABLE');
+}
+
+export async function runSubscriptionUsageRequest(
+  request: { providerId?: string; device?: string },
+  ports: SubscriptionUsageRemotePorts,
+  assertCurrent: () => void | Promise<void>,
+  assertCurrentSync?: () => void,
+): Promise<Record<string, unknown>> {
+  await assertCurrent();
+  if (!request.device || request.device === 'local') {
+    const result = await ports.local(request.providerId);
+    await assertCurrent();
+    return result;
+  }
+  if (!ports.remote) {
+    throw codedError('REMOTE_UNSUPPORTED', 'Remote subscription usage is unavailable on this host');
+  }
+  const payload: { action: 'usage'; providerId?: string } = {
+    action: 'usage',
+    ...(request.providerId !== undefined ? { providerId: request.providerId } : {}),
+  };
+  let response: InvokeResultPayload;
+  try {
+    response = await ports.remote(request.device, payload, () => {
+      assertCurrentSync?.();
+    });
+  } catch (error) {
+    await assertCurrent();
+    if (error instanceof DeviceLinkError) {
+      throw mapRemoteUsageError(error.code, error.message);
+    }
+    throw mapRemoteUsageError('IPC_ERROR', error instanceof Error ? error.message : '');
+  }
+  await assertCurrent();
+  if (!response.ok) {
+    throw mapRemoteUsageError(response.error.code, response.error.message);
+  }
+  const result = response.result as { accounts?: unknown } | null;
+  if (!result || typeof result !== 'object' || Array.isArray(result) || !Array.isArray(result.accounts)) {
+    throw new Error('SUBSCRIPTION_USAGE_UNAVAILABLE');
+  }
+  return {
+    scope: 'remote',
+    device: request.device,
+    accounts: result.accounts,
+  };
+}

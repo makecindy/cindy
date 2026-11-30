@@ -12,6 +12,7 @@ import {
   isSamePluginEngineChoice,
   visiblePluginEngineChoices,
 } from '@/lib/pluginEngineSelection';
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   isPluginEngineFavoriteActive,
   matchesPluginEngineFavoriteQuery,
@@ -42,11 +43,11 @@ import {
   requestProviderShareFavoriteRegions,
 } from '@/features/provider-share/providerShareStore';
 import { toast } from '@/lib/toast';
-import { localizedModelName, matchesModelName } from '@/lib/modelDisplayNames';
+import { localizedBrandName, localizedModelName, matchesModelName, modelBrand } from '@/lib/modelDisplayNames';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { favoritesSyncFailureI18nKey } from './favoritesSyncFailure';
-import { Check, ChevronRight, Loader2, TriangleAlert } from 'lucide-react';
+import { Check, ChevronRight, LayoutGrid, Loader2, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
 import { Spinner } from '@/components/ui/spinner';
@@ -80,11 +81,18 @@ import { ModelConfigFlyout, type ModelConfigFlyoutState } from './ModelConfigFly
 // **函数声明**(提升),且只在 render 时求值,不在模块求值期互相读值。
 import type { ModelMemoryAccessors } from './ModelSelector';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
-import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
+import { ProviderRailMark, UnifiedFlyoutHost } from './UnifiedFlyoutHost';
+import { PickerSubTabs, type PickerSubTab } from './PickerSubTabs';
+import { readModelPickerView, rememberModelPickerRail, rememberModelPickerSub } from '@/state/modelPickerView';
+import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
 import { useUnifiedModelWindow } from './useUnifiedModelWindow';
 import { UnifiedModelRow } from './UnifiedModelRow';
+import {
+  UnifiedQuickConfigFooter,
+  type UnifiedQuickConfigLeading,
+} from './UnifiedQuickConfigFooter';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
   COMPOSER_MENU_ROW,
@@ -102,7 +110,7 @@ import {
   favoriteMatchesSelection,
   engineOfAgentKind,
   entryMatchesModelId,
-  wireModelIdOf, entryWireIds, entryModelIds, readEntryPreference,
+  entryWireIds, entryModelIds, readEntryPreference,
   buildUnifiedListSections,
   buildUnifiedRail,
   computeSelectedRowScrollTop,
@@ -134,6 +142,10 @@ const FAVORITE_FEEDBACK_MS = 700;
  * 定宽 sizer 与全量视图共用。
  */
 const RAIL_ALL: UnifiedRailFilter = { kind: 'all' };
+/** 按厂商分的二级菜单里「全部」那一格的键(不会与厂商的键相撞：厂商的键没有冒号开头)。 */
+const BRAND_ALL = ':all';
+/** 一个供应商里至少有这么多家厂商的模型，才在列表顶上按厂商分一层；一两家时分了也只是多一排东西。 */
+const MODEL_BRAND_TABS_FROM = 3;
 /** 定宽 sizer 的行不接交互。 */
 const noop = (): void => {};
 const NO_FAVORITES: readonly ModelFavoriteItem[] = [];
@@ -281,8 +293,15 @@ export interface UnifiedModelPanelProps {
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
   onPaymentRequired?: () => void;
-  /** false = 只选模型,不出配置浮层(设置类入口的 configurationEnabled)。 */
-  configurationEnabled?: boolean;
+  /**
+   * 同一锁定行里组织供应商要求本人申请(entry.upstreamAccess)的那一类：换成申请文案，
+   * 点击交给调用方的申请提示。缺省时这类行只锁定、不显示文案也不响应点击。
+   */
+  upstreamApplicationLabel?: string;
+  upstreamApplicationUnlockLabel?: string;
+  onUpstreamApplicationRequired?: (access: NonNullable<UnifiedModelEntry['upstreamAccess']>) => void;
+  /** Settings can pick a Harness without editing model preferences. */
+  configurationEnabled?: boolean | 'harness';
   /**
    * 选择真的应用成功后,把该模型记进「最近使用」(见 state/recentModels 的语义边界)。
    * **默认关**:统一面板被对话之外的入口(定时任务 / IM 默认 / Bot / Hook / Worker /
@@ -465,6 +484,14 @@ export interface UnifiedModelPanelProps {
    */
   panelWidthFluid?: boolean;
   readableRows?: boolean;
+  /**
+   * 对话入口(composer)的面板形态。传了它,面板底部渲染一条底栏,只放左侧 `leading`
+   * (「配置模型」/ 远程电脑名)。推理强度与速度不在底栏调:行尾强度标与配置浮层所有入口都有,
+   * 输入框另有胶囊右侧的强度按钮。其它入口(定时任务 / IM / 设置…)不传。
+   */
+  quickConfig?: {
+    leading: UnifiedQuickConfigLeading | null;
+  };
 }
 
 /**
@@ -561,6 +588,9 @@ function UnifiedModelPanelContent({
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
   onPaymentRequired,
+  upstreamApplicationLabel,
+  upstreamApplicationUnlockLabel,
+  onUpstreamApplicationRequired,
   configurationEnabled = true,
   recordRecentUsage = false,
   selectionPolicy = 'personalized',
@@ -580,6 +610,7 @@ function UnifiedModelPanelContent({
   catalogNotice,
   emptyCatalogNotice,
   remoteSources,
+  quickConfig,
 }: UnifiedModelPanelProps & { panelRoot: React.RefObject<HTMLDivElement | null> }) {
   const { t } = useTranslation();
   const [thinkingMemoryVersion, refreshThinkingMemory] = useState(0);
@@ -681,8 +712,15 @@ function UnifiedModelPanelContent({
 
   const sessionAgent = sessionEngineFilter?.currentAgent;
 
-  // 默认展示全部模型，避免当前引擎没有可用模型时把其它可选模型挡住。
-  const [rail, setRail] = useState<UnifiedRailFilter>({ kind: 'all' });
+  // 打开时停在上次停的那一格(2026-11-30 用户裁决，取代「默认打开『全部』」；state/modelPickerView.ts)。只有这台电脑上的
+  // 对话入口记(与「最近使用」同一个范围，见 recordRecentUsage)：设置页、定时任务等共用这个面板的地方目录各不相同，
+  // 仍从「全部」开始；远程的任务也不记。记着的那一格这次没有(供应商断开了)时显示「全部」，见下面的 effectiveRail。
+  const remembersView = recordRecentUsage;
+  const [viewMemory] = useState(() => (remembersView ? readModelPickerView() : null));
+  const [rail, setRail] = useState<UnifiedRailFilter>(() => viewMemory?.rail ?? { kind: 'all' });
+  // 恢复出来的那一格在目录读回来之前可能还不在左栏里：这段时间不把它丢掉(只是先显示「全部」)，等它出现。
+  // 用户自己点过一格以后，就按原来的规则——选着的格没了就回到「全部」。
+  const restoredRailKeyRef = useRef<string | null>(viewMemory?.rail ? railItemKey(viewMemory.rail) : null);
   // 外部切换引擎后回到默认视图，避免继续按旧引擎过滤。
   const lastSessionAgentRef = useRef(sessionAgent);
   useEffect(() => {
@@ -692,6 +730,8 @@ function UnifiedModelPanelContent({
   }, [sessionAgent]);
   const [flyAnchor, setFlyAnchor] = useState<UnifiedAnchor | null>(null);
   const [flyAnchorEl, setFlyAnchorEl] = useState<HTMLElement | null>(null);
+  // 行尾强度标点开的小浮层(拉杆 + 速度档):与配置浮层互斥,锚在那枚标上。
+  const [quickMenu, setQuickMenu] = useState<{ anchor: UnifiedAnchor; element: HTMLElement } | null>(null);
   const [justFavorited, setJustFavorited] = useState<string | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -857,11 +897,11 @@ function UnifiedModelPanelContent({
       [...items.slice(0, all + 1), ...inserted, ...items.slice(all + 1)], engineTabs), groupTabs);
   }, [entries, providerOrder, localRailItems, remoteGroups, hasModelGroupsView, pluginEngineTabsKey, deviceModelGroupTabsKey, foldedProviderIds]);
   // rail 上的筛选目标消失(供应商断开 / 收藏清空)时回落「全部」,避免停在空视图。
+  const railListed = rail.kind === 'all' || railItems.some((item) => railItemKey(item) === railItemKey(rail));
   useEffect(() => {
-    if (rail.kind === 'all') return;
-    if (railItems.some((item) => railItemKey(item) === railItemKey(rail))) return;
+    if (railListed || restoredRailKeyRef.current === railItemKey(rail)) return;
     setRail({ kind: 'all' });
-  }, [rail, railItems]);
+  }, [rail, railListed]);
   // 远程供应商格由调用方受控(它决定列表数据是哪台电脑的目录);本机格仍由面板自己记。
   const remoteActiveDeviceId = remoteSources?.active?.deviceId ?? null;
   const remoteActiveProviderId = remoteSources?.active?.providerId ?? null;
@@ -872,7 +912,7 @@ function UnifiedModelPanelContent({
         : null,
     [remoteActiveDeviceId, remoteActiveProviderId],
   );
-  const effectiveRail = remoteRail ?? (query.trim() ? RAIL_ALL : rail);
+  const effectiveRail = remoteRail ?? (query.trim() || !railListed ? RAIL_ALL : rail);
   // 切到另一台电脑的途中(或读取失败)列表数据还不是那台的目录:列表区只显示状态,不出行。
   const remoteListPending = remoteRail !== null && !remoteSources?.ready;
   const handleRailSelect = useCallback(
@@ -884,9 +924,11 @@ function UnifiedModelPanelContent({
       }
       // ★ / 全部回到任务电脑的收藏列表；每条远程收藏按自身来源解析，不能把视图锁在刚浏览的分享。
       if (remoteSources?.active) remoteSources.onActivate(null);
+      restoredRailKeyRef.current = null;
       setRail(item);
+      if (remembersView) rememberModelPickerRail(item);
     },
-    [remoteSources],
+    [remoteSources, remembersView],
   );
 
   // ── 行配置合成 ────────────────────────────────────────────────────────────
@@ -1149,6 +1191,16 @@ function UnifiedModelPanelContent({
     [defaultPluginModelLabel],
   );
 
+  // 已有任务的「推荐」= 当前模型 + 同引擎模型。
+  const liveRecommendation = scope === 'session' && liveEngineAgent
+    ? { agent: liveEngineAgent, providerId: selected.providerId, modelId: selected.modelId }
+    : null;
+  const recommendationKey = liveRecommendation
+    ? `${liveRecommendation.agent}\n${liveRecommendation.providerId ?? ''}\n${liveRecommendation.modelId}`
+    : '';
+  // biome-ignore lint/correctness/useExhaustiveDependencies: recommendationKey 表达推荐口径的身份。
+  const recommendation = useMemo(() => liveRecommendation, [recommendationKey]);
+
   const listedSections = useMemo(
     () =>
       buildUnifiedListSections({
@@ -1172,11 +1224,9 @@ function UnifiedModelPanelContent({
         ...(foldedProviderIds?.size ? { listHiddenProviderIds: foldedProviderIds } : {}),
         ...(resolvableEntries !== entries ? { resolveEntries: resolvableEntries } : {}),
         ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
-        ...(scope === 'session' && liveEngineAgent
-          ? { recommendation: { agent: liveEngineAgent, ...selected } }
-          : {}),
+        ...(recommendation ? { recommendation } : {}),
       }),
-    [entries, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, matchesPluginFavorite, query, effectiveRail, effectiveEngineOf, providerOrder, t, scope, liveEngineAgent, selected.modelId, selected.providerId, foldedProviderIds],
+    [entries, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, matchesPluginFavorite, query, effectiveRail, effectiveEngineOf, providerOrder, t, recommendation, foldedProviderIds],
   );
   // 已隐藏区只跟「全部」与某个供应商的视图走(收藏 / 最近 / 模型组是另一种清单);
   // 搜索时 effectiveRail 已回到「全部」,所以搜索天然覆盖所有被隐藏的模型。
@@ -1203,10 +1253,51 @@ function UnifiedModelPanelContent({
     section.rows.some((row) =>
       !row.pluginEngine && row.entry.providerId === selected.providerId && entryMatchesModelId(row.entry, selected.modelId)));
   const hiddenShown = hiddenRowCount > 0 && (hiddenExpanded || selectedIsHidden || query.trim() !== '');
-  const sections = useMemo(
-    () => (hiddenShown ? [...listedSections, ...hiddenSections] : listedSections),
-    [hiddenShown, listedSections, hiddenSections],
-  );
+  // 一个供应商里有好几家厂商的模型(Cindy AI 这样的聚合来源)时，列表顶上按厂商分一层(PickerSubTabs)：全部，或某一家。
+  // 厂商只是显示上的归类(modelBrand，与设置里「按品牌」同一个判断)，不参与选路、不合并 id。三家以上才出现；
+  // 认不出厂商的模型只在「全部」里。搜索时不分(搜索本来就跨所有来源)。
+  const brandRailKey = effectiveRail.kind === 'provider' && !query.trim() ? railItemKey(effectiveRail) : null;
+  const brandTabs = useMemo<PickerSubTab[] | null>(() => {
+    if (!brandRailKey) return null;
+    const brands = new Map<string, NonNullable<ReturnType<typeof modelBrand>>>();
+    for (const section of listedSections) {
+      for (const row of section.rows) {
+        const brand = row.pluginEngine ? undefined : modelBrand({ id: row.entry.modelId });
+        if (brand && !brands.has(brand.key)) brands.set(brand.key, brand);
+      }
+    }
+    if (brands.size < MODEL_BRAND_TABS_FROM) return null;
+    // 图标借用供应商那一套(同一份品牌图形)；没有图形的厂商由它按名字画首字。
+    const marks = [...brands.values()].map((brand) => ({
+      id: `brand:${brand.key}`, name: localizedBrandName(brand, t), ...(brand.logoKind ? { logoKind: brand.logoKind } : {}),
+    })) as unknown as ProviderView[];
+    return [
+      { key: BRAND_ALL, label: t('newChat.modelSelector.unified.railAll'), icon: <LayoutGrid size={15} /> },
+      ...marks.map((mark) => ({
+        key: mark.id.slice('brand:'.length), label: mark.name, icon: <ProviderRailMark providerId={mark.id} providers={marks} />,
+      })),
+    ];
+  }, [brandRailKey, listedSections, t]);
+  // 每一格各记各的：离开再回来、下次打开选择器，都还停在上次筛的那一家(选中的胶囊写着名字，看得出列表为什么短)。
+  // 那一家这次不在了(模型下架)或正在搜索，就是「全部」。
+  const [subPicks, setSubPicks] = useState<Readonly<Record<string, string>>>(() => viewMemory?.subs ?? {});
+  const pickedBrand = brandRailKey ? subPicks[brandRailKey] : undefined;
+  const activeBrand = brandTabs && pickedBrand && brandTabs.some((tab) => tab.key === pickedBrand) ? pickedBrand : BRAND_ALL;
+  const pickBrand = useCallback((railKey: string, brand: string) => {
+    const sub = brand === BRAND_ALL ? null : brand;
+    setSubPicks((previous) => Object.fromEntries([
+      ...Object.entries(previous).filter(([key]) => key !== railKey),
+      ...(sub ? [[railKey, sub] as [string, string]] : []),
+    ]));
+    if (remembersView) rememberModelPickerSub(railKey, sub);
+  }, [remembersView]);
+  const sections = useMemo(() => {
+    const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
+    if (activeBrand === BRAND_ALL) return all;
+    return all
+      .map((section) => ({ ...section, rows: section.rows.filter((row) => !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
+      .filter((section) => section.rows.length > 0);
+  }, [hiddenShown, listedSections, hiddenSections, activeBrand]);
 
   const closeFlyout = useCallback(() => {
     setFlyAnchor(null);
@@ -1405,8 +1496,8 @@ function UnifiedModelPanelContent({
             });
           },
           updateFavoriteEffort: (resolved, nextEffort) => {
-            if (nextEffort === resolved.effort) return;
-            void runExternal(async () => {
+            if (nextEffort === resolved.effort) return true;
+            return runExternal(async () => {
               const live = isPluginEngineFavoriteActive(
                 resolved,
                 pluginEngines.active,
@@ -1442,10 +1533,12 @@ function UnifiedModelPanelContent({
             });
           },
           justFavoritedKey: justFavorited,
-          configurationEnabled,
+          configurationEnabled: configurationEnabled === true,
           interactionDisabled: interactionDisabled || actionPending,
         }
       : undefined;
+
+  const harnessOnly = configurationEnabled === 'harness';
 
   // ── 浮层 ─────────────────────────────────────────────────────────────────
   const flyTarget = useMemo(() => {
@@ -1463,8 +1556,27 @@ function UnifiedModelPanelContent({
     if (flyAnchor && !flyTarget) closeFlyout();
   }, [closeFlyout, flyAnchor, flyTarget]);
 
+  const quickMenuTarget = useMemo(() => {
+    if (!quickMenu) return null;
+    for (const section of sections) {
+      for (const row of section.rows) {
+        if (sameAnchor(row.anchor, quickMenu.anchor)) return row;
+      }
+    }
+    return null;
+  }, [quickMenu, sections]);
+  useEffect(() => {
+    if (quickMenu && !quickMenuTarget) setQuickMenu(null);
+  }, [quickMenu, quickMenuTarget]);
+  const toggleQuickMenu = (anchor: UnifiedAnchor, element: HTMLElement) => {
+    if (configurationEnabled !== true || interactionDisabled) return;
+    closeFlyout();
+    setQuickMenu((current) => (current && sameAnchor(current.anchor, anchor) ? null : { anchor, element }));
+  };
+
   const revealFlyout = (anchor: UnifiedAnchor, element: HTMLElement, toggle = false) => {
     if (!configurationEnabled || interactionDisabled) return;
+    setQuickMenu(null);
     if (toggle && sameAnchor(flyAnchor, anchor)) {
       closeFlyout();
       return;
@@ -1556,6 +1668,25 @@ function UnifiedModelPanelContent({
     if (waitingForWindow && !listRef.current?.contains(document.activeElement)) setWindowed(true);
   }, [waitingForWindow]);
   const windowEnabled = windowed && hasRows && !remoteListPending && !catalogNotice && effectiveRail.kind !== 'model-groups' && effectiveRail.kind !== 'plugin-engine';
+  // Locked rows share one shape; only the copy and the click target depend on why they are locked.
+  const lockedRowLabels = (entry: UnifiedModelEntry) =>
+    entry.upstreamAccess
+      ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
+      : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
+  const lockedRowProps = (entry: UnifiedModelEntry, interactive: boolean) => {
+    const paymentRequired = entry.availability === 'requires_payment';
+    const { label, unlockLabel } = lockedRowLabels(entry);
+    const access = entry.upstreamAccess;
+    const onLocked = access
+      ? onUpstreamApplicationRequired && (() => onUpstreamApplicationRequired(access))
+      : onPaymentRequired;
+    return {
+      paymentRequired,
+      ...(label ? { paymentRequiredLabel: label } : {}),
+      ...(unlockLabel ? { paymentRequiredUnlockLabel: unlockLabel } : {}),
+      ...(interactive && onLocked ? { onPaymentRequired: onLocked } : {}),
+    };
+  };
   const rowIsDisabled = (row: UnifiedListRow, knownConfig?: UnifiedRowConfig) => {
     if (interactionDisabled || actionPending || row.unavailable) return true;
     if (!isRouteDisabled || row.agentDeviceId || row.pluginEngine) return false;
@@ -1568,7 +1699,7 @@ function UnifiedModelPanelContent({
     enabled: windowEnabled,
     sections: listSections,
     listRef,
-    flyAnchor,
+    flyAnchor: flyAnchor ?? quickMenu?.anchor ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
   });
@@ -1821,10 +1952,7 @@ function UnifiedModelPanelContent({
         configurationEnabled={configurationEnabled}
         customizable={false}
         interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable}
-        paymentRequired={row.entry.availability === 'requires_payment'}
-        {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-        {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
-        {...(!sizer && onPaymentRequired ? { onPaymentRequired } : {})}
+        {...lockedRowProps(row.entry, !sizer)}
         effortLabelOf={effortLabelOf}
         providers={rowProviders}
         onReveal={noop}
@@ -1948,8 +2076,8 @@ function UnifiedModelPanelContent({
           : configOf(entry, row.favorite ?? row.recent, RAIL_ALL);
         const price = row.agentDeviceId ? null : priceDisplayOf(entry, config);
         const name = widthMeasure(localizedModelName(entry.displayName, t), 14, 500);
-        const effort = configurationEnabled && config.effort ? 4 + widthMeasure(effortLabelOf(config.agent, config.effort), 12, 400) : 0;
-        const fast = configurationEnabled && config.fast ? 15 : 0;
+        const effort = configurationEnabled === true && config.effort ? 4 + widthMeasure(effortLabelOf(config.agent, config.effort), 12, 400) : 0;
+        const fast = configurationEnabled === true && config.fast ? 15 : 0;
         const star = selectionPolicy === 'personalized' ? 28 : 0;
         const customize = configurationEnabled && !row.agentDeviceId && !row.recent ? 28 : 0;
         const badge = price?.kind === 'free'
@@ -1958,9 +2086,12 @@ function UnifiedModelPanelContent({
             ? 8 + widthMeasure((price.symbol ?? '$').repeat(price.tier), 11, 600) + 0.5 * price.tier
               + (price.discountPct !== undefined ? 20 + widthMeasure(`↓${price.discountPct}%`, 10, 500) : 0)
             : 0;
+        const locked = entry.upstreamAccess
+          ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
+          : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
         const payment = entry.availability === 'requires_payment'
-          ? (paymentRequiredLabel ? 38 + widthMeasure(paymentRequiredLabel, 10, 400) : 0)
-            + (paymentRequiredUnlockLabel ? 8 + widthMeasure(paymentRequiredUnlockLabel, 11, 500) : 0)
+          ? (locked.label ? 38 + widthMeasure(locked.label, 10, 400) : 0)
+            + (locked.unlockLabel ? 8 + widthMeasure(locked.unlockLabel, 11, 500) : 0)
           : 0;
         // Rank by the first line's flex slots. The winning row still uses the
         // real CSS to size the panel, including the native scrollbar gutter.
@@ -1979,7 +2110,8 @@ function UnifiedModelPanelContent({
     }
     return { label: widestLabel, row: widestRow };
   }, [widthMeasure, widthSizerSections, sectionLabel, configOf, priceDisplayOf, configurationEnabled,
-    effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel, ownCatalog, providerHeading, t]);
+    effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel,
+    upstreamApplicationLabel, upstreamApplicationUnlockLabel, ownCatalog, providerHeading, t]);
 
   const renderSectionLabel = (section: (typeof sections)[number]) => {
     const label = sectionLabel(section);
@@ -2009,7 +2141,7 @@ function UnifiedModelPanelContent({
           active={sameAnchor(flyAnchor, row.anchor)}
           readable={readableRows}
           usageScope={pluginUsageScope}
-          configurationEnabled={configurationEnabled}
+          configurationEnabled={configurationEnabled === true}
           interactionDisabled={interactionDisabled || actionPending}
           onSelect={() => selectPluginEngineFavorite(row.pluginEngine!)}
           {...(selectionPolicy === 'personalized' && pluginEngineFavoritesController
@@ -2017,6 +2149,10 @@ function UnifiedModelPanelContent({
             : {})}
           onReveal={revealFlyout}
           onRevealForKeyboard={revealFlyoutForKeyboard}
+          {...(pluginEngineFavoritesController ? {
+            onQuickConfig: toggleQuickMenu,
+            quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
+          } : {})}
         />
       );
     }
@@ -2081,20 +2217,20 @@ function UnifiedModelPanelContent({
         // (引擎 / 深度 / Fast 由记录时的选择决定,改配置走模型行或收藏)。
         // 不出配置浮层的行(最近行只读副本、设置类入口)一律 customizable=false：
         // 按钮、← 快捷键与右键浮层都由这一个闸门收掉，不宣告存在却无响应。
-        customizable={configurationEnabled && !recentRow}
+        customizable={!!configurationEnabled && !recentRow}
         interactionDisabled={rowIsDisabled(row, config)}
-        paymentRequired={row.entry.availability === 'requires_payment'}
-        {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-        {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
-        {...(onPaymentRequired ? { onPaymentRequired } : {})}
+        {...lockedRowProps(row.entry, true)}
         effortLabelOf={effortLabelOf}
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
-        onSelect={() =>
-          // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
-          selectRow(row.anchor, config, starredFavorite, row.entry)
-        }
+        // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
+        onSelect={() => selectRow(row.anchor, config, starredFavorite, row.entry)}
+        // 行尾强度标的小浮层:凡是能调配置的入口都给(对话、定时任务、IM、Hook、Worker、插件任务等)。
+        {...(configurationEnabled === true && !recentRow ? {
+          onQuickConfig: toggleQuickMenu,
+          quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
+        } : {})}
         onStar={
           selectionPolicy === 'personalized'
             ? recentRow
@@ -2207,6 +2343,15 @@ function UnifiedModelPanelContent({
       )}
       {favoritesPinned && effectiveRail.kind === 'favorites' && !query.trim() ? favoritesPinned : null}
       {!remoteListPending && remoteRail !== null ? remoteSources?.status : null}
+      {brandTabs && brandRailKey && !remoteListPending && !catalogNotice ? (
+        <PickerSubTabs
+          tabs={brandTabs}
+          active={activeBrand}
+          onSelect={(brand) => pickBrand(brandRailKey, brand)}
+          disabled={interactionDisabled}
+          label={t('newChat.modelSelector.unified.brandTabs')}
+        />
+      ) : null}
     </>
   );
 
@@ -2431,7 +2576,7 @@ function UnifiedModelPanelContent({
                         anchor={row.anchor}
                         active={false}
                         measurementOnly
-                        configurationEnabled={configurationEnabled}
+                        configurationEnabled={configurationEnabled === true}
                         interactionDisabled
                         onSelect={noop}
                         onRemove={noop}
@@ -2458,11 +2603,9 @@ function UnifiedModelPanelContent({
                       {...(priceDisplay ? { priceDisplay } : {})}
 
                       configurationEnabled={configurationEnabled}
-                      customizable={configurationEnabled && !row.recent}
+                      customizable={!!configurationEnabled && !row.recent}
                       interactionDisabled
-                      paymentRequired={row.entry.availability === 'requires_payment'}
-                      {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-                      {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
+                      {...lockedRowProps(row.entry, false)}
                       effortLabelOf={effortLabelOf}
                       providers={providers}
                       onReveal={noop}
@@ -2546,8 +2689,16 @@ function UnifiedModelPanelContent({
                     config.agent,
                   )
                 }
-                engineLocked={effectiveRail.kind === 'engine'}
+                harnessOnly={harnessOnly}
+                engineLocked={!harnessOnly && effectiveRail.kind === 'engine'}
                 onEngineChange={(engine) => {
+                  if (harnessOnly) {
+                    const next = resolveUnifiedRowConfig({ entry: target.entry, forceEngine: engine });
+                    if (next.engine !== engine || rowIsDisabled(target, next)) return;
+                    // Use the same selection path as the model row, including its wire id and device.
+                    void selectRow(target.anchor, next, undefined, target.entry);
+                    return;
+                  }
                   if (effectiveRail.kind === 'engine') return;
                   applyEngine(target.anchor, target.entry, config, engine);
                 }}
@@ -2587,6 +2738,71 @@ function UnifiedModelPanelContent({
       )}
     </div>
   );
+  // 底栏只留左侧入口(「配置模型」/ 远程电脑名);强度与速度由行尾标、配置浮层和输入框旁的强度按钮调。
+  const quickFooter = quickConfig ? <UnifiedQuickConfigFooter leading={quickConfig.leading} /> : null;
+  const quickMenuPopover = quickMenu && quickMenuTarget && !quickMenuTarget.agentDeviceId
+    ? (() => {
+        const target = quickMenuTarget;
+        const close = () => setQuickMenu(null);
+        if (target.pluginEngine) {
+          // 收藏区里插件引擎的一条收藏:只有强度(引擎没有 Fast),改的是这条收藏副本。
+          const pluginTarget = target.pluginEngine;
+          return (
+            <EffortQuickMenuPopover
+              anchor={quickMenu.element}
+              label={`${pluginEngineModelLabel(pluginTarget.row)} ${t('newChat.modelSelector.options')}`}
+              className={overlayClassName}
+              onClose={close}
+            >
+              <EffortQuickMenu
+                efforts={pluginTarget.row.efforts}
+                effort={pluginTarget.effort}
+                recommended={pluginTarget.row.defaultEffort ?? null}
+                labelOf={(effort) => (isPluginEngineEffort(effort) ? pluginEngineEffortLabel(effort) : effort)}
+                onEffortChange={(effort) => isPluginEngineEffort(effort)
+                  ? (pluginEngineFavoritesController?.updateFavoriteEffort(pluginTarget, effort) ?? false)
+                  : false}
+                speed={null}
+                disabled={interactionDisabled || actionPending}
+              />
+            </EffortQuickMenuPopover>
+          );
+        }
+        const config = withOptimisticConfig(
+          target.anchor,
+          configOf(target.entry, target.favorite ?? target.recent, effectiveRail),
+          optimisticConfig,
+        );
+        const thinkingToggle = config.agent === 'pi' && config.capability?.thinkingToggle === true;
+        return (
+          <EffortQuickMenuPopover
+            anchor={quickMenu.element}
+            label={`${localizedModelName(target.entry.displayName, t)} ${t('newChat.modelSelector.options')}`}
+            className={overlayClassName}
+            onClose={close}
+          >
+            <EffortQuickMenu
+              efforts={thinkingToggle ? [] : config.efforts}
+              effort={config.effort}
+              recommended={config.capability?.defaultEffort ?? null}
+              labelOf={(effort) => effortLabelOf(config.agent, effort)}
+              onEffortChange={(effort) => applyEffort(target.anchor, target.entry, config, effort)}
+              speed={config.fastCapable
+                ? {
+                    value: config.fast,
+                    ultrafast: config.capability?.supportsUltrafastMode === true,
+                    onChange: (enabled) => applyFast(target.anchor, target.entry, config, enabled),
+                  }
+                : null}
+              disabled={
+                interactionDisabled ||
+                !!isRouteDisabled?.(target.entry.providerId, config.wireModelId ?? target.entry.modelId, config.agent)
+              }
+            />
+          </EffortQuickMenuPopover>
+        );
+      })()
+    : null;
   return (
     <ModelSourceUsageProvider
       providers={providers}
@@ -2599,6 +2815,8 @@ function UnifiedModelPanelContent({
         : {})}
     >
       {panelContent}
+      {quickFooter}
+      {quickMenuPopover}
     </ModelSourceUsageProvider>
   );
 }

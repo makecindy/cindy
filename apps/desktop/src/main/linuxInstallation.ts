@@ -45,6 +45,33 @@ export function recognizeLinuxUserInstallation(
   } catch { return null; }
 }
 
+/** Same checks as recognizeLinuxUserInstallation, without blocking the main
+ * process (settings IPC). Keep both in step; the shared test runs them together. */
+export async function recognizeLinuxUserInstallationAsync(
+  exePath: string, home: string, uid: number,
+): Promise<LinuxUserInstallation | null> {
+  const fsp = fs.promises;
+  try {
+    const exe = await fsp.realpath(exePath);
+    const release = path.dirname(exe);
+    const prefix = path.dirname(path.dirname(release));
+    const relative = path.relative(await fsp.realpath(home), prefix);
+    if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) return null;
+    if (path.basename(exe) !== 'Cindy' || path.basename(path.dirname(release)) !== 'releases') return null;
+    const markerPath = path.join(prefix, '.cindy-user-install');
+    const marker = await fsp.lstat(markerPath);
+    if (!marker.isFile() || marker.uid !== uid || (await fsp.stat(prefix)).uid !== uid) return null;
+    const identity = (await fsp.readFile(markerPath, 'utf8')).trim();
+    const region = identity === 'cindy-user-install-v1:global' ? 'global'
+      : identity === 'cindy-user-install-v1:cn' ? 'cn' : null;
+    if (!region) return null;
+    const current = await fsp.readlink(path.join(prefix, 'current'));
+    if (!/^releases\/[A-Za-z0-9.+-]+$/.test(current)) return null;
+    if ((await fsp.realpath(path.join(prefix, current))) !== release) return null;
+    return { prefix, current, region };
+  } catch { return null; }
+}
+
 /** Strict preflight for self-update, checked again before stopping work. */
 export function findLinuxUserInstallation(
   exePath: string, home: string, uid: number,

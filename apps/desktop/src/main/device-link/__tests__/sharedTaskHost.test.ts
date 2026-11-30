@@ -645,6 +645,18 @@ describe('task host sharedTask lifecycle', () => {
     expect(canRead()).toBe(true);
   });
 
+  // Unit, A4 5.1: forward-compatible sessionSource propagation on create().
+  it('forwards session.source to api.create when present on the local session', async () => {
+    options.readSession = vi.fn(async (id) => ({ id, title: 'Task', status: 'active', source: 'desktop' }));
+    await host.open('session');
+    expect(api.create).toHaveBeenCalledWith(
+      'session',
+      'Task',
+      expect.any(Function),
+      { sessionSource: 'desktop' },
+    );
+  });
+
   it('waits for archive durability and server closure before creating a fresh share', async () => {
     await host.open('session');
     const oldCapture = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))!;

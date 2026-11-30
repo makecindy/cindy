@@ -3050,7 +3050,7 @@ describe('makerChatStore text delta batching', () => {
 
     makerChatStore.stopSession(SESSION_ID);
 
-    expect(input.stop).toHaveBeenCalledWith(SESSION_ID, undefined);
+    expect(input.stop).toHaveBeenCalledWith(SESSION_ID, { stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) });
     expect(order[0]).toBe('ipc');
     expect(order).toContain('notify');
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
