@@ -608,6 +608,60 @@ it('restores remembered heights and evicts the oldest cards at the cache limit',
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
+// 7affa20c883 removed sidebar height reuse. The chat-cache tests do not render
+// plugin panels. Unit: mount a sidebar View, measure it, then reopen before
+// the fresh iframe reports a size. A second owner must start at the cold height.
+it('reopens the same sidebar section at its measured height in memory', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const height = () => container.querySelector<HTMLElement>('dialog > div:last-child')?.style.height;
+  const section = (placement: string) => (
+    <McpAppCard sessionId={null} clientId="demo:sidebar" title="Sidebar"
+      chrome="panel" sizing="sidebar-section" composerPlacement={placement}
+      source={{ instanceId: 'demo', viewId: 'sidebar' }} />
+  );
+  setDataOwnerGeneration('sidebar-owner');
+  const persist = vi.spyOn(Storage.prototype, 'setItem');
+  try {
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('48px');
+    const dialog = container.querySelector('dialog')!;
+    await act(async () => state.intersections.get(dialog)!([{ isIntersecting: true }]));
+    const controller = state.controllers.at(-1)!;
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 132 } });
+    });
+    expect(height()).toBe('132px');
+    await act(async () => root.render(null));
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('132px');
+    await act(async () => root.render(section('other')));
+    expect(height()).toBe('48px');
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(persist).not.toHaveBeenCalled();
+    await act(async () => root.render(null));
+    setDataOwnerGeneration('another-sidebar-owner');
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('48px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+  }
+});
+
 // Regression for Windows reconnects: a pre-result size is a transient loading
 // layout and must not replace the remembered outer height or enter the cache.
 // Desktop history regression, unit: drop renderer modules but keep the profile storage.
