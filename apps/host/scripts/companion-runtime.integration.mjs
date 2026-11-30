@@ -167,6 +167,15 @@ test('starts a handed-over companion with its canonical task and fences a move o
   let meReads = 0;
   let deviceMismatch = false;
   let projectAutomation = false;
+  let retirementPush;
+  const pushDuringRetirement = async timing => {
+    const push = retirementPush;
+    if (!push || push.timing !== timing || push.active) return;
+    push.active = true;
+    changed([{ type: 'actor.changed' }]);
+    await push.started.promise;
+    setImmediate(() => push.proceed.resolve());
+  };
   const transientRead = () => Object.assign(new Error('SERVICE_UNAVAILABLE'), { status: 503 });
   const log = { warn: (msg, fields) => t.diagnostic(JSON.stringify([msg, fields])), info() {} };
   const request = async (route, _signal, method = 'GET', body, actorId) => {
@@ -177,6 +186,10 @@ test('starts a handed-over companion with its canonical task and fences a move o
     }
     if (route === '/actors') {
       if (rejectDate) throw transientRead();
+      if (retirementPush?.active) {
+        retirementPush.started.resolve();
+        await retirementPush.proceed.promise;
+      }
       return [{ ...actor }];
     }
     if (route === `/actors/${actor.id}` && method === 'PATCH') {
@@ -184,6 +197,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
       const moved = Object.hasOwn(body, 'homeDeviceId') && actor.homeDeviceId !== body.homeDeviceId;
       if (moved) actor.homeDeviceId = body.homeDeviceId;
       if (body.disabled === true) actor.disabled = true;
+      if (body.disabled === true) await pushDuringRetirement('patch');
       if (moved) {
         patchCount++;
         if (dropMove) throw transientRead();
@@ -198,6 +212,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     }
     const preferenceStore = actorId === undefined ? accountPreferences : preferences;
     if (route.startsWith('/preferences') && method === 'GET') {
+      if (actorId === undefined && route.includes('companion.deleted.v1')) await pushDuringRetirement('marker');
       if (actorId === undefined) accountPreferenceReads.push(route);
       else assert.equal(actorId, actor.id);
       return [...preferenceStore.values()];
@@ -1084,8 +1099,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
     }
   });
 
-  await t.test('deletes through the existing remote settings when Host is primary', async () => {
-    const id = 'delete-at-primary';
+  for (const timing of ['patch', 'marker']) await t.test(`deletes through remote settings when a change arrives during ${timing}`, async () => {
+    const id = `delete-at-primary-${timing}`;
     const fixture = await installDeletionFixture(id);
     const ref = { collectionId: 'teammates', kind: 'bot', id };
     const client = { protocolVersion: 1, primitives: ['markdown', 'action'], locale: 'en' };
@@ -1109,10 +1124,21 @@ test('starts a handed-over companion with its canonical task and fences a move o
     assert.deepEqual((await delivery(fixture.taskId, item.clientId)).deliveryReceipts, [
       { clientId: item.clientId, state: 'pending' },
     ]);
-    const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...await readAction(), input: { confirmName: id } }]);
-    assert.ok(receipt.effects.some(effect => effect.kind === 'refresh-collection'));
-    assert.equal(actor.disabled, true);
-    await assertClean(id, fixture);
+    const granted = await readAction();
+    // Integration: actor.changed invalidates the proof before either the PATCH
+    // reply or the marker read finishes. The settings action must still confirm cleanup.
+    retirementPush = { timing, active: false, started: Promise.withResolvers(), proceed: Promise.withResolvers() };
+    try {
+      const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...granted, input: { confirmName: id } }]);
+      assert.ok(receipt.effects.some(effect => effect.kind === 'refresh-collection'));
+      assert.equal(receipt.effects.find(effect => effect.kind === 'toast')?.message.fallback, 'Buddy deleted');
+      assert.equal(actor.disabled, true);
+      assert.equal(profileRow(id), undefined, 'the action confirms cleanup before replying');
+      await assertClean(id, fixture);
+    } finally {
+      retirementPush.proceed.resolve();
+      retirementPush = undefined;
+    }
   });
 
   await t.test('cleans an already archived copy on startup after offline retirement', async () => {

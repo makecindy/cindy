@@ -9,6 +9,7 @@ vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'Clock3', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles'].map(key => [key, () => null])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: h.account }) }));
+vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: () => 'Remote reason' }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
 vi.mock('@/device-link/remoteResources', async original => ({ ...await original<object>(), invokeRemoteResourceAction: (...args: unknown[]) => h.invoke(...args) }));
 vi.mock('@/components/AppText', () => ({ Text: 'span', TextInput: 'input' }));
@@ -236,15 +237,32 @@ it('reopens the host link on refresh and keeps the unsaved draft', async () => {
   expect(h.view.dirty).toBe(true);
 });
 
-it('leaves a deleted teammate only after the native sheet closes', async () => {
+// Unit: a Host response retires the resource before the settings sheet can close.
+it('dismisses after a successful delete and passes the Host receipt to the list', async () => {
   await render();
+  h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
   await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
-  expect(h.view.deleted).toBe(true);
-  expect(h.deleted).not.toHaveBeenCalled();
-  await act(async () => h.view.onClose());
   expect(h.close).toHaveBeenCalledOnce();
+  expect(h.deleted).not.toHaveBeenCalled();
   await act(async () => h.view.onClosed());
   expect(h.deleted).toHaveBeenCalledOnce();
+  const { Alert } = await import('react-native');
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('Buddy deleted');
+});
+
+// Unit: explicit refusal and a missing receipt must remain distinguishable without replaying deletion.
+it.each([
+  ['[PRECONDITION_FAILED] the buddy changed', 'Remote reason'],
+  ['[REMOTE_RESULT_UNKNOWN] the receipt was lost', 'devices.companionProfile.deleteReceiptMissing'],
+])('explains deletion error %s without leaving or retrying', async (error, reason) => {
+  await render();
+  h.invoke.mockRejectedValueOnce(new Error(error));
+  await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
+  const { Alert } = await import('react-native');
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('devices.companionProfile.deleteFailed',
+    `${reason}\n\ndevices.companionProfile.deleteCheckList`);
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.close).not.toHaveBeenCalled();
 });
 
 const memoryForm = { id: 'memory', values: { memory: true, userContext: 'Prefers tea' }, action: { id: 'memory-grant', label: 'Save', fields: [{ id: 'memory', label: 'Remember', kind: 'toggle' }, { id: 'userContext', label: 'About me', kind: 'multiline' }] } };
