@@ -4544,6 +4544,7 @@ const deviceLinkCreate = (r, groups = {}, stored = {}) => {
   const ports = {
     serverDeps: { createSession: async input => { rows.push(input); await createTaskOn('created', input.providerId ?? null); return { id: 'created' }; } },
     readStoredSession: async id => stored[id] ?? null,
+    isPiSelectionInvalid: () => false,
     getAgentGraph: () => ({ maker: { createSession: async opts => { started.push(opts); return r.h.maker.createSession(opts); } } }),
     assertProviderExecutionSupported: createHostProviderExecutionCheck({
       hostProviderBindings: { readProviderGroupBinding: () => null },
@@ -4558,15 +4559,39 @@ const deviceLinkCreate = (r, groups = {}, stored = {}) => {
 test('route admission: a Device Link create is refused before its row, or created on the rerouted copy', { timeout: 30_000 }, async t => {
   const r = await modelChangeRuntime(t);
   const { ports, rows, started, input } = deviceLinkCreate(r);
-  // Real Device Link create entry, unit fixture: with no installed Agent
-  // graph the phone receives the existing precondition envelope, before
-  // model admission or any task row. The other cases have a running graph.
+  const changes = () => r.db.db.prepare('SELECT total_changes() AS count').get().count;
+  const before = changes();
+  // A graph that is still unavailable is distinct from a resolved empty graph.
+  const noEngineGraph = {
+    maker: { ...ports.getAgentGraph().maker, listAvailableAgents: () => [] },
+    hasEngine: () => false,
+  };
   await assert.rejects(createHostRuntimeSession({ ...ports, getAgentGraph: () => null }, input('prov-a')), {
+    code: 'PRECONDITION_FAILED',
+    message: '[PRECONDITION_FAILED] Agent runtime is not ready',
+  });
+  await assert.rejects(createHostRuntimeSession({ ...ports, getAgentGraph: () => noEngineGraph }, input('prov-a')), {
     code: 'PRECONDITION_FAILED',
     message: /^\[PRECONDITION_FAILED\] binary_not_ready: No Agent engine is available/,
   });
   assert.deepEqual(rows, []);
   assert.deepEqual(started, []);
+  // A selected Pi install known to be unusable has a distinct recovery path.
+  // The remote create refusal must still precede the task row and runtime.
+  await assert.rejects(createHostRuntimeSession({
+    ...ports,
+    getAgentGraph: () => noEngineGraph,
+    isPiSelectionInvalid: () => true,
+  }, input('prov-a')), {
+    code: 'PRECONDITION_FAILED',
+    message: /^\[PRECONDITION_FAILED\] pi_selection_invalid:/,
+  });
+  assert.deepEqual(rows, []);
+  assert.deepEqual(started, []);
+  assert.equal(r.row('created'), undefined);
+  assert.equal(changes(), before, 'refusals leave the owner SQLite unchanged');
+  // A known Pi error must not block an available engine.
+  ports.isPiSelectionInvalid = () => true;
   r.views.current = withDisabledCopy(r.views.current, 'claude-code', 'prov-a', 'big');
   await assert.rejects(createHostRuntimeSession(ports, input('prov-a')), /\[INVALID_PARAMS\] provider "prov-a" is disabled for model "big"/);
   assert.equal(rows.length, 0, 'no task row');

@@ -58,6 +58,17 @@ export interface WorktreeRecycleRecord {
    * remount/reboot changed only `stat.dev` while inode and birthtime still identify the directory.
    */
   deviceIdDriftRetry?: true;
+  /**
+   * The one fresh retry budget for a pre-snapshot `recycle-failed` pause in a sparse-checkout
+   * repository or a repository declaring Git submodules (uninitialized submodules now recycle;
+   * initialized ones reclassify cleanly as `submodule-unsupported`).
+   */
+  sparseOrSubmoduleRetry?: true;
+  /**
+   * The one fresh retry budget for a removing request paused by `ENOTEMPTY` when an older client
+   * ran fallback `fs.rm` through Electron's ASAR-patched `node:fs/promises`.
+   */
+  asarRmRetry?: true;
   /** When deletion was first allowed to start; files written since stop a resumed removal. */
   removingSince?: number;
   /** Ignored and nested paths a snapshot left out, captured when removal began. */
@@ -102,6 +113,8 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
       || typeof record.discardUnmerged.indexHash !== 'string' || !record.discardUnmerged.indexHash
       || typeof record.discardUnmerged.tree !== 'string' || !record.discardUnmerged.tree))
     || (record.deviceIdDriftRetry !== undefined && record.deviceIdDriftRetry !== true)
+    || (record.sparseOrSubmoduleRetry !== undefined && record.sparseOrSubmoduleRetry !== true)
+    || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
     || (record.discardedSnapshot !== undefined && (
       !record.discardedSnapshot || record.phase !== 'removed'
       || typeof record.discardedSnapshot.ref !== 'string'

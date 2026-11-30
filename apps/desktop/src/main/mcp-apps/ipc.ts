@@ -38,6 +38,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { assertSharedTaskPluginPageInvoke } from '../device-link/sharedTaskDispatch.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getRemoteLinkCloseEpoch, onRemoteLinkClosed, remoteInvoke } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
@@ -246,7 +247,8 @@ export function registerMcpAppsIpc(
   });
   ipcMain.handle(MCP_APPS_INVOKE, async (event, sessionId: unknown, raw: unknown) => {
     const remote = getDeviceLinkInvokeContext();
-    if (remote?.sharedTask) throwIpcError('PRECONDITION_FAILED', 'MCP_APP_OWNER_ONLY');
+    const shared = remote?.sharedTask;
+    if (shared) assertSharedTaskPluginPageInvoke(shared, [sessionId, raw]);
     if (!remote) assertTrustedAppRendererEvent(event);
     if (typeof sessionId !== 'string' && (sessionId !== null || remote)) throwIpcError('INVALID_PARAMS', 'MCP_APP_INVALID_REQUEST');
     const caller = remote ? `device:${remote.controllerDeviceId}` : `renderer:${event.sender.id}`;
@@ -418,6 +420,15 @@ export function registerMcpAppsIpc(
                       },
                     ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
               },
+          async id => {
+            // Only a page open needs the plugin runtime and its config.
+            const { bindPluginSessionPage } = await import('./pluginSession.js');
+            return bindPluginSessionPage(id, { currentOwner, revision: config => host.serverRevision(config),
+              ...(shared ? { assertViewer: () => {
+                if (!shared.isCurrent() || shared.author.sessionId !== id || !shared.authorize('history.read'))
+                  throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+              } } : {}) });
+          },
         );
       };
       // Slot waits belong to the viewer's process, including detached windows.

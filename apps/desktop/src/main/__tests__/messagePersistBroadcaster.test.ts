@@ -384,6 +384,81 @@ it('persists Claude multi-block plugin progress once at the tool boundary', asyn
   ]);
 });
 
+// Unit: AcpUpdateTranslator flushes each assistant segment (isFinal + isFullText)
+// before a later thinking block, steer, messageId switch, or tool update in the
+// same turn and resets its segment buffer. Without committing the first segment,
+// the second segment reuses the same persistId and overwrites the first report.
+it('preserves earlier ACP in-turn assistant segments when a later thinking block and segment follow', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'acp' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const replyMeta = { replyToClientId: 'user-msg-1' };
+  const emit = (event: Args[2]['event']) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: replyMeta });
+
+  const firstDelta = emit({ type: 'text', data: { text: 'Full report part 1. ', isFinal: false } });
+  const secondDelta = emit({ type: 'text', data: { text: 'Full report part 2.', isFinal: false } });
+  const firstFinal = emit({
+    type: 'text',
+    data: { text: 'Full report part 1. Full report part 2.', isFinal: true, isFullText: true },
+  });
+  expect(firstDelta.persistId).toBeDefined();
+  expect(secondDelta.persistId).toBe(firstDelta.persistId);
+  expect(firstFinal.persistId).toBe(firstDelta.persistId);
+
+  // Mid-turn reactive wakeup (e.g. background task finished in agy): thinking then a short follow-up.
+  emit({ type: 'thinking', data: { stage: 'start', blockId: 'acp-s-think-2', startedAt: 2000 } });
+  emit({ type: 'thinking', data: { stage: 'delta', blockId: 'acp-s-think-2', text: 'Checking done.' } });
+  emit({
+    type: 'thinking',
+    data: { stage: 'final', blockId: 'acp-s-think-2', text: 'Checking done.', durationMs: 800 },
+  });
+
+  const followUpDelta = emit({ type: 'text', data: { text: '\n\nBackground check done.', isFinal: false } });
+  const followUpFinal = emit({
+    type: 'text',
+    data: { text: '\n\nBackground check done.', isFinal: true, isFullText: true },
+  });
+  expect(followUpDelta.persistId).toBeDefined();
+  expect(followUpDelta.persistId).not.toBe(firstFinal.persistId);
+  expect(followUpFinal.persistId).toBe(followUpDelta.persistId);
+
+  // Terminal done flush must be idempotent and seal the final segment.
+  persistence.flushAssistantBlock(SESSION, replyMeta);
+  expect(persistence.consumeLastTopLevelAssistantPersistId(SESSION)).toBe(followUpFinal.persistId);
+  await drainPersistQueue();
+
+  const persisted = vi.mocked(createMessage).mock.calls.map(([, row]) => ({
+    clientId: row.clientId,
+    role: row.role,
+    content: row.content,
+  }));
+  expect(persisted).toEqual([
+    {
+      clientId: firstFinal.persistId,
+      role: 'assistant',
+      content: 'Full report part 1. Full report part 2.',
+    },
+    {
+      clientId: 'acp-s-think-2',
+      role: 'thinking',
+      content: expect.objectContaining({ kind: 'thinking', text: 'Checking done.' }),
+    },
+    {
+      clientId: followUpFinal.persistId,
+      role: 'assistant',
+      content: '\n\nBackground check done.',
+    },
+  ]);
+});
+
 describe('Codex done completion boundary', () => {
   it('only treats successful terminal data as a completed turn', () => {
     expect(isSuccessfulCodexDoneEventData({ raw: { status: 'completed' } })).toBe(true);

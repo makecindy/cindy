@@ -4310,6 +4310,18 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessions()[0].title).toBe('New');
   });
 
+  // A disabled provider explicitly sends idle over the existing list patch.
+  // Keep the last preview and overwrite a cached running phase (unit receiver).
+  it('applies serialized plugin shutdown activity to the cached session', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s1', { source: 'plugin-page', pluginPageActivityPhase: 'running', preview: 'Last activity' }),
+    ]);
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', JSON.parse(JSON.stringify({
+      sessionId: 's1', patch: { pluginPageActivityPhase: 'idle' },
+    })));
+    expect(remoteSessionStore.getSessions()[0]).toMatchObject({ pluginPageActivityPhase: 'idle', preview: 'Last activity' });
+  });
+
   it('fences an older whole-list snapshot after created/patched pushes per device', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1', { title: 'Old' })]);
     const dev1Epoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');

@@ -37,6 +37,7 @@
     "running": "有同伴方忙"
   },
   "create": {
+    "cloudBuddyReplyLimit": "以雲端電腦為主力之同伴可入群，暫未能於群中作答。",
     "title": "新立群議",
     "nameLabel": "群議之名",
     "namePlaceholder": "如：週末踏青",
@@ -371,6 +372,7 @@
     "failedStep": "第 {{step}} 步未竟"
   },
   "server": {
+    "cloudReadOnly": "此電腦暫未能於群中作答，仍可閱覽及管理此群。",
     "attachmentTooLarge": "群議附件不得逾 {{size}} MB，請擇較小之卷。",
     "offline": "群議暫不能連線，請再試。",
     "loadFailed": "群議暫不能讀取，請再試。",
@@ -480,7 +482,9 @@
       "file": "卷宗",
       "share": "轉傳回覆",
       "card": "箋卡"
-    }
+    },
+    "selectText": "擇文",
+    "repliedToTopic": "復話題"
   },
   "mask": {
     "toolAccess": "工具之權柄",
@@ -709,5 +713,18 @@
     "add": "增表情回應",
     "count": "{{emoji}} · {{count}} 人應之",
     "failed": "表情回應未能更易，請再試。"
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}，{{count}} 人應",
+    "moreLabel": "餘 {{count}} 態",
+    "morePicker": "餘態",
+    "pickerTitle": "添表情以應",
+    "detailsTitle": "眾應",
+    "addMine": "應以 {{emoji}}",
+    "removeMine": "撤 {{emoji}}",
+    "loadReactorsFailed": "暫不可見應者",
+    "unknownMember": "群中人",
+    "you": "君",
+    "formerMember": "已去"
   }
 }

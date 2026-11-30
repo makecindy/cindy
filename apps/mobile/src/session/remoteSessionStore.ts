@@ -5759,6 +5759,10 @@ export const remoteSessionStore = {
     return mergedSessions;
   },
 
+  getPluginSessionOnDevice(deviceId: string, sessionId: string): RemoteSession | undefined {
+    return shards.get(deviceId)?.sessions.find(session => session.id === sessionId && session.source === 'plugin-page');
+  },
+
   getVisibleSessions(): RemoteSession[] {
     return visibleSessions;
   },
@@ -6477,8 +6481,8 @@ export function useRemoteSessionTitles(ids: readonly string[]): Record<string, s
 /** A hidden child can be opened without making it an ordinary Home list row. */
 export function useRemoteSessionDetail(deviceId: string, sessionId: string): RemoteSession | null {
   const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
-    session.id === sessionId && session.deviceLinkDeviceId === deviceId) ?? null,
-  [deviceId, sessionId]);
+    session.id === sessionId && session.deviceLinkDeviceId === deviceId)
+    ?? remoteSessionStore.getPluginSessionOnDevice(deviceId, sessionId) ?? null, [deviceId, sessionId]);
   return usePausableRemoteSessionStoreSnapshot(read, read);
 }
 
