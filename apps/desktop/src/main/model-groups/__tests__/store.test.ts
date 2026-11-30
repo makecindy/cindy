@@ -72,6 +72,20 @@ describe('model groups store', () => {
     expect(JSON.parse(fs.readFileSync(paths.file, 'utf8')).autoExceptions).toEqual({ 'auto:openai': [vision] });
   });
 
+  // 2026-11-29 用户裁决：用户在自动合成的路由下单独定的模型显示／不显示(autoModelShown)。与上面的例外同一类风险：
+  // 新加的字段写盘时被漏掉，或只改路由的旧写入把它清空。失效后果：在路由下关掉的模型一保存、或别处改一次路由就又出现在
+  // 选择器里(打开的又消失)。最小输入：只有一条自动路由定了一个关、一个开，随后一次不带这个字段的写入。
+  it('keeps what the user set to show or hide on an automatic provider route on disk, also across a write that does not carry it', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const shown = { 'auto:openai': { 'gpt-5.5': false, 'gpt-6-luna': true } };
+    writeModelGroupsConfig({ routes: [], autoModelShown: shown });
+    expect(JSON.parse(fs.readFileSync(paths.file, 'utf8')).autoModelShown).toEqual(shown);
+    writeModelGroupsConfig({ routes: [] }, ['autoModelShown']);
+    expect(readModelGroupsConfig().autoModelShown).toEqual(shown);
+    writeModelGroupsConfig({ routes: [], autoModelShown: {} });
+    expect(readModelGroupsConfig().autoModelShown).toBeUndefined();
+  });
+
   // 测试价值
   // - 生产入口与可观察结果：createModelGroupRuntime().refreshAutoModelGroupRoutes + writeModelGroupsConfig / readModelGroupsConfig。
   // - Bug 依据：2026-11-27 用户反馈自动合并的共享 Antigravity 路由选「按权重」后消失——TTL 后台刷新时远端插件引擎读取失败或

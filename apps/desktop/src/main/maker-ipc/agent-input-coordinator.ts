@@ -117,6 +117,7 @@ import {
   type RecoveryContextSnapshot,
 } from './recoveryCoordinator.js';
 import {
+  isUnrestorableLegacyBotQueueClientId,
   projectSessionQueueForInspection,
   type SessionQueueInspectionEntry,
 } from './sessionQueueInspection.js';
@@ -383,7 +384,7 @@ export interface AgentInputCoordinatorDeps {
    */
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
   /** The run owner can stop admitting new turns while existing work settles. */
-  mayStartQueuedDispatch?: () => boolean;
+  mayStartQueuedDispatch?: (sessionId: string) => boolean;
   /** Recheck a restored Orca assignment at the same gate as other host-owned inputs. */
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   /** Revalidate a saved report against the current account's active Orca link. */
@@ -2033,8 +2034,7 @@ export class AgentInputCoordinator {
       // V2. Discard before transcript persistence/accepted callbacks: rejecting
       // them there would leave a terminal error and block the following input
       // (#10239). Completion receipts are still valid and must be retained.
-      if (item.clientId.startsWith('bot-dm:')
-        || /^bot-delegation-(?:start|resume|unpause|interject):/.test(item.clientId)) {
+      if (isUnrestorableLegacyBotQueueClientId(item.clientId)) {
         this.deps.onDiscardedQueuedMessage?.(sessionId, item);
         return false;
       }
@@ -6169,7 +6169,7 @@ export class AgentInputCoordinator {
   }
 
   private async drain(sessionId: string, reason: string): Promise<void> {
-    if (this.deps.mayStartQueuedDispatch?.() === false) return;
+    if (this.deps.mayStartQueuedDispatch?.(sessionId) === false) return;
     const state = this.getState(sessionId);
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {

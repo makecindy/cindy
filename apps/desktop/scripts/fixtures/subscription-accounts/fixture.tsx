@@ -269,6 +269,8 @@ void mountPage({
           else if (command.action === 'login') {
             view = { ...view, accounts: view.accounts.map(account => account.id === command.accountId
               ? { ...account, loginExpiresAt: new Date(now + 30 * 86_400_000).toISOString() } : account) };
+          } else if (command.action === 'reorder') {
+            view = { ...view, accounts: command.accountIds.map(id => view.accounts.find(account => account.id === id)!) };
           } else if (command.action !== 'read')
             throw new Error('Fixture does not authenticate real accounts');
           return view;

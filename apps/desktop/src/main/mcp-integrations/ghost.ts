@@ -1795,6 +1795,42 @@ function pageControlHidden(ghost: InstalledGhost): { tools: Set<string>; manual:
   return { tools: new Set(replaces.tools), manual: new Set(replaces.manual ?? []) };
 }
 
+/**
+ * Answer-component buttons may call only what the task's Agent could reach with
+ * ghost_call here: an approved instance visible in this workdir and a model-visible
+ * tool. No new capability, manifest field or approval; the click still goes through
+ * the task's permission check before dispatch.
+ */
+function resolveAgentPluginTool(input: {
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+  workingDir: string | null;
+}):
+  | { ok: true; instance: string; revision: string; ghostId: string; name: string; namespace?: string; tool: NonNullable<InstalledGhost['manifest']['tools']>[number] }
+  | { ok: false; errorCode: string; message: string } {
+  const visibility = classifyGhostVisibility(input.ghostId, input.workingDir, ghostVisibilityDeps, input.namespace ?? undefined);
+  if (!visibility.ok) return { ok: false, errorCode: visibility.errorCode, message: visibility.message };
+  const target = visibility.ghost;
+  if (target.approval.state !== 'approved')
+    return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+  const declared = pageControlHidden(target)?.tools.has(input.tool)
+    ? undefined
+    : (target.manifest.tools ?? []).find((candidate) =>
+        candidate.name === input.tool && pluginToolVisible(target.manifest, candidate.name, 'model'));
+  if (!declared)
+    return { ok: false, errorCode: 'TOOL_NOT_FOUND', message: toolNotFoundMessage(input.ghostId, input.tool, target.manifest, 'model') };
+  return {
+    ok: true,
+    instance: installedGhostStoragePart(target),
+    revision: target.approval.revision,
+    ghostId: target.manifest.id,
+    name: target.manifest.name,
+    ...(installedGhostLogicalIdentity(target).namespace ? { namespace: installedGhostLogicalIdentity(target).namespace! } : {}),
+    tool: declared,
+  };
+}
+
 type StartupGhostCatalog = {
   instance: string;
   workdir: string;
@@ -2415,7 +2451,8 @@ function getCindyGhostsMcpDeps(
       signal,
     }) {
       if (pageCall) await pageCall.assertCurrent();
-      const audience = pageCall ? 'app' as const : 'model' as const;
+      // Answer-component calls reach only what the Agent could call (audience model); pages keep app.
+      const audience = pageCall ? (pageCall.audience ?? 'app') : 'model' as const;
       const sessionContext = resolveSessionContext();
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
       const sessionInstanceIdForGrant = sessionContext?.sessionInstanceId ?? null;
@@ -3268,5 +3305,5 @@ function getCindyGhostsMcpDeps(
     logger: log,
   };
 }
-return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps };
+return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool };
 }

@@ -1354,6 +1354,7 @@
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
     "DEVICE_LINK_STANDBY": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -2485,7 +2486,8 @@
         "loading": "Systemeinstellungen werden gelesen…",
         "loadFailed": "Autostart-Einstellungen konnten nicht gelesen werden. Öffne diese Einstellungsseite erneut, um es noch einmal zu versuchen.",
         "saveFailed": "Autostart-Einstellungen konnten nicht gespeichert werden. Versuche es erneut oder prüfe die Autostart-Einträge deines Systems.",
-        "notApplied": "Das System hat diese Einstellung nicht übernommen. Prüfe die Autostart-Einträge deines Systems und versuche es erneut."
+        "notApplied": "Das System hat diese Einstellung nicht übernommen. Prüfe die Autostart-Einträge deines Systems und versuche es erneut.",
+        "installation": "Der Start beim Anmelden ist nur mit dem .deb-Paket oder einer Installation im Benutzerverzeichnis verfügbar."
       },
       "title": "App-Verhalten",
       "closeBehavior": {
@@ -9342,6 +9344,7 @@
         "fileInvalid": "Keine gültige .cindy-Plugin-Datei",
         "hostUnsupported": "Diese Cindy-Version kann das Manifestformat dieses Plugins nicht lesen.",
         "reinstallCleanupPending": "Das Plugin wurde zuvor nicht vollständig deinstalliert. Versuche die Installation später erneut.",
+        "reinstallStartupCleanupPending": "Die vorherige Deinstallation des Plugins ist noch nicht abgeschlossen. Cindy setzt die Bereinigung beim nächsten Start fort. Danach kannst du das Plugin erneut installieren.",
         "alreadyInstalled": "Dieses Plugin ist bereits installiert",
         "commandConflict": "Sein Befehl steht im Konflikt mit einem installierten Plugin. Deinstalliere das andere Plugin oder benenne den Befehl um.",
         "idReserved": "{{reservedGhostIdPrefixes}} sind für offizielle Plugins reserviert und können nicht durch Hereinziehen eines Pakets, Auswählen einer Datei oder über einen benutzerdefinierten Plugin-Marktplatz installiert werden. Installiere das entsprechende offizielle Plugin aus dem Cindy-Plugin-Marktplatz",
@@ -10212,12 +10215,14 @@
       },
       "reason": {
         "in-use": "Noch in Verwendung",
+        "pi-subagent-reference": "Beibehalten, da ein Pi-Subagent-Eintrag noch auf diesen worktree verweist",
         "changed": "Inhalt geändert",
         "kept": "Auf Wunsch beibehalten",
         "integrity": "Backup-Prüfung fehlgeschlagen",
         "storage": "Speicherplatz und Berechtigungen prüfen",
         "identity": "Verzeichnisidentität muss geprüft werden",
         "conflict": "Ungelöste Merge-Konflikte",
+        "submodule": "Enthält initialisierte Git-Submodule",
         "failed": "Bereinigung konnte nicht abgeschlossen werden",
         "pending": "In der Warteschlange"
       },
@@ -10832,6 +10837,9 @@
       },
       "partial": "Einige Computer konnten gerade nicht ausgelesen werden. Die Gesamtwerte sind daher möglicherweise zu niedrig. Prüfe den Status jedes Geräts in der Geräteliste."
     },
+    "referenceValue": "Referenzwert",
+    "partialEstimate": "Teilweise ohne Schätzung",
+    "estimateUnavailable": "Keine Schätzung",
     "cacheHitTooltip": "Cache-Lesen / (Eingabe + Cache-Lesen + Cache-Schreiben) — dieselbe Formel wie auf der Nachrichtenkarte.",
     "summary": {
       "title": "Übersicht"
@@ -13322,12 +13330,18 @@
       "resumeToMove": "Setze {{name}} fort, bevor du auf einen anderen Computer wechselst",
       "transferBusy": "{{name}} arbeitet noch an einer Antwort. Warte mit dem Wechsel, bis die Antwort fertig ist",
       "targetUnavailable": "„{{device}}“ ist nicht verfügbar. Das Gerät muss online sein und die Fernsteuerung muss aktiviert sein",
-      "targetOutdated": "Auf „{{device}}“ läuft eine ältere Cindy-Version, die {{name}} noch nicht ausführen kann. Aktualisiere Cindy dort zuerst",
-      "skillTargetOutdated": "Ein Skill von {{name}} hat einen Textinhalt von mehr als 64 KB, den die ältere Cindy-Version auf „{{device}}“ nicht empfangen kann. Aktualisiere Cindy auf diesem Computer, bevor du deinen Freund verschiebst. Er bleibt auf dem bisherigen Computer",
-      "skillTargetOutdated_skill": "Die ältere Cindy-Version auf „{{device}}“ kann den Skill „{{slug}}“ nicht empfangen. Sein Text ist {{bodyBytes, number}} Bytes groß und überschreitet das Limit von 64 KB. {{name}} läuft weiter auf dem bisherigen Computer. Aktualisiere Cindy auf dem Zielcomputer und versuche es erneut.",
-      "targetOutdatedItem": "Auf „{{device}}“ verschieben · ältere Cindy",
-      "targetOutdatedMeta": "Ältere Cindy",
-      "olderTargetNote": "Auf „{{device}}“ läuft eine ältere Cindy-Version, daher arbeitet {{name}} dort wie bisher: Der Chatverlauf wird weiter synchronisiert, Projektregeln und Automatisierungen gelten dort aber nicht.",
+      "projectMoveRefused": "„{{device}}“ kann {{name}} noch nicht übernehmen. Wähle einen anderen Computer.",
+      "skillTargetOutdated": "„{{device}}“ kann keine Skills übernehmen, deren Inhalt größer als 64 KB ist. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Wähle einen anderen Computer.",
+      "skillTargetOutdated_skill": "„{{device}}“ kann den Skill „{{slug}}“ nicht übernehmen. Sein Inhalt umfasst {{bodyBytes, number}} Byte und überschreitet das Limit von 64 KB. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Wähle einen anderen Computer.",
+      "projectUnavailableItem": "Auf „{{device}}“ verschieben · eingeschränkte Projektfunktionen",
+      "projectUnavailableMeta": "Projektfunktionen eingeschränkt",
+      "projectUnavailableNote": "Der Chatverlauf wird weiter synchronisiert. Projektregeln und Automatisierungen gelten auf „{{device}}“ nicht.",
+      "targetOutdatedItem": "Auf „{{device}}“ verschieben · ältere Cindy-Version",
+      "targetOutdatedMeta": "Ältere Cindy-Version",
+      "olderTargetNote": "Der Chatverlauf wird weiter synchronisiert. Sobald du Cindy auf „{{device}}“ aktualisierst, gelten dort die Projektregeln und Automatisierungen.",
+      "targetOutdated": "„{{device}}“ kann {{name}} noch nicht übernehmen. Aktualisiere Cindy auf diesem Computer oder wähle einen anderen.",
+      "desktopSkillTargetOutdated": "„{{device}}“ kann keine Skills übernehmen, deren Inhalt größer als 64 KB ist. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Aktualisiere Cindy auf diesem Computer oder wähle einen anderen.",
+      "desktopSkillTargetOutdated_skill": "„{{device}}“ kann den Skill „{{slug}}“ nicht übernehmen. Sein Inhalt umfasst {{bodyBytes, number}} Byte und überschreitet das Limit von 64 KB. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Aktualisiere Cindy auf diesem Computer oder wähle einen anderen.",
       "shadowTitle": "Dieser Freund läuft jetzt auf „{{device}}“",
       "shadowHint": "Das Gespräch hier ist schreibgeschützt.",
       "openOnHome": "Auf „{{device}}“ öffnen",
@@ -15317,7 +15331,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Läuft auf {{device}}",
         "providerGroupRunningHere": "Läuft auf diesem Computer",
-        "providerGroupUnassigned": "Die Computergruppe wählt beim Start der Aufgabe einen Computer; die Nutzung wird dann für diesen Computer angezeigt"
+        "providerGroupUnassigned": "Die Computergruppe wählt beim Start der Aufgabe einen Computer; die Nutzung wird dann für diesen Computer angezeigt",
+        "routeTaskEffort": "Denkaufwand nur für diese Aufgabe (Route „{{name}}“ bleibt unverändert)"
       },
       "speed": {
         "label": "Geschwindigkeit",
@@ -15894,6 +15909,9 @@
       "carryConfirm": "Mit Änderungen wechseln",
       "stashConfirm": "Speichern und wechseln",
       "startWorktree": "Mit worktree starten",
+      "remoteAutoWorktreeSub": "Startet ein neues Worktree vom neuesten zusammengeführten Code",
+      "autoWorktreeEnabled": "Worktree aktiviert – Start von {{branch}}",
+      "autoWorktreeSaveFailed": "Worktree-Einstellungen konnten nicht gespeichert werden",
       "showFiles": "Ansehen",
       "hideFiles": "Zuklappen",
       "running": "Läuft",
@@ -18122,6 +18140,7 @@
       "pinFailed": "Vorgang fehlgeschlagen",
       "muteNotificationsFailed": "Benachrichtigungseinstellungen konnten nicht aktualisiert werden",
       "deleteFailed": "Löschen fehlgeschlagen, bitte erneut versuchen",
+      "deleteUnconfirmed": "Die Löschung wurde noch nicht bestätigt. Aktualisiere die Aufgabenliste später, um den Status zu prüfen.",
       "archiveFailed": "Archivieren fehlgeschlagen, bitte erneut versuchen",
       "unarchiveFailed": "Wiederherstellen fehlgeschlagen, bitte erneut versuchen",
       "archiveBlocked": {
@@ -18473,6 +18492,7 @@
           "automationMultiDesc": "Betroffen: {{names}}.",
           "worktreeRecycleSingleTitle": "Bereinigung für Worktree „{{name}}“ pausiert",
           "worktreeRecycleConflictDesc": "Ungelöste Git-Merge-Konflikte haben die automatische Bereinigung gestoppt. Löse sie oder behalte das Verzeichnis.",
+          "worktreeRecycleSubmoduleDesc": "Initialisierte Git-Submodule haben die automatische Bereinigung gestoppt. Entferne sie oder behalte das Verzeichnis.",
           "worktreeRecycleIdentityDesc": "Die Verzeichnisidentität muss geprüft werden, bevor die automatische Bereinigung fortgesetzt werden kann.",
           "worktreeRecycleStorageDesc": "Speicherplatz oder Berechtigungen haben die automatische Bereinigung blockiert.",
           "worktreeRecycleIntegrityDesc": "Die Sicherungsprüfung ist fehlgeschlagen; das Verzeichnis wurde unverändert behalten.",
@@ -21159,7 +21179,9 @@
       "piStartupCloudFile": "Eine nur in der Cloud verfügbare Anweisungsdatei verzögert möglicherweise den Start von Pi: {{path}}. Lade diese Datei im Finder herunter, warte, bis sie lokal verfügbar ist, und versuche es erneut. Die Zeitüberschreitung kann eine andere Ursache haben.",
       "remoteEngineMissing": "Auf dem entfernten Computer ist keine Engine verfügbar. Installiere dort eine Engine, starte Cindy neu und versuche es erneut.",
       "remoteCapabilityUnavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
+      "scheduleRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
       "scheduleDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen",
+      "scheduleBoundModelSelectionUnsupported": "Dieses Gerät kann Modell, Anbieter oder Denkeinstellungen einer geplanten Aufgabe, die mit einer bestehenden Aufgabe verknüpft ist, noch nicht überschreiben.",
       "hostProfileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
       "hostProfileInUseByDesktopAtStart": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet, daher wurde der Cindy-Hintergrunddienst nicht gestartet. Beende sie, starte den Cindy-Hintergrunddienst neu und öffne dann dieses Cindy-Fenster erneut.",
       "hostProfileInUseByDesktopRetry": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet, daher ist das gerade nicht möglich. Beende sie und versuche es dann erneut.",
@@ -23319,7 +23341,40 @@
     "playVideo": "Video abspielen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
-    "incomplete": "Einige Inhalte konnten nicht angezeigt werden."
+    "incomplete": "Einige Inhalte konnten nicht angezeigt werden.",
+    "run": "Ausführen",
+    "callDone": "Gesendet",
+    "callUnavailable": "Die Aktion dieser Schaltfläche ist nicht verfügbar. Bitte den Assistenten, sie zu prüfen.",
+    "callFailed": "Hat nicht geklappt. Deine Eingaben bleiben erhalten; versuche es erneut.",
+    "callNeedsDesktopUpdate": "Aktualisiere Cindy auf dem Computer, der diese Aufgabe ausführt, um diese Schaltfläche zu nutzen.",
+    "resultTooLarge": "Ausgeführt, aber das Ergebnis ist zu groß für diese Ansicht.",
+    "addRow": "Zeile hinzufügen",
+    "removeRow": "Zeile entfernen",
+    "step": {
+      "done": "erledigt",
+      "current": "in Bearbeitung",
+      "pending": "nicht begonnen",
+      "failed": "abgelehnt"
+    },
+    "expand": "Im Vollbild ansehen",
+    "close": "Schließen",
+    "showMore": "Alles anzeigen",
+    "showLess": "Weniger anzeigen",
+    "annotate": {
+      "select": "Auswählen",
+      "pan": "Ansicht verschieben",
+      "point": "Punkt",
+      "box": "Rahmen",
+      "brush": "Pinsel",
+      "arrow": "Pfeil",
+      "undo": "Rückgängig",
+      "redo": "Wiederholen",
+      "remove": "Markierung löschen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Ansicht anpassen",
+      "imageUnavailable": "Dieses Bild ist nicht verfügbar."
+    }
   },
   "setupMigration": {
     "title": "Migrationsassistent",
@@ -24052,7 +24107,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine Quelle kann ein ganzer Anbieter sein (du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt) oder ein bestimmtes Modell. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine eigene Route stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein zusammengefasster Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {
@@ -24149,14 +24204,15 @@
       "name": "Name",
       "nameHint": "Wird in der Modellauswahl angezeigt.",
       "routeType": "Routentyp",
-      "routeTypeModel": "Modellroute",
-      "routeTypeProvider": "Anbieterroute",
+      "routeTypeModel": "Eigene Route",
+      "routeTypeProvider": "Zusammengefasster Anbieter",
       "switchTypeConfirmTitle": "Routentyp wechseln?",
       "switchTypeConfirmDescription": "Bereits hinzugefügte Quellen werden entfernt. Name, Auswahlregel und Ausnahmen bleiben erhalten.",
       "switchTypeConfirmTargetWarning": "Zeitregeln anderer Routen, die auf diese Route verweisen, werden ebenfalls entfernt.",
       "switchTypeConfirmAction": "Typ wechseln",
       "pick": "Welche verwendet wird",
       "moreStrategies": "Weitere Optionen",
+      "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
       "effortUnset": "Nicht festgelegt",
       "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
@@ -24167,13 +24223,11 @@
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
       "sourcesFull": "Eine Route fasst bis zu {{count}} Quellen.",
-      "addSource": "Modellroute hinzufügen",
+      "addSource": "Modell hinzufügen",
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
       "notConnected": "Nicht verbunden",
-      "moveUp": "Nach oben",
-      "moveDown": "Nach unten",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
       "try": {
@@ -24216,14 +24270,28 @@
         "sameHour": "Beginn und Ende dürfen nicht gleich sein.",
         "full": "Bis zu {{count}} Ausnahmen.",
         "needOtherRoute": "Erstelle eine weitere Route, um nach Tageszeit zu ihr zu wechseln."
-      }
+      },
+      "sourceEffortFollow": "Route folgen",
+      "sourceEffort": "Denkaufwand dieser Quelle"
     },
     "overview": {
       "mapTitle": "So wählen neue Aufgaben ein Modell",
-      "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, und die Quelle, bei der sie landet. Klicke auf eine Route, um sie zu ändern.",
+      "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, die Quelle, bei der sie landet, und – wenn diese Quelle mehrere Computer oder Konten umfasst – der Computer und das Konto, die sie bekommt. Klicke auf eine Route, um sie zu ändern.",
       "columnSources": "Quellen",
+      "columnComputers": "Computer",
+      "columnAccounts": "Konten",
       "columnEmpty": "Noch keine",
       "openRoute": "Route „{{name}}“ öffnen",
+      "openProvider": "Anbietereinstellungen für {{name}} öffnen",
+      "balance": {
+        "average": "Durchschnittlich {{percent}} % übrig",
+        "left": "Verbleibendes Kontingent",
+        "payg": "Nach Verbrauch",
+        "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
+        "unreadable": "Kontingent nicht lesbar",
+        "off": "Nicht in Verwendung",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
       "keptOriginal": "Darin war kein Modell verfügbar, daher blieb die Aufgabe beim Modell, das du gewählt hattest.",
@@ -24239,11 +24307,10 @@
       "accounts_other": "{{count}} Konten",
       "computers_one": "{{count}} Computer",
       "computers_other": "{{count}} Computer",
-      "pickFor": "Strategie für {{name}}",
       "hiddenTag": "Ausgeblendet",
       "show": "In der Modellauswahl anzeigen",
-      "assignedBy": "Neue Aufgaben werden nach „{{strategy}}“ verteilt",
-      "adjust": "Unter „Smartes Routing“ anpassen"
+      "routedAccounts": "Jedes dieser Konten ist in der Route „{{route}}“ des Smart Routings eine eigene Quelle: Welches genutzt wird und in welcher Reihenfolge, wird dort festgelegt.",
+      "viewInRouting": "Unter „Smartes Routing“ ansehen"
     },
     "sources": {
       "models_one": "{{count}} Modell",
@@ -24252,15 +24319,23 @@
       "chooseProvider": "Anbieter wählen",
       "removeAria": "{{name}} aus dieser Route entfernen",
       "note": "Automatische Routen folgen deinen verbundenen Anbietern. Mitglieder lassen sich nicht hinzufügen oder entfernen, aber du kannst sie umsortieren, Gewichte festlegen, einzelne ausschalten, die Strategie ändern oder die Route ausblenden.",
-      "providers_one": "{{count}} Anbieter",
-      "providers_other": "{{count}} Anbieter",
-      "addWhole": "Anbieterroute hinzufügen",
-      "addWholeHint": "Alle seine Modelle gehören dann zu dieser Route. In der Modellauswahl verhält sich die Route wie ein Anbieter: Wähle wie gewohnt ein Modell, und die Route entscheidet, welches Mitglied es ausführt.",
-      "addModelHint": "Füge ein Modell eines Anbieters hinzu. Wird diese Route gewählt, nimmt sie eine dieser Quellen nach ihrer Strategie."
+      "addWhole": "Anbieter hinzufügen",
+      "addWholeHint": "Mehrere Anbieter, Konten oder Computer zu einem zusammenfassen: Wähle wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt.",
+      "addModelHint": "Mehrere bestimmte Modelle zusammenstellen; die Route wählt eines davon aus.",
+      "shownModels": "Angezeigte Modelle",
+      "shownModelsNote": "Diese Schalter bestimmen nur, ob ein Modell in der Modellauswahl aufgeführt wird. Standardmäßig richten sie sich nach den Mitgliedern: Zeigt ein Mitglied das Modell an, wird es auch hier angezeigt. Änderungen hier gelten nur für diese Route, die Einstellungen der Mitglieder bleiben unverändert; Aufgaben, die ein nicht angezeigtes Modell bereits nutzen, laufen weiter.",
+      "showModel": "{{name}} unter dieser Route anzeigen",
+      "memberHidden": "Beim Anbieter nicht angezeigt",
+      "stoppedModels": "Deaktivierte Modelle",
+      "stoppedModelsNote": "Diese Modelle sind auf den Anbieterseiten der Mitglieder deaktiviert, daher kann diese Route sie nicht nutzen. Um eines wieder zu nutzen, aktiviere es auf der Seite des jeweiligen Anbieters.",
+      "stoppedTag": "Deaktiviert",
+      "sameModelsNamed": "Nur {{models}}",
+      "sameModelsCount_one": "Nur {{count}} gleichnamiges Modell",
+      "sameModelsCount_other": "Nur {{count}} gleichnamige Modelle"
     },
     "kinds": {
-      "byModel": "Nach Modell",
-      "byProvider": "Nach Anbieter"
+      "byModel": "Eigene Routen",
+      "byProvider": "Zusammengefasste Anbieter"
     },
     "buddies": {
       "title": "Buddy-Modelle",

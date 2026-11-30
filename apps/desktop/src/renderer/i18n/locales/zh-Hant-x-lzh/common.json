@@ -1341,6 +1341,7 @@
     "openPermissionInNewWindow": "另啟一窗"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "發起操作之電腦已關閉遠端控制。請開目標差事，於其中直接操作。",
     "DEVICE_LINK_STANDBY": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -2455,7 +2456,8 @@
         "loading": "方讀系統設定…",
         "loadFailed": "無法讀取啟動之設，請重啟此規制頁再試",
         "saveFailed": "無法儲存啟動之設，請再試或查系統啟動項目",
-        "notApplied": "系統未施此設，請查系統啟動項目後再試"
+        "notApplied": "系統未施此設，請查系統啟動項目後再試",
+        "installation": "此裝法不支登入即啟，請以 .deb 安裝包或使用者目錄之法裝之"
       },
       "title": "應用行止",
       "closeBehavior": {
@@ -9285,6 +9287,7 @@
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "當前 Cindy 不能識此法器之清單格式。",
         "reinstallCleanupPending": "此法器尚未卸畢，請稍後再納",
+        "reinstallStartupCleanupPending": "此法器尚未卸畢。Cindy 下次啟動時續理，清畢可復納",
         "alreadyInstalled": "此法器已納",
         "commandConflict": "其指令與已納法器同名，請先卸除佔用者，或請作者易名",
         "idReserved": "{{reservedGhostIdPrefixes}} 為官方法器保留字首，不可經拖入、擇檔或自訂法器坊納之；請自 Cindy 法器坊納相應之官方法器",
@@ -10168,12 +10171,14 @@
       },
       "reason": {
         "in-use": "仍在用",
+        "pi-subagent-reference": "Pi Subagent 之記錄猶引用此 worktree，故留之",
         "changed": "卷之內容已變",
         "kept": "已請留存",
         "integrity": "備份驗證未成",
         "storage": "請查磁碟空間與權柄",
         "identity": "目錄身分需查",
         "conflict": "尚有未解之合併衝突",
+        "submodule": "含已啟用之 Git 子模組",
         "failed": "回收未能畢",
         "pending": "已入佇列"
       },
@@ -10788,6 +10793,9 @@
       },
       "partial": "部分之機暫讀不得最新耗用，合計或偏少。可於裝置清單觀各臺之狀。"
     },
+    "referenceValue": "估值",
+    "partialEstimate": "部分用量未估",
+    "estimateUnavailable": "暫無估值",
     "cacheHitTooltip": "快取讀取 ÷（輸入 + 快取讀取 + 快取寫入），與訊卡同一計法。",
     "summary": {
       "title": "綜覽"
@@ -13272,12 +13280,18 @@
       "resumeToMove": "先復 {{name}}，再移至他機",
       "transferBusy": "{{name}} 方在回覆，待此輪畢再換機",
       "targetUnavailable": "「{{device}}」今不可用，須在線並開遠端控制",
-      "targetOutdated": "「{{device}}」之 Cindy 版本較舊，未能運行「{{name}}」，請先於彼機更新 Cindy",
-      "skillTargetOutdated": "「{{name}}」有技藝正文逾 64 KB，「{{device}}」之舊版 Cindy 無法接收。請先更新彼機之 Cindy，再換主力之機。同伴仍留原機",
-      "skillTargetOutdated_skill": "「{{device}}」之舊版 Cindy 無法接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 字節，逾 64 KB。「{{name}}」仍行於原機。請更新彼機之 Cindy，再換主力之機。",
+      "projectMoveRefused": "「{{device}}」暫不能接收「{{name}}」。請另擇一機。",
+      "skillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技藝。「{{name}}」仍行於原機。請另擇一機。",
+      "skillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請另擇一機。",
+      "projectUnavailableItem": "移至「{{device}}」· 案之功能有約",
+      "projectUnavailableMeta": "案之功能有約",
+      "projectUnavailableNote": "言談之錄照常同步。案之規約與自運暫不行於「{{device}}」。",
       "targetOutdatedItem": "移至「{{device}}」· 舊版 Cindy",
       "targetOutdatedMeta": "舊版 Cindy",
-      "olderTargetNote": "「{{device}}」之 Cindy 為舊版，{{name}} 於彼依舊法而行：言談記錄照常同步，案之規約與自運於彼不行。",
+      "olderTargetNote": "言談之錄照常同步。更新「{{device}}」上之 Cindy 後，案之規約與自運方行。",
+      "targetOutdated": "「{{device}}」暫不能接收「{{name}}」。請先更新彼機之 Cindy，或另擇一機。",
+      "desktopSkillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技藝。「{{name}}」仍行於原機。請先更新彼機之 Cindy，或另擇一機。",
+      "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請先更新彼機之 Cindy，或另擇一機。",
       "shadowTitle": "此同伴已於「{{device}}」行事",
       "shadowHint": "此處言談僅可觀覽。",
       "openOnHome": "啟「{{device}}」上之同伴",
@@ -15257,7 +15271,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "今行於 {{device}}",
         "providerGroupRunningHere": "今行於此機",
-        "providerGroupUnassigned": "始後由機組擇一機，耗用依彼機而示"
+        "providerGroupUnassigned": "始後由機組擇一機，耗用依彼機而示",
+        "routeTaskEffort": "思之深淺，獨施此務（路「{{name}}」不易）"
       },
       "modelListAria": "模型錄",
       "speed": {
@@ -15826,6 +15841,9 @@
       "carryConfirm": "帶著變更切換",
       "stashConfirm": "儲存後切換",
       "startWorktree": "用 worktree 開始",
+      "remoteAutoWorktreeSub": "將於新 worktree 內自最新本起役",
+      "autoWorktreeEnabled": "已啟 worktree，將自 {{branch}} 起役",
+      "autoWorktreeSaveFailed": "未能存 worktree 之設",
       "showFiles": "查看",
       "hideFiles": "收起",
       "running": "執行中",
@@ -18040,6 +18058,7 @@
       "pinFailed": "操作未成",
       "muteNotificationsFailed": "設訊免擾未成",
       "deleteFailed": "刪除未成，請再試",
+      "deleteUnconfirmed": "刪否未明，請稍候重整差事錄查看",
       "archiveFailed": "封存未成，請再試",
       "unarchiveFailed": "復原未成，請再試",
       "archiveBlocked": {
@@ -18386,6 +18405,7 @@
           "automationMultiDesc": "涉：{{names}}。",
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合併衝突，自動回收已停。請解衝突或留存目錄。",
+          "worktreeRecycleSubmoduleDesc": "含已啟用之 Git 子模組，自動回收已停。請手動清理或留存目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需查，自動回收已停。",
           "worktreeRecycleStorageDesc": "磁碟餘量或權限不足，自動回收已停。",
           "worktreeRecycleIntegrityDesc": "備份校驗未過，原目錄已留存待查。",
@@ -21070,7 +21090,9 @@
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "彼端電腦無可用之引擎。請於彼端安裝引擎，重啟 Cindy 後再試。",
       "remoteCapabilityUnavailable": "當前伺服器或電腦尚不支此操作。",
+      "scheduleRemoteAgentLocationUnsupported": "此裝置尚不支援使自運之 Agent 行於他機",
       "scheduleDesktopNotificationUnsupported": "此裝置尚不支援桌面通知",
+      "scheduleBoundModelSelectionUnsupported": "此裝置尚不可覆寫所繫差事之模型、供方及思之設定",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "hostProfileInUseByDesktopAtStart": "這份資料正被單獨執行的 Cindy 電腦端使用，Cindy 後臺服務沒有啟動。請先結束它，重新啟動 Cindy 後臺服務，然後重新開啟目前這個 Cindy 視窗。",
       "hostProfileInUseByDesktopRetry": "這份資料正被單獨執行的 Cindy 電腦端使用，暫時不能修改。請先結束它，再試一次。",
@@ -23218,7 +23240,40 @@
     "playVideo": "播影",
     "openVideoSource": "啟原影",
     "calculationUnavailable": "此項暫不可計。",
-    "incomplete": "部分內容，未能示之。"
+    "incomplete": "部分內容，未能示之。",
+    "run": "行之",
+    "callDone": "已呈",
+    "callUnavailable": "此鈕之事不可行，請助手察之。",
+    "callFailed": "未成，所填尚存，可再試。",
+    "callNeedsDesktopUpdate": "請先更行此務之機上 Cindy，乃用此鈕。",
+    "resultTooLarge": "已行之，然所得過繁，此處不能盡列。",
+    "addRow": "增一行",
+    "removeRow": "去此行",
+    "step": {
+      "done": "已畢",
+      "current": "方行",
+      "pending": "未始",
+      "failed": "未准"
+    },
+    "expand": "滿屏觀之",
+    "close": "閉",
+    "showMore": "盡展",
+    "showLess": "收",
+    "annotate": {
+      "select": "擇",
+      "pan": "移圖",
+      "point": "點",
+      "box": "框",
+      "brush": "筆",
+      "arrow": "矢",
+      "undo": "復前",
+      "redo": "再行",
+      "remove": "去此註",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "fit": "合窗",
+      "imageUnavailable": "此圖不能示。"
+    }
   },
   "forwardedRequest": {
     "sourcePresent": "[來源] 使用者原話由宿主原樣保留，以為請求之背景；目前之請求見 Agent補充。",
@@ -23950,7 +24005,7 @@
     "title": "智慧路由",
     "description": "合模型供方已有之數源為一項。擇模型時於「智慧路由」取之，此番用何源，由 Cindy 定奪。",
     "routes": "路",
-    "routesDescription": "合數源為一項。源可為整供方（擇模型如常，由路定用何者），亦可為某一模型。同家之數供方，自合之。",
+    "routesDescription": "合數源為一項。自定之路聚數指定之模型，由路擇其一而用；合併之供應商合同家之數帳號、數電腦為一，擇模型如常，由路定用何者。同家者自合之。",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
     "strategy": {
@@ -24046,14 +24101,15 @@
       "name": "名",
       "nameHint": "擇模型時顯此名。",
       "routeType": "路徑之類",
-      "routeTypeModel": "模型路徑",
-      "routeTypeProvider": "供應商路徑",
+      "routeTypeModel": "自定之路",
+      "routeTypeProvider": "合併之供應商",
       "switchTypeConfirmTitle": "易路徑之類乎？",
       "switchTypeConfirmDescription": "既添之源將盡去。名、選法與例外仍存。",
       "switchTypeConfirmTargetWarning": "他路由指此路之時段例外亦將移除。",
       "switchTypeConfirmAction": "易之",
       "pick": "此番用何者",
       "moreStrategies": "他法",
+      "retiredStrategies": "今已不設",
       "effort": "思之深淺",
       "effortUnset": "不指定",
       "effortHint": "所擇模型不支此檔時，依其常例而行。",
@@ -24064,13 +24120,11 @@
       "sourcesEmpty": "可納不同模型 · 實用何者皆書於差事之中 · 於下增已連線之模型",
       "sourcesEmptyMerged": "尚無源。於下增已連線之供應者。",
       "sourcesFull": "一路至多 {{count}} 源。",
-      "addSource": "增模型路徑",
+      "addSource": "增模型",
       "chooseModel": "擇一模型",
       "editSource": "編輯所出",
       "duplicateSource": "此路已有此源、模型與引擎。",
       "notConnected": "未連線",
-      "moveUp": "上移",
-      "moveDown": "下移",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
       "try": {
@@ -24113,14 +24167,28 @@
         "sameHour": "起訖不可同時。",
         "full": "至多 {{count}} 條例外。",
         "needOtherRoute": "再立一路，方可依時段改行之。"
-      }
+      },
+      "sourceEffortFollow": "從路",
+      "sourceEffort": "此源之思深"
     },
     "overview": {
       "mapTitle": "今如何行",
-      "mapDescription": "自左而右：行何路，終落何源。點路可修之。",
+      "mapDescription": "自左而右：行何路，落何源；源跨數機、數帳號者，復分其機、其帳號。點路可修之。",
       "columnSources": "源",
+      "columnComputers": "諸機",
+      "columnAccounts": "帳號",
       "columnEmpty": "尚無",
       "openRoute": "啟路「{{name}}」",
+      "openProvider": "啟「{{name}}」之供應商設定",
+      "balance": {
+        "average": "均餘 {{percent}}%",
+        "left": "餘額",
+        "payg": "按量",
+        "paygNote": "按量計費，無訂閱之餘",
+        "unreadable": "餘額不可讀",
+        "off": "未用",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "近日所擇",
       "recentEmpty": "尚無差事用過路。",
       "keptOriginal": "路中今無可用者，仍用原擇之模型。",
@@ -24136,11 +24204,10 @@
       "accounts_other": "{{count}} 帳號",
       "computers_one": "{{count}} 機",
       "computers_other": "{{count}} 機",
-      "pickFor": "{{name}} 之擇法",
       "hiddenTag": "已隱",
       "show": "擇模型時列之",
-      "assignedBy": "新差事依「{{strategy}}」分之",
-      "adjust": "於智慧路由調之"
+      "routedAccounts": "此諸帳號於智能路由「{{route}}」中各為一源：此番用誰、孰先孰後，皆於彼處定之。",
+      "viewInRouting": "於智慧路由觀之"
     },
     "sources": {
       "models_one": "{{count}} 模型",
@@ -24149,15 +24216,23 @@
       "chooseProvider": "擇供應商",
       "removeAria": "自此路去 {{name}}",
       "note": "自成之路隨供應商之連接增減：其員不可增刪，然可易其先後、定其權重、停其一，亦可易擇法或隱此路。",
-      "providers_one": "{{count}} 供應商",
-      "providers_other": "{{count}} 供應商",
-      "addWhole": "增供應商路徑",
-      "addWholeHint": "其諸模型皆入此路：擇模型時此路如一供應商，擇模型如常，由路定用何員。",
-      "addModelHint": "獨添某供應商之某模型：擇此路時依擇法於諸源擇其一。"
+      "addWhole": "增供應商",
+      "addWholeHint": "合數供應商、帳號或電腦為一：擇模型如常，由路定此番用誰。",
+      "addModelHint": "聚數指定之模型為一，由路擇其一而用。",
+      "shownModels": "所示模型",
+      "shownModelsNote": "此處開關，唯定模型擇器列之與否。默從諸員：有一員示之，此即示之。於此所改，唯行於此路，諸員之設不易；不示之模型，已用之任務運行如常。",
+      "showModel": "於此路示 {{name}}",
+      "memberHidden": "供應商中未示",
+      "stoppedModels": "已停之模型",
+      "stoppedModelsNote": "此諸模型已於諸員之供應商頁停之，此路不得用。欲復之，往其供應商頁啟之。",
+      "stoppedTag": "已停",
+      "sameModelsNamed": "唯用其 {{models}}",
+      "sameModelsCount_one": "唯用其同名模型 {{count}}",
+      "sameModelsCount_other": "唯用其同名模型 {{count}}"
     },
     "kinds": {
-      "byModel": "依模型",
-      "byProvider": "依供應商"
+      "byModel": "自定之路",
+      "byProvider": "合併之供應商"
     },
     "buddies": {
       "title": "夥伴之模型",
