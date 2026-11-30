@@ -43,7 +43,13 @@ import {
   retainBotGroupTrackedMentions,
   type BotGroupTrackedMention,
 } from './botGroupMentions';
-import { chatGroupMentionRoster, isActiveBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import {
+  botGroupMentionMemberRoleBadge,
+  chatGroupMentionRoster,
+  isActiveBotGroupMember,
+  sortBotGroupMentionCandidates,
+  type BotGroupMentionRecency,
+} from '@cindy/maker-shared/botGroupPresentation';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 
 type MentionOption =
@@ -60,6 +66,7 @@ export function useBotGroupMentionPicker({
   disabled = false,
   allowMentionAll = true,
   allowMentionAllBots = false,
+  recentMentionedAt,
 }: {
   text: string;
   /** Read-only composer states close the list and reject pending picks. */
@@ -73,6 +80,8 @@ export function useBotGroupMentionPicker({
   allLabels?: readonly string[];
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
+  /** Viewer's latest @mention timestamps per member ID in this group, used to rank picker candidates. */
+  recentMentionedAt?: BotGroupMentionRecency | null;
 }) {
   const { t } = useTranslation();
   const listboxId = useId();
@@ -104,8 +113,12 @@ export function useBotGroupMentionPicker({
   const resolveLabels = useMemo(() => allLabels ?? [allLabel], [allLabels, allLabel]);
   const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind), [members, conversationKind]);
   const activeMembers = useMemo(() => mentionMembers.filter(isActiveBotGroupMember), [mentionMembers]);
-  const searchMembers = useMemo(() => createBotGroupMemberSearch(activeMembers), [activeMembers]);
-  const query = focused && !disabled ? findBotGroupMentionQuery(text, caret, activeMembers) : null;
+  const sortedActiveMembers = useMemo(
+    () => sortBotGroupMentionCandidates(activeMembers, recentMentionedAt),
+    [activeMembers, recentMentionedAt],
+  );
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(sortedActiveMembers), [sortedActiveMembers]);
+  const query = focused && !disabled ? findBotGroupMentionQuery(text, caret, sortedActiveMembers) : null;
   const queryText = query?.query;
   const options = useMemo<MentionOption[]>(() => {
     if (queryText === undefined || activeMembers.length === 0) return [];
@@ -310,11 +323,19 @@ export function useBotGroupMentionPicker({
             <BotAvatar bot={option.member} size="xs" className="h-6 w-6 text-12" />
           )}
           {withMenuLabels(<span className="min-w-0 flex-1 truncate">{option.label}</span>)}
-          {option.kind !== 'member' ? (
-            <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">
-              {t(option.kind === 'allBots' ? 'bots.groupChat.mention.allBotsHint' : 'bots.groupChat.mention.allHint')}
-            </span>
-          ) : null}
+          {(() => {
+            const meta = option.kind !== 'member'
+              ? t(option.kind === 'allBots' ? 'bots.groupChat.mention.allBotsHint' : 'bots.groupChat.mention.allHint')
+              : (() => {
+                  const badge = botGroupMentionMemberRoleBadge(option.member);
+                  return badge ? t(`bots.groupChat.server.settings.${badge}`) : null;
+                })();
+            return meta ? (
+              <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">
+                {meta}
+              </span>
+            ) : null;
+          })()}
         </div>
       ))}
     </div>

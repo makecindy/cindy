@@ -435,6 +435,7 @@ const taskCardDevices = vi.hoisted(() => [] as string[]);
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionTaskCard: ({ deviceId }: { deviceId: string }) => { taskCardDevices.push(deviceId); return null; } }));
 import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
+import { resetMobileBotGroupMentionRecencyForTests } from '@/session/botGroupMentionRecency';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 import { GeometryContext } from '@/platform/AdaptiveWindowContext';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
@@ -517,6 +518,7 @@ beforeEach(() => {
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
+  resetMobileBotGroupMentionRecencyForTests();
   h.management = null;
   h.cloudRows = null;
   h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null;
@@ -2111,6 +2113,58 @@ describe('group composer', () => {
     await type('@Me @阿布 hello');
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: direct ? ['abu'] : ['self', 'abu'] } }));
+  });
+
+  // Unit UI regression (bot-group-chat.md): mobile `@` picker ranks recent own mentions first
+  // (seeded from loaded own messages and updated on send), then managers with trailing role tags,
+  // group Cindy, companions, other humans, and sinks self.
+  it('orders mobile @ mention candidates by own recency, managers with role tags, companions, and sinks self', async () => {
+    h.chat.server = true;
+    const data = group({
+      openPlan: null,
+      serverBacked: true,
+      members: [
+        { botId: 'h-bob', actorId: 'h-bob', name: 'Bob', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-other', actorId: 'bot-other', name: 'ss5 (whoissp)', actorKind: 'bot', isOwned: false, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'admin-timon', actorId: 'admin-timon', name: 'Timon', actorKind: 'human', role: 'admin', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-mine', actorId: 'bot-mine', name: '小满', actorKind: 'bot', isOwned: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'cindy', actorId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'owner-chris', actorId: 'owner-chris', name: 'Chris', actorKind: 'human', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'h-alice', actorId: 'h-alice', name: 'Alice', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      ],
+      messages: [
+        message('seed-own', 1, { authorKind: 'user', isSelf: true, createdAt: 5000, mentions: { all: false, botIds: ['h-alice'] } }),
+        message('seed-other', 2, { authorKind: 'user', isSelf: false, createdAt: 9000, mentions: { all: false, botIds: ['h-bob'] } }),
+      ],
+    });
+    await render(data, 'ready', undefined, '');
+    await type('@');
+    const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
+    expect(optionIds()).toEqual([
+      'botGroup.mention.all',
+      'botGroup.mention.h-alice',
+      'botGroup.mention.owner-chris',
+      'botGroup.mention.admin-timon',
+      'botGroup.mention.cindy',
+      'botGroup.mention.bot-mine',
+      'botGroup.mention.bot-other',
+      'botGroup.mention.h-bob',
+      'botGroup.mention.self-me',
+    ]);
+    expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
+    expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
+    expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
+    // Sending a message mentioning Bob promotes Bob above Alice on the next `@`.
+    await type('@Bob 看看');
+    await click('botGroup.composer.send');
+    await type('@');
+    expect(optionIds().slice(0, 4)).toEqual([
+      'botGroup.mention.all',
+      'botGroup.mention.h-bob',
+      'botGroup.mention.h-alice',
+      'botGroup.mention.owner-chris',
+    ]);
   });
 
   it.each(['picked', 'manual'])('removes only the %s token identity when same-name mentions coexist', async removed => {

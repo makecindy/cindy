@@ -1,5 +1,5 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { extractOwnRecentBotGroupMentions, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
@@ -241,6 +241,10 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const [root, setRoot] = useState<BotGroupMessageView | null>(initial?.root ?? null);
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
+  const recentMentionedAt = useMemo(
+    () => extractOwnRecentBotGroupMentions([...group.messages, ...replies]),
+    [group.messages, replies],
+  );
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
   const [error, setError] = useState('');
   // Off by default: a reply stays in the thread unless the user asks for both.
@@ -861,6 +865,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               attachmentScope={attachmentScope}
               attachments={attachmentState}
               members={members}
+              recentMentionedAt={recentMentionedAt}
               running={false}
               disabled={readOnly}
               footerStart={sending => (
