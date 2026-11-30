@@ -150,8 +150,6 @@ export class LinuxPrivacyScreen {
     private readonly suspendInput: () => Promise<() => Promise<void>>,
     private readonly native: Runtime = runtime,
     private readonly keepAwake: (awake: boolean) => void = () => {},
-    /** Work needs the screen (displayDemand.ts); a persistent cover only then holds it on. */
-    private readonly needsDisplay: () => boolean = () => true,
   ) {}
   /** Adopt the same compositor masks without uncovering between owners. */
   async coverOnExit(current: () => boolean): Promise<void> {
@@ -164,7 +162,7 @@ export class LinuxPrivacyScreen {
       throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     this.generation++; // retire in-flight polls bound to the remote lease
     this.persistent = true;
-    this.keepAwake(this.needsDisplay());
+    this.keepAwake(true);
     // The old poll was tied to the remote lease. The same token now survives it.
     clearTimeout(this.timer);
     this.schedule(this.generation, () => true);
@@ -248,8 +246,8 @@ export class LinuxPrivacyScreen {
         this.schedule(generation, () => true);
         return;
       }
-      // Without work the display is left to the system, which sleeps and locks by itself.
-      if (this.persistent) this.keepAwake(this.needsDisplay());
+      // Persistent privacy cover keeps the display awake until the system locks.
+      if (this.persistent) this.keepAwake(true);
       if (state === 'pending') {
         const pausing = this.suspendInput();
         this.pausing = pausing;

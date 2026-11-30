@@ -320,7 +320,6 @@ const linuxPrivacy = new LinuxPrivacyScreen(
   pauseInputForPrivacy,
   undefined,
   setLinuxAwayAwake,
-  displayNeededForWork,
 );
 export function isLinuxAwayCoverUp(): boolean {
   return linuxPrivacy.inputShielded;
@@ -1953,7 +1952,7 @@ function desktopErrorCode(error: unknown): string {
  * 「用隐私屏代替锁屏」 on and work needing the screen, keep it awake and, once nobody has
  * touched this computer for its away time (the compositor's idle time), adopt the same
  * persistent compositor cover a remote exit uses. Touching it locks through the
- * compositor. Without work, nothing is held and the system idles and locks by itself.
+ * compositor. Stays awake while 「用隐私屏代替锁屏」 is enabled, even with no running task.
  * Not verified on a real Hyprland session yet.
  */
 export function startLinuxAwayCover(): void {
@@ -1963,9 +1962,9 @@ export function startLinuxAwayCover(): void {
   const tick = async () => {
     // A live session owns the compositor masks; its end decides the protection.
     if (busy || linuxPrivacy.active || remoteDesktop.state) return;
-    const working = privacyScreenEnabled() && displayNeededForWork();
-    setLinuxAwayAwake(working);
-    if (!working) return;
+    const enabled = privacyScreenEnabled();
+    setLinuxAwayAwake(enabled);
+    if (!enabled) return;
     busy = true;
     try {
       if (!loaded) {

@@ -2556,7 +2556,7 @@
       "macRestartNote": "No macOS, reinicie a aplicação para aplicar as alterações.",
       "awayGuard": {
         "label": "Utilizar ecrã de privacidade em vez de bloquear",
-        "hint": "Quando a IA precisa do ecrã, este computador não o desliga nem se bloqueia. Um ecrã de privacidade cobre-o e a IA continua a trabalhar por trás. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com Touch ID ou a sua palavra-passe. Sem tarefas em curso, o ecrã apaga-se e bloqueia como habitualmente. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hint": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com Touch ID ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
         "permission": "Permita o Cindy em Definições do Sistema > Privacidade e segurança > Acessibilidade para que possa bloquear o ecrã assim que alguém tocar neste Mac. Até lá, o ecrã desliga-se e bloqueia como habitualmente.",
         "preview": "Experimentar agora",
         "previewStarting": "A preparar o ecrã de privacidade. Solte o rato e o teclado. Quando o ecrã estiver tapado, prima uma tecla para testar o bloqueio.",
@@ -2567,11 +2567,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Mostrar ecrã de privacidade após",
-          "hint": "Tempo sem tocar no teclado nem no rato enquanto a IA trabalha. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
+          "hint": "Tempo sem tocar no teclado nem no rato antes de mostrar o ecrã de privacidade. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
           "system": "Sistema"
         },
-        "hintWindows": "Quando a IA precisa do ecrã, este computador não o desliga nem se bloqueia. Um ecrã de privacidade cobre-o e a IA continua a trabalhar por trás. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com o Windows Hello ou a sua palavra-passe. Sem tarefas em curso, o ecrã apaga-se e bloqueia como habitualmente. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
-        "hintLinux": "Quando a IA precisa do ecrã, este computador não o desliga nem se bloqueia. Um ecrã de privacidade cobre-o e a IA continua a trabalhar por trás. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. Sem tarefas em curso, o ecrã apaga-se e bloqueia como habitualmente. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hintWindows": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com o Windows Hello ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hintLinux": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
         "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade."
