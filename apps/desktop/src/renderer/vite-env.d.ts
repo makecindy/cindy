@@ -7855,6 +7855,9 @@ interface ElectronAPI {
         lastReceivedAt?: number;
         received: number;
         ignored: number;
+        dispatched?: number;
+        maxRuns?: number;
+        limitReachedAt?: number;
         connected?: boolean;
         problem?: 'limit' | 'failed' | 'unsupported' | 'suspended' | 'quota' | 'released';
         quotaLimit?: number;

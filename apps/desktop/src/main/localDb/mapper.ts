@@ -842,7 +842,15 @@ function parseWebhookTrigger(raw: string | null): ScheduleWebhookTrigger | undef
     const events = Array.isArray(value.events)
       ? value.events.filter((event): event is string => typeof event === 'string')
       : [];
-    return { endpointId: value.endpointId, ...(events.length ? { events } : {}), ...parseWebhookSource(value.source) };
+    const maxRuns = typeof value.maxRuns === 'number' && Number.isInteger(value.maxRuns) && value.maxRuns >= 1
+      ? value.maxRuns
+      : undefined;
+    return {
+      endpointId: value.endpointId,
+      ...(events.length ? { events } : {}),
+      ...parseWebhookSource(value.source),
+      ...(maxRuns !== undefined ? { maxRuns } : {}),
+    };
   } catch {
     return undefined;
   }

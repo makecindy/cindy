@@ -24,6 +24,7 @@ function setup(initial?: ScheduleWebhookQueueState) {
     await onRunCreated();
     return {};
   });
+  const onMaxRunsReached = vi.fn<NonNullable<ScheduleWebhookQueueDeps['onMaxRunsReached']>>();
   const save = vi.fn<ScheduleWebhookQueueDeps['save']>(async (state) => { saved = state; });
   const isBusy = vi.fn(() => false);
   const queue = new ScheduleWebhookQueue({
@@ -32,10 +33,11 @@ function setup(initial?: ScheduleWebhookQueueState) {
     getSchedule: async () => schedule,
     isBusy,
     fire,
+    onMaxRunsReached,
     now: () => Date.now(),
   });
   return {
-    queue, fire, save, isBusy,
+    queue, fire, onMaxRunsReached, save, isBusy,
     saved: () => saved,
     setSchedule: (next: Schedule | null) => { schedule = next; },
   };
@@ -507,6 +509,98 @@ describe('ScheduleWebhookQueue', () => {
     expect(second.fire).toHaveBeenCalledTimes(1);
     expect(second.fire.mock.calls[0]![1]).toEqual({ events, omitted: 3 });
     second.queue.stop();
+  });
+
+  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). Plugin events use the shorter
+  // 15s cooldown (pluginMinGapMs) so chat follow-ups do not stall for 5 minutes, while ordinary
+  // webhooks retain the 5-minute minGapMs.
+  it('applies 15s pluginMinGapMs to plugin events while keeping 5m minGapMs for ordinary webhooks', async () => {
+    const h = setup();
+    const pluginSchedule = {
+      id: 's1',
+      status: 'active',
+      webhookTrigger: {
+        endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+      },
+    } as Schedule;
+    h.setSchedule(pluginSchedule);
+    await h.queue.start();
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: { chatId: 'c1' } }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: { chatId: 'c1' } }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    h.queue.stop();
+
+    const ordinary = setup();
+    await ordinary.queue.start();
+    expect(await ordinary.queue.accept('s1', event('w1'))).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(ordinary.fire).toHaveBeenCalledTimes(1);
+    expect(await ordinary.queue.accept('s1', event('w2'))).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(ordinary.fire).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIMITS.minGapMs - LIMITS.pluginMinGapMs);
+    expect(ordinary.fire).toHaveBeenCalledTimes(2);
+    ordinary.queue.stop();
+  });
+
+  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). maxRuns bounds event-triggered
+  // runs, invokes onMaxRunsReached once the Nth run hands off, ignores further events until
+  // resetDispatched, and does not count deferred retries.
+  it('enforces maxRuns circuit breaker, rolls back deferred runs, and resets on resume', async () => {
+    const h = setup();
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      webhookTrigger: {
+        endpointId: 'e1',
+        maxRuns: 2,
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    // Deferred first attempt must not burn a run slot.
+    h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
+      await onRunCreated();
+      return { deferred: true };
+    });
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+
+    // Retry succeeds -> dispatched = 1.
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+
+    // Second run succeeds -> dispatched = 2 == maxRuns -> circuit breaker triggers.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 2, dispatched: 2 });
+    expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 2, limitReachedAt: expect.any(Number) });
+
+    // Further events are ignored even before pause finishes persisting.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm3', type: 'message.received', occurredAt: 3, data: {} }, 'e1')).toBe('ignored');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+
+    // After resetDispatched (resume), a fresh budget is available.
+    await h.queue.resetDispatched('s1');
+    expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 0 });
+    expect(h.queue.snapshot('s1').limitReachedAt).toBeUndefined();
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm4', type: 'message.received', occurredAt: 4, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(4);
+    h.queue.stop();
   });
 });
 

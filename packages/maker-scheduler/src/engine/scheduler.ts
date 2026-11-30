@@ -118,6 +118,20 @@ export interface RunNowOptions {
 /** Colons allow resource:action names such as Bitbucket's pullrequest:created. */
 const WEBHOOK_EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
 
+const WEBHOOK_MAX_RUNS_LIMIT = 1_000;
+
+function normalizeWebhookMaxRuns(
+  value: number | null | undefined,
+  existing: number | undefined,
+): number | undefined {
+  if (value === undefined) return existing;
+  if (value === null) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > WEBHOOK_MAX_RUNS_LIMIT) {
+    throw new Error(`invalid webhook maxRuns: must be an integer between 1 and ${WEBHOOK_MAX_RUNS_LIMIT}`);
+  }
+  return value;
+}
+
 /**
  * Callers choose the event filter and the sender; the route is host-generated and survives edits.
  * An omitted source keeps the current one, so clients that predate sources cannot reset it.
@@ -139,6 +153,7 @@ function normalizeWebhookTrigger(
   }
   // Plugin sources choose their event types per plugin; a top-level filter would be ambiguous.
   if (source?.preset === 'plugin' && events.length) throw new Error('plugin events choose event types per plugin source');
+  const maxRuns = normalizeWebhookMaxRuns(input.maxRuns, existing?.maxRuns);
   const managedScopeChanged = existing && (isManagedWebhookSource(source) || isManagedWebhookSource(existing.source))
     && !sameManagedWebhookScope({ source, events }, existing);
   return {
@@ -147,6 +162,7 @@ function normalizeWebhookTrigger(
     endpointId: !managedScopeChanged && existing?.endpointId || generateId(),
     ...(events.length ? { events } : {}),
     ...(source ? { source } : {}),
+    ...(maxRuns !== undefined ? { maxRuns } : {}),
   };
 }
 
