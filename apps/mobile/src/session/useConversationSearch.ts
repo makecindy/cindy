@@ -1,3 +1,5 @@
+import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
+import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useRetainedHomeState, type HomeViewSession } from './homeViewSession';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -44,6 +46,7 @@ export function useConversationSearch({
   lockedWorkingDirs,
   projects,
   projectAliases,
+  pluginSources,
 }: {
   origins: readonly ConversationSearchDeviceOrigin[];
   enabled: boolean;
@@ -51,6 +54,7 @@ export function useConversationSearch({
   lockedWorkingDirs?: string[] | null;
   projects?: readonly ConversationSearchProjectOption[];
   projectAliases?: ProjectAliasDisplayIndex;
+  pluginSources?: PluginSessionFilter;
 }): {
   query: string;
   setQuery: (value: string) => void;
@@ -73,6 +77,7 @@ export function useConversationSearch({
   resetFilters: () => void;
 } {
   const { invoke } = useDeviceLink();
+  const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
   const { t } = useTranslation();
   const [query, setQuery] = useRetainedHomeState(retainedState, 'search.query', '');
   const [status, setStatus] = useState<ConversationSearchStatus>('idle');
@@ -175,6 +180,7 @@ export function useConversationSearch({
           sortBy,
           unnamedLabel,
           filters: {
+            ...(pluginSource && { pluginSource }),
             agentKind: agentFilter,
             lastActivity: lastActivityFilter,
             status: statusFilter,
@@ -209,6 +215,7 @@ export function useConversationSearch({
     enabled,
     invoke,
     lastActivityFilter,
+    pluginSource,
     scopedOrigins,
     query,
     sortBy,

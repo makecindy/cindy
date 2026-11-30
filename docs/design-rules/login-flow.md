@@ -1,6 +1,8 @@
 # 登录链路
 
 > 迁自 `DESIGN.md` §16，规范效力不变。文中 `§16.x` 指本文件，其余未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
+> **读取时机**：改动登录、注册、回调页、启动画面或登录皮肤之前
+> **适用路径**：`apps/desktop/src/renderer/components/login/**`、`apps/desktop/src/renderer/components/splash/**`、`apps/desktop/src/main/oauthResultPage.ts`、`apps/mobile/app/(auth)/**`、`apps/mobile/src/auth/**`、`apps/mobile/src/components/LoginSkinControls.tsx`、`packages/maker-shared/src/brandIdentity.ts`
 
 ## 16. Login Flow (登录链路)
 

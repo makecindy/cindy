@@ -30,6 +30,11 @@ export interface WorktreeRecycleRecord {
   directoryIdentity?: string | null;
   /** Release only this verified snapshot after removal succeeds. */
   discardRecovery?: true;
+  /**
+   * Frozen unmerged-index baseline when the user explicitly opted to discard uncommitted
+   * changes in a conflicted worktree. Never treated as restorable recovery evidence.
+   */
+  discardUnmerged?: { head: string; headRef?: string | null; indexHash: string; tree: string };
   /** Keeps a failed Git ref deletion eligible for the startup sweep, without exposing recovery. */
   discardedSnapshot?: Pick<NonNullable<WorktreeRecycleRecord['snapshot']>, 'ref' | 'commit'>;
   /** `untracked` marks a tree that also holds new non-ignored files; older snapshots relied on `archive`. */
@@ -48,6 +53,17 @@ export interface WorktreeRecycleRecord {
    * very large repository (~1M files) still exceeded the default output ceiling.
    */
   largeListingRetry?: true;
+  /**
+   * The one fresh retry budget for a request paused as `directory-replaced` after a volume
+   * remount/reboot changed only `stat.dev` while inode and birthtime still identify the directory.
+   */
+  deviceIdDriftRetry?: true;
+  /**
+   * The one fresh retry budget for a pre-snapshot `recycle-failed` pause in a sparse-checkout
+   * repository or a repository declaring Git submodules (uninitialized submodules now recycle;
+   * initialized ones reclassify cleanly as `submodule-unsupported`).
+   */
+  sparseOrSubmoduleRetry?: true;
   /** When deletion was first allowed to start; files written since stop a resumed removal. */
   removingSince?: number;
   /** Ignored and nested paths a snapshot left out, captured when removal began. */
@@ -84,6 +100,15 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.restoreCheckoutPath !== undefined
       && (typeof record.restoreCheckoutPath !== 'string' || !path.isAbsolute(record.restoreCheckoutPath)))
     || (record.discardRecovery !== undefined && record.discardRecovery !== true)
+    || (record.discardUnmerged !== undefined && (
+      !record.discardUnmerged
+      || typeof record.discardUnmerged.head !== 'string' || !record.discardUnmerged.head
+      || (record.discardUnmerged.headRef !== undefined && record.discardUnmerged.headRef !== null
+        && (typeof record.discardUnmerged.headRef !== 'string' || !record.discardUnmerged.headRef.startsWith('refs/heads/')))
+      || typeof record.discardUnmerged.indexHash !== 'string' || !record.discardUnmerged.indexHash
+      || typeof record.discardUnmerged.tree !== 'string' || !record.discardUnmerged.tree))
+    || (record.deviceIdDriftRetry !== undefined && record.deviceIdDriftRetry !== true)
+    || (record.sparseOrSubmoduleRetry !== undefined && record.sparseOrSubmoduleRetry !== true)
     || (record.discardedSnapshot !== undefined && (
       !record.discardedSnapshot || record.phase !== 'removed'
       || typeof record.discardedSnapshot.ref !== 'string'

@@ -1,3 +1,4 @@
+import { matchesPluginSessionSource } from './mcpApps.js';
 import type { TaskTag } from './taskTags.js';
 import { projectDraftSessionTitle } from './sessionTitle.js';
 import { collapseWorktreeDirForGrouping, sessionTaskProjectDirectory } from './worktreePaths.js';
@@ -76,7 +77,18 @@ export type ConversationSearchStatusFilter = 'active' | 'archived' | 'all';
 export type ConversationSearchAgentFilter = 'all' | ConversationSearchAgentKind;
 export type ConversationSearchLastActivityFilter = 'all' | '1d' | '3d' | '7d' | '30d';
 
+export type ConversationSearchPluginSource = 'ordinary' | 'plugins' | string[];
+
+export function conversationSearchPluginSource(
+  filter: import('./mcpApps.js').PluginSessionFilter | undefined,
+): ConversationSearchPluginSource | undefined {
+  if (filter === 'all' || filter === undefined) return undefined;
+  return Array.isArray(filter) ? filter.map(source => source.instanceId) : filter;
+}
+
 export interface ConversationSearchFilters {
+  /** Optional so older peers continue searching with their existing scope. */
+  pluginSource?: ConversationSearchPluginSource;
   status?: ConversationSearchStatusFilter;
   agentKind?: ConversationSearchAgentFilter;
   lastActivity?: ConversationSearchLastActivityFilter;
@@ -87,6 +99,7 @@ export interface ConversationSearchFilters {
 export type ConversationSearchMatchKind = 'title' | 'content' | 'both';
 
 export interface ConversationSearchSessionSummary {
+  pluginSession?: import('./mcpApps.js').PluginSessionSource;
   /** Optional for search responses from older hosts. */
   tags?: TaskTag[];
   id: string;
@@ -162,7 +175,9 @@ export function enforceExplicitConversationSearchResponse<Item extends Conversat
   const parsed = parseConversationSearchQuery(request.query);
   if (!parsed.explicit || response.querySyntaxVersion === 1) return response;
   const results = response.results.flatMap((item): Item[] => {
-    const title = matchExplicitConversationSearchText(conversationSearchTitle(item.session.title, request.unnamedLabel), parsed);
+    const title = matchExplicitConversationSearchText(item.session.source === 'plugin-page'
+      ? item.session.title : conversationSearchTitle(item.session.title, request.unnamedLabel), parsed)
+      ?? (item.session.pluginSession && matchExplicitConversationSearchText(item.session.pluginSession.name, parsed));
     const sourceHits = item.contentHits?.length ? item.contentHits : item.contentHit ? [item.contentHit] : [];
     const contentHits = sourceHits.filter((hit) => [hit.preview, hit.snippet?.replace(/<\/?mark>/g, '')]
       .some((text) => text != null && matchExplicitConversationSearchText(text, parsed)));
@@ -309,17 +324,17 @@ export function createConversationSearchSessionFilter(
   const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all', now);
   const status = filters.status ?? 'all';
   const agentKind = filters.agentKind ?? 'all';
-  return (session: Parameters<typeof sessionTaskProjectDirectory>[0] & {
-    source?: string | null;
+  return (session: Parameters<typeof sessionTaskProjectDirectory>[0] & Parameters<typeof matchesPluginSessionSource>[0] & {
     status: string;
     agentKind: string;
     userSendAt?: string | null;
     updatedAt: string;
   }): boolean => {
     if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) return false;
+    if (!matchesPluginSessionSource(session, filters.pluginSource)) return false;
     if (!matchesWorkingDirSet(sessionTaskProjectDirectory(session), allowedDirs)) return false;
     if (!matchesStatus(session.status, status)) return false;
-    if (agentKind !== 'all' && session.agentKind !== agentKind) return false;
+    if (agentKind !== 'all' && (session.source === 'plugin-page' || session.agentKind !== agentKind)) return false;
     return activityCutoff === null || sessionActivityMs(session) >= activityCutoff;
   };
 }

@@ -84,25 +84,55 @@ async function unmarkHiddenEdits(worktreePath: string, extraEnv: Record<string, 
   }
 }
 
+async function runGitAdd(
+  worktreePath: string,
+  args: readonly string[],
+  extraEnv: Record<string, string>,
+): Promise<void> {
+  try {
+    // Sparse checkouts reject paths outside the cone (such as untracked files or locally
+    // written sparse entries) unless --sparse is passed.
+    await gitExec(['add', '--sparse', ...args], worktreePath, { extraEnv });
+  } catch (error) {
+    // Git < 2.34 exits 129 for unknown options regardless of locale; fall back cleanly.
+    if (error instanceof GitExecError && error.exitCode === 129) {
+      await gitExec(['add', ...args], worktreePath, { extraEnv });
+      return;
+    }
+    throw error;
+  }
+}
+
 /** Stage tracked edits and, with `--all`, new files into a temporary index, skipping nested repositories. */
 async function addWorktreeContent(worktreePath: string, mode: '--all' | '--update', extraEnv: Record<string, string>): Promise<void> {
   await unmarkHiddenEdits(worktreePath, extraEnv);
   const nested = mode === '--all' ? await untrackedNestedRepositories(worktreePath, extraEnv) : [];
   if (nested.length === 0) {
-    await gitExec(['add', mode, '--', '.'], worktreePath, { extraEnv });
+    await runGitAdd(worktreePath, [mode, '--', '.'], extraEnv);
     return;
   }
   // A pathspec file avoids command-line length limits; it lives beside the temporary index.
   const pathspec = path.join(path.dirname(extraEnv.GIT_INDEX_FILE), 'pathspec');
   await fs.writeFile(pathspec, ['.', ...nested.map((entry) => `:(exclude,literal)${entry}`)].join('\0') + '\0');
-  await gitExec(['add', mode, `--pathspec-from-file=${pathspec}`, '--pathspec-file-nul'], worktreePath, { extraEnv });
+  await runGitAdd(worktreePath, [mode, `--pathspec-from-file=${pathspec}`, '--pathspec-file-nul'], extraEnv);
+}
+
+/**
+ * Copy the live index without advancing its mtime. Git compares each entry's mtime against the
+ * index file's mtime to catch same-second, same-size ("racily clean") edits; a newer mtime on
+ * the throwaway copy would skip hashing those files and miss uncommitted changes.
+ */
+async function copyLiveIndex(sourcePath: string, targetPath: string): Promise<void> {
+  const stat = await fs.stat(sourcePath);
+  await fs.copyFile(sourcePath, targetPath);
+  await fs.utimes(targetPath, Math.floor(stat.atimeMs / 1000), Math.floor(stat.mtimeMs / 1000));
 }
 
 /** Tracked and untracked content that `.gitignore` does not exclude, as a tree. */
 async function fullContentTree(worktreePath: string): Promise<string> {
   return withTemporaryIndex(async (extraEnv) => {
     const { stdout: indexPath } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
-    await fs.copyFile(indexPath.trim(), extraEnv.GIT_INDEX_FILE);
+    await copyLiveIndex(indexPath.trim(), extraEnv.GIT_INDEX_FILE);
     await addWorktreeContent(worktreePath, '--all', extraEnv);
     const { stdout } = await gitExec(['write-tree'], worktreePath, { extraEnv });
     return stdout.trim();
@@ -172,7 +202,7 @@ async function stagedTree(worktreePath: string): Promise<string | null> {
   const index = path.join(temp, 'index');
   try {
     const { stdout: indexPath } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
-    await fs.copyFile(indexPath.trim(), index);
+    await copyLiveIndex(indexPath.trim(), index);
     const { stdout } = await gitExec(['write-tree'], worktreePath, {
       extraEnv: { GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: '0' },
     });
@@ -208,6 +238,76 @@ export class WorktreeChangedDuringSnapshotError extends Error {
   }
 }
 
+/** Live index contains unmerged conflict stages (unresolved merge/rebase/cherry-pick). */
+export class WorktreeUnmergedIndexError extends Error {
+  readonly code = 'WORKTREE_UNMERGED_INDEX';
+  constructor() {
+    super('worktree index contains unmerged conflict entries');
+    this.name = 'WorktreeUnmergedIndexError';
+  }
+}
+
+export interface UnmergedDiscardBaseline {
+  head: string;
+  headRef?: string | null;
+  indexHash: string;
+  tree: string;
+}
+
+async function hasUnmergedIndexEntries(
+  worktreePath: string,
+  extraEnv: Record<string, string>,
+): Promise<boolean> {
+  const { stdout } = await gitExec(['ls-files', '--unmerged', '-z'], worktreePath, {
+    extraEnv,
+    maxBuffer: GIT_LISTING_MAX_BUFFER,
+  });
+  return stdout.length > 0;
+}
+
+/**
+ * Freeze an unmerged worktree's HEAD, live index bytes, and full working-tree content when
+ * the user explicitly chose to discard uncommitted changes. Never mutates the live index and
+ * creates no synthetic recovery ref or commit.
+ */
+export async function captureUnmergedDiscardBaseline(
+  worktreePath: string,
+): Promise<UnmergedDiscardBaseline> {
+  const { stdout: headOutput } = await gitExec(['rev-parse', '--verify', 'HEAD^{commit}'], worktreePath);
+  const head = headOutput.trim();
+  const headRef = await readWorktreeHeadRef(worktreePath);
+  const originalIndexHash = await indexHash(worktreePath);
+  const tree = await fullContentTree(worktreePath);
+  const { stdout: afterHead } = await gitExec(['rev-parse', '--verify', 'HEAD^{commit}'], worktreePath);
+  if (afterHead.trim() !== head
+    || await readWorktreeHeadRef(worktreePath) !== headRef
+    || await indexHash(worktreePath) !== originalIndexHash) {
+    throw new WorktreeChangedDuringSnapshotError();
+  }
+  return { head, headRef, indexHash: originalIndexHash, tree };
+}
+
+/** Verify HEAD and index bytes still match a frozen unmerged-discard baseline. */
+export async function unmergedDiscardHeadAndIndexMatches(
+  worktreePath: string,
+  baseline: UnmergedDiscardBaseline,
+): Promise<boolean> {
+  const { stdout } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
+  return stdout.trim() === baseline.head
+    && (baseline.headRef === undefined || await readWorktreeHeadRef(worktreePath) === baseline.headRef)
+    && await indexHash(worktreePath) === baseline.indexHash;
+}
+
+/** Verify HEAD, live index bytes, and full working-tree content match a frozen unmerged-discard baseline. */
+export async function unmergedDiscardBaselineMatches(
+  worktreePath: string,
+  baseline: UnmergedDiscardBaseline,
+): Promise<boolean> {
+  return await unmergedDiscardHeadAndIndexMatches(worktreePath, baseline)
+    && await fullContentTree(worktreePath) === baseline.tree
+    && await unmergedDiscardHeadAndIndexMatches(worktreePath, baseline);
+}
+
 /**
  * Snapshot the actual HEAD, index and file tree without stashing or changing the live checkout.
  * `stagedContentOnly` checks consistency like {@link worktreeStagedContentMatches}, for callers
@@ -228,8 +328,11 @@ export async function captureWorktreeContent(
     const head = headOutput.trim();
     const headRef = await readWorktreeHeadRef(worktreePath);
     const { stdout: indexPath } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
-    await fs.copyFile(indexPath.trim(), index);
+    await copyLiveIndex(indexPath.trim(), index);
     const originalIndexHash = createHash('sha256').update(await fs.readFile(index)).digest('hex');
+    if (await hasUnmergedIndexEntries(worktreePath, options.extraEnv)) {
+      throw new WorktreeUnmergedIndexError();
+    }
     const { stdout: staged } = await gitExec(['write-tree'], worktreePath, options);
     const indexTree = staged.trim();
     // Ignored files (dependencies, build output) and nested repositories are never saved.

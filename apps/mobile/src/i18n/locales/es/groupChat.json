@@ -38,6 +38,7 @@
     "running": "Un amigo está trabajando."
   },
   "create": {
+    "cloudBuddyReplyLimit": "Los amigos que se ejecutan en un ordenador en la nube pueden unirse al grupo, pero aún no pueden responder en el chat.",
     "title": "Nuevo chat grupal",
     "nameLabel": "Nombre del grupo",
     "namePlaceholder": "p. ej., Viaje de fin de semana",
@@ -378,6 +379,7 @@
     "failedStep": "El paso {{step}} no finalizó"
   },
   "server": {
+    "cloudReadOnly": "Este ordenador aún no puede responder en chats de grupo. Puedes ver y gestionar este grupo.",
     "attachmentTooLarge": "Los archivos adjuntos del grupo no pueden superar los {{size}} MB. Elige un archivo más pequeño.",
     "offline": "No se puede conectar al chat grupal. Inténtalo de nuevo.",
     "loadFailed": "No se puede cargar este chat grupal en este momento. Inténtalo de nuevo.",

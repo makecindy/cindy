@@ -32,7 +32,13 @@ type CreateWorkerErrorCode =
   | 'REMOTE_AGENT_SHARE_REMOVED'
   | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
   | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
-  | 'UNSUPPORTED_CAPABILITY';
+  | 'UNSUPPORTED_CAPABILITY'
+  | 'BUSY'
+  | 'REMOTE_WORKDIR_NOT_FOUND'
+  | 'REMOTE_WORKDIR_NOT_DIRECTORY'
+  | 'REMOTE_WORKDIR_INVALID'
+  | 'REMOTE_WORKDIR_UNAVAILABLE'
+  | 'DELIVERY_UNKNOWN';
 
 /** agent_device_id 里表示「这台电脑」(任务所在电脑)的取值。 */
 export const LOCAL_AGENT_DEVICE = 'local';
@@ -161,7 +167,7 @@ export const createWorkerSpecSchema = z.object({
   agent: z
     .enum(['claude-code', 'codex', 'pi', 'acp'])
     .optional()
-    .describe('可选，省略按用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。记忆不可用且无法确定 agent 时，指定 agent 后重试。acp = 本机插件提供的执行引擎(list_available_models 的 plugin_engines)，须同时传 provider_id。'),
+    .describe('可选，省略按用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。记忆不可用且无法确定 agent 时，指定 agent 后重试。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
   model: z
     .string()
     .optional()
@@ -213,6 +219,20 @@ export const createWorkerSpecSchema = z.object({
 
 export type CreateWorkerSpec = z.infer<typeof createWorkerSpecSchema>;
 
+/** 满载时可行动作：批量与单条创建共用同一份建议，避免两套口径。 */
+export function hardLimitSuggestions(): string[] {
+  return [
+    '在协同设置中提高 Worker hard limit 后，只重试未创建项。',
+    '复用已有 Worker，通过 send_to_worker 继续派发任务。',
+    '归档不再需要的 Worker 释放名额，或把剩余任务分批执行。',
+  ];
+}
+
+/** 满载创建失败时给用户的现成句子：既有 Worker 不受影响，说明剩余与可行动作。 */
+export function hardLimitUserReport(limit: WorkerLimitSnapshot): string {
+  return `已到 Worker 数量上限 ${limit.workerHardLimit}（已占用 ${limit.occupiedSlots} 个槽位，剩余 ${limit.remainingSlots} 个）。既有 Worker 不受影响，可以继续通过 send_to_worker 派活；要再加 Worker，需在协同设置里提高上限，或归档不再需要的 Worker 释放名额。`;
+}
+
 /** MCP payload 使用 snake_case，host 内部继续使用 camelCase。 */
 export function toWorkerLimitPayload(limit: WorkerLimitSnapshot | undefined): Record<string, number> | undefined {
   if (!limit) return undefined;
@@ -231,7 +251,7 @@ const DESCRIPTION = [
   '',
   '参数:',
   '- role: worker 角色 (developer / reviewer / tester / merger 或自定义 string)',
-  '- agent: 可选 (codex / claude-code / pi / acp)。acp = 本机插件提供的执行引擎：取 list_available_models 的 plugin_engines，provider_id 传该项 provider_id，model 传其 models[].id(default = 由引擎自己选)；只在本机运行，不能配 execution_device_id 或远程 agent_device_id，不使用创建偏好；new_worktree 与内置 Worker 相同。不传按用户在创建 Worker 面板手工提交过的组合；没有适用记忆时需指定 agent。记忆整条不可用且未能确定 agent 时返回 INVALID_PARAMS，指定 agent 后重试即可。显式来源或位置完全禁用记忆，agent/model/effort/fast 都走原策略。',
+  '- agent: 可选 (codex / claude-code / pi / acp)。acp = 插件提供的引擎：取同一 execution_device_id / agent_device_id 查询的 list_available_models.plugin_engines，传其 provider_id 与 models[].id（default = 由引擎自己选）。跨电脑工作设备须为同账号电脑；模型来源由工作电脑按其可用目录和权限校验。选择插件引擎时不使用创建偏好。不传按用户在创建 Worker 面板手工提交过的组合；没有适用记忆时需指定 agent。记忆整条不可用且未能确定 agent 时返回 INVALID_PARAMS，指定 agent 后重试即可。显式来源或位置完全禁用记忆，agent/model/effort/fast 都走原策略。',
   '- model: 可选，Worker 模型 id；不传优先使用适用的手工组合，否则走原默认策略。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。',
   '- provider_id: 可选, 模型来源 provider id。优先使用 list_available_models 对应模型返回的 provider_id；显式传入后 host 会严格校验该来源已连接且提供所选模型。',
   '- effort: 可选, reasoning/thinking 强度 (low / medium / high / xhigh / max / ultra)。Codex: 映射 OpenAI reasoning effort(max/ultra 仅部分模型如 GPT-5.6 Sol 支持); Claude Code: 映射 extended thinking token 预算(无 ultra,自动降级为 max)。显式传入时必须匹配所选 model 能力；当前 worker 模型都不把 minimal 作为可选思考档。',
@@ -248,7 +268,7 @@ const DESCRIPTION = [
   '',
   '【硬边界】',
   '- worker 数量达软上限 → 创建仍成功, payload.warning = WORKER_LIMIT_SOFT_EXCEEDED',
-  '- worker 数量达硬上限 → 返 WORKER_LIMIT_HARD_EXCEEDED (拒绝创建)',
+  '- worker 数量达硬上限 → 返 WORKER_LIMIT_HARD_EXCEEDED (拒绝创建)；payload.user_report 是面向用户的现成句子（含剩余槽位与可行动作），逐字转告，不要只报错误码',
   '- label 与团队里现有的 worker 重复 → 返 DUPLICATE_LABEL（已归档 worker 的名字可以直接重新使用）',
   '- 同 label 的另一个 Worker 正在创建 → 返 WORKER_CREATION_IN_PROGRESS',
   '- 当前 lead session 不存在或没有 active team → 返 NOT_FOUND',
@@ -301,6 +321,12 @@ export function registerCreateWorkerTool(
         }
         return errorPayload(result.errorCode, result.message, {
           ...(result.limit ? { limit: toWorkerLimitPayload(result.limit) } : {}),
+          ...(result.errorCode === 'WORKER_LIMIT_HARD_EXCEEDED' && result.limit
+            ? {
+                user_report: hardLimitUserReport(result.limit),
+                suggestions: hardLimitSuggestions(),
+              }
+            : {}),
         });
       }
       return okPayload({

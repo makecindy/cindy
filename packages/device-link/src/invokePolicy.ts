@@ -1,4 +1,4 @@
-import { INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
 import { REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
 import {
   TASK_MIGRATION_CHANNEL,
@@ -228,7 +228,7 @@ export function resolveRemoteInvokeTimeoutMs(
   const projectRequest = args?.[0] as { create?: unknown; repositoryUrl?: unknown } | undefined;
   if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return 6 * 60_000;
   const appRequest = args?.[1] as { op?: unknown } | undefined;
-  if (channel === 'maker:mcp-apps:v1' && appRequest?.op === 'open') return MCP_APP_OPEN_TIMEOUT_MS;
+  if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
   // A file connection's RPC on the invoke channel waits as long as it did on the data channel (up to 1 hour for a
   // large attachment's finish); the request names its own wait, bounded here.
   const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown } | undefined;
@@ -246,6 +246,11 @@ export function resolveRemoteInvokeTimeoutMs(
     // Read-only inventory of a large project (dependencies included) can legitimately exceed 30s.
     if (action === 'estimate') return TASK_MIGRATION_ESTIMATE_TIMEOUT_MS;
     return 30_000;
+  }
+  const handoffRequest = args?.[0] as { action?: unknown; control?: { action?: unknown } } | undefined;
+  if (channel === DL_SESSION_HANDOFF_CHANNEL && handoffRequest?.action === 'control-session'
+    && handoffRequest.control?.action === 'compact') {
+    return INVOKE_TIMEOUT_OVERRIDES_MS['maker:compact-session'];
   }
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   // Renewals must settle before the 12s lease, independently of slow media offers.

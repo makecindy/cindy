@@ -19,7 +19,7 @@ import type { ModelGroupsConfig } from '../../shared/modelGroups';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
 
 // The shared-quota rail observes auth; this component fixture has no auth host.
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null, useOptionalDataOwnerGeneration: () => 0 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -1313,4 +1313,83 @@ it('applies late Auto priorities on the next opening without moving visible rows
   view.unmount();
   render(picker(warmConfig));
   expect(rowLabels()).toEqual(['Model B', 'Model A']);
+});
+
+/**
+ * 用户建的路由：保存下来的选择显示路由名与推理强度，不被预览命中的插件引擎盖掉。
+ * 回归(2026-11-29)：设置里选「大神」后，路由此刻挑中插件引擎里的模型，按钮被引擎那一支盖成
+ * 「Gemini 4 Neon · 高」，看起来像选的是具体模型。
+ * unit：真实 ModelSelector 入口，按钮文字是用户直接看到的结果。
+ */
+describe('saved user routes', () => {
+  const routeConfig: ModelGroupsConfig = {
+    routes: [{
+      id: 'dashen',
+      name: '大神',
+      strategy: 'expiring',
+      effort: 'high',
+      candidates: [
+        { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-4-neon' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+      ],
+    }],
+  };
+
+  it('labels a saved route by its name and effort even when it currently resolves to a plugin engine', () => {
+    renderSelector({
+      triggerVariant: 'field',
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn() },
+      pluginEngines: {
+        engines: [],
+        active: { providerId: 'acp-plugin:antigravity', modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      },
+    });
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    expect(trigger.textContent).toContain('大神');
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBeTruthy();
+    expect(trigger.textContent).not.toContain('gemini-4-neon');
+  });
+
+  // model-groups.md §推理强度：按钮显示所有启用来源共同的档位。旧用例只覆盖路由本身设档；
+  // 最小回归输入是路由未设档、两个来源都设 low。unit：从真实 ModelSelector 读取按钮。
+  it('shows the sources’ common effort on a saved route without a route default', () => {
+    const route = routeConfig.routes[0];
+    renderSelector({
+      modelGroups: {
+        config: { routes: [{ ...route, effort: undefined, candidates: route.candidates.map((candidate) => ({ ...candidate, effort: 'low' })) }] },
+        active: { type: 'route', id: route.id },
+        onSelect: vi.fn(),
+      },
+    });
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe('low');
+  });
+
+  // 2026-11-29 用户裁决「只改这一个任务」：草稿选中路由时底栏拉杆改的是这个任务的推理强度，按钮跟着写它，
+  // 路由本身不动。旧代码草稿选路由时底栏没有拉杆。最小失败输入：带 quickConfig 打开选中「大神」的面板。
+  it('lets a route draft set its own effort from the footer and shows it on the button', async () => {
+    const onChange = vi.fn();
+    const view = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value: null, onChange } },
+    });
+    const effortOf = () => screen.getByRole('button', { name: /大神/ }).querySelector('[data-model-group-trigger-effort]')?.textContent;
+    const routeLabel = effortOf();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /大神/ })));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-model-quick-config] [data-quick-config-level] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('xhigh');
+    view.unmount();
+    renderSelector({
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value: 'low', onChange } },
+    });
+    expect(effortOf()).toBeTruthy();
+    expect(effortOf()).not.toBe(routeLabel);
+  });
 });

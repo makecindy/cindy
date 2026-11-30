@@ -723,6 +723,12 @@ describe('remoteSessionStore', () => {
       expect(renamed).not.toBe(before);
       expect(renamed[0]).toMatchObject({ id: 's1', title: 'Renamed' });
       expect(renamed[0]).not.toHaveProperty('totalTokenUsage');
+
+      // Context usage patches update detail sessions without rebuilding Home.
+      remoteSessionStore.applySessionPatch('dev-1', 's1', { contextTokens: 1200, contextWindow: 200_000 });
+      expect(remoteSessionStore.getHomeSessions()).toBe(renamed);
+      expect(remoteSessionStore.getSessions()[0]).toMatchObject({ contextTokens: 1200, contextWindow: 200_000 });
+      expect(remoteSessionStore.getHomeSessions()[0]).not.toHaveProperty('contextTokens');
       expect(renamed[1]).toBe(before[1]);
       expect(homeChanged).toHaveBeenCalledTimes(1);
 
@@ -731,6 +737,23 @@ describe('remoteSessionStore', () => {
       expect(homeChanged).toHaveBeenCalledTimes(2);
     } finally {
       unsubscribe();
+    }
+  });
+
+  it('fast-path metadata patches update Home preview and fire turn-ended history prefetch listeners', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
+    const before = remoteSessionStore.getHomeSessions();
+    const onRefresh = vi.fn();
+    const unsubRefresh = remoteSessionStore.onSessionHistoryPrefetchRequested(onRefresh);
+    try {
+      remoteSessionStore.applySessionPatch('dev-1', 's1', { preview: 'Done!', lastTurnEndedAt: 2000 });
+      const after = remoteSessionStore.getHomeSessions();
+      expect(after).not.toBe(before);
+      expect(after[0]).toMatchObject({ id: 's1', preview: 'Done!', lastTurnEndedAt: 2000 });
+      expect(after[1]).toBe(before[1]);
+      expect(onRefresh).toHaveBeenCalledWith('dev-1', 's1');
+    } finally {
+      unsubRefresh();
     }
   });
 
@@ -4285,6 +4308,18 @@ describe('remoteSessionStore', () => {
     });
 
     expect(remoteSessionStore.getSessions()[0].title).toBe('New');
+  });
+
+  // A disabled provider explicitly sends idle over the existing list patch.
+  // Keep the last preview and overwrite a cached running phase (unit receiver).
+  it('applies serialized plugin shutdown activity to the cached session', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s1', { source: 'plugin-page', pluginPageActivityPhase: 'running', preview: 'Last activity' }),
+    ]);
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', JSON.parse(JSON.stringify({
+      sessionId: 's1', patch: { pluginPageActivityPhase: 'idle' },
+    })));
+    expect(remoteSessionStore.getSessions()[0]).toMatchObject({ pluginPageActivityPhase: 'idle', preview: 'Last activity' });
   });
 
   it('fences an older whole-list snapshot after created/patched pushes per device', () => {

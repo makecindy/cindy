@@ -318,7 +318,7 @@ const wireLayout = new Function(
   'params', 'sessionId', 'remoteSessionStore', 'readRouteParam',
   'resolveSessionLinkDeviceId', 'useRemoteSessionLinkTarget', 'useRemoteSessionDetail',
   productionBindings('src/session/SessionTaskLayout.tsx', 'SessionTaskLayout', [
-    'linkedDeviceId', 'listedSession', 'deviceId', 'session',
+    'linkedDeviceId', 'listedSession', 'explicitlyLinked', 'pageLink', 'deviceId', 'session',
   ]) + '\nreturn { deviceId, session };',
 );
 const subscribePage = new Function(
@@ -542,6 +542,15 @@ describe('Provider device roster reads', () => {
       for (let i = 0; i < 3; i += 1) await act(async () => { await Promise.resolve(); });
       const before = catalogShareVersion;
       const client = transport.clients[0];
+      const reads = client.invoke.mock.calls.length;
+      // A Mobile controller has no group invalidation capability. Even a
+      // delivered unknown channel must not refresh its task/agent mirrors.
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: 'controlled', dst: 'mobile',
+          payload: { channel: 'provider-group:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+      });
+      expect(catalogShareVersion).toBe(before);
+      expect(client.invoke.mock.calls.length).toBe(reads);
       await act(async () => {
         client.frame({ v: 1, kind: 'push', src: 'controlled', dst: 'mobile',
           payload: { channel: 'maker:model-catalog:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
@@ -1722,6 +1731,87 @@ describe('Provider shared-task relay compatibility', () => {
     await transition('stopped');
     expect(context.sharedTaskAvailable).toBeUndefined();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：通过真实 DeviceLinkProvider 驱动 onPresenceChanged / onPeerPathChanged，
+  //   断言 getDevicePresenceEpoch(deviceId) 仅随目标设备自己的 WS 快照或可用性切换推进。
+  // - Bug／规则依据：2026-11-29 手机新建页订阅全局 presenceVersion 导致他机 presence 或
+  //   5G 直连/中继切换反复触发 worktree 重探；快速换连只改变 busy 时仍须重探。
+  // - 现有覆盖缺口：既有 Provider 测试只断言全局 presenceVersion 递增，未验证按目标设备隔离的代次稳定性。
+  // - 最小失败输入：目标机在线后，另一台设备发 presence、目标机快速换连只改变 busy、或触发 direct/relay 切路径。
+  // - tier：unit（jsdom + 假传输层，真实 DeviceLinkProvider）。
+  it('advances getDevicePresenceEpoch for target WS snapshots without following other devices or path switches', async () => {
+    const client = transport.clients[0];
+    const snap = (
+      deviceId: string,
+      over: Partial<PresenceSnapshot> = {},
+    ): PresenceSnapshot => ({
+      deviceId,
+      deviceName: deviceId,
+      platform: 'darwin',
+      appVersion: '0.1.150',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      lastSeenAt: 1,
+      ...over,
+    });
+
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16'));
+    });
+    const baseline = context.getDevicePresenceEpoch!('mbp-16');
+    expect(baseline).toBeGreaterThan(0);
+
+    // Other devices and path changes do not invalidate the target. Its own WS snapshots must,
+    // because a busy or name change can arrive in a replacement connection's hello.
+    const globalBefore = context.presenceVersion;
+    await act(async () => {
+      client.presenceChanged(snap('mac-studio', { busy: true }));
+      client.presenceChanged(snap('mac-studio', { online: false, remoteControlEnabled: false }));
+      client.peerPath({ deviceId: 'mbp-16', path: 'direct' });
+      client.peerPath({ deviceId: 'mbp-16', path: 'relay' });
+    });
+    expect(context.presenceVersion).toBeGreaterThan(globalBefore);
+    expect(context.getDevicePresenceEpoch!('mbp-16')).toBe(baseline);
+
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { busy: true }));
+    });
+    const afterBusyOnlyReconnect = context.getDevicePresenceEpoch!('mbp-16');
+    expect(afterBusyOnlyReconnect).toBeGreaterThan(baseline);
+
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { busy: false }));
+      client.presenceChanged(snap('mbp-16', { deviceName: 'MBP 16 Renamed' }));
+    });
+    expect(context.getDevicePresenceEpoch!('mbp-16')).toBeGreaterThan(afterBusyOnlyReconnect);
+
+    // Target device offline -> online recovery must advance target epoch.
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { online: false, remoteControlEnabled: false }));
+    });
+    const afterOffline = context.getDevicePresenceEpoch!('mbp-16');
+    expect(afterOffline).toBeGreaterThan(afterBusyOnlyReconnect);
+
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { online: true, remoteControlEnabled: true }));
+    });
+    const afterRecovery = context.getDevicePresenceEpoch!('mbp-16');
+    expect(afterRecovery).toBeGreaterThan(afterOffline);
+
+    // Target fast-restart hello (same busy/name/version) and version upgrade also advance target epoch.
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { online: true, remoteControlEnabled: true }));
+    });
+    const afterFastRestart = context.getDevicePresenceEpoch!('mbp-16');
+    expect(afterFastRestart).toBeGreaterThan(afterRecovery);
+
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { appVersion: '0.1.151' }));
+    });
+    expect(context.getDevicePresenceEpoch!('mbp-16')).toBeGreaterThan(afterFastRestart);
+  });
 });
 
 describe('Provider network recovery priority', () => {
@@ -1788,21 +1878,32 @@ describe('Provider network recovery priority', () => {
     expect(unresponsiveDevicesStore.has('host')).toBe(false);
   });
 
-  it('replaces an online socket on physical route changes and retains probes for equal hints', async () => {
+  it('replaces an online socket on physical route changes and suppresses burst equal hints while retaining post-cooldown probes', async () => {
     const client = transport.clients[0];
-    await act(async () => {
-      networkEvents.network(wifi);
-      networkEvents.network(wifi);
-      networkEvents.network({ ...wifi, type: 'CELLULAR' });
-      networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
-      networkEvents.network(wifi);
-    });
-    expect(client.notifyNetworkChanged.mock.calls).toEqual([
-      [{ urgent: false }], [{ urgent: false }],
-    ]);
-    expect(client.restartConnection.mock.calls).toEqual([
-      ['network-path-changed'], ['network-path-changed'],
-    ]);
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 1_000_000;
+    nowSpy.mockImplementation(() => now);
+    try {
+      await act(async () => {
+        networkEvents.network(wifi);
+        // Immediate identical passive burst (e.g. iOS NWPathMonitor jitter) is suppressed.
+        networkEvents.network(wifi);
+        now += 61_000;
+        // Identical passive hint after the cooldown still probes without restarting.
+        networkEvents.network(wifi);
+        networkEvents.network({ ...wifi, type: 'CELLULAR' });
+        networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
+        networkEvents.network(wifi);
+      });
+      expect(client.notifyNetworkChanged.mock.calls).toEqual([
+        [{ urgent: false }], [{ urgent: false }],
+      ]);
+      expect(client.restartConnection.mock.calls).toEqual([
+        ['network-path-changed'], ['network-path-changed'],
+      ]);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   // 2026-11-20 on a phone: the Agent-Net main connection was rebuilt on Wi-Fi/5G switches too, closing every session; they
@@ -1834,16 +1935,59 @@ describe('Provider network recovery priority', () => {
 
   it('does not replace a slow socket for reachability changes or repeated network capabilities', async () => {
     const client = transport.clients[0];
-    await act(async () => {
-      networkEvents.network(wifi);
-      networkEvents.network({ ...wifi, isInternetReachable: false });
-      networkEvents.network(wifi);
-      networkEvents.network(wifi);
-    });
-    expect(client.restartConnection).not.toHaveBeenCalled();
-    expect(client.notifyNetworkChanged.mock.calls).toEqual([
-      [{ urgent: false }], [{ urgent: true }], [{ urgent: true }], [{ urgent: false }],
-    ]);
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 2_000_000;
+    nowSpy.mockImplementation(() => now);
+    try {
+      await act(async () => {
+        networkEvents.network(wifi);
+        networkEvents.network({ ...wifi, isInternetReachable: false });
+        networkEvents.network(wifi);
+        // Immediate burst repeat is dropped; a post-cooldown capability hint still probes non-urgently.
+        networkEvents.network(wifi);
+        now += 61_000;
+        networkEvents.network(wifi);
+      });
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      expect(client.notifyNetworkChanged.mock.calls).toEqual([
+        [{ urgent: false }], [{ urgent: true }], [{ urgent: true }], [{ urgent: false }],
+      ]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  // Regression (P0-1): steady-state online heartbeats (lastSeenAt ticks or busy flips) must not
+  // bump presenceVersion or clear cached accepted openLink entries.
+  it('keeps presenceVersion and accepted openLink stable across steady-state online presence heartbeats', async () => {
+    const client = transport.clients[0];
+    client.openLink.mockResolvedValue(accepted(supported));
+    const base: PresenceSnapshot = {
+      deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1000,
+    };
+    await act(async () => { client.presenceChanged(base); });
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    const stableVersion = context.presenceVersion;
+    const firstSnapshot = context.lastPresenceSnapshot;
+
+    // Online heartbeat with only lastSeenAt changed: neither presenceVersion, openLink, nor lastPresenceSnapshot churns.
+    await act(async () => { client.presenceChanged({ ...base, lastSeenAt: 2000 }); });
+    expect(context.presenceVersion).toBe(stableVersion);
+    expect(context.lastPresenceSnapshot).toBe(firstSnapshot);
+
+    // Online busy toggle: updates lastPresenceSnapshot for UI display, but keeps presenceVersion and accepted link intact.
+    await act(async () => { client.presenceChanged({ ...base, busy: true, lastSeenAt: 3000 }); });
+    expect(context.presenceVersion).toBe(stableVersion);
+    expect(context.lastPresenceSnapshot?.busy).toBe(true);
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+
+    // Real offline transition DOES bump presenceVersion and invalidate cached openLink.
+    await act(async () => { client.presenceChanged({ ...base, online: false, remoteControlEnabled: false, lastSeenAt: 4000 }); });
+    expect(context.presenceVersion).toBeGreaterThan(stableVersion);
+    expect(context.getPresenceAvailability('host')).toBe(false);
   });
 
   it.each(['UNKNOWN', undefined])('probes an unknown network (%s) without treating it as route loss', async type => {

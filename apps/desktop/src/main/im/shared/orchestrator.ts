@@ -10,6 +10,7 @@
  * (key 全局唯一, 见各自文件头)。
  */
 
+import { readImRuntimePorts } from './runtimePorts.js';
 import { createLogger } from '../../logger';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from '../../localDb/client/current';
@@ -17,15 +18,7 @@ import { botSessionLinks, sessions } from '../../localDb/schema';
 import { onChannelTurn } from '../../maker-ipc/channelTurnSignal';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { bindingStore } from '../binding';
-import {
-  acquirePendingAgentSwitchForDirectSend,
-  acquirePendingAgentSwitchForImSend,
-  canSwitchTaskAccount,
-  prepareUnhealthySessionForSend,
-  registerSwitchedSessionVendorOptionsResolver,
-} from '../../maker-ipc/register';
 import { createImChannelDefaultRouteSync } from './channelDefaultRouteSync';
-import { createImCompanionRouteDeps } from './imBotBindingRuntime';
 import { createImSessionRepo, type ImSessionRepo } from './sessionRepo';
 import { createCardBuilders, type ImCardBuilders } from './cardBuilders';
 import { createTurnRunner, type ImTurnRunner } from './turnRunner';
@@ -159,6 +152,11 @@ export function createImOrchestrator(
   adapter: ImChannelAdapter,
   options: CreateImOrchestratorOptions = {},
 ): ImOrchestrator {
+  const runtime = readImRuntimePorts();
+  const {
+    acquirePendingAgentSwitchForDirectSend, acquirePendingAgentSwitchForImSend,
+    canSwitchTaskAccount, prepareUnhealthySessionForSend, registerSwitchedSessionVendorOptionsResolver,
+  } = runtime.sessionControl;
   const instanceKey = options.instanceKey ?? adapter.channel;
   if (registry.has(instanceKey)) {
     throw new Error(`im orchestrator ${instanceKey} already created`);
@@ -227,7 +225,7 @@ export function createImOrchestrator(
     prepareUnhealthySession: async (sessionId, retry) => { await prepareUnhealthySessionForSend(sessionId, retry); },
     // 伙伴自有连接: 消息落在伙伴的主任务 / 隐藏专线上。
     ...(options.companionBotId
-      ? { companion: createImCompanionRouteDeps(options.companionBotId) }
+      ? { companion: runtime.companionRoutes?.(options.companionBotId) }
       : {}),
     ...(chatChannel ? { personalGuests: { queueLimit: IM_CHAT_MEMBER_QUEUE_LIMIT } } : {}),
   });
@@ -240,10 +238,11 @@ export function createImOrchestrator(
     ? { guestGate: createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) }
     : {});
 
-  attachMessageHandler(adapter.im);
+  const offMessage = attachMessageHandler(adapter.im);
+  let offCard: (() => void) | undefined;
   if (adapter.output.kind === 'rich-card') {
     const attachCardActionHandler = createCardActionHandler(adapter, cards, turnRunner);
-    attachCardActionHandler(adapter.output.im);
+    offCard = attachCardActionHandler(adapter.output.im);
   }
 
   const orchestrator: ImOrchestrator = {
@@ -255,6 +254,8 @@ export function createImOrchestrator(
     detachFromSession: (sessionId) => turnRunner.detachFromSession(sessionId),
     disposeAllSessions: () => turnRunner.disposeAllSessions(),
     unregister: () => {
+      offMessage();
+      offCard?.();
       unregisterVendorOptionsResolver();
       if (registry.get(instanceKey) === orchestrator) registry.delete(instanceKey);
     },

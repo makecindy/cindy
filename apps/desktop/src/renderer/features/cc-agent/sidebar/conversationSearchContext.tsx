@@ -49,6 +49,7 @@ import {
 import { useConversationSearchRequest } from '@/state/conversationSearchRequest';
 import { useProjectAliases } from '../hooks/useProjectAliases';
 import { useHiddenProjects } from '../hooks/useHiddenProjects';
+import { useSidebarPluginSources } from '../hooks/useSidebarFilter';
 import { useProjectGroups } from '../hooks/useProjectGroups';
 import {
   isProjectHidden,
@@ -76,6 +77,11 @@ interface ConversationSearchContextValue {
 }
 
 const ConversationSearchContext = createContext<ConversationSearchContextValue | null>(null);
+const SidebarSearchSourcesContext = createContext<ReturnType<typeof useSidebarPluginSources> | undefined>(undefined);
+
+export function useSidebarSearchSources() {
+  return useContext(SidebarSearchSourcesContext);
+}
 
 export function ConversationSearchProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
@@ -100,7 +106,8 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
     }
   }, [searchDevices]);
   const { aliases } = useProjectAliases();
-  const { hiddenProjectKeys } = useHiddenProjects();
+  const { hiddenProjectKeys, initialSnapshot } = useHiddenProjects();
+  const sourceControls = useSidebarPluginSources(initialSnapshot.dataOwnerId);
   const { entries: recentWorkdirs } = useRecentWorkdirs();
   const searchSessions = useMemo(
     () =>
@@ -149,6 +156,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
     navigate,
     allKnownProjects: visibleProjects,
     allowedSessionIds,
+    pluginSources: sourceControls.pluginSources,
     projectFilterRequest,
     machineSelection: selectedMachineId,
     searchDevices,
@@ -222,9 +230,11 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   );
 
   return (
-    <ConversationSearchContext.Provider value={value}>
-      {children}
-    </ConversationSearchContext.Provider>
+    <SidebarSearchSourcesContext.Provider value={sourceControls}>
+      <ConversationSearchContext.Provider value={value}>
+        {children}
+      </ConversationSearchContext.Provider>
+    </SidebarSearchSourcesContext.Provider>
   );
 }
 

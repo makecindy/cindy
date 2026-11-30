@@ -7,6 +7,7 @@ import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { voiceModelKey } from '@/../shared/voiceConversation';
 import {
+  CINDY_REALTIME_MODEL_ID,
   normalizeRealtimeVoiceSelection,
   realtimeSystemVoices,
   COMPATIBLE_REALTIME_PROTOCOLS,
@@ -164,14 +165,28 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                 ...Array.from(visible.values(), (m) => ({
                   value: voiceModelKey(m),
                   label: [
-                    m.name,
+                    m.providerId === 'xd' && m.id === CINDY_REALTIME_MODEL_ID
+                      ? t('bots.voiceMode.realtime.title')
+                      : m.name,
                     providerDisplayName({ id: m.providerId, name: m.providerName }, t),
                   ]
                     .filter(Boolean)
                     .join(' · '),
                 })),
                 ...(selection && !selectedModel
-                  ? [{ value: voiceModelKey(selection), label: selection.modelId, disabled: true }]
+                  ? [{
+                      value: voiceModelKey(selection),
+                      label:
+                        selection.providerId === 'xd' && selection.modelId === CINDY_REALTIME_MODEL_ID
+                          ? [
+                              t('bots.voiceMode.realtime.title'),
+                              providerDisplayName({ id: 'xd', name: '' }, t),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : selection.modelId,
+                      disabled: true,
+                    }]
                   : []),
               ]}
               disabled={disabled || loading || saving}

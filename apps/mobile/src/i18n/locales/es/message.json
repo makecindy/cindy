@@ -21,6 +21,34 @@
       "completed": "Resultado recibido"
     }
   },
+  "piSubagentControl": {
+    "open": "Controlar Subagent",
+    "title": "Subagent",
+    "loading": "Cargando Subagents…",
+    "unavailable": "El historial de Subagents no está disponible",
+    "loadFailed": "No se pudieron cargar los Subagents",
+    "refreshFailed": "No se pudieron cargar los Subagents",
+    "overview": "Descripción general",
+    "message": "Enviar indicación",
+    "status": {
+      "running": "En ejecución",
+      "completed": "Completado",
+      "failed": "Fallido",
+      "stopped": "Detenido",
+      "queued": "En cola"
+    },
+    "resumeHint": "Continuar este Subagent…",
+    "followUpHint": "Poner un seguimiento en cola: el resultado devuelto se mantiene intacto…",
+    "resume": "Reanudar Subagent",
+    "followUp": "Poner seguimiento en cola",
+    "steer": "Orientar después de las herramientas actuales",
+    "stop": "Detener esta tarea",
+    "upgrade": "La versión de la aplicación del dispositivo remoto es demasiado antigua para admitir este comando en sesiones remotas. Actualiza {{appName}} en ese dispositivo.",
+    "controlFailed": "No se pudo entregar la instrucción. Verifica que el Subagent siga disponible e inténtalo de nuevo.",
+    "childEndedControlHint": "Este Subagent secundario ha terminado. Elige Descripción general o un Subagent secundario en ejecución para enviar otra instrucción.",
+    "remoteStopUnsupported": "La versión de {{appName}} en el equipo remoto es demasiado antigua para detener tareas en segundo plano desde aquí. Actualízala y vuelve a intentarlo",
+    "remoteStopUnreachable": "El equipo remoto no responde en este momento, por lo que no se detuvo la tarea en segundo plano. Inténtalo más tarde"
+  },
   "renderer": {
     "sourceLocalApp": "Enviado por la aplicación local “{{name}}”",
     "sourceLocalAppId": "ID de la aplicación: {{id}}",
@@ -468,7 +496,42 @@
     "downloadVideo": "Descargar vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "No se puede calcular este valor.",
-    "incomplete": "Algunos contenidos no se pudieron mostrar."
+    "incomplete": "Algunos contenidos no se pudieron mostrar.",
+    "run": "Ejecutar",
+    "calling": "Procesando…",
+    "callDone": "Enviado",
+    "callUnavailable": "La acción de este botón no está disponible. Pide al asistente que la revise.",
+    "callFailed": "No se completó. Lo que escribiste se conserva; vuelve a intentarlo.",
+    "callNeedsDesktopUpdate": "Actualiza Cindy en el ordenador que ejecuta esta tarea para usar este botón.",
+    "resultTooLarge": "Hecho, pero el resultado es demasiado grande para mostrarlo aquí.",
+    "addRow": "Añadir fila",
+    "removeRow": "Quitar fila",
+    "step": {
+      "done": "completado",
+      "current": "en curso",
+      "pending": "sin empezar",
+      "failed": "rechazado"
+    },
+    "expand": "Ver a pantalla completa",
+    "close": "Cerrar",
+    "showMore": "Ver todo",
+    "showLess": "Ver menos",
+    "annotate": {
+      "select": "Seleccionar",
+      "pan": "Mover vista",
+      "point": "Punto",
+      "box": "Recuadro",
+      "brush": "Pincel",
+      "arrow": "Flecha",
+      "undo": "Deshacer",
+      "redo": "Rehacer",
+      "remove": "Eliminar marca",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar",
+      "fit": "Ajustar a la vista",
+      "imageUnavailable": "Esta imagen no está disponible."
+    },
+    "open": "Abrir enlace"
   },
   "usageCost": {
     "title": "Detalles del coste",

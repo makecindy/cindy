@@ -1,5 +1,8 @@
 # 用量历史图表与日期选择
 
+> **读取时机**：改动设置里的用量历史、首页用量热力图与柱图，或供应商「远程与分享」页的用量块之前
+> **适用路径**：`apps/desktop/src/renderer/components/settings/usage/**`、`apps/desktop/src/renderer/components/new-chat/UsageHeatmap.tsx`、`apps/desktop/src/renderer/components/new-chat/UsageDailyBars.tsx`、`apps/desktop/src/renderer/features/provider-share/ProviderUsageSection.tsx`
+
 适用入口：设置 → 用量历史（`UsageHistorySection`）；2026-10-17 起供应商「远程与分享」页的用量复用同一套（见文末）。依据为 2026-09-07 所有者圆角裁决与 `DESIGN.md §5`；`usage-heatmap-day` / `usage-token-bar` 的成员登记与 2026-09-08 交互几何登记由本 PR 直接落在 `DESIGN.md §4/§5`（usage data marks 2px 例外 + 交互几何段），不依赖尚未合入的规范 PR。
 
 ## 可见层与布局
