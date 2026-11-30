@@ -167,9 +167,14 @@ import { isAccessRevokedError } from '@/device-link/accessRevoked';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
+  hasActiveControlledReader,
+  hasActiveDeviceReader,
   isPluginEngineSessionKind,
   prefetchControlledPluginEngineIcons,
   prefetchPluginEngineIcons,
+  retainActiveControlledPluginEngineReader,
+  retainActivePluginEngineReader,
+  usePluginEnginesInvalidationSignature,
 } from './pluginEngines';
 import {
   discoverRemoteHomeCollections,
@@ -2632,20 +2637,43 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     && before.remotes.every((item, index) =>
       item.deviceId === after.remotes[index]?.deviceId
       && item.agentDeviceId === after.remotes[index]?.agentDeviceId));
+  const pluginIconRemoteHostIds = useMemo(
+    () => [...new Set(stablePluginIconTargets.remotes.map((target) => target.deviceId))],
+    [stablePluginIconTargets.remotes],
+  );
+  const pluginInvalidationSignature = usePluginEnginesInvalidationSignature(
+    stablePluginIconTargets.locals,
+    pluginIconRemoteHostIds,
+  );
+  const homeIconsVisible = screenFocused && active && homeAppActive && status === 'online';
   useEffect(() => {
-    if (!screenFocused || !active || !homeAppActive || status !== 'online') return;
+    if (!homeIconsVisible) return;
+    const releases = [
+      ...stablePluginIconTargets.locals.map((deviceId) => retainActivePluginEngineReader(deviceId)),
+      ...pluginIconRemoteHostIds.map((hostId) => retainActiveControlledPluginEngineReader(hostId)),
+    ];
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [homeIconsVisible, stablePluginIconTargets.locals, pluginIconRemoteHostIds]);
+  useEffect(() => {
+    if (!homeIconsVisible) return;
     const owner = getMobileAuthOwner();
     let cancelled = false;
     void runHomeDeviceSyncBatch(stablePluginIconTargets.locals, async (deviceId) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      await prefetchPluginEngineIcons(deviceId, createMobileMakerTransport({ deviceId, invoke }));
+      await prefetchPluginEngineIcons(deviceId, createMobileMakerTransport({ deviceId, invoke }), {
+        isActive: () => hasActiveDeviceReader(deviceId),
+      });
     });
     void runHomeDeviceSyncBatch(stablePluginIconTargets.remotes, async (target) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      await prefetchControlledPluginEngineIcons(target.deviceId, target.agentDeviceId, invoke);
+      await prefetchControlledPluginEngineIcons(target.deviceId, target.agentDeviceId, invoke, {
+        isActive: () => hasActiveControlledReader(target.deviceId),
+      });
     });
     return () => { cancelled = true; };
-  }, [stablePluginIconTargets, screenFocused, active, homeAppActive, status, invoke, accountGeneration, connectionEpoch]);
+  }, [stablePluginIconTargets, homeIconsVisible, invoke, accountGeneration, connectionEpoch, pluginInvalidationSignature]);
   const home = useMemo(
     () => buildMobileHomePresentation({
       projectAliases,
