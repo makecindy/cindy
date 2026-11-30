@@ -77,7 +77,7 @@ export interface HostCoordinatorContext {
   /** The scheduler bridge, assembled after the coordinator; read when a port runs. */
   scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
   assertCurrent(): void;
-  mayStartQueuedDispatch(): boolean;
+  mayStartQueuedDispatch(id: string): boolean;
   /** Starts an abort and remembers it, so a stop can wait for it (input-queue.mjs stop). */
   noteAborting(sessionId: string, aborting: Promise<void>): void;
   publish: Deps['emitProjection'];
@@ -118,7 +118,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
   return explicitPorts<AgentInputCoordinatorDeps>({
     mayStartQueuedDispatch: ctx.mayStartQueuedDispatch,
     async assertQueuedOrcaAuthority(id, item) {
-      if (!ctx.mayStartQueuedDispatch()) throw new Error('The service is not accepting new input');
+      if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
       if (item.origin?.kind === 'orca') await deps.getOrca?.()?.assertQueuedExecution(id, item.origin, item);
     },
     sendToAgent: async (id, message, createOpts, sendOpts) => {
@@ -127,7 +127,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
         await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
           () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
         ctx.assertCurrent();
-        if (!ctx.mayStartQueuedDispatch()) throw new Error('The service is not accepting new input');
+        if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
         if (deps.readModelGroupAutoSwitchMode && createOpts && typeof createOpts === 'object') {
           const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts as { agentKind?: string | null; providerId?: string | null; model?: string | null }).catch(() => null);
           ctx.markModelGroupInput?.(createOpts, mode);

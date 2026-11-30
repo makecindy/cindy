@@ -377,6 +377,32 @@ describe('消息流向', () => {
     expect(model.relay.flow).toBe('both');
   });
 
+  it('keeps WebRTC TURN peers off the configured Agent-Net relay trunk and flow while preserving shared relay peers', () => {
+    const model = buildTopology({
+      ...base,
+      devices: [device({ deviceId: 'turn-web', name: 'Web' }), device({ deviceId: 'relay-pc', name: 'Office' })],
+      links: [
+        { ...link('turn-web', 'relay', 65, true, 100, null), encrypted: true },
+        { ...link('relay-pc', 'relay', 40, true, null, 100), encrypted: true },
+      ],
+      agentNetRoutes: [
+        { deviceId: 'turn-web', path: 'relay', rttMs: 65, peerRelayVia: 'webrtc' },
+        { deviceId: 'relay-pc', path: 'relay', rttMs: 40, peerRelayVia: 'udp' },
+      ],
+    });
+    expect(model.groups.map((g) => [g.id, g.ids, g.viaRelay])).toEqual([
+      ['relay', ['relay-pc'], undefined],
+      ['relay#webrtc', ['turn-web'], false],
+    ]);
+    // Relay trunk flow only reflects peers actually using the configured Cindy relay.
+    expect(model.relay.flow).toBe('in');
+    const layout = layoutTopology(model.groups, 920, false);
+    const turnGroup = model.groups.find((g) => g.id === 'relay#webrtc')!;
+    const sharedGroup = model.groups.find((g) => g.id === 'relay')!;
+    expect(groupLines(layout, turnGroup).toRelay).toBeNull();
+    expect(groupLines(layout, sharedGroup).toRelay).not.toBeNull();
+  });
+
 });
 
 // 用户裁决(2026-11-07):有消息时绿线变成朝消息方向流动的虚线,不用光点。

@@ -60,7 +60,7 @@ export const remotePluginSettings = {
 };
 interface RemotePluginManagementServices {
   isRelayOnline(): boolean;
-  market: RemotePluginManagementDeps['market'];
+  market: NonNullable<RemotePluginManagementDeps['market']>;
   installShare: NonNullable<RemotePluginManagementDeps['installShare']>;
   listProjects(): Promise<Array<{ path: string; exists: boolean }>>;
   sidebar: { read(id: string): boolean; write(id: string, visible: boolean, assertCurrent: () => void): Promise<void> };
@@ -8262,6 +8262,8 @@ function throwInstallError(rejection: InstallRejection): never {
       throwIpcError('PRECONDITION_FAILED', rejection.reason);
     case 'uninstall-cleanup-pending':
       throwIpcError('GHOST_REINSTALL_CLEANUP_PENDING', rejection.reason);
+    case 'uninstall-startup-cleanup-pending':
+      throwIpcError('GHOST_REINSTALL_STARTUP_CLEANUP_PENDING', rejection.reason);
     default:
       throwIpcError('INTERNAL', rejection.reason);
   }
@@ -8309,6 +8311,8 @@ function readLocalGhostUpdateSource(
   marketRecord: PluginMarketInstallationRecord | null;
   authorizationOverrides: GhostFirstPartyFactsOverrides;
 } {
+  const pendingUninstall = manager.startupUninstallRejection(installedGhostPhysicalRelId(previousGhost));
+  if (pendingUninstall) throwInstallError(pendingUninstall);
   const instanceId = installedGhostStoragePart(previousGhost);
   const receipt = previousGhost.approval.state === 'approved'
     ? manager.readApprovedInstallReceipt(instanceId, previousGhost.approval.revision)

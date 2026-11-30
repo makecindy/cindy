@@ -20,7 +20,7 @@ import {
   type HookPrefsPatch,
   type HookWorkspacePrefs,
 } from '../../shared/hookControlIpc.js';
-import { ownerScopedImUserDataPath } from '../im/ownerScopedStorage.js';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { clearWorkspaceProviderSourcesForRemoteModelChanges } from './workspaceProviderSourceStore.js';
 

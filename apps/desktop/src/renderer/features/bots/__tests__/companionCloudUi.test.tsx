@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
+import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
   owner: { dataOwnerId: 'test-owner', generation: 0 },
@@ -412,7 +412,7 @@ describe('BotHomeComputerSetting', () => {
   const bot = { id: 'mia', name: 'Mia' };
   const openMenu = () => fireEvent.keyDown(screen.getByTestId('bot-home-computer-row'), { key: 'ArrowDown' });
   const laptop = { deviceId: 'laptop', name: 'Laptop', online: true };
-  const local = (targets = [laptop]) => ({ homeDeviceId: 'desk', mode: 'local', targets });
+  const local = (targets: CompanionTransferTarget[] = [laptop]) => ({ homeDeviceId: 'desk', mode: 'local', targets });
   const show = (cloud: CompanionCloudSnapshot, props: Partial<typeof bot & { status: string }> = {}) => {
     resetCompanionCloudStoreForTests(cloud);
     maker.getCompanionCloudState.mockResolvedValue(cloud);
@@ -475,6 +475,20 @@ describe('BotHomeComputerSetting', () => {
     expect(await screen.findByText('bots.cloud.homeOutdated:{"name":"Mia","device":"Laptop"}')).toBeTruthy();
   });
 
+  // B2 post-merge review, unit. A v3 cloud target can be selected even
+  // though it cannot run the companion's project features.
+  it('explains limited project support before moving to an eligible target', async () => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([{ ...laptop, outdated: true }]));
+    maker.switchCompanionHome.mockResolvedValue({ ok: true });
+    show(snapshot('desk'));
+    openMenu();
+    fireEvent.click(await screen.findByText('bots.cloud.projectUnavailableItem:{"device":"Laptop"}'));
+    expect(await screen.findByText('bots.cloud.projectUnavailableNote:{"device":"Laptop"}')).toBeTruthy();
+    expect(maker.switchCompanionHome).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.switchAction:{"device":"Laptop"}' }));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', 'laptop', undefined));
+  });
+
   it('explains a local Cindy conflict when changing the main computer', async () => {
     h.ensureLoaded.mockResolvedValue([{ id: 'local-orphan', status: 'active' }]);
     maker.getCompanionHomeChoices.mockResolvedValue(local());
@@ -511,7 +525,7 @@ describe('BotHomeComputerSetting', () => {
   // either refusal keeps the owner on the current buddy instead of navigating to the target.
   it.each([
     { code: 'OFFLINE', key: 'switchOffline' },
-    { code: 'TARGET_OUTDATED', key: 'targetOutdated' },
+    { code: 'TARGET_OUTDATED', key: 'projectMoveRefused' },
     { code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },
     { code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated', oversizedSkill: { slug: 'research-paper-writing', bodyBytes: 71_560 } },
   ])('shows why a move did not happen ($code)', async ({ code, key, oversizedSkill }) => {

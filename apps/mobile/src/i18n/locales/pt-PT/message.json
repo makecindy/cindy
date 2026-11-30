@@ -496,7 +496,42 @@
     "downloadVideo": "Transferir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
-    "incomplete": "Não foi possível apresentar algum conteúdo."
+    "incomplete": "Não foi possível apresentar algum conteúdo.",
+    "run": "Executar",
+    "calling": "A processar…",
+    "callDone": "Enviado",
+    "callUnavailable": "A ação deste botão não está disponível. Peça ao assistente para a verificar.",
+    "callFailed": "Não foi possível concluir. O que preencheu foi mantido; tente novamente.",
+    "callNeedsDesktopUpdate": "Atualize o Cindy no computador que executa esta tarefa para usar este botão.",
+    "resultTooLarge": "Concluído, mas o resultado é demasiado grande para ser mostrado aqui.",
+    "addRow": "Adicionar linha",
+    "removeRow": "Remover linha",
+    "step": {
+      "done": "concluído",
+      "current": "em curso",
+      "pending": "não iniciado",
+      "failed": "recusado"
+    },
+    "expand": "Ver em ecrã inteiro",
+    "close": "Fechar",
+    "showMore": "Ver tudo",
+    "showLess": "Ver menos",
+    "annotate": {
+      "select": "Selecionar",
+      "pan": "Mover vista",
+      "point": "Ponto",
+      "box": "Caixa",
+      "brush": "Pincel",
+      "arrow": "Seta",
+      "undo": "Anular",
+      "redo": "Refazer",
+      "remove": "Eliminar marcação",
+      "zoomIn": "Ampliar",
+      "zoomOut": "Reduzir",
+      "fit": "Ajustar à vista",
+      "imageUnavailable": "Esta imagem não está disponível."
+    },
+    "open": "Abrir ligação"
   },
   "usageCost": {
     "title": "Detalhes dos custos",

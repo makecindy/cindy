@@ -149,7 +149,7 @@ interface ComputerRowModel {
   current: boolean;
   online: boolean;
   unread?: boolean;
-  /** An older Cindy: still selectable, labelled so the owner knows the teammate runs there the older way. */
+  /** Selectable target where project rules and automations do not apply. */
   outdated?: boolean;
   onSelect?: () => void;
 }
@@ -167,9 +167,9 @@ function ComputerRows({ rows }: { rows: ComputerRowModel[] }) {
       icon={<Monitor size={16} />}
       title={row.name}
       muted={!row.current && !row.online}
-      meta={row.current ? t('bots.glance.runningHere') : row.outdated ? t('bots.cloud.targetOutdatedMeta')
+      meta={row.current ? t('bots.glance.runningHere') : row.outdated ? t('bots.cloud.projectUnavailableMeta')
         : row.online ? t('bots.glance.online') : t('bots.glance.offline')}
-      inlineMeta
+      inlineMeta={!row.outdated}
       trailing={
         row.current ? (
           <Check size={14} className="text-[var(--text-primary)]" aria-label={t('bots.glance.current')} />

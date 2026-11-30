@@ -13,6 +13,8 @@
  * Credentials, filesystem paths and runtime objects never appear in a result.
  */
 
+import type { OfficialTelegramStatus } from './hookControlIpc.js';
+
 /** Collection action id declared by hosts that implement this contract. */
 export const BOT_SETTINGS_ACTION_ID = 'management:settings';
 export const BOT_SETTINGS_PROTOCOL_VERSION = 1;
@@ -94,6 +96,7 @@ export const BOT_SETTINGS_HOST_OPS: readonly BotSettingsOp[] = [
 export interface BotSettingsCaps {
   version: number;
   ops: BotSettingsOp[];
+  officialTelegram?: OfficialTelegramStatus & { managementLabel: string };
 }
 
 /**

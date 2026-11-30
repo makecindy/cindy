@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "643611a1-8d46-4505-b00f-2a28ee218bbb",
+  "id": "449660dd-be97-41b7-b203-c5e9d050e726",
   "prevId": "012cc573-1d29-40b4-b994-229473254669",
   "tables": {
     "account_usage_snapshots": {
@@ -2110,13 +2110,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -2278,6 +2271,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": false
+        },
+        "acp_missing_price": {
+          "name": "acp_missing_price",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "input_tokens": {
           "name": "input_tokens",

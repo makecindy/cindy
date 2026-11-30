@@ -66,4 +66,4 @@ const gateway = createGhostGateway({
   openGithubSignIn: (...args) => openGithubSignIn(...args),
   readGithubConnection: (...args) => readGithubConnection(...args),
 });
-export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps } = gateway;
+export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool } = gateway;
