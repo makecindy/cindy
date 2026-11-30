@@ -481,10 +481,16 @@ let botRuntimeResourcePreflight:
 let _registerPiAgent: (() => boolean) | null = null;
 let providerAccessRuntimeRefreshListener: (() => void) | null = null;
 let modelContextRuntimeRefreshListener: (() => void) | null = null;
+let modelGroupRuntimeRefreshListener: (() => void) | null = null;
 
 /** Reconcile active tasks after a catalog working-default update. */
 export function setModelContextRuntimeRefreshListener(listener: (() => void) | null): void {
   modelContextRuntimeRefreshListener = listener;
+}
+
+/** Register the model-group cache invalidation that follows provider model changes. */
+export function setModelGroupRuntimeRefreshListener(listener: (() => void) | null): void {
+  modelGroupRuntimeRefreshListener = listener;
 }
 
 /** Register the bootstrap-owned runtime reconciliation that follows provider access changes. */
@@ -530,6 +536,13 @@ let _codexApiModelBackfill: CodexModelBackfillCoordinator | null = null;
 /** Refresh selectable model capabilities, then notify every local/remote renderer. */
 export function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): void {
   if (_maker) refreshCatalogDerivedModels(_maker, getDesktopSelectableCatalog());
+  try {
+    modelGroupRuntimeRefreshListener?.();
+  } catch (error) {
+    desktopMakerLogger.warn('model group runtime refresh listener failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   try {
     providerAccessRuntimeRefreshListener?.();
   } catch (error) {

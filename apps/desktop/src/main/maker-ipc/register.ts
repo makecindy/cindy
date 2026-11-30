@@ -899,6 +899,7 @@ import {
   setBeforeLocalCodexSessionStartHook,
   setBotCapabilityAgentKindResolver,
   setModelContextRuntimeRefreshListener,
+  setModelGroupRuntimeRefreshListener,
   setAutoReviewContextResolver,
 } from '../maker-host/index.js';
 import {
@@ -1554,6 +1555,7 @@ import { modelGroupAutoSwitchFor, modelGroupCandidateKey, type ModelGroupSelecti
 import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
+  desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
   pickModelGroupRoute,
   readModelGroupRecoveryOffer,
@@ -7078,6 +7080,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     void refreshContextSettings().catch((error) => log.warn('model default context refresh failed', {
       error: error instanceof Error ? error.message : String(error),
     }));
+  });
+
+  setModelGroupRuntimeRefreshListener(() => {
+    desktopModelGroupRuntime.invalidateLocalCatalog();
   });
 
   setSessionTextSnapshotReader(getSessionTextSnapshot);

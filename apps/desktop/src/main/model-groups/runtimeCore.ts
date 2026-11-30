@@ -128,6 +128,15 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     }
   }
 
+  /**
+   * Provider model discovery can update the provider service without changing the
+   * account list. Drop the local TTL so the next route/config read observes the
+   * same model snapshot that was just broadcast to renderers.
+   */
+  function invalidateLocalCatalog(): void {
+    refreshedAt = 0;
+  }
+
   function readRemoteCatalogs(waitForStartup = false): Promise<void> {
     if (!ports.locations || (!ports.remoteViews && !ports.remotePluginEngines)) return Promise.resolve();
     const scope = ports.scope();
@@ -349,6 +358,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     autoModelPriorities,
     refreshLocalPluginEngines,
     refreshLocalAccounts,
+    invalidateLocalCatalog,
     refreshAutoModelGroupRoutes,
     readModelGroupRecoveryOffer,
     evaluateTurnRouting,

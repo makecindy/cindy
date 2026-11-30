@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ProviderView } from '@cindy/model-providers';
 
 const paths = vi.hoisted(() => ({ file: '' }));
 
@@ -25,6 +26,18 @@ import { createModelGroupRuntime } from '../runtimeCore.js';
 import { readModelGroupsConfig, writeModelGroupsConfig } from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
+
+const providerView = (id: string, modelId: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  name: id,
+  source: 'builtin',
+  agents: ['codex'],
+  auth: { method: 'api-key' },
+  connected: true,
+  routing: { codex: {} },
+  models: { codex: [{ id: modelId, name: modelId, contextWindow: 200_000, efforts: ['low', 'medium', 'high'] }] },
+  ...extra,
+}) as unknown as ProviderView;
 
 const REMOTE_AGY = (providerId: string): PluginEngineView => ({
   key: providerId.slice('acp-plugin:'.length),
@@ -44,6 +57,43 @@ afterEach(() => {
 });
 
 describe('model groups store', () => {
+  // 测试价值
+  // - 生产入口与可观察结果：createModelGroupRuntime().refreshAutoModelGroupRoutes / readModelGroupsConfig；模型发现完成后自动合成路由能看到新型号。
+  // - Bug／规则依据：模型发现广播只刷新 renderer，运行时本地目录仍命中旧 TTL，导致智能路由继续使用旧型号，手动刷新后才恢复。
+  // - 现有覆盖缺口：已有 runtime 测试覆盖远程目录和账号变化，没有覆盖供应商模型变更对本地目录 TTL 的失效。
+  // - 最小失败输入：两条 OpenAI 来源先暴露旧型号，缓存后改成新型号，再触发模型目录失效。
+  // - tier：unit（内存依赖注入与临时配置文件）。
+  it('reloads newly discovered local models after model catalog invalidation', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    let modelId = 'gpt-old';
+    const localViews = vi.fn(async () => [
+      providerView('openai', modelId),
+      providerView('byok-openai', modelId, { source: 'organization', logoKind: 'openai-spectrum' }),
+    ]);
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews,
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => 100_000,
+    });
+
+    await runtime.refreshAutoModelGroupRoutes();
+    expect(readModelGroupsConfig().sourceRoutes?.some((route) => route.id === 'auto:openai')).toBe(true);
+    expect(readModelGroupsConfig().routes.some((route) => route.parent?.id === 'auto:openai' && route.parent.model === 'gpt-old')).toBe(true);
+
+    modelId = 'gpt-new';
+    runtime.invalidateLocalCatalog();
+    await runtime.refreshAutoModelGroupRoutes();
+    expect(readModelGroupsConfig().routes.some((route) => route.parent?.id === 'auto:openai' && route.parent.model === 'gpt-new')).toBe(true);
+    expect(localViews).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps one mode\'s auto switch off once the user turns it off, and clears it when turned back on', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     const save = (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => writeModelGroupsConfig(change(readModelGroupsConfig()));
