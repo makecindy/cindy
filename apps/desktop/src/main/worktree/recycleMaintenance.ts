@@ -15,6 +15,7 @@ import {
 import { listSnapshotRefs, releaseSnapshotRef, SNAPSHOT_REF_PREFIX } from './contentSnapshot';
 import { gitExec } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { runWithLowPriorityGit } from './gitPriority';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { recycleManagedWorktree } from './managedRecycle';
 import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
@@ -28,7 +29,8 @@ const log = createLogger('worktreeRecycleMaintenance');
 let maintenance: WorktreeRecycleMaintenance | null = null;
 const MAX_ATTEMPTS = 8;
 const EVENT_COALESCE_MS = 100;
-const STARTUP_DELAY_MS = 30_000;
+export const WORKTREE_RECYCLE_STARTUP_DELAY_MS = 60_000;
+const STARTUP_DELAY_MS = WORKTREE_RECYCLE_STARTUP_DELAY_MS;
 const SNAPSHOT_CLEANUP_BUDGET_MS = 5_000;
 const SNAPSHOT_GIT_TIMEOUT_MS = 1_000;
 const MIGRATION_PROBE_GIT_TIMEOUT_MS = 5_000;
@@ -203,7 +205,7 @@ export class WorktreeRecycleMaintenance {
     if (this.running) { this.dirty = true; return this.running; }
     this.clearTimer();
     this.dirty = false;
-    this.running = this.runPass().catch((error) => {
+    this.running = runWithLowPriorityGit(() => this.runPass()).catch((error) => {
       log.warn('worktree retry postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
       if (++this.scanFailures <= MAX_ATTEMPTS) this.schedule(Date.now() + retryDelay(this.scanFailures));
     }).finally(() => {
@@ -825,16 +827,18 @@ export async function releaseObsoleteRecoverySnapshots(
       // Leave this batch for the next sweep if its locks or journal are unavailable.
     }
   }
-  for (const [baseRepo, candidates] of byRepo) {
-    if (!canContinue() || performance.now() >= deadlineAtMs) break;
-    let existing: Map<string, string>;
-    try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
-    for (const candidate of candidates) {
-      if (++scanned % 128 === 0) await setImmediate();
-      if (!canContinue() || performance.now() >= deadlineAtMs) return released;
-      if (existing.get(candidate.ref) === candidate.commit && await releaseSnapshotRef(baseRepo, candidate, gitOptions)) released++;
+  await runWithLowPriorityGit(async () => {
+    for (const [baseRepo, candidates] of byRepo) {
+      if (!canContinue() || performance.now() >= deadlineAtMs) break;
+      let existing: Map<string, string>;
+      try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
+      for (const candidate of candidates) {
+        if (++scanned % 128 === 0) await setImmediate();
+        if (!canContinue() || performance.now() >= deadlineAtMs) return;
+        if (existing.get(candidate.ref) === candidate.commit && await releaseSnapshotRef(baseRepo, candidate, gitOptions)) released++;
+      }
     }
-  }
+  });
   return released;
 }
 
