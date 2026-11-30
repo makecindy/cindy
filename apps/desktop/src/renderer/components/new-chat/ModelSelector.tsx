@@ -957,6 +957,7 @@ export interface ModelSelectorBaseProps {
    * 其他消费方(ScheduleChips / ImDefaultSettingsSection / CreateWorkerPopover 等)不传 = 行为不变。
    */
   sourceDisconnected?: boolean;
+  draftModelWarning?: string | null;
   /**
    * The task's next send hands it to the single engine the Cindy AI catalog names for this model
    * (silent switch, docs/dev-rules/protocol-compatibility/model-access-silent-switch.md), so the
@@ -4825,6 +4826,7 @@ export function ModelSelector({
   'data-setting-id': settingId,
   currentProviderId,
   sourceDisconnected = false,
+  draftModelWarning,
   silentSwitchTarget,
   checkSavedSource = false,
   preserveDraftModel = false,
@@ -5701,7 +5703,7 @@ export function ModelSelector({
       onClick={morphEnabled ? () => handleOpenChange(!openRef.current) : undefined}
       aria-expanded={open && !disabled}
       aria-haspopup="listbox"
-      title={triggerTitle}
+      title={draftModelWarning ?? triggerTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
         isFieldTrigger
@@ -5725,7 +5727,7 @@ export function ModelSelector({
         // device-link 远程切换 in-flight:置灰 + 禁用点击(复用本文件 disabled 行的 opacity-50 习惯)。
         (switching || disabled) && 'pointer-events-none opacity-50',
       )}
-      aria-label={triggerAriaLabel}
+      aria-label={draftModelWarning ? `${triggerAriaLabel} · ${draftModelWarning}` : triggerAriaLabel}
     >
       {/* 胶囊上写的就是下一条消息会用的配置,待生效本身不再单独标「下条消息」(2026-11-30 用户裁决);
           只有需要用户知道的过程态才标出来:准备中、切换失败。当前与下条消息各是什么仍在 title / aria-label 里。 */}
@@ -5734,6 +5736,9 @@ export function ModelSelector({
           {selectionPreparation === 'preparing' ? <Spinner size={12} /> : <CircleAlert size={12} aria-hidden />}
           {t(`newChat.modelSelector.preparation.${selectionPreparation}`)}
         </span>
+      )}
+      {draftModelWarning && (
+        <CircleAlert size={14} className="shrink-0 text-[var(--error-fg)]" aria-hidden />
       )}
       {triggerEngine ? (
         <>
@@ -5934,7 +5939,7 @@ export function ModelSelector({
           {/* 来源断开是**来源**的事,引擎身份位照常保留(规格 §1.2:引擎可见性靠一致的
               结构位,不靠出错才显示)。 */}
           {showTriggerTailContent && engineMarkNode}
-          {showSourceWarning && (
+          {showSourceWarning && !draftModelWarning && (
             <>
               <IssueIcon size={dense ? 11 : 12} className={cn('ml-0.5 shrink-0', issueColor)} aria-hidden />
               {!isCompactToolbar && (
