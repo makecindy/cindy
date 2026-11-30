@@ -5973,7 +5973,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         // 来源展示名快照:presence / 目录权威名优先,其次控制帧自报名;只用于归属展示。
         controllerName: resolveControllerName(src, undefined),
         historyView,
-        supportsUnsentInputs,
+        ...(supportsUnsentInputs ? { supportsUnsentInputs: true } : {}),
         ...(supportsUnsentInputs && payload.channel === MAKER_INVOKE.INPUT_REMOVE ? { assertInputDeliveryAccess: () => {
           if (!controllerSupportsUnsentInputs(src) || !readDeviceLinkSettings().remoteControlEnabled
             || isControllerRevoked(src) || !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner))

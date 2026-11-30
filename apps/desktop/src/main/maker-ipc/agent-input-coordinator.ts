@@ -2509,14 +2509,6 @@ export class AgentInputCoordinator {
         this.deps.onOwnerMessage?.(sessionId, item);
       }
     }
-    if (!preservesAutoResume) {
-      // 有用户动作入队(用户自己接手,或自愈的续跑指令本身)→ 撤掉「重新连接中」提示。
-      // Scheduler 只是同一串行队列里的自动输入，不代表用户接手，不能取消正在退避的
-      // 自动续跑；它会保持 FIFO，等当前恢复生命周期收口后再派发。
-      state.autoResumePending = null;
-      state.autoResumeAttemptToken = null;
-      markPendingTerminalSupersededByUser(state.activeTurn);
-    }
     // 崩溃恢复暂停队列的死锁解除(2026-07-14):恢复暂停只防"重启后自动替用户
     // 发送",用户显式输入(composer 发送 / 中断横幅「继续任务」,均经 INPUT_ENQUEUE
     // 携带本 flag)即视为放行——否则「继续任务」只是往暂停队列再塞一条,永远
@@ -2530,10 +2522,7 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       });
     }
-    if (!preservesAutoResume) {
-      this.abandonActiveTurnRecoveryForUserAction(state);
-      this.clearErrorUnlessQueueHeadBlocked(state);
-    }
+    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state);
     // —— queue-head recovery 解锁(2026-08 事故复盘)——
     // queue-head recovery 表示队首消息从未跨过 accepted 边界(派发前失败 /
     // cancelled-before-dispatch)。getDrainableHead 见 recovery 即返回 null,
@@ -2565,23 +2554,7 @@ export class AgentInputCoordinator {
         this.scheduleDrain(sessionId, 'ui-continue-queue-head-unlock');
         return this.getProjection(sessionId);
       }
-      const abandoned = state.pendingQueue.find((q) => q.clientId === abandonedClientId);
-      if (abandoned) {
-        state.pendingQueue = state.pendingQueue.filter((q) => q.clientId !== abandonedClientId);
-        this.removePendingCompactWaitClientId(state, abandonedClientId);
-        // 与 remove() 同口径:摘除消息时同步清其 edit lock,否则留下指向不存在
-        // clientId 的孤儿锁,shouldQueueNewTurn 会把后续新输入误导向排队。
-        state.queueEditLocks = state.queueEditLocks.filter((id) => id !== abandonedClientId);
-        if (canKeepUnsentInput(abandoned)) {
-          this.keepUnsentInput(sessionId, state, { generation: crypto.randomUUID(), item: abandoned });
-        } else {
-          this.deps.onDiscardedQueuedMessage?.(sessionId, abandoned);
-        }
-      }
-      state.error = null;
-      clearErrorProjectionSignals(state);
-      state.stickyError = null;
-      state.recovery = null;
+      this.retireFailedQueueHead(sessionId, state, abandonedClientId);
     }
     // 用户点「继续任务」表达的是恢复刚才中断/失败的 turn，必须先于此前
     // 已排队的新任务执行；普通 composer / Orca / scheduler 输入仍保持 FIFO。
@@ -4477,6 +4450,21 @@ export class AgentInputCoordinator {
     return this.removeQueuedInput(sessionId, clientId);
   }
 
+  private retireFailedQueueHead(sessionId: string, state: SessionInputState, clientId: string): void {
+    const failed = state.pendingQueue.find(item => item.clientId === clientId);
+    if (failed) {
+      state.pendingQueue = state.pendingQueue.filter(item => item.clientId !== clientId);
+      this.removePendingCompactWaitClientId(state, clientId);
+      state.queueEditLocks = state.queueEditLocks.filter(id => id !== clientId);
+      if (canKeepUnsentInput(failed)) {
+        this.keepUnsentInput(sessionId, state, { generation: crypto.randomUUID(), item: failed });
+      } else {
+        this.deps.onDiscardedQueuedMessage?.(sessionId, failed);
+      }
+    }
+    this.clearErrorUnlessQueueHeadBlocked(state, clientId);
+  }
+
   private keepUnsentInput(sessionId: string, state: SessionInputState, entry: UnsentInput<AgentInputQueuedMessage>): void {
     state.unsentInputs.set(entry.item.clientId, entry);
     if (state.unsentInputs.size <= MAX_UNSENT_INPUTS) return;
@@ -4518,7 +4506,13 @@ export class AgentInputCoordinator {
     // The lock is installed before publishing the runnable queue. Only the
     // caller that claimed the entry can reach this block.
     state.queueInteractionLocks = toggleList(state.queueInteractionLocks, lock, true);
+    this.cancelPreparedAutoResume(sessionId, state);
     state.unsentInputs.delete(item.clientId);
+    this.clearTurnRecoveryForNewInput(state);
+    const recovery = state.recovery;
+    if (recovery?.kind === 'queue-head' && !this.accountWaits.has(recovery)) {
+      this.retireFailedQueueHead(sessionId, state, recovery.clientId);
+    }
     if (state.queuedRoute) rebaseQueuedItemRoute(item, state.queuedRoute);
     this.queuedRemoteCompatRefusals.delete(item);
     state.pendingQueue.push(item);
@@ -8437,6 +8431,14 @@ export class AgentInputCoordinator {
     void this.deps.touchUserSend(sessionId, atMs).catch((err) => {
       log.warn('touchUserSend failed', { sessionId, error: errorMessage(err) });
     });
+  }
+
+  private clearTurnRecoveryForNewInput(state: SessionInputState): void {
+    state.autoResumePending = null;
+    state.autoResumeAttemptToken = null;
+    markPendingTerminalSupersededByUser(state.activeTurn);
+    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.clearErrorUnlessQueueHeadBlocked(state);
   }
 
   private clearErrorUnlessQueueHeadBlocked(
