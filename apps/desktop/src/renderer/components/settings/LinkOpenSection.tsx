@@ -142,6 +142,7 @@ function CustomUrlSchemesRow() {
       <div className="flex flex-col gap-2">
         <form onSubmit={(e) => { void handleAdd(e); }} className="flex items-center gap-2">
           <Input
+            {...setting.controlProps}
             value={draft}
             onChange={(value) => {
               setDraft(value);
@@ -152,7 +153,13 @@ function CustomUrlSchemesRow() {
             className="h-8 max-w-[260px] font-mono text-13"
             disabled={saving}
           />
-          <Button type="submit" size="sm" variant="secondary" disabled={saving || !draft.trim()}>
+          <Button
+            type="submit"
+            size="sm"
+            variant="secondary"
+            disabled={saving || !draft.trim()}
+            data-settings-search-action="Add a custom URL scheme to the allowlist"
+          >
             {t('settings.linkOpen.customSchemes.add')}
           </Button>
         </form>
@@ -174,6 +181,7 @@ function CustomUrlSchemesRow() {
                   onClick={() => { void handleRemove(scheme); }}
                   disabled={saving}
                   aria-label={t('settings.linkOpen.customSchemes.removeAriaLabel', { scheme: `${scheme}://` })}
+                  data-settings-search-action="Remove an allowed custom URL scheme from the allowlist"
                   className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-3 w-3" />

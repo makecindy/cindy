@@ -816,7 +816,10 @@ describe('MCP App upstream result authorization', () => {
         openLink,
       ),
     ).resolves.toEqual({});
-    expect(openLink).toHaveBeenCalledExactlyOnceWith(input.url);
+    expect(openLink).toHaveBeenCalledExactlyOnceWith(
+      input.url,
+      expect.objectContaining({ timeoutMs: expect.any(Number) }),
+    );
   });
 
   it.each([
