@@ -1518,6 +1518,8 @@ function ModelSelectorContentView({
   referencePricing: ModelPricingCatalog | null;
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
+  // 用途只是声明(§1.2 入口表)，面板行为各入口一致；留在参数里让漏写在编译期报错。
+  void purpose;
   const confirmDialog = useOptionalConfirmDialog();
   // 面板打开时请插件引擎刷新模型列表(或读取同账号其他电脑开放的插件引擎)，与供应商模型在同一时机自动刷新(冷却由 main 控制)。
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
@@ -5505,7 +5507,8 @@ export function ModelSelector({
   const modelDescription = unknownLabel && !localizedName &&
     !remoteModelLoading && !remoteModelLoadFailed && !fallbackOption?.active
     ? unknownModelDescription : undefined;
-  const modelLabelContent = displayLabel;
+  // 有说明时按钮只写模型 ID：「不可用」已由来源状态标写出，标签再带「（当前不可用）」会重复并把名字挤成省略号。
+  const modelLabelContent = modelDescription && modelId ? modelId : displayLabel;
   const followDetail = fallbackOption?.detail ??
     (fallbackOption?.active && localizedName && !fallbackOption.label.includes(localizedName)
       ? t('newChat.modelSelector.follow.current', { model: localizedName })
@@ -5734,6 +5737,8 @@ export function ModelSelector({
   const trigger = (
     <button
       data-setting-id={settingId}
+      // 界面检查(scripts/ui-page/audit.mjs)按它核对字段最窄宽度(MODEL_FIELD_MIN_WIDTH_PX)。
+      data-model-field={isFieldTrigger ? '' : undefined}
       type="button"
       disabled={switching || disabled}
       // 阻 mousedown 抢焦点 —— 否则点 pill 会先把光标从输入框挪走,选完模型后
@@ -5873,7 +5878,8 @@ export function ModelSelector({
                   isCreateAgentVariant
                     ? 'truncate'
                     : isFieldTrigger
-                      ? 'max-w-[120px] truncate'
+                      // 档位不跟模型名一起被压：名字先让位(档名最长 120px，再长省略，全名在 title)。
+                      ? 'max-w-[120px] shrink-0 truncate'
                       : 'shrink-0 whitespace-nowrap',
                   isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
                 )}
@@ -6112,7 +6118,8 @@ export function ModelSelector({
                   isCreateAgentVariant
                     ? 'truncate'
                     : isFieldTrigger
-                      ? 'max-w-[120px] truncate'
+                      // 档位不跟模型名一起被压：名字先让位(档名最长 120px，再长省略，全名在 title)。
+                      ? 'max-w-[120px] shrink-0 truncate'
                       : 'shrink-0 whitespace-nowrap',
                   isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
                 )}

@@ -25,6 +25,8 @@ import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { providerAccountLabel, providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { ModelRouteSelector } from '@/components/new-chat/ModelRouteSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
+import { cn } from '@/lib/utils';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -314,7 +316,8 @@ export function BotModelChainEditor({
       modelGroup: selection.id,
     });
   };
-  const picker = (route: BotModelRoute, index: number, wrapperClassName = 'min-w-0 flex-1') => {
+  // 选择框最窄 200px(MODEL_FIELD_MIN_WIDTH_CLASS)：和改回默认挤不下时换到下一行，不被压窄。
+  const picker = (route: BotModelRoute, index: number, wrapperClassName = cn('flex-[1_1_200px]', MODEL_FIELD_MIN_WIDTH_CLASS)) => {
     const routeIsPluginEngine = route.harness === 'acp' && !!route.providerId;
     const showPluginEngines = pluginEnginesAllowed
       && (pluginEngineChoices.length > 0 || pluginEngineDevices.length > 0 || routeIsPluginEngine);
@@ -442,7 +445,7 @@ export function BotModelChainEditor({
           trailing={
             // 与同页 Subagent、辅助模型的选择框同一种带框字段，同一层级的控件长得一样。
             // 基础宽度 16rem：放不下时整行换到标题下面，不把模型名挤成两个字。
-            <div className="flex min-w-0 flex-[1_1_16rem] items-center gap-2">
+            <div className={cn('flex flex-[1_1_16rem] flex-wrap items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>
               {onRestoreDefault ? (
                 <DefaultOverrideControls
                   isCustomized
@@ -464,7 +467,7 @@ export function BotModelChainEditor({
 
   return (
     <div className="min-w-0" data-testid="bot-model-chain-editor" data-setting-id={settingId}>
-      <div className="flex min-w-0 items-start gap-3">
+      <div className="flex min-w-0 flex-wrap items-start gap-3">
         {label ? (
           <span className="shrink-0 pt-1 text-12 leading-5 text-[var(--text-secondary)]">{label}</span>
         ) : null}

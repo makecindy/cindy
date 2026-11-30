@@ -21,6 +21,7 @@ import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { extractIpcError } from '@/utils/ipcError';
 import { cn } from '@/lib/utils';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { resolveDeviceModelGroup, useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
@@ -232,13 +233,14 @@ export function PluginTaskPrefs({
   const textCls = appearance === 'plugin' ? 'text-13 leading-5' : 'text-12 leading-4';
   // Label column keeps its own width: a full-width field trigger must never
   // squeeze the label to zero and cover it (its title tooltip then appeared over
-  // the label text).
+  // the label text). Controls are at least 200px (MODEL_FIELD_MIN_WIDTH_CLASS);
+  // when the label and a 200px control no longer fit, the control drops under the label.
   const row = (key: string, control: ReactNode): ReactNode => (
-    <div className="flex min-w-0 items-center gap-4" data-plugin-task-row={key}>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2" data-plugin-task-row={key}>
       <span className={cn('w-24 shrink-0 text-[var(--text-secondary)]', textCls)}>
         {t(`settings.ghosts.detail.errandPrefs.${key}`)}
       </span>
-      <div className="flex min-w-0 flex-1 items-center gap-2">{control}</div>
+      <div className={cn('flex flex-[1_1_200px] items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>{control}</div>
     </div>
   );
 

@@ -645,8 +645,11 @@ function ChatEditor({
   return (
     <div
       data-im-chat-editor={chat.chatId}
-      className="grid grid-cols-1 gap-x-3 gap-y-2.5 border-t border-[var(--settings-theme-card-border)] px-3 pb-3 pt-2.5 min-[520px]:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)_minmax(0,1.15fr)]"
+      className="border-t border-[var(--settings-theme-card-border)] px-3 pb-3 pt-2.5 [container-type:inline-size]"
     >
+      {/* 按这一块自己的宽度分三列(不是窗口宽度)：模型那一列分到 1.55 / 3.7，504px 起才不窄于
+          MODEL_FIELD_MIN_WIDTH_PX(200px)，更窄时三项上下排。 */}
+      <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 [@container(min-width:504px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)_minmax(0,1.15fr)]">
       <Field label={t(`${K}.project.label`)}>
         <Select data-setting-id={setting.id} label={t(`${K}.project.label`)} value={projectValue} options={projectOptions} width="full"
           disabled={disabled} onValueChange={(value) => void changeProject(value)} />
@@ -768,6 +771,7 @@ function ChatEditor({
         </div>
       )}
       <p className="col-span-full text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.fieldsNote`)}</p>
+      </div>
     </div>
   );
 }

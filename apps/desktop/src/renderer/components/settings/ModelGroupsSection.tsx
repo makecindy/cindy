@@ -86,8 +86,9 @@ const RemoteBuddyModelsPage = lazy(() => import('./RemoteBuddyModelsPage').then(
 /** 路由列表里两种路由各自的小标题：与模型供应商页左栏的分组标题同一档字。 */
 const ROUTE_KIND_LABEL = 'px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]';
 
-function CandidateModelEditor({ candidate, devices, onSelect }: {
+function CandidateModelEditor({ candidate, names, devices, onSelect }: {
   candidate: ModelGroupCandidate & { agentKind: NonNullable<ModelSelectorProps['vendorKey']> };
+  names: ReturnType<ReturnType<typeof useModelGroupCandidateNames>>;
   devices: NonNullable<ModelSelectorProps['remoteAgent']>['devices'] | undefined;
   onSelect: NonNullable<ModelSelectorProps['onUnifiedSelect']>;
 }) {
@@ -102,8 +103,10 @@ function CandidateModelEditor({ candidate, devices, onSelect }: {
         remoteAgent={(devices || agentDeviceId)
           ? { devices: devices ?? [], selectedDeviceId: agentDeviceId }
           : undefined}
-        // 按钮上的模型名按来源所在的目录解析(另一台电脑或分享来的供应商)。
-        {...(agentDeviceId ? { deviceId: agentDeviceId } : {})}
+        // 不给按钮传 deviceId：打开路由详情时每个来源都会去读那台电脑的能力与目录(界面检查
+        // model-groups-overview harness 守着「打开详情不读远端」)。面板照旧按 remoteAgent 的
+        // selectedDeviceId 取那台电脑的目录；本机目录里查不到的模型名用本页已解析的名字。
+        unknownModelLabel={() => names.modelName}
         agentDevice={agentDeviceId
           ? { deviceId: agentDeviceId, name: devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null }
           : null}
@@ -586,6 +589,9 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                   return (
                     <SettingsRow
                       media
+                      // 模型字段在 title 位，最窄 200px(MODEL_FIELD_MIN_WIDTH_PX，与 wrap 的换行点一致)：
+                      // 一行放不下时强度、删除与开关换到下一行，不再把字段压窄。
+                      wrap
                       data-model-group-candidate={index}
                       lead={
                         <span className="flex items-center gap-3">
@@ -605,6 +611,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                       }
                       title={candidate.agentKind === 'acp' ? names.modelName : <CandidateModelEditor
                         candidate={{ ...candidate, agentKind: candidate.agentKind }}
+                        names={names}
                         devices={routeDevices.devices}
                         onSelect={selectCandidate(key)}
                       />}

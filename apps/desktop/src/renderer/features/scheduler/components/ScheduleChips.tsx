@@ -1254,6 +1254,8 @@ export function ModelEffortChip({
             ? (activeEngineDeviceId ? <RemoteSourceMark markSize={14}>{engineIcon}</RemoteSourceMark> : engineIcon)
             : agentDeviceId && agentIcon ? <RemoteSourceMark markSize={14}>{agentIcon}</RemoteSourceMark> : agentIcon}
           label={engineDisplay ?? display}
+          // 胶囊上只画 Harness 图标，读屏名仍从 Harness 名字读起。
+          aria-label={engineDisplay ? undefined : displayTitle}
           title={engineTitle ?? (agentDeviceTitle ? `${displayTitle} · ${agentDeviceTitle}` : displayTitle)}
           active={open}
           disabled={disabled}

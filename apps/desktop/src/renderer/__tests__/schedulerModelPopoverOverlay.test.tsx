@@ -223,7 +223,8 @@ it('shows an empty selection without independently resolving a model or effort',
   render(<ModelEffortChip onSelect={vi.fn()} onFollowSession={vi.fn()}
     agentKind="codex" modelValue="" providerId="" effortValue="high"
     onChangeModel={vi.fn()} onChangeProviderId={vi.fn()} onChangeEffort={vi.fn()} />);
-  // Harness 只画图标，名字留在悬停提示里(§1.1)。
-  const chip = screen.getByRole('button', {name:'scheduler.chips.model.default'});
+  // Harness 在胶囊上只画图标，名字留在读屏名和悬停提示里(§1.1)。
+  const chip = screen.getByRole('button', {name:'newChat.modelSelector.trigger.agent.codex \u00b7 scheduler.chips.model.default'});
+  expect(chip.textContent).not.toContain('newChat.modelSelector.trigger.agent.codex');
   expect(chip.getAttribute('title')).toBe('newChat.modelSelector.trigger.agent.codex \u00b7 scheduler.chips.model.default');
 });

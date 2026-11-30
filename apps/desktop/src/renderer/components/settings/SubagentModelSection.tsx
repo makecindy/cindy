@@ -15,6 +15,8 @@ import {
 import { ClaudeMark } from '@/components/icons/ClaudeMark';
 import { CodexMark } from '@/components/icons/CodexMark';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
+import { cn } from '@/lib/utils';
 import type { ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { auxiliaryRouteRefId, encodeAuxiliaryRouteRef } from '../../../shared/auxiliaryModelChain';
@@ -265,8 +267,10 @@ export function SubagentModelSectionView({
         <SettingsRow
           lead={<ClaudeMark size={16} className="text-[var(--text-secondary)]" />}
           title="Claude Code"
+          // 字段最窄 200px，放不下时整个换到名字下一行(MODEL_FIELD_MIN_WIDTH_CLASS)。
+          wrap
           trailing={
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className={cn('flex flex-[1_1_200px] items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>
               {/* Per-setting reset: left of the control, only while customized. */}
               <DefaultOverrideControls
                 isCustomized={claudeCustomized}
