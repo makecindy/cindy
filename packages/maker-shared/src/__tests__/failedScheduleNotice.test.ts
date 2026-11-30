@@ -123,6 +123,10 @@ describe('historical schedule failure notice', () => {
       'The engine is currently overloaded',
       'API Error: 529 overloaded_error',
       'HTTP 529',
+      // Keep the existing status formats when whitespace is normalized for CodeQL #576.
+      'API\t Error:\n 529',
+      'status\tcode \t=\n529',
+      'statusCode529',
     ]) {
       expect(isScheduleModelOverloaded(msg)).toBe(true);
       expect(scheduleFailureMessageKey({ ...run, errorMsg: msg })).toBe('modelOverloaded');
@@ -130,6 +134,8 @@ describe('historical schedule failure notice', () => {
       expect(scheduleFailureMessageKey({ ...run, errorMsg: msg, failureKind: 'precheck' })).toBe('precheck');
     }
     expect(isScheduleModelOverloaded('PR #529 failed')).toBe(false);
+    expect(isScheduleModelOverloaded('APIError: 529')).toBe(false);
+    expect(isScheduleModelOverloaded('status code: 5290')).toBe(false);
     expect(isScheduleModelOverloaded('pre-run hook failed: HTTP 529')).toBe(false);
     expect(scheduleFailureMessageKey({ ...run, errorMsg: 'PR #529 failed' })).toBe('text');
     const described = summarizeRun(

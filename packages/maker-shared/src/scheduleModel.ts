@@ -719,7 +719,8 @@ export function isScheduleModelOverloaded(message?: string): boolean {
     /\bat capacity\b/i.test(detail) ||
     /\bcurrently overloaded\b/i.test(detail) ||
     /\boverloaded_error\b/i.test(detail) ||
-    /\b(?:HTTP|API\s+Error:?|status(?:\s*code)?\s*[:=]?)\s*529\b/i.test(detail)
+    // Collapse whitespace once so the status pattern never backtracks over whitespace runs.
+    /\b(?:HTTP|API Error:?|status(?: ?code)? ?[:=]?) ?529\b/i.test(detail.replace(/\s+/g, ' '))
   );
 }
 
