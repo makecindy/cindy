@@ -13,6 +13,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import {
   detectCwd,
+  isPathEnvCwdIndependent,
   resetDetectCwdGitAvailabilityCacheForTests,
 } from '../worktree/detectCwd';
 import { recordGitProcessObserved } from '../worktree/gitAvailabilityState';
@@ -506,54 +507,65 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
   // is installed.
   it('caches gitInstalled=false with stepped backoff, quiets re-probes, and recovers after git installation', async () => {
     vi.useFakeTimers();
+    const originalPath = process.env.PATH;
+    const absPath = process.platform === 'win32'
+      ? 'C:\\Windows\\System32;C:\\Windows;'
+      : '/usr/local/bin:/usr/bin:/bin';
     const enoent = Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT', syscall: 'spawn git' });
     gitExecMock.mockRejectedValue(
       new GitExecError({ args: ['rev-parse'], exitCode: null, stderr: '', stdout: '', cause: enoent }),
     );
 
-    // Miss #1 at t=0: single spawn at info level, caches for 60s.
-    expect(await detectCwd('/dir-a')).toMatchObject({ gitInstalled: false, isGitRepo: false });
-    expect(gitExecMock).toHaveBeenCalledTimes(1);
-    expect(gitExecMock.mock.calls[0][2]?.spawnEnoentDiagnosticLevel).toBe('info');
+    try {
+      process.env.PATH = absPath;
 
-    // Within 60s TTL: another directory hits negative cache with zero spawns.
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(await detectCwd('/dir-b')).toMatchObject({ gitInstalled: false, isGitRepo: false });
-    expect(gitExecMock).toHaveBeenCalledTimes(1);
+      // Miss #1 at t=0: single spawn at info level, caches for 60s.
+      expect(await detectCwd('/dir-a')).toMatchObject({ gitInstalled: false, isGitRepo: false });
+      expect(gitExecMock).toHaveBeenCalledTimes(1);
+      expect(gitExecMock.mock.calls[0][2]?.spawnEnoentDiagnosticLevel).toBe('info');
 
-    // At t=60s (TTL expired): re-probes once silently, backs off to 120s.
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(await detectCwd('/dir-c')).toMatchObject({ gitInstalled: false, isGitRepo: false });
-    expect(gitExecMock).toHaveBeenCalledTimes(2);
-    expect(gitExecMock.mock.calls[1][2]?.spawnEnoentDiagnosticLevel).toBe('silent');
+      // Within 60s TTL: another directory hits negative cache with zero spawns.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await detectCwd('/dir-b')).toMatchObject({ gitInstalled: false, isGitRepo: false });
+      expect(gitExecMock).toHaveBeenCalledTimes(1);
 
-    // 60s later (t=120s): still inside 120s backoff window -> zero spawns.
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(await detectCwd('/dir-d')).toMatchObject({ gitInstalled: false, isGitRepo: false });
-    expect(gitExecMock).toHaveBeenCalledTimes(2);
+      // At t=60s (TTL expired): re-probes once silently, backs off to 120s.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await detectCwd('/dir-c')).toMatchObject({ gitInstalled: false, isGitRepo: false });
+      expect(gitExecMock).toHaveBeenCalledTimes(2);
+      expect(gitExecMock.mock.calls[1][2]?.spawnEnoentDiagnosticLevel).toBe('silent');
 
-    // At t=180s (120s elapsed): re-probes silently, backs off to 300s cap.
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(await detectCwd('/dir-e')).toMatchObject({ gitInstalled: false, isGitRepo: false });
-    expect(gitExecMock).toHaveBeenCalledTimes(3);
-    expect(gitExecMock.mock.calls[2][2]?.spawnEnoentDiagnosticLevel).toBe('silent');
+      // 60s later (t=120s): still inside 120s backoff window -> zero spawns.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await detectCwd('/dir-d')).toMatchObject({ gitInstalled: false, isGitRepo: false });
+      expect(gitExecMock).toHaveBeenCalledTimes(2);
 
-    // User installs git; once the 300s backoff expires, detectCwd recovers and resets state.
-    gitExecMock.mockResolvedValueOnce({ stdout: '/installed-repo\nmain\n.git\n.git\n', stderr: '' });
-    await vi.advanceTimersByTimeAsync(300_000);
-    expect(await detectCwd('/installed-repo')).toMatchObject({
-      isGitRepo: true,
-      gitInstalled: true,
-      currentBranch: 'main',
-    });
-    expect(gitExecMock).toHaveBeenCalledTimes(4);
+      // At t=180s (120s elapsed): re-probes silently, backs off to 300s cap.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await detectCwd('/dir-e')).toMatchObject({ gitInstalled: false, isGitRepo: false });
+      expect(gitExecMock).toHaveBeenCalledTimes(3);
+      expect(gitExecMock.mock.calls[2][2]?.spawnEnoentDiagnosticLevel).toBe('silent');
 
-    // After recovery, a future missing-git transition logs at info again.
-    gitExecMock.mockRejectedValueOnce(
-      new GitExecError({ args: ['rev-parse'], exitCode: null, stderr: '', stdout: '', cause: enoent }),
-    );
-    expect(await detectCwd('/dir-after-uninstall')).toMatchObject({ gitInstalled: false });
-    expect(gitExecMock.mock.calls[4][2]?.spawnEnoentDiagnosticLevel).toBe('info');
+      // User installs git; once the 300s backoff expires, detectCwd recovers and resets state.
+      gitExecMock.mockResolvedValueOnce({ stdout: '/installed-repo\nmain\n.git\n.git\n', stderr: '' });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(await detectCwd('/installed-repo')).toMatchObject({
+        isGitRepo: true,
+        gitInstalled: true,
+        currentBranch: 'main',
+      });
+      expect(gitExecMock).toHaveBeenCalledTimes(4);
+
+      // After recovery, a future missing-git transition logs at info again.
+      gitExecMock.mockRejectedValueOnce(
+        new GitExecError({ args: ['rev-parse'], exitCode: null, stderr: '', stdout: '', cause: enoent }),
+      );
+      expect(await detectCwd('/dir-after-uninstall')).toMatchObject({ gitInstalled: false });
+      expect(gitExecMock.mock.calls[4][2]?.spawnEnoentDiagnosticLevel).toBe('info');
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
   });
 
   // Regression (unit tier): changing PATH invalidates the missing-git cache
@@ -561,8 +573,15 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
   // a newer probe observes working git.
   it('invalidates missing-git cache on PATH change and blocks stale in-flight ENOENT writeback', async () => {
     const originalPath = process.env.PATH;
+    const baseAbsPath = process.platform === 'win32'
+      ? 'C:\\Windows\\System32'
+      : '/usr/local/bin:/usr/bin';
+    const extraAbsDir = process.platform === 'win32'
+      ? 'C:\\Program Files\\Git\\cmd'
+      : '/custom/git/bin';
     const enoent = Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT', syscall: 'spawn git' });
     try {
+      process.env.PATH = baseAbsPath;
       gitExecMock.mockRejectedValueOnce(
         new GitExecError({ args: ['rev-parse'], exitCode: null, stderr: '', stdout: '', cause: enoent }),
       );
@@ -574,7 +593,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       expect(gitExecMock).toHaveBeenCalledTimes(1);
 
       // PATH changes (e.g. git directory added) -> cache invalidates immediately.
-      process.env.PATH = `${originalPath ?? ''}${path.delimiter}/custom/git/bin`;
+      process.env.PATH = `${baseAbsPath}${path.delimiter}${extraAbsDir}`;
       gitExecMock.mockResolvedValueOnce({ stdout: '/repo-after-path\nmain\n.git\n.git\n', stderr: '' });
       expect(await detectCwd('/repo-after-path')).toMatchObject({ isGitRepo: true, gitInstalled: true });
       expect(gitExecMock).toHaveBeenCalledTimes(2);
@@ -614,5 +633,61 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       if (originalPath === undefined) delete process.env.PATH;
       else process.env.PATH = originalPath;
     }
+  });
+
+  // PR #14209 review (unit tier): when PATH contains relative or cwd-dependent
+  // entries, ENOENT in one directory does not prove git is unavailable in other
+  // directories; disable process-wide negative caching while keeping single-spawn.
+  it('disables cross-directory negative cache when PATH contains relative entries', async () => {
+    const originalPath = process.env.PATH;
+    const enoent = Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT', syscall: 'spawn git' });
+    try {
+      process.env.PATH = process.platform === 'win32'
+        ? '.\\bin;C:\\Windows\\System32'
+        : './bin:/usr/bin';
+
+      gitExecMock.mockRejectedValueOnce(
+        new GitExecError({ args: ['rev-parse'], exitCode: null, stderr: '', stdout: '', cause: enoent }),
+      );
+      expect(await detectCwd('/dir-without-local-git')).toMatchObject({
+        isGitRepo: false,
+        gitInstalled: false,
+      });
+      // Still avoids duplicate `git --version` spawn for the confirmed directory.
+      expect(gitExecMock).toHaveBeenCalledTimes(1);
+
+      // Must NOT poison another directory that resolves git via the relative PATH entry.
+      gitExecMock.mockResolvedValueOnce({ stdout: '/dir-with-local-git\nmain\n.git\n.git\n', stderr: '' });
+      expect(await detectCwd('/dir-with-local-git')).toMatchObject({
+        isGitRepo: true,
+        gitInstalled: true,
+      });
+      expect(gitExecMock).toHaveBeenCalledTimes(2);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+  });
+
+  it.each([
+    { platform: 'linux' as const, value: '/usr/local/bin:/usr/bin:/bin', expected: true },
+    { platform: 'darwin' as const, value: '/opt/homebrew/bin:/usr/bin', expected: true },
+    { platform: 'linux' as const, value: '', expected: false },
+    { platform: 'linux' as const, value: ':/usr/bin', expected: false },
+    { platform: 'linux' as const, value: '/usr/bin:', expected: false },
+    { platform: 'linux' as const, value: '/usr/bin::/bin', expected: false },
+    { platform: 'linux' as const, value: '.:/usr/bin', expected: false },
+    { platform: 'linux' as const, value: './bin:/usr/bin', expected: false },
+    { platform: 'win32' as const, value: 'C:\\Windows\\System32;C:\\Windows;', expected: true },
+    { platform: 'win32' as const, value: '"C:\\Program Files\\Git\\cmd";\\\\server\\share\\bin', expected: true },
+    { platform: 'win32' as const, value: '', expected: false },
+    { platform: 'win32' as const, value: ';;;', expected: false },
+    { platform: 'win32' as const, value: '"";C:\\Windows\\System32', expected: false },
+    { platform: 'win32' as const, value: '.;C:\\Windows\\System32', expected: false },
+    { platform: 'win32' as const, value: '.\\bin;C:\\Windows\\System32', expected: false },
+    { platform: 'win32' as const, value: '\\Windows\\System32', expected: false },
+    { platform: 'win32' as const, value: 'C:Windows\\System32', expected: false },
+  ])('classifies PATH cwd-independence ($platform, $value) => $expected', ({ platform, value, expected }) => {
+    expect(isPathEnvCwdIndependent(value, platform)).toBe(expected);
   });
 });

@@ -43,7 +43,40 @@ let consecutiveGitUnavailableCount = 0;
 let gitUnavailableCache: GitUnavailableCacheEntry | null = null;
 
 function currentPathEnv(): string {
-  return process.env.PATH ?? process.env.Path ?? '';
+  return process.platform === 'win32'
+    ? (process.env.PATH ?? process.env.Path ?? '')
+    : (process.env.PATH ?? '');
+}
+
+/**
+ * Whether `PATH` resolves `git` identically regardless of child `cwd`.
+ *
+ * - POSIX `execvp`: empty segments (`""`, leading/trailing/double `:`) and any
+ *   non-`/` segment resolve relative to `cwd`.
+ * - Windows `libuv` `search_path`: skips empty `;` segments (trailing `;` is
+ *   common on Windows), while relative segments (`.`, `.\bin`), drive-relative
+ *   segments (`\bin`, `C:bin`), or quoted empty/relative segments depend on
+ *   `cwd` or its drive. Only drive-rooted and UNC entries are cwd-independent.
+ */
+export function isPathEnvCwdIndependent(
+  pathEnv: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!pathEnv) return false;
+  if (platform === 'win32') {
+    let hasAbsoluteEntry = false;
+    for (const rawSegment of pathEnv.split(';')) {
+      if (rawSegment === '') continue;
+      const unquoted = rawSegment.replace(/"/g, '');
+      if (unquoted.length === 0) return false;
+      const isDriveRooted = /^[a-zA-Z]:[\\/]/.test(unquoted);
+      const isUncRooted = /^\\\\[^\\/]+[\\/][^\\/]+/.test(unquoted);
+      if (!isDriveRooted && !isUncRooted) return false;
+      hasAbsoluteEntry = true;
+    }
+    return hasAbsoluteEntry;
+  }
+  return pathEnv.split(':').every((segment) => segment.length > 0 && segment.startsWith('/'));
 }
 
 function makeGitUnavailableResp(): DetectCwdResp {
@@ -71,6 +104,14 @@ function isGitUnavailableCached(
   pathSnapshot: string,
   gitAvailableEpoch: number,
 ): boolean {
+  if (!isPathEnvCwdIndependent(pathSnapshot)) {
+    if (gitUnavailableCache !== null || consecutiveGitUnavailableCount > 0) {
+      gitAvailabilityGeneration++;
+      consecutiveGitUnavailableCount = 0;
+      gitUnavailableCache = null;
+    }
+    return false;
+  }
   if (!gitUnavailableCache) return false;
   if (
     gitUnavailableCache.pathEnv !== pathSnapshot ||
@@ -101,8 +142,10 @@ function recordGitUnavailable(
   pathSnapshot: string,
   gitAvailableEpochAtStart: number,
 ): void {
-  // Ignore stale probes if Git became available or PATH changed in flight.
+  // Never cache process-wide when PATH contains cwd-dependent entries, and
+  // ignore stale probes if Git became available or PATH changed in flight.
   if (
+    !isPathEnvCwdIndependent(pathSnapshot) ||
     gitAvailabilityGeneration !== probeGeneration ||
     getGitAvailableEpoch() !== gitAvailableEpochAtStart ||
     currentPathEnv() !== pathSnapshot
