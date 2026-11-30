@@ -122,15 +122,42 @@ export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
 }
 
 /**
+ * Extract the bound approval revision from a 5-tuple `market-installation` key.
+ * Returns null for verified 6-tuple keys and all non-revision-bound keys.
+ */
+export function pluginSessionRevisionBinding(sourceKey: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(sourceKey);
+    if (
+      Array.isArray(parsed) &&
+      parsed[0] === 'market-installation' &&
+      parsed.length === 5 &&
+      (parsed[1] === null || typeof parsed[1] === 'string') &&
+      typeof parsed[2] === 'string' &&
+      typeof parsed[3] === 'string' &&
+      parsed[3].length > 0 &&
+      typeof parsed[4] === 'string' &&
+      parsed[4].length > 0
+    ) {
+      return parsed[4];
+    }
+  } catch {
+    // Non-JSON or opaque keys are not revision-bound.
+  }
+  return null;
+}
+
+/**
  * After an in-place plugin update commits, clear activity on the previous ownership key
- * whenever the update archived old state to a dedicated archive instance or changed the
- * binding identity (e.g. an unverified custom Git install rotated approval.revision, or
- * switched between unverified 5-tuple and verified 6-tuple).
- * Verified same-source updates keep the exact same key and preserve active pages.
+ * whenever the update archived old state to a dedicated archive instance, invalidated a
+ * revision-bound (`market-installation`) key via a rotated committed approval revision,
+ * or produced a different resolved binding key.
+ * Verified same-source updates keep active pages even if the ledger is temporarily
+ * out of sync (`next.sourceKey === undefined`).
  */
 export async function clearStalePluginPageActivityOnKeyChange(
   previous: { pluginId: string; sourceKey: string | undefined; archivedPluginId?: string },
-  next: { pluginId: string; sourceKey: string | undefined },
+  next: { pluginId: string; sourceKey: string | undefined; approvalRevision?: string },
   cleaner: ((pluginId: string, sourceKey: string) => Promise<void>) | null | undefined,
 ): Promise<boolean> {
   if (!previous.sourceKey || !cleaner) return false;
@@ -138,8 +165,16 @@ export async function clearStalePluginPageActivityOnKeyChange(
     await cleaner(previous.archivedPluginId, previous.sourceKey);
     return true;
   }
-  if (!next.sourceKey) return false;
-  if (previous.pluginId === next.pluginId && previous.sourceKey === next.sourceKey) return false;
+  const previousRevision = pluginSessionRevisionBinding(previous.sourceKey);
+  const revisionInvalidated =
+    previousRevision !== null &&
+    typeof next.approvalRevision === 'string' &&
+    next.approvalRevision.length > 0 &&
+    next.approvalRevision !== previousRevision;
+  if (!revisionInvalidated) {
+    if (!next.sourceKey) return false;
+    if (previous.pluginId === next.pluginId && previous.sourceKey === next.sourceKey) return false;
+  }
   await cleaner(previous.pluginId, previous.sourceKey);
   return true;
 }
