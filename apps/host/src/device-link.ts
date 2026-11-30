@@ -211,7 +211,7 @@ const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
   getOrca?(): HostOrca | null;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
-  inputDelivery?(id: string, clientIds?: string[]): Promise<InputDeliveryProjection | undefined>;
+  inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
   profileDir: string;
   piSubagent: ReturnType<typeof createPiSubagentControl> & Pick<StopAgentTaskHandlerDeps, 'getLiveSession'>;
   /** Assembled by Host startup; Device Link only validates and forwards requests. */
@@ -464,13 +464,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         return contract.map ? contract.map(result) : result;
       };
       const enqueue = contract.desktopChannel === MAKER_INVOKE.INPUT_ENQUEUE;
-      const durableCancel = contract.desktopChannel === MAKER_INVOKE.INPUT_REMOVE
-        && (args[2] as { durableDelivery?: unknown } | undefined)?.durableDelivery === true;
-      if (!enqueue && !durableCancel) return invoke();
+      const options = args[2] as { durableDelivery?: unknown; unsentInput?: unknown } | undefined;
+      const retainedMutation = contract.desktopChannel === MAKER_INVOKE.INPUT_REMOVE && options?.unsentInput !== undefined;
+      const durableCancel = contract.desktopChannel === MAKER_INVOKE.INPUT_REMOVE && options?.durableDelivery === true;
+      if (!enqueue && !durableCancel && !retainedMutation) return invoke();
       const workerAssignment = enqueue && (args[1] as { origin?: { kind?: unknown } } | undefined)?.origin?.kind === 'orca';
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
-        if (workerAssignment || durableCancel) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+        if (workerAssignment || durableCancel || retainedMutation) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
         return invoke();
       }
       const assertInputDeliveryAccess = workerAssignment
@@ -575,7 +576,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
     }
     const projection = await call('/api/input/projection', { sessionId });
-    const delivery = assertDeliveryAccess ? await deps.inputDelivery?.(sessionId, deliveryClientIds) : undefined;
+    const delivery = assertDeliveryAccess ? await deps.inputDelivery?.(
+      sessionId, deliveryClientIds, getDeviceLinkInvokeContext()?.supportsUnsentInputs === true,
+    ) : undefined;
     assertCurrent();
     assertDeliveryAccess?.();
     return delivery ? { ...(projection as Record<string, unknown>), ...delivery } : projection;
