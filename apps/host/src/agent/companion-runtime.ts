@@ -540,7 +540,8 @@ export function startHostCompanionRuntime(ports: {
           });
           if (!retired) throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
           work.retireChangedHomes(room => room.actorId !== actor.id);
-          return actionAccess.exit(async () => {
+          // Keep the local delivery guard held until the foreground cleanup attempt settles.
+          return await actionAccess.exit(async () => {
             if (retiredSnapshot(actor)) {
               try {
                 return { cleanupPending: !await removeRetiredCopy(actor) };
