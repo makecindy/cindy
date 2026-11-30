@@ -1,0 +1,91 @@
+// Tier: renderer unit. Folder actions, stable cloud identity and owner persistence have no prior coverage.
+// Minimal regression inputs: three nested folders, one legacy pin and two computers sharing a bot ID.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { EMPTY_COMPANION_CLOUD_SNAPSHOT } from '../../../../shared/companionCloud';
+import { parseTeammateOrganization, reduceTeammateOrganization, teammateFolderPath, teammateOrganizationKey, teammatePinnedKeys } from '../teammateOrganization';
+import { updateTeammateOrganization } from '../useTeammateOrganization';
+import { readSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
+
+function add(id: string, parentId: string | null = null) {
+  return { type: 'create' as const, folder: { id, name: id, parentId, collapsed: false } };
+}
+
+const storageKey = 'sidebar.teammateOrganization.v1';
+const load = (owner: string) => parseTeammateOrganization(readSidebarOwnerStorage(storageKey, owner))!;
+
+describe('teammate sidebar organization', () => {
+  beforeEach(() => {
+    const records = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => records.get(key) ?? null,
+      setItem: (key: string, value: string) => records.set(key, value),
+      removeItem: (key: string) => records.delete(key),
+    });
+    setDataOwnerGeneration('owner-a');
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('persists nesting, fold state and membership under the active owner only', () => {
+    const owner = getDataOwnerGeneration();
+    expect(updateTeammateOrganization(owner, add('parent'))).toBe(true);
+    expect(updateTeammateOrganization(owner, add('child', 'parent'))).toBe(true);
+    expect(updateTeammateOrganization(owner, add('leaf', 'child'))).toBe(true);
+    expect(updateTeammateOrganization(owner, { type: 'toggle', id: 'child' })).toBe(true);
+    expect(updateTeammateOrganization(owner, { type: 'move-buddy', key: 'buddy', folderId: 'leaf' })).toBe(true);
+    const saved = load('owner-a');
+    expect(teammateFolderPath(saved.folders, saved.membership.buddy).map(folder => [folder.id, folder.collapsed]))
+      .toEqual([['parent', false], ['child', true], ['leaf', false]]);
+    setDataOwnerGeneration('owner-b');
+    expect(load('owner-b').folders).toEqual([]);
+    expect(updateTeammateOrganization(owner, { type: 'delete', id: 'parent' })).toBe(false);
+    setDataOwnerGeneration('owner-a');
+    expect(load('owner-a')).toEqual(saved);
+  });
+
+  it('blocks a cycle and promotes the child without deleting buddies under it', () => {
+    const owner = getDataOwnerGeneration();
+    for (const action of [add('parent'), add('child', 'parent'), add('leaf', 'child')]) updateTeammateOrganization(owner, action);
+    updateTeammateOrganization(owner, { type: 'move-buddy', key: 'direct', folderId: 'child' });
+    updateTeammateOrganization(owner, { type: 'move-buddy', key: 'nested', folderId: 'leaf' });
+    const saved = load('owner-a');
+    expect(updateTeammateOrganization(owner, { type: 'move-folder', id: 'parent', parentId: 'leaf' })).toBe(false);
+    expect(load('owner-a')).toEqual(saved);
+    expect(updateTeammateOrganization(owner, { type: 'delete', id: 'child' })).toBe(true);
+    const after = load('owner-a');
+    expect(after.membership).toEqual({ nested: 'leaf' });
+    expect(teammateFolderPath(after.folders, 'leaf').map(folder => folder.id)).toEqual(['parent', 'leaf']);
+  });
+
+  it('imports legacy pin order on demand and preserves membership and explicit unpin', () => {
+    const owner = getDataOwnerGeneration();
+    const legacy = ['older'];
+    expect(teammatePinnedKeys(load('owner-a'), legacy)).toEqual(legacy);
+    updateTeammateOrganization(owner, add('work'));
+    updateTeammateOrganization(owner, { type: 'move-buddy', key: 'new', folderId: 'work' });
+    updateTeammateOrganization(owner, { type: 'pin', key: 'new', pinned: true, legacy });
+    updateTeammateOrganization(owner, { type: 'reorder', key: 'new', adjacent: 'older', legacy });
+    expect(teammatePinnedKeys(load('owner-a'), legacy)).toEqual(['new', 'older']);
+    updateTeammateOrganization(owner, { type: 'pin', key: 'older', pinned: false, legacy });
+    updateTeammateOrganization(owner, { type: 'pin', key: 'new', pinned: false, legacy });
+    const after = load('owner-a');
+    expect(teammatePinnedKeys(after, legacy)).toEqual([]);
+    expect(after.membership).toEqual({ new: 'work' });
+  });
+
+  it('follows the verified cloud actor across homes and separates another same-ID device', () => {
+    const local = { id: 'same', name: 'Same' };
+    const peer = { ...local, deviceId: 'peer' };
+    const cloud = { ...EMPTY_COMPANION_CLOUD_SNAPSHOT, enabled: true, selfDeviceId: 'here', actors: [
+      { id: 'actor', externalId: 'same', homeDeviceId: 'here', name: 'Same', avatar: null },
+    ] };
+    const moved = { ...cloud, actors: [{ ...cloud.actors[0]!, homeDeviceId: 'peer' }] };
+    const stable = teammateOrganizationKey(local, cloud);
+    expect(teammateOrganizationKey(peer, moved)).toBe(stable);
+    expect(teammateOrganizationKey(peer, cloud)).not.toBe(stable);
+    expect(teammateOrganizationKey({ ...peer, deviceId: 'other' }, cloud)).not.toBe(teammateOrganizationKey(peer, cloud));
+    const state = reduceTeammateOrganization(load('owner-a'), add('work'));
+    const grouped = reduceTeammateOrganization(state, { type: 'move-buddy', key: stable, folderId: 'work' });
+    expect(grouped.membership[teammateOrganizationKey(peer, moved)]).toBe('work');
+  });
+});
