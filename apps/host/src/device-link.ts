@@ -104,6 +104,8 @@ import { createTeammatesCollection } from '../../desktop/src/main/localDb/ipc/bo
 import { createBotRemoteSettingsHost } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
 import { createBotImDiscoveryOps } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsOps.js';
 import { BOT_SETTINGS_ACTION_ID } from '../../desktop/src/shared/botRemoteSettings.js';
+import type { BotSettingsOpHandler } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
+import type { createHostDiscord } from './discord.js';
 import type { BotImAdoptablePersonalBotsPayload } from '../../desktop/src/shared/botImConnection.js';
 import { readHostDeviceInfo, readHostDeviceName as deviceName } from './platform/machine-status.js';
 
@@ -219,6 +221,7 @@ export interface HostDeviceLinkPorts {
     officialStatus?(): import('../../desktop/src/shared/hookControlIpc.js').OfficialTelegramStatus | undefined;
     listAdoptable(): Promise<BotImAdoptablePersonalBotsPayload>;
   };
+  discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
   schedules?: ReturnType<typeof createScheduleOperations>;
@@ -684,6 +687,21 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   );
   if (deps.telegram) {
     const im = deps.telegram;
+    const requireDiscord = () => {
+      const discord = deps.discord?.();
+      if (!discord) throwIpcError('PRECONDITION_FAILED', 'Discord is unavailable');
+      return discord;
+    };
+    const editDiscordChannels: BotSettingsOpHandler = async call => {
+      const access = call.args.access;
+      if (!access || typeof access !== 'object' || Array.isArray(access))
+        throwIpcError('INVALID_PARAMS', 'Invalid Discord channel access');
+      const assertAccess = captureControllerAccess(call.controllerDeviceId, true);
+      return requireDiscord().setChannelAccess(call.args.connectionId, access, () => {
+        call.assertCurrent();
+        assertAccess();
+      });
+    };
     const management = createBotRemoteSettingsHost({
       owner: () => owner,
       readOfficialTelegram: im.officialStatus,
@@ -691,7 +709,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       controllerAllowed,
       // Host-wide IM discovery does not require a buddy and never adopts one.
       botVisible: async () => false,
-      ops: createBotImDiscoveryOps(() => im.listAdoptable()),
+      ops: {
+        ...createBotImDiscoveryOps(() => im.listAdoptable()),
+        ...(deps.discord ? {
+          'channels.im.personalDiscord.status': async () => requireDiscord().readStatus(),
+          'channels.im.personalDiscord.listChannels': async call => requireDiscord().listChannels(call.args.connectionId),
+          'channels.im.personalDiscord.setChannelAccess': editDiscordChannels,
+        } : {}),
+      },
     });
     const collection = createTeammatesCollection({ settings: true });
     resources.register({
