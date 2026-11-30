@@ -34,8 +34,15 @@ async function startGatewayProxy(t, acceptUpgrade) {
   const directLookups = [];
   const tunnels = new Set();
   const proxy = createServer();
+  const proxyUser = 'synthetic-discord-proxy-user';
+  const proxyPassword = 'synthetic-discord-proxy-password';
+  const encodedCredentials = Buffer.from(`${proxyUser}:${proxyPassword}`).toString('base64');
   proxy.on('connect', (request, client, head) => {
     connects.push(request.url);
+    if (request.headers['proxy-authorization'] !== `Basic ${encodedCredentials}`) {
+      client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="fixture"\r\n\r\n');
+      return;
+    }
     if (![initial, resume].includes(request.url)) { client.destroy(); return; }
     const upstream = connect(targetPort, '127.0.0.1', () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -73,10 +80,11 @@ async function startGatewayProxy(t, acceptUpgrade) {
     for (const [key, value] of saved) if (value !== undefined) process.env[key] = value;
   });
   useDirect();
-  process.env.HTTPS_PROXY = `http://127.0.0.1:${proxyPort}`;
+  process.env.HTTPS_PROXY = `http://${proxyUser}:${proxyPassword}@127.0.0.1:${proxyPort}`;
 
   return {
     initial, resume, connects, directLookups, useDirect,
+    canaries: [proxyUser, proxyPassword, encodedCredentials],
     async close() {
       for (const client of tunnels) client.destroy();
       await Promise.all([stop(proxy), stop(target)]);

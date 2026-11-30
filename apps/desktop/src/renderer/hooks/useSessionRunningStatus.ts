@@ -126,7 +126,13 @@ export function sessionAlertEventId(
   return `${turn}:${key.slice(0, Math.max(0, room))}#${digest}`;
 }
 
+export function isOrdinaryViewedSessionSource(source: string | null | undefined): boolean {
+  return source !== undefined && source !== 'plugin-page';
+}
+
 interface UseSessionRunningStatusOptions {
+  /** Sidebar route source. An explicitly unknown source keeps passive read pending. */
+  viewedSessionSource?: string | null;
   /**
    * Fired when a session transitions running → done. Filters out errored
    * sessions only — does NOT filter out the active session, because the
@@ -161,9 +167,11 @@ interface UseSessionRunningStatusOptions {
  * @param options - Optional callbacks for transition side effects.
  */
 export function useSessionRunningStatus(
-  activeSessionId: string | undefined,
+  viewedSessionId: string | undefined,
   options?: UseSessionRunningStatusOptions,
 ) {
+  const activeSessionId = options && 'viewedSessionSource' in options &&
+    !isOrdinaryViewedSessionSource(options.viewedSessionSource) ? undefined : viewedSessionId;
   // Codex maker 化后, codex 与 Claude 共用 makerChatStore;
   // sidebar 的 running 三点指示器对两个 vendor 一视同仁, 单 store 订阅即可。
   const statusMap = useSyncExternalStore(

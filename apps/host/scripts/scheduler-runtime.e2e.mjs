@@ -20,6 +20,8 @@ import { createInputQueue } from '../src/agent/input-queue.mjs';
 import { createHostTouchUserSend } from '../src/agent/touch-user-send.ts';
 import { createHostUsageRecording } from '../src/agent/usage-recording.ts';
 import { createHostToolService } from '../src/agent/host-tools.ts';
+import { createHostRuntimeSelection } from '../src/agent/runtime-selection.ts';
+import { createHostAgentHandoffPending } from '../src/agent/handoff-pending.ts';
 import { createHostConfirmations } from '../src/host-confirmations.ts';
 import { Maker } from '@cindy/maker-core';
 import { createHostMessageStore } from '../src/message-store.ts';
@@ -159,7 +161,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
     async startSession(opts) {
-      nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model });
+      nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model, effort: opts.effort });
       const close = Promise.withResolvers();
       const pending = [];
       let wake = null;
@@ -263,7 +265,21 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let buddyRoute = { harness: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
   let projectBootstrapBarrier;
   const groupPreparations = [];
+  const runtimeSelection = createHostRuntimeSelection({
+    getMaker: () => maker, getMakerIfReady: () => maker, publish: event => hub.publish(event),
+    createDbMessage: createMessage, userDataDir: profile, inputQueue: queue,
+    pendingHandoff: createHostAgentHandoffPending({
+      getOwner: getCurrentDbClientSnapshot, publish: event => hub.publish(event), log: logger,
+    }),
+    listProviderViews: async () => providers,
+    resolveConfiguredContextWindow: () => null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    log: logger,
+  });
   hostScheduler = createHostScheduler({
+    prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,
     teammateProjects: {
       readModelChain: async () => [buddyRoute],
@@ -430,14 +446,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     { code: 'INVALID_PARAMS' });
   await assert.rejects(invoke('create', { ...input, workingDir: path.join(profile, 'missing') }),
     { code: 'INVALID_PARAMS' });
-  // Advanced execution must pass the same Host schedule admission and real
-  // scheduler tick as an Agent plan. This fails on the basic-runtime branch,
-  // where Host rejects script execution before writing the plan.
+  // The cloud acceptance hit SQLite's NOT NULL constraint through the Host save
+  // handler. The older e2e supplied a prompt even though script mode can omit it.
+  const { prompt: _scriptPrompt, ...scriptInput } = input;
   const scriptPlan = await invoke('create', {
-    ...input, name: 'Host script plan', prompt: '', workspaceKind: 'project',
+    ...scriptInput, name: 'Host script plan', workspaceKind: 'project',
     executionMode: 'script',
     scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: [] },
   });
+  assert.equal((await invoke('get', scriptPlan.id)).prompt, '');
+  await assert.rejects(invoke('create', scriptInput), { code: 'INVALID_PARAMS' });
   process.env.CINDY_HOST_OWNER_TOKEN = 'fixture-not-a-secret';
   process.env.GNOME_KEYRING_CONTROL = '/fixture/keyring/socket';
   try {
@@ -503,6 +521,50 @@ setInterval(() => {}, 1000);
   assert.equal(opened.db.prepare('SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = ? AND content = ?')
     .get(boundTargetSessionId, 'user', 'bound followup').n, 1);
   await invoke('delete', boundPlan.id);
+
+  // #13956 P3-2 (e2e): a bound scheduler send bypasses the ordinary queued
+  // send's existing rename recovery. Use the real Host route writer and Maker.
+  const originalModels = providers[0].models['claude-code'];
+  const boundModels = variants => {
+    providers[0].models['claude-code'] = [
+      ...originalModels,
+      ...variants.map(id => ({ id, name: id, efforts: ['high'] })),
+    ];
+  };
+  try {
+    for (const [kind, variants, expected] of [
+      ['unique', ['xai/renewed'], 'xai/renewed'],
+      ['ambiguous', ['xai/renewed', 'chatgpt/renewed'], 'renewed'],
+      ['pending', ['xai/renewed'], 'fixture-model'],
+    ]) {
+      boundModels(variants);
+      const id = `bound-rename-${kind}`;
+      await storage.create({ id, title: id, agentKind: 'claude-code',
+        model: 'renewed', providerId: 'fixture-source', workDir: profile,
+        ...(kind === 'unique' ? { effort: 'high' } : {}) });
+      if (kind === 'pending') await runtimeSelection.setModel(id, 'fixture-model', 'fixture-source');
+      const before = sent.length;
+      const plan = await invoke('create', { ...input, name: id, prompt: id, targetSessionId: id });
+      const { runId } = await invoke('run-now', plan.id);
+      const [run] = await invoke('list-runs', plan.id, 1);
+      assert.equal(run?.id, runId);
+      const route = opened.db.prepare('SELECT model, provider_id AS providerId, agent_kind AS kind, effort FROM sessions WHERE id = ?').get(id);
+      assert.equal(route.model, expected, JSON.stringify(run));
+      assert.equal(route.providerId, 'fixture-source');
+      assert.equal(route.kind, 'cc');
+      if (kind === 'unique') assert.equal(route.effort, 'high');
+      if (kind !== 'ambiguous') {
+        assert.equal(run.status, 'success', JSON.stringify(run));
+        const native = nativeStarts.find(start => start.sessionId === id);
+        assert.equal(native?.model, expected);
+        if (kind === 'unique') assert.equal(native?.effort, 'high');
+        assert.equal(sent.length, before + 1);
+      }
+      await invoke('delete', plan.id);
+    }
+  } finally {
+    providers[0].models['claude-code'] = originalModels;
+  }
   const scheduleCountBeforeUnsupportedOverride = (await invoke('list')).length;
   for (const binding of [{ targetSessionId: boundTargetSessionId }, { persistentSession: true }]) {
     await assert.rejects(invoke('create', { ...input, name: 'Unsupported bound model override',
@@ -675,6 +737,16 @@ setInterval(() => {}, 1000);
     assert.equal(created.ok, true, JSON.stringify(created));
     assert.equal((await invoke('get', created.data.id)).notify.desktop, false);
     await invoke('delete', created.data.id);
+    // The Host Agent registration and argument parser must accept the same script
+    // without a prompt. The case above only covers Agent-mode notification defaults.
+    const { notify: _scriptNotify, ...localScript } = scriptInput;
+    const localScriptReceipt = JSON.parse((await mcp.call('schedule_create', {
+      ...localScript, name: 'Local Agent script without a prompt', executionMode: 'script',
+      scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: [] },
+    })).content[0].text);
+    assert.equal(localScriptReceipt.ok, true, JSON.stringify(localScriptReceipt));
+    assert.equal((await invoke('get', localScriptReceipt.data.id)).prompt, '');
+    await invoke('delete', localScriptReceipt.data.id);
     const unsupported = 'Unsupported notification from a local Agent';
     const rejected = JSON.parse((await mcp.call('schedule_create', {
       ...mcpInput, name: unsupported, notify: { desktop: true },
@@ -1052,18 +1124,26 @@ setInterval(() => {}, 1000);
       for (const type of terminalTypes) projectEngine.off(type, record);
     }
   }
-  // P3-1 (e2e): an unavailable home proof must preserve the only clock
-  // slot of a Once schedule. A confirmed transfer still settles as skipped.
+  // P3-1 and P3-d (e2e): prove the Host home guard reaches the engine's bounded
+  // backoff, keeps a Once slot pending and clears the streak on real dispatch.
   const projectSendsBefore = sent.length;
   buddyHomeUnconfirmed = true;
-  assert.equal(await tickProject(project.id), 'deferred', 'an unknown home leaves a one-shot fire pending');
+  const delays = [];
+  for (let attempt = 1; attempt <= 12; attempt++) {
+    const before = await invoke('get', project.id);
+    assert.equal(await tickProject(project.id), 'deferred', 'an unknown home leaves a one-shot fire pending');
+    const deferred = await invoke('get', project.id);
+    delays.push(deferred.nextFireAt - before.nextFireAt);
+    assert.equal(deferred.status, 'active');
+    assert.equal(deferred.lastFiredAt, undefined);
+  }
+  assert.deepEqual(delays, [60, 60, 60, 120, 120, 120, 240, 240, 240, 240, 600, 600].map(s => s * 1_000));
   assert.deepEqual(await invoke('list-runs', project.id, 10), []);
   assert.equal(sent.length, projectSendsBefore);
-  const deferredProject = await invoke('get', project.id);
-  assert.equal(deferredProject.status, 'active');
-  assert.ok(deferredProject.nextFireAt > project.nextFireAt);
+  assert.equal(projectEngine.getRuntimeSnapshot().deferredSchedules[0]?.lastReason, 'buddy-home-unconfirmed');
   buddyHomeUnconfirmed = false;
   assert.equal(await tickProject(project.id), 'completed', 'the pending slot runs when the local home is verified');
+  assert.ok(!projectEngine.getRuntimeSnapshot().deferredSchedules?.some(entry => entry.scheduleId === project.id));
   const projectRuns = await invoke('list-runs', project.id, 10);
   assert.equal(projectRuns.length, 1);
   assert.equal(projectRuns[0].status, 'success');
