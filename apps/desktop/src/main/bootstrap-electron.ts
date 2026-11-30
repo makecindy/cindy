@@ -593,7 +593,12 @@ import {
   getDbSlimmingStartupProgress,
   subscribeDbSlimmingStartupProgress,
 } from './localDb/dbSlimmingStartupState';
+import {
+  getDbMigrationStartupProgress,
+  subscribeDbMigrationStartupProgress,
+} from './localDb/dbMigrationStartupState';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
+import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMigration';
 import { WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/workspaceMigration';
 import { createWorkspaceMigrationIpcHandlers } from './workspace-migration/ipc';
 import {
@@ -775,6 +780,7 @@ import {
   handleDeviceLinkSystemResume,
   handleDeviceLinkSystemSuspend,
   getControllerName,
+  notifyRemoteDesktopEnabledChanged,
   remoteBackgroundInvoke,
   revokeController,
 } from './device-link';
@@ -10294,6 +10300,15 @@ const registerIpcHandlers = () => {
       if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
       target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
     });
+    ipcMain.handle('local-db:migration:startup-progress', (event) => {
+      assertTrustedAppRendererEvent(event);
+      return getDbMigrationStartupProgress();
+    });
+    subscribeDbMigrationStartupProgress((progress) => {
+      const target = mainWindowRef;
+      if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
+      target.webContents.send(DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
+    });
 
     const workspaceMigrationHandlers = createWorkspaceMigrationIpcHandlers({
       captureOwner: () => {
@@ -11541,7 +11556,11 @@ app.on('ready', async () => {
   registerLocalNetworkIpc();
   registerRemoteDesktopIpc(
     isGlobalVoiceInputOverlaySender,
-    { name: getControllerName, revoke: revokeController },
+    {
+      name: getControllerName,
+      revoke: revokeController,
+      notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
+    },
     getLiveScreenHost,
   );
   void startupPurgeDrain

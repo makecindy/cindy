@@ -714,6 +714,10 @@
       "idleMinutes": "閒置收回（分鐘）",
       "idleHint": "任務閒置滿這個時長後，這台電腦會結束它的 Agent，名額隨即釋放；對方再傳訊息時會自動接回原來的對話。正在執行的任務不會被收回。填 0 表示從不收回。",
       "idleInvalid": "請填寫 0～{{max}} 的整數。",
+      "guestHomeRetentionEnabled": "按時間自動淘汰受邀者歷史資料",
+      "guestHomeRetentionDays": "保留天數",
+      "guestHomeRetentionHint": "自動清理本機 guest-homes 目錄下超過指定天數的受邀者歷史任務紀錄與快取，正在執行的任務不會被清理。僅在本機生效，不在電腦組間同步。未勾選或填 -1 表示不淘汰。",
+      "guestHomeRetentionInvalid": "請填寫 1～{{max}} 的整數。",
       "usage": "目前佔用 {{used}} / {{total}}，來自 {{devices}} 台裝置；單台裝置最多佔用 {{largest}} 個。",
       "applyHint": "儲存後立即生效。調低上限不會中斷現有任務，只會限制新增。電腦組轉送按直接連線的裝置計數。",
       "save": "儲存",
@@ -10619,6 +10623,17 @@
         "switching": "正在切換位置",
         "cleaning": "正在清理備份"
       }
+    },
+    "databaseMigration": {
+      "title": "正在升級本機資料庫",
+      "progressLabel": "本機資料庫升級進度",
+      "safetyHint": "升級前會自動備份本機資料，請勿強制關閉 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 項",
+      "phase": {
+        "backingUp": "正在備份本機資料庫",
+        "migrating": "正在升級資料庫結構",
+        "finalizing": "正在清理舊備份"
+      }
     }
   },
   "welcome": {
@@ -15295,7 +15310,6 @@
         "recommendedConfig": "推薦設定",
         "customized": "已自訂",
         "reset": "恢復推薦",
-        "fastTip": "Fast · 插隊加速 · 用量更多",
         "effortEndFast": "更高效",
         "effortEndSmart": "更聰明",
         "railSameEngine": "僅 {{agent}}",
@@ -15321,7 +15335,6 @@
         "unavailableOn": "「{{device}}」上的 {{provider}} 現在無法使用。"
       },
       "preparation": {
-        "pending": "下則訊息",
         "preparing": "準備中…",
         "failed": "切換失敗",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就緒"
@@ -16374,6 +16387,7 @@
       "codexHelperUnavailable": "此任務已啟用 cindy_helper，但目前無法使用，任務結果可能無法回傳。",
       "codexHelperUnverified": "未能確認此任務的 cindy_helper 是否可用，任務結果可能無法回傳。",
       "requestFormatError": "應用程式送出的請求格式有誤，本次回覆未能完成。",
+      "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
@@ -23893,6 +23907,10 @@
     "refresh": "重新整理配額"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登入逾時，請重新登入。",
+    "pluginLoginBusy": "正在登入，請等候本次登入結束。",
+    "pluginLoginUnsupported": "插件不支援此登入方式。",
+    "pluginLoginInvalidSecret": "插件無法使用此金鑰，請檢查後再試一次。",
     "existing": {
       "menu": "更多新增方式",
       "connect": "連接既有登入…",

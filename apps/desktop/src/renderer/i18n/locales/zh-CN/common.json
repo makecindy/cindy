@@ -714,6 +714,10 @@
       "idleMinutes": "闲置收回（分钟）",
       "idleHint": "任务闲置满这个时长后，这台电脑会结束它的 Agent，名额随即释放；对方再发消息时会自动接回原来的对话。正在运行的任务不会被收回。填 0 表示从不收回。",
       "idleInvalid": "请填写 0～{{max}} 的整数。",
+      "guestHomeRetentionEnabled": "按时间自动淘汰受邀者历史数据",
+      "guestHomeRetentionDays": "保留天数",
+      "guestHomeRetentionHint": "自动清理本机 guest-homes 目录下超过指定天数的受邀者历史任务记录与缓存，正在运行的任务不会被清理。仅在本机生效，不在电脑组间同步。未勾选或填 -1 表示不淘汰。",
+      "guestHomeRetentionInvalid": "请填写 1～{{max}} 的整数。",
       "usage": "当前占用 {{used}} / {{total}}，来自 {{devices}} 台设备；单台设备最多占用 {{largest}} 个。",
       "applyHint": "保存后立即生效。调低上限不会中断已有任务，只会限制新增。电脑组中转按直接连接的设备计数。",
       "save": "保存",
@@ -10619,6 +10623,17 @@
         "switching": "正在切换路径",
         "cleaning": "正在清理备份"
       }
+    },
+    "databaseMigration": {
+      "title": "正在升级本地数据库",
+      "progressLabel": "本地数据库升级进度",
+      "safetyHint": "升级前会自动备份本地数据，请勿强行关闭 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 项",
+      "phase": {
+        "backingUp": "正在备份本地数据库",
+        "migrating": "正在升级数据库结构",
+        "finalizing": "正在清理旧备份"
+      }
     }
   },
   "welcome": {
@@ -15296,7 +15311,6 @@
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
-        "fastTip": "快速 · 优先加速 · 消耗更多配额",
         "effortEndFast": "更快",
         "effortEndSmart": "更智能",
         "railSameEngine": "仅 {{agent}}",
@@ -15321,7 +15335,6 @@
         "unavailableOn": "「{{device}}」上的 {{provider}} 现在用不了。"
       },
       "preparation": {
-        "pending": "下条消息",
         "preparing": "准备中…",
         "failed": "切换失败",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"
@@ -16375,6 +16388,7 @@
       "codexHelperUnavailable": "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。",
       "codexHelperUnverified": "未能核实此任务的 cindy_helper 是否可用，任务结果可能无法回传。",
       "requestFormatError": "应用发送的请求格式有误，本次回复未能完成。",
+      "acpImagePromptTooLarge": "消息未发送。请减少本次发送的图片数量，或缩小图片后重试。",
       "piRetryHistoryTooLarge": "本次消息未发送。Pi 读取重试所需的历史记录时，有一帧数据超过本地 16 MiB 限制。你可以在新任务中继续。",
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
@@ -23893,6 +23907,10 @@
     "refresh": "刷新配额"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登录超时，请重新登录。",
+    "pluginLoginBusy": "正在登录，请等待本次登录结束。",
+    "pluginLoginUnsupported": "插件不支持这种登录方式。",
+    "pluginLoginInvalidSecret": "插件无法使用此密钥，请检查后重试。",
     "existing": {
       "menu": "更多添加方式",
       "connect": "连接已有登录…",

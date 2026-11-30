@@ -727,6 +727,10 @@
       "idleMinutes": "Liberar sessões ociosas após (minutos)",
       "idleHint": "Quando uma sessão fica ociosa por esse tempo, este computador interrompe o Agent dela e libera a vaga. A próxima mensagem reconecta à mesma conversa. Sessões em execução nunca são liberadas. Insira 0 para nunca liberar.",
       "idleInvalid": "Insira um número inteiro de 0 a {{max}}.",
+      "guestHomeRetentionEnabled": "Excluir automaticamente dados expirados de convidados",
+      "guestHomeRetentionDays": "Manter dados de convidados por (dias)",
+      "guestHomeRetentionHint": "Remove automaticamente registros de tarefas e caches expirados de convidados no diretório guest-homes deste computador após esse número de dias. Tarefas em execução nunca são removidas. Aplica-se apenas a este computador e não é sincronizado entre grupos de computadores. Desmarcado ou -1 desativa a limpeza.",
+      "guestHomeRetentionInvalid": "Insira um número inteiro de 1 a {{max}}.",
       "usage": "{{used}} / {{total}} sessões ocupadas por {{devices}} dispositivos; o dispositivo mais ocupado mantém {{largest}}.",
       "applyHint": "As alterações são aplicadas imediatamente. Reduzir um limite bloqueia apenas novas sessões; as sessões existentes continuam. Retransmissões do grupo contam para o dispositivo conectado diretamente.",
       "save": "Salvar",
@@ -10741,6 +10745,17 @@
         "switching": "Trocando localização",
         "cleaning": "Limpando backup"
       }
+    },
+    "databaseMigration": {
+      "title": "Atualizando o banco de dados local",
+      "progressLabel": "Progresso da atualização do banco de dados local",
+      "safetyHint": "Fazendo backup automático dos dados locais antes da atualização. Mantenha a Cindy aberta até concluir.",
+      "stepCount": "Etapa {{current}} de {{total}}",
+      "phase": {
+        "backingUp": "Fazendo backup do banco de dados local",
+        "migrating": "Atualizando a estrutura do banco de dados",
+        "finalizing": "Limpando backups antigos"
+      }
     }
   },
   "welcome": {
@@ -15481,7 +15496,6 @@
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",
-        "fastTip": "Rápido · velocidade prioritária · usa mais cota",
         "effortEndFast": "Mais rápido",
         "effortEndSmart": "Mais inteligente",
         "railSameEngine": "Somente {{agent}}",
@@ -15506,7 +15520,6 @@
         "unavailableOn": "{{provider}} em “{{device}}” não está disponível agora."
       },
       "preparation": {
-        "pending": "Próxima mensagem",
         "preparing": "Preparando…",
         "failed": "Falha ao mudar",
         "usingPrevious": "Esta mensagem usa {{actual}}; {{target}} ainda não está pronto."
@@ -16558,6 +16571,7 @@
       "codexHelperUnavailable": "cindy_helper está ativado, mas não está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "codexHelperUnverified": "Não foi possível verificar se cindy_helper está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "requestFormatError": "O aplicativo enviou uma solicitação inválida, por isso não foi possível concluir esta resposta.",
+      "acpImagePromptTooLarge": "Sua mensagem não foi enviada. Envie menos imagens de cada vez ou reduza o tamanho delas e tente novamente.",
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou um quadro que excedia o limite local de 16 MiB. Você pode continuar em uma nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
       "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
@@ -24237,6 +24251,10 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",
+    "pluginLoginBusy": "Já há um login em andamento. Aguarde a conclusão.",
+    "pluginLoginUnsupported": "O plugin não oferece suporte a este método de login.",
+    "pluginLoginInvalidSecret": "O plugin não consegue usar esta chave. Confira a chave e tente novamente.",
     "existing": {
       "menu": "Outras formas de adicionar contas",
       "connect": "Conectar um login existente…",

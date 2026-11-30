@@ -727,6 +727,10 @@
       "idleMinutes": "Récupérer les sessions inactives après (minutes)",
       "idleHint": "Lorsqu'une session est inactive depuis cette durée, cet ordinateur arrête son Agent et libère l'emplacement. Le message suivant se reconnecte à la même conversation. Les sessions en cours d'exécution ne sont jamais récupérées. Saisissez 0 pour ne jamais récupérer.",
       "idleInvalid": "Saisissez un nombre entier de 0 à {{max}}.",
+      "guestHomeRetentionEnabled": "Supprimer automatiquement les données invitées expirées",
+      "guestHomeRetentionDays": "Conserver les données invitées (jours)",
+      "guestHomeRetentionHint": "Supprime automatiquement les historiques de tâches et caches invités expirés dans le dossier guest-homes de cet ordinateur après ce nombre de jours. Les tâches en cours ne sont jamais supprimées. S’applique uniquement à cet ordinateur et n’est pas synchronisé dans les groupes d’ordinateurs. Décoché ou -1 désactive le nettoyage.",
+      "guestHomeRetentionInvalid": "Saisissez un nombre entier de 1 à {{max}}.",
       "usage": "{{used}} / {{total}} sessions occupées par {{devices}} appareils ; l'appareil le plus chargé en occupe {{largest}}.",
       "applyHint": "Les modifications s'appliquent immédiatement. Abaisser une limite bloque uniquement les nouvelles sessions ; les sessions existantes continuent. Les relais de groupe sont comptabilisés pour l'appareil directement connecté.",
       "save": "Enregistrer",
@@ -10741,6 +10745,17 @@
         "switching": "Changement d'emplacement",
         "cleaning": "Nettoyage de la sauvegarde"
       }
+    },
+    "databaseMigration": {
+      "title": "Mise à niveau de la base de données locale",
+      "progressLabel": "Progression de la mise à niveau de la base de données locale",
+      "safetyHint": "Sauvegarde automatique des données locales avant la mise à niveau. Gardez Cindy ouvert jusqu’à la fin.",
+      "stepCount": "Étape {{current}} sur {{total}}",
+      "phase": {
+        "backingUp": "Sauvegarde de la base de données locale",
+        "migrating": "Mise à niveau de la structure de la base de données",
+        "finalizing": "Nettoyage des anciennes sauvegardes"
+      }
     }
   },
   "welcome": {
@@ -15481,7 +15496,6 @@
         "recommendedConfig": "Configuration recommandée",
         "customized": "Personnalisé",
         "reset": "Réinitialiser",
-        "fastTip": "Rapide · vitesse prioritaire · consomme davantage de quota",
         "effortEndFast": "Plus rapide",
         "effortEndSmart": "Plus intelligent",
         "railSameEngine": "{{agent}} uniquement",
@@ -15506,7 +15520,6 @@
         "unavailableOn": "{{provider}} sur « {{device}} » est indisponible pour le moment."
       },
       "preparation": {
-        "pending": "Prochain message",
         "preparing": "Préparation…",
         "failed": "Échec du changement",
         "usingPrevious": "Ce message utilise {{actual}} ; {{target}} n’est pas encore prêt."
@@ -16558,6 +16571,7 @@
       "codexHelperUnavailable": "cindy_helper est activé, mais indisponible pour cette tâche. Le résultat de la tâche risque de ne pas pouvoir être transmis.",
       "codexHelperUnverified": "Impossible de vérifier si cindy_helper est disponible pour cette tâche. Le résultat de la tâche risque de ne pas pouvoir être transmis.",
       "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",
+      "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
@@ -24236,6 +24250,10 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
+    "pluginLoginBusy": "Une connexion est déjà en cours. Attendez la fin de celle-ci.",
+    "pluginLoginUnsupported": "Le plugin ne prend pas en charge ce mode de connexion.",
+    "pluginLoginInvalidSecret": "Le plugin ne peut pas utiliser cette clé. Vérifiez-la et réessayez.",
     "existing": {
       "menu": "Autres options d’ajout",
       "connect": "Connecter une session existante…",
