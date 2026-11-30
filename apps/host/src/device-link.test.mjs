@@ -64,15 +64,16 @@ import { createEventHub } from './events.mjs';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { ownerScopedPath } from '../../desktop/src/main/ownerContext.ts';
+import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { bindModelGroupSession } from '../../desktop/src/main/model-groups/sessionBindings.ts';
 import { writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
-import { beginAppSessionBoundary, commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
@@ -159,7 +160,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
     const columns = Object.values(getTableColumns(table)).map(column => {
       // Match the production prompt constraint when a controller omits it.
       const required = table === schedules && column.name === 'prompt' && column.notNull;
@@ -177,7 +178,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     VALUES ('home-bot','Local label','','🤖','violet','active',1,1,2),
       ('away-bot','Away copy','','🤖','violet','active',1,1,2),
       ('unclaimed-bot','Unclaimed copy','','🤖','violet','active',1,1,2),
-      ('disabled-bot','Disabled copy','','🤖','violet','active',1,1,2)`);
+      ('disabled-bot','Disabled copy','','🤖','violet','active',1,1,2);
+    INSERT INTO bot_profile_versions(id,bot_id,version,capabilities_json)
+    VALUES ('home-bot-v1','home-bot',1,'{"projectMode":true}')`);
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
   // The in-memory fixture has no database filename for the production all-database scan.
   // Project the same current-database rows explicitly for the Worktree live-reference guard.
@@ -209,6 +212,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
   const scheduleRuntime = createHostScheduler({
     readyWaitMs: 50,
+    teammateProjects: { readModelChain: async () => [], captureHome: cannotRun },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun }),
     profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
     quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: cannotRun },
@@ -239,7 +243,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const relay = await startClassicDeviceLinkRelay({
     dropFrame: (...args) => cutOutboxFrame(...args),
     notifyDisconnect: socket => socket === outboxDisconnectSocket,
-    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop'],
+    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
   });
@@ -613,7 +617,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   await waitFor(() => host.state().status === 'online');
   async function connect(id) {
     const client = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => `synthetic-${id}`,
-      getHello: () => ({ deviceName: id, platform: id === 'desktop' ? 'darwin' : id, appVersion: 'test', remoteControlEnabled: false }),
+      getHello: () => ({ deviceName: id, platform: id === 'desktop' || id === 'schedule-controller' ? 'darwin' : id, appVersion: 'test', remoteControlEnabled: false }),
       createWebSocket: (address, headers) => new WebSocket(address, { headers }),
     });
     client.start();
@@ -726,6 +730,20 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Regression from the cloud acceptance: script-only remote writes did not
   // get the empty prompt already supplied by the local Agent path.
   const { prompt: _prompt, ...scriptDraft } = toolDraft;
+  // The Desktop Agent already sends an empty string. A controller can omit the
+  // field on the wire and must still get a committed script definition (SQLite).
+  await t.test('Device Link can save a cloud script when the wire omits prompt', async () => {
+    const name = 'Raw remote script with omitted prompt';
+    const { result, ...receipt } = await scheduleCall(clients[0], 'create', {
+      ...scriptDraft, name, executionMode: 'script',
+      notify: { desktop: false, feishu: false },
+      scriptConfig: { command: 'node --version', capabilities: [] },
+    });
+    assert.equal(receipt.ok, true, JSON.stringify(receipt));
+    assert.deepEqual(sqlite.prepare('SELECT id, prompt FROM schedules WHERE name = ?').all(name),
+      [{ id: result.id, prompt: '' }]);
+    assert.equal((await scheduleCall(clients[0], 'delete', result.id)).ok, true);
+  });
   for (const mode of ['omitted', 'empty']) {
     await t.test(`Desktop Agent can save a cloud script with an ${mode} prompt`, async () => {
       const name = `Remote script prompt ${mode}`;
@@ -742,6 +760,64 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal((await scheduleCall(clients[2], 'delete', receipt.data.id)).ok, true);
     });
   }
+  // #14006 P2 (Device Link/SQLite integration): stored project mutations
+  // must publish the same ID through the live push channel, even after deletion.
+  await t.test('scopes saved project schedule changes to the owning buddy', async () => {
+    // An explicit sessions subscription changes legacy push routing for that
+    // controller, so use a separate link and leave the other clients' state intact.
+    const controller = await connect('schedule-controller');
+    t.after(() => controller.stop());
+    assert.equal((await controller.invoke('host', {
+      channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }],
+    })).ok, true);
+    const changes = [];
+    const unsubscribe = controller.onFrame(env => {
+      if (env.kind === 'push' && env.src === 'host' && env.payload.channel === 'maker:schedule:event' &&
+        env.payload.payload.type === 'changed') changes.push(env.payload.payload);
+    });
+    const workingDir = teammateWorkspaceDir(ownerScopedUserDataPath(), 'home-bot');
+    const loader = scheduleRuntime.companionAutomationLoader();
+    const scheduler = scheduleRuntime.mcp.getScheduler();
+    const now = scheduler.clock.now;
+    fs.mkdirSync(workingDir, { recursive: true });
+    const config = {
+      id: 'scoped-fixture', name: 'Buddy plan invalidation', prompt: 'fixture',
+      cronExpr: '0 9 * * *', timezone: 'UTC', intervalMs: 120_000, expireAt: now() + 60_000,
+    };
+    try {
+      await loader.upsertSchedule(workingDir, config);
+      const { result: plans } = await scheduleCall(controller, 'list');
+      const plan = plans.find(row => row.projectConfigId === config.id);
+      assert.ok(plan);
+      const observe = async (count, scoped = true) => {
+        const forPlan = () => changes.filter(event => event.scheduleId === plan.id);
+        await waitFor(() => forPlan().length >= count);
+        assert.deepEqual(forPlan().at(-1), {
+          type: 'changed', scheduleId: plan.id, ...(scoped ? { projectTeammateIds: ['home-bot'] } : {}),
+        });
+      };
+      await observe(1);
+      assert.equal((await scheduleCall(controller, 'pause', plan.id)).result.status, 'paused');
+      await observe(2);
+      assert.equal((await scheduleCall(controller, 'resume', plan.id)).result.status, 'active');
+      await observe(3);
+      scheduler.clock.now = () => config.expireAt;
+      try { await scheduler.tick(); }
+      finally { scheduler.clock.now = now; }
+      await observe(4);
+      assert.equal((await scheduleCall(controller, 'get', plan.id)).result.status, 'expired');
+      sqlite.prepare("INSERT INTO schedule_runs(id,schedule_id,status) VALUES (?,?, 'success')")
+        .run('old-project-run', plan.id);
+      assert.equal((await scheduleCall(controller, 'delete-run', 'old-project-run')).ok, true);
+      await observe(5, false);
+      await loader.removeSchedule(workingDir, config.id);
+      await observe(6);
+      assert.equal((await scheduleCall(controller, 'get', plan.id)).result, null);
+    } finally {
+      unsubscribe();
+      controller.stop();
+    }
+  });
   const modelChoice = { modelAgentKind: 'claude-code', modelAgentDeviceId: '',
     model: 'fixture-model', providerId: 'fixture-provider' };
   const selected = await desktopScheduler.invoke('host', 'update', [scheduleId, modelChoice]);

@@ -1261,6 +1261,29 @@ describe('switch home from any computer', () => {
       targets: [{ deviceId: 'tablet', name: 'Tablet', online: true, isSelf: false }] });
   });
 
+  // #14006 follow-up / unit: the confirmation needs the current home's answer.
+  // The existing outdated-target test does not distinguish one eligible cloud
+  // destination for a buddy with project plans from a buddy without any.
+  it('only advertises the notice to cloud receivers that can run this buddy’s project plans', async () => {
+    const cloud = 'cloud-device-000000000000000000000002';
+    const olderCloud = 'cloud-device-000000000000000000000003';
+    const t = setup({ home: 'desk', devices: [device(cloud), device(olderCloud), device('laptop')],
+      homeLink: { ...link(4), version: async id => id === olderCloud ? 3 : 4 } });
+    const hasProjectAutomations = vi.fn(async () => true);
+    t.host.hasProjectAutomations = hasProjectAutomations;
+    expect(await t.runtime.homeChoices('bot_mia')).toMatchObject({ targets: [
+      { deviceId: cloud, projectAutomationNotice: true },
+      { deviceId: olderCloud, outdated: true },
+      { deviceId: 'laptop' },
+    ] });
+    expect(hasProjectAutomations).toHaveBeenCalledWith('bot_mia');
+    expect(hasProjectAutomations).toHaveBeenCalledOnce();
+    hasProjectAutomations.mockResolvedValue(false);
+    expect((await t.runtime.homeChoices('bot_mia')).targets.every(target => !target.projectAutomationNotice)).toBe(true);
+    expect((await t.runtime.transferTargets('another-bot')).every(target => !target.projectAutomationNotice)).toBe(true);
+    expect(hasProjectAutomations).toHaveBeenCalledTimes(2);
+  });
+
   it('hands over from here when this computer is the home', async () => {
     const t = setup({ home: 'desk', devices: [device('laptop')] });
     expect(await t.runtime.homeChoices('bot_mia')).toEqual({ homeDeviceId: 'desk', homeName: '', mode: 'local', targets: [{ deviceId: 'laptop', name: 'laptop', online: true }] });

@@ -516,7 +516,8 @@ export interface ScheduleRunMoney {
 
 export interface CreateScheduleInput {
   name: string;
-  prompt: string;
+  /** Required for Agent execution. A script can omit it. */
+  prompt?: string;
   /** Release-compat tombstone（见 JobType 注释）。新建恒为 'prompt'，可省略。 */
   jobType?: JobType;
   /** Release-compat tombstone：老 issue-triage 的 JSON 配置；新代码不读不写。 */
@@ -630,7 +631,7 @@ export type SchedulerEvent =
    * 让 UI 能在 run 还在 running 状态时就拿到 sessionId，"Open session" 按钮即时可用。
    */
   | { type: 'session-bound'; scheduleId: string; runId: string; sessionId: string }
-  | { type: 'changed'; scheduleId: string }
+  | { type: 'changed'; scheduleId: string; projectTeammateIds?: string[] | null }
   /** in-flight 数量或并发闸门等待队列发生变化。 */
   | { type: 'runtime-state'; snapshot: SchedulerRuntimeSnapshot }
   /** 主进程在标记某个 schedule 下的已完成 run 为已读后广播，让 sidebar 未读 badge 重新拉数。 */

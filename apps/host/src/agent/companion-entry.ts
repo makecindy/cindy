@@ -222,12 +222,23 @@ export function createHostCompanionEntry(ports: {
       const summary = t(`${prefix}.skipped`).replace('{{count}}', String(reasons.length));
       notes.push([summary, ...[...new Set(reasons)].map(reason => t(automationIssueLabels[reason]))].join('\n'));
     }
-    const names = rows.slice(0, AUTOMATION_PREVIEW_LIMIT)
+    const preview = rows.slice(0, AUTOMATION_PREVIEW_LIMIT)
       .filter(row => !Object.hasOwn(issues, COMPANION_AUTOMATION_PREFIX + row.id))
-      .map(row => `• ${row.name.replace(/\s+/g, ' ').trim().slice(0, 120)} · ${t(`scheduler.presentation.status.${row.status}`)}`);
-    if (rows.length > AUTOMATION_PREVIEW_LIMIT) names.push(t(`${prefix}.more`));
-    notes.push(names.length ? names.join('\n') : t(`${prefix}.empty`));
-    return { id: 'project-automations', primitive: 'markdown', title: t(`${prefix}.title`), fallbackMarkdown: notes.join('\n\n') };
+      .map(row => ({
+        name: row.name.replace(/\s+/g, ' ').trim().slice(0, 120),
+        status: t(`scheduler.presentation.status.${row.status}`),
+      }));
+    const format = (nameFor: (name: string) => string) => {
+      const lines = preview.map(row => `• ${nameFor(row.name)} · ${row.status}`);
+      if (rows.length > AUTOMATION_PREVIEW_LIMIT) lines.push(t(`${prefix}.more`));
+      return [...notes, lines.length ? lines.join('\n') : t(`${prefix}.empty`)].join('\n\n');
+    };
+    return {
+      id: 'project-automations', primitive: 'markdown', title: t(`${prefix}.title`),
+      // CommonMark permits an escaped ASCII punctuation character to display literally.
+      fallbackMarkdown: format(name => name.replace(/[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/g, '\\$&')),
+      data: { plainText: format(name => name) },
+    };
   }
 
   async function verifyLocalHome(botId: string): Promise<HostCompanionHome | null> {
