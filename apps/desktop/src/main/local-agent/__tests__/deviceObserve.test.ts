@@ -4,22 +4,28 @@
  * Minimal failure: island absent during subscribe/first read, then starts while a device poll waits.
  * tier: integration (real loopback socket; adapter dependencies are injected module fakes).
  */
+import {
+  projectSessionActivity,
+  type SessionActivityTransition,
+} from '@cindy/maker-shared/session-activity';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 type FakeIsland = {
-  subscribeSessionActivity(listener: () => void): () => void;
-  emit(): void;
+  subscribeSessionActivity(listener: (transition?: SessionActivityTransition) => void): () => void;
+  emit(transition?: SessionActivityTransition): void;
 };
 
 const mocks = vi.hoisted(() => {
   let island: FakeIsland | undefined;
   let rows: unknown[] = [];
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(transition?: SessionActivityTransition) => void>();
   const readyListeners = new Set<(service: FakeIsland) => void>();
   const list = vi.fn(async () => rows);
+  const assertObservable = vi.fn(async (_id: string) => {});
+  const openWindow = vi.fn();
   const onReady = (listener: (service: FakeIsland) => void) => {
     if (island) {
       listener(island);
@@ -34,8 +40,8 @@ const mocks = vi.hoisted(() => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      emit() {
-        for (const listener of listeners) listener();
+      emit(transition) {
+        for (const listener of listeners) listener(transition);
       },
     };
     island = service;
@@ -60,6 +66,8 @@ const mocks = vi.hoisted(() => {
     listeners,
     readyListeners,
     list,
+    assertObservable,
+    openWindow,
     onReady,
     startIsland,
   };
@@ -70,10 +78,11 @@ vi.mock('../../agent-island/service.js', () => ({
   onAgentIslandServiceReady: (listener: (service: FakeIsland) => void) => mocks.onReady(listener),
 }));
 vi.mock('../../deepLink.js', () => ({
-  openMainWindowSession: vi.fn(),
+  openMainWindowSession: (...args: unknown[]) => mocks.openWindow(...args),
 }));
 vi.mock('../../maker-ipc/pluginObserveTasks.js', () => ({
   listDeviceObserveTasks: () => mocks.list(),
+  assertDeviceObservableTask: (id: string) => mocks.assertObservable(id),
 }));
 
 import { createLocalAgentServer, type LocalAgentServerDeps } from '../server.js';
@@ -99,6 +108,9 @@ afterEach(async () => {
   mocks.listeners.clear();
   mocks.readyListeners.clear();
   mocks.list.mockClear();
+  mocks.assertObservable.mockReset();
+  mocks.assertObservable.mockResolvedValue(undefined);
+  mocks.openWindow.mockClear();
 });
 
 async function fixture() {
@@ -212,5 +224,79 @@ describe('desktopDeviceObserve late island readiness', () => {
     unsubscribe();
 
     expect(mocks.readyListeners.size).toBe(0);
+  });
+
+  it('ignores in-turn streaming progress ticks and notifies only when projected status or turn start changes', () => {
+    const island = mocks.startIsland();
+    const observe = desktopDeviceObserve(() => {});
+    const onChange = vi.fn();
+    const unsubscribe = observe.subscribe(onChange);
+    cleanup.push(async () => unsubscribe());
+
+    const runningA = projectSessionActivity({
+      sessionId: 'task-1',
+      recordStatus: 'active',
+      source: 'live',
+      livePhase: 'running',
+      startedAtMs: 100,
+      lastActivityAtMs: 110,
+      currentActionSummary: 'Reading file A',
+      attention: false,
+    });
+    const runningB = projectSessionActivity({
+      sessionId: 'task-1',
+      recordStatus: 'active',
+      source: 'live',
+      livePhase: 'running',
+      startedAtMs: 100,
+      lastActivityAtMs: 160,
+      currentActionSummary: 'Reading file B',
+      attention: false,
+    });
+    island.emit({ sessionId: 'task-1', previous: runningA, current: runningB, changedAtMs: 160 });
+    expect(onChange).not.toHaveBeenCalled();
+
+    const awaiting = projectSessionActivity({
+      sessionId: 'task-1',
+      recordStatus: 'active',
+      source: 'live',
+      livePhase: 'needs-interaction',
+      startedAtMs: 100,
+      lastActivityAtMs: 200,
+      currentActionSummary: 'Waiting for approval',
+      attention: true,
+    });
+    island.emit({ sessionId: 'task-1', previous: runningB, current: awaiting, changedAtMs: 200 });
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-checks task visibility right before opening a window during device/session/focus', async () => {
+    mocks.rows = [
+      {
+        id: 'task-1',
+        title: 'Visible at snapshot time',
+        agentKind: 'codex',
+        status: 'running',
+        lastActivityAt: 30,
+        startedAt: 20,
+      },
+    ];
+    const f = await fixture();
+    await f.rpc('device/activity', {}, f.secret);
+
+    mocks.assertObservable.mockRejectedValueOnce(new Error('TARGET_UNAVAILABLE'));
+    const hidden = await f.rpc('device/session/focus', { sessionId: 'task-1' }, f.secret);
+    expect(hidden.status).toBe(400);
+    expect(hidden.body.error?.code).toBe('TARGET_UNAVAILABLE');
+    expect(mocks.openWindow).not.toHaveBeenCalled();
+
+    const ok = await f.rpc(
+      'device/session/focus',
+      { sessionId: 'task-1', focus: false },
+      f.secret,
+    );
+    expect(ok.status).toBe(200);
+    expect(mocks.assertObservable).toHaveBeenCalledWith('task-1');
+    expect(mocks.openWindow).toHaveBeenCalledWith('task-1', { focus: false });
   });
 });

@@ -1,7 +1,25 @@
+import {
+  resolveSessionRightStatus,
+  type SessionActivityTransition,
+} from '@cindy/maker-shared/session-activity';
 import { getAgentIslandService, onAgentIslandServiceReady } from '../agent-island/service.js';
 import { openMainWindowSession } from '../deepLink.js';
-import { listDeviceObserveTasks } from '../maker-ipc/pluginObserveTasks.js';
-import type { LocalAgentDeviceObserve } from './server.js';
+import {
+  assertDeviceObservableTask,
+  listDeviceObserveTasks,
+} from '../maker-ipc/pluginObserveTasks.js';
+import { LocalAgentError, type LocalAgentDeviceObserve } from './server.js';
+
+/** Ignore in-turn streaming progress ticks that cannot alter a device's task projection. */
+function hasDeviceProjectionChange(transition?: SessionActivityTransition): boolean {
+  if (!transition?.previous || !transition.current) return true;
+  const { previous, current } = transition;
+  return (
+    resolveSessionRightStatus(previous) !== resolveSessionRightStatus(current) ||
+    previous.startedAtMs !== current.startedAtMs ||
+    previous.recordStatus !== current.recordStatus
+  );
+}
 
 /** Task observation for external devices; the island may start after this host, so attach lazily. */
 export function desktopDeviceObserve(assertCurrent: () => void): LocalAgentDeviceObserve {
@@ -11,18 +29,21 @@ export function desktopDeviceObserve(assertCurrent: () => void): LocalAgentDevic
   const notifyListeners = () => {
     for (const listener of listeners) listener();
   };
+  const onActivityTransition = (transition?: SessionActivityTransition) => {
+    if (hasDeviceProjectionChange(transition)) notifyListeners();
+  };
   const attach = () => {
     if (detach || !listeners.size) return;
     const service = getAgentIslandService();
     if (service) {
-      detach = service.subscribeSessionActivity(notifyListeners);
+      detach = service.subscribeSessionActivity(onActivityTransition);
       return;
     }
     if (cancelReady) return;
     cancelReady = onAgentIslandServiceReady((readyService) => {
       cancelReady = undefined;
       if (!listeners.size) return;
-      detach = readyService.subscribeSessionActivity(notifyListeners);
+      detach = readyService.subscribeSessionActivity(onActivityTransition);
       notifyListeners();
     });
   };
@@ -46,7 +67,16 @@ export function desktopDeviceObserve(assertCurrent: () => void): LocalAgentDevic
         cancelReady = undefined;
       };
     },
-    focus(sessionId, focus) {
+    async focus(sessionId, focus) {
+      assertCurrent();
+      try {
+        await assertDeviceObservableTask(sessionId);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'TARGET_UNAVAILABLE') {
+          throw new LocalAgentError('TARGET_UNAVAILABLE', '该任务不存在或不可查看。');
+        }
+        throw error;
+      }
       assertCurrent();
       openMainWindowSession(sessionId, { focus });
     },

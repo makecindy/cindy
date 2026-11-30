@@ -3,7 +3,11 @@ import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activi
 import type { WorktreeProvisioningSnapshot } from '../../shared/worktreeProvisioning.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { readPersistedSessionActivityFacts, type PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
-import { readLatestSessionTerminal } from '../localDb/sessionTerminal.js';
+import {
+  readLatestSessionTerminal,
+  readLatestSessionTerminals,
+  type SessionTerminalHint,
+} from '../localDb/sessionTerminal.js';
 import { createSessionActivityReader } from './sessionActivityReader.js';
 
 export type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
@@ -43,10 +47,32 @@ export function createCanonicalSessionActivityBatchReader(
   const live = new Map(
     (getAgentIslandService()?.getSessionActivitySnapshots() ?? []).map((item) => [item.sessionId, item]),
   );
+  let terminalsPromise: Promise<ReadonlyMap<string, SessionTerminalHint>> | undefined;
+  const getBatchTerminals = () => {
+    if (!terminalsPromise) {
+      const coldSessionIds: string[] = [];
+      for (const [id, row] of persisted) {
+        if (live.has(id)) continue;
+        if (
+          provisioningSnapshotLookup?.(id) &&
+          row.status !== 'deleted' &&
+          row.status !== 'archived'
+        ) {
+          continue;
+        }
+        coldSessionIds.push(id);
+      }
+      terminalsPromise = readLatestSessionTerminals(coldSessionIds);
+    }
+    return terminalsPromise;
+  };
   return createSessionActivityReader({
     getLiveSnapshot: (sessionId) => live.get(sessionId) ?? null,
     getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
     getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
-    getLatestTerminal: readLatestSessionTerminal,
+    getLatestTerminal: async (sessionId, clearedAt) => {
+      if (!persisted.has(sessionId)) return readLatestSessionTerminal(sessionId, clearedAt);
+      return (await getBatchTerminals()).get(sessionId);
+    },
   });
 }

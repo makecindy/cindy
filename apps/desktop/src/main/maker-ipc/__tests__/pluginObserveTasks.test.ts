@@ -23,7 +23,12 @@ vi.mock('../sessionActivityProjection.js', () => ({
   },
 }));
 
-import { assertPluginObservableTask, listDeviceObserveTasks, listPluginObserveTasks } from '../pluginObserveTasks.js';
+import {
+  assertDeviceObservableTask,
+  assertPluginObservableTask,
+  listDeviceObserveTasks,
+  listPluginObserveTasks,
+} from '../pluginObserveTasks.js';
 
 let db: Database.Database;
 let client: DbClient;
@@ -175,4 +180,21 @@ it('filters before the SQL cap, breaks ties by id, and prefers activity over fal
 
   const recents = Array.from({ length: 99 }, (_, i) => `recent-${String(98 - i).padStart(2, '0')}`);
   expect(ids).toEqual([...recents, 'edge-a']);
+});
+
+// makecindy/cindy#11188: focus re-checks visibility by primary key immediately before opening so a task
+// archived or hidden during an activity batch read cannot still be opened. Gap: listDeviceObserveTasks
+// above covers initial snapshot selection only. Minimal failing input: active row flipped to hidden. tier: unit.
+it('re-checks single-task device visibility right before focus', async () => {
+  insert('project', '/repo', 10);
+  insert('dialogue', '/im', 20, "workspace_kind = 'dialogue', source = 'feishu'");
+  insert('hidden', '/repo', 30, 'hidden_at = 1');
+  insert('archived', '/repo', 40, "status = 'archived'");
+  insert('worker', '/repo', 50, "orca_role = 'worker'");
+
+  await expect(assertDeviceObservableTask('project')).resolves.toBeUndefined();
+  await expect(assertDeviceObservableTask('dialogue')).resolves.toBeUndefined();
+  for (const id of ['hidden', 'archived', 'worker', 'missing']) {
+    await expect(assertDeviceObservableTask(id)).rejects.toThrow('TARGET_UNAVAILABLE');
+  }
 });

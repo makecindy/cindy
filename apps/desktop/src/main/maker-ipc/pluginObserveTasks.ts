@@ -205,3 +205,17 @@ export async function listDeviceObserveTasks(): Promise<DeviceObserveTask[]> {
     };
   });
 }
+
+/** Re-checks right before opening that a task is still a visible local sidebar task. */
+export async function assertDeviceObservableTask(taskId: string): Promise<void> {
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot) throw new Error('HOST_NOT_READY');
+  const [row] = await snapshot.client.drizzle
+    .select({ id: sessions.id })
+    .from(sessions)
+    .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+    .where(and(eq(sessions.id, taskId), deviceTask))
+    .limit(1);
+  if (!row) throw new Error('TARGET_UNAVAILABLE');
+  if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+}
