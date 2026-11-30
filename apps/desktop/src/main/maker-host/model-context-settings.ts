@@ -37,6 +37,14 @@ export async function readStoredSessionContextWindowBudget(sessionId: string): P
   return desktopContextBudget.readStoredSessionContextWindowBudget(sessionId);
 }
 
+/**
+ * 运行时对账用的「当下生效的已保存预算」：任务级值优先，为空时才回落到伙伴级默认。
+ * 口径与短路规则见 sessionContextBudgetCore.ts（任务级有值时不查伙伴库）。
+ */
+export async function readEffectiveStoredContextWindowBudget(sessionId: string): Promise<number | null> {
+  return desktopContextBudget.readEffectiveStoredContextWindowBudget(sessionId);
+}
+
 /** 把本任务的工作上下文预算写进会话创建参数；每条启动入口都必须经过这里。口径见 sessionContextBudgetCore.ts。 */
 export async function applySessionContextWindowBudgetToCreateOpts(
   sessionId: string,

@@ -1,5 +1,26 @@
 import { normalizeBotToolCapabilities, reconcileBotCapabilityList } from '../../../shared/botCapabilitySelection.js';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
+
+/** 伙伴级默认预算（`capabilities.contextWindowBudget`）按落库口径归一后的值。 */
+function readBudget(capabilities: Record<string, unknown>): number | null {
+  return normalizeContextWindowBudget(capabilities.contextWindowBudget);
+}
+
+/**
+ * 这次保存是否真的改了伙伴级默认预算；改了才需要通知该伙伴的活任务。
+ *
+ * 按归一后的值比较（legal 值原样保留、非法值当未设置）：改其他能力、或写回同一个档位都
+ * 不该关掉活实例。返回值直接作为运行时应用的 `{ previous, next }`。
+ */
+export function botContextWindowBudgetChanged(input: {
+  previousCapabilities: Record<string, unknown>;
+  nextCapabilities: Record<string, unknown>;
+}): { previous: number | null; next: number | null } | null {
+  const previous = readBudget(input.previousCapabilities);
+  const next = readBudget(input.nextCapabilities);
+  return previous === next ? null : { previous, next };
+}
 
 export function botProfileContentChanged(input: {
   previousCapabilities: Record<string, unknown>;

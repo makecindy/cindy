@@ -106,3 +106,27 @@ describe('buddy context window budget precedence', () => {
     expect(warnings).toHaveBeenCalledWith('bot context window budget read failed', expect.objectContaining({ sessionId: 'session-1' }));
   });
 });
+
+describe('buddy budget in the runtime reconcile read', () => {
+  // 生产入口：对账（sessionContextWindowBudgetReconcile.ts）读「当下生效的已保存预算」。
+  // 它以前只读任务级值，伙伴级预算改了永远读不到 → 活任务只能等重建才换窗口。
+  // 最小失败输入：任务没有自定义档位、伙伴 preset 500K → 旧实现返回 null（不生效）。
+  it('falls back to the buddy default when the task has no saved budget', async () => {
+    const { budget } = createBudget({ session: null, bot: 500_000 });
+    await expect(budget.readEffectiveStoredContextWindowBudget('session-1')).resolves.toBe(500_000);
+  });
+
+  // 性能契约：发送边界每次都会调这条读取，任务级有值时不得再查伙伴库。
+  it('keeps the saved task budget and never queries the buddy profile', async () => {
+    const { budget, readBot } = createBudget({ session: 250_000, bot: 800_000 });
+    await expect(budget.readEffectiveStoredContextWindowBudget('session-1')).resolves.toBe(250_000);
+    expect(readBot).not.toHaveBeenCalled();
+  });
+
+  it('reports no effective budget when neither is set or the buddy port is absent', async () => {
+    await expect(createBudget({ session: null, bot: null }).budget
+      .readEffectiveStoredContextWindowBudget('session-1')).resolves.toBeNull();
+    await expect(createBudget({ session: null, bot: 500_000, withoutBotPort: true }).budget
+      .readEffectiveStoredContextWindowBudget('session-1')).resolves.toBeNull();
+  });
+});

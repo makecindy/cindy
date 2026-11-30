@@ -81,6 +81,19 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
   }
 
   /**
+   * 对账用的「当下生效的已保存预算」：任务级值优先，为空时才回落到伙伴级默认。
+   *
+   * 与 applySessionContextWindowBudgetToCreateOpts 同一优先级口径，但**保留短路**：任务级
+   * 有值就不再查伙伴库（发送边界每次都会调用这里，热路径上多一次点查没有收益）。
+   * 只给运行时对账用；会话创建/切模/回放仍按各自语义直接读任务级值。
+   */
+  async function readEffectiveStoredContextWindowBudget(sessionId: string): Promise<number | null> {
+    const sessionBudget = await readStoredSessionContextWindowBudget(sessionId);
+    if (sessionBudget !== null) return sessionBudget;
+    return readStoredBotContextWindowBudget(sessionId);
+  }
+
+  /**
    * 把「本任务的工作上下文预算」写进会话创建参数（`opts.contextWindowBudget`）。
    *
    * 口径唯一：**显式带值（远程 / IM / 定时任务）> 任务级已保存档位 > 伙伴级默认 > 模型级上限
@@ -203,6 +216,7 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     return before !== after;
   }
 
-  return { readStoredSessionContextWindowBudget, applySessionContextWindowBudgetToCreateOpts, resolveConfiguredContextWindow,
+  return { readStoredSessionContextWindowBudget, readEffectiveStoredContextWindowBudget,
+    applySessionContextWindowBudgetToCreateOpts, resolveConfiguredContextWindow,
     contextWindowBudgetChangesEffectiveWindow };
 }
