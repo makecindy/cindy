@@ -81,6 +81,7 @@ const api = vi.hoisted(() => ({
   current: () => h.current,
   client: { actors: async () => h.actors, cindyCompanionIds: async () => ['cindy-default'] },
 }));
+const defaultActors = [...h.actors];
 
 const native = vi.hoisted(() => ({
   enabled: true,
@@ -127,7 +128,7 @@ vi.mock('expo-router', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string) => key }),
 }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
+vi.mock('@/carplay/native', () => ({ native }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'unique-car-scope' }));
 vi.mock('expo-audio', () => ({
   getRecordingPermissionsAsync: vi.fn(async () => ({ granted: h.micGranted })),
@@ -235,6 +236,7 @@ beforeEach(() => {
   h.micGranted = true;
   h.audioSupported = true;
   h.saved = null;
+  h.actors = [...defaultActors];
   h.appState = 'active';
   h.appStateListeners.clear();
   h.events.clear();
@@ -243,6 +245,8 @@ beforeEach(() => {
   h.holdReleases = [];
   h.audioCallbacks = null;
   h.auth = { isAuthenticated: true, user: { id: 'owner' }, accountGeneration: 1 };
+  api.client.actors = async () => h.actors;
+  api.client.cindyCompanionIds = async () => ['cindy-default'];
   h.startVoiceCallAudio.mockImplementation(async (options) => {
     if (options.canStart && !options.canStart()) throw new Error('call_ended');
     h.audioCallbacks = {
@@ -299,6 +303,61 @@ async function mountBoth() {
 }
 
 describe('CarPlay root companion bridge on shared mobile voice call', () => {
+  it('keeps a phone call started during companion lookup when CarPlay start or cancel arrives', async () => {
+    await mountBoth();
+    let finishLookup!: (actors: typeof h.actors) => void;
+    api.client.actors = () => new Promise((resolve) => { finishLookup = resolve; });
+    await emitCommand('start');
+    await act(async () => {
+      mobileVoiceCallStore.startCall({
+        deviceId: 'pc', deviceName: 'Mac', botId: 'cindy-default', botName: 'Cindy',
+        sessionId: 'phone-session',
+      });
+      await Promise.resolve();
+      finishLookup(h.actors);
+      await Promise.resolve();
+    });
+    expect(mobileVoiceCallStore.getState().target?.sessionId).toBe('phone-session');
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:bots:get')).toHaveLength(1);
+    await emitCommand('cancel');
+    expect(mobileVoiceCallStore.getState().target?.sessionId).toBe('phone-session');
+    expect(h.audioHandle.stop).not.toHaveBeenCalled();
+  });
+
+  it('releases a pending roster lookup immediately on disconnect', async () => {
+    let finishActors!: (actors: typeof h.actors) => void;
+    api.client.actors = () => new Promise((resolve) => { finishActors = resolve; });
+    await mountBoth();
+    expect(h.holdReleases).toHaveLength(1);
+    await emitConnection(false, false);
+    expect(h.holdReleases[0]).toHaveBeenCalledOnce();
+    expect(h.endWork).toHaveBeenCalledOnce();
+    finishActors(h.actors);
+    await act(async () => { await Promise.resolve(); });
+    expect(h.holdReleases[0]).toHaveBeenCalledOnce();
+  });
+
+  it('identifies a renamed bucket-only Cindy from the owning computer', async () => {
+    h.actors = [{ ...h.actors[0], externalId: 'renamed-cindy' }];
+    api.client.cindyCompanionIds = async () => [];
+    h.invoke.mockImplementation(async (_deviceId, channel) => channel === 'local-db:bots:get'
+      ? { status: 'active', templateId: 'cindy', canonicalSessionId: 'sess-cindy' }
+      : { ok: true });
+    await mountBoth();
+    expect(native.configure).toHaveBeenLastCalledWith(
+      h.scope, expect.any(Array), 'cindy', 'ready',
+    );
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:bots:get')).toHaveLength(1);
+    h.actors = [
+      { ...h.actors[0], externalId: 'renamed-cindy' },
+      { ...h.actors[0], id: 'other', externalId: 'another' },
+    ];
+    await emitCommand('refresh');
+    expect(native.configure).toHaveBeenLastCalledWith(
+      h.scope, expect.any(Array), 'cindy', 'ready',
+    );
+  });
+
   it('opens once via device-link:voice:call, streams audio, handles barge-in, and hangs up cleanly', async () => {
     await mountBoth();
     await emitCommand('start');

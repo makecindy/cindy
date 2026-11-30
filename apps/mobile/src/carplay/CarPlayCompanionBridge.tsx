@@ -22,6 +22,7 @@ type CarPlayVoiceState = 'ready' | 'listening' | 'processing' | 'speaking' | 'un
 type RemoteBotProfile = {
   status?: string;
   canonicalSessionId?: string;
+  templateId?: string;
 } | null;
 
 function isLiveCallPhase(phase: MobileVoiceCallPhase): boolean {
@@ -121,11 +122,13 @@ export function CarPlayCompanionBridge() {
     let rosterGeneration = 0;
     let actors: ChatActor[] = [];
     let selected: ChatActor | null = null;
+    let cindyIds: string[] = [];
     let saved: string | null = null;
     let reason = api.enabled ? 'connecting' : 'signIn';
     let resolving = false;
     let ownsActiveCall = false;
     let releaseResolveConnection: (() => void) | undefined;
+    let releaseRoster: (() => void) | undefined;
     let endWork: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -170,15 +173,14 @@ export function CarPlayCompanionBridge() {
       releaseResolveConnection = undefined;
     };
 
-    const abort = (endPhoneCall = false) => {
+    const abort = () => {
       ++generation;
+      ++rosterGeneration;
       resolving = false;
       releaseStartup();
+      releaseRoster?.();
       const call = mobileVoiceCallStore.getState();
-      const shouldEnd =
-        ownsActiveCall ||
-        call.target?.origin === 'carplay' ||
-        (endPhoneCall && Boolean(call.target && isLiveCallPhase(call.snapshot.phase)));
+      const shouldEnd = ownsActiveCall && call.target?.origin === 'carplay';
       ownsActiveCall = false;
       if (shouldEnd) {
         mobileVoiceCallStore.endCall();
@@ -226,7 +228,7 @@ export function CarPlayCompanionBridge() {
     const start = async () => {
       if (!current() || !selected || reason !== 'ready' || resolving) return;
       const existing = mobileVoiceCallStore.getState();
-      if (existing.target && isLiveCallPhase(existing.snapshot.phase)) return;
+      if (existing.target) return;
       if (!isMobileVoiceCallAudioSupported()) {
         unavailable('voiceFailed');
         return;
@@ -251,7 +253,7 @@ export function CarPlayCompanionBridge() {
         endWork = grant.end;
         timer = setTimeout(() => {
           if (valid()) {
-            abort(false);
+            abort();
             unavailable('connectionFailed');
           }
         }, grant.budgetMs);
@@ -280,6 +282,13 @@ export function CarPlayCompanionBridge() {
         if (!profile || profile.status !== 'active' || !profile.canonicalSessionId) {
           throw new Error('CARPLAY_INVALID_COMPANION');
         }
+        const currentCall = mobileVoiceCallStore.getState();
+        if (currentCall.target) {
+          resolving = false;
+          releaseStartup();
+          unavailable('busy');
+          return;
+        }
 
         // Release the bridge's lookup hold right as MobileVoiceCallHost takes over
         // the call-lifetime background hold.
@@ -303,7 +312,7 @@ export function CarPlayCompanionBridge() {
         publishStateOnly();
       } catch (error) {
         if (!valid()) return;
-        abort(false);
+            abort();
         unavailable(classifyResolveError(error));
       }
     };
@@ -314,39 +323,63 @@ export function CarPlayCompanionBridge() {
         return;
       }
       const run = ++rosterGeneration;
+      releaseRoster?.();
       unavailable('connecting');
       const valid = () => current() && run === rosterGeneration;
       const releaseConnection = latest.current.holdBackgroundConnection?.();
-      const grant = await beginBackgroundWork(20_000);
+      let endGrant: (() => void) | undefined;
+      let expiry: ReturnType<typeof setTimeout> | undefined;
       let finished = false;
       const release = () => {
         if (!finished) {
           finished = true;
+          if (expiry) clearTimeout(expiry);
           releaseConnection?.();
-          grant.end();
+          endGrant?.();
+          if (releaseRoster === release) releaseRoster = undefined;
         }
       };
-      if (!valid()) {
-        release();
-        return;
-      }
-      const expiry = setTimeout(() => {
-        if (valid()) {
-          ++rosterGeneration;
-          unavailable('connectionFailed');
-        }
-        release();
-      }, grant.budgetMs);
+      releaseRoster = release;
       try {
+        const grant = await beginBackgroundWork(20_000);
+        if (finished || !valid()) {
+          grant.end();
+          return;
+        }
+        endGrant = grant.end;
+        expiry = setTimeout(() => {
+          if (valid()) {
+            ++rosterGeneration;
+            unavailable('connectionFailed');
+          }
+          release();
+        }, grant.budgetMs);
         saved = await AsyncStorage.getItem(key);
         if (!valid()) return;
         const next = (await api.client.actors()).filter(
           (actor) => actor.kind === 'bot' && actor.externalId,
         );
         if (!valid()) return;
-        const cindyIds = next.some((actor) => actor.id === saved)
-          ? []
-          : await api.client.cindyCompanionIds(next, [], valid);
+        if (!next.some((actor) => actor.id === saved)) {
+          cindyIds = await api.client.cindyCompanionIds(next, cindyIds, valid);
+          if (valid() && cindyIds.length === 0) {
+            // Bucket-only cloud profiles hide the preset. Ask the owning computer
+            // for metadata only when the cloud cannot identify a default Cindy.
+            for (const actor of next) {
+              if (!valid() || !actor.homeDeviceId) break;
+              try {
+                const profile = await latest.current.invoke<RemoteBotProfile>(
+                  actor.homeDeviceId, 'local-db:bots:get', [actor.externalId],
+                  { preSend: () => { if (!valid()) throw new Error('CARPLAY_CANCELLED'); }, background: true, noResultCache: true },
+                );
+                if (profile?.status === 'active' && profile.templateId === 'cindy') {
+                  cindyIds = [actor.externalId];
+                  break;
+                }
+              } catch { /* An offline companion cannot identify the default. */ }
+            }
+          }
+        }
         if (!valid()) return;
         actors = next;
         selected = selectCarPlayCompanion(actors, saved, cindyIds);
@@ -354,7 +387,6 @@ export function CarPlayCompanionBridge() {
       } catch {
         if (valid()) reason = 'connectionFailed';
       } finally {
-        clearTimeout(expiry);
         release();
         if (valid()) publish();
       }
@@ -363,7 +395,7 @@ export function CarPlayCompanionBridge() {
     const commands = car.addListener('command', (event) => {
       if (event.scope !== scope || !current()) return;
       if (event.action === 'refresh') {
-        abort(true);
+        abort();
         void refresh();
         return;
       }
@@ -371,7 +403,7 @@ export function CarPlayCompanionBridge() {
         const actor = actors.find((item) => item.id === event.action.slice(7));
         if (!actor) return;
         ++rosterGeneration;
-        abort(true);
+        abort();
         selected = actor;
         saved = actor.id;
         reason = 'ready';
@@ -386,7 +418,7 @@ export function CarPlayCompanionBridge() {
       }
       if (event.action === 'start') void start();
       if (event.action === 'cancel') {
-        abort(true);
+        abort();
         publish();
       }
     });
@@ -397,7 +429,7 @@ export function CarPlayCompanionBridge() {
       active = connection.connected && connection.active;
       if (!active) {
         ++rosterGeneration;
-        abort(false);
+        abort();
         publish();
       } else if (!wasActive) {
         void refresh();
@@ -425,7 +457,7 @@ export function CarPlayCompanionBridge() {
       active = false;
       ++rosterGeneration;
       unsubscribeCall();
-      abort(false);
+      abort();
       commands.remove();
       connection.remove();
       void car.detach(scope).catch(() => undefined);
