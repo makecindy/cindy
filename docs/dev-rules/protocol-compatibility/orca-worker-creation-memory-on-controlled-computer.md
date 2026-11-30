@@ -33,6 +33,16 @@
 被控端的默认权限本来就跟随最近一次带明确权限的创建（`workerPermissionModeForCreate`，远程创建
 同样生效），`choice` 写入的权限与它同值，不新增权限面。
 
+`maker:worker-permission-preference` 供本机、桌面远控和手机的 Worker 权限菜单读取和清除显式覆盖。
+不带参数返回 `{ defaultMode, override }`，其中 `override: null` 表示跟随默认（当前是 Full access）。
+菜单恢复时复用 Full access 确认，然后发送 `{ kind: 'reset', confirmedFullAccess: true }`。
+被控端复核同账号授权、连接与账号边界，只清当前账号的权限覆盖。共享任务和分享访客不准入。
+Desktop 保留其他账号的旧偏好，更新本机 renderer 的偏好与 main 镜像；Host 串行清除账号的偏好文件，
+同步更新运行时。跟随默认时，创建继续走原有通道，省略权限字段，角色与模型记忆仍沿原通道保存。
+
+新版控制端在表单打开时读一次，旧执行端返回 `CHANNEL_NOT_ALLOWED` 时沿用原菜单。旧控制端继续传已有参数。
+写入无自动重试。复用 invoke/reply，无新增帧或中转字段，已部署自建中转按既有规则透传。
+
 控制端的三种情况（手机 `useOrcaWorkerForm` 与 Desktop `CreateWorkerPopover` 同口径）：
 
 | 被控端 | 控制端的做法 |

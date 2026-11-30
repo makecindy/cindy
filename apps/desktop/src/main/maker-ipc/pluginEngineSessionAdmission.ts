@@ -15,6 +15,7 @@ import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-
 import type { PluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../localDb/sessionOpening.js';
 import { SessionModelUnavailableError } from './sessionExecutionSelection.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineModelDisabled,
@@ -55,13 +56,16 @@ export function admitPluginEngineSession(
     disabledModels?: readonly string[];
     modelEfforts?: PluginEngineView['modelEfforts'];
   },
+  isRemoteDisabled?: (deviceId: string, providerId: string) => boolean,
 ): SessionOpenBody {
   const key = pluginEngineKeyFromProviderId(body.providerId);
   if (!key) throw new Error('插件引擎任务缺少引擎标识。请在新建任务时重新选择插件引擎。');
   if (body.remoteHostId) {
     throw new Error('插件引擎不能在 SSH 工作区里运行。请在新建任务时选择本机或你的另一台电脑。');
   }
-  if (typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim()) return admitPluginEngineSessionElsewhere(body);
+  if (typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim()) {
+    return admitPluginEngineSessionElsewhere(body, isRemoteDisabled);
+  }
   // A provider taken out of an engine (`<engine>~<suffix>`) runs that engine with its own settings
   // (turning off, model switches); its own accounts are checked when the runtime starts
   // (plugin-engine-accounts).
@@ -97,9 +101,20 @@ export function isDisallowedPluginEngineDeviceId(deviceId: string | null | undef
   return Boolean(deviceId && (isSharedTaskPeer(deviceId) || parseProviderSharePeer(deviceId)));
 }
 
-function admitPluginEngineSessionElsewhere(body: SessionOpenBody): SessionOpenBody {
+function admitPluginEngineSessionElsewhere(
+  body: SessionOpenBody,
+  isRemoteDisabled?: (deviceId: string, providerId: string) => boolean,
+): SessionOpenBody {
   if (typeof body.agentDeviceId === 'string' && isDisallowedPluginEngineDeviceId(body.agentDeviceId)) {
     throw new Error('无效的插件引擎运行位置。请重新选择插件引擎。');
+  }
+  if (
+    typeof body.agentDeviceId === 'string'
+    && typeof body.providerId === 'string'
+    && !isProviderShareAgentDeviceId(body.agentDeviceId)
+    && isRemoteDisabled?.(body.agentDeviceId, body.providerId)
+  ) {
+    throw new SessionModelUnavailableError(pluginEngineSuspendedMessage('该插件引擎'));
   }
   const model = typeof body.model === 'string' && body.model.trim() ? body.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   return { ...body, model, effort: isPluginEngineEffort(body.effort) ? body.effort : '', fastMode: false };
@@ -113,6 +128,19 @@ export interface PluginEngineSwitchTarget {
   permissionMode: PluginEnginePermissionModeId;
   /** The engine's name, for the handoff and the switch divider. */
   engineName: string;
+}
+
+/** Dispatch must honor an explicit model from the destination's advertised catalog. */
+export function admitDispatchedPluginEngineTarget(
+  target: { providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null },
+  engines: readonly PluginEngineView[],
+): PluginEngineSwitchTarget {
+  const model = target.model?.trim() || PLUGIN_ENGINE_DEFAULT_MODEL;
+  const engine = engines.find(item => item.key === pluginEngineKeyFromProviderId(target.providerId));
+  if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !engine?.models.some(item => item.id === model)) {
+    throw new Error('The selected plugin engine does not offer this model');
+  }
+  return admitPluginEngineSwitchTarget({ ...target, model, providerId: target.providerId }, engines);
 }
 
 /**

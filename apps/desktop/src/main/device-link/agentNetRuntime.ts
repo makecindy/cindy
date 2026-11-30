@@ -13,6 +13,7 @@ import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { activeSelfHostedRelay, isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
+import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
@@ -158,7 +159,7 @@ export function agentNetNetworkChanged(): void {
   for (const socket of scopedSockets) socket.networkChanged?.();
 }
 /** 发往这个对端的会话请求超时、它此刻走中转：让承载它的连接判断中转 UDP 是否只通登记（relayUdp.ts noteStall）。 */
-export function agentNetRelayStalled(peer: string): void { sessionSocket(peer)?.relayStalled?.(); }
+export function agentNetRelayStalled(peer: string): void { sessionSocket(peer)?.relayStalled?.(peer); }
 /** 本机在官方 Device Link 里删掉了这台设备：Agent-Net 上马上不认它。 */
 export function agentNetNoteDeviceRemoved(deviceId: string): void { currentMembership()?.noteRemoved(deviceId); }
 /** 官方 Agent-Net 上认不认这台设备：Device Link 里删掉了、还没重新登录的不认（packages/agent-net/src/membership.ts）；自建中转上都认。 */
@@ -244,8 +245,17 @@ export function agentNetPeerRoute(peer: string): { path: 'direct' | 'relay' | nu
  * 第一次建链之前先连上对方电脑，让会话赶在第一条消息之前建好（PortableSocket.connectSession）：受邀者第一次用分享，
  * 或同账号的电脑此刻在线、连接还没建。
  */
-export function connectAgentNetSessionPeer(peer: string): Promise<boolean> {
-  return sessionSocket(peer)?.connectSession?.(peer) ?? Promise.resolve(false);
+export async function connectAgentNetSessionPeer(peer: string): Promise<boolean> {
+  const socket = sessionSocket(peer);
+  if (!socket?.connectSession) return false;
+  if (isScopedPeer(peer) && !socket.scopedPeerTarget(peer)) {
+    const deadline = performance.now() + 1500;
+    while (performance.now() < deadline && sessionSocket(peer) === socket && !socket.scopedPeerTarget(peer)) {
+      await new Promise<void>((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
+    }
+    if (sessionSocket(peer) !== socket) return false;
+  }
+  return socket.connectSession(peer);
 }
 /**
  * 这个对端在本机 Agent-Net 上的状态（AgentNetSessionLinksOptions.agentNetPeer）。同步，用 worker 最近一次报的状态；
@@ -477,6 +487,15 @@ export function setAgentNetPeerPathPreference(deviceId: string, preference: Path
   pathChanged();
 }
 export function currentAgentNetScopedTarget(peer: string) { return current?.scopedPeerTarget(peer) ?? null; }
+/** Certified same-account peer currently online on Agent-Net, suitable for signing an executor grant. */
+export function currentAgentNetExecutorCertificate(deviceId: string): DeviceCertificate | null {
+  if (!current || !isAgentNetActive() || !current.supports(deviceId)) return null;
+  const certificate = current.certificateFor(deviceId), api = currentAgentNetClient();
+  return certificate && api && !api.delegation && certificate.deviceId === deviceId
+    && certificate.deviceId !== api.identity.deviceId && certificate.networkId === api.certificate.networkId
+    && certificate.subject === api.certificate.subject && verifyCertificate(api.rootPublicKey, certificate)
+    ? certificate : null;
+}
 export function agentNetMediaTarget(peer: string) {
   if (!current?.knowsPeer(peer)) return null;
   const api = currentAgentNetClient(), certificate = current.certificateFor(peer);
@@ -696,6 +715,8 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     throw Object.assign(new Error('AGENT_NET_DEVICE_NOT_LISTED'), { code: 'DEVICE_REVOKED' });
   }
   const allowPeerStun = !relay && peerOfficialBase !== null && primaryMode !== 'self-hosted';
+  // Self-hosted relay policy ("只用我的中继"): keep traffic off third-party STUN/TURN entirely.
+  const allowWebRtcOverlay = !relay && primaryMode !== 'self-hosted';
   const initialPeerStun = allowPeerStun ? getCachedPeerOfficialStunServer(peerOfficialBase) : null;
   const stunServers = mergeStunServers(primaryStun, initialPeerStun);
   const bindPort = parseAgentNetUdpPort(process.env[AGENT_NET_UDP_PORT_ENV], agentNetLog);
@@ -718,6 +739,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   let socket: AgentNetWorkerSocket;
   const initialPeerPathPreferences = readDeviceLinkSettings().peerPathPreferences;
   try { socket = await AgentNetWorkerSocket.open({ workerFile, assertCurrent: assertOwner, client: api, module, log: agentNetLog, userId: api.certificate.subject, cachedDirectory, directoryExpiresAt, stunServers, relayUdpServer,
+    ...(allowWebRtcOverlay ? { webrtcRuntime: desktopAgentNetRtcRuntime, webrtcRole: 'responder' as const } : {}),
     ...(bindPort !== undefined ? { bindPort } : {}),
     ...(initialPeerPathPreferences ? { initialPeerPathPreferences } : {}),
     observeUdpTraffic: read => currentLinkTraffic().track('agent-net', read), native: agentNetNative(),

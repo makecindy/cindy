@@ -27,7 +27,7 @@ const restoreArchivedSessionForSend = vi.hoisted(() => vi.fn());
 const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
 vi.mock('../../localDb/ipc/sessions', () => ({ restoreArchivedSessionForSend, getSessionRowSnapshotStrict }));
 const providerReads = vi.hoisted(() => ({
-  current: true, models: vi.fn(), usage: vi.fn(), shares: vi.fn(), group: vi.fn(), remote: vi.fn(),
+  current: true, models: vi.fn(), usage: vi.fn(), shares: vi.fn(), group: vi.fn(), remote: vi.fn(), remoteInvoke: vi.fn(),
 }));
 vi.mock('../../app-settings/models.js', () => ({ manageAppModels: providerReads.models }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({ readSubscriptionUsage: providerReads.usage }));
@@ -39,7 +39,7 @@ vi.mock('../../provider-group/managementScope.js', () => ({ captureProviderManag
 vi.mock('../../device-link/providerShareRuntime.js', () => ({ executeProviderShareManagementCommand: providerReads.shares }));
 vi.mock('../../provider-group/ipc.js', () => ({ createProviderGroupCommandDeps: () => ({}), executeProviderGroupCommand: providerReads.group }));
 vi.mock('../../provider-group/managementClient.js', () => ({ invokeProviderManagement: providerReads.remote }));
-vi.mock('../../device-link/index.js', () => ({ remoteInvoke: vi.fn() }));
+vi.mock('../../device-link/index.js', () => ({ remoteInvoke: providerReads.remoteInvoke }));
 vi.mock('../../authManager.js', () => ({ getDeviceId: () => 'this-computer' }));
 // ghost pipe 统一入口:缺省回显请求(jira/feishu 用例断言请求形状),
 // 单个用例可 mockResolvedValueOnce 覆盖返回(断言 data 解包 / 错误映射)。
@@ -198,7 +198,7 @@ describe('SchedulerScriptCapabilityBroker', () => {
 
   it.each([
     ['usage.get_subscription_usage', { providerId: 'Anthropic' }],
-    ['usage.get_subscription_usage', { device: 'local' }],
+    ['usage.get_subscription_usage', { device: 'invalid/device' }],
     ['usage.get_provider_usage_history', { providerId: 'anthropic', extra: true }],
     ['usage.get_provider_group', { providerId: 'anthropic', device: 'invalid/device' }],
     ['settings.list_provider_share_members', { providerId: 'a'.repeat(129) }],
@@ -206,8 +206,47 @@ describe('SchedulerScriptCapabilityBroker', () => {
   ] as const)('rejects original-schema violations for %s before reading', async (method, params) => {
     await expect(new SchedulerScriptCapabilityBroker().call({ method, params },
       new Set(['settings.read', 'usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
-    for (const read of [providerReads.usage, providerReads.shares, providerReads.group, providerReads.remote])
+    for (const read of [providerReads.usage, providerReads.shares, providerReads.group, providerReads.remote, providerReads.remoteInvoke])
       expect(read).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：脚本 usage.get_subscription_usage 支持 device 参数查询同账号另一台电脑
+  //   （本机 deviceId 归一为本机），旧端报 INVALID_PARAMS 时映射为 REMOTE_UNSUPPORTED。
+  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（脚本 usage.read 跨电脑订阅用量）。
+  // - 现有覆盖缺口：此前脚本 usage.get_subscription_usage 拒绝 device 参数。
+  // - 最小失败输入：device:'this-computer' 走本机、device:'studio-1' 走远控、旧端回 INVALID_PARAMS 报 REMOTE_UNSUPPORTED。
+  // - tier：unit（内存 mock）。
+  it('supports cross-computer device reads for usage.get_subscription_usage and maps old peers to REMOTE_UNSUPPORTED', async () => {
+    const broker = new SchedulerScriptCapabilityBroker();
+    providerReads.usage.mockResolvedValueOnce({ scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }] });
+    expect(await broker.call({ method: 'usage.get_subscription_usage', params: { device: 'this-computer' } },
+      new Set(['usage.read']), { schedule: schedule() })).toEqual({
+      scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }],
+    });
+    expect(providerReads.remoteInvoke).not.toHaveBeenCalled();
+
+    providerReads.remoteInvoke.mockResolvedValueOnce({
+      ok: true,
+      result: { scope: 'local', accounts: [{ providerId: 'openai', accountId: 'a1', windows: [] }] },
+    });
+    expect(await broker.call({ method: 'usage.get_subscription_usage', params: { providerId: 'openai', device: 'studio-1' } },
+      new Set(['usage.read']), { schedule: schedule() })).toEqual({
+      scope: 'remote', device: 'studio-1', accounts: [{ providerId: 'openai', accountId: 'a1', windows: [] }],
+    });
+    expect(providerReads.remoteInvoke).toHaveBeenCalledWith(
+      'studio-1',
+      'maker:subscription-accounts',
+      [{ action: 'usage', providerId: 'openai' }],
+      expect.objectContaining({ preSend: expect.any(Function) }),
+    );
+
+    providerReads.remoteInvoke.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid account command' },
+    });
+    await expect(broker.call({ method: 'usage.get_subscription_usage', params: { providerId: 'openai', device: 'old-mac' } },
+      new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
   });
 
   it('rejects missing or other-group grants, caller injection and raw account/writing methods', async () => {
@@ -219,8 +258,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     await expect(broker.call({ method: 'settings.list_provider_share_members', params: {} },
       new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'CAPABILITY_DENIED' });
     await expect(broker.call({ method: 'usage.get_subscription_usage', params: { callerSessionId: 'other' } },
-      new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
-    await expect(broker.call({ method: 'usage.get_subscription_usage', params: { device: 'other-computer' } },
       new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
     for (const method of ['settings.list_model_providers', 'settings.configure_model_provider', 'settings.get_provider_usage_history',
       'settings.get_provider_group', 'settings.set_provider_share_member_status', 'usage.set_provider_share_member_status']) {

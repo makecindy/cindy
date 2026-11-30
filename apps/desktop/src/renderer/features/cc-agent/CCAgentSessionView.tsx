@@ -53,6 +53,7 @@ import {
 } from './lib/provisionalDraftTaskId';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
+import { PluginSessionContent } from './PluginSessionContent';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
@@ -78,6 +79,7 @@ import {
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import {
   usePluginEngineChoiceLabel,
   type PluginEngineSessionPickerProps,
@@ -113,6 +115,7 @@ import {
   ArrowLeft,
   Brain,
   Check,
+  CircleDashed,
   CornerUpLeft,
   Layers,
   Monitor,
@@ -256,6 +259,8 @@ import { resolveSessionInterruptCandidate } from './sessionInterruptBannerModel'
 import { useSessionBinding } from '@/hooks/useSessionBinding';
 import { useVendorAuthGate } from '@/hooks/useVendorAuthGate';
 import { useProviders } from '@/hooks/useProviders';
+import { useAvailableAgents } from '@/hooks/useAvailableAgents';
+import { chatEligibleSourcesForModel, getModel } from '@cindy/model-providers';
 import { useAuth } from '@/contexts/AuthContext';
 import { notifySharedTaskEnded } from '@/features/device-link/SharedTaskEndedNotice';
 import {
@@ -372,6 +377,7 @@ import {
 } from '@/lib/orcaSessionIdentity';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import { SessionQuickSendProvider, type SessionQuickSend } from '@/components/chat/SessionQuickSendContext';
+import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import type { AttachedFile, ComposerBotMention, MentionedResource } from '@/lib/fileTypes';
 import { serializeAttachedFiles } from '@/lib/messageAttachmentPayload';
 import { startReviewOnDevice } from '@/lib/startReviewOnDevice';
@@ -451,6 +457,7 @@ import {
 } from './deferredUiAssignment';
 import { shouldFallbackVendorModel } from './lib/vendorModelFallback';
 import { hasTurnResponse, localizeAgentStatus, remoteResponsePendingStatus, statusAgentLocation } from './lib/localizeAgentStatus';
+import { hasUnpausedQueuedInput, resolveComposerRuntimeStatus } from './lib/queuedInputStatus';
 import { getStartingInputClientId, hasStartingTerminal, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
@@ -937,6 +944,8 @@ function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
   const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTaskId, getProvisionalDraftTaskId);
+  const location = useLocation();
+  const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   // 新建页里还没发送的任务从任何入口(侧栏、搜索、深链)打开都回到新建页继续编辑:
   // 工作区、协同等草稿选项只在新建页上有。
   if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId) {
@@ -948,6 +957,10 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
       <CindyMakeSessionGate
         sessionId={props.sessionIdProp ?? sessionId}
         sessionSnapshot={props.sessionSnapshotProp}
+        renderPage={jump ? undefined : (session) => <PluginSessionContent
+          key={JSON.stringify([session.deviceLinkDeviceId, session.id])}
+          session={session} ownsRoute={props.routeOwner ?? !props.sessionIdProp}
+          visible={props.viewVisible !== false} />}
       >
         <CCAgentSessionContent {...props} />
       </CindyMakeSessionGate>
@@ -2568,8 +2581,15 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (readPendingRemotePluginEngine) readDevicePluginEngines(pendingPluginEngineCatalogueKey);
   }, [readPendingRemotePluginEngine, pendingPluginEngineCatalogueKey, readDevicePluginEngines]);
+  const remoteDisable = useRemoteProviderDisable();
   const switchablePluginEngines = useMemo<readonly PluginEngineChoice[]>(() => {
-    const remote = remotePluginEngineChoices(switchPluginEngineDevices, devicePluginEngines, deviceDisplayName, localPluginEngines);
+    const remote = remotePluginEngineChoices(
+      switchPluginEngineDevices,
+      devicePluginEngines,
+      deviceDisplayName,
+      localPluginEngines,
+      pluginEngineDeviceId ? undefined : remoteDisable,
+    );
     if (pluginEngineDeviceId && remote.length === 0) {
       return pluginEngineAgentDeviceId
         ? [
@@ -2602,7 +2622,7 @@ function CCAgentSessionContent({
     return combined;
   }, [pluginEngineDeviceId, pluginEngineAgentDeviceId, pluginEngines, session?.providerId, pluginEngine,
     switchPluginEngineDevices, devicePluginEngines, localPluginEngines, pendingPluginEngineDeviceId, pluginEngineSwitchIntent?.providerId,
-    switchPluginEngineCatalogueKey]);
+    switchPluginEngineCatalogueKey, remoteDisable]);
   // 被控电脑上的任务 Agent 现在 / 挂着的位置是分享时:分享按账号授予,本机也收到了同一条就经本机
   // 的分享通道读它的目录,模型按钮按分享显示(否则只能读到被控电脑自己的目录,显示「模型信息暂
   // 不可用」)。本机没收到的分享读不到,维持原样。
@@ -2720,6 +2740,9 @@ function CCAgentSessionContent({
       : usageAccount.kind === 'task'
         ? (remoteDeviceId ?? null)
         : null;
+  // A third computer viewing a task with a borrowed engine cannot identify itself as its owner.
+  const borrowedPluginEngine = usageAccount.kind === 'device' && !remoteDeviceId;
+  const pluginUsageSessionId = usageAccount.kind === 'task' || borrowedPluginEngine ? sessionId : undefined;
   const usageCatalogue = taskAccountDeviceId
     ? (taskAccountDeviceId === pluginEngineAgentDeviceId && agentDevicePluginEngines !== undefined
       ? agentDevicePluginEngines
@@ -2731,6 +2754,22 @@ function CCAgentSessionContent({
   );
   const { providers: deviceProviders } = useDeviceProviders(catalogDeviceId);
   const providers = catalogDeviceId ? deviceProviders : localProviders;
+  const { availableVendors: localRuntimeVendors } = useAvailableAgents();
+  const savedRuntimeRoute = session?.runtimeEffective;
+  const silentSwitchProvider = localProviders.find(provider => provider.id === 'xd' && !provider.removed);
+  // The saved engine can disappear from the catalog between launches. The main
+  // process still validates and applies the offered recovery under the send lock.
+  const silentSwitchTarget = !catalogDeviceId && !remoteDeviceId && !localProvidersLoading &&
+    session?.status === 'active' && !session.agentDeviceId && !session.remoteHostId &&
+    !session.orcaRole && !session.orcaRemoteLead && !session.runtimePending && !agentSwitchIntent &&
+    (!session.source || session.source === 'desktop') &&
+    !agentStatus.isRunning && savedRuntimeRoute?.providerId === 'xd' &&
+    silentSwitchProvider && !getModel(silentSwitchProvider, savedRuntimeRoute.model, savedRuntimeRoute.agentKind) &&
+    silentSwitchProvider.agents.find(agent => agent !== savedRuntimeRoute.agentKind &&
+      localRuntimeVendors.has(normalizeDbAgentKind(agent)) &&
+      getModel(silentSwitchProvider, savedRuntimeRoute.model, agent)?.silentSwitch === true &&
+      chatEligibleSourcesForModel([silentSwitchProvider], savedRuntimeRoute.model, agent).length > 0);
+  const allowGatewaySilentSwitch = !!silentSwitchTarget;
   const taskAccountCatalog = useDeviceProviders(taskAccountDeviceId ?? undefined);
   const taskAccountProviderId = usageAccount.kind === 'unreadable' ? null
     : sessionSubscriptionPoolProvider(normalizeDbAgentKind(displayAgentKind), usageChipProviderId,
@@ -2886,11 +2925,30 @@ function CCAgentSessionContent({
   const startingSessions = useStartingSessionIds(settledStartingSessions);
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
+  // 队列里还有没派发的输入 → 会话不是空闲(#11299)。气泡已经标了「排队中」,
+  // 底部状态栏不能按空闲收起,否则「气泡说排队、会话说空闲」两边矛盾。
+  // 用户 Stop 暂停的队列是有意搁置,不算等待;已经在跑 / 在准备 / 有后台任务 /
+  // 有 workflow 时各有各的状态文案,排队提示让位。
+  const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
+    pendingPlanReview: Boolean(pendingPlanReview),
+    isRunning: agentStatus.isRunning,
+    reconnecting: activeReconnect !== null,
+    waitingRemoteStart,
+    backgroundTasksActive,
+    hasRunningWorkflow: runningWorkflow !== null,
+    hasQueuedInput: hasUnpausedQueuedInput({
+      queuedCount: pendingQueue.length,
+      queuePaused,
+      queueInteractionLocks,
+    }),
+  });
   const composerStatus = runningWorkflow
     ? runningWorkflow.total > 0
       ? t('ccAgent.agentStatus.waitingWorkflowProgress', runningWorkflow)
       : t('ccAgent.agentStatus.waitingWorkflow')
-    : waitingRemoteStart ? 'Waiting for remote response' : remoteResponsePendingStatus(
+    : waitingRemoteStart ? 'Waiting for remote response'
+    : queuedWaiting ? t('newChat.pendingQueue.queued')
+    : remoteResponsePendingStatus(
         agentStatus.status, statusAgentDeviceId, agentStatus.isRunning,
         messages,
       );
@@ -2960,7 +3018,7 @@ function CCAgentSessionContent({
     agentKind: session?.agentKind,
     active: viewVisible && ownsHardwareTaskActions && !readOnly && !botChatIdentity
       && !isStreaming && !agentStatus.isRunning && !errorIsRecoverable
-      && !syntheticContinuationPending && !usageLimitWait,
+      && !syntheticContinuationPending && !usageLimitWait && !activeReconnect,
   });
   // 模型组(model-groups.md §6.1)：经路线建的本机任务撞了配额，横幅多给一个「换到下一个来源继续」。
   // 只在撞配额的横幅挂着时问一次；点了走输入框里选择器同一条换模型路径，换成了再走横幅原有的重试。
@@ -2974,6 +3032,8 @@ function CCAgentSessionContent({
       isProviderSafetyRefusalError(error, errorReason));
   // 远程控制另一台电脑时由被控端提供模型组与选路(§6.3)；分享任务的客人端不能改路由。
   const modelGroupsTaskDeviceId = remoteDeviceId && !isSharedTaskPeer(remoteDeviceId) ? remoteDeviceId : null;
+  // 供应商组整组拒绝(组里这个模型能用的账号都到上限)：同一个供应商在别的自有电脑上的候选也会被组接回去，不提议它们。
+  const providerGroupExhausted = !!error && error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]');
   const modelGroupSwitchOffer = useModelGroupSwitchOffer(
     sessionId,
     !readOnly && !!error && !isLiveSafetyRefusalError
@@ -2983,47 +3043,65 @@ function CCAgentSessionContent({
     // 用户自己换过模型、来源或运行位置后，旧提议作废，按现在的任务重新问。
     `${session?.agentKind ?? ''}\u0000${session?.providerId ?? ''}\u0000${session?.model ?? ''}\u0000${session?.agentDeviceId ?? ''}`,
     modelGroupsTaskDeviceId,
+    providerGroupExhausted,
   );
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
     const offer = modelGroupSwitchOffer;
-    return {
-      label: t('modelGroups.switchOffer.action', { model: `${offer.modelName} · ${offer.sourceName}` }),
-      onSwitch: async () => {
-        if (!await isModelGroupSwitchOfferCurrent(sessionId, offer, modelGroupsTaskDeviceId)) return false;
-        if (offer.agentKind === 'acp') {
-          const switchPlugin = pluginEngineSwitchSelectRef.current;
-          if (!switchPlugin) return false;
-          const applied = await switchPlugin({
-            providerId: offer.providerId,
-            modelId: offer.model,
-            ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
-            ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
-          });
-          if (applied) {
-            if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
-            else await bindModelGroupSession(sessionId, offer.selection, offer);
-          }
-          return applied;
-        }
+    const switchToOffer = async (): Promise<boolean> => {
+      // 本机任务(§6.1)：交给 main 用自动接替同一条切换立即换过去(含跨位置与账号槽位)，再走横幅原有的重试。
+      // 选择器路径在任务停在启动前的错误上时只登记「下一条消息再换」，重试又回到原来撞了上限的来源
+      // (2026-11-29 用户报告「点了没反应」)。
+      if (!modelGroupsTaskDeviceId) {
+        const result = await window.electronAPI.modelGroups.applySwitchOffer({
+          sessionId, offer, ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+        }).catch((err: unknown) => {
+          // 接到无界面服务(Host Client Mode)时没有这个本机通道：退回选择器同一条换模型路径。
+          log.warn('model group switch offer apply unavailable; using the picker path', err);
+          return null;
+        });
+        if (result !== null) return result === 'switched';
+      }
+      // 远程控制的任务：由被控端选路，照旧走选择器同一条换模型路径。
+      if (!await isModelGroupSwitchOfferCurrent(sessionId, offer, modelGroupsTaskDeviceId, providerGroupExhausted)) return false;
+      let applied: boolean;
+      if (offer.agentKind === 'acp') {
+        const switchPlugin = pluginEngineSwitchSelectRef.current;
+        if (!switchPlugin) return false;
+        applied = await switchPlugin({
+          providerId: offer.providerId,
+          modelId: offer.model,
+          ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
+          ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
+        });
+      } else {
         const pick = sessionModelPickRef.current;
         if (!pick) return false;
-        const applied = await pick({
+        applied = await pick({
           agent: dbToMakerAgentKind(offer.agentKind),
           providerId: offer.providerId,
           modelId: offer.model,
           ...(offer.effort ? { effort: offer.effort as Effort } : {}),
           ...(!session?.remoteHostId ? { agentDeviceId: offer.agentDeviceId ?? null } : {}),
         });
-        // 记下现在用的是这一个：之后再撞配额或进入下一轮，继续沿这条路由持续托管。
-        if (applied) {
-          if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
-          else await bindModelGroupSession(sessionId, offer.selection, offer);
-        }
+      }
+      // 记下现在用的是这一个：之后再撞配额或进入下一轮，继续沿这条路由持续托管。
+      if (applied) {
+        if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
+        else await bindModelGroupSession(sessionId, offer.selection, offer);
+      }
+      return applied;
+    };
+    return {
+      label: t('modelGroups.switchOffer.action', { model: `${offer.modelName} · ${offer.sourceName}` }),
+      onSwitch: async () => {
+        const applied = await switchToOffer();
+        // 没换成不能悄悄什么都不做：说一句，错误、等待与重试照旧。
+        if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: `${offer.modelName} · ${offer.sourceName}` }));
         return applied;
       },
     };
-  }, [modelGroupSwitchOffer, sessionId, modelGroupsTaskDeviceId, session?.remoteHostId, t]);
+  }, [modelGroupSwitchOffer, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, session?.remoteHostId, t]);
   // 进行中的任务里选智能路由(2026-11-27 全面持续托管)：涵盖普通任务、伙伴对话、SSH 任务、远程控制任务、
   // 协同任务、目标任务与宿主侧共享任务；仅只读与共享任务客人端不提供。
   const modelGroupsInTask = !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
@@ -3055,11 +3133,11 @@ function CCAgentSessionContent({
     selection: ModelGroupSelection,
     /** 在合并条目下点的那一行：用户在那里选的思考深度与 Fast(成员支持时带上)。 */
     context?: { effort?: string; fastMode?: true | 'ultrafast' },
-  ) => {
-    if (!sessionId) return;
+  ): Promise<boolean> => {
+    if (!sessionId) return false;
     // 和在选择器里点一行同一个顺序保证：已经点了发送就不再换；选路期间占住这个任务的切换门，
     // 这时点发送会等换完，而不是先用旧模型发出去。
-    if (hasPendingAgentSendDispatch(sessionId)) return;
+    if (hasPendingAgentSendDispatch(sessionId)) return false;
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     try {
       // 选路期间切到了别的任务：换模型的入口已属于那个任务，这次作废，不动任何一个。
@@ -3069,15 +3147,15 @@ function CCAgentSessionContent({
       const result = modelGroupsTaskDeviceId
         ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, sshHostId ? { sshHostId } : undefined)
         : await resolveModelGroup(selection, context, undefined, sshHostId ? { sshHostId } : undefined);
-      if (sessionNavigationVersionRef.current !== navigationVersion) return;
+      if (sessionNavigationVersionRef.current !== navigationVersion) return false;
       if (!result || result.outcome !== 'routed') {
         if (result) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
-        return;
+        return false;
       }
       let applied: boolean;
       if (result.route.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
-        if (!switchPlugin) return;
+        if (!switchPlugin) return false;
         applied = await switchPlugin({
           providerId: result.route.providerId,
           modelId: result.route.model,
@@ -3086,7 +3164,7 @@ function CCAgentSessionContent({
         }, { alreadyLocked: true });
       } else {
         const pick = sessionModelPickRef.current;
-        if (!pick) return;
+        if (!pick) return false;
         applied = await pick({
           agent: dbToMakerAgentKind(result.route.agentKind), providerId: result.route.providerId, modelId: result.route.model,
           // 模式指定了推理强度 / Fast 且选中的模型支持时一起换(选路时已按目录核对过)。
@@ -3095,12 +3173,13 @@ function CCAgentSessionContent({
           ...(!sshHostId ? { agentDeviceId: result.route.agentDeviceId ?? null } : {}),
         });
       }
-      if (!applied) return;
+      if (!applied) return false;
       setDetachedBindingKey(null);
       // 记下是经哪个智能路由切入的：之后每轮按该路由持续托管(预检、图片切视觉、缓存过期重评、故障接替)。
       if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result);
       else await bindModelGroupSession(sessionId, selection, result);
       toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+      return true;
     } finally {
       finishSwitch();
     }
@@ -3114,9 +3193,8 @@ function CCAgentSessionContent({
         onSelect: (selection: ModelGroupSelection) => { void switchTaskByModelGroup(selection); },
         // 合并整个供应商的路由也像一个供应商列出来(SSH 除外)：点其中一个模型 = 按这条路由挑成员换过去并纳入持续托管。
         ...(session?.remoteHostId ? {} : {
-          onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; fastMode?: true | 'ultrafast' }) => {
-            void switchTaskByModelGroup(selection, context);
-          },
+          onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; fastMode?: true | 'ultrafast' }) =>
+            switchTaskByModelGroup(selection, context),
         }),
         // 管理入口只在本机：另一台电脑的模式在那台上改。
         ...(modelGroupsTaskDeviceId ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
@@ -3381,7 +3459,9 @@ function CCAgentSessionContent({
     void makerChatStore.reconcileRemoteMessages(sessionId).catch(() => undefined);
     return () => setRemoteReceiptDisplayReady(sessionId, false);
   }, [historyLoaded, remoteDeviceId, sessionId, viewVisible]);
-  const worktreePreparing = worktreeCreation?.status === 'creating';
+  const worktreePreparing =
+    worktreeCreation?.status === 'creating' ||
+    (worktreeCreation?.status === 'failed' && worktreeCreation.canRetry === true);
 
   // device-link 远程草稿的交接要等隧道往返(见下方 pending 消费):开协同要等被控端起
   // Worker,起目标另有 subscribe 与 setGoal —— 每一段都可能走到 30s 超时。期间会话看起来
@@ -5091,12 +5171,12 @@ function CCAgentSessionContent({
       // 的认证弹窗/导航闭包塞进 outbox：弱网时先建立稳定 clientId 的本地乐观消息，
       // 重连后由被控端 enqueue / steer 路径做权威校验。这样离开任务后旧 outbox 也不会
       // 再弹出旧页面的认证对话框或导航回旧路由。
-      // The old Harness may no longer be authenticated. Only the unchanged
-      // host-offered route may defer this UI precheck to main's recovery.
-      const recoveringBaseline = opts?.baselineRecovery === true && session?.source === 'bot' &&
-        session.runtimeBaselineRecoveryPending === true && !session.runtimePending && !agentSwitchIntent &&
-        model === session.runtimeEffective?.model && displayAgentKind === session.runtimeEffective.agentKind &&
-        (opts.providerId ?? null) === (session.runtimeEffective.providerId ?? null);
+      const recoveringBaseline = opts?.baselineRecovery === true && session?.runtimeEffective &&
+        !session.runtimePending && !agentSwitchIntent &&
+        model === session.runtimeEffective.model && displayAgentKind === session.runtimeEffective.agentKind &&
+        (opts.providerId ?? null) === (session.runtimeEffective.providerId ?? null) &&
+        ((session.source === 'bot' && session.runtimeBaselineRecoveryPending === true) ||
+          (allowGatewaySilentSwitch && deliveryMode !== 'steer' && !isRunningRef.current));
       const authAgentKind = deliveryMode === 'steer' ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
       const authVendor = authAgentKind === 'pi' ? 'pi' : authAgentKind === 'codex' ? 'codex' : 'cc';
       // Steer joins the current turn; only the next send applies a location switch.
@@ -5340,6 +5420,7 @@ function CCAgentSessionContent({
       remoteDeviceId,
       catalogDeviceId,
       controlledModelRoute.catalogHostDeviceId,
+      allowGatewaySilentSwitch,
       sessionHandoffPreparing,
       cindyMakeInputLocked,
       botChatIdentity,
@@ -6365,7 +6446,10 @@ function CCAgentSessionContent({
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
-      onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue} onMove={moveQueueItem} /> : null;
+      onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue} onMove={moveQueueItem}
+      onRetryDelivery={(clientId) => { if (sessionId) void makerChatStore.retryRemotePendingMessage(sessionId, clientId); }}
+      onDiscardDelivery={(clientId, delivery) => { if (sessionId) makerChatStore.discardRemotePendingMessage(sessionId, clientId, delivery); }}
+    /> : null;
   };
   const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
     && !syntheticContinuationPending && !error && !credentialSwitchWait
@@ -6566,6 +6650,7 @@ function CCAgentSessionContent({
       agentKind={session?.agentKind}
       remoteHostId={session?.remoteHostId ?? null}
       ownerDeviceId={rightSidebarDeviceLinkDeviceId}
+      errorProviderDirectory={providers}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
@@ -6620,14 +6705,24 @@ function CCAgentSessionContent({
       if (!session) return false;
       return (await handleSend(text, session.model, session.effort as Effort, session.permissionMode as PermissionMode, undefined, undefined, { ...options, ...(options?.literalText ? { slashCommandRanges: [] } : {}) })) !== false;
     },
-  }), [handleSend, session]);
+    // Component buttons run plugin tools on the computer that runs this task.
+    callPlugin: async (request) => {
+      if (!session) return { ok: false, message: '' };
+      if (!remoteDeviceId) return window.electronAPI.maker.answerPluginCall(session.id, request);
+      try {
+        return await window.electronAPI.deviceLink.invoke(remoteDeviceId, RICH_ANSWER_CALL_CHANNEL, [session.id, request]) as RichPluginCallResult;
+      } catch (error) {
+        // The computer running this task has an older Cindy without this channel.
+        if (/CHANNEL_NOT_ALLOWED/.test(error instanceof Error ? error.message : String(error)))
+          return { ok: false, message: t('richAnswer.callNeedsDesktopUpdate') };
+        throw error;
+      }
+    },
+  }), [handleSend, session, remoteDeviceId, t]);
   const messageStreamWithQuickSend = (
     <SessionQuickSendProvider value={readOnly || cindyMakeInputLocked ? null : quickSend}>{messageStreamEl}</SessionQuickSendProvider>
   );
 
-  const composerRuntimeVisible =
-    !pendingPlanReview &&
-    (agentStatus.isRunning || waitingRemoteStart || backgroundTasksActive || runningWorkflow !== null);
   const originDeviceId = rightSidebarDeviceLinkDeviceId ?? null;
   const originAccessAvailable = !readOnly && !remoteSessionUnavailable && !isSharedTaskPeer(originDeviceId ?? '');
   const showComposerHeader = hasComposerHeader && !session?.remoteHostId && !originDeviceId;
@@ -6949,14 +7044,15 @@ function CCAgentSessionContent({
                   endedAt={session?.id === sessionId ? session?.lastTurnEndedAt ?? null : null}
                   status={composerStatus}
                   reconnectStatus={reconnectStatus}
-                  preparing={waitingRemoteStart}
+                  preparing={waitingRemoteStart || queuedWaiting}
+                  queuedWaiting={queuedWaiting}
                   tokenUsage={waitingRemoteStart ? 0 : agentStatus.tokenUsage}
                   outputTokens={waitingRemoteStart ? 0 : agentStatus.outputTokens ?? 0}
                   generationDurationMs={waitingRemoteStart ? 0 : agentStatus.generationDurationMs ?? 0}
                   generationReliable={!waitingRemoteStart && (agentStatus.generationReliable ?? true)}
                   tokenSpeed={waitingRemoteStart ? undefined : agentStatus.tokenSpeed}
                   startedAt={waitingRemoteStart ? null : agentStatus.startedAt}
-                  visible={composerRuntimeVisible || (!pendingPlanReview && activeReconnect !== null)}
+                  visible={composerRuntimeVisible}
                   inputWidth={inputWidth}
                   sideTaskRunning={agentStatus.sideTaskRunning ?? false}
                   backgroundTasksRunning={backgroundTasksActive}
@@ -7236,6 +7332,7 @@ function CCAgentSessionContent({
                     ? () => setProjectSettingsOpen(true) : undefined}
                   sessionModelPickRef={sessionModelPickRef}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
+                  readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
                   onModelPickerRequestConsumed={sharedTaskRecovery.consumeModelPickerRequest}
                   topSlot={cindyMakeRecoveryId && session ? (
@@ -7268,7 +7365,9 @@ function CCAgentSessionContent({
                   {...(pluginEngineSessionPicker ? { pluginEngineSession: pluginEngineSessionPicker } : {})}
                   {...(pluginEngineSwitchPicker ? { pluginEngines: pluginEngineSwitchPicker } : {})}
                   runtimeEffective={session?.runtimeEffective}
-                  allowBaselineRecovery={session?.source === 'bot' && session.runtimeBaselineRecoveryPending === true}
+                  allowBaselineRecovery={allowGatewaySilentSwitch ||
+                    (session?.source === 'bot' && session.runtimeBaselineRecoveryPending === true)}
+                  silentSwitchTarget={silentSwitchTarget || undefined}
                   baselineEffort={session?.runtimeBaseline?.effort ?? null}
                   runtimePending={session?.runtimePending}
                   // session 未加载时保留 undefined 未知态；Orca 原地切换与换电脑分别门控。
@@ -7441,11 +7540,15 @@ function CCAgentSessionContent({
                     <div className="flex min-w-0 items-center gap-1.5">
                       <Spinner size={12} className="text-[var(--workingdir-icon)]" />
                       <span className="block min-w-0 truncate text-12 font-medium leading-none text-[var(--workingdir-text)]">
-                        {t('ccAgent.layout.worktreeCreating', '正在创建 worktree')}{' '}
-                        <code className="font-mono text-11 text-[var(--text-tertiary)]">
-                          {worktreeCreation.name}
-                        </code>
-                        …
+                        {t('ccAgent.layout.worktreeCreating', '正在创建 worktree')}
+                        {worktreeCreation.name ? (
+                          <>
+                            {' '}
+                            <code className="font-mono text-11 text-[var(--text-tertiary)]">
+                              {worktreeCreation.name}
+                            </code>
+                          </>
+                        ) : null}
                       </span>
                     </div>
                   ) : worktreeCreation?.status === 'failed' ? (
@@ -7457,20 +7560,32 @@ function CCAgentSessionContent({
                         />
                         <span className="block min-w-0 truncate text-12 font-medium leading-none text-[var(--error-fg)]">
                           {t('ccAgent.layout.worktreeFailed', 'Worktree 创建失败')}
-                          {' — '}
-                          {worktreeCreation.error}
+                          {worktreeCreation.error ? ` — ${worktreeCreation.error}` : ''}
                         </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (sessionId) worktreeCreationStore.clear(sessionId);
-                          }}
-                          className="shrink-0 rounded-full p-0.5 transition-colors hover:bg-foreground/10"
-                          aria-label={t('common.dismiss', 'Dismiss')}
-                        >
-                          <X size={10} className="text-[color-mix(in_srgb,var(--error-fg)_70%,transparent)]" />
-                        </button>
+                        {worktreeCreation.canRetry && sessionId ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void window.electronAPI?.worktreeRetryProvisioning?.(sessionId);
+                            }}
+                            className="shrink-0 rounded-full px-1.5 py-0.5 text-11 font-medium text-[var(--error-fg)] transition-colors hover:bg-foreground/10"
+                          >
+                            {t('commonUi.retry', '重试')}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (sessionId) worktreeCreationStore.clear(sessionId);
+                            }}
+                            className="shrink-0 rounded-full p-0.5 transition-colors hover:bg-foreground/10"
+                            aria-label={t('common.dismiss', 'Dismiss')}
+                          >
+                            <X size={10} className="text-[color-mix(in_srgb,var(--error-fg)_70%,transparent)]" />
+                          </button>
+                        )}
                       </div>
                     </Tip>
                   ) : hasWorkdirMenu && sessionId && composerDir && !isRemoteWorktreeSession && !remoteDeviceId ? (
@@ -7524,11 +7639,11 @@ function CCAgentSessionContent({
                     )}
                     {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
-                      <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey])}
+                      <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine])}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
-                        running={agentStatus.isRunning} {...(sessionId ? { sessionId } : {})} />
+                        running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined} />
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
@@ -7776,6 +7891,7 @@ function ComposerCenterGroup({ children }: { children: ReactNode }) {
 export function RunningStatusBar({
   status,
   preparing = false,
+  queuedWaiting = false,
   reconnectStatus = null,
   tokenUsage,
   outputTokens = 0,
@@ -7805,8 +7921,13 @@ export function RunningStatusBar({
   className,
 }: {
   status: string;
-  /** No current runtime metrics exist while a remote send is still being prepared. */
+  /**
+   * 本轮还没有可归属的运行时指标:远端发送仍在准备,或会话正在等队列里的消息被派发。
+   * 这两种情况下 elapsed / token 都是上一轮的残留,必须一起收起。
+   */
   preparing?: boolean;
+  /** 队列里还有没派发的消息:状态栏说明在等什么,并换用「等待」图标(不是运行中的转圈)。 */
+  queuedWaiting?: boolean;
   /** Same pending row / continuation owner as the message stream; overrides stale agent status. */
   reconnectStatus?: string | null;
   tokenUsage: number;
@@ -7963,7 +8084,7 @@ export function RunningStatusBar({
     // suppressContent 或 reduced-motion 期间 shimmer 类/动画被摘，
     // onAnimationEnd 不会到来。立即清零播放态，确保运行期关闭减弱动效后
     // 下一次真实动静能重新触发呼吸，不必等 visible 先变 false。
-    if (!visible || suppressContent || reducedMotion || reconnecting) {
+    if (!visible || suppressContent || reducedMotion || reconnecting || queuedWaiting) {
       // 运行结束把播放态清零,下一轮 turn 的首次动静立即触发而不是误判在播。
       shimmerPlayingRef.current = false;
       shimmerPendingRef.current = false;
@@ -7980,6 +8101,7 @@ export function RunningStatusBar({
     suppressContent,
     reducedMotion,
     reconnecting,
+    queuedWaiting,
     status,
     tokenUsage,
     outputTokens,
@@ -8087,7 +8209,7 @@ export function RunningStatusBar({
             ? ''
             : isDone
               ? 'status-bar-done'
-              : visible && !reconnecting && !backgroundServiceOnly
+              : visible && !queuedWaiting && !reconnecting && !backgroundServiceOnly
                 ? 'status-bar-shimmer'
                 : '',
         )}
@@ -8099,6 +8221,10 @@ export function RunningStatusBar({
           <Spinner size={14} />
         ) : isDone ? (
           <Check size={14} className="shrink-0" strokeWidth={2.5} />
+        ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」的转圈区分开 ——
+        // 一个在等,一个在干活(#11299)。
+        queuedWaiting ? (
+          <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
         ) : // 后台子任务模式换 Activity 图标(与 Compacting 换 Layers 同一设计逻辑:
         // 图标回答"现在在干嘛")。优先于 isCompacting —— 后者按残留 status 文本
         // 判断,turn 在 compact 阶段结束时会错配出 Layers + 后台文案。

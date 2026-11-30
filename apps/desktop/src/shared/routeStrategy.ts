@@ -29,9 +29,12 @@ export function splitRouteStrategies(available: readonly RouteStrategy[]): { pri
 }
 
 /**
- * 成员都是同一个供应商的账号或电脑时能选的选法：它们价格相同，「最省钱」没有可比的，不列。
+ * 成员都是同一个供应商的账号或电脑时选择框里提供的选法(2026-11-28 用户裁决，再做一次减法)：只留「自动」与「按顺序」。
+ * 它们价格相同，「最省钱」没有可比的；轮流、按权重、余量最多被「自动」覆盖(它看每个成员实际剩多少、多久重置、谁最闲)，
+ * 用完再换与「按顺序」只差恢复后换不换回去。只是不再提供：已经选了另外几种的照旧按它挑、照旧显示，直到用户自己改掉；
+ * 选择函数、存储与别的电脑发来的值都仍认全部选法。几个不同供应商合成的路由不受影响(MODEL_GROUP_STRATEGIES)。
  */
-export const SAME_SOURCE_ROUTE_STRATEGIES: readonly RouteStrategy[] = ['expiring', 'order', 'rotate', 'weighted', 'drain', 'headroom'];
+export const SAME_SOURCE_ROUTE_STRATEGIES: readonly RouteStrategy[] = ['expiring', 'order'];
 
 /**
  * 2026-11-24 之前账号池与供应商组自己的四种分配方式。只在读旧配置、旧版电脑发来的值时出现：

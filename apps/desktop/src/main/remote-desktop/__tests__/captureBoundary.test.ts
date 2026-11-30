@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   linuxInput: false,
   linuxAudio: false,
   unlocked: vi.fn(async () => true),
+  logindUnlocked: vi.fn(async () => true),
+  graphicalSession: false as boolean | 'unavailable',
   powerHandlers: new Map<string, () => void>(),
   audioRead: vi.fn(() => new Uint8Array(8)),
   audioStart: vi.fn(),
@@ -83,8 +85,18 @@ vi.mock('../linuxCapture', () => ({
   readLinuxX11CaptureSupport: async () => false,
   resolveLinuxCaptureBinary: async () => '/missing/capture',
 }));
-vi.mock('../linuxSessionLock', () => ({ isLinuxDesktopUnlocked: h.unlocked }));
+vi.mock('../linuxSessionLock', () => ({
+  isLinuxDesktopUnlocked: h.unlocked,
+  isLogindSessionUnlocked: h.logindUnlocked,
+  resolveLinuxGraphicalSession: async () =>
+    h.graphicalSession === 'unavailable'
+      ? { kind: 'unavailable' }
+      : h.graphicalSession
+        ? { kind: 'session', id: '2' }
+        : { kind: 'none' },
+}));
 vi.mock('../linuxAudio', () => ({
+  probeRawOutputArgs: async () => [],
   supportsLinuxAudio: () => h.linuxAudio,
   LinuxDesktopAudio: class {
     start = h.audioStart;
@@ -115,8 +127,11 @@ vi.mock('../viewerDisplay', () => ({
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({
-  app: { on: vi.fn() },
-  powerMonitor: { on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn) },
+  app: { on: vi.fn(), commandLine: { getSwitchValue: () => '' } },
+  powerMonitor: {
+    on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn),
+    getSystemIdleState: () => 'active',
+  },
   shell: {},
   nativeImage: {},
   screen: {
@@ -314,6 +329,8 @@ beforeEach(() => {
   h.linuxInput = false;
   h.linuxAudio = false;
   h.unlocked.mockReset().mockResolvedValue(true);
+  h.logindUnlocked.mockReset().mockResolvedValue(true);
+  h.graphicalSession = false;
   h.audioRead.mockClear();
   h.audioStart.mockClear();
   h.audioStop.mockClear();
@@ -1453,3 +1470,84 @@ it.each([
     }
   },
 );
+
+it('uses lease-bound PipeWire audio with X11 Chromium video and never grants loopback', async () => {
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  h.linuxAudio = true;
+  const pending = h.deps.offer(
+    { lease: 'lease', display: { id: '1' } },
+    'sdp',
+    { audio: true },
+    false,
+    'x11-audio',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const command = h.owner.send.mock.calls.at(-1)[1];
+  expect(command).toMatchObject({ op: 'offer', nativeAudio: true });
+  expect(h.audioStart).toHaveBeenCalledOnce();
+  const grant = h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+  const respond = vi.fn();
+  grant({ frame: h.owner.mainFrame, videoRequested: true, audioRequested: true }, respond);
+  expect(respond.mock.lastCall?.[0]?.audio).toBeUndefined();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+  h.audioStop.mockClear();
+  h.powerHandlers.get('lock-screen')!();
+  expect(h.audioStop).toHaveBeenCalledOnce();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset' });
+});
+
+
+it('stops and resumes X11 audio on logind lock transitions without Electron lock events', async () => {
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  h.linuxAudio = h.graphicalSession = true;
+  const pending = h.deps.offer(
+    { lease: 'lease', display: { id: '1' } }, 'sdp', { audio: true }, false, 'x11-audio-lock',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const command = h.owner.send.mock.calls.at(-1)[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+  expect(h.logindUnlocked).toHaveBeenCalledWith({ XDG_SESSION_ID: '2' }, true);
+  expect(h.audioStart).toHaveBeenCalledOnce();
+  h.audioStop.mockClear();
+  h.logindUnlocked.mockResolvedValue(false);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.audioStop).toHaveBeenCalledOnce();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset', nativeAudio: false });
+  h.logindUnlocked.mockResolvedValue(true);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.audioStart).toHaveBeenCalledTimes(2);
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset', nativeAudio: true });
+  h.deps.stopVideo();
+  const checks = h.logindUnlocked.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.logindUnlocked).toHaveBeenCalledTimes(checks);
+});
+
+// Review P1: the session was switched away when the offer started, so logind
+// discovery failed. Audio must stay off, then resume once the session returns.
+it('keeps X11 audio off while session discovery fails and resumes after it succeeds', async () => {
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  h.linuxAudio = true;
+  h.graphicalSession = 'unavailable';
+  const pending = h.deps.offer(
+    { lease: 'lease', display: { id: '1' } }, 'sdp', { audio: true }, false, 'x11-audio-rediscover',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const command = h.owner.send.mock.calls.at(-1)[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+  expect(h.audioStart).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.audioStart).not.toHaveBeenCalled();
+  h.graphicalSession = true;
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.logindUnlocked).toHaveBeenCalledWith({ XDG_SESSION_ID: '2' }, true);
+  expect(h.audioStart).toHaveBeenCalledOnce();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset', nativeAudio: true });
+  h.deps.stopVideo();
+});

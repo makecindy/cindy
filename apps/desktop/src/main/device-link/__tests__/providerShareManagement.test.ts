@@ -183,6 +183,7 @@ import { runDeviceLinkInvokeContext } from '../invoke-context';
 import { startProviderShareHost } from '../providerShareHost';
 import { startProviderShareGuest } from '../providerShareGuest';
 import { setBroadcastTapListener } from '../broadcast-tap';
+import { broadcast } from '../windowBroadcast';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../shared/controlledModelCatalog';
 import { PROVIDER_SHARE_IPC } from '../../../shared/providerShare';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
@@ -587,6 +588,28 @@ it.each(['background', 'helper-focused', 'app-focused'] as const)(
     expect(helper.focus).not.toHaveBeenCalled();
   },
 );
+
+// #14026 / unit: the teardown previously had only a stub local callback. Exercise
+// a still-open window with a disposed frame alongside a live, owner-stamped receiver.
+it('delivers teardown invalidation only to live local frames', () => {
+  const target = (destroyed: boolean, detached: boolean) => {
+    const send = vi.fn();
+    return { isDestroyed: () => false, webContents: {
+      isDestroyed: () => false, isCrashed: () => false, send,
+      mainFrame: { isDestroyed: () => destroyed, detached, send },
+    } };
+  };
+  const disposed = target(true, false);
+  const detached = target(false, true);
+  const live = target(false, false);
+  startProviderShareRuntime(broadcast);
+  windowRouting.windows = [disposed, detached, live] as unknown as BrowserWindow[];
+  stopProviderShareRuntime();
+  expect(disposed.webContents.send).not.toHaveBeenCalled();
+  expect(detached.webContents.send).not.toHaveBeenCalled();
+  expect(live.webContents.send).toHaveBeenCalledWith(CONTROLLED_MODEL_CATALOG_CHANGED, {},
+    { dataOwnerId: 'owner-a', ownerGeneration: 1 });
+});
 
 // #8010 review / unit: real runtime callbacks must reach the device-link tap,
 // not just local windows. Existing management tests only observed local delivery.

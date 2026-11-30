@@ -19,7 +19,7 @@ interface WorkerCreationPrefsSyncDeps<TEvent> {
     /** 角色清单镜像；快照里没带或格式不对时为 null。 */
     roles: OrcaWorkerRoles | null,
   ) => void;
-  setWorkerPermissionMode: (mode: OrcaWorkerPermissionMode) => void;
+  setWorkerPermissionMode: (mode: OrcaWorkerPermissionMode | null) => void;
 }
 
 /**
@@ -35,8 +35,11 @@ export function createWorkerCreationPrefsSyncHandler<TEvent>(
     deps.assertTrustedSender(event);
     if (!payload || typeof payload !== 'object') return;
     const mode = (payload as { workerPermissionMode?: unknown }).workerPermissionMode;
-    if (!isOrcaWorkerPermissionMode(mode)) return;
-    deps.setWorkerPermissionMode(mode);
+    if (mode !== null && !isOrcaWorkerPermissionMode(mode)) return;
+    if (!deps.getActiveOwner) {
+      deps.setWorkerPermissionMode(mode);
+      return;
+    }
     const p = payload as { ownerStamp?: unknown; selection?: unknown; roles?: unknown };
     const owner = deps.getActiveOwner?.();
     if (
@@ -47,6 +50,7 @@ export function createWorkerCreationPrefsSyncHandler<TEvent>(
       p.ownerStamp.ownerGeneration !== owner.ownerGeneration
     )
       return;
+    deps.setWorkerPermissionMode(mode);
     let roles: OrcaWorkerRoles | null = null;
     try {
       roles = p.roles === undefined || p.roles === null ? null : parseOrcaWorkerRoles(p.roles);

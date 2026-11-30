@@ -1,7 +1,7 @@
 /** Synthetic group execution states in the existing __DEV__ --mock host only.
  * /companions/groups/execution-qa?deviceId=cindy-visual-mock-mac
  * No server, model, real account or permission is contacted. */
-import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_CLIENT_ID, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_CLIENT_ID, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import type { PendingInteraction } from '@/session/types';
 
 const GROUP = 'execution-qa';
@@ -42,9 +42,20 @@ export function groupExecutionVisualFixture(channel: string, args: unknown[]): u
       ] : [])];
   }
   const groupId = request?.ref?.id ?? request?.resourceRef?.id;
-  if (!groupId || ![GROUP, `${GROUP}-work`, `${GROUP}-talk`, `${GROUP}-member`, `${GROUP}-legacy`, `${GROUP}-requesters`, `${GROUP}-peer`].includes(groupId)) return undefined;
+  if (!groupId || ![GROUP, `${GROUP}-work`, `${GROUP}-talk`, `${GROUP}-member`, `${GROUP}-legacy`, `${GROUP}-requesters`, `${GROUP}-peer`, `${GROUP}-read-only`].includes(groupId)) return undefined;
   if (channel === 'maker:remote-resources:invoke') { if (request?.actionId === 'stop') { running = false; if (request.input?.scope === 'all') othersRunning = false; } return { effects: [] }; }
   if (channel !== 'maker:remote-resources:get') return undefined;
+  if (groupId.endsWith('-read-only')) return {
+    ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId },
+    revision: 'read-only', display: { title: 'Design review' }, actions: [], links: [],
+    blocks: [{ id: 'chat', primitive: BOT_GROUP_READ_ONLY_PRIMITIVE, fallbackMarkdown: '', data: {
+      id: groupId, name: 'Design review', serverBacked: true, supportsGroupExecution: false, replyMode: 'mentioned',
+      speakingMode: 'auto', members: [], plans: [], createdAt: NOW - 50_000, updatedAt: NOW,
+      messages: [{ id: 'qa-read-only-message', sequence: 1, kind: 'message', authorKind: 'user', authorName: 'Alex',
+        isSelf: false, content: 'The updated layouts are ready for review.', createdAt: NOW - 25_000 }],
+      round: { status: 'idle', canContinue: false, canStop: false, speakers: [] },
+    } }],
+  };
   if (groupId.endsWith('-requesters')) return { ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId },
     revision: 'requester-attribution', display: { title: 'Cindy · 请求归属验收' }, actions: [], links: [], blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: '', data: {
       id: groupId, name: 'Cindy · 请求归属验收', serverBacked: true, replyMode: 'mentioned', speakingMode: 'auto',

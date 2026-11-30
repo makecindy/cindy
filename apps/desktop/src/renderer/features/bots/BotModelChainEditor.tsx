@@ -21,6 +21,7 @@ import {
   type PluginEngineChoice,
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { providerAccountLabel, providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { ModelRouteSelector } from '@/components/new-chat/ModelRouteSelector';
@@ -169,6 +170,7 @@ export function BotModelChainEditor({
     for (const id of rememberedPluginEngineDevicesKey.split('\n')) readDevicePluginEngines(id);
   }, [rememberedPluginEngineDevicesKey, readDevicePluginEngines]);
 
+  const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!pluginEnginesAllowed) return [];
     if (deviceId) {
@@ -188,7 +190,13 @@ export function BotModelChainEditor({
       }
       return base;
     }
-    const remoteChoices = remotePluginEngineChoices(pluginEngineDevices, devicePluginEngines, deviceDisplayName, localPluginEngines);
+    const remoteChoices = remotePluginEngineChoices(
+      pluginEngineDevices,
+      devicePluginEngines,
+      deviceDisplayName,
+      localPluginEngines,
+      deviceId ? undefined : remoteDisable,
+    );
     return remoteChoices.length ? [...localPluginEngines, ...remoteChoices] : localPluginEngines;
   }, [
     pluginEnginesAllowed,
@@ -201,6 +209,7 @@ export function BotModelChainEditor({
     selectableDevices,
     providerShareDeviceName,
     pluginEngineDevices,
+    remoteDisable,
   ]);
   const hasLocalPluginEnginesRef = useRef(false);
   hasLocalPluginEnginesRef.current = localPluginEngines.length > 0;
@@ -320,6 +329,7 @@ export function BotModelChainEditor({
           modelId={route.model}
           effort={route.effort}
           currentProviderId={routeIsPluginEngine ? null : route.providerId}
+          checkSavedSource={!!route.model && !remote && !deviceId && !route.agentDeviceId && !routeIsPluginEngine && !route.modelGroup}
           agentIdentity={{ vendorKey: vendorFor(route.harness), state: 'current' }}
           triggerVariant={triggerVariant}
           popoverSide="bottom"

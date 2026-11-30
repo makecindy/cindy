@@ -38,6 +38,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { assertSharedTaskPluginPageInvoke } from '../device-link/sharedTaskDispatch.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getRemoteLinkCloseEpoch, onRemoteLinkClosed, remoteInvoke } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
@@ -46,6 +47,8 @@ import { readAppServer, setMcpAppsHost } from './runtime.js';
 import { MCP_APPS_INVOKE, MCP_APP_COMPOSER_ATTACHMENT_EVENT, parseMcpAppRecord, type McpAppComposerAttachment } from '../../shared/mcpApps.js';
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from './operations.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
+import { createAnswerPluginCall } from './answerPluginCall.js';
+import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
 import {
   supplyMcpAppDocument,
   removeMcpAppDocument,
@@ -92,7 +95,7 @@ export function registerMcpAppsIpc(
       return getGhostHandoffStore().openForPage(instance, ref);
     },
   }));
-  const { host, assertSession } = createMcpAppsService({
+  const { host, assertSession, authorizeCall } = createMcpAppsService({
     currentOwner, readAppServer, getMcpAppRevisionKey, send, request, review, allowPendingPage,
     writeMessage: (_owner, sessionId, input, options) => createMessage(sessionId, input, {
       ...options, broadcastOwnerScope: captureDataOwnerBroadcastScope(),
@@ -212,9 +215,40 @@ export function registerMcpAppsIpc(
     }
   });
   ipcMain.removeHandler(MCP_APPS_INVOKE);
+  const answerLog = createLogger('answer-plugin-call');
+  const answerCalls = createAnswerPluginCall({
+    assertSession,
+    // Loaded lazily: the plugin gateway pulls in the whole plugin runtime.
+    resolveTool: (input) => {
+      if (!resolveAgentPluginTool) throw new Error('ANSWER_CALL_NOT_READY');
+      return resolveAgentPluginTool(input);
+    },
+    authorize: authorizeCall,
+    run: runPluginSurfaceTool,
+    log: (message, fields) => answerLog.debug(message, fields),
+  });
+  let resolveAgentPluginTool: typeof import('../mcp-integrations/ghost.desktop.js').resolveAgentPluginTool | undefined;
+  // Answer-component plugin calls. Phones and other computers reach the task's computer
+  // through device-link with the same checks; shared-task viewers cannot call.
+  ipcMain.removeHandler(answerCalls.channel);
+  ipcMain.handle(answerCalls.channel, async (event, sessionId: unknown, raw: unknown) => {
+    const remote = getDeviceLinkInvokeContext();
+    if (remote?.sharedTask) throwIpcError('PRECONDITION_FAILED', 'ANSWER_CALL_OWNER_ONLY');
+    if (!remote) assertTrustedAppRendererEvent(event);
+    if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'ANSWER_CALL_INVALID_REQUEST');
+    const caller = remote ? `device:${remote.controllerDeviceId}` : `renderer:${event.sender.id}`;
+    try {
+      resolveAgentPluginTool ??= (await import('../mcp-integrations/ghost.desktop.js')).resolveAgentPluginTool;
+      return await answerCalls.call(caller, sessionId, raw);
+    } catch (error) {
+      const message = error instanceof Error ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
+      throwIpcError('PRECONDITION_FAILED', /^(?:ANSWER_CALL_[A-Z_]+|MCP_APP_SESSION_UNAVAILABLE)$/.test(message) ? message : 'ANSWER_CALL_FAILED');
+    }
+  });
   ipcMain.handle(MCP_APPS_INVOKE, async (event, sessionId: unknown, raw: unknown) => {
     const remote = getDeviceLinkInvokeContext();
-    if (remote?.sharedTask) throwIpcError('PRECONDITION_FAILED', 'MCP_APP_OWNER_ONLY');
+    const shared = remote?.sharedTask;
+    if (shared) assertSharedTaskPluginPageInvoke(shared, [sessionId, raw]);
     if (!remote) assertTrustedAppRendererEvent(event);
     if (typeof sessionId !== 'string' && (sessionId !== null || remote)) throwIpcError('INVALID_PARAMS', 'MCP_APP_INVALID_REQUEST');
     const caller = remote ? `device:${remote.controllerDeviceId}` : `renderer:${event.sender.id}`;
@@ -386,6 +420,15 @@ export function registerMcpAppsIpc(
                       },
                     ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
               },
+          async id => {
+            // Only a page open needs the plugin runtime and its config.
+            const { bindPluginSessionPage } = await import('./pluginSession.js');
+            return bindPluginSessionPage(id, { currentOwner, revision: config => host.serverRevision(config),
+              ...(shared ? { assertViewer: () => {
+                if (!shared.isCurrent() || shared.author.sessionId !== id || !shared.authorize('history.read'))
+                  throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+              } } : {}) });
+          },
         );
       };
       // Slot waits belong to the viewer's process, including detached windows.

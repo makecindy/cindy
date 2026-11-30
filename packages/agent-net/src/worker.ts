@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
 import { serveWorkerSessions } from './session/workerSessions.js';
+import { createAgentNetRtcBridge } from './webrtcBridge.js';
 
 if (!parentPort) throw new Error('AGENT_NET_WORKER_PORT_REQUIRED');
 const port = parentPort, send = (value: unknown) => port.postMessage(value);
@@ -27,6 +28,8 @@ const hostFetch: typeof fetch = (input, init) => new Promise((resolve, reject) =
 });
 let socket: AgentNetSocket | undefined, timer: ReturnType<typeof setInterval> | undefined;
 let sessionMessage: ((message: unknown) => boolean) | undefined;
+let rtcBridge: ReturnType<typeof createAgentNetRtcBridge> | undefined;
+let detachRtcBridge: (() => void) | undefined;
 let receivedDirectory = false;
 const ids = new Set<string>();
 const code = (error: unknown) => error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'AGENT_NET_WORKER_FAILED';
@@ -82,6 +85,8 @@ function snapshot() {
       relayRttMs: route?.relayRttMs ?? null,
       pathPreference: route?.pathPreference ?? 'auto',
       peerRelayVia: route?.peerRelayVia ?? null,
+      ...(route?.directTransport ? { directTransport: route.directTransport } : {}),
+      usesSharedRelay: route?.usesSharedRelay ?? false,
       dialing: current.isDialing(id),
     }];
   });
@@ -105,14 +110,23 @@ port.on('message', (message) => {
     if (message.event === 'close') { ws.readyState = WebSocket.CLOSED; network.delete(ws.id); ws.emit('close', message.value); }
     return;
   }
+  if (message.type === 'rtc-event') {
+    rtcBridge?.receive(message.event);
+    return;
+  }
   if (message.type === 'init' && !socket) {
     const options = message.options as AgentNetSocketOptions;
     for (const view of options.cachedDirectory ?? []) ids.add(view.certificate.deviceId);
     // The native engine when Main found its module (workerSocket.ts `native`); WASM when there is none or it fails.
     const nativeBinding = typeof message.nativeBinding === 'string' && !message.tap && !options.bindAddress && !options.bindPort
       ? message.nativeBinding : undefined;
+    if (message.webrtcEnabled === true) {
+      rtcBridge = createAgentNetRtcBridge();
+      detachRtcBridge = rtcBridge.attach((command) => send({ type: 'rtc-command', command }));
+    }
     let fellBack = false;
     void AgentNetSocket.open({ ...options, client: client(message.client),
+      ...(rtcBridge ? { webrtcRuntime: rtcBridge.runtime, webrtcRole: message.webrtcRole === 'initiator' ? 'initiator' : 'responder' } : {}),
       ...(nativeBinding ? { native: { binding: nativeBinding, onFallback(code: string) { fellBack = true; send({ type: 'engine', engine: 'wasm', code }); } } } : {}),
       onLog(level, text) { send({ type: 'log', level, message: text }); },
       onDirectory(directory) { receivedDirectory = true; for (const view of directory) ids.add(view.certificate.deviceId); send({ type: 'directory', directory }); snapshot(); },
@@ -131,7 +145,7 @@ port.on('message', (message) => {
         socket!.certificateFor(view.certificate.deviceId)?.signature === view.certificate.signature) });
       socket.on('message', (raw) => { send({ type: 'frame-in', frame: raw.toString() }); snapshot(); });
       socket.onDrain(reportBuffered);
-      socket.once('close', (status) => { if (timer) clearInterval(timer); send({ type: 'closed', code: status }); });
+      socket.once('close', (status) => { if (timer) clearInterval(timer); detachRtcBridge?.(); detachRtcBridge = undefined; send({ type: 'closed', code: status }); });
       snapshot(); timer = setInterval(snapshot, 1000); timer.unref(); send({ type: 'ready' });
     }).catch((error) => send({ type: 'failed', code: code(error) }));
     return;
@@ -155,7 +169,9 @@ port.on('message', (message) => {
     socket.setStunServers(message.servers.filter((value: unknown): value is string => typeof value === 'string'));
   }
   if (message.type === 'duplicate-identity-cooldown') socket.setDuplicateIdentityCooldown(message.active === true);
-  if (message.type === 'relay-stalled') socket.relayStalled();
+  if (message.type === 'relay-stalled') {
+    socket.relayStalled(typeof message.deviceId === 'string' ? message.deviceId : undefined);
+  }
   if (message.type === 'relay-restart') socket.restartRelay();
   if (message.type === 'close') socket.close(message.code);
 });
