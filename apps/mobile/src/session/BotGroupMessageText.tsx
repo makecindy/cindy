@@ -302,8 +302,8 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
     const tr = tRef.current;
     let host = '';
     try { host = new URL(url).host; } catch { /* ignore malformed URL */ }
-    const openLabel = host ? tr('plugins.openLinkHost', { host }) : tr('interaction.deviceCode.open');
-    const copyLabel = tr('interaction.qr.copyLink');
+    const openLabel = host ? tr('plugins.openLinkHost', { host }) : tr('interaction.inputHandoff.deviceCode.open');
+    const copyLabel = tr('interaction.inputHandoff.qr.copyLink');
     const cancelLabel = tr('session.common.cancel');
     const previewTitle = url.length > 96 ? `${url.slice(0, 95)}…` : url;
     if (Platform.OS === 'ios' && ActionSheetIOS?.showActionSheetWithOptions) {

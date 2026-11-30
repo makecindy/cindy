@@ -4893,3 +4893,60 @@ it('keeps default BotGroupQuote plain for companion DM while group timeline quot
   const groupAuthor = [...groupQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
   expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.groupMentionText);
 });
+
+// PR #13512 / unit: link long-press sheet previously passed missing interaction.* keys that leaked raw keys under real i18n.
+// Existing link long-press test mocked t() as identity; minimal failure input is one hosted link and one hostless http://:80 link.
+it.each([
+  ['zh-CN', '打开 cindy.xd.com', '在本设备打开', '复制链接', '取消'],
+  ['en', 'Open cindy.xd.com', 'Open on This Device', 'Copy Link', 'Cancel'],
+] as const)('resolves real %s i18n labels in the link long-press action sheet for hosted and hostless URLs', async (lng, openHost, openFallback, copyLink, cancel) => {
+  h.chat.server = true;
+  h.platform.OS = 'ios';
+  const calledKeys: string[] = [];
+  h.translate = (key, options) => {
+    calledKeys.push(key);
+    return i18n.t(key, { ...options, lng });
+  };
+  await render(group({
+    serverBacked: true,
+    messages: [
+      message('bot-link-i18n', 1, {
+        authorKind: 'bot',
+        authorBotId: 'mimi',
+        authorName: '咪咪',
+        content: '访问 [Cindy 官网](https://cindy.xd.com/docs) 或 [空主机](http://:80)',
+      }),
+    ],
+  }));
+
+  const row = byId('botGroup.row.bot-link-i18n')!;
+  const hostedSpan = [...row.querySelectorAll('span')].find(span => span.textContent === 'Cindy 官网')!;
+  const hostlessSpan = [...row.querySelectorAll('span')].find(span => span.textContent === '空主机')!;
+  expect(hostedSpan).toBeDefined();
+  expect(hostlessSpan).toBeDefined();
+
+  calledKeys.length = 0;
+  await act(async () => {
+    hostedSpan.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  expect(h.actionSheet).toHaveBeenCalledTimes(1);
+  expect(h.actionSheet.mock.calls[0]?.[0]).toMatchObject({
+    title: 'https://cindy.xd.com/docs',
+    options: [openHost, copyLink, cancel],
+    cancelButtonIndex: 2,
+  });
+
+  await act(async () => {
+    hostlessSpan.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  expect(h.actionSheet).toHaveBeenCalledTimes(2);
+  expect(h.actionSheet.mock.calls[1]?.[0]).toMatchObject({
+    title: 'http://:80',
+    options: [openFallback, copyLink, cancel],
+    cancelButtonIndex: 2,
+  });
+
+  for (const key of calledKeys) {
+    expect(i18n.exists(key, { lng }), `${lng} missing key ${key}`).toBe(true);
+  }
+});
