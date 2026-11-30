@@ -274,6 +274,7 @@
     },
     "piKernel": {
       "title": "Pi バージョン管理",
+      "selectionInvalid": "選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。",
       "current": "現在のバージョン: {{version}}",
       "notInstalled": "Pi バージョンがインストールされていません",
       "restartRequired": "インストール後に Host を再起動してください。",

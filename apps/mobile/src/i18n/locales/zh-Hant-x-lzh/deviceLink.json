@@ -104,6 +104,7 @@
   "piKernel": {
     "title": "Pi 版本管理",
     "statusTitle": "Pi 版本管理",
+    "selectionInvalid": "所選 Pi 版本不可用，請安裝一版以復原。",
     "current": "今版本：{{version}}",
     "notInstalled": "尚未裝 Pi 版本",
     "restartRequired": "裝後請重啟 Host。",

@@ -104,6 +104,7 @@
   "piKernel": {
     "title": "Gestión de versiones de Pi",
     "statusTitle": "Gestión de versiones de Pi",
+    "selectionInvalid": "La versión seleccionada no está disponible. Instala una versión para recuperarla.",
     "current": "Versión actual: {{version}}",
     "notInstalled": "No hay una versión de Pi instalada",
     "restartRequired": "Reinicia el Host después de la instalación.",

@@ -27,6 +27,7 @@ export interface PiKernelManagerDeps {
   ) => Promise<{ binaryPath: string; version: string }>;
   writeSelection: (path: string, data: string) => void;
   lock: <T>(operation: () => Promise<T>) => Promise<T>;
+  beforePublish?: () => void;
   /** Optional legacy repair path used by the Desktop command which has no explicit version. */
   beforeInstall?: (request: PiKernelInstallRequest | { source: 'upstream'; force: boolean }, release: PiKernelRelease, signal: AbortSignal) => Promise<{ binaryPath: string; version: string } | null>;
   /** Desktop can keep its existing no-restart activation behavior; Host defaults to restart-required. */
@@ -60,9 +61,17 @@ export class PiKernelManagerCore {
     // A standalone Host CLI has no running Agent graph to provide `current`.
     // Read the explicit selection in that case so `pi status` reports the
     // same installed version that the next Host process will use.
-    const binary = this.deps.current() ?? await this.selectedBinary();
+    let binary: string | null | undefined;
+    let error: PiKernelState['error'];
+    try {
+      binary = this.deps.current() ?? await this.selectedBinary();
+    } catch (cause) {
+      if (!(cause instanceof PiKernelError) || cause.reason !== 'selection-invalid') throw cause;
+      error = 'selection-invalid';
+    }
     return {
       currentVersion: binary ? await this.deps.probe(binary) : null,
+      ...(error ? { error } : {}),
       restartRequired: this.restartRequired,
       official: { ...this.checks.official },
       upstream: { ...this.checks.upstream },
@@ -88,7 +97,7 @@ export class PiKernelManagerCore {
     return task;
   }
 
-  async install(request: PiKernelInstallRequest | { source: 'upstream'; force: boolean }): Promise<string> {
+  async install(request: PiKernelInstallRequest | { source: 'upstream'; force: boolean }, beforePublish?: () => void): Promise<string> {
     if (this.operation) throw new PiKernelError('busy');
     this.operation = { source: request.source, phase: 'lookup' };
     try {
@@ -109,6 +118,8 @@ export class PiKernelManagerCore {
         try {
           signal.throwIfAborted();
           this.operation = { source: request.source, phase: 'activate' };
+          this.deps.beforePublish?.();
+          beforePublish?.();
           const selection: Selection = { schema: 1, source: request.source, version: installed.version,
             directory: path.basename(path.dirname(installed.binaryPath)) };
           this.deps.writeSelection(this.selectionFile(), JSON.stringify(selection));

@@ -9,6 +9,9 @@ import { cn } from '@/lib/utils';
 type PiKernelState = {
   currentVersion: string | null;
   restartRequired: boolean;
+  error?: 'selection-invalid';
+  official?: { release?: { version?: string } | null; error?: boolean };
+  upstream?: { release?: { version?: string } | null; error?: boolean };
   operation: { phase?: string } | null;
 };
 
@@ -24,6 +27,9 @@ function stateFromResource(resource: RemoteResource | null): PiKernelState | nul
   return {
     currentVersion: typeof value.currentVersion === 'string' ? value.currentVersion : null,
     restartRequired: value.restartRequired === true,
+    error: value.error === 'selection-invalid' ? value.error : undefined,
+    official: value.official && typeof value.official === 'object' ? value.official as PiKernelState['official'] : undefined,
+    upstream: value.upstream && typeof value.upstream === 'object' ? value.upstream as PiKernelState['upstream'] : undefined,
     operation: value.operation && typeof value.operation === 'object' ? { phase: typeof value.operation.phase === 'string' ? value.operation.phase : undefined } : null,
   };
 }
@@ -59,7 +65,13 @@ export function RemotePiKernelCard({ deviceId, online }: Props) {
     finally { setPending(null); }
   };
   if (!online && !resource) return null;
-  const busy = reading || !!pending || !!state?.operation;
+  const busy = reading || pending === 'install';
+  const operationBusy = !!state?.operation;
+  const chooseSource = (next: string) => {
+    setSource(next);
+    const checked = next === 'official' ? state?.official?.release?.version : state?.upstream?.release?.version;
+    if (checked) setVersion(checked);
+  };
   return (
     <section className={cn('mt-3 flex flex-col gap-3 rounded-lg border border-[var(--border-default)] p-3', !online && 'opacity-60')} aria-label={t('cloudSettings.piKernel.title')}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -69,18 +81,23 @@ export function RemotePiKernelCard({ deviceId, online }: Props) {
             {state?.currentVersion ? t('cloudSettings.piKernel.current', { version: state.currentVersion }) : t('cloudSettings.piKernel.notInstalled')}
             {state?.restartRequired ? ` · ${t('cloudSettings.piKernel.restartRequired')}` : ''}
           </p>
+          {state?.error ? <p role="alert" className="mt-1 text-11 text-[var(--error-fg)]">{t('cloudSettings.piKernel.selectionInvalid')}</p> : null}
         </div>
-        <Button compact variant="secondary" disabled={!online || busy} loading={reading} onClick={() => void read()}>
+        <Button compact variant="secondary" disabled={!online || busy} loading={reading || pending === 'check'} onClick={() => void invoke('check')}>
           {t('cloudSettings.piKernel.refresh')}
         </Button>
       </div>
+      <div className="flex flex-wrap gap-2 text-11 text-[var(--text-tertiary)]">
+        <span>{t('cloudSettings.piKernel.official')}: {state?.official?.release?.version ?? '—'}</span>
+        <span>{t('cloudSettings.piKernel.upstream')}: {state?.upstream?.release?.version ?? '—'}</span>
+      </div>
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
-        <Select label={t('cloudSettings.piKernel.source')} value={source} width="full" disabled={!online || busy} onValueChange={setSource} options={[{ value: 'official', label: t('cloudSettings.piKernel.official') }, { value: 'upstream', label: t('cloudSettings.piKernel.upstream') }]} />
+        <Select label={t('cloudSettings.piKernel.source')} value={source} width="full" disabled={!online || busy || operationBusy} onValueChange={chooseSource} options={[{ value: 'official', label: t('cloudSettings.piKernel.official') }, { value: 'upstream', label: t('cloudSettings.piKernel.upstream') }]} />
         <label className="flex min-w-0 flex-col gap-1 text-11 text-[var(--text-secondary)]">
           {t('cloudSettings.piKernel.version')}
-          <Input aria-label={t('cloudSettings.piKernel.version')} value={version} placeholder={t('cloudSettings.piKernel.versionPlaceholder')} disabled={!online || busy} onChange={(event) => setVersion(event.target.value)} />
+          <Input aria-label={t('cloudSettings.piKernel.version')} value={version} placeholder={t('cloudSettings.piKernel.versionPlaceholder')} disabled={!online || busy || operationBusy} onChange={(event) => setVersion(event.target.value)} />
         </label>
-        <Button disabled={!online || busy || !/^\d+\.\d+\.\d+$/.test(version)} loading={pending === 'install'} onClick={() => void invoke('install', { source, version })}>
+        <Button disabled={!online || busy || operationBusy || !/^\d+\.\d+\.\d+$/.test(version)} loading={pending === 'install'} onClick={() => void invoke('install', { source, version })}>
           {t('cloudSettings.piKernel.install')}
         </Button>
       </div>

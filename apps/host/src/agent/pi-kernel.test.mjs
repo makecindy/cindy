@@ -14,10 +14,23 @@ test('Host Pi kernel manager reports and installs an explicitly selected release
     install: async () => ({ binaryPath: '/profile/pi/1.2.3-00000000-0000-0000-0000-000000000000/pi', version: '1.2.3' }),
     probe: async () => '1.2.3',
     writeSelection: (file, data) => calls.push(['selection', file, data]),
+    beforePublish: () => calls.push(['beforePublish']),
     lock: async operation => operation(),
   });
   assert.equal((await manager.install({ source: 'official', version: '1.2.3' })), '1.2.3');
-  assert.equal(calls[0][0], 'selection');
+  assert.deepEqual(calls.map(([kind]) => kind), ['beforePublish', 'selection']);
+});
+
+test('Host Pi kernel exposes a recoverable state when its saved selection is invalid', async () => {
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-pi-invalid-'));
+  try {
+    await fs.mkdir(path.join(userDataDir, 'pi'), { recursive: true });
+    await fs.writeFile(path.join(userDataDir, 'pi', 'selected.json'), '{broken');
+    const manager = createHostPiKernelManager(userDataDir, { current: () => undefined });
+    assert.equal((await manager.state()).error, 'selection-invalid');
+  } finally {
+    await fs.rm(userDataDir, { recursive: true, force: true });
+  }
 });
 
 test('Host Pi kernel status reads the explicit selection when no runtime is active', async () => {

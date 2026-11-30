@@ -9,6 +9,8 @@ import { probeBinaryVersion } from '../../../desktop/src/main/agent-binaries/bin
 import { PiKernelError, VERSION } from '../../../desktop/src/main/agent-binaries/pi-kernel-selection.js';
 import { PiKernelManagerCore, type PiKernelManagerDeps, type PiKernelRelease } from '../../../desktop/src/main/agent-binaries/pi-kernel-manager-core.js';
 import type { PiKernelSource, PiKernelState } from '../../../desktop/src/shared/piKernel.js';
+import { readAuthEndpoints } from '../auth/endpoints.mjs';
+import { resolveHostRegion } from '../profile-path.mjs';
 import type { DownloadProgress } from '../../../desktop/src/shared/downloadProgress.js';
 import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteCollectionItem, RemoteLocalizedText, RemoteResource } from '@cindy/device-link';
 import type { RemoteResourceHostContext, RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -20,6 +22,13 @@ type HostPiKernelDeps = Omit<PiKernelManagerDeps, 'root' | 'activate'>;
 /** Host uses the same Electron-free manager core as Desktop. */
 export { PiKernelManagerCore as HostPiKernelManager };
 type HostPiKernelManager = PiKernelManagerCore;
+
+function defaultOfficialBaseUrl(): string {
+  const override = process.env.XDT_CDN_BASE_URL?.trim();
+  if (override) return override;
+  try { return readAuthEndpoints(resolveHostRegion()).cdnBaseUrl ?? 'https://cdn.cindy.app/cindy'; }
+  catch { return 'https://cdn.cindy.app/cindy'; }
+}
 
 function parseUpstreamRelease(value: unknown): HostRelease {
   const release = value as { draft?: unknown; prerelease?: unknown; tag_name?: unknown; published_at?: unknown; assets?: Array<{ name?: unknown; digest?: unknown; browser_download_url?: unknown; size?: unknown }> } | null;
@@ -44,12 +53,12 @@ async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> { c
 
 async function installHostPiBinaryRelease(root: string, release: HostRelease, signal: AbortSignal, onPhase?: (phase: 'download' | 'verify' | 'activate') => void, onDownloadProgress?: (progress: DownloadProgress) => void) {
   await fs.mkdir(root, { recursive: true }); const stage = await fs.mkdtemp(path.join(path.dirname(root), '.pi-update-')); const destination = path.join(root, `${release.version}-${randomUUID()}`); let published = false;
-  try { const archive = path.join(stage, `release.${release.format}`); const unpacked = path.join(stage, 'unpacked'); await fs.mkdir(unpacked); onPhase?.('download'); const progress = createDownloadProgressReporter({ total: release.size ?? null, emit: value => onDownloadProgress?.(value) }); const origin = new URL(release.url); const allowDownloadUrl = (value: string) => { try { const next = new URL(value); if (next.username || next.password || next.protocol !== 'https:') return false; if (origin.hostname === 'github.com') return ['github.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'].includes(next.hostname); return next.origin === origin.origin && next.pathname.startsWith(origin.pathname.slice(0, origin.pathname.lastIndexOf('/') + 1)); } catch { return false; } }; await download({ url: release.url, targetPath: archive, sha256: release.sha256, expectedSize: release.size, maxBytes: MAX_ARCHIVE_BYTES, redirect: 'follow', isUrlAllowed: allowDownloadUrl, resume: false, signal, request: async (url, init) => ({ response: await fetch(url, { ...init, redirect: 'manual' }) }), ...progress.callbacks }); onPhase?.('verify'); await extractToolArchive(archive, unpacked, release, signal); const nested = path.join(unpacked, 'pi', release.executable); const distribution = await fs.stat(nested).then(stat => stat.isFile()).catch(() => false) ? path.join(unpacked, 'pi') : unpacked; const binary = path.join(distribution, release.executable); if (process.platform !== 'win32') await fs.chmod(binary, 0o755); await fs.rename(distribution, destination); const finalBinary = path.join(destination, release.executable); if (await probeBinaryVersion(finalBinary, signal) !== release.version) throw new Error('Installed Pi version verification failed'); await fs.writeFile(path.join(destination, '.verified'), release.sha256, { mode: 0o600 }); published = true; onPhase?.('activate'); return { binaryPath: finalBinary, version: release.version }; }
+  try { const archive = path.join(stage, `release.${release.format}`); const unpacked = path.join(stage, 'unpacked'); await fs.mkdir(unpacked); onPhase?.('download'); const progress = createDownloadProgressReporter({ total: release.size ?? null, emit: value => onDownloadProgress?.(value) }); const origin = new URL(release.url); const allowDownloadUrl = (value: string) => { try { const next = new URL(value); if (next.username || next.password || next.protocol !== 'https:') return false; if (origin.hostname === 'github.com') return ['github.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com', 'release-assets.githubusercontent.com'].includes(next.hostname); return next.origin === origin.origin && next.pathname.startsWith(origin.pathname.slice(0, origin.pathname.lastIndexOf('/') + 1)); } catch { return false; } }; await download({ url: release.url, targetPath: archive, sha256: release.sha256, expectedSize: release.size, maxBytes: MAX_ARCHIVE_BYTES, redirect: 'follow', isUrlAllowed: allowDownloadUrl, resume: false, signal, request: async (url, init) => ({ response: await fetch(url, { ...init, redirect: 'manual' }) }), ...progress.callbacks }); onPhase?.('verify'); await extractToolArchive(archive, unpacked, release, signal); const nested = path.join(unpacked, 'pi', release.executable); const distribution = await fs.stat(nested).then(stat => stat.isFile()).catch(() => false) ? path.join(unpacked, 'pi') : unpacked; const binary = path.join(distribution, release.executable); if (process.platform !== 'win32') await fs.chmod(binary, 0o755); await fs.rename(distribution, destination); const finalBinary = path.join(destination, release.executable); if (await probeBinaryVersion(finalBinary, signal) !== release.version) throw new Error('Installed Pi version verification failed'); await fs.writeFile(path.join(destination, '.verified'), release.sha256, { mode: 0o600 }); published = true; onPhase?.('activate'); return { binaryPath: finalBinary, version: release.version }; }
   finally { await fs.rm(stage, { recursive: true, force: true }); if (!published) await fs.rm(destination, { recursive: true, force: true }); }
 }
 
 export function createHostPiKernelManager(userDataDir: string, overrides?: Partial<HostPiKernelDeps> & { officialBaseUrl?: string }): HostPiKernelManager {
-  const root = path.join(userDataDir, 'pi'); const base = overrides?.officialBaseUrl ?? process.env.XDT_CDN_BASE_URL ?? 'https://cdn.cindy.app/cindy';
+  const root = path.join(userDataDir, 'pi'); const base = overrides?.officialBaseUrl ?? defaultOfficialBaseUrl();
   const deps: HostPiKernelDeps = {
     current: overrides?.current ?? (() => undefined), probe: overrides?.probe ?? probeBinaryVersion,
     lookup: overrides?.lookup ?? (async (source, signal) => source === 'upstream'
@@ -57,7 +66,8 @@ export function createHostPiKernelManager(userDataDir: string, overrides?: Parti
       : parseOfficialRelease(await fetchJson(`${base.replace(/\/$/, '')}/manifest-${process.platform}-${process.arch}.json`, signal), base)),
     install: overrides?.install ?? ((root, release, signal, onPhase, onDownloadProgress) => installHostPiBinaryRelease(root, release as HostRelease, signal, onPhase, onDownloadProgress as (progress: DownloadProgress) => void)),
     writeSelection: overrides?.writeSelection ?? atomicWriteFileSync,
-    lock: overrides?.lock ?? (async operation => withSecurityBoundaryLock(path.join(root, 'install.lock'), { label: 'pi-kernel-install', waitMs: 0 }, async status => { if (!status.held) throw new PiKernelError('busy'); return operation(); })),
+    beforePublish: overrides?.beforePublish,
+    lock: overrides?.lock ?? (async operation => { await fs.mkdir(root, { recursive: true }); return withSecurityBoundaryLock(path.join(root, 'install.lock'), { label: 'pi-kernel-install', waitMs: 0 }, async status => { if (!status.held) throw new PiKernelError('busy'); return operation(); }); }),
   };
   return new PiKernelManagerCore({ root, ...deps });
 }
@@ -88,6 +98,7 @@ const COPY = {
   item: { en: 'Pi version', 'zh-CN': 'Pi 版本', 'zh-TW': 'Pi 版本', ja: 'Pi バージョン', ko: 'Pi 버전', es: 'Versión de Pi', fr: 'Version de Pi', de: 'Pi-Version', 'pt-PT': 'Versão do Pi', 'pt-BR': 'Versão do Pi', 'zh-Hant-x-lzh': 'Pi 版本', 'zh-Hans-x-lzh': 'Pi 版本' },
   current: { en: 'Current version: {version}', 'zh-CN': '当前版本：{version}', 'zh-TW': '目前版本：{version}', ja: '現在のバージョン：{version}', ko: '현재 버전: {version}', es: 'Versión actual: {version}', fr: 'Version actuelle : {version}', de: 'Aktuelle Version: {version}', 'pt-PT': 'Versão atual: {version}', 'pt-BR': 'Versão atual: {version}', 'zh-Hant-x-lzh': '今版本：{version}', 'zh-Hans-x-lzh': '当前版本：{version}' },
   notInstalled: { en: 'Not installed', 'zh-CN': '未安装', 'zh-TW': '未安裝', ja: '未インストール', ko: '설치되지 않음', es: 'No instalada', fr: 'Non installée', de: 'Nicht installiert', 'pt-PT': 'Não instalado', 'pt-BR': 'Não instalado', 'zh-Hant-x-lzh': '未安裝', 'zh-Hans-x-lzh': '未安装' },
+  invalid: { en: 'Selected version unavailable. Install a version to recover.', 'zh-CN': '选定的 Pi 版本不可用，请安装一个版本来恢复。', 'zh-TW': '選定的 Pi 版本不可用，請安裝一個版本來恢復。', ja: '選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。', ko: '선택한 버전을 사용할 수 없습니다. 복구하려면 버전을 설치하세요.', es: 'La versión seleccionada no está disponible. Instala una versión para recuperarla.', fr: 'La version sélectionnée est indisponible. Installez une version pour récupérer.', de: 'Die ausgewählte Version ist nicht verfügbar. Installieren Sie eine Version zur Wiederherstellung.', 'pt-PT': 'A versão selecionada não está disponível. Instale uma versão para recuperar.', 'pt-BR': 'A versão selecionada não está disponível. Instale uma versão para recuperar.', 'zh-Hant-x-lzh': '所選 Pi 版本不可用，請安裝一版以復原。', 'zh-Hans-x-lzh': '所选 Pi 版本不可用，请安装一版以恢复。' },
   installedRestart: { en: 'Installed. Restart Host to apply.', 'zh-CN': '已安装，重启 Host 后生效', 'zh-TW': '已安裝，重新啟動 Host 後生效', ja: 'インストール済み。Host を再起動すると適用されます', ko: '설치됨. Host를 다시 시작하면 적용됩니다', es: 'Instalada. Reinicia el Host para aplicarla.', fr: 'Installée. Redémarrez le Host pour l’appliquer.', de: 'Installiert. Host neu starten, um sie zu verwenden.', 'pt-PT': 'Instalado. Reinicie o Host para aplicar.', 'pt-BR': 'Instalado. Reinicie o Host para aplicar.', 'zh-Hant-x-lzh': '已安裝，重啟 Host 後生效', 'zh-Hans-x-lzh': '已安装，重启 Host 后生效' },
   busy: { en: 'Working', 'zh-CN': '正在处理', 'zh-TW': '正在處理', ja: '処理中', ko: '처리 중', es: 'Procesando', fr: 'Traitement en cours', de: 'Wird verarbeitet', 'pt-PT': 'A processar', 'pt-BR': 'Processando', 'zh-Hant-x-lzh': '方處理', 'zh-Hans-x-lzh': '正在处理' },
   available: { en: 'Available', 'zh-CN': '可用', 'zh-TW': '可用', ja: '利用可能', ko: '사용 가능', es: 'Disponible', fr: 'Disponible', de: 'Verfügbar', 'pt-PT': 'Disponível', 'pt-BR': 'Disponível', 'zh-Hant-x-lzh': '可用', 'zh-Hans-x-lzh': '可用' },
@@ -103,7 +114,7 @@ const COPY = {
 
 function item(state: PiKernelState): RemoteCollectionItem {
   const current = state.currentVersion; const busy = state.operation !== null;
-  return { ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' }, display: { title: localized(COPY.item), subtitle: current ? localized(COPY.current, { version: current }) : localized(COPY.notInstalled), status: { label: localized(state.restartRequired ? COPY.installedRestart : busy ? COPY.busy : COPY.available), tone: state.restartRequired ? 'warning' : busy ? 'warning' : 'positive' } }, links: [], actions: [
+  return { ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' }, display: { title: localized(COPY.item), subtitle: current ? localized(COPY.current, { version: current }) : localized(COPY.notInstalled), status: { label: localized(state.error ? COPY.invalid : state.restartRequired ? COPY.installedRestart : busy ? COPY.busy : COPY.available), tone: state.error ? 'critical' : state.restartRequired ? 'warning' : busy ? 'warning' : 'positive' } }, links: [], actions: [
     { id: 'check', label: localized(COPY.check), disabled: busy },
     { id: 'install', label: localized(COPY.install), disabled: busy, fields: [{ id: 'source', label: localized(COPY.source), kind: 'select', required: true, options: [{ value: 'official', label: localized(COPY.official) }, { value: 'upstream', label: localized(COPY.upstream) }] }, { id: 'version', label: localized(COPY.version), kind: 'text', required: true }] },
   ], revision: JSON.stringify([current, state.restartRequired, state.operation?.phase ?? null]) };
@@ -111,13 +122,13 @@ function item(state: PiKernelState): RemoteCollectionItem {
 
 export function createHostPiKernelProvider(options: { manager: Pick<HostPiKernelManager, 'state' | 'check' | 'install'>; assertRead?: () => void; assertWrite?: () => void }): RemoteResourceProvider {
   const read = async () => { options.assertRead?.(); return options.manager.state(); };
-  const resource = async (): Promise<RemoteResource> => { const state = await read(); const base = item(state); return { ...base, blocks: [{ id: 'state', primitive: 'status', title: localized(COPY.status), fallbackMarkdown: `${state.currentVersion ? `Current version: ${state.currentVersion}` : 'Not installed'}\n\n${state.restartRequired ? 'Restart Host to apply.' : COPY.manage.en}`, data: { state } }] }; };
+  const resource = async (): Promise<RemoteResource> => { const state = await read(); const base = item(state); return { ...base, blocks: [{ id: 'state', primitive: 'status', title: localized(COPY.status), fallbackMarkdown: state.error ? COPY.invalid.en : `${state.currentVersion ? `Current version: ${state.currentVersion}` : 'Not installed'}\n\n${state.restartRequired ? 'Restart Host to apply.' : COPY.manage.en}`, data: { state } }] }; };
   return { collection: { id: 'pi-kernel', resourceKind: 'pi-kernel', title: localized(COPY.collection), placement: 'home-scope', icon: { name: 'settings', fallbackText: 'Pi' } }, list: async () => { const state = await read(); return { collectionId: 'pi-kernel', revision: item(state).revision, items: [item(state)] }; }, get: async () => resource(), invoke: async (_context: RemoteResourceHostContext, request: RemoteActionInvokeRequest): Promise<RemoteActionInvokeResponse> => {
     options.assertWrite?.();
     if (request.actionId === 'check') { await options.manager.check(); return { effects: [{ kind: 'refresh-resource', ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' } }] }; }
     if (request.actionId !== 'install') throw new RemoteResourceRegistryError('NOT_FOUND', 'Pi action is unavailable');
     const input = request.input ?? {}; const source = input.source; const version = input.version;
     if ((source !== 'official' && source !== 'upstream') || typeof version !== 'string' || !VERSION.test(version)) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'source and version are required');
-    await options.manager.install({ source, version }); return { effects: [{ kind: 'refresh-resource', ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' } }] };
+    await options.manager.install({ source, version }, options.assertWrite); return { effects: [{ kind: 'refresh-resource', ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' } }] };
   } };
 }

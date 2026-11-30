@@ -274,6 +274,7 @@
     },
     "piKernel": {
       "title": "Pi version management",
+      "selectionInvalid": "The selected version is unavailable. Install a version to recover.",
       "current": "Current version: {{version}}",
       "notInstalled": "No Pi version is installed",
       "restartRequired": "Restart the Host after installation.",

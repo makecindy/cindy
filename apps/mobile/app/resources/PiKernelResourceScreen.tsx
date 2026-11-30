@@ -41,7 +41,12 @@ export function PiKernelResourceScreen() {
     } catch { setError(t('deviceLink.piKernel.readFailed')); }
   }, [deviceId, host, i18n.language, invoke, openLink, status, t]);
   useEffect(() => { void read(); }, [read]);
-  const state = (resource?.blocks?.find((block) => block.id === 'state')?.data as { state?: { currentVersion?: string | null; restartRequired?: boolean; operation?: unknown } } | undefined)?.state;
+  const state = (resource?.blocks?.find((block) => block.id === 'state')?.data as { state?: { currentVersion?: string | null; restartRequired?: boolean; error?: string; official?: { release?: { version?: string } | null }; upstream?: { release?: { version?: string } | null }; operation?: unknown } } | undefined)?.state;
+  const chooseSource = (next: 'official' | 'upstream') => {
+    setSource(next);
+    const checked = next === 'official' ? state?.official?.release?.version : state?.upstream?.release?.version;
+    if (checked) setVersion(checked);
+  };
   const install = async () => {
     if (busy || !/^\d+\.\d+\.\d+$/.test(version) || status !== 'online') return;
     setBusy(true); setError(null);
@@ -71,12 +76,15 @@ export function PiKernelResourceScreen() {
           <View style={styles.card} testID="piKernel.card">
             <Text style={styles.heading}>{t('deviceLink.piKernel.statusTitle')}</Text>
             <Text style={styles.status}>{state?.currentVersion ? t('deviceLink.piKernel.current', { version: state.currentVersion }) : t('deviceLink.piKernel.notInstalled')}</Text>
+            {state?.error === 'selection-invalid' ? <Text style={styles.muted}>{t('deviceLink.piKernel.selectionInvalid')}</Text> : null}
             {state?.restartRequired ? <Text style={styles.muted}>{t('deviceLink.piKernel.restartRequired')}</Text> : null}
+            <Text style={styles.muted}>{t('deviceLink.piKernel.official')}: {state?.official?.release?.version ?? '—'}</Text>
+            <Text style={styles.muted}>{t('deviceLink.piKernel.upstream')}: {state?.upstream?.release?.version ?? '—'}</Text>
             <MainWindowActionButton action={{ busy, label: t('deviceLink.piKernel.check'), onPress: () => void check(), testID: 'piKernel.check' }} />
             <Text style={styles.label}>{t('deviceLink.piKernel.source')}</Text>
             <View style={styles.sourceRow}>
-              <MainWindowActionButton action={{ label: t('deviceLink.piKernel.official'), onPress: () => setSource('official'), testID: 'piKernel.source.official' }} />
-              <MainWindowActionButton action={{ label: t('deviceLink.piKernel.upstream'), onPress: () => setSource('upstream'), testID: 'piKernel.source.upstream' }} />
+              <MainWindowActionButton action={{ label: t('deviceLink.piKernel.official'), onPress: () => chooseSource('official'), testID: 'piKernel.source.official' }} />
+              <MainWindowActionButton action={{ label: t('deviceLink.piKernel.upstream'), onPress: () => chooseSource('upstream'), testID: 'piKernel.source.upstream' }} />
             </View>
             <Text style={styles.label}>{t('deviceLink.piKernel.version')}</Text>
             <TextInput autoCapitalize="none" autoCorrect={false} editable={!busy} keyboardType="numbers-and-punctuation" onChangeText={setVersion} placeholder={t('deviceLink.piKernel.versionPlaceholder')} placeholderTextColor={colors.textTertiary} style={styles.input} value={version} />

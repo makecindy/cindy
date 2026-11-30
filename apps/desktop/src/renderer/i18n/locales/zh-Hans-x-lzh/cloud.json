@@ -274,6 +274,7 @@
     },
     "piKernel": {
       "title": "Pi 版本管理",
+      "selectionInvalid": "所选 Pi 版本不可用，请安装一版以恢复。",
       "current": "今版本：{{version}}",
       "notInstalled": "尚未装 Pi 版本",
       "restartRequired": "装后请重启 Host。",
