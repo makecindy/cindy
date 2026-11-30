@@ -366,7 +366,11 @@
       "close": "Tutup",
       "cancelRename": "Batalkan ganti nama",
       "createdBy": "Dibuat oleh {{name}}",
-      "ownedBy": "Milik {{name}}"
+      "ownedBy": "Milik {{name}}",
+      "orcaRemoteLead": "Kolaborasi dari {{device}}",
+      "createdByTask": "Dibuka oleh tugas lain",
+      "createdByTaskNamed": "Dibuka oleh tugas “{{title}}”",
+      "unknownDevice": "komputer lain"
     },
     "accounts": {
       "title": "Ganti akun",
@@ -422,7 +426,8 @@
         "all": "Semua",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Mesin plugin"
       },
       "filterLastActivityHeading": "Aktivitas terakhir",
       "filterLastActivity": {
@@ -477,12 +482,20 @@
         "nextWeek": "Minggu depan",
         "indefinite": "Tanpa batas",
         "custom": "Kustom…",
-        "invalidTime": "Pilih tanggal dan waktu dalam rentang satu tahun ke depan."
+        "invalidTime": "Pilih tanggal dan waktu dalam rentang satu tahun ke depan.",
+        "pendingSync": "Menunggu sinkron",
+        "pendingArchiveSync": "Akan diarsipkan saat komputer online",
+        "offlineCompleteRejectedDirty": "“{{title}}” kembali ke Menunggu: perubahan belum di-commit di worktree-nya butuh konfirmasi sebelum diarsipkan.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” kembali ke Menunggu: ada aktivitas baru di komputernya saat offline.",
+        "offlineCompleteRejectedRunning": "“{{title}}” kembali ke Menunggu: tugas sedang berjalan.",
+        "offlineCompleteRejectedAttached": "“{{title}}” kembali ke Menunggu: tugas sedang dilampirkan atau dibagikan dan tidak dapat diarsipkan otomatis.",
+        "offlineCompleteRejectedPreflight": "“{{title}}” kembali ke Menunggu: worktree-nya tidak dapat diverifikasi sebelum diarsipkan."
       },
       "taskListMode": {
         "enterInbox": "Beralih ke kotak masuk",
         "leaveInbox": "Beralih ke daftar tugas"
-      }
+      },
+      "pinnedOrderManualTip": "Sentuh dan tahan tugas yang disematkan, lalu seret untuk mengurutkan."
     },
     "search": {
       "placeholder": "Cari judul atau konten…",
@@ -512,7 +525,8 @@
           "all": "Semua",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "Mesin plugin"
         },
         "lastActivity": {
           "1d": "1 hari",
@@ -521,7 +535,8 @@
           "30d": "30 hari",
           "all": "Semua"
         }
-      }
+      },
+      "partial": "Hasil mungkin tidak lengkap. Persempit kata kunci atau cari proyek tertentu."
     },
     "renameDevice": {
       "title": "Ganti nama perangkat",
@@ -828,9 +843,6 @@
     "connectionsEmpty": "Belum ada Skill atau koneksi yang dipilih",
     "largeProfileRecovery": "Profil ini terlalu panjang untuk diubah di ponsel. Ubah profil lengkapnya di {{deviceName}}.",
     "addModel": "Tambah model cadangan",
-    "removeModel": "Hapus model",
-    "moveModelUp": "Naikkan model",
-    "backupModels": "Model cadangan ({{count}})",
     "settingsTitle": "Pengaturan Rekan",
     "name": "Nama",
     "portraitNumber": "Avatar {{number}}",
@@ -975,7 +987,9 @@
     "switchConflict": "Komputer utama {{name}} sudah berubah, jadi kali ini tidak dipindahkan",
     "homeOutdated": "Cindy di komputer utama “{{device}}” versinya lebih lama. Perbarui dulu, atau ganti komputer utama di sana",
     "homeUnreachable": "“{{device}}” tidak bisa dihubungi sekarang. Komputer itu harus online dan mengaktifkan “Izinkan perangkat dengan akun sama mengendalikan komputer ini”",
-    "sendUnreachable": "Pesan belum sampai ke komputer utama “{{device}}”; mungkin sudah offline. Bisa lanjut di komputer lain."
+    "sendUnreachable": "Pesan belum sampai ke komputer utama “{{device}}”; mungkin sudah offline. Bisa lanjut di komputer lain.",
+    "skillTargetOutdated": "Skill di {{name}} punya isi lebih dari 64 KB, yang tidak bisa diterima Cindy versi lama di “{{device}}”. Perbarui Cindy di komputer itu sebelum memindahkan buddy-mu. Buddy-mu tetap di komputer asal",
+    "skillTargetOutdated_skill": "Cindy versi lama di “{{device}}” tidak bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer tujuan lalu coba lagi."
   },
   "sessionImport": {
     "entry": "Impor dari alat lain",

@@ -40,7 +40,8 @@
       "share": "Ekspor / Bagikan",
       "folder": "Folder",
       "file": "Berkas"
-    }
+    },
+    "uploadInProgressHint": "Mengunggah. Meninggalkan percakapan ini, berpindah aplikasi, atau mengunci layar akan menghentikan unggahan."
   },
   "upload": {
     "shareReceiveFailed": "Gagal menyelesaikan penerimaan berkas yang dibagikan. Periksa ruang penyimpanan, lalu buka lagi halaman ini untuk mencoba.",
@@ -69,7 +70,9 @@
     "simulatorNoCamera": "Simulator tidak punya kamera. Pakai “Foto dan video” untuk memilih dari galeri.",
     "cameraPermission": "Izin kamera belum aktif. Izinkan {{appName}} memakai kamera di pengaturan sistem.",
     "photoPermission": "Izin foto belum aktif. Izinkan {{appName}} mengakses foto di pengaturan sistem.",
-    "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah."
+    "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah.",
+    "interrupted": "Unggahan terputus. Tetap di percakapan ini setelah mencoba lagi, atau unggahan akan terputus lagi.",
+    "peerUnavailable": "Tidak dapat menjangkau komputermu, jadi unggahan berhenti."
   },
   "voice": {
     "cancelled": "Input suara dibatalkan.",
@@ -104,7 +107,9 @@
     "recognitionStalled": "Pengenalan suara berhenti mengembalikan hasil. Coba lagi.",
     "transcriptKept": "{{message}} Teks yang sudah dikenali tetap disimpan; bisa langsung diubah.",
     "micPermission": "Izin mikrofon belum aktif. Izinkan {{appName}} memakai mikrofon di pengaturan sistem.",
-    "realtimeAudioUnavailable": "Build ini belum mendukung input suara real-time. Pasang build uji yang menyertakan modul perekaman native."
+    "realtimeAudioUnavailable": "Build ini belum mendukung input suara real-time. Pasang build uji yang menyertakan modul perekaman native.",
+    "undoRefinement": "Pulihkan asli",
+    "retryRecognition": "Coba lagi pengenalan"
   },
   "incomingShare": {
     "title": "Kirim ke Cindy",

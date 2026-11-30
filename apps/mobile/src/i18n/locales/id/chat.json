@@ -159,6 +159,23 @@
     "status": {
       "running": "Berjalan",
       "done": "Selesai"
+    },
+    "collab": {
+      "wait": "Tunggu Subagent",
+      "waitCount_one": "Tunggu {{count}} Subagent",
+      "waitCount_other": "Tunggu {{count}} Subagent",
+      "sendInput": "Kirim instruksi ke Subagent",
+      "sendInputCount_one": "Kirim instruksi ke {{count}} Subagent",
+      "sendInputCount_other": "Kirim instruksi ke {{count}} Subagent",
+      "resume": "Lanjutkan Subagent",
+      "resumeCount_one": "Lanjutkan {{count}} Subagent",
+      "resumeCount_other": "Lanjutkan {{count}} Subagent",
+      "close": "Tutup Subagent",
+      "closeCount_one": "Tutup {{count}} Subagent",
+      "closeCount_other": "Tutup {{count}} Subagent",
+      "spawn": "Mulai Subagent",
+      "spawnCount_one": "Mulai {{count}} Subagent",
+      "spawnCount_other": "Mulai {{count}} Subagent"
     }
   },
   "agentActions": {
@@ -206,6 +223,8 @@
     "loginRequired": "Akun langganan yang dipakai tugas ini perlu masuk ulang. Masuk lagi ke akun tersebut di komputer yang menjalankan tugas, lalu coba lagi.",
     "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
     "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
-    "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
+    "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis.",
+    "unreachable": "Layanan akun Codex sementara tidak terjangkau.",
+    "rechecking": "Layanan akun Codex sementara tidak terjangkau. Mencoba lagi pada {{resetAt}}."
   }
 }

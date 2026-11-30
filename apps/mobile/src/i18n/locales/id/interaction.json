@@ -400,7 +400,8 @@
       "loading": "Mengambil kode QR…",
       "failed": "Gagal mengambil kode QR. Ketuk untuk mencoba lagi.",
       "scanned": "Sudah dipindai. Konfirmasi di ponsel; Cindy melanjutkan setelah dikonfirmasi."
-    }
+    },
+    "refreshVerification": "Segarkan kode verifikasi"
   },
   "presentation": {
     "action": {

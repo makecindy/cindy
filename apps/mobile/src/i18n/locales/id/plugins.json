@@ -303,7 +303,11 @@
       "routineEvents": "Peristiwa Rutinitas",
       "mcpUi": "Dapat menampilkan halaman interaktif di obrolan",
       "mcpUiDomains": "Domain yang bisa dihubungi halaman: {{domains}}",
-      "uiPageAccess": "Halaman: {{pages}}\nDomain yang bisa dihubungi halaman: {{domains}}\nAlat yang bisa dipanggil halaman: {{tools}}"
+      "uiPageAccess": "Halaman: {{pages}}\nDomain yang bisa dihubungi halaman: {{domains}}\nAlat yang bisa dipanggil halaman: {{tools}}",
+      "networkConnectionsGlabCli": "Dapat terhubung ke alamat {{label}} yang kamu tambahkan, dan memakai instans yang sudah masuk lewat glab lokal",
+      "networkConnectionsGlabCliDetail": "Kredensial yang kamu tambahkan di pengaturan plugin diprioritaskan; untuk instans lain, host membaca token login glab lokal sesuai kebutuhan dan hanya menyuntikkannya ke permintaan HTTPS ke instans itu. Kode plugin tidak dapat membaca atau menyimpan token.",
+      "fileOpener": "Dapat membuka jenis berkas di bawah saat kamu membukanya dari Cindy",
+      "fileOpenerDetail": "Plugin menerima jalur lengkap berkas dan membukanya menggantikan aplikasi default-mu; jika gagal, aplikasi default yang membuka. Kamu bisa mematikannya di detail plugin."
     },
     "releaseChanged": "Versi yang tersedia berubah. Periksa versi setelah disegarkan, lalu pilih untuk memasang.",
     "settingsUnavailable": "Gagal memuat pengaturan Plugin. Muat ulang pengaturan lalu coba lagi.",
@@ -377,5 +381,6 @@
     "cancelled": "Kali ini tidak akan diarsipkan otomatis",
     "archived": "Diarsipkan “{{title}}”",
     "undo": "Batalkan"
-  }
+  },
+  "automationCheck": "Biarkan {{name}} memeriksa sebelum memakai model"
 }

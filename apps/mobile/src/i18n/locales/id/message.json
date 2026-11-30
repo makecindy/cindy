@@ -67,7 +67,6 @@
       "dingtalk": "DingTalk",
       "imessage": "iMessage"
     },
-    "modelMismatch": "Giliran ini dijawab oleh {{actual}}, bukan {{selected}} yang dipilih (penurunan sementara di sisi server)",
     "copyStateCopying": "Menyalin",
     "copyStateCopied": "Disalin",
     "copyStateFailed": "Gagal menyalin",

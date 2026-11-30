@@ -5,7 +5,8 @@
     "hint": "Perangkat memakai enkripsi ujung ke ujung. Dalam mode hanya koneksi terenkripsi, kedua perangkat perlu mengaktifkan Agent-Net.",
     "updateRequired": "Pasang aplikasi versi terbaru untuk memakai Agent-Net.",
     "notConfigured": "Relay ini belum menyediakan Agent-Net. Perbarui relay atau gabung ke relay V2.",
-    "failed": "Pengaturan Agent-Net tidak bisa diubah. Periksa koneksi relay lalu coba lagi."
+    "failed": "Pengaturan Agent-Net tidak bisa diubah. Periksa koneksi relay lalu coba lagi.",
+    "removedOff": "Ponsel ini dihapus dari akunmu, jadi Agent-Net dimatikan. Aktifkan lagi untuk bergabung kembali."
   },
   "settings": {
     "sectionTitle": "Layanan relay",

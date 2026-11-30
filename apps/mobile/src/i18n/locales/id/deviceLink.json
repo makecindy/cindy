@@ -76,7 +76,8 @@
     "noEncryption": "{{agent}} tidak bisa dipakai karena penyimpanan aman sistem di komputer tidak tersedia. Periksa Keychain (macOS) atau enkripsi akun (Windows), lalu mulai ulang {{appName}} di komputer.",
     "proxyNotReady": "{{agent}} belum siap di komputer. Coba lagi sebentar; jika terus terjadi, mulai ulang {{appName}} di komputer.",
     "sharedLinkUnavailable": "{{agent}} sementara tidak tersedia: Codex di komputer sudah login, tetapi {{appName}} tidak dapat membaca login tersebut (tautan ke sana tidak bisa dibuat; di Windows biasanya karena izin biasa). Pastikan {{appName}} di komputer memiliki izin membuat tautan (di Windows bisa dijalankan sekali sebagai administrator atau aktifkan developer mode), lalu coba lagi.",
-    "default": "{{agent}} tidak bisa dipakai karena kredensial login komputer tidak tersedia. Masuk lagi lewat {{appName}} pada komputer di Pengaturan → Penyedia model. ({{reason}})"
+    "default": "{{agent}} tidak bisa dipakai karena kredensial login komputer tidak tersedia. Masuk lagi lewat {{appName}} pada komputer di Pengaturan → Penyedia model. ({{reason}})",
+    "engineMissing": "Komputer jarak jauh tidak punya mesin yang tersedia. Pasang mesin di komputer itu, mulai ulang Cindy, lalu coba lagi."
   },
   "remoteError": {
     "remoteDisabled": "Komputer jarak jauh sudah mematikan kontrol jarak jauh.",
@@ -94,6 +95,7 @@
     "transient": "Jaringan atau komputer jarak jauh sementara tidak tersedia. Sinkronkan lagi nanti.",
     "callFailed": "Panggilan jarak jauh tidak selesai. Coba lagi nanti.",
     "unclassified": "Tindakan ini tidak selesai. Coba lagi nanti.",
-    "notFound": "Item itu sudah tidak ada. Kembali ke daftar dan muat ulang sebelum mencoba lagi."
+    "notFound": "Item itu sudah tidak ada. Kembali ke daftar dan muat ulang sebelum mencoba lagi.",
+    "capabilityUnavailable": "Server atau komputer saat ini belum mendukung tindakan ini."
   }
 }

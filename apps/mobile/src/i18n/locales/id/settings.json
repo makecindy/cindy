@@ -318,7 +318,29 @@
     "refreshAccessibility": "Segarkan kamus",
     "readOnlyHint": "Di ponsel hanya untuk dilihat; tambah atau hapus entri di komputer",
     "offlineHint": "Komputer tidak online. Menampilkan kamus hasil sinkronisasi terakhir.",
-    "noDesktops": "Masuk ke akun yang sama di komputer untuk menyinkronkan kamus."
+    "noDesktops": "Masuk ke akun yang sama di komputer untuk menyinkronkan kamus.",
+    "addEntry": "Tambah istilah",
+    "addModalTitle": "Istilah kamus baru",
+    "editModalTitle": "Edit istilah",
+    "edit": "Edit",
+    "tapToEditHint": "Ketuk untuk mengedit istilah dan alias",
+    "termLabel": "Istilah",
+    "termPlaceholder": "Masukkan ejaan yang diinginkan",
+    "termRequired": "Masukkan istilah sebelum menyimpan.",
+    "aliasesLabel": "Sering salah terdengar sebagai",
+    "aliasesPlaceholder": "Satu salah pengenalan per baris",
+    "aliasesHint": "Masukkan satu alias per baris.",
+    "searchPlaceholder": "Cari istilah atau alias",
+    "noSearchResults": "Tidak ada istilah yang cocok.",
+    "save": "Simpan",
+    "saving": "Menyimpan…",
+    "saveFailed": "Perubahan kamus tidak dapat disimpan.",
+    "cancel": "Batal",
+    "delete": "Hapus",
+    "deleteConfirmTitle": "Hapus istilah?",
+    "deleteConfirmMessage": "Hapus “{{term}}” dari kamus tersinkronmu di semua perangkat.",
+    "editableHint": "Perubahan tersinkron lewat komputermu yang online ke semua perangkat. Istilah yang di-cache tetap terbaca offline.",
+    "upgradeDesktopHint": "Perbarui Cindy di komputermu untuk mengedit istilah dari ponsel ini. Entri yang di-cache tetap bisa dilihat."
   },
   "voiceSpeakerFilter": {
     "actionFailed": "Perubahan gagal disimpan. Coba lagi.",
@@ -550,5 +572,14 @@
   },
   "navigation": {
     "unavailable": "Tidak dapat membuka pengaturan komputer tujuan. Pastikan komputer online dan mengizinkan kontrol jarak jauh; jika versinya lama, perbarui Cindy dulu."
+  },
+  "qrLogin": {
+    "scanTitle": "Pindai untuk masuk",
+    "hintLogin": "Pindai kode yang ditampilkan Cindy di komputermu",
+    "hintLoginDetail": "Di komputermu: ikon ponsel di samping avatar → Kendalikan Cindy dari Jarak Jauh",
+    "cameraNeeded": "Cindy butuh kamera untuk memindai",
+    "grantCamera": "Izinkan kamera",
+    "openSettings": "Buka Pengaturan",
+    "wrongCode": "Ini bukan kode masuk Cindy"
   }
 }
