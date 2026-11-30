@@ -172,11 +172,10 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 
 按用户影响排序：
 
-**Agent-Net 测试设施（#13918，已修复）。** 多文件并行启动 Host regressions 时，
+**Agent-Net 测试设施（#13918，诊断中）。** 多文件并行启动 Host regressions 时，
 relay-only 的进程内 `AgentNetSocket` 偶发在 peer link 建立前关闭。原始[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)记录为
 `code=OTHER message=connection closed; stage=transport-handshake relayConnected=true relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none stun=not-attempted candidates=websocket-relay-only`。
-测试夹具现在由 Host 端先发起 relay-only 握手，启动阶段最多重试两次，每次间隔一秒，最终的持证链路和插件权限断言保持不变；失败诊断同时记录控制端和 Host 端 socket 的 relay、名册、证书、拨号和 peer path 状态。CI 将这组真实签名链用例放在独立 Node 进程中运行，避免其它 Host 测试 worker 关闭它的中转连接。`CI && darwin` 跳过已删除。
-本机 macOS 上单独运行和 Host 回归并行编排均通过，Host 的 Linux、Windows 回归保持通过。真实文件交付和签发者绑定的子用例在 Chromium 可用时执行。
+当前先收集两端中转 socket 的 close code、reason、调用方栈、进程号和活动句柄，保持原有同一 Host 回归进程、同时首拨和无重试形态；`CI && darwin` 跳过已删除。根因和测试设施修法待 macOS CI 诊断确认。
 
 1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，尚无 macOS 发布包。用户退出 macOS
    后重新登录时的自启，以及用本模板带真实账号运行时经 Electron 辅助进程访问钥匙串，均尚未实测。

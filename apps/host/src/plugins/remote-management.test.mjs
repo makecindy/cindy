@@ -79,9 +79,19 @@ test('Host serves plugin management to certified controllers and binds package c
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  const openSocket = api => AgentNetSocket.open({
-    client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
-  });
+  const socketDiagnostics = [];
+  const openSocket = async (api, label) => {
+    const socket = await AgentNetSocket.open({
+      client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
+      onRelayClosed: (code, reason) => socketDiagnostics.push({ label, event: 'relay-closed', code, reason: reason ?? null, pid: process.pid }),
+    });
+    const close = socket.close.bind(socket);
+    socket.close = () => {
+      socketDiagnostics.push({ label, event: 'close-called', pid: process.pid, stack: new Error().stack?.split('\n').slice(1, 5).join('\n') });
+      return close();
+    };
+    return socket;
+  };
   async function enroll(name) {
     const member = generateIdentity(name);
     const { joinCode } = await hostApi.request('POST', '/join-codes');
@@ -107,7 +117,6 @@ test('Host serves plugin management to certified controllers and binds package c
   const seenCleanup = [];
   let blockedCredentialCleanup;
   let runtime;
-  let hostAgentSocket;
   const manager = createHostGhostManager({
     userDataDir: profile, ownerId, log: console,
     onChanged: ghosts => { for (const send of emit) send({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts } }); },
@@ -154,10 +163,7 @@ test('Host serves plugin management to certified controllers and binds package c
     profileDir: profile, version: 'test', worktree: createHostWorktreeLifecycle(profile),
     sessionInTurn: () => false, getWsUrl: () => 'ws://127.0.0.1',
     getToken: async () => 'local-test', canRegister: () => true,
-    createWebSocket: async () => {
-      hostAgentSocket = await openSocket(hostApi);
-      return hostAgentSocket;
-    },
+    createWebSocket: () => openSocket(hostApi, 'host'),
     invoke: async () => ({ status: 200, body: {} }),
     subscribe: listener => { emit.add(listener); return () => emit.delete(listener); },
     createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {},
@@ -176,7 +182,7 @@ test('Host serves plugin management to certified controllers and binds package c
       getWsUrl: () => 'ws://127.0.0.1', getToken: async () => 'local-test',
       getHello: () => ({ deviceName: name, platform, appVersion: 'test', remoteControlEnabled: false, busy: false }),
       createWebSocket: async () => {
-        const socket = await openSocket(api);
+        const socket = await openSocket(api, name);
         socketForLink = socket;
         const emit = socket.emit;
         // Drop an application response only after the production encrypted transport verified it.
@@ -190,26 +196,7 @@ test('Host serves plugin management to certified controllers and binds package c
     cleanup.after(() => client.stop());
     client.start();
     await client.waitUntilOnline(4_000);
-    // Let the Host initiate the first relay-only handshake. The Host regressions runner
-    // starts many Node test workers together, and simultaneous first dials can close one
-    // channel before the peer transport is ready. The final signed-link assertion stays
-    // unchanged, and the controller-side dial remains as a fallback diagnostic path.
-    let hostDialError;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await hostAgentSocket.dial(api.identity.deviceId);
-        hostDialError = undefined;
-        break;
-      } catch (cause) {
-        hostDialError = cause;
-        // real-wait: let the relay-only peer transport settle before retrying startup.
-        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 1_000));
-      }
-    }
-    let dialError;
-    if (hostDialError) dialError = hostDialError;
-    else await until(() => socketForLink.peerSnapshot(target));
-    try { if (dialError) throw dialError; }
+    try { await socketForLink.dial(target); }
     catch (cause) {
       const rawCode = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : 'none';
       const code = /^[A-Z0-9_]{1,80}$/.test(rawCode) ? rawCode : 'OTHER';
@@ -217,18 +204,13 @@ test('Host serves plugin management to certified controllers and binds package c
       const message = rawMessage.slice(0, 256).replace(/[\r\n]/g, ' ')
         .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[a-f\d]{32,}\b|\b(?:https?|wss?):\/\/\S+/gi, '[redacted]');
       const peer = socketForLink.peerSnapshot(target);
-      const hostPeer = hostAgentSocket?.peerSnapshot(api.identity.deviceId);
       throw new Error(`${name} signed link failed: code=${code} message=${message}; ` +
         `stage=transport-handshake relayConnected=${socketForLink.relayConnected()} ` +
         `relayRoute=${socketForLink.relayRoute()?.via ?? 'none'} ` +
         `rosterKnown=${socketForLink.knowsPeer(target)} certificatePresent=${Boolean(socketForLink.certificateFor(target))} ` +
         `dialing=${socketForLink.isDialing(target)} peerPath=${peer?.path ?? 'none'} ` +
-        `hostRelayConnected=${hostAgentSocket?.relayConnected() ?? false} ` +
-        `hostRelayRoute=${hostAgentSocket?.relayRoute()?.via ?? 'none'} ` +
-        `hostRosterKnown=${hostAgentSocket?.knowsPeer(api.identity.deviceId) ?? false} ` +
-        `hostCertificatePresent=${Boolean(hostAgentSocket?.certificateFor(api.identity.deviceId))} ` +
-        `hostDialing=${hostAgentSocket?.isDialing(api.identity.deviceId) ?? false} ` +
-        `hostPeerPath=${hostPeer?.path ?? 'none'} ` +
+        `diagnostics=${JSON.stringify(socketDiagnostics)} ` +
+        `activeHandles=${process._getActiveHandles?.().map(handle => handle?.constructor?.name ?? 'unknown').join(',') ?? 'unavailable'} ` +
         'stun=not-attempted candidates=websocket-relay-only', { cause });
     }
     await client.openLink(target, { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' }, 5_000);

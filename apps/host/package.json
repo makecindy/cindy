@@ -11,8 +11,6 @@
     "typecheck": "cross-env NODE_OPTIONS=--max-old-space-size=8192 tsc --noEmit -p tsconfig.json",
     "start": "node --import tsx --import ./src/loaders/register-raw.mjs src/main.ts",
     "test": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test \"src/**/*.test.mjs\"",
-    "test:ci": "node scripts/test-ci.mjs",
-    "test:agent-net": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/plugins/remote-management.test.mjs",
     "test:git-integration": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test scripts/worktree-lifecycle.git-integration.mjs",
     "test:companion-integration": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test scripts/companion-runtime.integration.mjs",
     "build": "node scripts/build.mjs",

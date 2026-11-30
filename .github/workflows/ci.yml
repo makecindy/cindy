@@ -546,11 +546,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Run Host regressions
-        run: pnpm --filter @cindy/host test:ci
-      # The signed Agent-Net fixture uses three in-process encrypted sockets. Run it
-      # in its own Node process so unrelated Host test workers cannot close its relay.
-      - name: Run Host Agent-Net regressions
-        run: pnpm --filter @cindy/host test:agent-net
+        run: pnpm --filter @cindy/host test
       - name: Run Host companion integration
         run: pnpm --filter @cindy/host test:companion-integration
       # Most acceptance scripts in apps/host/scripts need native engines or a browser and
