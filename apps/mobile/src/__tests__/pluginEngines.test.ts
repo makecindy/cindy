@@ -29,10 +29,12 @@ import {
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   getCachedControlledPluginEngines,
   getCachedPluginEngines,
+  invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
   loadControlledPluginEngines,
   loadPluginEngines,
+  prefetchControlledPluginEngineIcons,
   prefetchPluginEngineIcons,
   normalizeOfferedRemotePluginEngines,
   normalizePluginEngines,
@@ -691,11 +693,26 @@ describe('a task running on a plugin engine', () => {
       await prefetchPluginEngineIcons('desk-push', failingReader);
       expect(failingList).toHaveBeenCalledTimes(2);
 
-      // An empty catalogue (e.g. legacy host whose plugin was not yet ready) still retries on prefetch.
+      // An empty catalogue (e.g. legacy host whose plugin was not yet ready) retries on full prefetch,
+      // but push-driven `onlyStale` prefetch skips unrelated non-stale empty catalogues.
       setCachedPluginEngines('desk-empty', [], true);
       const emptyList = vi.fn<() => Promise<MobilePluginEngine[]>>(async () => []);
-      await prefetchPluginEngineIcons('desk-empty', { listPluginEngines: emptyList, refreshPluginEngines: async () => undefined });
+      const emptyReader = { listPluginEngines: emptyList, refreshPluginEngines: async () => undefined };
+      await prefetchPluginEngineIcons('desk-empty', emptyReader, { onlyStale: true });
+      expect(emptyList).toHaveBeenCalledTimes(0);
+      await prefetchPluginEngineIcons('desk-empty', emptyReader);
       expect(emptyList).toHaveBeenCalledTimes(1);
+      invalidatePluginEnginesCache('desk-empty');
+      await prefetchPluginEngineIcons('desk-empty', emptyReader, { onlyStale: true });
+      expect(emptyList).toHaveBeenCalledTimes(2);
+
+      // Same `onlyStale` gating for controlled remote/shared routes on push invalidations.
+      const controlledInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+      await prefetchControlledPluginEngineIcons('host-empty', 'studio-empty', controlledInvoke, { onlyStale: true });
+      expect(controlledInvoke).toHaveBeenCalledTimes(0);
+      invalidateControlledPluginEnginesCache('host-empty', 'studio-empty');
+      await prefetchControlledPluginEngineIcons('host-empty', 'studio-empty', controlledInvoke, { onlyStale: true });
+      expect(controlledInvoke).toHaveBeenCalledTimes(1);
 
       // Invalidating while an active read is in-flight queues one coalesced trailing re-read; inactive skips it.
       let resolveInactive!: (list: MobilePluginEngine[]) => void;

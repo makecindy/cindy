@@ -1166,8 +1166,13 @@ export function prefetchControlledPluginEngineIcons(
   controlledDeviceId: string,
   agentDeviceId: string,
   invoke: RemoteInvoke,
-  options?: { isActive?: () => boolean },
+  options?: { isActive?: () => boolean; onlyStale?: boolean },
 ): Promise<void> {
+  if (options?.onlyStale) {
+    return isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+      ? loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options)
+      : Promise.resolve();
+  }
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
   return Boolean(controlledCache.get(key)?.engines.length)
     && !isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
@@ -1555,8 +1560,13 @@ export function loadPluginEngines(
 export function prefetchPluginEngineIcons(
   deviceId: string,
   reader: PluginEngineReader,
-  options?: { isActive?: () => boolean },
+  options?: { isActive?: () => boolean; onlyStale?: boolean },
 ): Promise<void> {
+  if (options?.onlyStale) {
+    return isPluginEngineCacheStale(deviceId)
+      ? loadPluginEngines(deviceId, reader, options)
+      : Promise.resolve();
+  }
   return Boolean(cache.get(deviceId)?.engines.length) && !isPluginEngineCacheStale(deviceId)
     ? Promise.resolve()
     : loadPluginEngines(deviceId, reader, options);

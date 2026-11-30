@@ -2656,24 +2656,41 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       for (const release of releases) release();
     };
   }, [homeIconsVisible, stablePluginIconTargets.locals, pluginIconRemoteHostIds]);
-  useEffect(() => {
-    if (!homeIconsVisible) return;
+  const pluginInvalidationSignatureRef = useRef(pluginInvalidationSignature);
+  pluginInvalidationSignatureRef.current = pluginInvalidationSignature;
+  const lastPluginInvalidationSignatureRef = useRef(pluginInvalidationSignature);
+  const runHomePluginIconPrefetch = useCallback((onlyStale: boolean) => {
     const owner = getMobileAuthOwner();
     let cancelled = false;
     void runHomeDeviceSyncBatch(stablePluginIconTargets.locals, async (deviceId) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
       await prefetchPluginEngineIcons(deviceId, createMobileMakerTransport({ deviceId, invoke }), {
         isActive: () => hasActiveDeviceReader(deviceId),
+        onlyStale,
       });
     });
     void runHomeDeviceSyncBatch(stablePluginIconTargets.remotes, async (target) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
       await prefetchControlledPluginEngineIcons(target.deviceId, target.agentDeviceId, invoke, {
         isActive: () => hasActiveControlledReader(target.deviceId),
+        onlyStale,
       });
     });
     return () => { cancelled = true; };
-  }, [stablePluginIconTargets, homeIconsVisible, invoke, accountGeneration, connectionEpoch, pluginInvalidationSignature]);
+  }, [stablePluginIconTargets, invoke]);
+  useEffect(() => {
+    if (!homeIconsVisible) return;
+    lastPluginInvalidationSignatureRef.current = pluginInvalidationSignatureRef.current;
+    return runHomePluginIconPrefetch(false);
+  }, [homeIconsVisible, runHomePluginIconPrefetch, accountGeneration, connectionEpoch]);
+  useEffect(() => {
+    if (!homeIconsVisible) return;
+    if (pluginInvalidationSignature === lastPluginInvalidationSignatureRef.current) return;
+    lastPluginInvalidationSignatureRef.current = pluginInvalidationSignature;
+    // Push-driven invalidations only re-read targets whose generation is actually stale so
+    // unrelated empty/legacy catalogues are not polled on every peer update.
+    return runHomePluginIconPrefetch(true);
+  }, [homeIconsVisible, runHomePluginIconPrefetch, pluginInvalidationSignature]);
   const home = useMemo(
     () => buildMobileHomePresentation({
       projectAliases,
