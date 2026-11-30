@@ -246,7 +246,7 @@ const prMergedAutoSync = new PrMergedAutoSync({
   log,
 });
 /** Re-read current facts before running the existing follow-up gate. No new agent task. */
-export async function refreshSchedulePr(url: string, schedule?: Schedule): Promise<void> {
+export async function refreshSchedulePr(url: string, schedule?: Schedule): Promise<number | null> {
   if (!prStatusService) throw new Error('HOST_NOT_READY');
   // GitHub PR or GitLab MR: the same host-qualified identity the status reader and follow watcher use.
   const ref = parseSessionPrUrl(url);
@@ -269,6 +269,7 @@ export async function refreshSchedulePr(url: string, schedule?: Schedule): Promi
   if (schedule && ref.provider === 'gitlab' && !changesBetween(before, prFollowWatch.observedSignature(ref), ref.provider).length) {
     await prFollowWatch.reconcileInitialMrWork(schedule, result);
   }
+  return prMergedAt(result);
 }
 
 /** Merge time of a followed PR/MR, read through the shared status cache; null while open or unknown. */
@@ -279,6 +280,10 @@ export async function readPrMergedAt(url: string): Promise<number | null> {
   const { url: link, ...query } = ref;
   void link;
   const [result] = await prStatusService.getStatuses([query]);
+  return prMergedAt(result);
+}
+
+function prMergedAt(result: PrStatusResult | undefined): number | null {
   if (!result?.ok || result.status !== 'merged') return null;
   const mergedAt = Date.parse(String(result.metadata?.merged_at ?? ''));
   return Number.isFinite(mergedAt) ? mergedAt : null;

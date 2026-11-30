@@ -18,14 +18,15 @@ export interface PrFollowEndDeps {
   readPrMergedAt(url: string): Promise<number | null>;
   hasSuccessfulRunSince(scheduleId: string, since: number): Promise<boolean>;
   get(id: string): Promise<Schedule | null>;
-  update(id: string, patch: Partial<Schedule>, expected: Schedule): Promise<Schedule | null>;
+  expire(id: string, expireAt: number, expected: Schedule): Promise<Schedule | null>;
   now?: () => number;
 }
 
 /** Ends a timed PR follow-up whose PRs have all merged. Returns the run summary when it did. */
 export async function endMergedPrFollow(schedule: Schedule, deps: PrFollowEndDeps): Promise<string | null> {
   if (!schedule.recurring || schedule.manual) return null;
-  const urls = schedulePrTriggers(schedule).map((rule) => rule.url);
+  const triggers = schedulePrTriggers(schedule);
+  const urls = triggers.map((rule) => rule.url);
   if (!urls.length) return null;
   let mergedAt = 0;
   for (const url of urls) {
@@ -37,11 +38,17 @@ export async function endMergedPrFollow(schedule: Schedule, deps: PrFollowEndDep
   if (schedule.createdAt >= mergedAt) return null;
   const now = (deps.now ?? Date.now)();
   if (now - mergedAt < PR_FOLLOW_END_GRACE_MS && !(await deps.hasSuccessfulRunSince(schedule.id, mergedAt))) return null;
-  for (;;) {
-    const current = await deps.get(schedule.id);
-    if (!current || current.status !== 'active') return null;
-    if (current.expireAt != null && current.expireAt <= now) break;
-    if (await deps.update(schedule.id, { expireAt: now }, current)) break;
+
+  // The remote result only applies to the binding that this fire sampled.
+  const current = await deps.get(schedule.id);
+  if (!current || current.status !== 'active' || !current.recurring || current.manual ||
+      current.createdAt !== schedule.createdAt ||
+      current.preRunHook?.command !== schedule.preRunHook?.command ||
+      JSON.stringify(schedulePrTriggers(current)) !== JSON.stringify(triggers)) return null;
+  // A concurrent edit can still land between this read and the write. On a
+  // conflict, leave the next timer to make its decision from fresh inputs.
+  if (current.expireAt === undefined || current.expireAt > now) {
+    if (!await deps.expire(schedule.id, now, current)) return null;
   }
   return urls.length === 1
     ? `PR merged; follow-up ended: ${urls[0]}`

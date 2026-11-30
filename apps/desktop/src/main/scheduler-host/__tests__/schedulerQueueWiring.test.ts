@@ -103,17 +103,19 @@ describe('scheduler queue wiring', () => {
   // #12168, unit: a timer with an MR and a pre-run hook must only read status.
   // The resulting watch event can dispatch the runner after the task page has closed.
   it('samples GitLab status on a timer and dispatches the runner only on the follow-up event', async () => {
-    const refreshSchedulePr = vi.fn();
+    const refreshSchedulePr = vi.fn(async () => null);
+    const readPrMergedAt = vi.fn(async () => null);
     await startScheduler({
       maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
-      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr, readPrMergedAt,
     });
-    const schedule = { id: 'mr', prTrigger: { url: 'https://git.example.test/group/project/-/merge_requests/3', change: 'any' },
+    const schedule = { id: 'mr', recurring: true, prTrigger: { url: 'https://git.example.test/group/project/-/merge_requests/3', change: 'any' },
       preRunHook: { command: 'check' } };
     const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal };
     const runner = mocks.schedulerOptions!.runner;
     expect((await runner.fire(schedule as never, { ...ctx, timed: true })).skipped).toBe(true);
     expect(refreshSchedulePr).toHaveBeenCalledExactlyOnceWith(schedule.prTrigger.url, schedule);
+    expect(readPrMergedAt).not.toHaveBeenCalled();
     expect(mocks.runnerFire).not.toHaveBeenCalled();
     mocks.runnerFire.mockResolvedValue({ sessionId: 'task' });
     await runner.fire(schedule as never, { ...ctx, runId: 'change', trigger: { kind: 'watch', source: 'pr-status', detail: schedule.prTrigger.url } });
@@ -145,13 +147,38 @@ describe('scheduler queue wiring', () => {
     expect(readPrMergedAt).toHaveBeenCalledExactlyOnceWith(url);
     if (ends) {
       expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url) });
-      expect(mocks.storageUpdate).toHaveBeenCalledExactlyOnceWith('follow', { expireAt: expect.any(Number) }, schedule);
+      expect(mocks.storageUpdate).toHaveBeenCalledExactlyOnceWith('follow', { expireAt: expect.any(Number) }, schedule, 'pr-follow-expiry');
       expect(mocks.runnerFire).not.toHaveBeenCalled();
     } else {
       expect(result).toEqual({ sessionId: 'task' });
       expect(mocks.storageUpdate).not.toHaveBeenCalled();
     }
   });
+  // Unit, PR #14017: a PR edit while reading GitHub must invalidate the old merge result.
+  // The ordinary post-merge cases use a static schedule and miss this interleaving.
+  it('keeps a follow-up active when its PR changes during the merge lookup', async () => {
+    const schedule = { id: 'follow', status: 'active', recurring: true, createdAt: 0,
+      prTrigger: { url: 'https://github.com/owner/repo/pull/7', change: 'any' },
+      preRunHook: { command: 'gate' } };
+    mocks.storageGet.mockResolvedValue(schedule);
+    const readPrMergedAt = vi.fn(async () => {
+      mocks.storageGet.mockResolvedValue({
+        ...schedule, prTrigger: { ...schedule.prTrigger, url: 'https://github.com/owner/repo/pull/8' },
+      });
+      return Date.now() - 3 * 60 * 60_000;
+    });
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, readPrMergedAt,
+    });
+    mocks.runnerFire.mockResolvedValue({ sessionId: 'task' });
+
+    await expect(mocks.schedulerOptions!.runner.fire(schedule as never,
+      { runId: 'tick', firedAt: 0, signal: new AbortController().signal, timed: true }))
+      .resolves.toEqual({ sessionId: 'task' });
+    expect(mocks.storageUpdate).not.toHaveBeenCalled();
+  });
+
   it('checks the primary account before any pre-run plugin or model on a follower', async () => {
     const screenControlPoint = vi.fn();
     mocks.accountRun.mockResolvedValue({ granted: false });

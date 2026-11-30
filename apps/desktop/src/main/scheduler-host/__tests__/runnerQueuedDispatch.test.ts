@@ -1,3 +1,4 @@
+import { ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
 /**
  * 心跳撞忙排队派发(fireHeartbeatViaQueue)单测。
  *
@@ -4150,7 +4151,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const { runner } = createRunnerHarness(harness.session, queue.deps);
 
       const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
-      const rejection = expect(firePromise).rejects.toThrow(/dropped before dispatch \(aborted/i);
+      const rejection = expect(firePromise).rejects.toMatchObject({
+        constructor: ScheduleQueueInterruptedError,
+        message: expect.stringMatching(/dropped before dispatch \(aborted/i),
+      });
       await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
 
       tracked = false;
