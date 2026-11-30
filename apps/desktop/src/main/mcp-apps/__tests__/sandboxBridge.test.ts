@@ -1,4 +1,5 @@
 import { Script } from 'node:vm';
+import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { MCP_APP_RESOURCE_PRESENTED_SCRIPT } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
@@ -53,7 +54,11 @@ it('reports a loaded resource only from its own resource window and origin', () 
     jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
   } });
   const callbacks = new Map<string, () => void>();
-  const resource = MCP_APP_RESOURCE_PRESENTED_SCRIPT.match(/<script [^>]+>([\s\S]*)<\/script>/)![1];
+  const script = parseFragment(MCP_APP_RESOURCE_PRESENTED_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing resource-presented script');
+  const resource = script.childNodes.filter(defaultTreeAdapter.isTextNode)
+    .map(defaultTreeAdapter.getTextNodeContent).join('');
   new Script(resource).runInNewContext({
     window: { addEventListener: (name: string, callback: () => void) => callbacks.set(name, callback) },
     parent: { postMessage: (payload: unknown) => receive({ source: f.frame.contentWindow, origin, data: payload }) },
