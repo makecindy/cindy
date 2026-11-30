@@ -2457,7 +2457,9 @@ export class Session {
     if (this.agentKind === 'codex' && (this.sendReservation !== null || this.hostTurnLeases.size > 0)) {
       throw new Error('Cannot compact while a Codex send is reserved');
     }
-    if (!this.capabilities.manualCompact?.supported) {
+    // A plugin engine's command list can arrive just after a resume: AcpSession.compactSession
+    // waits for it, then refuses with NotSupportedError itself when `/compact` is not offered.
+    if (this.agentKind !== 'acp' && !this.capabilities.manualCompact?.supported) {
       throw new NotSupportedError(
         'manualCompact',
         this.capabilities.manualCompact ?? { supported: false, reason: 'not-implemented' },
@@ -2466,6 +2468,8 @@ export class Session {
     if (!this.handle.compactSession) {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
+    // The agent's `/compact` is a turn of its own; it must not overlap a reserved or running send.
+    if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
     if (this.agentKind === 'codex') {
       // Only a fully settled prior turn may yield to native compaction. Retire
       // its Stop check without inventing a new user turn; a Stop on the compact

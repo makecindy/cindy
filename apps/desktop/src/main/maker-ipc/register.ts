@@ -1396,6 +1396,7 @@ import {
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
+import { compactAcpSessionNatively } from './acpNativeCompaction.js';
 import {
   rememberSessionLastLiveUsage,
 } from './sessionLastLiveUsage.js';
@@ -24864,6 +24865,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
   ) {
+    // An agent with its own `/compact` compacts in its session; otherwise the handoff rebuild below.
+    const native = await compactAcpSessionNatively(sessionId, instructions, { beforeMutation, beforeDelivery }, {
+      readRow: async (id) => (await getDbClient().drizzle.select().from(sessions)
+        .where(eq(sessions.id, id)).limit(1))[0],
+      getLive: (id) => maker.getSession(id),
+      hasPendingHandoff: async (id) => (await agentHandoffPending.peek(id)) !== null,
+      restore: (id) => getOrResumeSessionForHistory(id, 'compact'),
+      release: (id) => getOrResumeSessionForHistory.release(id),
+      log,
+    });
+    if (native) return native.result;
     const [row] = await getDbClient().drizzle.select().from(sessions)
       .where(eq(sessions.id, sessionId)).limit(1);
     if (!row) throwIpcError('NOT_FOUND', 'Task no longer exists');
