@@ -104,6 +104,8 @@ export interface GitExecOpts {
   onSpawn?: (pid: number) => void;
   /** Output ceiling per stream; see ./gitOutputLimits. Default 16 MiB. */
   maxBuffer?: number;
+  /** Optional stdin payload written and closed immediately after spawn. */
+  input?: string | Buffer;
 }
 
 /** Check the caller's monotonic budget before starting another repair step. */
@@ -402,6 +404,10 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) opts?.onSpawn?.(child.pid);
+      if (opts?.input !== undefined) {
+        child.stdin?.once('error', () => undefined);
+        child.stdin?.end(opts.input);
+      }
     } catch (error) {
       const cause = error instanceof Error ? error : new Error(String(error));
       rejectWithGitError(

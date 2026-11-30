@@ -77,6 +77,14 @@ function grantsAsarRemovalRetry(record: WorktreeRecycleRecord): boolean {
     && record.reason === 'ENOTEMPTY';
 }
 
+function candidateForConflictSnapshotRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.conflictSnapshotRetry
+    && record.phase === 'pending'
+    && !record.snapshot
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'unmerged-conflict';
+}
+
 async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolean> {
   try {
     const stat = await fs.lstat(worktreePath);
@@ -393,6 +401,38 @@ export class WorktreeRecycleMaintenance {
     return granted;
   }
 
+  /**
+   * Unpause historical `unmerged-conflict` pauses once on startup now that recovery snapshots
+   * capture and restore unresolved merge/rebase/cherry-pick state losslessly. A conflict that
+   * still cannot be captured safely pauses again with `conflictSnapshotRetry` spent.
+   */
+  private async unpauseConflictSnapshotRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!candidateForConflictSnapshotRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForConflictSnapshotRetry(record)) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.conflictSnapshotRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree conflict-snapshot recovery postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
   private async releaseObsoleteSnapshots(): Promise<void> {
     try {
       const db = getDbClient();
@@ -422,6 +462,7 @@ export class WorktreeRecycleMaintenance {
       if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseAsarRemovalRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseConflictSnapshotRecords(records)) records = await listRecycleRecords();
     }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
     const wakeIds = new Set(this.wakeIds);
