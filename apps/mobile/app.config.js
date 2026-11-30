@@ -426,7 +426,13 @@ module.exports = (context = {}) => {
     }
   }
 
-  next = { ...next, plugins: [...next.plugins, ['./plugins/with-carplay', { enabled: process.env.CINDY_MOBILE_CARPLAY === '1' }]] };
+  // Keep the CarPlay config plugin out of ordinary builds entirely. Config plugins
+  // are part of Expo's resolved config and runtime fingerprint even when they are
+  // passed an `enabled: false` option; registering it here would cold-change Android
+  // and iOS builds that do not opt into CarPlay.
+  if (process.env.CINDY_MOBILE_CARPLAY === '1') {
+    next = { ...next, plugins: [...next.plugins, ['./plugins/with-carplay', { enabled: true }]] };
+  }
 
   return next;
 };
