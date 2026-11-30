@@ -1745,7 +1745,7 @@ const hostScheduler = createHostScheduler({
       if (!companion) throwIpcError('PRECONDITION_FAILED', 'Companion runtime is not ready');
       return companion.readEffectiveBotModelChain(config);
     },
-    captureHome: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
+    captureHome: async botId => (await companionAssembly?.runtime()?.captureScheduleHome(botId)) ?? null,
   },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   scriptBroker: createHostSchedulerScriptBroker({
@@ -2982,6 +2982,7 @@ function startDeviceLink(): void {
   };
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
+    projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {

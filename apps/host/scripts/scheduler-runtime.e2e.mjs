@@ -38,7 +38,9 @@ import {
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.ts';
-import { applyProjectAutomations } from '../../desktop/src/main/companion-cloud/project.ts';
+import { applyProjectAutomations, readProjectValues } from '../../desktop/src/main/companion-cloud/project.ts';
+import { ProjectAutomationLoader } from '../../desktop/src/main/scheduler-host/project-automation-loader.ts';
+import { Scheduler } from '@cindy/maker-scheduler';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
 import { createMainI18n } from '../../desktop/src/main/i18n.ts';
@@ -257,6 +259,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const buddyId = 'scheduled-buddy';
   let homeGeneration = 1;
   let buddyHomeLocal = true;
+  let buddyHomeUnconfirmed = false;
   let buddyRoute = { harness: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
   let projectBootstrapBarrier;
   const groupPreparations = [];
@@ -266,11 +269,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       readModelChain: async () => [buddyRoute],
       async captureHome(id) {
         assert.equal(id, buddyId);
-        if (!buddyHomeLocal) return null;
+        if (buddyHomeUnconfirmed) return null;
+        if (!buddyHomeLocal) return 'elsewhere';
         const captured = homeGeneration;
-        return () => {
+        return { assertCurrent() {
           if (!buddyHomeLocal || captured !== homeGeneration) throw new Error('Buddy home changed');
-        };
+        } };
       },
     },
     schedulerQueue: queue.schedulerQueue,
@@ -986,14 +990,16 @@ setInterval(() => {}, 1000);
   });
   const inheritedProject = { id: 'fixture-project-once', name: 'Imported companion automation',
     prompt: 'imported project automation', cronExpr: '0 9 * * *', timezone: 'UTC',
-    recurring: false, intervalMs: 3_600_000, followTeammateModel: true, silentWhenIdle: true };
+    recurring: false, intervalMs: 3_600_000, followTeammateModel: true, silentWhenIdle: true,
+    // Desktop's project form writes the full notification declaration by default.
+    notify: { desktop: true, feishu: false, wecomGroup: false } };
   const restoreProject = config => applyProjectAutomations({
     botId: buddyId, rows: [{ id: config.id, value: { config, paused: false } }],
     io: projectIo, selfDeviceId: 'host-fixture', assertCurrent() {},
   });
   await restoreProject(inheritedProject);
   const [project] = (await invoke('list')).filter(row => row.projectConfigId === inheritedProject.id);
-  assert.ok(project, 'a supported project without a desktop notification override is imported');
+  assert.ok(project, 'a project saved with Desktop form defaults is imported');
   await assert.rejects(invoke('create', { ...input, source: 'project', projectConfigId: 'forged-project',
     workingDir: buddyDir }), /INVALID_PARAMS/);
   await assert.rejects(invoke('update', project.id, { source: 'user' }), /INVALID_PARAMS/);
@@ -1005,7 +1011,8 @@ setInterval(() => {}, 1000);
   const projectNow = projectEngine.clock.now;
   // A returning main computer can have an active, previously supported local
   // copy. A newer definition it cannot restore must never leave that copy due.
-  assert.deepEqual(await restoreProject({ ...inheritedProject, notify: { desktop: true } }), [inheritedProject.id]);
+  assert.deepEqual(await restoreProject({ ...inheritedProject, agentDeviceId: 'other-device', model: 'fixture-model' }),
+    new Map([[inheritedProject.id, 'agent-location']]));
   assert.equal((await invoke('get', project.id)).status, 'paused');
   projectEngine.clock.now = () => project.nextFireAt;
   try {
@@ -1045,8 +1052,18 @@ setInterval(() => {}, 1000);
       for (const type of terminalTypes) projectEngine.off(type, record);
     }
   }
+  // P3-1 (e2e): an unavailable home proof must preserve the only clock
+  // slot of a Once schedule. A confirmed transfer still settles as skipped.
   const projectSendsBefore = sent.length;
-  assert.equal(await tickProject(project.id), 'completed', 'the imported project is dispatched by the timer');
+  buddyHomeUnconfirmed = true;
+  assert.equal(await tickProject(project.id), 'deferred', 'an unknown home leaves a one-shot fire pending');
+  assert.deepEqual(await invoke('list-runs', project.id, 10), []);
+  assert.equal(sent.length, projectSendsBefore);
+  const deferredProject = await invoke('get', project.id);
+  assert.equal(deferredProject.status, 'active');
+  assert.ok(deferredProject.nextFireAt > project.nextFireAt);
+  buddyHomeUnconfirmed = false;
+  assert.equal(await tickProject(project.id), 'completed', 'the pending slot runs when the local home is verified');
   const projectRuns = await invoke('list-runs', project.id, 10);
   assert.equal(projectRuns.length, 1);
   assert.equal(projectRuns[0].status, 'success');
@@ -1055,12 +1072,31 @@ setInterval(() => {}, 1000);
   assert.equal(path.resolve(projectTask.working_dir), path.resolve(buddyDir), 'the task runs in the buddy workspace');
   assert.equal(projectTask.model, 'fixture-model');
   assert.equal(projectTask.provider_id, 'fixture-source');
-  assert.equal(project.notify.desktop, false, 'the absence of a desktop notification choice uses the Host default');
-  assert.equal((await projectIo.automations(buddyDir))[0].config.notify, undefined, 'hand-back preserves the portable declaration');
+  assert.equal(project.notify.desktop, false, 'the local schedule does not deliver desktop notifications');
+  const entries = await readProjectValues(buddyId, { ...projectIo, projectDir: async () => buddyDir }, 'host-fixture');
+  const portable = entries.find(entry => entry.key.endsWith(`:${inheritedProject.id}`));
+  assert.deepEqual(portable.value.config.notify, inheritedProject.notify, 'the upload keeps the Desktop choice');
+  const desktopDir = path.join(profile, 'hand-back-desktop');
+  await fs.mkdir(desktopDir);
+  const desktopStorage = new DrizzleScheduleStorage(() => database.drizzle, unexpected);
+  const desktopScheduler = new Scheduler({ storage: desktopStorage, runner: { fire: unexpected } });
+  const desktopLoader = new ProjectAutomationLoader({
+    scheduler: desktopScheduler, storage: desktopStorage, getDb: () => database.drizzle, logger: {},
+  });
+  const desktopIo = createCompanionProjectIo({
+    async prepareProject(_id, check) { check(); return desktopDir; },
+    loader: () => desktopLoader, scheduler: () => desktopScheduler,
+  });
+  await applyProjectAutomations({ botId: buddyId, rows: [{ id: inheritedProject.id, value: portable.value }],
+    io: desktopIo, selfDeviceId: 'desktop-fixture', assertCurrent() {} });
+  const restored = (await desktopScheduler.list()).find(row => row.projectConfigId === inheritedProject.id &&
+    row.workingDir && path.resolve(row.workingDir) === path.resolve(desktopDir));
+  assert.equal(restored?.notify.desktop, true, 'Desktop restores its notification setting from the same declaration');
+  await desktopScheduler.delete(restored.id);
   await invoke('delete', project.id);
   for (const [id, config, message] of [
     ['unsupported-persistent', { persistentSession: true }, /SCHEDULE_UNSUPPORTED:bound-model-selection/],
-    ['unsupported-desktop', { notify: { desktop: true } }, /SCHEDULE_UNSUPPORTED:desktop-notifications/],
+    ['unsupported-device', { agentDeviceId: 'other-device', model: 'fixture-model' }, /SCHEDULE_UNSUPPORTED:agent-location/],
   ]) {
     await assert.rejects(projectIo.upsertAutomation(buddyDir, { ...inheritedProject, ...config, id }), message);
   }

@@ -66,7 +66,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   projectAutomations?: boolean | 'explicit';
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
-  defaultProjectDesktopNotification?: boolean;
+  supportsProjectDesktopNotification?: boolean;
   validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
   /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
@@ -263,7 +263,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       getDb: deps.getDb,
       logger: deps.logger,
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
-      defaultDesktopNotification: runtime.defaultProjectDesktopNotification,
+      supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
       validateSchedule: runtime.validateProjectSchedule,
     });
     // archived 兜底要 scheduler.pause/update，runner 反向持有 scheduler

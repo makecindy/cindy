@@ -794,6 +794,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   // impersonate the desktop execution identity on the reverse bridge.
   const tablet = await open('tablet', ['session:lead']);
   const desktopWorker = { sessionId: null, input: null, openCount: 0, enqueueCount: 0, inTurn: false, released: false, runtimeClosed: false };
+  let completeCatalogNotifications = false;
   const stopExecutionPeer = desktop.client.onFrame(frame => {
     if (frame.kind === 'link-open') {
       desktop.client.sendLinkAccept(frame.src, frame.id, { appVersion: 'test', allowlistHash: '' });
@@ -807,7 +808,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         case ORCA_REMOTE_WORKER_CAPS_CHANNEL:
           result = { version: 1, workerBridge: true, modelGroup: true, pluginEngines: true }; break;
         case ORCA_REMOTE_WORKER_MODELS_CHANNEL:
-          result = { agentDeviceId: null, modelCatalogInvalidations: true, codex: [{ id: model.id, label: model.name,
+          result = { agentDeviceId: null, modelCatalogInvalidations: true,
+            ...(completeCatalogNotifications ? { backgroundCatalogInvalidations: true } : {}),
+            codex: [{ id: model.id, label: model.name,
             providers: [{ id: provider.id, name: provider.name }] }] }; break;
         case ORCA_REMOTE_WORKER_OPEN_CHANNEL:
           desktopWorker.sessionId = args[0].sessionId;
@@ -863,17 +866,28 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         assert.equal(runtime.input.acceptedInputProvenance(id)?.clientId, inputId);
         const directory = await fromAgent(runtime.mcp, id, 'get_workspace_info', {});
         assert.ok(directory.execution_devices.some(device => device.device_id === 'desktop' && device.supported));
-        const catalog = await fromAgent(runtime.mcp, id, 'list_available_models', {
+        const readCatalog = () => fromAgent(runtime.mcp, id, 'list_available_models', {
           execution_device_id: 'desktop', agent_device_id: 'local', agent: 'codex',
         });
-        assert.equal(catalog.codex[0].providers[0].provider_id, provider.id);
-        const invokes = server.invokes.length;
-        const prepared = await runtime.prepareReview({ sessionId: id, agentKind: 'pi', userIntent: intent,
+        const prepare = () => runtime.prepareReview({ sessionId: id, agentKind: 'pi', userIntent: intent,
           workspaceRoots: [profile], action: toolAutoReviewAction('mcp__cindy_orca__create_worker', {
             execution_device_id: 'desktop', agent_device_id: 'local', agent: 'codex',
             model: model.id, provider_id: provider.id, role: 'tester', label: 'verify',
           }),
         });
+        // A legacy executor can return choices without proving that every
+        // directory change will reach the Lead. Ordinary approval stays local.
+        assert.equal((await readCatalog()).codex[0].providers[0].provider_id, provider.id);
+        const beforeOrdinary = server.invokes.length;
+        assert.equal((await prepare()).verifiedOrcaWorkerRoute, undefined);
+        assert.equal(server.invokes.length, beforeOrdinary);
+
+        completeCatalogNotifications = true;
+        const catalog = await readCatalog();
+        assert.equal(catalog.codex[0].providers[0].provider_id, provider.id);
+        assert.equal(Object.hasOwn(catalog, 'backgroundCatalogInvalidations'), false);
+        const invokes = server.invokes.length;
+        const prepared = await prepare();
         assert.equal(prepared.verifiedOrcaWorkerRoute?.executionDeviceConfirmed, true);
         assert.equal(prepared.verifiedOrcaWorkerRoute?.modelSourceConfirmed, true);
         assert.equal(server.invokes.length, invokes);

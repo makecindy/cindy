@@ -333,7 +333,13 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
   const checkingNote = (forced: boolean) => state.busy && !state.homeHere
     ? <p role="status" className="text-base text-[var(--confirm-desc)]">{t(forced ? 'bots.cloud.checkingHomeForced' : 'bots.cloud.checkingHomeWait')}</p>
     : undefined;
-  const limitedNote = isCloudDeviceId(state.pending?.deviceId) ? 'bots.cloud.projectUnavailableNote' : 'bots.cloud.olderTargetNote';
+  const cloudTarget = isCloudDeviceId(state.pending?.deviceId);
+  const limitedNote = cloudTarget ? 'bots.cloud.projectUnavailableNote' : 'bots.cloud.olderTargetNote';
+  const targetNote = state.pending?.outdated
+    ? <p className="text-base text-[var(--confirm-desc)]">{t(limitedNote, { device })}</p>
+    : cloudTarget
+      ? <p className="text-base text-[var(--confirm-desc)]">{t('bots.cloud.projectDesktopNotificationUnavailable')}</p>
+      : null;
   return (
     <>
     <CompanionProfileRepairDialog botId={bot.id} name={bot.name} open={state.repairOpen} onOpenChange={state.setRepairOpen} />
@@ -382,9 +388,9 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
       onOpenChange={(open) => { if (!open && !state.inFlight.current) state.setPending(null); }}
       title={t('bots.cloud.switchTitle', { name: bot.name, device })}
       description={t('bots.cloud.switchDescription', { name: bot.name, device })}
-      content={state.pending?.outdated || checkingNote(false) ? (
+      content={targetNote || checkingNote(false) ? (
         <div className="space-y-2">
-          {state.pending?.outdated ? <p className="text-base text-[var(--confirm-desc)]">{t(limitedNote, { device })}</p> : null}
+          {targetNote}
           {checkingNote(false)}
         </div>
       ) : undefined}

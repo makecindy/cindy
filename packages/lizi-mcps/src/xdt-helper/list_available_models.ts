@@ -97,6 +97,7 @@ export interface ListAvailableModelsDeps {
     agentDeviceId?: string | null;
     /** Device Link evidence metadata. Kept outside the tool result shown to the Agent. */
     modelCatalogInvalidations?: true;
+    backgroundCatalogInvalidations?: true;
     /** 还能放 Worker Agent 的其他位置；旧 host 不带。 */
     locations?: Array<{ agentDeviceId: string; name: string }>;
     codex?: ModelDescriptor[];

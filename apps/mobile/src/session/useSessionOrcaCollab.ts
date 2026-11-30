@@ -170,6 +170,7 @@ export function useOrcaTeam(params: {
   maker: MobileMakerTransport;
   deviceId: string | null;
   leadSessionId: string | null;
+  includeSettings?: boolean;
   /** 隧道重连代次:断线期间可能漏掉 worker-changed 推送,重连后整表重拉一次。 */
   connectionEpoch?: number;
 }): OrcaTeamSnapshot & {
@@ -177,7 +178,7 @@ export function useOrcaTeam(params: {
   /** 乐观归档:把 Worker 从本地视图摘掉;返回的 restore 在失败时把它插回原位(团队没换时)。 */
   dropWorker(worker: OrcaTeamWorker): () => void;
 } {
-  const { maker, deviceId, leadSessionId, connectionEpoch } = params;
+  const { maker, deviceId, leadSessionId, connectionEpoch, includeSettings = true } = params;
   const [snapshot, setSnapshot] = useState<OrcaTeamSnapshot>(EMPTY_TEAM);
   const generationRef = useRef(0);
   const makerRef = useRef(maker);
@@ -197,7 +198,7 @@ export function useOrcaTeam(params: {
     try {
       const [workers, settings] = await Promise.all([
         makerRef.current.orca.listWorkers(leadSessionId),
-        makerRef.current.orca.getCollaborationSettings().catch(() => null),
+        includeSettings ? makerRef.current.orca.getCollaborationSettings().catch(() => null) : null,
       ]);
       if (generation !== generationRef.current) return;
       setSnapshot((current) => ({
@@ -214,7 +215,7 @@ export function useOrcaTeam(params: {
         error: describeOrcaError(error, 'session.collab.errors.loadFailed'),
       }));
     }
-  }, [leadSessionId]);
+  }, [includeSettings, leadSessionId]);
 
   useEffect(() => {
     setSnapshot(EMPTY_TEAM);
@@ -1092,8 +1093,10 @@ export function useSessionOrcaCollab(params: {
   connectionEpoch?: number;
   /** 提交时读被控端来源目录(未就绪 = null),用于收窄已失效的显式来源。 */
   getProviders?: () => readonly ProviderView[] | null;
-  /** 共享任务访客 / 宿主托管任务不提供协同编排(不拉团队、不挂入口)。 */
+  /** 是否提供普通任务的协同编排。 */
   enabled: boolean;
+  /** 已带队的伙伴可以浏览团队及打开 Worker。 */
+  browseCompanionTeam?: boolean;
   /** + 面板当前是否展示协同视图。 */
   sheetView: CollabSheetView | null;
   sheetOpen: boolean;
@@ -1108,10 +1111,12 @@ export function useSessionOrcaCollab(params: {
   const { maker, deviceId, sessionId, session, prefsScope, connectionEpoch, getProviders, enabled, sheetView, sheetOpen, setSheetView, setSheetOpen, openSession } = params;
   // 远端真实任务的团队在另一台电脑，不能走本机团队查询或嵌套开启协同。
   const role = enabled && !session?.orcaRemoteLead ? session?.orcaRole ?? null : null;
-  const isLead = role === 'lead';
+  const companionLead = params.browseCompanionTeam && session?.id === sessionId && session.source === 'bot'
+    && session.orcaRole === 'lead' && !session.orcaRemoteLead;
+  const isLead = role === 'lead' || !!companionLead;
   const isWorker = role === 'worker';
   const eligible = enabled && (isLead || isOrcaCollabEligible(session));
-  const team = useOrcaTeam({ maker, deviceId, leadSessionId: isLead ? sessionId : null, connectionEpoch });
+  const team = useOrcaTeam({ maker, deviceId, leadSessionId: isLead ? sessionId : null, includeSettings: enabled, connectionEpoch });
   const workerLeadSessionId = useOrcaWorkerLeadSessionId({
     maker,
     workerSessionId: isWorker ? sessionId : null,
@@ -1152,8 +1157,8 @@ export function useSessionOrcaCollab(params: {
 
   // 权威元数据补齐 Worker 身份时收起之前的协同表单。
   useEffect(() => {
-    if (!eligible && (sheetView === 'collab' || sheetView === 'collab-create')) setSheetView('main');
-  }, [eligible, sheetView, setSheetView]);
+    if (!eligible && ((sheetView === 'collab' && !isLead) || sheetView === 'collab-create')) setSheetView('main');
+  }, [eligible, isLead, sheetView, setSheetView]);
 
   // 换任务:错误与入口状态都属于上一个任务,整体复位。
   useEffect(() => {
@@ -1189,11 +1194,11 @@ export function useSessionOrcaCollab(params: {
   const rememberWorkerForm = workerForm.remember;
   /** + 面板主视图的「协同模式」行:Lead 进团队面板,其它进开启表单。 */
   const openFromMain = useCallback(() => {
-    if (!eligible || !isOrcaCollabEligible(sessionRef.current)) return;
+    if (!companionLead && (!eligible || !isOrcaCollabEligible(sessionRef.current))) return;
     setError(null);
     if (!isLead) resetWorkerForm();
     setSheetView('collab');
-  }, [eligible, isLead, resetWorkerForm, setSheetView]);
+  }, [companionLead, eligible, isLead, resetWorkerForm, setSheetView]);
 
   const openCreateWorker = useCallback(() => {
     if (!eligible || !isOrcaCollabEligible(sessionRef.current)) return;
@@ -1291,7 +1296,7 @@ export function useSessionOrcaCollab(params: {
   const openWorker = useCallback((worker: OrcaTeamWorker) => {
     setSheetOpen(false);
     // 看到「已完成」即确认(对齐桌面:可见的 done Worker 自动 acknowledge);状态已变则忽略。
-    if (worker.status === 'done') {
+    if (eligible && worker.status === 'done') {
       void makerRef.current.orca.acknowledgeDone(sessionId, worker.workerId).catch(() => undefined);
     }
     // 在另一台电脑运行的 Worker：本机这条只是代理任务，打开那台上的真实任务。
@@ -1304,7 +1309,7 @@ export function useSessionOrcaCollab(params: {
       return;
     }
     openSession(worker.sessionId);
-  }, [openSession, sessionId, setSheetOpen]);
+  }, [eligible, openSession, sessionId, setSheetOpen]);
 
   const confirmArchive = useCallback((worker: OrcaTeamWorker) => {
     Alert.alert(
@@ -1336,6 +1341,7 @@ export function useSessionOrcaCollab(params: {
    * 电脑端协同面板展开哪个 Worker,手机上不提供切换。
    */
   const showWorkerActions = useCallback((worker: OrcaTeamWorker) => {
+    if (!eligible) return;
     Alert.alert(orcaWorkerDisplayName(worker), orcaWorkerStatusLabel(worker.status), [
       {
         text: i18n.t('session.collab.archive'),
@@ -1344,9 +1350,10 @@ export function useSessionOrcaCollab(params: {
       },
       { text: i18n.t('session.collab.cancel'), style: 'cancel' },
     ]);
-  }, [confirmArchive]);
+  }, [confirmArchive, eligible]);
 
   const confirmEndTeam = useCallback(() => {
+    if (!eligible) return;
     Alert.alert(
       i18n.t('session.collab.stopConfirmTitle'),
       i18n.t('session.collab.stopConfirmDesc'),
@@ -1370,7 +1377,7 @@ export function useSessionOrcaCollab(params: {
         },
       ],
     );
-  }, [deviceId, runTeamAction, sessionId, setSheetOpen, setSheetView]);
+  }, [deviceId, eligible, runTeamAction, sessionId, setSheetOpen, setSheetView]);
 
   const openLead = useCallback(() => {
     if (workerLeadSessionId) openSession(workerLeadSessionId);
