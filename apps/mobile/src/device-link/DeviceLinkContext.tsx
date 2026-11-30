@@ -87,7 +87,7 @@ import { mobileAgentNetTransportProof } from './agentNetMode';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
 import { MobileAgentNetEngine } from './agentNetNative';
-import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice } from './deviceRejoin';
+import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice, restartMobileConnectionAfterRejoin } from './deviceRejoin';
 import { currentSelfHostedRelayFrameAuth } from './selfHostedRelayFrameAuth';
 import {
   getActiveSelfHostedRelay,
@@ -1285,7 +1285,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [runPeerRecovery]);
 
   // 「重新加入」 for this phone after it was removed on the official network (deviceRejoin.ts): one tap runs one attempt.
-  // Turning the Agent-Net switch on runs it too (`agentNet`), when the service says this phone's identity was revoked.
+  // Turning the Agent-Net switch on runs it too (`agentNet`), when the service says this phone's identity was revoked, and so
+  // does 「重新加入 Agent-Net」 under the switch while Agent-Net refuses this phone (`reconnect`).
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.deviceId) return;
     const deviceId = auth.deviceId, getAccessToken = auth.getAccessToken, apiFetch = auth.apiFetch;
@@ -1310,8 +1311,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         clearAgentNetRefusal: clearMobileAgentNetIdentityRefusal,
         // A 4410 stopped only the main connection (connectNow ignores it while 'device-removed'). start() brings that one
         // back and is a no-op for the connections of tasks shared from other accounts, which keep running (2026-11-23 review:
-        // rebuilding the whole provider effect would close them too).
-        restartConnection: () => { if (isMobileAuthOwnerCurrent(owner)) routedRef.current?.start(); },
+        // rebuilding the whole provider effect would close them too). After a refusal the main connection is up on Device
+        // Link instead: the retry under the switch rebuilds only it, so it opens Agent-Net now that the refusal is cleared.
+        restartConnection: (agentNetRejoined) => {
+          const routed = routedRef.current;
+          if (routed && isMobileAuthOwnerCurrent(owner)) {
+            restartMobileConnectionAfterRejoin(routed, options?.reconnect === true && agentNetRejoined);
+          }
+        },
       });
     });
   }, [auth.isAuthenticated, auth.deviceId, auth.getAccessToken, auth.apiFetch]);
