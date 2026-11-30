@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -27,6 +29,14 @@ describe('buddy context window budget write boundary', () => {
     expect(normalizeBotContextWindowBudgetCapability({ memory: false })).toEqual({ memory: false });
     expect(normalizeBotContextWindowBudgetCapability({ contextWindowBudget: 300_000, memory: false }))
       .toEqual({ contextWindowBudget: 300_000, memory: false });
+  });
+
+  // 设置页读投影必须原样带回这个字段：缺了会显示成「跟随模型默认」，
+  // 下一次保存再按「未设置」写回，把仍在生效的上限静默清掉。
+  it('projects the saved budget back to the settings form', () => {
+    const source = readFileSync(new URL('../bots.ts', import.meta.url), 'utf8');
+    const projection = source.slice(source.indexOf('capabilities: {'));
+    expect(projection.slice(0, projection.indexOf('sessions:'))).toContain('contextWindowBudget');
   });
 
   it('runs inside the main-owned capabilities normalization', () => {

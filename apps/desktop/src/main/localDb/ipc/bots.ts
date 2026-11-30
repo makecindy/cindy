@@ -1,6 +1,7 @@
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { loadBotReadState, loadAcknowledgedBotReadState, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
 import { registerBotReadStateIpc } from '../../maker-ipc/botReadStateIpc.js';
@@ -1034,6 +1035,9 @@ async function readProfile(
       ...(config.inputHandoff === false ? { inputHandoff: false } : {}),
       ...(config.allowSchedulerFollow === true ? { allowSchedulerFollow: true } : {}),
       ...(readBotProjectMode(config) ? { projectMode: true } : {}),
+      // 伙伴级默认预算：设置页从这里回读，缺了会把已保存的值显示成「跟随模型默认」，
+      // 下一次保存再按「未设置」写回、把仍在生效的上限清掉。
+      contextWindowBudget: normalizeContextWindowBudget(config.contextWindowBudget),
     },
     sessions: links.flatMap((link) => {
       const row = byId.get(link.sessionId);

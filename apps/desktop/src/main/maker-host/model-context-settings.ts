@@ -84,8 +84,11 @@ export async function resolveDesktopHandoffWindow(
   const { agentKind, model, providerId, agentDeviceId, remoteHostId, workingBudget } = route;
   if (!model || remoteHostId || agentKind === 'acp') return null;
   if (!agentDeviceId) {
+    // 有效预算与启动口径一致（任务级 > 伙伴级）：交接内容不能按任务级上限生成，
+    // 却交给一个实际按伙伴上限工作的新会话。
     return desktopContextBudget.resolveConfiguredContextWindow(
-      getActiveCatalog(), agentKind, providerId, model, workingBudget ?? readSessionContextWindowBudget(sessionId), 'required',
+      getActiveCatalog(), agentKind, providerId, model,
+      workingBudget ?? await readEffectiveStoredContextWindowBudget(sessionId), 'required',
     );
   }
   try {
