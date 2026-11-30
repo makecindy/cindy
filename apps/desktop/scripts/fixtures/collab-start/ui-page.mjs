@@ -17,6 +17,7 @@ export default {
     remote: { about: 'Task on another computer: that computer’s roles and memory, changes sent to it, nothing kept here' },
     'saved-unavailable': { about: 'Saved source disconnected: explain the disabled form and recover through the real model picker without switching sources silently' },
     'permission-default-unavailable': { about: 'A rejected permission reset tells the user how to retry' },
+    'permission-remote-window-unavailable': { about: 'A remote reset with no writable window tells the user where to open Cindy' },
     'permission-default': { about: 'Restore the task computer’s current Worker default, with Full access confirmation and a reopen check' },
   },
   async ready(page) {
@@ -35,6 +36,15 @@ export default {
       exact: true,
     });
 
+    if (ui.case === 'permission-remote-window-unavailable') {
+      const permission = page.getByTestId('worker-permission-mode').getByRole('button');
+      const mode = await ui.t('newChat.permissionSelector.modes.codex.auto.label');
+      await permission.click();
+      await page.getByRole('button', { name: await ui.t('orca.createWorker.permissionRestoreDefault', { mode }) }).click();
+      await page.getByText(await ui.t('orca.createWorker.permissionRestoreWindowUnavailable')).waitFor();
+      await ui.capture('remote-window-unavailable');
+      return;
+    }
     if (ui.case === 'permission-default' || ui.case === 'permission-default-unavailable') {
       const permission = page.getByTestId('worker-permission-mode').getByRole('button');
       const mode = await ui.t('newChat.permissionSelector.modes.codex.bypassPermissions.label');

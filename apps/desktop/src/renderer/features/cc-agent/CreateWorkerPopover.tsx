@@ -9,6 +9,7 @@ import {
   ORCA_WORKER_PERMISSION_PREFERENCE,
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
+  isOrcaWorkerPrefsWindowUnavailable,
   parseOrcaWorkerRoles,
   parseOrcaWorkerPermissionPreference,
   type OrcaWorkerPermissionPreference,
@@ -108,6 +109,10 @@ import {
   taskAfterTemplateChange,
   workerStarterTaskKey,
 } from './workerTemplates';
+
+type PermissionResetErrorKey =
+  | 'orca.createWorker.permissionRestoreFailed'
+  | 'orca.createWorker.permissionRestoreWindowUnavailable';
 
 const AUTO_ONLY_WORKER_PERMISSION_MODES = ['auto'] as const;
 
@@ -285,7 +290,7 @@ export function CreateWorkerPopover({
     value: OrcaWorkerPermissionPreference;
   } | null>(null);
   const [permissionChosen, setPermissionChosen] = useState(false);
-  const [permissionResetError, setPermissionResetError] = useState(false);
+  const [permissionResetError, setPermissionResetError] = useState<PermissionResetErrorKey | null>(null);
   const [resettingPermission, setResettingPermission] = useState(false);
   const [prefs, setPrefs] = useState<WorkerCreationPrefs>(DEFAULT_WORKER_CREATION_PREFS);
   const permissionState = permissionPreference?.scope === permissionScope ? permissionPreference.value : null;
@@ -658,7 +663,7 @@ export function CreateWorkerPopover({
     }
     interactedRef.current = false;
     setPermissionChosen(false);
-    setPermissionResetError(false);
+    setPermissionResetError(null);
     // 远程控制的任务：角色清单和「上次选择」都以那台电脑为准，这里先按没有记录打开，读到后再
     // 套用(见下)；不拿这台电脑自己的记忆垫底。
     if (leadDeviceId) restoreFormRef.current(DEFAULT_WORKER_CREATION_PREFS, EMPTY_WORKER_ROLE_PREFS, false);
@@ -1203,7 +1208,7 @@ export function CreateWorkerPopover({
   const restoreDefaultPermission = async () => {
     if (!permissionState || followingPermission || resettingPermission) return;
     const isCurrent = () => currentPermissionScope.current === permissionScope && isDataOwnerGenerationCurrent(owner);
-    setPermissionResetError(false);
+    setPermissionResetError(null);
     setResettingPermission(true);
     try {
       const full = permissionState.defaultMode === 'bypassPermissions';
@@ -1227,8 +1232,12 @@ export function CreateWorkerPopover({
       interactedRef.current = true;
       setPermissionPreference({ scope: permissionScope, value });
       setPermissionChosen(false);
-    } catch {
-      if (isCurrent()) setPermissionResetError(true);
+    } catch (error) {
+      if (isCurrent()) {
+        setPermissionResetError(isOrcaWorkerPrefsWindowUnavailable(error)
+          ? 'orca.createWorker.permissionRestoreWindowUnavailable'
+          : 'orca.createWorker.permissionRestoreFailed');
+      }
     } finally {
       setResettingPermission(false);
     }
@@ -1804,7 +1813,7 @@ export function CreateWorkerPopover({
           {...taskVoice.noticeProps}
           className="-mt-2 mb-4"
         />
-        {permissionResetError && <ErrorNotice message={t('orca.createWorker.permissionRestoreFailed')} />}
+        {permissionResetError && <ErrorNotice message={t(permissionResetError)} />}
         {activePluginEngine || modelGroup ? null : noAvailableLocalModels ? (
           <p className="-mt-2 mb-4 text-12 leading-snug text-[var(--error-fg)]" role="status">
             {t('orca.createWorker.noAvailableModels', {

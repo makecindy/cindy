@@ -21245,6 +21245,7 @@
       "permissionRestoreDefault": "恢復為跟隨預設（{{mode}}）",
       "permissionFollowingDefault": "跟隨預設（{{mode}}）",
       "permissionRestoreFailed": "未能恢復 Worker 預設權限，請重新開啟 Worker 表單後再試",
+      "permissionRestoreWindowUnavailable": "未能恢復 Worker 預設權限，請在任務所在的電腦上開啟 Cindy 主視窗後再試",
       "noAvailableModels": "沒有可用的 {{agent}} 模型，請在設定中檢查供應商連線和憑證。",
       "savedModelUnavailable": "上次選擇的模型或來源目前無法使用。",
       "pluginEngineNoWorktree": "插件引擎 Worker 不能使用 worktree，取消勾選 worktree 後再建立。",

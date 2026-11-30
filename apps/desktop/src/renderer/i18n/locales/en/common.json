@@ -21334,6 +21334,7 @@
       "permissionRestoreDefault": "Restore default ({{mode}})",
       "permissionFollowingDefault": "Following default ({{mode}})",
       "permissionRestoreFailed": "Could not restore the default Worker permission. Reopen the Worker form and try again",
+      "permissionRestoreWindowUnavailable": "Could not restore the default Worker permission. Open the Cindy main window on the task’s computer and try again",
       "noAvailableModels": "No available {{agent}} model. Check the provider connection and credentials in Settings.",
       "savedModelUnavailable": "The saved model or its source is unavailable.",
       "pluginEngineNoWorktree": "Plugin engine Workers can't use a worktree. Turn off the worktree option to create this Worker.",

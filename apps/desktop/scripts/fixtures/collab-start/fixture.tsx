@@ -79,6 +79,7 @@ function Fixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(true);
   const addWorker = scenario === 'add-worker';
+  const remote = scenario === 'remote' || scenario === 'permission-remote-window-unavailable';
   return (
     <>
     {/* 只为验证「再次打开回到上次的角色」存在,截图时隐藏。 */}
@@ -88,7 +89,7 @@ function Fixture({ scenario }: { scenario: string }) {
     <CreateWorkerPopover
       // 新建任务的草稿还没有任务 id:不提供项目选择,也不预填检查类的首条任务。
       leadSessionId={scenario === 'draft' ? undefined : 'fixture-lead'}
-      {...(scenario === 'remote' ? { deviceId: 'studio' } : {})}
+      {...(remote ? { deviceId: 'studio' } : {})}
       open={open}
       onClose={() => setOpen(false)}
       onCreate={(form) => {
@@ -103,7 +104,7 @@ function Fixture({ scenario }: { scenario: string }) {
             submitLabel: t('orca.createWorker.enableCollabSubmit'),
             requireWorkerPermissionModeSupport: true,
           })}
-      executionDevicesEnabled={scenario !== 'remote'}
+      executionDevicesEnabled={!remote}
     />
     </>
   );
@@ -127,7 +128,8 @@ void mountPage({
   route: '/',
   host: (ctx) => {
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
-    if (permissionDefault) setDataOwnerGeneration('fixture-owner');
+    const remoteWindowUnavailable = ctx.case === 'permission-remote-window-unavailable';
+    if (permissionDefault || remoteWindowUnavailable) setDataOwnerGeneration('fixture-owner');
     const owner = getDataOwnerGeneration();
     if (permissionDefault) localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
     const savedUnavailable = ctx.case === 'saved-unavailable';
@@ -180,6 +182,10 @@ void mountPage({
         onPresenceChanged: subscription('presence'),
         // 只有远程任务场景会经这里读那台电脑的数据。
         invoke: async (_device: string, channel: string, args: unknown[] = []) => {
+          if (remoteWindowUnavailable && channel === 'maker:worker-permission-preference') {
+            if (args.length) throw new Error('[PRECONDITION_FAILED] worker-prefs-window-unavailable');
+            return { defaultMode: 'auto', override: 'bypassPermissions' };
+          }
           if (channel === 'maker:worker-roles:get') return remoteRoles;
           if (channel === 'maker:worker-roles:apply') {
             remoteRoleCalls.push({ channel, args });
