@@ -56,6 +56,7 @@ const groups: Group[] = [
     ports: 'maker-ipc/turnUsagePorts.ts',
     bind: 'bindTurnUsagePorts',
     cores: [
+      'maker-ipc/sessionAcpTurnUsageCore.ts',
       'maker-ipc/sessionClaudeTurnUsageCore.ts',
       'maker-ipc/sessionCodexTurnUsageCore.ts',
       'maker-ipc/sessionPiTurnUsageCore.ts',
