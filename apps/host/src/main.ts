@@ -1347,6 +1347,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         },
       }),
       orca: ownerOrca,
+      readSessionForRun,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       // Coexistence plan A: reading a login state writes nothing the desktop shares (agent/runtime.ts).
@@ -3145,7 +3146,7 @@ function startDeviceLink(): void {
       admitLocalRoute: runtimeSelection.admitLocalRoute,
       publish: event => eventHub.publish(event),
     }, request) : null,
-    remoteWorkerDelivery: (id, clientIds) => inputQueue.remoteWorkerDelivery(id, clientIds),
+    inputDelivery: inputQueue.inputDelivery,
     piSubagent: piSubagentControl,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
