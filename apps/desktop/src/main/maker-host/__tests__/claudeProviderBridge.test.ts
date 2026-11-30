@@ -6,6 +6,8 @@ import { PROVIDER_MODEL_CATALOG, buildUserProvider } from '@cindy/model-provider
 import { invocationModelRecord, NATIVE_BRIDGE_SESSION_HEADER } from '../pi-provider-transport.js';
 import { claudeProviderReasoningNamespace, createClaudeProviderBridge } from '../claude-provider-bridge.js';
 
+const pngPixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==';
+
 async function runBridge(
   protocol: 'openai-chat' | 'openai-responses',
   stream: boolean,
@@ -43,7 +45,7 @@ async function runBridge(
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture-claude-subscription' },
       body: JSON.stringify({ model: 'test-model', stream, max_tokens: 8192,
         messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' },
-          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] }],
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: pngPixel } }] }],
         ...requestBody,
       }),
     });
@@ -121,7 +123,7 @@ describe('Claude Code custom provider translation', () => {
       expect(url).toBe('https://supplier.example/v1/chat/completions');
       const request = JSON.parse(String(init?.body));
       expect(request).toMatchObject({ model: 'test-model', reasoning_effort: 'high', stream: true });
-      expect(JSON.stringify(request.messages)).toContain('data:image/png;base64,AAAA');
+      expect(JSON.stringify(request.messages)).toContain(`data:image/png;base64,${pngPixel}`);
       expect(init?.headers).toMatchObject({ authorization: 'Bearer fixture-supplier-key' });
       expect(JSON.stringify(init?.headers)).not.toContain('fixture-claude-subscription');
       expect(JSON.stringify(init?.headers)).not.toContain('x-api-key');
@@ -129,6 +131,49 @@ describe('Claude Code custom provider translation', () => {
     expect(result.status).toBe(200);
     if (stream) { expect(result.body).toContain('message_stop'); expect(result.body).toContain('Hello'); }
     else expect(JSON.parse(result.body)).toMatchObject({ type: 'message', content: [{ type: 'text', text: 'Hello' }] });
+  });
+
+  it('distinguishes local image rejection from a chat gateway connection failure', async () => {
+    const received: string[] = [];
+    let disconnect = false;
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      received.push(Buffer.concat(chunks).toString());
+      if (disconnect) req.socket.destroy();
+      else res.writeHead(200, { 'content-type': 'text/event-stream' }).end(chatStream);
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    try {
+      const send = (capabilities: Parameters<typeof createClaudeProviderBridge>[0]['capabilities']) =>
+        runBridge('openai-chat', true, '', () => {}, {
+          url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/chat/completions`,
+          fetchImpl: fetch,
+          capabilities,
+        });
+      const rejected = await send({});
+      expect(rejected.status).toBe(400);
+      expect(JSON.parse(rejected.body)).toMatchObject({
+        type: 'error',
+        error: { type: 'invalid_request_error', code: 'unsupported_feature', message: expect.stringContaining('input_image') },
+      });
+      expect(received).toHaveLength(0);
+
+      const supported = await send({ imageInput: 'image_url' });
+      expect(supported.status).toBe(200);
+      expect(JSON.parse(received[0]).messages[0].content).toContainEqual({
+        type: 'image_url', image_url: { url: `data:image/png;base64,${pngPixel}` },
+      });
+
+      disconnect = true;
+      const failed = await send({ imageInput: 'image_url' });
+      expect(failed.status).toBe(502);
+      expect(JSON.parse(failed.body).error).toMatchObject({ type: 'api_error', message: expect.stringContaining('upstream unreachable') });
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
   });
 
   it('keeps Cloudflare header-only credentials on the native Claude bridge', async () => {

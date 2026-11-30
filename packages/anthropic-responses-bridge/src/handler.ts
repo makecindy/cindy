@@ -1,4 +1,4 @@
-import { normalizeProviderRequest } from '@cindy/model-compat';
+import { isUnsupportedResponsesFeatureError, normalizeProviderRequest, unsupportedFeatureErrorBody } from '@cindy/model-compat';
 /**
  * Bridge handler ——
  *
@@ -425,6 +425,12 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     } catch (err) {
       if (abort.signal.aborted) {
         diagnostics?.finish({ reason: 'client-aborted-before-upstream-response' });
+        return;
+      }
+      // An injected transport can reject during local Chat Completions translation, before any I/O.
+      if (isUnsupportedResponsesFeatureError(err)) {
+        diagnostics?.finish({ status: 400, reason: 'unsupported-feature' });
+        writeJson(res, 400, { type: 'error', ...unsupportedFeatureErrorBody(err) });
         return;
       }
       diagnostics?.finish({ reason: 'upstream-fetch-error' });
