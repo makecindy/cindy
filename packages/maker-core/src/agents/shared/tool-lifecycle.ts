@@ -186,7 +186,15 @@ export function retainedToolResultText(result: unknown): string {
 }
 
 /** Reject unsupported transformations instead of silently claiming they applied. */
-export function assertToolLifecycleVerdict(event: ToolLifecycleEvent, verdict: ToolLifecycleVerdict): void {
+export function assertToolLifecycleVerdict(
+  event: ToolLifecycleEvent,
+  verdict: ToolLifecycleVerdict,
+  /**
+   * State the verdict applies to. `bodyReplaced` is the chain's own record that an
+   * earlier plugin already supplied `content`; `result` is the body it applies to.
+   */
+  context: { result?: unknown; bodyReplaced?: boolean } = {},
+): void {
   if (event.phase === 'call' && 'result' in verdict || event.phase === 'result' && ('input' in verdict || verdict.decision === 'ask')) {
     throw new Error('Tool hook action is unavailable in this phase');
   }
@@ -201,7 +209,11 @@ export function assertToolLifecycleVerdict(event: ToolLifecycleEvent, verdict: T
       || result.content !== undefined && !Array.isArray(result.content)
       || result.isError !== undefined && typeof result.isError !== 'boolean') throw new Error('Invalid Pi tool_result replacement');
     // A previewed result stands for text the host never held: a rewrite that leaves
-    // `content` out would replace a 10 MB body with the 4 000-char preview.
-    if (event.retained && result.content === undefined) throw new Error('Previewed tool result was rewritten without content');
+    // `content` out would replace a 10 MB body with the 4 000-char preview. Only the
+    // chain knows whether an earlier plugin already replaced that body (state, not the
+    // text's shape), so ask it instead of re-reading the string.
+    if (event.retained && result.content === undefined && context.bodyReplaced !== true) {
+      throw new Error('Previewed tool result was rewritten without content');
+    }
   }
 }

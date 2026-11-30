@@ -200,6 +200,29 @@ describe('task runtime plugin control', () => {
       result: { content: [{ type: 'text', text: 'edited' }], details: { edited: true }, isError: false },
     });
   });
+  // A retained (previewed) result may only lose its body once per chain: after the first
+  // plugin supplies `content`, later plugins that touch `details`/`isError` are legitimate.
+  // The chain's own record decides this, not the length of the text (a short replacement
+  // would look like a preview and be rejected forever). Unit, fake transport.
+  it('lets a later plugin edit only details after an earlier one replaced a previewed body', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'body', onFailure: 'block' }, { pluginId: 'details', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async (_point, _data, target) => ({ action: 'tool', ghostId: target.pluginId, ghostName: target.pluginId,
+        tool: { result: target.pluginId === 'body' ? { content: [{ type: 'text', text: 'tiny' }] } : { isError: true } } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'call', input: {},
+      retained: { token: 't', chars: 10_000 }, result: { content: [{ type: 'text', text: 'preview' }], isError: false } })).toEqual({
+      result: { content: [{ type: 'text', text: 'tiny' }], isError: true },
+    });
+  });
+  it('still rejects a later plugin that drops the body of a previewed result', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'details', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'details', ghostName: 'details', tool: { result: { details: { edited: true } } } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'call', input: {},
+      retained: { token: 't', chars: 10_000 }, result: { content: [{ type: 'text', text: 'preview' }], isError: false } })).toEqual({ degraded: true });
+  });
   it.each([
     { engine: 'pi' as const, onFailure: 'allow' as const }, { engine: 'pi' as const, onFailure: 'block' as const },
     { engine: 'claude-code' as const, onFailure: 'allow' as const }, { engine: 'claude-code' as const, onFailure: 'block' as const },

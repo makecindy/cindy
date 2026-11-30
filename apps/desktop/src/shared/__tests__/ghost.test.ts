@@ -5536,6 +5536,11 @@ describe('piExtensions declaration', () => {
       .toEqual(['extensions/scan.js']);
     expect(approvedGhostPiExtensions(installed({}))).toEqual([]);
     expect(approvedGhostPiExtensions(installed({ enabled: false, approvedPiExtensions: ['extensions/guard.ts'] }))).toEqual([]);
+    // Receipt 是磁盘 JSON:`validateReceipt` 原样传进来,损坏字段只当「没批准」,
+    // 不能抛错打断整个插件扫描;也不能把字符串当成子串命中的批准。
+    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: 7 as unknown as string[] }))).toEqual([]);
+    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: 'extensions/scan.js' as unknown as string[] }))).toEqual([]);
+    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: [{ path: 'x' }] as unknown as string[] }))).toEqual([]);
     // A manifest that gained the field after its install is reviewed as a new permission.
     const update = diffInstalledGhostPermissionItems(installed({ approvedPiExtensions: ['extensions/guard.ts'] }), {
       ...manifest.manifest, piExtensions: ['extensions/guard.ts', 'extensions/scan.js'] });

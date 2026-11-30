@@ -2499,7 +2499,7 @@ export function approvedGhostPiExtensions(
   ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedPiExtensions'>,
 ): string[] {
   if (!ghost.enabled || ghost.approval.state !== 'approved') return [];
-  const approved = new Set(ghost.approvedPiExtensions ?? []);
+  const approved = new Set(approvedEntries(ghost.approvedPiExtensions));
   return declaredGhostPiExtensions(ghost.manifest).filter((entry) => approved.has(entry));
 }
 
@@ -2513,47 +2513,61 @@ export const GHOST_DECLARED_FILE_CAPABILITIES = [
   {
     field: 'approvedHarnesses',
     permissionKey: 'harnesses',
-    declared: (manifest: GhostManifest): readonly string[] =>
+    declared: (manifest: GhostManifest): string[] =>
       declaredGhostHarnesses(manifest).map((harness) => harness.id),
   },
   {
     field: 'approvedPiExtensions',
     permissionKey: 'pi-extensions',
-    declared: (manifest: GhostManifest): readonly string[] => declaredGhostPiExtensions(manifest),
+    declared: (manifest: GhostManifest): string[] => declaredGhostPiExtensions(manifest),
   },
   {
     field: 'approvedFileOpenerExtensions',
     permissionKey: 'file-opener',
-    declared: (manifest: GhostManifest): readonly string[] => manifest.fileOpener?.extensions ?? [],
+    declared: (manifest: GhostManifest): string[] => manifest.fileOpener?.extensions ?? [],
   },
 ] as const;
 
 export type GhostDeclaredFileField = (typeof GHOST_DECLARED_FILE_CAPABILITIES)[number]['field'];
 
-/** 按字段记录的批准事实。缺字段 = 一个都没批准,与旧 receipt 同义。 */
+/**
+ * 按字段记录的批准事实。缺字段 = 一个都没批准,与旧 receipt 同义。
+ * 必须是可变数组:这些值会展开进 `GhostInstallReceipt` / `InstalledGhost`,那边的字段是 `string[]`。
+ */
 export type GhostDeclaredFileApprovals = Partial<Record<GhostDeclaredFileField, readonly string[]>>;
+
+/** 可写进 `GhostInstallReceipt` / `InstalledGhost`(`string[]` 字段)的形态。 */
+export type GhostDeclaredFileApprovalValues = Partial<Record<GhostDeclaredFileField, string[]>>;
+
+
+/**
+ * 已批准清单来自磁盘 JSON(`validateReceipt` 原样传入):形状不可信。损坏的值按「没有
+ * 批准」处理,绝不让一个坏字段抛错打断整个插件扫描;字符串也不算子串匹配。
+ */
+function approvedEntries(raw: unknown): readonly string[] {
+  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === 'string') : [];
+}
 
 /** 只保留本次批准清单仍声明的条目;空列表省略字段。 */
 export function approvedDeclaredFileApprovals(
   approvals: GhostDeclaredFileApprovals,
   manifest: GhostManifest,
-): GhostDeclaredFileApprovals {
-  const out: GhostDeclaredFileApprovals = {};
+): GhostDeclaredFileApprovalValues {
+  const out: GhostDeclaredFileApprovalValues = {};
   for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
-    const raw = approvals[capability.field];
-    if (!raw) continue;
-    const approved = capability.declared(manifest).filter((entry) => raw.includes(entry));
+    const approved = approvedEntries(approvals[capability.field])
+      .filter((entry) => capability.declared(manifest).includes(entry));
     if (approved.length > 0) out[capability.field] = approved;
   }
   return out;
 }
 
 /** 只挑出表里这几项,便于把 opts 原样传进 receipt。 */
-export function pickDeclaredFileApprovals(source: GhostDeclaredFileApprovals): GhostDeclaredFileApprovals {
-  const out: GhostDeclaredFileApprovals = {};
+export function pickDeclaredFileApprovals(source: GhostDeclaredFileApprovals): GhostDeclaredFileApprovalValues {
+  const out: GhostDeclaredFileApprovalValues = {};
   for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
-    const value = source[capability.field];
-    if (value) out[capability.field] = value;
+    const value = approvedEntries(source[capability.field]);
+    if (value.length > 0) out[capability.field] = [...value];
   }
   return out;
 }
@@ -2563,18 +2577,18 @@ export function mergeDeclaredFileApprovals(
   next: GhostDeclaredFileApprovals,
   previous: GhostDeclaredFileApprovals | null,
   manifest: GhostManifest,
-): GhostDeclaredFileApprovals {
-  const merged: GhostDeclaredFileApprovals = {};
+): GhostDeclaredFileApprovalValues {
+  const merged: GhostDeclaredFileApprovalValues = {};
   for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
-    const combined = [...(next[capability.field] ?? []), ...(previous?.[capability.field] ?? [])];
+    const combined = [...approvedEntries(next[capability.field]), ...approvedEntries(previous?.[capability.field])];
     if (combined.length > 0) merged[capability.field] = combined;
   }
   return approvedDeclaredFileApprovals(merged, manifest);
 }
 
 /** 免确认来源(随包种子 / 服务端默认安装):声明的全部视为已批准。 */
-export function declaredFileApprovals(manifest: GhostManifest): GhostDeclaredFileApprovals {
-  const out: GhostDeclaredFileApprovals = {};
+export function declaredFileApprovals(manifest: GhostManifest): GhostDeclaredFileApprovalValues {
+  const out: GhostDeclaredFileApprovalValues = {};
   for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
     const declared = capability.declared(manifest);
     if (declared.length > 0) out[capability.field] = declared;
@@ -2586,8 +2600,8 @@ export function declaredFileApprovals(manifest: GhostManifest): GhostDeclaredFil
 export function confirmedDeclaredFileApprovals(
   shownPermissionKeys: ReadonlySet<string>,
   manifest: GhostManifest,
-): GhostDeclaredFileApprovals {
-  const out: GhostDeclaredFileApprovals = {};
+): GhostDeclaredFileApprovalValues {
+  const out: GhostDeclaredFileApprovalValues = {};
   for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
     if (!shownPermissionKeys.has(capability.permissionKey)) continue;
     const declared = capability.declared(manifest);
@@ -3412,7 +3426,7 @@ function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['h
  */
 function withoutUnapprovedPiExtensions(installed: InstalledGhost): GhostManifest['piExtensions'] {
   const extensions = installed.manifest.piExtensions?.filter((entry) =>
-    installed.approvedPiExtensions?.includes(entry) === true);
+    approvedEntries(installed.approvedPiExtensions).includes(entry));
   return extensions?.length ? extensions : undefined;
 }
 

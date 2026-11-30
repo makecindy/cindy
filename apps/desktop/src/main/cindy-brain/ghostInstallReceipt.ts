@@ -22,6 +22,7 @@ import {
   GHOST_LOCALE_MAX_BYTES,
   GHOST_SKILL_MD_MAX_BYTES,
   approvedDeclaredFileApprovals,
+  type GhostDeclaredFileApprovalValues,
   type GhostDeclaredFileApprovals,
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
@@ -159,6 +160,7 @@ export interface GhostInstallReceipt {
    * 读到时按未知字段忽略,不判损坏。
    */
   approvedHarnesses?: string[];
+  approvedPiExtensions?: string[];
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
@@ -1349,14 +1351,14 @@ export function approvedCindyModelActionsField(raw: unknown, manifest: GhostMani
 export function approvedDeclaredFilesField(
   raw: GhostDeclaredFileApprovals,
   manifest: GhostManifest,
-): GhostDeclaredFileApprovals {
+): GhostDeclaredFileApprovalValues {
   return approvedDeclaredFileApprovals(raw, manifest);
 }
 
 export function createGhostInstallReceipt(input: {
-  approvedHarnesses?: readonly string[];
-  approvedPiExtensions?: readonly string[];
-  approvedFileOpenerExtensions?: readonly string[];
+  approvedHarnesses?: string[];
+  approvedPiExtensions?: string[];
+  approvedFileOpenerExtensions?: string[];
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];

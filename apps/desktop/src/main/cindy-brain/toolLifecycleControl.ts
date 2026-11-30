@@ -23,12 +23,14 @@ export function createPluginToolLifecycle(deps: {
       const skipOptimization = point === 'did-tool-result' &&
         targets.some((target) => target.onFailure === 'skip-optimization');
       let verdict: ToolLifecycleVerdict = {};
+      // 链上状态:是否已有插件明确给出过正文。后续插件只改 details/isError 时不再要求 content。
+      let bodyReplaced = false;
       let inputError: Error | undefined;
       try { assertToolLifecycleBudget(event); } catch (error) { inputError = error as Error; }
       const pending = deps.control().run<GhostToolPointData>(point, sessionId, async () => ({ ...event, sessionId }),
         async (result, data, assertCurrent) => {
           if (result.action !== 'tool') return;
-          assertToolLifecycleVerdict(event, result.tool);
+          assertToolLifecycleVerdict(event, result.tool, { result: data.result, bodyReplaced });
           assertCurrent();
           if (result.tool.decision === 'deny') throw new RuntimePluginControlError('block', result.ghostId, false, result.tool.reason);
           const next = { ...verdict, ...result.tool,
@@ -38,6 +40,7 @@ export function createPluginToolLifecycle(deps: {
           };
           assertToolLifecycleBudget(next);
           verdict = next;
+          if ('result' in result.tool && (result.tool.result as Record<string, unknown>).content !== undefined) bodyReplaced = true;
           return { ...data, ...(result.tool.input ? { input: result.tool.input } : {}),
             ...('result' in result.tool ? { result: verdict.result } : {}) };
         }, signal, inputError);
