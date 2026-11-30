@@ -187,6 +187,34 @@ describe('代输入 scan-to-sign-in', () => {
     session.cancel();
   });
 
+  // #8640 review regression, unit: a transient QR read error after a window renames must keep waiting
+  // instead of treating the error as the code disappearing and completing the handoff early.
+  it.each([undefined, 101])('keeps waiting when a QR read fails after a window rename with identity %s', async (windowId) => {
+    const desktop = qrDesktop({ windowId });
+    const { session, published, finished } = harness(desktop.driver);
+    await session.start();
+    const before = published.length;
+    desktop.title = '(1) Sign in';
+    desktop.broken = true;
+    await watch();
+    await watch();
+    expect(published.length).toBe(before);
+    expect(published[published.length - 1]).toMatchObject({ phase: 'ready', qr: 'scan' });
+    expect(finished).toEqual([]);
+    // Once reading recovers while the code is still visible, it stays on scan without finishing.
+    desktop.broken = false;
+    await watch();
+    expect(published[published.length - 1]).toMatchObject({ phase: 'ready', qr: 'scan' });
+    expect(finished).toEqual([]);
+    // Only when the code genuinely disappears on the next screen does the handoff finish.
+    desktop.title = 'Home';
+    desktop.stage = 'home';
+    await watch();
+    expect(published[published.length - 1]).toMatchObject({ phase: 'finishing' });
+    expect(finished).toEqual([]);
+    session.cancel();
+  });
+
   it.each([undefined, 101])('keeps following a renamed QR window with identity %s', async (windowId) => {
     const desktop = qrDesktop({ windowId });
     const { session, published, finished } = harness(desktop.driver);
@@ -203,8 +231,8 @@ describe('代输入 scan-to-sign-in', () => {
     session.cancel();
   });
 
-  it('draws no conclusion while another app covers the window', async () => {
-    const desktop = qrDesktop();
+  it.each([undefined, 101])('waits while another app covers a QR window with identity %s', async (windowId) => {
+    const desktop = qrDesktop({ windowId });
     const { session, published, finished } = harness(desktop.driver);
     await session.start();
     const before = published.length;
@@ -217,9 +245,14 @@ describe('代输入 scan-to-sign-in', () => {
     desktop.front = 10;
     await watch();
     expect(published[published.length - 1].qr).toBe('scanned');
-    // A title change while covered still counts: that is this window moving on, not the app in front.
+    // A title change while covered still needs a fresh look when the window returns.
     desktop.front = 30;
     desktop.stage = 'home';
+    const looks = desktop.looks.length;
+    await watch();
+    expect(desktop.looks).toHaveLength(looks);
+    expect(published[published.length - 1].qr).toBe('scanned');
+    desktop.front = 10;
     await watch();
     expect(published[published.length - 1]).toMatchObject({ phase: 'finishing', source: { app: 'Chat', window: 'Chat' } });
     expect(finished).toEqual([]);

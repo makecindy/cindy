@@ -927,8 +927,13 @@ export class InputHandoffSession {
       const windows = await driver.windows().catch(() => null);
       if (!windows || !current()) return;
       const mine = windows.apps.find((entry) => entry.pid === target.pid);
-      const window = mine?.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
-        ?? mine?.windows.find((w) => w.title === target.window.title);
+      const matches = target.window.windowId !== undefined
+        ? mine?.windows.filter((w) => w.windowId === target.window.windowId) ?? []
+        : [];
+      const window = target.window.windowId !== undefined
+        ? (matches.length === 1 && matches[0].title === target.window.title ? matches[0] : undefined)
+        : mine?.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
+          ?? mine?.windows.find((w) => w.title === target.window.title);
       const otherFocused = windows.frontmost === target.pid && mine?.windows.some((w) => w.focused && !w.minimized && w !== window);
       if (!window || otherFocused) {
         // The window closed, changed its title, or a new one of the same app took over. Whatever
@@ -950,21 +955,25 @@ export class InputHandoffSession {
           : AUTOMATION_FLAGS.test(await driver.commandLine(follow.pid).catch(() => ''));
         if (!current()) return;
         // A title that changed while the code still shows (a counter, a tab badge) is not a sign-in.
-        const frame = windows.apps.find((entry) => entry.pid === follow.pid)?.windows
-          .find((w) => w.index === follow.window.index && w.title === follow.window.title)?.frame;
-        const still = frame && frame.length === 4 ? await driver.qr(follow, frame).catch(() => null) : null;
+        const nextWindow = windows.apps.find((entry) => entry.pid === follow.pid)?.windows
+          .find((w) => sameWindowIdentity(w, follow.window));
+        const frame = nextWindow?.frame;
+        if (windows.frontmost !== follow.pid || nextWindow?.minimized || !nextWindow?.focused || frame?.length !== 4) return;
+        const still = await driver.qr(follow, frame).catch(() => ({ error: 'unavailable' as const }));
         if (!current()) {
           if (still && !('error' in still)) still.capture.jpeg.fill(0);
           return;
         }
+        // A failed look says nothing about whether the code disappeared: keep waiting.
+        if (still && 'error' in still) return;
         this.target = follow;
         this.agentControlled = agentControlled;
-        const stillQr = still && !('error' in still) ? qrContent(still.text) : null;
-        if (still && !('error' in still) && stillQr) {
+        const stillQr = still ? qrContent(still.text) : null;
+        if (still && stillQr) {
           this.showFoundQr(still, stillQr);
           return;
         }
-        if (still && !('error' in still)) still.capture.jpeg.fill(0);
+        if (still) still.capture.jpeg.fill(0);
         await this.qrLeft(true, current);
         return;
       }

@@ -912,13 +912,15 @@ func handoffRaise(_ request: [String: Any]) -> [String: Any] {
 }
 /**
  * Associate AX windows with server identities only when geometry is one-to-one in both lists.
- * Equal frames, missing bounds or an unavailable server list provide no identity, never a guess.
+ * Ignore fully transparent server surfaces. Equal frames, including offscreen windows,
+ * remain ambiguous because an AX window may itself be offscreen.
  */
 func handoffWindowIdentities(_ pid: Int32, _ frames: [[Double]], _ infos: [[String: Any]]) -> [Int?] {
   let candidates = frames.map { frame -> [Int] in
     guard frame.count == 4, frame.allSatisfy({ $0.isFinite }), frame[2] > 0, frame[3] > 0 else { return [] }
     return infos.compactMap { info -> Int? in
       guard (info[kCGWindowOwnerPID as String] as? Int32) == pid,
+        (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
         let raw = info[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw),
         handoffSameFrame([Double(bounds.minX), Double(bounds.minY), Double(bounds.width), Double(bounds.height)], frame),
         let id = info[kCGWindowNumber as String] as? Int, id > 0, id <= Int(UInt32.max) else { return nil }
