@@ -28,7 +28,13 @@ const GB = 1024 ** 3;
 let tmpDir: string;
 let dbFilePath: string;
 
-/** 造一个指定"名义大小"的假备份文件——真写 size 字节太慢，用 truncate 打洞。 */
+/**
+ * 造一个指定"名义大小"的假备份文件——真写 size 字节太慢，用 truncate 打洞。
+ *
+ * 只有 POSIX 会打洞；Windows（NTFS）上 truncate 真实分配磁盘，所以假文件一律
+ * 用 4GB 量级：13GB 会占满 CI runner 磁盘（ENOSPC，2026-11-30 Windows database
+ * tier 因此红）。比例关系不变——单份仍 > 预算/2，剪枝分支与真实尺寸一致。
+ */
 function makeBackup(iso: string, sizeBytes: number): string {
   const p = `${dbFilePath}.bak.${iso}`;
   const fd = fs.openSync(p, 'w');
@@ -88,7 +94,8 @@ describe('pruneIsoBackupsToBudget', () => {
   });
 
   it('keepNewest 默认 true：最新一份即使单份超预算也保留', () => {
-    const only = makeBackup('2026-07-06T00-00-00-000Z', 13 * GB);
+    // 单份 4GB > 预算 1GB：靠 keepNewest 保住，不靠预算。
+    const only = makeBackup('2026-07-06T00-00-00-000Z', 4 * GB);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 3,
       maxTotalBytes: 1 * GB,
@@ -98,8 +105,8 @@ describe('pruneIsoBackupsToBudget', () => {
   });
 
   it('keepNewest=false（备份前腾预算）：预算为 0 时可清空全部旧备份', () => {
-    makeBackup('2026-07-01T00-00-00-000Z', 13 * GB);
-    makeBackup('2026-07-06T00-00-00-000Z', 13 * GB);
+    makeBackup('2026-07-01T00-00-00-000Z', 4 * GB);
+    makeBackup('2026-07-06T00-00-00-000Z', 4 * GB);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 0,
       maxTotalBytes: 0,
