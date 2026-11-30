@@ -2526,7 +2526,7 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     const record = h.ledger.installationForGhost('alpha')!;
     expect(record.sourceIdBinding).toEqual({
       sourceId: detail.sourceIdentity?.sourceId, sourceKey: record.sourceKey, rawManifestSha256: record.rawManifestSha256,
-      keyId: await currentSourceKeyId(),
+      keyId: await currentSourceKeyId(), approval: 'approved:00000000-0000-4000-8000-000000000001',
     });
     expect((await h.service.detail(pluginId)).installedSourceId).toBe(detail.sourceIdentity?.sourceId);
 

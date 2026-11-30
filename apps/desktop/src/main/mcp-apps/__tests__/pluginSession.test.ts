@@ -280,7 +280,17 @@ async function setupCustomGitPageHarness() {
       sourceKey: configSourceKey,
       rawManifestSha256: manifestSnap.snapshot.rawManifestSha256,
       ...(!opts.omitBinding && sourceId && keyId
-        ? { sourceIdBinding: { sourceId, sourceKey: configSourceKey, rawManifestSha256: manifestSnap.snapshot.rawManifestSha256, keyId } }
+        ? {
+            sourceIdBinding: {
+              sourceId,
+              sourceKey: configSourceKey,
+              rawManifestSha256: manifestSnap.snapshot.rawManifestSha256,
+              keyId,
+              ...(result.ghost.approval.state === 'approved'
+                ? { approval: ghostInstallApprovalToken(result.ghost.approval) }
+                : {}),
+            },
+          }
         : {}),
     };
     if (!opts.asLocalReplacement) {
@@ -381,14 +391,17 @@ it('never re-grants access to a legacy custom Git page receipt lacking actual-so
     await expect(h.service.updatePage(installed.instanceId, { taskId: legacyTaskId, title: 'Hijacked' }))
       .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
 
-    // Case 2: current install lacks valid sourceIdBinding (missing or malformed) while manifest still matches ->
-    // binds to the per-install revision key, so legacy config-only receipts still fail open/update.
-    const unverifiedBindingCases: Array<() => void> = [
-      () => {
-        const noBinding = { ...installed.record };
-        delete noBinding.sourceIdBinding;
-        h.ledger.upsertInstallation(noBinding);
-      },
+    // Case 2a: legitimate unverified install (no sourceIdBinding) binds to the per-install revision key,
+    // so legacy config-only receipts still fail open/update.
+    const noBinding = { ...installed.record };
+    delete noBinding.sourceIdBinding;
+    h.ledger.upsertInstallation(noBinding);
+    await expect(h.openPage(legacyTaskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.service.updatePage(installed.instanceId, { taskId: legacyTaskId, title: 'Hijacked' }))
+      .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+
+    // Case 2b: stale, unaligned, or malformed sourceIdBinding fails closed (suspends access).
+    const invalidBindingCases: Array<() => void> = [
       () => {
         h.ledger.upsertInstallation({
           ...installed.record,
@@ -401,12 +414,17 @@ it('never re-grants access to a legacy custom Git page receipt lacking actual-so
           sourceIdBinding: { ...installed.record.sourceIdBinding!, keyId: 'bad' },
         });
       },
+      () => {
+        const withoutApproval = { ...installed.record.sourceIdBinding! };
+        delete withoutApproval.approval;
+        h.ledger.upsertInstallation({ ...installed.record, sourceIdBinding: withoutApproval });
+      },
     ];
-    for (const mutate of unverifiedBindingCases) {
+    for (const mutate of invalidBindingCases) {
       mutate();
       await expect(h.openPage(legacyTaskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
       await expect(h.service.updatePage(installed.instanceId, { taskId: legacyTaskId, title: 'Hijacked' }))
-        .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+        .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
     }
 
     // Case 3: ledger rawManifestSha256 mismatches installed disk manifest -> fail closed completely.
@@ -1108,6 +1126,7 @@ it('preserves running and needs-interaction task page activity when a verified s
       sourceIdBinding: {
         ...v1.record.sourceIdBinding!,
         rawManifestSha256: snapV2.snapshot.rawManifestSha256,
+        approval: ghostInstallApprovalToken(ghostV2.approval),
       },
     });
     expect(registry.getKey!(ghostV2)).toBe(v1Key);
@@ -1279,3 +1298,164 @@ it.each(['same-manifest', 'changed-manifest'] as const)(
     }
   },
 );
+
+/*
+ * 测试价值（PR #12731 复审：来源证明必须与当前已提交安装回执绑定；同清单原位更新写账本失败时，旧证明不得给本次无证明安装授权）
+ * - 生产入口与可观察结果：installOrUpdateMarketGhostPackageLocked + GhostManager.update +
+ *   verifiedGitMarketSourceBinding / resolvePluginSessionInstallationKey + bindPluginSessionPage +
+ *   createPluginTaskService(createPage / updatePage) + PLUGIN_SESSION_SOURCE_SQL。
+ * - Bug／规则依据：PR #12731 复审（已核实 Git 安装原位更新时若清单未变且 afterCommitInLock 写账本失败，
+ *   仅按 rawManifestSha256 校验会沿用旧六元组，使本次可能无来源证明的新提交仍能打开/更新旧页）。
+ * - 现有覆盖缺口：上方用例未覆盖“已核实旧安装 + 同清单原位更新 + 账本写入失败导致回执与旧证明未对齐”的路径。
+ * - 最小失败输入：带 sourceIdBinding 的 v1 建页置为 running/needs-interaction，用相同清单原位更新并注入 afterCommitInLock 失败。
+ * - tier：unit（内存 SQLite inline worker + 临时目录真实 GhostManager／账本，无外网或子进程）。
+ */
+it('suspends task page access when a same-manifest in-place update leaves a stale sourceIdBinding from the previous receipt, and resumes access plus activity once aligned', async () => {
+  const h = await setupCustomGitPageHarness();
+  try {
+    const projectPage = async (sessionId: string) => {
+      const [row] = await h.db.drizzle
+        .select({ pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, sessionId));
+      return row?.pluginSessionJson ? JSON.parse(row.pluginSessionJson) as { instanceId: string; phase: string } : null;
+    };
+
+    // 1. Install verified custom Git repo A v1 and create running & needs-interaction pages.
+    const repoAUrl = 'https://repo-a.example.test/team/market.git';
+    const v1 = await h.installFromRepo({ version: '1.0.0', actualUrl: repoAUrl });
+    expect(v1.record.sourceIdBinding).toBeDefined();
+    const v1Key = registry.getKey!(v1.ghost)!;
+    const runningPage = await h.service.createPage(v1.instanceId, { requestKey: 'receipt-align-1', viewId: 'page', title: 'Receipt Bound Running' });
+    await h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, phase: 'running' });
+    const waitingPage = await h.service.createPage(v1.instanceId, { requestKey: 'receipt-align-2', viewId: 'page', title: 'Receipt Bound Waiting' });
+    await h.service.updatePage(v1.instanceId, { taskId: waitingPage.taskId, phase: 'needs-interaction' });
+
+    // Package with the EXACT same manifest bytes/digest as v1.
+    const pkgSameManifest = await writeTestCindyPackage(path.join(h.root, 'alpha-same-manifest-1.0.0.cindy'), {
+      schemaVersion: 2,
+      id: 'alpha',
+      name: 'Alpha',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      slots: ['tool'],
+      tools: [{ name: 'do_thing', description: 'do' }],
+    });
+    const inspectedSame = await h.manager.inspect(pkgSameManifest);
+    if ('rejection' in inspectedSame) throw new Error(inspectedSame.rejection.reason);
+    expect(inspectedSame.rawManifestSha256).toBe(v1.record.rawManifestSha256);
+
+    const buildMarketEntry = createGhostProductionCallbacks<{
+      installOrUpdateMarketGhostPackageLocked: (
+        cindyFilePath: string,
+        expected: Record<string, unknown>,
+      ) => Promise<InstalledGhost>;
+    }>({ functions: ['installOrUpdateMarketGhostPackageLocked'] });
+
+    const { installOrUpdateMarketGhostPackageLocked } = buildMarketEntry({
+      getGhostManager: () => h.manager,
+      blockedInstanceRegistryMarketError: () => null,
+      throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+      throwInstallError: (rejection: { reason: string }) => { throw new Error(rejection.reason); },
+      ghostManifestDigest: () => 'digest',
+      rejectReservedPublisherSlug: () => {},
+      requireGhostAvailableForActiveSession: () => {},
+      hasDeliveryNamespace: (value: { namespace?: string | null }) => value.namespace !== undefined,
+      createPluginLogicalIdentity: (namespace: string | null, ghostId: string) => ({ namespace, ghostId }),
+      findInstalledGhostByIdentity: (list: InstalledGhost[], identity: { namespace: string | null; ghostId: string }) =>
+        list.find((item) => item.manifest.id === identity.ghostId && (item.namespace ?? null) === identity.namespace),
+      organizationMarketPlacementError: () => null,
+      rejectUnauthorizedTokenBroker: () => {},
+      captureGhostMutationOwner: () => ({ owner: 'u1' }),
+      beginGhostMutation: () => () => {},
+      isSameGhostMutationOwner: () => true,
+      assertGhostRelocationIdle: () => {},
+      getGhostBrowserExtensionSlot: () => ({ prepareUpdate: async () => () => {} }),
+      getGhostRuntime: () => ({ stop: () => {}, resetFuse: () => {} }),
+      pluginDeviceSync: { beginMutation: () => () => {} },
+      stopGhostNodeRuntimeForUpdate: async () => {},
+      stopPluginAppInstance: async () => {},
+      getGhostAgentSlot: () => ({ clearGhost: () => {} }),
+      getGhostErrandSlot: () => ({ clearGhost: () => {} }),
+      getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
+      withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
+      ghostSourceStateArchiveId: () => { throw new Error('unexpected archive on same-manifest update'); },
+      getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
+      pluginPageActivityCleaner: (pluginId: string, sourceKey: string) => h.service.clearPageActivity(pluginId, sourceKey),
+      spawnIfResident: () => {},
+      bindPluginUsage: async () => {},
+      broadcastGhostsChanged: () => {},
+      log: { warn: () => {}, info: () => {}, error: () => {} },
+    });
+
+    const consent = await obtainGhostInstallConsent(
+      { mode: 'prompt', initiator: 'user', origin: 'custom-market', force: true, prompt: async () => true },
+      v1.ghost,
+      inspectedSame.manifest,
+      inspectedSame.packageSha256,
+    );
+
+    // 2. Commit the same-manifest update (rotating approval receipt), then fail ledger write in afterCommitInLock.
+    await expect(installOrUpdateMarketGhostPackageLocked(pkgSameManifest, {
+      ghostId: 'alpha',
+      version: '1.0.0',
+      namespace: null,
+      sourceChanged: false,
+      expectedInstalledApproval: ghostInstallApprovalToken(v1.ghost.approval),
+      consent,
+      afterCommitInLock: async () => { throw new Error('ledger write failed on same-manifest update'); },
+    })).rejects.toThrow('ledger write failed on same-manifest update');
+
+    // Old v1 sourceIdBinding still sits in the ledger with the same rawManifestSha256,
+    // but its approval does NOT match the newly committed receipt -> access MUST be suspended!
+    const ghostAfter = h.manager.findInstalledInstance(v1.instanceId)!;
+    expect(ghostInstallApprovalToken(ghostAfter.approval)).not.toBe(ghostInstallApprovalToken(v1.ghost.approval));
+    expect(registry.getKey!(ghostAfter)).toBeUndefined();
+    await expect(h.openPage(runningPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.openPage(waitingPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, title: 'Unaligned Update' }))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    await expect(h.service.createPage(v1.instanceId, { requestKey: 'unaligned-new', viewId: 'page', title: 'Blocked' }))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    // Both active phases stay preserved while ledger alignment is pending.
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'running' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'needs-interaction' });
+
+    // 3. Contrast A (verified same-source ledger aligned with the new committed receipt):
+    // access resumes AND both original active phases remain preserved.
+    h.ledger.upsertInstallation({
+      ...v1.record,
+      sourceIdBinding: {
+        ...v1.record.sourceIdBinding!,
+        approval: ghostInstallApprovalToken(ghostAfter.approval),
+      },
+    });
+    expect(registry.getKey!(ghostAfter)).toBe(v1Key);
+    expect((await h.openPage(runningPage.taskId)).projectContext?.({})).toMatchObject({
+      context: { sessionId: runningPage.taskId, task: { title: 'Receipt Bound Running', status: 'active' } },
+    });
+    expect((await h.openPage(waitingPage.taskId)).projectContext?.({})).toMatchObject({
+      context: { sessionId: waitingPage.taskId, task: { title: 'Receipt Bound Waiting', status: 'active' } },
+    });
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'running' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: v1.instanceId, phase: 'needs-interaction' });
+    await h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, title: 'Aligned Same-Source Edit' });
+
+    // 4. Contrast B (if this commit had NO verifiable source proof and ledger drops sourceIdBinding):
+    // old 6-tuple pages remain permanently rejected while the new install can create its own page.
+    const withoutProof = { ...v1.record };
+    delete withoutProof.sourceIdBinding;
+    h.ledger.upsertInstallation(withoutProof);
+    await expect(h.openPage(runningPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, title: 'Unauthorized After Drop' }))
+      .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    const ownPage = await h.service.createPage(v1.instanceId, { requestKey: 'unverified-own', viewId: 'page', title: 'Own Page' });
+    expect((await h.openPage(ownPage.taskId)).projectContext?.({})).toMatchObject({
+      context: { sessionId: ownPage.taskId, task: { title: 'Own Page', status: 'active' } },
+    });
+  } finally {
+    clearCurrentDbClient();
+    await h.db.dispose();
+  }
+});
