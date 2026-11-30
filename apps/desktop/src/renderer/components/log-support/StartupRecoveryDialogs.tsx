@@ -20,6 +20,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
   const { brandStageMounted } = useLoginHandoff();
   const [pending, setPending] = useState<CrashDiagnosisSummary | null>(null);
   const [resumePending, setResumePending] = useState(true);
+  const [autoContinueInterrupted, setAutoContinueInterrupted] = useState(false);
   const [loading, setLoading] = useState(false);
   const busy = useRef(false);
   const alive = useRef(true);
@@ -34,6 +35,12 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       log.warn('Could not check previous exit');
     });
     return () => { active = false; alive.current = false; };
+  }, []);
+
+  useEffect(() => {
+    void window.electronAPI.consumeStartupResumeInterruptedTasks()
+      .then(setAutoContinueInterrupted)
+      .catch(() => setAutoContinueInterrupted(false));
   }, []);
 
   const dismiss = () => {
@@ -75,6 +82,6 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       loading={loading}
       onConfirm={() => { void diagnose(); }}
     />
-    <InterruptedTasksResumeDialog suspended={hidden} onPendingChange={setResumePending} />
+    <InterruptedTasksResumeDialog suspended={hidden} autoContinue={autoContinueInterrupted} onPendingChange={setResumePending} />
   </>;
 }

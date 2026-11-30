@@ -136,8 +136,9 @@ function TaskCheckbox({
   );
 }
 
-export function InterruptedTasksResumeDialog({ suspended = false, onPendingChange }: {
+export function InterruptedTasksResumeDialog({ suspended = false, autoContinue = false, onPendingChange }: {
   suspended?: boolean;
+  autoContinue?: boolean;
   /** Includes loading: later startup notices must wait until this choice is settled. */
   onPendingChange?: (pending: boolean) => void;
 }) {
@@ -162,12 +163,23 @@ export function InterruptedTasksResumeDialog({ suspended = false, onPendingChang
       }
       log.info(`found ${loaded.length} interrupted task(s) to offer for resume`);
       setTasks(loaded);
-      setOpen(true);
+      if (autoContinue) {
+        const ids = loaded.map((task) => task.session.id);
+        void listStillInterruptedIds().then((stillInterrupted) =>
+          Promise.allSettled(ids.filter((id) => stillInterrupted.has(id)).map((id) =>
+            makerChatStore.sendUiTrigger(id, CONTINUE_AFTER_APP_EXIT_PROMPT),
+          )),
+        ).catch((error) => log.warn('automatic interrupted task resume failed:', error));
+        _handledOwnerIds.add(dataOwnerId);
+        onPendingChange?.(false);
+      } else {
+        setOpen(true);
+      }
     });
     return () => {
       active = false;
     };
-  }, [dataOwnerId, onPendingChange]);
+  }, [autoContinue, dataOwnerId, onPendingChange]);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
