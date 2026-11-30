@@ -600,18 +600,31 @@ export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'
   });
 }
 
-async function refreshCodexPoolQuotaAfterReset(state: OwnerRuntime, id: string, assertCurrent: () => void): Promise<void> {
+/** Reset/auto-use provider key for a saved OpenAI pool account id (preserves legacy connection ids). */
+export function codexResetProviderIdForAccount(accountId: string): string {
+  return readLegacyCodexProviderId(accountId) ?? codexResetScope(accountId);
+}
+
+async function refreshCodexPoolQuotaAfterReset(
+  state: OwnerRuntime,
+  id: string,
+  assertCurrent: () => void,
+  options?: { announceReset?: boolean },
+): Promise<void> {
   assertCurrent();
   // A forced read already in progress may still have observed the pre-reset quota.
   await state.flights.get(keyOf('openai', id))?.promise.catch(() => {});
   assertCurrent();
   await snapshot(state, 'openai', id, true, true);
   assertCurrent();
-  changed('openai', id);
+  if (options?.announceReset === false) changed('openai', undefined, 'usage');
+  else changed('openai', id);
 }
 
 /** Resolve only a saved account of this owner. Default/legacy connections retain their adapters. */
-export function pooledCodexResetTarget(scope: string): (CodexRateLimitResetServiceDeps & { refresh(): Promise<void> }) | null {
+export function pooledCodexResetTarget(
+  scope: string,
+): (CodexRateLimitResetServiceDeps & { refresh(options?: { announceReset?: boolean }): Promise<void> }) | null {
   if (!scope.startsWith(CODEX_POOL_RESET_PREFIX)) return null;
   const id = scope.slice(CODEX_POOL_RESET_PREFIX.length);
   // The old target must remain the sole lock/settings owner of an imported connection.
@@ -666,7 +679,7 @@ export function pooledCodexResetTarget(scope: string): (CodexRateLimitResetServi
       // The reset service projects only the default bucket. The pool retains its
       // full model table, refreshed once after redemption rather than on every read.
     },
-    refresh: () => refreshCodexPoolQuotaAfterReset(state, id, assertCurrent),
+    refresh: (options) => refreshCodexPoolQuotaAfterReset(state, id, assertCurrent, options),
   };
 }
 
@@ -2770,7 +2783,7 @@ async function readSubscriptionPoolView(
       return {
         ...visibleAccount,
         directory: directoryFor(provider, account.id),
-        ...(provider === 'openai' ? { codexResetProviderId: readLegacyCodexProviderId(account.id) ?? codexResetScope(account.id) } : {}),
+        ...(provider === 'openai' ? { codexResetProviderId: codexResetProviderIdForAccount(account.id) } : {}),
         ...(account.id === 'default' && legacyCodexDefault(provider) ? { legacy: true } : {}),
         identity: info.auth.identity,
         ...(info.auth.authenticated && !info.unavailable && info.accountKey ? { accountKey: info.accountKey } : {}),
