@@ -361,8 +361,10 @@ interface VisibleModelFixture {
   codexCompatibilityWireProtocol?: 'openai-chat' | 'anthropic-messages';
 }
 
+type CatalogSelect = typeof import('@/lib/providerModels').selectVisibleModels;
 const visibleModelsRef = vi.hoisted(() => ({
   models: null as VisibleModelFixture[] | null,
+  selectFromCatalog: null as CatalogSelect | null,
 }));
 vi.mock('@/lib/providerModels', () => ({
   providerMonogram: (name: string) => name.slice(0, 1).toUpperCase(),
@@ -380,8 +382,10 @@ vi.mock('@/lib/providerModels', () => ({
       : (overrides[`${agent}:${providerId}:${model.id}`] ?? model.defaultEnabled !== false),
   resolveVisibleModelAgentKind: ({ agentKind }: { agentKind: 'claude-code' | 'codex' | null }) =>
     agentKind ?? 'claude-code',
-  selectVisibleModels: ({ agentKind }: { agentKind: 'claude-code' | 'codex' | null }) => {
+  selectVisibleModels: (options: Parameters<CatalogSelect>[0]) => {
+    if (visibleModelsRef.selectFromCatalog) return visibleModelsRef.selectFromCatalog(options);
     if (visibleModelsRef.models) return visibleModelsRef.models;
+    const { agentKind } = options;
     return [
       {
         id: 'claude-opus-4-8',
@@ -1523,11 +1527,18 @@ describe('ModelSelector trigger variants', () => {
   // panel offered 「管理来源」. A reopened task has no remembered label either, so the trigger read
   // 「模型信息暂不可用」 instead of the model's name. The button must preview Codex only while
   // the same Auto selection is pending a silent switch, and keep Pi without that preview.
-  it('previews the next agent only while a silent switch is pending', async () => {
-    providersRef.providers = [{
+  // A different Pi provider can also expose the same model ID under a different display name.
+  it.each([false, true])('previews the target from the saved source (same ID on another source: %s)', async (duplicateId) => {
+    const { selectVisibleModels } = await vi.importActual<typeof import('@/lib/providerModels')>('@/lib/providerModels');
+    const target = {
       id: 'xd', name: 'Cindy AI', connected: true, agents: ['pi', 'codex'], routing: { pi: {}, codex: {} },
       models: { pi: [], codex: [{ id: 'auto', name: 'Auto', contextWindow: 400000, efforts: ['high'], defaultEffort: 'high', silentSwitch: true }] },
-    }];
+    };
+    providersRef.providers = duplicateId ? [{
+      id: 'custom:private', name: 'Private', connected: true, agents: ['pi'], routing: { pi: {} },
+      models: { pi: [{ id: 'auto', name: 'Private Router', contextWindow: 400000, efforts: ['high'], defaultEffort: 'high' }] },
+    }, target] : [target];
+    visibleModelsRef.selectFromCatalog = selectVisibleModels;
     const props = {
       remoteAgent: undefined, modelId: 'auto', effort: 'high' as Effort, onModelChange: vi.fn(), onEffortChange: vi.fn(),
       vendorKey: 'pi' as const, currentProviderId: 'xd', actualRoute: true, sourceDisconnected: true,
@@ -1538,19 +1549,23 @@ describe('ModelSelector trigger variants', () => {
       const view = render(React.createElement(ModelSelector, props));
       expect(screen.getByRole('button', { name: /模型不可用/ })
         .querySelector('[data-composer-engine-mark="pi"]')).not.toBeNull();
-      view.rerender(React.createElement(ModelSelector, { ...props, silentSwitchTarget: 'codex' }));
-      const trigger = screen.getByRole('button', { name: /^Select model.*Auto/ });
+      view.unmount();
+      render(React.createElement(ModelSelector, { ...props, silentSwitchTarget: 'codex' }));
+      const trigger = screen.getByRole('button', { name: /^Select model\. Next message: Codex · Auto$/ });
       expect(trigger.querySelector('[data-composer-engine-mark="codex"]')).not.toBeNull();
       expect(trigger.title).toMatch(/Current: Pi · Auto\s+Next message: Codex · Auto/);
       expect(trigger.getAttribute('aria-label')).toContain('Next message: Codex · Auto');
       expect(trigger.title).not.toContain('模型不可用');
-      expect(trigger.textContent).toContain('Auto');
+      expect(within(trigger).getByText('Auto')).toBeTruthy();
       expect(trigger.textContent).not.toContain('模型不可用');
       expect(trigger.textContent).not.toContain('模型信息暂不可用');
       fireEvent.click(trigger);
       await screen.findByRole('listbox', { name: '模型列表' });
       expect(screen.queryByRole('button', { name: '管理来源' })).toBeNull();
-    } finally { providersRef.providers = providersRef.DEFAULT_PROVIDERS; }
+    } finally {
+      providersRef.providers = providersRef.DEFAULT_PROVIDERS;
+      visibleModelsRef.selectFromCatalog = null;
+    }
   });
 
   // Unit: the saved route is unchanged while its first account model read times out.
