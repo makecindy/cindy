@@ -1,4 +1,5 @@
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
+import { onSkillFactsGenerationChanged, readSkillFactsGeneration } from '../../skillFactsGeneration.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -158,6 +159,34 @@ describe('skillSlot · checkSkillMdConsistency', () => {
 });
 
 describe('skillSlot · reconcileGhostSkillLinks', () => {
+  it('notifies generation only after links are final, so consumers see the settled projection', async () => {
+    const installed = ghost('notifier', [{ dir: 'skills/alpha', name: 'alpha' }]);
+    const realDir = await writeSkillDir('notifier', 'skills/alpha', 'alpha');
+    const link = path.join(sharedDir(), 'notifier--alpha');
+    const seen: string[] = [];
+    const off = onSkillFactsGenerationChanged(() => {
+      seen.push(fs.realpathSync(link));
+    });
+    const before = readSkillFactsGeneration();
+    try {
+      const options = { ghosts: [installed], brainRoot, approvalStateRoot, homeDir };
+      expect((await reconcileGhostSkillLinks(options)).actions).toContainEqual({
+        linkName: 'notifier--alpha',
+        op: 'linked',
+      });
+      expect(readSkillFactsGeneration()).toBeGreaterThan(before);
+      expect(seen).toHaveLength(1);
+      expect(sameRealPath(seen[0], realDir)).toBe(true);
+
+      const settled = readSkillFactsGeneration();
+      expect((await reconcileGhostSkillLinks(options)).changed).toBe(false);
+      expect(readSkillFactsGeneration()).toBe(settled);
+      expect(seen).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
+
   it('projects root and organization skills separately and reclaims a namespaced dangling link', async () => {
     const root = ghost('my-ghost', [{ dir: 'skills/foo', name: 'foo' }]);
     const organization = {

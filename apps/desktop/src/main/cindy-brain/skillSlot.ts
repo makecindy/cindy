@@ -27,6 +27,7 @@ import {
   parsePluginStoragePart,
 } from '../../shared/pluginIdentity.js';
 import { parseAndValidateFrontmatter } from '../skillhub/frontmatterValidation.js';
+import { bumpSkillFactsGeneration } from '../skillFactsGeneration.js';
 import { sharedGlobalSkillsPaths } from '../maker-host/shared-global-skills.js';
 
 /** Owner-scoped plugin root; never installed into the user's shared skill directories. */
@@ -557,5 +558,7 @@ export async function reconcileGhostSkillLinks(
   const migrated = await removeGhostSkillLinksForRoots([opts.brainRoot, opts.approvalStateRoot], opts.homeDir);
   changed ||= migrated.changed;
   warnings.push(...migrated.warnings);
+  // Links are the actual plugin-skill projection; invalidate only after all writes settle.
+  if (changed) bumpSkillFactsGeneration();
   return { changed, actions, warnings };
 }
