@@ -33,9 +33,8 @@ export interface PiKernelManagerDeps {
   restartRequired?: (currentBinary: string | undefined) => boolean;
 }
 
-function project(release: PiKernelRelease): PiKernelRelease {
-  return { version: release.version, size: release.size, publishedAt: release.publishedAt, releaseUrl: release.releaseUrl,
-    sha256: release.sha256, url: release.url, format: release.format, executable: release.executable };
+function project(release: PiKernelRelease): PiKernelReleaseInfo {
+  return { version: release.version, size: release.size, publishedAt: release.publishedAt, releaseUrl: release.releaseUrl };
 }
 
 /** Electron-free Pi kernel manager shared by Desktop and Node Host. */

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveRemoteText } from '@cindy/device-link';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './pi-kernel.js';
 
 test('Host Pi kernel manager reports and installs an explicitly selected release', async () => {
@@ -43,9 +44,13 @@ test('Host Pi kernel remote provider exposes status, check and install actions',
   };
   const calls = [];
   const provider = createHostPiKernelProvider({ manager, assertRead: () => {}, assertWrite: () => {} });
-  const listed = await provider.list({ controllerDeviceId: 'desktop' }, { collectionId: 'pi-kernel', client: { protocolVersion: 1, primitives: [] } });
+  const listed = await provider.list({ controllerDeviceId: 'desktop' }, { collectionId: 'pi-kernel', client: { protocolVersion: 1, primitives: [], locale: 'en' } });
   assert.equal(listed.items[0].ref.kind, 'pi-kernel');
   assert.deepEqual(listed.items[0].actions?.map(action => action.id), ['check', 'install']);
+  assert.equal(resolveRemoteText(listed.items[0].display.title, 'en'), 'Pi version');
+  assert.equal(resolveRemoteText(listed.items[0].display.status.label, 'en'), 'Available');
+  assert.equal(resolveRemoteText(listed.items[0].actions[0].label, 'en'), 'Check for updates');
+  assert.equal(resolveRemoteText(listed.items[0].actions[1].fields[0].label, 'en'), 'Source');
   await provider.invoke({ controllerDeviceId: 'desktop' }, { collectionId: 'pi-kernel', actionId: 'install', input: { source: 'official', version: '1.2.3' }, client: { protocolVersion: 1, primitives: [] } });
   assert.deepEqual(calls, [{ source: 'official', version: '1.2.3' }]);
 });

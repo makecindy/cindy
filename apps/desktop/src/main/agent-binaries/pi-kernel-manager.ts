@@ -81,7 +81,10 @@ export class PiKernelManager extends PiKernelManagerCore {
         root, release as PiBinaryRelease, undefined, process.platform, signal, onPhase,
         onDownloadProgress as Parameters<typeof installPiBinaryRelease>[6],
       ),
-      writeSelection: (file, data) => desktopDeps.writeSelection(file, data),
+      writeSelection: (file, data) => {
+        try { desktopDeps.writeSelection(file, data); }
+        catch (error) { throw piBinaryUpdateError(error, 'publish'); }
+      },
       lock: operation => desktopDeps.lock(operation),
       restartRequired: current => !current,
       beforeInstall: async (request, release, signal) => {
