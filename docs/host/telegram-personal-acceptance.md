@@ -1,6 +1,6 @@
 # 云端 Cindy 个人 Telegram 机器人验收
 
-代码级审查中，未实测，待同事实测。使用独立的 Linux 测试资料和已登录的云端 Cindy。测试需要专用的 BotFather 令牌和对应测试用户的 Telegram 数字 ID。部署、重启和测试凭据由验收负责人安排。桌面与手机使用开发版和 iOS 模拟器。完整步骤见[IM 云上实测指南](im-cloud-acceptance-guide.md#个人-telegram)。
+代码级审查已完成，未实测，待同事实测。使用独立的 Linux 测试资料和已登录的云端 Cindy。测试需要专用的 BotFather 令牌和对应测试用户的 Telegram 数字 ID。部署、重启和测试凭据由验收负责人安排。桌面与手机使用开发版和 iOS 模拟器。完整步骤见[IM 云上实测指南](im-cloud-acceptance-guide.md#个人-telegram)。
 
 ## 录入与收发
 
@@ -17,6 +17,20 @@
 
 2. 用测试用户发一条私聊，确认机器人回复，且桌面远程任务列表能读到同一任务和聊天记录。关闭桌面和模拟器，再发一条消息，确认机器人继续回复。选一个已配置模型，用原对话继续一次。个人 Telegram 机器人只在一处启用，换到另一台电脑前先执行 `cindy-host telegram offline`，确认旧端不再轮询，再在新端连接。
 3. 由验收负责人重启测试服务，确认 `telegram list` 重新显示已连接，原 Telegram 对话还能继续。查看本机状态、设备端状态和诊断日志，确认只出现状态与非秘密标识。用测试环境内的令牌匹配检查输出和日志，只记录命中数。
+
+## 安全删除 webhook
+
+如果 `getWebhookInfo` 发现测试机器人仍有 webhook，先停止其它接收端，再由授权人用隐藏输入清除。不要把令牌放进命令参数、shell 历史或聊天。`curl -K -` 从标准输入读取配置，令牌只经过内存管道：
+
+```bash
+set +x
+read -rs telegram_bot_token
+printf 'url = "https://api.telegram.org/bot%s/deleteWebhook"\n' "$telegram_bot_token" |
+  curl --silent --show-error -K -
+unset telegram_bot_token
+```
+
+回读 `getWebhookInfo` 确认 `url` 为空，再继续 `cindy-host telegram connect`。反馈只写结果，不上传响应中的秘密字段。
 
 ## 同账号设备管理
 

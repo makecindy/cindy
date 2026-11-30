@@ -123,7 +123,7 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
   async function connect() {
     const initialView = snapshot();
     if (!getUrl()) {
-      throwIpcError('PRECONDITION_FAILED', 'Official Discord hook endpoint is not configured for this region');
+      throwIpcError('HOOK_ENDPOINT_UNAVAILABLE', 'Official Discord hook endpoint is not configured for this region');
     }
     if (busy || attempt || initialView.binding?.state === 'confirmed') {
       throwIpcError('PRECONDITION_FAILED', 'Official Discord is unavailable, busy or already bound');

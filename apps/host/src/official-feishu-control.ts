@@ -131,7 +131,7 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
 
   async function connect(appId: unknown) {
     if (typeof appId !== 'string' || !FEISHU_APP_ID_RE.test(appId)) throwIpcError('INVALID_PARAMS', 'Invalid Feishu app ID');
-    if (!getUrl()) throwIpcError('PRECONDITION_FAILED', 'Official Feishu hook endpoint is not configured for this region');
+    if (!getUrl()) throwIpcError('HOOK_ENDPOINT_UNAVAILABLE', 'Official Feishu hook endpoint is not configured for this region');
     if (attempt || busy) throwIpcError('PRECONDITION_FAILED', 'Official Feishu unavailable or busy');
     busy = true;
     rejection = null;

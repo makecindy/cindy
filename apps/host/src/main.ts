@@ -83,6 +83,7 @@ import { createHostServerApi } from './server-api.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
 import { parseGhostSetupInteractionCommand } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { openSystemBrowser, openHostBrowser } from './browser-open.mjs';
+import { formatImCliFailure } from './im-cli-errors.mjs';
 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
@@ -409,11 +410,11 @@ if (command === '--help' || command === '-h') {
     const result = await runFeishuCommand(resolveHostDataDir(), process.argv.slice(3));
     if (result !== null) console.log(JSON.stringify(result, null, 2));
     if (result?.status?.kind === 'error') process.exitCode = 1;
-  } catch {
+  } catch (error) {
     // A transport or platform error can contain the app secret. Keep CLI failure fixed.
-    console.error(process.argv[3] === 'official'
+    console.error(formatImCliFailure(error, process.argv[3] === 'official'
       ? 'Official Feishu command failed. Query local status before retrying.'
-      : 'Feishu command failed. Check local Host status and try again.');
+      : 'Feishu command failed. Check local Host status and try again.'));
     process.exitCode = 1;
   }
 } else if (command === 'discord') {
@@ -422,10 +423,10 @@ if (command === '--help' || command === '-h') {
     if (result !== null) console.log(JSON.stringify(result, null, 2));
     if (result?.saveErrorStatus || result?.status?.kind === 'error' ||
       (process.argv[3] === 'connect' && result?.status?.kind !== 'connected')) process.exitCode = 1;
-  } catch {
-    console.error(process.argv[3] === 'official'
+  } catch (error) {
+    console.error(formatImCliFailure(error, process.argv[3] === 'official'
       ? 'Official Discord command failed. Use an interactive terminal for connect and run discord official list to check status.'
-      : 'Discord command failed. Verify the command and check the local Host status.');
+      : 'Discord command failed. Verify the command and check the local Host status.'));
     process.exitCode = 1;
   }
 } else if (command === 'login') {

@@ -1,6 +1,6 @@
 # IM 云上实测指南
 
-本指南供同事在隔离测试资料中复验个人与官方 Telegram、飞书／Lark、Discord。当前各渠道均已完成生产入口回环，代码级审查中，尚未完成真实平台实测。每次实测使用专用测试账号、测试应用或机器人，不接入用户正在使用的绑定。
+本指南供同事在隔离测试资料中复验个人与官方 Telegram、飞书／Lark、Discord。当前各渠道均已完成生产入口回环，代码级审查已完成，尚未完成真实平台实测。每次实测使用专用测试账号、测试应用或机器人，不接入用户正在使用的绑定。
 
 ## 先做一次的准备
 
@@ -11,7 +11,9 @@
 - 国内飞书和国际 Lark 各一个测试自建应用、App ID、非主力测试成员和测试群。应用管理员需开启机器人能力、长连接事件和收发权限，并把测试成员加入可用范围。事件订阅需包含 `im.message.receive_v1`，卡片回调需包含 `card.action.trigger`，并授予私聊和群 @ 消息读取、发送消息、资源下载、群信息等权限。创建并发布版本后才能测试。一个应用只在一处启用，切换时先停止原 Host 服务。
 - 一个测试组织内同时可用的组织应用和 Cindy 商店应用，两个 App ID，以及可操作这两个应用的测试成员。它们用于官方飞书／Lark 的并存、选机和逐条解绑。
 - 一个专用个人 Discord 测试机器人、一个未关联官方 Cindy 应用的测试用户 A、另一个测试用户 B、一个测试服务器、两个文字频道和一个文字线程。个人机器人用 `bot` scope 邀请，并授予查看频道、发送消息、在话题中发消息、添加反应、附加文件和嵌入链接权限。私聊测试用户和机器人必须在同一个服务器。开启开发者模式复制用户 ID。个人机器人在两个频道都应有查看、发消息和读历史权限，验收时只放行其中一个频道。测试成员还需能把官方应用添加到该服务器。
-- 供个人 Discord 使用的隔离 HTTP(S) CONNECT 代理。若不做代理实测，可在反馈中明确标记未验证代理路径。代理凭据由授权人通过目标主机的隐藏输入或既有秘密配置渠道录入。
+- 供个人 Discord 使用的隔离 HTTP(S) CONNECT 代理。Host 先读运行服务的 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`
+  及小写环境变量，再按平台读取系统代理设置；Linux systemd 用服务 drop-in 或权限为 `0600` 的 `EnvironmentFile`，
+  源码运行时用启动 Host 的 shell 环境。若不做代理实测，可在反馈中明确标记未验证代理路径。代理凭据由授权人通过目标主机的隐藏输入或既有秘密配置渠道录入，不放进命令参数或聊天。
 
 Bot Token、App Secret、代理口令、Cindy 登录凭据、授权链接、关联码和票据只能通过隐藏输入或 stdin 录入。不要把秘密放进聊天、命令参数、shell 历史、截图、日志或反馈。反馈只写脱敏后的状态、数量、时间和标识后缀。
 
@@ -19,7 +21,7 @@ Bot Token、App Secret、代理口令、Cindy 登录凭据、授权链接、关�
 
 1. **准备和基线，约 15 分钟。** 验收负责人部署候选包，确认 Host 健康、区域端点和设备身份，读取每个渠道的 `list` 状态。若发现测试账号、机器人或应用已有未知绑定，先停下并反馈，不替换已有绑定。
 2. **个人渠道，约 45 分钟。** 按 Telegram → 飞书／Lark → Discord 配置个人连接。每个渠道使用不同的短测试标记，分别核对一次私聊、一次任务回复和控制端离线后的常驻收发。
-3. **官方渠道，约 45 分钟。** 按 Telegram → 飞书／Lark → Discord 发起官方授权。遇到替换提示先取消，不在平台侧确认。官方绑定只记录本轮 `bindingId`，后续只用该 ID 解绑。
+3. **官方渠道，约 45 分钟。** 按 Telegram → 飞书／Lark → Discord 发起官方授权。替换提示由 Host 自动取消，不在平台侧确认。官方绑定只记录本轮 `bindingId`，后续只用该 ID 解绑。
 4. **共用恢复和清理，约 30 分钟。** 让控制端离线，重启 Host 一次，逐渠道确认有效连接仍能收发。最后只清理本轮测试绑定和测试应用，重启后再次确认状态为空或回到基线。
 
 ## 个人 Telegram
@@ -32,23 +34,34 @@ Bot Token、App Secret、代理口令、Cindy 登录凭据、授权链接、关�
 4. 在开发桌面连接同一测试机器人，用「我的其他设备」执行让位，确认云端变为离线且轮询停止。再执行 `cindy-host telegram online` 恢复。若测试双端冲突，确认主动下线一端后另一端恢复。
 5. 执行 `cindy-host telegram remove`，确认机器人停止响应，重启后仍未配置。
 
+若 `getWebhookInfo` 发现测试机器人仍有 webhook，先停掉其它接收端，再由授权人用隐藏输入清除。不要把令牌放进命令参数、shell 历史或聊天：
+
+```bash
+set +x
+read -rs telegram_bot_token
+printf 'url = "https://api.telegram.org/bot%s/deleteWebhook"\n' "$telegram_bot_token" | curl --silent --show-error -K -
+unset telegram_bot_token
+```
+
+回读 `getWebhookInfo` 确认 `url` 为空后再连接，反馈只写脱敏结果。
+
 ## 官方 Telegram
 
 对应验收文档：[官方 Telegram 验收](telegram-official-acceptance.md)。
 
 1. 执行 `cindy-host telegram official list`，确认测试设备没有本轮绑定。执行 `cindy-host telegram official connect`，只在发起授权的终端打开一次性链接并点击 **Start**。
 2. 若服务端发现会替换已有绑定，会自动取消本轮，终端显示绑定未完成的失败结果；不要在 Telegram 侧重复确认。授权完成后执行 `list`，记录本轮绑定 ID 和 `authoritative` 状态。
-3. 在开发桌面和模拟器读取同一目标设备的官方 Telegram 状态。关闭控制端，从测试账号发送消息，确认 Host 收到一次回复。执行 `telegram official offline`、`online` 各一次，确认同一绑定暂停和恢复。
+3. 在开发桌面和模拟器读取同一目标设备的官方 Telegram 状态。关闭控制端，从测试账号发送消息，确认 Host 收到一次回复。执行 `cindy-host telegram official offline`、`cindy-host telegram official online` 各一次，确认同一绑定暂停和恢复。
 4. 重启 Host 后再次发送消息，确认绑定恢复。执行 `cindy-host telegram official remove <本轮 binding-id>`，重启后确认未绑定，其他既有绑定和工作电脑归属不变。
 
 ## 个人飞书／Lark
 
 对应验收文档：[个人飞书／Lark 验收](feishu-personal-acceptance.md)。
 
-1. 对飞书和 Lark 分别执行 `cindy-host feishu list`，确认未配置。使用隐藏输入将对应 App Secret 通过 stdin 传给 `cindy-host feishu connect feishu <App ID> --owner-open-id <测试成员 open_id>` 或 `cindy-host feishu connect lark <App ID> --owner-open-id <测试成员 open_id>`。App ID 使用 SDK 接受的 `cli_` 加 16 位十六进制格式。开发者后台必须先完成机器人、长连接事件、权限、可用范围和发布版本配置，长连接模式在 `connect` 后保存。
-2. 测试成员向应用发一条私聊，确认首次认领、任务和回复各发生一次。用第二个测试成员发消息，确认不能替换主人。测试群中再发一次 @ 消息和一次话题消息，确认回复留在原话题。
+1. 对飞书和 Lark 分别执行 `cindy-host feishu list`，确认未配置。应用管理员通过开放平台通讯录用户查询或事件调试工具，以测试成员邮箱或 union_id 获取该应用租户内的 `open_id`，只在终端使用，不贴入聊天。使用隐藏输入将 App Secret 通过 stdin 传给 `cindy-host feishu connect feishu <App ID> --owner-open-id <测试成员 open_id>` 或 `cindy-host feishu connect lark <App ID> --owner-open-id <测试成员 open_id>`。若无法取得 open_id，可省略该参数，但应用可用范围必须先限制为唯一测试成员。App ID 使用 SDK 接受的 `cli_` 加 16 位十六进制格式。开发者后台必须先完成机器人、长连接事件、权限、可用范围和发布版本配置，长连接模式在 `connect` 后保存。
+2. 测试成员向应用发一条私聊，确认 `ownerConfigured=true` 且 owner 与预设（如有）一致，任务和回复各发生一次。用第二个测试成员发消息，确认不能替换主人。测试群中再发一次 @ 消息和一次话题消息，确认回复留在原话题。
 3. 关闭控制端后各发一条消息，确认 Host 继续收发。重启 Host，确认 `feishu list` 仍显示已配置并能继续原对话。输出和日志只应出现状态、品牌和 App ID，秘密金丝雀命中数为 0。
-4. 不要把同一应用同时开在桌面和云端，平台可能随机把消息分给其中一端且两边都显示 connected。切换时先停止原 Host 服务并确认不再收消息，再在另一端连接。飞书和 Lark 分别记录实际目标域名，不记录查询参数。
+4. 不要把同一应用同时开在桌面和云端，平台可能随机把消息分给其中一端且两边都显示 connected。切换时先停止原 Host 服务并确认不再收消息，再在另一端连接。用 `cindy-host feishu list` 的 `service` 字段核对品牌，不记录连接 URL 的查询参数。
 5. 执行 `cindy-host feishu remove`，确认连接停止，重启后仍未配置。对另一个品牌重复步骤 1、2、5。
 
 ## 官方飞书／Lark
@@ -56,7 +69,7 @@ Bot Token、App Secret、代理口令、Cindy 登录凭据、授权链接、关�
 对应验收文档：[官方飞书／Lark 验收](feishu-official-acceptance.md)。
 
 1. 对测试组织的组织应用和商店应用分别执行 `cindy-host feishu official list`，确认未绑定。对每个 App ID 执行 `cindy-host feishu official connect <App ID>`，授权人只在本人终端打开当次授权链接。
-2. 若出现替换确认，执行 `cindy-host feishu official cancel` 并停止该轮。授权完成后读取 `list`，等待 `authoritative: true`，记录应用类型、品牌和本轮确切 `bindingId`。两个应用应各有一条绑定，若服务端只返回单绑定视图，记录原文并标记并存未验证。
+2. 若服务端发现会替换已有绑定，Host 会自动取消本轮，终端显示绑定未完成的失败结果；不要在飞书侧继续确认。授权完成后读取 `list`，等待 `authoritative: true`，记录应用类型、品牌和本轮确切 `bindingId`。两个应用应各有一条绑定，若服务端只返回单绑定视图，记录原文并标记并存未验证。
 3. 对每条绑定执行 `cindy-host feishu official select <binding-id>`，确认 `canSelect: true`，把工作电脑设为测试 Host。再在开发桌面把同一应用选回桌面，核对两端选择一致。重启 Host 和重复读取列表不得改变选择。
 4. 关闭控制端，从两个应用各发一条短消息，确认分别创建任务并回复。重启 Host 后再各发一条，确认绑定恢复。
 5. 先解绑一个 `bindingId`，确认它停止派发而另一个仍能收发。再解绑另一个，重启后确认未配置。记录组织应用和商店应用是否都能独立续用。
@@ -90,4 +103,4 @@ Bot Token、App Secret、代理口令、Cindy 登录凭据、授权链接、关�
 - 若身份被拒，记录发生阶段（升级、hello、绑定、派发等）和脱敏拒绝码后停止。不要调高权限，不要修改服务端配置。
 - 附上脱敏日志片段、命令退出码和凭据金丝雀命中数。日志中出现 Token、Secret、Basic 授权值、授权链接、关联码或票据时，不要上传原文，先删除秘密并报告「发现敏感信息」。
 
-验收完成后只清理本轮测试资料和绑定，保留原有账号、应用、设备和工作电脑归属。将每项结果回填对应的[验收文档](cloud-cindy-status.md)，并在状态表中注明实测日期、候选版本和「同事实测」结论。
+验收完成后只清理本轮测试资料和绑定，保留原有账号、应用、设备和工作电脑归属。将每项结果回填对应的[个人 Telegram](telegram-personal-acceptance.md)、[官方 Telegram](telegram-official-acceptance.md)、[个人飞书／Lark](feishu-personal-acceptance.md)、[官方飞书／Lark](feishu-official-acceptance.md)、[个人 Discord](discord-personal-acceptance.md)或[官方 Discord](discord-official-acceptance.md)验收文档，并在[云端状态页](cloud-cindy-status.md)注明实测日期、候选版本和「同事实测」结论。

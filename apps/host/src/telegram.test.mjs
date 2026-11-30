@@ -785,14 +785,14 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await t.test('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
     const secret = 'synthetic_feishu_dispatch_canary';
     const cliFeishu = (args, input = '') => runFeishuCommand(profile, args, Readable.from(input ? [input + '\n'] : []));
-    const linked = await cliFeishu(['connect', 'lark', 'cli_test_app'], secret);
-    assert.equal(linked.appId, 'cli_test_app');
+    const linked = await cliFeishu(['connect', 'lark', 'cli_0000000000000003'], secret);
+    assert.equal(linked.appId, 'cli_0000000000000003');
     assert.equal(linked.service, 'lark');
     assert.ok(!JSON.stringify(linked).includes(secret));
     assert.equal(typeof feishuMessage, 'function');
     const emit = async text => feishuMessage({
       channelName: 'feishu', senderId: 'ou_feishu_owner', chatId: 'oc_feishu_owner',
-      contextId: 'cli_test_app', messageId: `om_trigger_${text.replace(/\W/g, '_')}`,
+      contextId: 'cli_0000000000000003', messageId: `om_trigger_${text.replace(/\W/g, '_')}`,
       text, attachments: [], unsupported: [],
     });
     await emit('Lark first');
@@ -803,7 +803,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
     const feishuSessions = opened.db.prepare("SELECT working_dir FROM sessions WHERE source = 'feishu'").all();
     assert.equal(feishuSessions.length, 1);
-    assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_test_app'));
+    assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_0000000000000003'));
     await shutdownRuntime();
     const connections = feishuConnected;
     await boot();

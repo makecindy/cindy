@@ -1,6 +1,6 @@
 # 云端 Cindy 官方 Telegram 验收
 
-代码级审查中，未实测，待同事实测。使用隔离 Linux 测试实例、开发版桌面和 iOS 模拟器。请授权人准备一个独立的 Telegram 测试账号，对应的
+代码级审查已完成，未实测，待同事实测。使用隔离 Linux 测试实例、开发版桌面和 iOS 模拟器。请授权人准备一个独立的 Telegram 测试账号，对应的
 Cindy 测试设备须已登录。个人机器人的 BotFather 令牌不用于本场景。
 
 1. 由验收负责人部署和重启候选包。先只读核对测试机登录态、设备 ID 与账号设备目录。确认该设备身份独立，
@@ -15,8 +15,8 @@ Cindy 测试设备须已登录。个人机器人的 BotFather 令牌不用于本
    对照远程状态与服务日志，确认没有一次性链接或
    账号凭据。若服务端在 welcome、绑定或派发拒绝设备，记录阶段和脱敏拒绝码后停下。
 4. 由验收负责人从测试 Telegram 账号发一条短消息。核对同一回合收到回复，Host 本机工作记录只新增
-   一次。关闭控制端再发一条核对常驻。可在本机用 `telegram official offline` 暂停接收、用
-   `telegram official online` 恢复同一绑定。由验收负责人重启测试机服务，确认本机仍显示已绑定，再发消息验证恢复。
+   一次。关闭控制端再发一条核对常驻。可在本机用 `cindy-host telegram official offline` 暂停接收、用
+   `cindy-host telegram official online` 恢复同一绑定。由验收负责人重启测试机服务，确认本机仍显示已绑定，再发消息验证恢复。
 5. `cindy-host telegram official remove <binding-id>` 只传步骤 3 记录的 ID。回读应显示未绑定。重启再核对一次，
    并按步骤 1 的记录校对其它绑定和工作电脑归属。测试账号的旧连接保留原样。
 

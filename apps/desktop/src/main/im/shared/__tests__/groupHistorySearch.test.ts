@@ -236,6 +236,38 @@ describe('group history FTS', () => {
 });
 
 describe('group window storage guardrails', () => {
+  // Production entry: shared group-context assembly used by Host and hook
+  // adapters. Minimal failure input: persisted image refs without the desktop
+  // MCP bridge. Tier: unit with in-memory SQLite.
+  it('does not advertise desktop image history tools when the host has no tool bridge', async () => {
+    installGroupHistoryMigrations();
+    await recordGroupWindowEntry({
+      ...LANE,
+      messageId: 'image-history',
+      author: { name: 'sender' },
+      text: '图片上下文',
+      imageRefs: [{ fileId: 'photo-id', name: 'photo.png', mimeType: 'image/png' }],
+      sentAt: Date.now(),
+    });
+
+    const assemble = (historyMediaToolsAvailable: boolean) => assembleGroupWindowContext({
+      ...LANE,
+      cursors: new Map(),
+      cursorKey: `host-image-tools-${historyMediaToolsAvailable}`,
+      triggerMessageId: null,
+      historyMediaToolsAvailable,
+      neutralize: value => value,
+      log: { info: vi.fn(), warn: vi.fn() } as never,
+    });
+
+    await expect(assemble(false)).resolves.toMatchObject({
+      prefix: expect.not.stringContaining('cindy_group_history'),
+    });
+    await expect(assemble(true)).resolves.toMatchObject({
+      prefix: expect.stringContaining('cindy_group_history'),
+    });
+  });
+
   // #7756 review: the existing aggregate tests contain text only. Unit: public
   // writer/stats and real SQLite triggers must charge UTF-8 image metadata on
   // insert, image/provider update, clearing refs and delete, without cross-lane totals.

@@ -174,6 +174,7 @@ export async function buildGroupContextPrefix(
     replyMessageId: payload.source?.threadContext?.[0]?.messageId,
     reservedMessages: payload.source?.threadContext?.length ?? 0,
     reservedChars: payload.source?.threadContext?.reduce((n, entry) => n + `[${entry.author}] ${entry.text}\n`.length, 0) ?? 0,
+    historyMediaToolsAvailable: false,
     // 主群流额外兜一层非空 threadId 的行: server 曾把普通群里 reply 链的
     // message_thread_id 当成 topic 下发(Telegram 对非 forum 群的 reply 链也给这个字段,
     // 值 = reply root), 那些发言因此进了一个个 reply-root 桶 —— 2026-08-03 实机: 172 条在

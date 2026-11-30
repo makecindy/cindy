@@ -226,6 +226,31 @@ describe('feishu group inbound gate', () => {
     expect(events).toHaveLength(0);
   });
 
+  // Production entry: wsClient's bot/v3/info lookup before group mention
+  // admission. Minimal failure input: one transient request error followed by
+  // a valid open_id. Tier: unit with the real ConnectionRetry scheduler.
+  it('retries bot open_id lookup after a transient failure and then admits a group mention', async () => {
+    vi.useFakeTimers();
+    const request = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('temporary lookup failure'), { code: 'TEMPORARY' }))
+      .mockResolvedValueOnce({ bot: { open_id: BOT_OPEN_ID } });
+    mocks.getBoundClient.mockReturnValue({ request } as never);
+    try {
+      const connecting = wsClient.start(credentials, { announceLifecycle: false });
+      mocks.options.at(-1)?.onReady?.();
+      await connecting;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+      const events = collectEvents();
+      await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({}));
+      expect(events).toHaveLength(1);
+    } finally {
+      mocks.getBoundClient.mockReturnValue(null);
+      vi.useRealTimers();
+    }
+  });
+
   it('never TOFU-claims owner from a group mention', async () => {
     mocks.firstAllowed.mockReturnValue(null);
     await connect();

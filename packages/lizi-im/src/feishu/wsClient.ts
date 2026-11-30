@@ -269,7 +269,19 @@ function isConflictSignal(message: string): boolean {
 
 function isAuthFailureSignal(message: string): boolean {
   const normalized = message.toLowerCase();
-  return normalized.includes('514') || normalized.includes('auth_failed');
+  return /code=514\b/.test(normalized) || normalized.includes('auth_failed');
+}
+
+function isRetryableSignal(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return normalized.includes('system busy') ||
+    /code\s*[=:]\s*1\b/.test(normalized) ||
+    /(?:status|http)\s*[=:]?\s*403\b/.test(normalized) ||
+    normalized.includes('websocket reconnect exhausted') ||
+    normalized.includes('socket closed') || normalized.includes('socket error') ||
+    normalized.includes('socket hang up') || normalized.includes('network') ||
+    normalized.includes('timeout') || normalized.includes('timed out') ||
+    normalized.includes('unable to connect') || normalized.includes('connect etimeout');
 }
 
 function isActiveConnection(generation: number, appId: string): boolean {
@@ -350,7 +362,7 @@ function handleErrorSignal(
   // The SDK stops its loop for several provider errors (including system busy and
   // 403). Keep the logical connection alive and let the shared 1–30s backoff
   // restart it. Authentication failures and connection conflicts are terminal.
-  if (!isAuthFailureSignal(error.message) && S().retryStart) {
+  if (!isAuthFailureSignal(error.message) && isRetryableSignal(error.message) && S().retryStart) {
     S().connectionRetry.schedule(S().retryStart!);
   }
 }
