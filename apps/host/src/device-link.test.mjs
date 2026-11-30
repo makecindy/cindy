@@ -27,6 +27,7 @@ import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { parseTransportPayload } from '../../../packages/device-link/src/transport.ts';
 import { isRemoteSubagentControlUpdateRequired } from '@cindy/maker-shared/agent-task';
 import { controlPiSubagent } from '../../mobile/src/device-link/piSubagentControl.ts';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
@@ -239,7 +240,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profile, { recursive: true, force: true });
   });
+  let cutOutboxFrame = () => false;
+  let outboxDisconnectSocket;
   const relay = await startClassicDeviceLinkRelay({
+    dropFrame: (...args) => cutOutboxFrame(...args),
+    notifyDisconnect: socket => socket === outboxDisconnectSocket,
     devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'observer'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
@@ -2454,7 +2459,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       .get(sessionId, clientId).n;
     const rpc = (target, channel, args) => mobile.invoke(target, { channel, args });
 
-    async function followup(target, firstState, { saved = true, suffix = '', cacheCaughtUp = () => true } = {}) {
+    async function followup(target, firstState, { saved = true, suffix = '', cacheCaughtUp = () => true, includeNext = true } = {}) {
       const first = [target, suffix, 'first'].filter(Boolean).join('-');
       const next = [target, suffix, 'next'].filter(Boolean).join('-');
       const commitFirst = () => insertMessage.run(randomUUID(), sessionId, first, 'user', 'first input', 100);
@@ -2475,7 +2480,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         ...message(first, 1), state: firstState,
         prepared: { clientId: first, text: 'first input' }, enqueueStarted: true, sendAtMs: 1,
       });
-      await store.add(message(next, 2));
+      if (includeNext) await store.add(message(next, 2));
       const calls = [];
       const invoke = async (destination, name, args) => {
         calls.push([destination, name, ...args]);
@@ -2630,6 +2635,66 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         }
       });
     }
+
+    // Integration, cloud status gap 9: the existing pre-seeded ledger cases do
+    // not disconnect a controller during delivery. Close only its real socket
+    // before enqueue reaches Host or after the DB commit but before the reply.
+    // Confirmation by original client ID must settle without a second write.
+    await t.test('socket close distinguishes committed and undelivered mobile input', async t => {
+      for (const committed of [true, false]) {
+        const f = await followup('host', 'failed', {
+          saved: false, includeNext: false, cacheCaughtUp: () => false,
+          suffix: committed ? 'socket-committed' : 'socket-undelivered',
+        });
+        t.after(f.stop);
+        let writeRequestId;
+        const old = sockets.get('ios');
+        const closedEvent = once(old, 'close');
+        cutOutboxFrame = (id, frame) => {
+          if (id === 'ios' && frame.kind === 'invoke') {
+            const wrapped = parseTransportPayload(frame.payload);
+            const payload = wrapped ? JSON.parse(wrapped.data) : frame.payload;
+            if (payload.channel !== 'maker:input:enqueue' || payload.args[1]?.clientId !== f.first) return false;
+            writeRequestId = frame.id;
+            if (committed) return false;
+          } else if (!(committed && id === 'host' && frame.kind === 'invoke-result'
+              && frame.dst === 'ios' && writeRequestId && frame.id === writeRequestId)) {
+            return false;
+          }
+          cutOutboxFrame = () => false;
+          outboxDisconnectSocket = old;
+          old.terminate();
+          return true;
+        };
+        try {
+          await assert.rejects(mobile.invoke('host', {
+            channel: 'maker:input:enqueue',
+            args: [sessionId, { clientId: f.first, text: 'socket recovery fixture' }, { sendAtMs: 1 }],
+          }, 450), e => e instanceof DeviceLinkError);
+          const [closeCode] = await closedEvent;
+          assert.equal(closeCode, 1006);
+          assert.equal(count(f.first), Number(committed));
+          await waitFor(() => sockets.get('ios') && sockets.get('ios') !== old && mobile.getStatus() === 'online');
+          await mobile.openLink('host', { controllerName: 'ios', protocolVersion: PROTOCOL_VERSION,
+            appVersion: 'test', capabilities: [CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1] });
+
+          const before = sqlite.prepare('SELECT total_changes() AS count').get().count;
+          await f.store.update(f.store.getSnapshot()[0], { historyConfirmation: 'requested' });
+          await f.run();
+          const exactRead = f.calls.find(([, name]) => name === channel);
+          assert.deepEqual(exactRead, ['host', channel, sessionId, f.first, { radius: 1 }]);
+          const retained = f.store.getSnapshot().find(row => row.item.clientId === f.first);
+          if (committed) assert.ok(!retained || retained.historyConfirmed);
+          else assert.equal(retained?.state, 'failed');
+          assert.deepEqual(f.enqueued, []);
+          assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
+          assert.equal(count(f.first), Number(committed));
+        } finally {
+          cutOutboxFrame = () => false;
+          outboxDisconnectSocket = undefined;
+        }
+      }
+    });
 
     // An upgraded Host can repair a phone ledger whose first confirmation already failed.
     const f = await followup('host', 'failed');

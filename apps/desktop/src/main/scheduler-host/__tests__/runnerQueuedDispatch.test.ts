@@ -1,3 +1,4 @@
+import { ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
 /**
  * 心跳撞忙排队派发(fireHeartbeatViaQueue)单测。
  *
@@ -4138,9 +4139,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(queue.removeCalls.length).toBe(1);
   });
 
-  it('fails the run when the queued prompt silently disappears from the coordinator', async () => {
+  it('settles the run as interrupted when the queued prompt silently disappears from the coordinator', async () => {
     // 存活探测:coordinator 的静默放弃路径(新输入顶掉 recovery / 清会话)不发
-    // onDiscarded,靠轮询发现项消失后按失败收口,防 run 永久挂起(review P1)。
+    // onDiscarded,靠轮询发现项消失后收口,防 run 永久挂起(review P1)。这是用户自己的
+    // 输入或停止接管了队列，与 onDiscarded 一样按中断（错误文案含 aborted）记，不记成失败。
     vi.useFakeTimers();
     try {
       const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -4149,7 +4151,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const { runner } = createRunnerHarness(harness.session, queue.deps);
 
       const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
-      const rejection = expect(firePromise).rejects.toThrow(/dropped before dispatch/i);
+      const rejection = expect(firePromise).rejects.toMatchObject({
+        constructor: ScheduleQueueInterruptedError,
+        message: expect.stringMatching(/dropped before dispatch \(aborted/i),
+      });
       await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
 
       tracked = false;

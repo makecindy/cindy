@@ -1331,6 +1331,26 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     } finally { harness.close(); }
   });
 
+  // DB, PR #14017: PR edits can preserve timing and happen in the same clock tick.
+  // The expiry CAS test above covers edited deadlines, not an edited PR binding.
+  it('rejects a PR expiry write after the PR binding changed', async () => {
+    const harness = createStorageHarness();
+    try {
+      const original = await harness.storage.insert(baseSchedule({
+        prTrigger: { url: 'https://github.com/owner/repo/pull/7', change: 'any' },
+      }));
+      const replacement = { url: 'https://github.com/owner/repo/pull/8', change: 'any' } as const;
+      await harness.storage.update(original.id, { prTrigger: replacement });
+      expect(await harness.storage.update(original.id, { expireAt: 1_800_000_000_000 },
+        original, 'pr-follow-expiry')).toBeNull();
+      const current = await harness.storage.get(original.id);
+      expect(current).toMatchObject({ prTrigger: replacement, status: 'active', expireAt: undefined });
+      const expireAt = 1_800_000_000_000;
+      expect(await harness.storage.update(original.id, { expireAt }, current!, 'pr-follow-expiry'))
+        .toMatchObject({ prTrigger: replacement, expireAt });
+    } finally { harness.close(); }
+  });
+
   it('claimDueFire: CAS 命中时置空 next_fire_at 并返回行;不命中不动行', async () => {
     const harness = createStorageHarness();
     const due = 1_700_000_060_000;
