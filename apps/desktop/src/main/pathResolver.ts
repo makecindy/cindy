@@ -220,6 +220,12 @@ function namedIgnoredDirs(hrefs: readonly string[], ignoreDirs: ReadonlySet<stri
   return named;
 }
 
+function normalizedIgnoredDirs(ignoreDirs: ReadonlySet<string>): ReadonlySet<string> {
+  return process.platform === 'win32'
+    ? new Set([...ignoreDirs].map((name) => name.toLowerCase()))
+    : ignoreDirs;
+}
+
 function ignoredDirPair(parent: string, name: string): string {
   return `${normalizeForSuffix(path.basename(parent))}/${normalizeForSuffix(name)}`;
 }
@@ -230,7 +236,7 @@ function skipsDirectory(
   ignoreDirs: ReadonlySet<string>,
   named: ReadonlySet<string>,
 ): boolean {
-  if (!ignoreDirs.has(name)) return false;
+  if (!ignoreDirs.has(normalizeForSuffix(name))) return false;
   if (NEVER_ENTER_IGNORED_DIRS.has(normalizeForSuffix(name))) return true;
   return !named.has(ignoredDirPair(parent, name));
 }
@@ -272,10 +278,11 @@ export function bfsFindBySuffix(
   const maxDirs = options.maxDirs ?? DEFAULT_MAX_DIRS;
   const timeBudgetMs = options.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS;
   const ignoreDirs = options.ignoreDirs ?? DEFAULT_IGNORE_DIRS;
+  const normalizedIgnoreDirs = normalizedIgnoredDirs(ignoreDirs);
   const isPathAllowed = options.isPathAllowed ?? (() => true);
 
   const suffix = '/' + normalizeForSuffix(href).replace(/^\/+/, '');
-  const named = namedIgnoredDirs([href], ignoreDirs);
+  const named = namedIgnoredDirs([href], normalizedIgnoreDirs);
   const out: string[] = [];
   const deadline = performance.now() + timeBudgetMs;
   // Depth-tagged queue so we can cut off at maxDepth without recursion.
@@ -303,7 +310,7 @@ export function bfsFindBySuffix(
       if (out.length >= maxCandidates) break;
       if (ent.isDirectory()) {
         if (depth >= maxDepth) continue;
-        if (skipsDirectory(dir, ent.name, ignoreDirs, named)) continue;
+        if (skipsDirectory(dir, ent.name, normalizedIgnoreDirs, named)) continue;
         if (queue.length <= maxDirs) {
           queue.push({ dir: path.join(dir, ent.name), depth: depth + 1 });
         }
@@ -419,6 +426,7 @@ async function executeScheduledBfsWalk(
     const maxDirs = options.maxDirs ?? DEFAULT_MAX_DIRS;
     const timeBudgetMs = options.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS;
     const ignoreDirs = options.ignoreDirs ?? DEFAULT_IGNORE_DIRS;
+    const normalizedIgnoreDirs = normalizedIgnoredDirs(ignoreDirs);
     const isPathAllowed = options.isPathAllowed ?? (() => true);
 
     // One bucket per unique href; suffix precomputed for the endsWith test.
@@ -431,7 +439,7 @@ async function executeScheduledBfsWalk(
       if (buckets.has(href)) continue;
       buckets.set(href, {
         suffix: '/' + normalizeForSuffix(href).replace(/^\/+/, ''),
-        named: namedIgnoredDirs([href], ignoreDirs),
+        named: namedIgnoredDirs([href], normalizedIgnoreDirs),
         out: [],
       });
     }
@@ -501,12 +509,14 @@ async function executeScheduledBfsWalk(
         }
         if (ent.isDirectory()) {
           if (depth >= maxDepth) continue;
-          if (skipsDirectory(dir, ent.name, ignoreDirs, enterable)) continue;
+          if (skipsDirectory(dir, ent.name, normalizedIgnoreDirs, enterable)) continue;
           if (queue.length <= maxDirs) {
             queue.push({
               dir: path.join(dir, ent.name),
               depth: depth + 1,
-              crossed: ignoreDirs.has(ent.name) ? [...crossed, ignoredDirPair(dir, ent.name)] : crossed,
+              crossed: normalizedIgnoreDirs.has(normalizeForSuffix(ent.name))
+                ? [...crossed, ignoredDirPair(dir, ent.name)]
+                : crossed,
             });
           }
         } else if (ent.isFile()) {
@@ -640,7 +650,7 @@ async function runBfsWithOversizedTracking(
   workingDir: string,
   hrefs: readonly string[],
   options: ResolveOptions,
-): Promise<Map<string, string[]>> {
+): Promise<{ found: Map<string, string[]>; complete: boolean }> {
   const outcome: BfsOutcome = { budgetExceeded: false, exhausted: false };
   const found = await scheduleBfsWalk(workingDir, hrefs, options, outcome);
   if (outcome.budgetExceeded) {
@@ -648,7 +658,7 @@ async function runBfsWithOversizedTracking(
   } else if (outcome.exhausted) {
     clearWorkdirOversized(workingDir);
   }
-  return found;
+  return { found, complete: outcome.exhausted };
 }
 
 /**
@@ -695,7 +705,9 @@ export async function resolveWorkspacePath(
       if (s.isDirectory() && isPathAllowed(probe)) {
         return { status: 'unique', candidates: [probe], kind: 'directory' };
       }
-    } catch { /* fall through to none */ }
+    } catch {
+      /* fall through to none */
+    }
     return { status: 'none', candidates: [] };
   }
 
@@ -709,12 +721,17 @@ export async function resolveWorkspacePath(
     if (s.isDirectory() && isPathAllowed(direct)) {
       return { status: 'unique', candidates: [direct], kind: 'directory' };
     }
-  } catch { /* fall through to BFS */ }
+  } catch {
+    /* fall through to BFS */
+  }
 
   // Path 3: async BFS the workspace (bounded and scheduled so main thread stays responsive).
-  const found = await runBfsWithOversizedTracking(workingDir, [decodedHref], options);
+  const { found, complete } = await runBfsWithOversizedTracking(workingDir, [decodedHref], options);
   const candidates = found.get(decodedHref) ?? [];
   if (candidates.length === 0) return { status: 'none', candidates: [] };
+  // A partial walk cannot prove its sole match is unique: another may be
+  // beyond the budget (or after an early maxCandidates stop).
+  if (candidates.length === 1 && !complete) return { status: 'none', candidates: [] };
   if (candidates.length === 1) return { status: 'unique', candidates, kind: 'file' };
   return { status: 'multiple', candidates };
 }
@@ -833,7 +850,9 @@ async function resolveWorkspacePathBatchInternal(
           out[href] = { status: 'unique', candidates: [probe], kind: 'directory' };
           continue;
         }
-      } catch { /* fall through to none */ }
+      } catch {
+        /* fall through to none */
+      }
       out[href] = { status: 'none', candidates: [] };
       continue;
     }
@@ -848,7 +867,9 @@ async function resolveWorkspacePathBatchInternal(
         out[href] = { status: 'unique', candidates: [direct], kind: 'directory' };
         continue;
       }
-    } catch { /* fall through to BFS */ }
+    } catch {
+      /* fall through to BFS */
+    }
     needBfs.push(href);
     decodedNeedBfs.set(href, decodedHref);
   }
@@ -859,15 +880,17 @@ async function resolveWorkspacePathBatchInternal(
         out[href] = fallbackResults?.get(href) ?? { status: 'none', candidates: [] };
       }
     } else {
-      const found = await runBfsWithOversizedTracking(
+      const { found, complete } = await runBfsWithOversizedTracking(
         workingDir,
         [...new Set(decodedNeedBfs.values())],
         options,
       );
       for (const href of needBfs) {
         const candidates = found.get(decodedNeedBfs.get(href) ?? href) ?? [];
-        if (candidates.length === 0) out[href] = { status: 'none', candidates: [] };
-        else if (candidates.length === 1) out[href] = { status: 'unique', candidates, kind: 'file' };
+        if (candidates.length === 0 || (candidates.length === 1 && !complete)) {
+          out[href] = { status: 'none', candidates: [] };
+        } else if (candidates.length === 1)
+          out[href] = { status: 'unique', candidates, kind: 'file' };
         else out[href] = { status: 'multiple', candidates };
       }
     }
@@ -929,7 +952,12 @@ export async function resolveWorkspacePathBatchCached(
     seen.add(href);
     const key = makeCacheKey(workingDir, href);
     const hit = cache.get(key);
-    if (!options.refresh && hit && hit.expireAt > now && !(revalidateNegative && hit.result.status !== 'unique')) {
+    if (
+      !options.refresh &&
+      hit &&
+      hit.expireAt > now &&
+      !(revalidateNegative && hit.result.status !== 'unique')
+    ) {
       out[href] = hit.result;
       continue;
     }
@@ -985,7 +1013,10 @@ export async function resolveWorkspacePathBatchCached(
   }
 
   if (joinedInFlight.size > 0) {
-    const uniquePromises = new Map<Promise<Record<string, ResolvePathResult>>, Record<string, ResolvePathResult>>();
+    const uniquePromises = new Map<
+      Promise<Record<string, ResolvePathResult>>,
+      Record<string, ResolvePathResult>
+    >();
     await Promise.all(
       [...new Set([...joinedInFlight.values()].map((entry) => entry.promise))].map(async (p) => {
         uniquePromises.set(p, await p);

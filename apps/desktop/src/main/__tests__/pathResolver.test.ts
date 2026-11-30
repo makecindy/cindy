@@ -84,7 +84,9 @@ describe('bfsFindBySuffix', () => {
     write('film/out/clip.mp4');
     write('web/out/renders/out/clip.mp4');
 
-    expect(bfsFindBySuffix(workspace, href)).toEqual(expected.map((rel) => path.join(workspace, rel)));
+    expect(bfsFindBySuffix(workspace, href)).toEqual(
+      expected.map((rel) => path.join(workspace, rel)),
+    );
   });
 
   it('respects maxCandidates and stops early', () => {
@@ -135,9 +137,9 @@ describe('bfsFindBySuffix', () => {
 
 describe('safeDecodeHrefForLookup', () => {
   it('allows encoded separators only when they decode to a Windows absolute path', () => {
-    expect(_pathResolverTesting.safeDecodeHrefForLookup(
-      'C:%5CUsers%5Cme%5Chello%20world.pdf',
-    )).toBe('C:\\Users\\me\\hello world.pdf');
+    expect(
+      _pathResolverTesting.safeDecodeHrefForLookup('C:%5CUsers%5Cme%5Chello%20world.pdf'),
+    ).toBe('C:\\Users\\me\\hello world.pdf');
     expect(_pathResolverTesting.safeDecodeHrefForLookup('safe%2Fsecret.txt')).toBeNull();
   });
 });
@@ -257,10 +259,7 @@ describe('resolveWorkspacePath', () => {
   it('returns none for URL-scheme href', async () => {
     write('apps/desktop/src/App.tsx');
 
-    const r = await resolveWorkspacePath(
-      'https://example.com/src/App.tsx',
-      workspace,
-    );
+    const r = await resolveWorkspacePath('https://example.com/src/App.tsx', workspace);
     expect(r.status).toBe('none');
   });
 
@@ -357,9 +356,13 @@ describe('resolveWorkspacePathCached', () => {
     const target = write(href, 'restored');
     expect((await resolveWorkspacePathCached(href, workspace)).status).toBe('none');
     expect(await resolveWorkspacePathCached(href, workspace, { refresh: true })).toEqual({
-      status: 'unique', candidates: [target], kind: 'file',
+      status: 'unique',
+      candidates: [target],
+      kind: 'file',
     });
-    expect((await resolveWorkspacePathBatchCached([href], workspace))[href].candidates).toEqual([target]);
+    expect((await resolveWorkspacePathBatchCached([href], workspace))[href].candidates).toEqual([
+      target,
+    ]);
   });
 
   it('returns the same result on repeated calls (cache hit)', async () => {
@@ -393,24 +396,33 @@ describe('bfsFindManyBySuffix (single-walk multi-href)', () => {
   // Unit regression: a full answer in a wide directory used to wait for yield
   // turns over unrelated entries. Small filesystem fixtures never hit that path.
   it('finishes all candidate buckets before yielding over unrelated entries', async () => {
-    const entries = ['foo.ts', 'bar.ts', ...Array.from({ length: 512 }, (_, i) => `other-${i}.ts`)]
-      .map((name) => ({ name, isFile: () => true, isDirectory: () => false }) as fs.Dirent);
+    const entries = [
+      'foo.ts',
+      'bar.ts',
+      ...Array.from({ length: 512 }, (_, i) => `other-${i}.ts`),
+    ].map((name) => ({ name, isFile: () => true, isDirectory: () => false }) as fs.Dirent);
     const read = vi.spyOn(fs.promises, 'readdir').mockResolvedValue(entries as never);
     const turns: Array<() => void> = [];
-    const yieldTurn = vi.spyOn(globalThis, 'setImmediate').mockImplementation((callback, ...args) => {
-      turns.push(() => callback(...args));
-      return {} as NodeJS.Immediate;
-    });
+    const yieldTurn = vi
+      .spyOn(globalThis, 'setImmediate')
+      .mockImplementation((callback, ...args) => {
+        turns.push(() => callback(...args));
+        return {} as NodeJS.Immediate;
+      });
     const lookup = bfsFindManyBySuffix(workspace, ['foo.ts', 'bar.ts'], { maxCandidates: 1 });
     try {
       const result = await Promise.race([
         lookup,
-        Promise.resolve().then(() => Promise.resolve()).then(() => 'still waiting'),
+        Promise.resolve()
+          .then(() => Promise.resolve())
+          .then(() => 'still waiting'),
       ]);
-      expect(result).toEqual(new Map([
-        ['foo.ts', [path.join(workspace, 'foo.ts')]],
-        ['bar.ts', [path.join(workspace, 'bar.ts')]],
-      ]));
+      expect(result).toEqual(
+        new Map([
+          ['foo.ts', [path.join(workspace, 'foo.ts')]],
+          ['bar.ts', [path.join(workspace, 'bar.ts')]],
+        ]),
+      );
       expect(yieldTurn).not.toHaveBeenCalled();
     } finally {
       for (const turn of turns) turn();
@@ -490,7 +502,11 @@ describe('resolveWorkspacePathBatch', () => {
     write('chaoshan-film/out/seg3_2d_v1.mp4');
 
     const result = await resolveWorkspacePathBatch(['renders2d/out/seg3_2d_v1.mp4'], workspace);
-    expect(result['renders2d/out/seg3_2d_v1.mp4']).toEqual({ status: 'unique', candidates: [real], kind: 'file' });
+    expect(result['renders2d/out/seg3_2d_v1.mp4']).toEqual({
+      status: 'unique',
+      candidates: [real],
+      kind: 'file',
+    });
   });
 
   it('decodes percent-encoded hrefs in batch mode', async () => {
@@ -566,7 +582,9 @@ describe('resolveWorkspacePathBatch', () => {
   });
 
   it('returns none when decoding would turn href into a URL-scheme target in batch mode', async () => {
-    expect(_pathResolverTesting.safeDecodeHrefForLookup('https%3A//example.com/batch.pdf')).toBeNull();
+    expect(
+      _pathResolverTesting.safeDecodeHrefForLookup('https%3A//example.com/batch.pdf'),
+    ).toBeNull();
 
     const out = await resolveWorkspacePathBatch(['https%3A//example.com/batch.pdf'], workspace);
     expect(out['https%3A//example.com/batch.pdf']).toEqual({
@@ -639,7 +657,9 @@ describe('resolveWorkspacePathBatchCached', () => {
     const app = write('apps/desktop/src/App.tsx');
 
     // 不要求重查时仍走缓存；要求重查时重新搜索并写回缓存。
-    expect((await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace))['src/App.tsx'].status).toBe('none');
+    expect(
+      (await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace))['src/App.tsx'].status,
+    ).toBe('none');
     const rechecked = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace, {}, true);
     expect(rechecked['src/App.tsx']).toEqual({ status: 'unique', candidates: [app], kind: 'file' });
 
@@ -724,17 +744,64 @@ describe('leading ~ (home) expansion', () => {
     const homeFile = writeHome('Desktop/1.txt');
     const rel = write('src/App.tsx');
 
-    const out = await resolveWorkspacePathBatch(
-      ['~/Desktop/1.txt', 'src/App.tsx'],
-      workspace,
-      { homeDir: fakeHome },
-    );
-    expect(out['~/Desktop/1.txt']).toEqual({ status: 'unique', candidates: [homeFile], kind: 'file' });
+    const out = await resolveWorkspacePathBatch(['~/Desktop/1.txt', 'src/App.tsx'], workspace, {
+      homeDir: fakeHome,
+    });
+    expect(out['~/Desktop/1.txt']).toEqual({
+      status: 'unique',
+      candidates: [homeFile],
+      kind: 'file',
+    });
     expect(out['src/App.tsx']).toEqual({ status: 'unique', candidates: [rel], kind: 'file' });
   });
 });
 
 describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', () => {
+  it('does not mark a lone suffix match unique when a later directory was not scanned', async () => {
+    write('a/src/dup.ts');
+    write('b/src/dup.ts');
+    const options = { maxDirs: 3 }; // root + a + a/src; b is beyond the budget
+
+    expect(await resolveWorkspacePath('src/dup.ts', workspace, options)).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+    expect(
+      (await resolveWorkspacePathBatch(['src/dup.ts'], workspace, options))['src/dup.ts'],
+    ).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+    // Even with one real match, maxCandidates: 1 ends the walk before uniqueness is proven.
+    expect(await resolveWorkspacePath('src/dup.ts', workspace, { maxCandidates: 1 })).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+  });
+
+  it('honors explicitly named mixed-case ignored dirs in Windows suffix searches', async () => {
+    const target = write('film/renders/Library/clip.mp4');
+    write('other/Library/clip.mp4');
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      const href = 'renders/Library/clip.mp4';
+      expect(bfsFindBySuffix(workspace, href)).toEqual([target]);
+      expect((await bfsFindManyBySuffix(workspace, [href])).get(href)).toEqual([target]);
+      expect(await resolveWorkspacePath(href, workspace)).toEqual({
+        status: 'unique',
+        candidates: [target],
+        kind: 'file',
+      });
+      expect((await resolveWorkspacePathBatch([href], workspace))[href]).toEqual({
+        status: 'unique',
+        candidates: [target],
+        kind: 'file',
+      });
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it('skips managed worktrees and engine cache dirs during BFS, while allowing direct join', async () => {
     const wtFile = write('.cindy-worktrees/peer-branch/src/App.tsx');
     write('.xdt-worktrees/old-branch/src/App.tsx');
@@ -748,12 +815,16 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
       candidates: [],
     });
     // Even if an href mentions `.cindy-worktrees`, BFS must not open it.
-    expect(await resolveWorkspacePath('repo/.cindy-worktrees/peer/src/Hidden.tsx', workspace)).toEqual({
+    expect(
+      await resolveWorkspacePath('repo/.cindy-worktrees/peer/src/Hidden.tsx', workspace),
+    ).toEqual({
       status: 'none',
       candidates: [],
     });
     // Explicit direct relative path still resolves in O(1) via Path 2 stat.
-    expect(await resolveWorkspacePath('.cindy-worktrees/peer-branch/src/App.tsx', workspace)).toEqual({
+    expect(
+      await resolveWorkspacePath('.cindy-worktrees/peer-branch/src/App.tsx', workspace),
+    ).toEqual({
       status: 'unique',
       candidates: [wtFile],
       kind: 'file',
