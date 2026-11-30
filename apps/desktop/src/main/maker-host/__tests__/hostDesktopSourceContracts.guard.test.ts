@@ -752,7 +752,7 @@ describe('runtime selection moved out of register.ts', () => {
 });
 
 /**
- * The event types the desktop's event pipeline acts on, each classified for the Node Host.
+ * The event types and payload discriminants the desktop pipeline acts on, classified for the Node Host.
  *
  * Rule: the desktop decides per event type in its pipeline (sessionEventPreparation.ts, sessionEventDelivery.ts,
  * sessionEventTerminal.ts) and in register.ts's emitWiredSessionEvent; the Host's executor
@@ -768,6 +768,9 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
   const EVENT_TYPE_PARITY: Record<string, { host?: string; gaps?: string[]; platform?: string }> = {
     account_usage: { gaps: ['row 13 (Codex account_usage snapshot)'] },
     agent_task_update: { host: 'turn-executor.mjs noteBackgroundActivity; history.event (sessionEventStreamCore, shared)' },
+    'codex/usage_receipt': {
+      host: 'usage-recording.ts records account_usage receipts via the shared sessionCodexTurnUsageCore.ts',
+    },
     compact_boundary: { host: 'turn-executor.mjs wireNotes.reset' },
     done: {
       host: 'turn-executor.mjs finish: flush, Codex plan, change record, Git savepoint, turn end',
