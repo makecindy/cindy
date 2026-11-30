@@ -370,21 +370,29 @@ jobs:
       - name: Install Linux user-installer test tools
         timeout-minutes: 5
         run: |
-          # Keep Ubuntu's package signature checks and use official mirrors that
-          # respond when mirrors.kernel.org stalls during TLS negotiation.
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            printf '%s\n' \
-              'https://security.ubuntu.com/ubuntu/' \
-              'https://archive.ubuntu.com/ubuntu/' |
-              sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          missing_packages=()
+          command -v bsdtar >/dev/null 2>&1 || missing_packages+=(libarchive-tools)
+          command -v ar >/dev/null 2>&1 || missing_packages+=(binutils)
+          if ! command -v desktop-file-validate >/dev/null 2>&1 || ! command -v update-desktop-database >/dev/null 2>&1; then
+            missing_packages+=(desktop-file-utils)
           fi
+          command -v xdg-mime >/dev/null 2>&1 || missing_packages+=(xdg-utils)
+          if [ "${#missing_packages[@]}" -eq 0 ]; then
+            exit 0
+          fi
+
+          # Preserve the runner image's prioritized /etc/apt/apt-mirrors.txt
+          # (Azure regional mirror first, with official Ubuntu mirrors as
+          # fallback) and keep Ubuntu's archive signature checks intact.
+          # Bound retries and timeouts so a stalled mirror fails over quickly.
           apt_options=(
-            -o Acquire::Retries=2
-            -o Acquire::http::Timeout=20
-            -o Acquire::https::Timeout=20
+            -o Acquire::ForceIPv4=true
+            -o Acquire::Retries=1
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
           )
           sudo apt-get "${apt_options[@]}" update
-          sudo apt-get "${apt_options[@]}" install --yes libarchive-tools binutils desktop-file-utils xdg-utils
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "${missing_packages[@]}"
 
       - name: Run Desktop unit test shard
         # package script 会传递 npm_execpath，让子进程复用当前 pnpm 入口。

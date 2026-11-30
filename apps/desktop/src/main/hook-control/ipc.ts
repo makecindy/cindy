@@ -88,6 +88,7 @@ import { createProjectWorkspaceSync } from './projectWorkspaceSync.js';
 import { loadImProjectCatalog, registerImProjectDirectory } from './projectCatalog.js';
 import { onProjectCatalogChanged } from '../projectCatalogEvents.js';
 import { patchSessionMetaInDb, restoreArchivedSessionForSend } from '../localDb/ipc/sessions.js';
+import { isTaskBusyForArchive } from '../task-management/service.js';
 import {
   dialogueWorkspaceRootDir,
   dialogueWorkspaceRoots,
@@ -795,7 +796,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // patchSessionMetaInDb 路径(落库 + sessions:patched 广播, sidebar 即时移出)
       restoreArchivedSession: restoreArchivedSessionForSend,
       archiveSessionRow: async (sessionId) => {
-        await patchSessionMetaInDb(sessionId, { status: 'archived' });
+        await patchSessionMetaInDb(sessionId, { status: 'archived' }, {
+          isBusyForArchive: isTaskBusyForArchive,
+        });
       },
       // 交互卡按钮回流的配对出口(interaction.decision -> 挂起决策 resolve)
       resolveInteraction: resolveHookInteraction,

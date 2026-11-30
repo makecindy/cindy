@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
-import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter } from '../sessionStatusRemote.js';
+import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from '../sessionStatusRemote.js';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../localDb/archiveBusyGuard.js';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker.js';
 import { admitTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 
@@ -95,6 +96,8 @@ describe('remote session archive status', () => {
     ['IPC_ERROR', '[BACKPRESSURE] db worker RPC queue overloaded', 'REMOTE_RESULT_UNKNOWN'],
     ['IPC_ERROR', '[DEVICE_LINK_CONTROL_DISABLED] off', 'REMOTE_DISABLED'],
     ['IPC_ERROR', '[PRECONDITION_FAILED] 已删除的任务不能恢复或归档', 'PRECONDITION_FAILED'],
+    ['IPC_ERROR', `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`, 'PRECONDITION_FAILED'],
+    ['IPC_ERROR', `Error invoking remote method 'local-db:sessions:patch-meta': Error: [PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`, 'PRECONDITION_FAILED'],
     ['IPC_ERROR', "[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls", 'PRECONDITION_FAILED'],
     ['IPC_ERROR', '[PRECONDITION_FAILED] Worktree is busy or its recovery record could not be saved', 'REMOTE_RESULT_UNKNOWN'],
     ['IPC_ERROR', '[NOT_FOUND] Session 不存在', 'NOT_FOUND'],
@@ -105,6 +108,13 @@ describe('remote session archive status', () => {
     const s = setup({ ok: false, error: { code, message } });
     expect(await s.setStatus(request)).toMatchObject({ ok: false, errorCode: expected, changed: [], failedSessionId: 's1', remainingSessionIds: ['s2', 's3'] });
     expect(s.invoke).toHaveBeenCalledOnce();
+  });
+
+  it('classifies bare PRECONDITION_FAILED busy archive refusals without returning REMOTE_RESULT_UNKNOWN', () => {
+    expect(remoteSessionMutationFailure('PRECONDITION_FAILED', TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE)).toEqual({
+      errorCode: 'PRECONDITION_FAILED',
+      message: '目标任务仍在运行或准备运行，无法归档。',
+    });
   });
 
   it('classifies the local responsiveness breaker rejection without sending another item', async () => {

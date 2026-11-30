@@ -714,6 +714,10 @@
       "idleMinutes": "闲置收回（分钟）",
       "idleHint": "任务闲置满这个时长后，这台电脑会结束它的 Agent，名额随即释放；对方再发消息时会自动接回原来的对话。正在运行的任务不会被收回。填 0 表示从不收回。",
       "idleInvalid": "请填写 0～{{max}} 的整数。",
+      "guestHomeRetentionEnabled": "按时间自动淘汰受邀者历史数据",
+      "guestHomeRetentionDays": "保留天数",
+      "guestHomeRetentionHint": "自动清理本机 guest-homes 目录下超过指定天数的受邀者历史任务记录与缓存，正在运行的任务不会被清理。仅在本机生效，不在电脑组间同步。未勾选或填 -1 表示不淘汰。",
+      "guestHomeRetentionInvalid": "请填写 1～{{max}} 的整数。",
       "usage": "当前占用 {{used}} / {{total}}，来自 {{devices}} 台设备；单台设备最多占用 {{largest}} 个。",
       "applyHint": "保存后立即生效。调低上限不会中断已有任务，只会限制新增。电脑组中转按直接连接的设备计数。",
       "save": "保存",
@@ -4246,6 +4250,7 @@
         "disableModel": "停用此模型",
         "paymentRequired": "付费",
         "paymentUnlock": "付费解锁",
+        "upstreamApplicationRequired": "需申请",
         "enableModel": "启用此模型",
         "capabilityGroupHint": "不会出现在模型选择器里；开关决定对应功能能否使用这款模型。",
         "accessWriteFailed": "停用设置未能保存，请重试",
@@ -4710,6 +4715,7 @@
         "source": "由插件提供",
         "declaredName": "插件里的名称：{{name}}",
         "note": "这个供应商由已安装的插件提供，用插件自己的引擎运行任务。登录和连接在插件里管理；停用或卸载插件后，它会从这里消失。",
+        "noteAccounts": "这个供应商由已安装的插件提供，用插件自己的引擎运行任务。在下方「订阅账号」里登录和管理账号；停用或卸载插件后，它会从这里消失。",
         "openPlugin": "打开插件",
         "resetName": "恢复插件里的名称",
         "suspendedBanner": "该供应商已停用，新任务和自动化都不会再使用它，你的其他电脑和分享的人也不能调用。插件本身不受影响。如果只是不想在模型选择器里看到它，可以改为隐藏。",
@@ -7645,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "切换 Agent 后发送 /new；仍有权限问题则发送 /permission。",
         "permissionModeUnsupportedOnChannelHint": "当前 Agent 不支持以此权限模式在该渠道运行，消息将无法处理。请发送 /permission 调整权限模式。",
         "modelLabel": "模型配置",
-        "automatic": "自动选择 · 使用当前可用的推荐模型",
-        "fixed": "已固定模型",
-        "useAutomatic": "恢复自动选择",
         "automaticUnavailable": "暂无可用模型，请先在模型设置中连接或启用模型。",
         "loading": "正在读取新对话配置…",
         "loadFailed": "读取新对话配置失败",
@@ -7803,7 +7806,8 @@
           "hintFollowProject": "跟随项目「{{project}}」在「项目与模型」里的设置。在这里换模型或推理强度，就只对这个群生效。",
           "hintProjectUnavailable": "项目「{{project}}」在「项目与模型」里设置的模型现在不可用。可以到那里重新选，或在这里给这个群单独选一个。",
           "hintFixed": "这个群单独设置了模型。群里没单独改过模型的任务，收到下一条消息时会换过去；新任务直接用它。",
-          "reset": "模型改回跟随"
+          "followDefault": "跟随「新对话配置」",
+          "followProject": "跟随项目「{{project}}」"
         },
         "permission": {
           "label": "权限",
@@ -9396,8 +9400,7 @@
           "workdirClear": "恢复默认目录",
           "followAuxiliary": "跟随系统辅助模型 · {{model}}",
           "followAuxiliaryUnset": "跟随系统辅助模型",
-          "remoteQuickAnswerHint": "这个模型不在本机运行。快问快答只能从本机发出，会改用系统辅助模型。",
-          "restoreModel": "恢复默认模型"
+          "remoteQuickAnswerHint": "这个模型不在本机运行。快问快答只能从本机发出，会改用系统辅助模型。"
         },
         "toolsTitle": "工具",
         "toolCount_other": "{{count}} 个",
@@ -10612,6 +10615,17 @@
         "verifying": "正在校验文件",
         "switching": "正在切换路径",
         "cleaning": "正在清理备份"
+      }
+    },
+    "databaseMigration": {
+      "title": "正在升级本地数据库",
+      "progressLabel": "本地数据库升级进度",
+      "safetyHint": "升级前会自动备份本地数据，请勿强行关闭 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 项",
+      "phase": {
+        "backingUp": "正在备份本地数据库",
+        "migrating": "正在升级数据库结构",
+        "finalizing": "正在清理旧备份"
       }
     }
   },
@@ -12225,7 +12239,6 @@
       "defaultModel": "默认模型",
       "defaultModelHint": "仅用于伙伴，与新任务的模型选择独立。单个伙伴可以另选。",
       "title": "伙伴",
-      "description": "和伙伴有关的通用设置。单个伙伴的设置在{{pronoun}}自己的页面里。",
       "rosterNote": "预置阵容会随版本更新。",
       "showReplyTarget": "显示回复对应的消息",
       "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。"
@@ -12547,6 +12560,12 @@
           "NETWORK_ERROR": "{{name}}无法回复：网络连接失败。\n请检查网络或 Proxy 后重新发送。",
           "RUNTIME_TIMEOUT": "{{name}}本次回复超时。\n请重新发送消息，或选择其他可用模型。",
           "RUNTIME_ERROR": "{{name}}这次没能回复。\n请重新发送消息；如果仍失败，请查看日志并反馈问题。"
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "查看错误详情",
+          "hide": "收起错误详情",
+          "copy": "复制",
+          "copied": "已复制"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由伙伴主人在当前群重新发起。",
@@ -15166,6 +15185,15 @@
         "description": "订阅付费方案或完成余额充值后，即可使用此模型。",
         "action": "查看付费方式"
       },
+      "upstreamApplication": {
+        "badge": "需申请",
+        "unlock": "去申请",
+        "title": "需要先申请",
+        "description": "这个供应商要求本人申请使用权限，管理员无法代开。申请通过后即可使用。",
+        "descriptionNoLink": "这个供应商要求本人申请使用权限，管理员无法代开。请向管理员了解申请方式，申请通过后即可使用。",
+        "action": "去申请权限",
+        "dismiss": "知道了"
+      },
       "hidden": "已隐藏",
       "modelListAria": "模型列表",
       "subscriptionDirectDisabled": {
@@ -15270,6 +15298,7 @@
         "railFavorites": "收藏",
         "railRecent": "最近",
         "railAll": "全部",
+        "brandTabs": "按厂商筛选",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "正在读取那台电脑的模型…",
         "remoteFavoriteUnavailable": "{{source}} · 暂时读不到那台电脑的模型",
@@ -15290,7 +15319,6 @@
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
-        "fastTip": "快速 · 优先加速 · 消耗更多配额",
         "effortEndFast": "更快",
         "effortEndSmart": "更智能",
         "railSameEngine": "仅 {{agent}}",
@@ -15315,10 +15343,16 @@
         "unavailableOn": "「{{device}}」上的 {{provider}} 现在用不了。"
       },
       "preparation": {
-        "pending": "下条消息",
         "preparing": "准备中…",
         "failed": "切换失败",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"
+      },
+      "follow": {
+        "current": "现在是 {{model}}",
+        "automatic": "自动选择",
+        "badgeDefault": "默认",
+        "badgeAuto": "自动",
+        "badgeFollow": "跟随"
       }
     },
     "permissionSelector": {
@@ -16202,6 +16236,10 @@
       "close": "关闭",
       "customAnswer": "输入其他回答…",
       "answerPlaceholder": "请输入回答…",
+      "addImage": "添加图片",
+      "dropImagesHint": "松开以添加图片",
+      "imageOnlyRejection": "提问卡仅支持添加图片（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "最多可添加 {{max}} 张图片",
       "validation": {
         "required": "请填写此必填项。",
         "choice": "请选择列出的选项。",
@@ -16369,6 +16407,7 @@
       "codexHelperUnavailable": "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。",
       "codexHelperUnverified": "未能核实此任务的 cindy_helper 是否可用，任务结果可能无法回传。",
       "requestFormatError": "应用发送的请求格式有误，本次回复未能完成。",
+      "acpImagePromptTooLarge": "消息未发送。请减少本次发送的图片数量，或缩小图片后重试。",
       "piRetryHistoryTooLarge": "本次消息未发送。Pi 读取重试所需的历史记录时，有一帧数据超过本地 16 MiB 限制。你可以在新任务中继续。",
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
@@ -16391,6 +16430,7 @@
       "codexUsageLimit": "当前连接的 Codex 账号已达到用量上限。请等待用量上限重置，或切换其他可用账号后再重试。",
       "gatewayQuotaExhausted": "Cindy AI 余额不足，请充值后继续",
       "viewBalance": "查看余额",
+      "pluginEngineSignIn": "去登录",
       "viewBalanceTitle": "打开「用量和计费」查看余额并充值",
       "credentialSwitchBusy": "其他 Codex 任务仍在运行，暂时无法应用本任务选择的供应商（共享的 Codex 进程需要重启）。等这些任务结束后再点「重试」。",
       "accountBoundaryPending": "Cindy 正在切换账号状态，暂时无法开始这个任务。稍等片刻后点「重试」；如果一直出现，请重启 Cindy。",
@@ -16510,6 +16550,7 @@
       "actionScheduled": "这次操作的任务授权已失效。下一轮仍会按计划运行。",
       "actionExpired": "这次操作的任务授权已失效。请查看自动化最近一次运行的结果。",
       "modelRebuildRetry": "指令未发送。请在电脑端打开自动化，选择「立即运行」重试。",
+      "modelOverloaded": "所选模型服务暂时满载，自动运行未能完成。",
       "actionRecovered": "这次操作的授权已失效。同一自动化后来已成功运行。",
       "text": "此前有自动运行失败。",
       "prCheck_dns": "{{device}} 无法解析 {{host}}。如果问题持续，请检查这台设备的网络或 DNS。已连续失败 {{failures}} 次。从 {{retry}} 起，定时检查可自动重试。",
@@ -17513,6 +17554,21 @@
       "signingIn": "此任务使用的订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此任务绑定的订阅账号无法用于本次请求。请在执行任务的电脑上检查模型供应商中的账号设置，或选择其他模型来源。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
+    },
+    "forkRecovery": {
+      "choose": "选择其他供应商继续",
+      "continue": "从对话记录开新任务",
+      "handoffDescription": "新任务将使用所选位置之前的对话记录和你选择的供应商，任务与文件仍在任务电脑上。交接有长度限制，可能省略较早内容，无法保留完整的原生推理和工具状态。",
+      "selectModel": "请选择模型和供应商",
+      "pendingTitle": "正在确认新任务",
+      "pendingDescription": "创建结果尚未确认。查询同一次请求可找回任务，不会重复创建。若选择其他供应商，原请求仍可能完成。",
+      "check": "查询创建结果",
+      "retry": "重试分叉",
+      "update": "请更新任务电脑上的 Cindy",
+      "unavailableTitle": "这段历史暂不可用",
+      "unavailableDescription": "保存这段原生历史的电脑不可用，或无法分叉。对话记录仍保留在任务电脑，可以重试，或选择其他供应商从对话记录继续。",
+      "nativeSuccess": "已从原生历史创建新任务",
+      "handoffSuccess": "已通过对话记录交接创建新任务"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -18921,6 +18977,8 @@
         "label": "搜索条件",
         "active": "筛选 {{count}}",
         "reset": "重置",
+        "pinnedOnly": "只看置顶",
+        "removePinned": "移除置顶筛选",
         "allProjects": "所有项目"
       },
       "match": {
@@ -23887,6 +23945,10 @@
     "refresh": "刷新配额"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登录超时，请重新登录。",
+    "pluginLoginBusy": "正在登录，请等待本次登录结束。",
+    "pluginLoginUnsupported": "插件不支持这种登录方式。",
+    "pluginLoginInvalidSecret": "插件无法使用此密钥，请检查后重试。",
     "existing": {
       "menu": "更多添加方式",
       "connect": "连接已有登录…",
@@ -24173,6 +24235,8 @@
       "chooseModel": "选一个模型",
       "editSource": "编辑来源",
       "duplicateSource": "这条路由已包含该来源、模型和引擎。",
+      "mergedUnavailable": "合并的供应商暂不可用",
+      "coveredByMerged": "已包含在合并的 {{name}} 里，只算一次",
       "notConnected": "没有连接",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
@@ -24224,13 +24288,17 @@
       "mapTitle": "现在怎么走",
       "mapDescription": "从左到右：走哪个路由，落到哪个来源；来源背后有几台电脑或几个账号时，再分到哪台电脑、哪个账号。点路由可以修改。",
       "columnSources": "来源",
-      "columnComputers": "电脑",
       "columnAccounts": "账号",
       "columnEmpty": "还没有",
+      "fold": {
+        "collapse": "收起「{{name}}」后面的 {{count}} 格",
+        "expand": "展开「{{name}}」后面的 {{count}} 格",
+        "collapseAll": "全部收起",
+        "expandAll": "全部展开"
+      },
       "openRoute": "打开路由「{{name}}」",
       "openProvider": "打开「{{name}}」的供应商设置",
       "balance": {
-        "average": "平均剩余 {{percent}}%",
         "left": "剩余配额",
         "payg": "按量",
         "paygNote": "按量计费，没有订阅余额",
@@ -24241,8 +24309,7 @@
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",
       "keptOriginal": "里面没有现在能用的模型，沿用了原来选的模型。",
-      "keptOriginalShort": "沿用原来的模型",
-      "latest": "最近一次任务走的路"
+      "keptOriginalShort": "沿用原来的模型"
     },
     "switchOffer": {
       "action": "换到 {{model}} 继续",
@@ -24302,6 +24369,16 @@
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
+    },
+    "balance": {
+      "current": "正在用",
+      "sources": "全部来源",
+      "expiringShort": "快到期",
+      "expiringTitle_one": "{{count}} 份配额快到期，还没用完",
+      "expiringTitle_other": "{{count}} 份配额快到期，还没用完",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置后不保留，趁现在多用。"
     }
   },
   "projectSettings": {

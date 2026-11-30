@@ -47,6 +47,11 @@ export interface ModelGroupsPickerProps {
     selection: ModelGroupSelection,
     context: { effort?: string; fastMode?: true | 'ultrafast' },
   ): void | boolean | Promise<void | boolean>;
+  /**
+   * 合并的供应商和它的成员都列出来(与 onPickMerged 一起用)：路由编辑器里选来源时，既能选整个合并的供应商的模型，
+   * 也能钉死某一个成员。
+   */
+  listMembers?: boolean;
   /** 打开设置里的「模型组」。组属于另一台电脑(远程控制它的伙伴)时不传：这台电脑的设置管不到那边的组。 */
   onManage?(): void;
   /** 另一台电脑自己的模式，每台一格；只列有模式的电脑。选中的 selection 带上那台的 deviceId。 */

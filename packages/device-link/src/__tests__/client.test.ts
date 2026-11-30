@@ -13339,11 +13339,104 @@ describe('automatic LAN connection through platform bridges', () => {
       await pump(); await oa;
       const ob = b.openLink('host-2', { controllerName: 'Controller', protocolVersion: 1, appVersion: '1' });
       await pump(); await ob;
-      await vi.advanceTimersByTimeAsync(5 * 60_000); await pump();
+      await vi.advanceTimersByTimeAsync(15_000); await pump();
       expect(b.getPeerPath('host-2')).toBe('direct');
       expect(a.getPeerPath(hostPeer)).toBe('relay');
     } finally {
       off1(); off2(); for (const client of [a, b, h1, h2]) client.stop(); vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.invoke / sendPush / DirectLinkNegotiator 联动；验证 provider-share 的轻量目录/能力/变更推送不续命、不唤醒已回收的 WebRTC 直连，活跃 remote-agent 访客可即时抢占空闲目录访客槽位并留在 direct。
+  // - Bug／规则依据：B7（大组主机 56 share 槽位被低活跃目录拉取访客占满导致 90%+ remote-agent 流量回退 Relay）；docs/dev-rules/protocol-compatibility/device-link-lan-first-direct.md。
+  // - 现有覆盖缺口：client.test.ts 既有直连测试未区分 provider-share 目录流量与 remote-agent 负载流量。
+  // - 最小失败输入：maxPeers=1 的主机先接 catalogGuest 并持续收发 maker:provider:list / maker:get-capabilities / maker:provider:changed，16s 后 activeGuest 发起 maker:remote-agent:v1。
+  // - tier：unit（内存 relay + 内存 RTC bridge + fake timers，<100ms）。
+  it('does not let provider-share catalog traffic pin or wake direct slots against an active remote-agent guest', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay(true), rtc = new MemoryDirectRuntime();
+    const host = makeRelayClient(relay, 'm-host', undefined, { directRuntime: rtc.createRuntime({ maxPeers: 1 }) });
+    // 'a-catalog' < 'm-host' so catalogGuest is the WebRTC offerer and would immediately
+    // re-negotiate on any false activity() (including a late reply after invoke timeout).
+    const catalogGuest = makeRelayClient(relay, 'a-catalog', undefined, { directRuntime: rtc.createRuntime() });
+    const activeGuest = makeRelayClient(relay, 'z-active', undefined, { directRuntime: rtc.createRuntime() });
+    const catalogHostPeer = providerShareHostPeer('share-1', 'm-host');
+    const activeHostPeer = providerShareHostPeer('share-2', 'm-host');
+    const catalogGuestPeer = providerShareGuestPeer('share-1', 'member', 'a-catalog');
+    const activeGuestPeer = providerShareGuestPeer('share-2', 'member', 'z-active');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    let holdCatalogReply = false;
+    let delayedReply: (() => void) | null = null;
+    const off = host.onFrame(env => {
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') {
+        if (holdCatalogReply && env.src === catalogGuestPeer) {
+          delayedReply = () => host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'late-ok' });
+          return;
+        }
+        host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'ok' });
+      }
+    });
+    try {
+      for (const client of [host, catalogGuest, activeGuest]) client.start();
+      await pump();
+      const o1 = catalogGuest.openLink(catalogHostPeer, { controllerName: 'Catalog', protocolVersion: 1, appVersion: '1' });
+      await pump(); await o1;
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('direct');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('direct');
+
+      // Lightweight catalog reads & provider-changed pushes at t=10s must NOT refresh standby idle time.
+      await vi.advanceTimersByTimeAsync(10_000);
+      await pump();
+      const listRes = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] });
+      const capRes = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      host.sendPush(catalogGuestPeer, 'maker:provider:changed', { revision: 2 });
+      await pump();
+      await expect(listRes).resolves.toEqual({ ok: true, result: 'ok' });
+      await expect(capRes).resolves.toEqual({ ok: true, result: 'ok' });
+
+      // Total elapsed since open = 16s (>= 15s standby), only 6s since catalog traffic.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const o2 = activeGuest.openLink(activeHostPeer, { controllerName: 'Active', protocolVersion: 1, appVersion: '1' });
+      await pump(); await o2;
+      // Opening without workload does not immediately displace catalogGuest; starting remote-agent does.
+      const runRes = activeGuest.invoke(activeHostPeer, { channel: 'maker:remote-agent:v1', args: [{ op: 'open' }] });
+      await pump();
+      await expect(runRes).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(activeGuest.getPeerPath(activeHostPeer)).toBe('direct');
+      expect(host.getPeerPath(activeGuestPeer)).toBe('direct');
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('relay');
+
+      // Subsequent catalog refreshes from catalogGuest stay on relay and do not disturb activeGuest.
+      const relayedBefore = reliableKinds(relay.deliveredTo.get('m-host'), 'invoke', activeGuestPeer);
+      const listAfter = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] });
+      const pollAfter = activeGuest.invoke(activeHostPeer, { channel: 'maker:remote-agent:v1', args: [{ op: 'poll' }] });
+      await pump();
+      await expect(listAfter).resolves.toEqual({ ok: true, result: 'ok' });
+      await expect(pollAfter).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(activeGuest.getPeerPath(activeHostPeer)).toBe('direct');
+      expect(reliableKinds(relay.deliveredTo.get('m-host'), 'invoke', activeGuestPeer)).toBe(relayedBefore);
+
+      // Even after activeGuest leaves (freeing the host slot), a late reply to a timed-out
+      // catalog invoke must NOT wake catalogGuest's retired WebRTC direct path.
+      activeGuest.closeLink(activeHostPeer, 'user');
+      await pump();
+      holdCatalogReply = true;
+      const timedOut = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] }, 500);
+      const timedOutRejection = expect(timedOut).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      await pump();
+      await vi.advanceTimersByTimeAsync(500);
+      await timedOutRejection;
+      expect(delayedReply).not.toBeNull();
+      delayedReply!();
+      await pump();
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('relay');
+    } finally {
+      off(); for (const client of [host, catalogGuest, activeGuest]) client.stop(); vi.useRealTimers();
     }
   });
 
@@ -15567,6 +15660,133 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       await advance(2);
       await expect(readP).resolves.toEqual({ ok: true, result: [{ id: 'compat-ok' }] });
       ctrlH.client.stop();
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient 建链重放前缀清理（sendLinkAccept / replayPending -> retireExpiredInvokeResults -> dropDiscardablePendingPrefix）。
+  //   队头只读回包（seq=1）在 sendLinkAccept 与 link-confirm（进入 replayPending）之间到期时，必须在 dropDiscardablePendingPrefix 丢弃队头前不提前写出多余的 transport-skip 帧，
+  //   确认后仅重放存活的 seq=2 回包并携带推进后的 baseSeq=2。
+  // - Bug／规则依据：排查 reconnect.test.ts 断链重放用例时发现 replayPending 在 sendPhase='ready' 后先调 retireExpiredInvokeResults（触发 sendSkipPlaceholderNow）再调 dropDiscardablePendingPrefix，导致队头已到期只读回包多发一帧将被 baseSeq 跳过的 skip。
+  // - 现有覆盖缺口：既有 read-deadline-v1 测试在链路保持 ready 时验证退役，未覆盖 link-accept 已发但尚未收到 link-confirm 期间队头到期的重放路径。
+  // - 最小失败输入：peer 断链期间排队 seq=1（300ms 读回包）与 seq=2（8000ms 读回包）；t=200ms 重开 link-open/link-accept（未到期），t=400ms 收到 link-confirm 触发 replayPending。
+  // - tier：unit（fake timers + FakeWebSocket，<20ms）。
+  it('drops a head read that expires between link-accept and link-confirm without emitting a redundant transport-skip frame', async () => {
+    vi.useFakeTimers();
+    let nowMs = 1_000;
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000, transportMaxRetryAttempts: 20 } });
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => nowMs);
+    const advance = async (ms: number) => {
+      nowMs += ms;
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    try {
+      h.client.start();
+      await advance(1);
+      const ws = h.current();
+      ws.ack();
+      await advance(1);
+
+      const caps = [
+        DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+        DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
+        DEVICE_LINK_CAPABILITY_READ_DEADLINE_V1,
+      ];
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        src: 'phone',
+        id: 'open-1',
+        payload: {
+          controllerName: 'phone',
+          protocolVersion: 1,
+          appVersion: '1',
+          capabilities: caps,
+          transportStreamId: 'phone-stream',
+          transportBaseSeq: 1,
+        },
+      });
+      await advance(1);
+      h.client.sendLinkAccept('phone', 'open-1', { appVersion: '1', allowlistHash: 'hash' });
+      const firstAccept = ws.sent.find((e) => e.kind === 'link-accept' && e.id === 'open-1')!;
+      const hostStreamId = (firstAccept.payload as LinkAcceptPayload).transportStreamId!;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'phone',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: hostStreamId, ackSeq: 0, linkRequestId: 'open-1' },
+        },
+      });
+      await advance(1);
+
+      const pushInvoke = (seq: number, id: string, channel: string, deadlineMs: number) => {
+        const [frame] = encodeReliableFrames(
+          { v: PROTOCOL_VERSION, kind: 'invoke', id, dst: 'self', payload: { channel, args: [] } },
+          'phone-stream',
+          seq,
+          1,
+          deadlineMs,
+        );
+        ws.push({ ...frame!, src: 'phone' });
+      };
+      pushInvoke(1, 'expired-read', 'local-db:messages:list', 300);
+      pushInvoke(2, 'live-read', 'maker:input:get', 8_000);
+      await advance(1);
+      h.client.sendInvokeResult('phone', 'expired-read', { ok: true, result: [{ id: 'm1' }] });
+      h.client.sendInvokeResult('phone', 'live-read', { ok: true, result: { queuePaused: false } });
+      await advance(1);
+
+      // Simulate controller disconnect via relay DEVICE_OFFLINE so host keeps both pending replies while link is down.
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'relay-error',
+        id: 'expired-read',
+        payload: { code: 'DEVICE_OFFLINE', message: 'offline', dst: 'phone' },
+      });
+      await advance(1);
+      expect(h.client.isLinkReady('phone')).toBe(false);
+
+      // Relink begins at +200ms (before the 300ms deadline expires): link-accept still sees seq=1 live.
+      await advance(200);
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        src: 'phone',
+        id: 'open-2',
+        payload: {
+          controllerName: 'phone',
+          protocolVersion: 1,
+          appVersion: '1',
+          capabilities: caps,
+          transportStreamId: 'phone-stream',
+          transportBaseSeq: 3,
+        },
+      });
+      await advance(1);
+      h.client.sendLinkAccept('phone', 'open-2', { appVersion: '1', allowlistHash: 'hash' });
+
+      // Deadline expires before link-confirm arrives (+200ms more => +400ms total > 300ms).
+      await advance(200);
+      const sentBeforeConfirm = ws.sent.length;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'phone',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: hostStreamId, ackSeq: 0, linkRequestId: 'open-2' },
+        },
+      });
+      await advance(1);
+
+      const replayed = ws.sent.slice(sentBeforeConfirm).filter((e) => e.kind === 'invoke-result');
+      expect(replayed.map((e) => e.id)).toEqual(['live-read']);
+      expect(parseTransportPayload(replayed[0]!.payload)?.meta.baseSeq).toBe(2);
     } finally {
       h.client.stop();
       vi.useRealTimers();

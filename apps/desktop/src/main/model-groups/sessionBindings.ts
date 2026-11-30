@@ -10,11 +10,13 @@ import {
   findModelGroupRoute,
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
+  modelGroupAgentDeviceId,
   modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
   sanitizeModelGroupSelection,
   type ModelGroupAgentKind,
+  type ModelGroupDeferredChoice,
   type ModelGroupsConfig,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
@@ -55,6 +57,18 @@ function validSessionId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= SESSION_ID_MAX;
 }
 
+export function sanitizeModelGroupDeferredChoice(raw: unknown): ModelGroupDeferredChoice | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const { effort, fastMode, location } = raw as Record<string, unknown>;
+  const rawDeviceId = (location as { agentDeviceId?: unknown } | null)?.agentDeviceId;
+  const agentDeviceId = rawDeviceId === null ? null : modelGroupAgentDeviceId(rawDeviceId);
+  return {
+    ...(typeof effort === 'string' && /^[a-z]{1,32}$/.test(effort) ? { effort } : {}),
+    ...(typeof fastMode === 'boolean' || fastMode === 'ultrafast' ? { fastMode } : {}),
+    ...(rawDeviceId === null || agentDeviceId ? { location: { agentDeviceId } } : {}),
+  };
+}
+
 function binding(value: unknown): ModelGroupSessionBinding | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -63,7 +77,7 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
-  return selection && pickedKey && at !== null
+  return selection && pickedKey !== null && at !== null
     ? { selection, pickedKey, at, ...(raw.taskEffort === true ? { taskEffort: true as const } : {}) }
     : null;
 }
@@ -80,7 +94,7 @@ function emptyState(): BindingsState {
 }
 
 function cloneState(state: BindingsState): BindingsState {
-  return { bindings: new Map(state.bindings), detached: new Map(state.detached) };
+  return { ...state, bindings: new Map(state.bindings), detached: new Map(state.detached) };
 }
 
 function parseState(content: string | null): BindingsState {
@@ -198,6 +212,7 @@ function writeTo(file: string, state: BindingsState): boolean {
     .sort((a, b) => b[1] - a[1])
     .slice(0, MODEL_GROUP_SESSION_BINDINGS_MAX);
   const nextState: BindingsState = {
+    ...state,
     bindings: new Map(newestBindings),
     detached: new Map(newestDetached),
   };
@@ -267,7 +282,7 @@ export function unbindModelGroupSession(sessionId: string, now: number = Date.no
   const wasDetached = state.detached.has(sessionId);
   state.detached.set(sessionId, now);
   if (hadBinding || !wasDetached) {
-    writeTo(file, state);
+    if (!writeTo(file, state)) return false;
     notifyBindingChanged(sessionId);
   }
   return hadBinding;
@@ -313,6 +328,7 @@ export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessi
 }
 
 export interface ModelGroupSessionTarget {
+  status?: string;
   agentKind?: string | null;
   providerId?: string | null;
   model?: string | null;
@@ -325,7 +341,7 @@ export interface PendingModelGroupTarget extends ModelGroupSessionTarget {
   pickedKey?: string | null;
 }
 
-function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
+export function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
   if (!target || !target.providerId || !target.model) return false;
   const kind = target.agentKind === 'claude-code' ? 'cc' : target.agentKind;
   if (kind !== 'cc' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') return false;
@@ -371,11 +387,19 @@ export function projectModelGroupSessionBinding(params: {
   config: ModelGroupsConfig;
   current?: ModelGroupSessionTarget | null;
   pending?: PendingModelGroupTarget | null;
+  deferredRoute?: ModelGroupSelection;
 }): ModelGroupSessionBindingView | null {
-  const { binding: entry, config, current, pending } = params;
-  if (!entry) return null;
-  const route = findModelGroupRoute(config, entry.selection);
+  const { binding: entry, config, current, pending, deferredRoute } = params;
+  const selection = deferredRoute ?? entry?.selection;
+  if (!selection) return null;
+  const route = findModelGroupRoute(config, selection);
   if (!route) return null;
+  if (deferredRoute) return {
+    selection, routeName: route.parent?.name ?? route.name,
+    ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
+    autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
+  };
+  if (!entry) return null;
   const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
   // 手动选具体模型时立即退出托管展示，即使它正好是路由当前的模型。
   // 经路由切入其他成员时，发前即显示托管(带 pendingSwitch)。
