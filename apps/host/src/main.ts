@@ -313,7 +313,7 @@ try {
   process.exit(1);
 }
 // open, status, stop and remote only contact a local loopback endpoint.
-const proxyWarmup = command === undefined || command === 'serve' || command === 'login'
+const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
@@ -367,6 +367,7 @@ if (command === '--help' || command === '-h') {
   }
 } else if (command === 'pi') {
   try {
+    await proxyWarmup;
     const dataDir = resolveHostDataDir();
     const cliPi = await resolveHarnessBinaryPath('pi', {
       userDataDir: dataDir,
