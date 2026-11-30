@@ -1952,10 +1952,8 @@ export async function updateSessionInDb(
     // 有真实时间差,在那期间智能标题仍能满足 `WHERE title = 期望值` 把名字盖掉。
     // 先记号后写库,代价只是写库失败时该会话本进程内不再自动起名 —— 用户毕竟确实
     // 按下过保存,这个方向的偏差是安全的。
-    if (typeof p.title === 'string') {
-      assertNotBusyForArchive();
-      noteUserTitleWritten(sid, titleOwner);
-    }
+    assertNotBusyForArchive();
+    if (typeof p.title === 'string') noteUserTitleWritten(sid, titleOwner);
     // 窗口预算不是会话列（见 session-context-budget-store 头注）：旧值从偏好文件读，
     // 下面的应用回调靠它判断「有效窗口是否真的变了」（已重新展开为同一值时不必关掉活实例）。
     // 写入放在 UPDATE 之后（与广播同一顺序），保证 UI 先看到新选择。
@@ -2328,10 +2326,8 @@ export async function patchSessionMetaInDb(
         : {}),
   });
   // 控制端远程改名走这条,与本机改名同口径(同样先记号后写库)。
-  if (patch.title !== undefined) {
-    checkArchiveNotBusy();
-    noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());
-  }
+  checkArchiveNotBusy();
+  if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());
   let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
   // Guarded cleanup must not cancel a task before its unused check commits.
   if (options.unusedOnly && (patch.status !== 'deleted' || typeof dbClient.tx !== 'function'))
