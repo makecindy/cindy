@@ -503,3 +503,68 @@ describe('one wake-up per room with several failed reads', () => {
     expect(threadPreviewText(quoted)).toBe('已提交 PR #13080 供验收');
   });
 });
+
+// Unit tier: protects 话题 index summary hydration from being repeatedly discarded by unrelated
+// main-chat message.updated events (e.g. bots streaming status cards) and ensures summaryThreadPage
+// bypasses serialized threadPage queues when provided.
+describe('summaryReplies targeted invalidation and concurrency', () => {
+  it('commits unaffected summaryReplies and sources when an unrelated message is invalidated in flight', async () => {
+    const summaryThreadPage = vi.fn();
+    const io = { ...makeIo(), summaryThreadPage };
+    const projection = createThreadProjection(io);
+    const pageA = deferred<ThreadMessage[]>();
+    const pageB = deferred<ThreadMessage[]>();
+    const rootMsgA = deferred<ThreadMessage | null>();
+    summaryThreadPage.mockImplementation((_r: string, id: string) => (id === rootA ? pageA.promise : pageB.promise));
+    io.message.mockReturnValueOnce(rootMsgA.promise);
+
+    projection.sources(room, [rootA], []);
+    projection.summaryReplies(room, [
+      { rootId: rootA, expectedReplyCount: 1, knownReplies: [] },
+      { rootId: rootB, expectedReplyCount: 1, knownReplies: [] },
+    ], false);
+
+    // An unrelated main-chat edit (streaming bot card) must not discard in-flight historical threads,
+    // while invalidating a reply inside rootB still drops only rootB's stale batch.
+    projection.invalidate(room, 'main-chat-streaming-card');
+    projection.invalidate(room, 'b1');
+
+    rootMsgA.resolve(message({ id: rootA, replyCount: 1 }));
+    pageA.resolve([reply('a1', rootA)]);
+    pageB.resolve([reply('b1', rootB)]);
+    await projection.settled();
+
+    expect(io.threadPage).not.toHaveBeenCalled();
+    expect(summaryThreadPage).toHaveBeenCalledTimes(2);
+    expect(projection.sources(room, [rootA], []).get(rootA)?.id).toBe(rootA);
+    const after = projection.summaryReplies(room, [
+      { rootId: rootA, expectedReplyCount: 1, knownReplies: [] },
+      { rootId: rootB, expectedReplyCount: 1, knownReplies: [] },
+    ], false);
+    expect(after.get(rootA)?.map(item => item.id)).toEqual(['a1']);
+    expect(after.has(rootB)).toBe(false);
+    // Only rootB is re-requested; rootA and its root message stay cached.
+    expect(summaryThreadPage).toHaveBeenCalledTimes(3);
+    expect(io.message).toHaveBeenCalledTimes(1);
+  });
+
+  // Security regression: forgetRoom purges cached sources/summaries and drops in-flight reads for that room only.
+  it('purges one room on forgetRoom and drops its in-flight reads without clearing other rooms', async () => {
+    const otherRoom = '10000000-0000-4000-8000-000000000002';
+    const io = makeIo();
+    const projection = createThreadProjection(io);
+    const inFlightRoot = deferred<ThreadMessage | null>();
+    io.message.mockImplementation((r: string, id: string) => (r === room && id === rootA ? inFlightRoot.promise : Promise.resolve(message({ id, replyCount: 1 }))));
+
+    projection.sources(room, [rootA], []);
+    projection.sources(otherRoom, [rootB], []);
+    await vi.waitFor(() => expect(projection.sources(otherRoom, [rootB], []).get(rootB)?.id).toBe(rootB));
+
+    projection.forgetRoom(room);
+    inFlightRoot.resolve(message({ id: rootA, replyCount: 1 }));
+    await projection.settled();
+
+    expect(projection.sources(room, [rootA], []).has(rootA)).toBe(false);
+    expect(projection.sources(otherRoom, [rootB], []).get(rootB)?.id).toBe(rootB);
+  });
+});

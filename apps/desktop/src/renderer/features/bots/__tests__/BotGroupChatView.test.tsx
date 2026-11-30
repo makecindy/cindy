@@ -7287,4 +7287,48 @@ describe('sidebar topic reply navigation', () => {
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
   });
+
+  // Unit tier: when group.threadsReady is already true (warm cached index), opening and reopening
+  // the 话题 panel must render immediately without issuing redundant getBotGroup IPC round trips.
+  it('opens the 话题 index instantly without refetching when group.threadsReady is true', async () => {
+    const rootId = '80000000-0000-4000-8000-000000000051';
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: {
+        ...detail({
+          serverBacked: true,
+          threadsReady: true,
+          threads: [
+            {
+              rootId,
+              rootAuthorName: 'Alice',
+              rootAuthorBotId: 'alice',
+              rootText: 'Instant cached topic',
+              rootCreatedAt: Date.now() - 60_000,
+              replyCount: 3,
+              following: true,
+              participated: true,
+              unread: { count: 0, mentioned: false },
+              lastReply: { authorName: 'Me', text: 'Ready', createdAt: Date.now() - 10_000 },
+            },
+          ],
+        }),
+      },
+    });
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    mocks.getBotGroup.mockClear();
+
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    expect(within(panel).getByText('Instant cached topic')).toBeTruthy();
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+
+    // Closing and reopening still triggers zero extra reads.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+    fireEvent.click(headerBtn);
+    await screen.findByTestId('bot-group-thread-list-panel');
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+  });
 });

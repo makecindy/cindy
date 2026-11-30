@@ -718,6 +718,10 @@
       "idleMinutes": "Reclaim idle sessions after (minutes)",
       "idleHint": "When a session has been idle this long, this computer stops its agent and frees the slot. The next message reconnects to the same conversation. Running sessions are never reclaimed. Enter 0 to never reclaim.",
       "idleInvalid": "Enter a whole number from 0 to {{max}}.",
+      "guestHomeRetentionEnabled": "Auto-delete expired guest data",
+      "guestHomeRetentionDays": "Keep guest data for (days)",
+      "guestHomeRetentionHint": "Automatically removes expired guest task records and caches under this computer’s guest-homes directory after this many days. Running tasks are never removed. Only applies to this computer and is not synced across computer groups. Unchecked or -1 disables cleanup.",
+      "guestHomeRetentionInvalid": "Enter a whole number from 1 to {{max}}.",
       "usage": "{{used}} / {{total}} sessions held by {{devices}} devices; the busiest device holds {{largest}}.",
       "applyHint": "Changes apply immediately. Lowering a limit only blocks new sessions; existing sessions continue. Group relays count toward the directly connected device.",
       "save": "Save",
@@ -10657,6 +10661,17 @@
         "switching": "Switching location",
         "cleaning": "Cleaning up backup"
       }
+    },
+    "databaseMigration": {
+      "title": "Upgrading local database",
+      "progressLabel": "Local database upgrade progress",
+      "safetyHint": "Backing up your local data before upgrading. Keep Cindy open until it finishes.",
+      "stepCount": "Step {{current}} of {{total}}",
+      "phase": {
+        "backingUp": "Backing up local database",
+        "migrating": "Upgrading database structure",
+        "finalizing": "Cleaning up old backups"
+      }
     }
   },
   "welcome": {
@@ -15349,7 +15364,6 @@
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
-        "fastTip": "Fast · priority speed · uses more quota",
         "effortEndFast": "Faster",
         "effortEndSmart": "Smarter",
         "railSameEngine": "{{agent}} only",
@@ -15374,7 +15388,6 @@
         "unavailableOn": "{{provider}} on “{{device}}” isn’t available right now."
       },
       "preparation": {
-        "pending": "Next message",
         "preparing": "Preparing…",
         "failed": "Switch failed",
         "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
@@ -16442,6 +16455,7 @@
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this task. Task result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
+      "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new task.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
@@ -23989,6 +24003,10 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
+    "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
+    "pluginLoginUnsupported": "The plugin does not support this sign-in method.",
+    "pluginLoginInvalidSecret": "The plugin could not use this key. Check the key and try again.",
     "existing": {
       "menu": "More ways to add an account",
       "connect": "Connect an existing login…",

@@ -59,8 +59,9 @@ vi.mock('../worktree/resourceLock', async (original) => ({
 }));
 import {
   releaseObsoleteRecoverySnapshots, startWorktreeRecycleMaintenance,
-  stopWorktreeRecycleMaintenance, WorktreeRecycleMaintenance,
+  stopWorktreeRecycleMaintenance, WORKTREE_RECYCLE_STARTUP_DELAY_MS, WorktreeRecycleMaintenance,
 } from '../worktree/recycleMaintenance';
+import { isLowPriorityGitScope } from '../worktree/gitPriority';
 import { notifyWorktreeRecycleOpportunity, notifyWorktreeRecycleRecordChanged } from '../worktree/recycleEvents';
 import { worktreeResourceId } from '../worktree/resourceLock';
 
@@ -342,10 +343,11 @@ describe('durable worktree maintenance', () => {
   it('returns during the startup grace without scanning and coalesces repeated starts and events', async () => {
     const onReady = vi.fn(async () => {});
     maintenance.options.onReady = onReady;
+    expect(WORKTREE_RECYCLE_STARTUP_DELAY_MS).toBe(60_000);
     expect(startWorktreeRecycleMaintenance(maintenance.options)).toBeUndefined();
     notifyWorktreeRecycleOpportunity(state.records[0].meta.path);
     startWorktreeRecycleMaintenance(maintenance.options);
-    await vi.advanceTimersByTimeAsync(29_999);
+    await vi.advanceTimersByTimeAsync(WORKTREE_RECYCLE_STARTUP_DELAY_MS - 1);
     expect(onReady).not.toHaveBeenCalled();
     expect(watch).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
@@ -816,5 +818,15 @@ describe('durable worktree maintenance', () => {
     state.records.push(record('second')); state.rows.push({ ...state.rows[0], id: 'second' });
     closeAndRecycle.mockImplementationOnce(async () => { ready = false; });
     await maintenance.start(); expect(closeAndRecycle).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('runs background recycle passes inside the low-priority Git scope', async () => {
+    let observedLowPriority = false;
+    closeAndRecycle.mockImplementation(async () => {
+      observedLowPriority = isLowPriorityGitScope();
+    });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
+    expect(observedLowPriority).toBe(true);
   });
 });

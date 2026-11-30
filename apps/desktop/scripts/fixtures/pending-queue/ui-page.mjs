@@ -9,9 +9,17 @@ export default {
   stubs: companion.stubs,
   cases: {
     default: { about: 'Queue bubbles: reorder, edit lock and cancel from the status menu' },
+    unsent: { about: 'The earlier message stays visible as Not sent, with Retry and Delete' },
   },
   async check(page, ui) {
     const row = (id) => page.locator(`[data-pending-queue-message="${id}"]`);
+    if (ui.case === 'unsent') {
+      const retained = row('unsent-first');
+      await retained.getByText(await ui.t('newChat.remoteOutbox.notSent'), { exact: true }).waitFor();
+      await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.retry'), exact: true }).waitFor();
+      await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.delete'), exact: true }).waitFor();
+      return;
+    }
     assert.equal(await row('question-reply:answered:fixture').count(), 0);
     const visibleOrder = () => page.locator('[data-pending-queue-message]')
       .evaluateAll((rows) => rows.map((item) => item.getAttribute('data-pending-queue-message')));
