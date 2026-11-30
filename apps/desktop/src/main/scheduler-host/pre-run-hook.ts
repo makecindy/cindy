@@ -30,10 +30,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 /** Platform port: Desktop uses utilityProcess; Node Host uses its own Node executable. */
-let spawnNodeScript = (script: string, cwd: string): ReturnType<typeof spawn> => {
+let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> => {
   if (process.versions.electron) throw new Error('Node script hook runtime is not configured');
   return spawn(process.execPath, [script], { cwd, stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true, detached: process.platform !== 'win32' });
+    env, windowsHide: true, detached: process.platform !== 'win32' });
 };
 export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript): void {
   spawnNodeScript = spawner;
@@ -78,6 +78,8 @@ export interface PreRunHookInput {
    * 不能让 hook(未配置 timeoutMs 时不限时)拖住它或在任务已删后继续烧 CPU。
    */
   signal?: AbortSignal;
+  /** Node Host supplies a scrubbed environment. Desktop retains its existing environment. */
+  env?: NodeJS.ProcessEnv;
   stdinPayload: PreRunHookStdinPayload;
 }
 
@@ -407,12 +409,12 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     input.signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      child = nodeScript ? spawnNodeScript(path.resolve(input.cwd || os.homedir(), nodeScript[1]), input.cwd || os.homedir()) : spawn(resolved.command, {
+      child = nodeScript ? spawnNodeScript(path.resolve(input.cwd || os.homedir(), nodeScript[1]), input.cwd || os.homedir(), input.env) : spawn(resolved.command, {
         shell: true,
         cwd: input.cwd?.trim() ? input.cwd : os.homedir(),
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, ...resolved.extraEnv },
+        env: { ...(input.env ?? process.env), ...resolved.extraEnv },
         // POSIX:自成进程组,超时/abort 时 kill(-pid) 才能连 shell 的子进程一起杀
         // (见 proc-util killProcessTree);Windows 忽略此参数,树杀走 taskkill /T。
         detached: process.platform !== 'win32',

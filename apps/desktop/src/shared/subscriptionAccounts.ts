@@ -4,6 +4,13 @@ import type { ClaudeSubscriptionUsageSnapshot } from './claudeSubscriptionUsage.
 import type { OpenAiGroupAccount } from './openAiAccountGroup.js';
 
 export const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
+/** Fixed reasons carried by SUBSCRIPTION_ACCOUNT_FAILED for local plugin sign-ins. */
+export const pluginLoginErrorKeys = new Map([
+  ['timeout', 'subscriptionAccounts.pluginLoginTimeout'],
+  ['login_in_progress', 'subscriptionAccounts.pluginLoginBusy'],
+  ['login_unsupported', 'subscriptionAccounts.pluginLoginUnsupported'],
+  ['login_invalid_secret', 'subscriptionAccounts.pluginLoginInvalidSecret'],
+]);
 export const SUBSCRIPTION_ACCOUNTS_CHANGED = 'subscription-accounts:changed';
 /** Appended to legacy remote quota queries when the caller needs the CLI default account itself. */
 export const DEFAULT_ACCOUNT_USAGE_SCOPE = 'default-subscription-account';
@@ -185,6 +192,11 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
     | 'verification-required';
   /** https page that finishes `verification-required`; opened only by an explicit click. */
   verificationUrl?: string;
+  /**
+   * 2026-11-29, plugin engines: with `account-mismatch`, the account the CLI is signed in as now;
+   * `identity` then stays the account this row stands for. Older hosts omit it.
+   */
+  signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
 }

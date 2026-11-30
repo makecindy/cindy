@@ -31,12 +31,11 @@ import {
   type ModelGroupSessionTarget,
   type PendingModelGroupTarget,
 } from './sessionBindings.js';
-import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from './store.js';
+import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from './store.js';
 
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
-  restrictDeviceLinkModelSources?: boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
@@ -93,8 +92,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
       if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
-      const keep = (['sourceRoutes', 'hiddenAuto', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions'] as const)
-        .filter((key) => !Object.hasOwn(raw, key));
+      const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(raw, key));
       return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep);
     },
 
@@ -114,18 +112,21 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const sshHostId = typeof value.sshHostId === 'string' && value.sshHostId.trim() && value.sshHostId.trim().length <= 256
         ? value.sshHostId.trim()
         : undefined;
+      // 在 await 之前读：调用来源只在同步段里可靠。
       const remote = ports.isDeviceLink();
       const request: ModelGroupResolveRequest = {
         selection,
         dryRun: value.dryRun === true,
         ...(value.cachedQuota === true ? { cachedQuota: true } : {}),
+        ...(value.passiveQuota === true ? { passiveQuota: true } : {}),
         ...(context ? { context: {
           ...(context.hasImages === true ? { hasImages: true } : {}),
           ...(typeof context.effort === 'string' && /^[a-z]{1,32}$/.test(context.effort) ? { effort: context.effort } : {}),
           ...(context.fastMode === true || context.fastMode === 'ultrafast' ? { fastMode: context.fastMode } : {}),
+          ...(context.taskEffort === true ? { taskEffort: true } : {}),
         } } : {}),
         ...(rawLocation ? { location: { agentDeviceId: locationId } } : {}),
-        ...(value.remoteInvocableOnly === true || (remote && ports.restrictDeviceLinkModelSources) ? { remoteInvocableOnly: true } : {}),
+        ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
         ...(sshHostId ? { sshHostId } : {}),
       };
       const result = await ports.runtime().resolver.resolve(request);
@@ -167,7 +168,8 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         throwIpcError('INVALID_PARAMS', 'model group selection and route are required');
       }
       const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
-      if (bindModelGroupSession(sessionId, selection, pickedKey)) {
+      // taskEffort：新建时底栏调过推理强度(只改这一个任务)；没带时沿用原有标记(见 bindModelGroupSession)。
+      if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, value.taskEffort === true ? { taskEffort: true } : {})) {
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
       }
       if (!agentDeviceId && ports.pinLocalSource) {
@@ -201,7 +203,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     async switchOffer(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value));
+      // providerGroupExhausted：新版控制端附带的只读事实(append-only，旧主机忽略)，只会让提议更保守。
+      return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value), undefined,
+        value.providerGroupExhausted === true ? { providerGroupExhausted: true } : undefined);
     },
 
     async routeNote(raw: unknown, assertLocal?: () => void) {

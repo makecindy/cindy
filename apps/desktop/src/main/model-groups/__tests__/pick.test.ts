@@ -26,6 +26,7 @@ import {
   modelGroupResolveResultForRemote,
   modelGroupResolveResultFromRemote,
   modelGroupsConfigForRemote,
+  modelGroupUniformEffort,
   normalizeModelGroupsConfig,
   sanitizeModelGroupSelection,
   type ModelGroupRoute,
@@ -415,6 +416,59 @@ describe('createModelGroupResolver', () => {
     const result = await make(groups, at(hour)).resolve({ selection: { type: 'route', id: 'r1' } });
     expect(result.outcome).toBe('routed');
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
+  });
+
+  // 2026-11-29 用户裁决：每个来源可单独配推理强度，新任务还能只给这个任务调。生效顺序 任务 → 来源 → 路由，
+  // 取选中模型支持的第一档。最小失败输入：来源配了 low、路由是 high，旧代码只看路由给 high。tier: unit。
+  /** 20 点不走时段例外，选中 a 的 claude(只支持 low / high)。 */
+  it.each([
+    ['the source effort over the route', 'high', 'low', undefined, 'low'],
+    ['the route when the source effort is unsupported', 'high', 'xhigh', undefined, 'high'],
+    ['the task effort over source and route', 'low', 'low', { effort: 'high', taskEffort: true }, 'high'],
+    ['the source when the task effort is unsupported', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'low'],
+    ['no task effort without the task flag', undefined, undefined, { effort: 'high' }, undefined],
+  ] as const)('prefers %s', async (_name, routeEffort, sourceEffort, context, expected) => {
+    const groups = hoursConfig(toR2(9, 18));
+    const own = groups.routes[0]!;
+    groups.routes[0] = {
+      ...own,
+      ...(routeEffort ? { effort: routeEffort } : {}),
+      candidates: own.candidates.map((candidate, i) => (i === 0 && sourceEffort ? { ...candidate, effort: sourceEffort } : candidate)),
+    };
+    const result = await make(groups, at(20)).resolve({
+      selection: { type: 'route', id: 'r1' },
+      ...(context ? { context: { ...context } } : {}),
+    });
+    expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
+    expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
+  });
+
+  // 按钮与说明只在所有开着的来源想用同一档时写一档；来源之间不同时不写，免得写「高」却按「低」跑。
+  it.each([
+    ['route only', 'high', [undefined, undefined], 'high'],
+    ['a source differs', 'high', ['low', undefined], null],
+    ['every source agrees', undefined, ['low', 'low'], 'low'],
+    ['the differing source is off', 'high', ['low!', undefined], 'high'],
+  ] as const)('writes one effort for a route when %s', (_name, routeEffort, sources, expected) => {
+    expect(modelGroupUniformEffort({
+      ...(routeEffort ? { effort: routeEffort } : {}),
+      candidates: sources.map((effort, i) => ({
+        agentKind: 'codex' as const, providerId: `p${i}`, model: 'gpt',
+        ...(effort ? { effort: effort.replace('!', '') } : {}),
+        ...(effort?.endsWith('!') ? { off: true } : {}),
+      })),
+    })).toBe(expected);
+  });
+
+  // 保存、读盘、远程读取都过 normalizeModelGroupsConfig：旧白名单会把来源的推理强度悄悄丢掉。
+  it('keeps a source effort through normalisation', () => {
+    const saved = normalizeModelGroupsConfig({
+      routes: [{ ...route('order'), candidates: [
+        { agentKind: 'cc', providerId: 'a', model: 'claude', effort: 'low' },
+        { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: '' },
+      ] }],
+    });
+    expect(saved.routes[0]!.candidates.map((candidate) => candidate.effort)).toEqual(['low', undefined]);
   });
 
   it('reads a config and a selection saved before modes were merged into routes', async () => {
@@ -809,16 +863,22 @@ it('asks for the quota readings on hand only when the request is for display', a
     id: 'a', name: 'a', source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
     models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
   } as unknown as ProviderView;
-  const quotaWindows = vi.fn(async (_options?: { cached?: boolean }) => new Map<string, ModelGroupTraceQuota[]>());
+  const quotaWindows = vi.fn(async (options?: { cached?: boolean; passive?: boolean }) => {
+    void options;
+    return new Map<string, ModelGroupTraceQuota[]>();
+  });
   const resolver = createModelGroupResolver({
     config: () => groups, views: async () => [view], agents: () => ['codex'],
     harnessInstalled: async () => true, quotaWindows, scope: () => 'owner', now: () => NOW,
   });
   const selection = { type: 'route', id: 'r1' } as const;
   await resolver.resolve({ selection, dryRun: true, cachedQuota: true });
+  await resolver.resolve({ selection, dryRun: true, cachedQuota: true, passiveQuota: true });
   await resolver.resolve({ selection, dryRun: true });
   await resolver.resolve({ selection });
-  expect(quotaWindows.mock.calls.map(([options]) => options?.cached === true)).toEqual([true, false, false]);
+  expect(quotaWindows.mock.calls.map(([options]) => [options?.cached === true, options?.passive === true])).toEqual([
+    [true, false], [true, true], [false, false], [false, false],
+  ]);
 });
 
 it('resolves SSH native Codex candidates from the SSH host catalog without local openai login or local codex install', async () => {

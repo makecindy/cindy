@@ -210,11 +210,14 @@ export const CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1 = 'plugin-engi
 
 /**
  * 后台链路(link-open / link-accept 双向声明)。控制端在本机没有订阅对端任何 topic 时建链
- * 即声明:被控端不装 legacy `'*'` 兼容订阅 —— 不亮被控横幅、不转发推送、不挡无人值守更新
- * 重启 —— 直到控制端显式 subscribe。被控端在 link-accept 声明支持;旧被控端忽略该能力,
+ * 即声明:被控端不装 legacy `'*'` 兼容订阅、不会亮被控横幅或挡无人值守更新重启。
+ * 目录失效可在没有 topic 的情况下沿已接纳的链路送达。被控端在 link-accept 声明支持;旧被控端忽略该能力,
  * 照旧装 legacy `'*'`,只读类后台请求须先确认对端支持(见 desktop remoteBackgroundInvoke)。
  */
 export const DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1 = 'background-link-v1';
+
+/** Controller can consume the typed provider-group directory invalidation. */
+export const CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1 = 'orca-catalog-invalidations-v1';
 
 export interface LinkAcceptPayload {
   appVersion: string;
@@ -306,5 +309,7 @@ export interface DeviceView {
   online: boolean;
   busy: boolean;
   remoteControlEnabled: boolean;
+  /** Optional remote desktop switch; absent on older clients/servers. */
+  remoteDesktopEnabled?: boolean;
   isSelf: boolean;
 }

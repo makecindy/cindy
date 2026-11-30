@@ -1,5 +1,9 @@
 export type QueuedAttachmentCleanup = () => void | Promise<void>;
 
+export type QueuedAttachmentReceipt =
+  { kind: 'cache'; url: string }
+  | { kind: 'media'; url: string; refId: string };
+
 export type QueuedAttachmentOwnershipOptions = {
   /**
    * Cleanup for the controller-owned source (for example a remote OSS key).
@@ -14,10 +18,10 @@ export type QueuedAttachmentOwnershipOptions = {
    * given, these replace `cleanup`, so a queue edit can keep the attachments
    * the replacement still carries and release only the ones it dropped.
    */
-  parts?: ReadonlyArray<{ refs: readonly string[]; cleanup: QueuedAttachmentCleanup }>;
+  parts?: ReadonlyArray<{ refs: readonly string[]; cleanup: QueuedAttachmentCleanup; receipt?: QueuedAttachmentReceipt }>;
 };
 
-type OwnedAttachment = { refs: ReadonlySet<string>; cleanup: QueuedAttachmentCleanup };
+type OwnedAttachment = { refs: ReadonlySet<string>; cleanup: QueuedAttachmentCleanup; receipt?: QueuedAttachmentReceipt };
 
 type QueuedAttachmentOwnership = {
   parts: OwnedAttachment[];
@@ -69,7 +73,7 @@ export class QueuedAttachmentOwnershipRegistry {
     options?: QueuedAttachmentOwnershipOptions,
   ): string | null {
     const parts: OwnedAttachment[] = options?.parts?.length
-      ? options.parts.map((part) => ({ refs: new Set(part.refs), cleanup: part.cleanup }))
+      ? options.parts.map((part) => ({ ...part, refs: new Set(part.refs) }))
       : cleanup
         ? [{ refs: new Set(), cleanup }]
         : [];
@@ -183,6 +187,12 @@ export class QueuedAttachmentOwnershipRegistry {
 
   getCurrentOwnerId(sessionId: string, clientId: string): string | null {
     return this.ownership.get(sessionId)?.get(clientId)?.currentOwnerId ?? null;
+  }
+
+  getCurrentReceipts(sessionId: string, clientId: string): QueuedAttachmentReceipt[] {
+    const client = this.ownership.get(sessionId)?.get(clientId);
+    const owner = client?.currentOwnerId ? client.owners.get(client.currentOwnerId) : undefined;
+    return owner?.parts.flatMap(part => part.receipt ? [part.receipt] : []) ?? [];
   }
 
   markPersistenceStarted(sessionId: string, clientId: string): void {

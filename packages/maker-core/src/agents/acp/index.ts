@@ -31,6 +31,12 @@ export {
   type AcpTransportClosed,
 } from './line-transport.js';
 export { AcpConnectionClosedError, AcpRequestTimeoutError, AcpRpcError } from './connection.js';
+export {
+  normalizeAcpToolCallForAutoReview,
+  resolveAcpMcpApprovalTarget,
+  type NormalizeAcpToolCallContext,
+  type ResolvedAcpMcpApprovalTarget,
+} from './auto-review.js';
 export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from './capabilities.js';
 export {
   AcpAccountError,
@@ -41,6 +47,9 @@ export {
   AcpSession,
   openAcpSession,
   type AcpClientInfo,
+  type AcpContextWatermarkState,
+  type AcpContextWatermarkStore,
+  type AcpDurableBriefingRefreshResult,
   type AcpResumeOutcome,
   type AcpReportedModelDetails,
   type OpenAcpSessionOptions,
@@ -61,6 +70,7 @@ export {
   defusePluginEngineHandoffPrefix,
   defusePluginEngineSlashMentions,
   defusePluginEngineWireEnvelope,
+  formatPluginEngineCompactionBriefing,
   formatPluginEngineDirectoryGrants,
   formatPluginEngineDirectoryGrantsUpdate,
   formatPluginEngineSkillList,

@@ -22,6 +22,8 @@ import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import { queueOfflineInboxSnooze } from '@/features/device-link/offlineInboxIntentsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
+import { markInboxDisposition, settleInboxDisposition } from './inboxClearCelebration';
+import { sessionRowKey } from './sessionRowKey';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -40,6 +42,10 @@ export function useSessionSnooze(session: Session) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
+    // Snoozing is the user's own way of clearing Pending; taking a task back (null) is not.
+    const key = sessionRowKey(session);
+    const attempt = until !== null ? markInboxDisposition(key) : null;
+    let succeeded = false;
     try {
       const remoteDeviceId = session.deviceLinkDeviceId;
       if (
@@ -52,13 +58,19 @@ export function useSessionSnooze(session: Session) {
             .getDeviceSessions(remoteDeviceId)
             .find((row) => row.id === session.id) ?? session;
         await queueOfflineInboxSnooze(remoteDeviceId, session.id, rawHostSession, until);
+        succeeded = true;
         return;
       }
-      const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until });
+      const target: sessionService.SessionStatusWriteTarget = remoteDeviceId
+        ? { kind: 'device-link', deviceId: remoteDeviceId }
+        : { kind: 'local' };
+      const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
+      succeeded = true;
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
+      if (attempt) settleInboxDisposition(key, attempt, succeeded);
       pending.current = false;
       setSaving(false);
     }

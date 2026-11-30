@@ -51,6 +51,7 @@ import {
 } from './orcaWorkerCreationService.js';
 import {
   createOrcaRemoteWorkerRuntime,
+  type OrcaRemoteWorkerRuntimeDeps,
   type OrcaRemoteWorkerRuntime,
   type RemoteWorkerTurnEnd,
 } from './orcaRemoteWorkerRuntime.js';
@@ -69,16 +70,24 @@ const REMOTE_DIR_ERRORS = new Set([
 
 export interface OrcaRemoteWorkersDeps {
   getOwnerToken?(): unknown;
+  /** Restore and poll as the current owner, outside the request that started the work. */
+  runInBackground?<T>(run: () => T): T;
   remoteInvoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
-  listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
+  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean }>;
   /** 事件回调需要的团队服务；创建顺序上晚于本模块，按需取。 */
   getTeamService(): OrcaTeamService | null;
+  notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
   readLeadTitle(leadSessionId: string): Promise<string>;
   log: {
     info(message: string, fields?: Record<string, unknown>): void;
     warn(message: string, fields?: Record<string, unknown>): void;
   };
+}
+
+export interface OrcaExecutionDirectory {
+  devices: OrcaExecutionDeviceView[];
+  authoritative: boolean;
 }
 
 /** 把隧道结果统一成「成功返回值 / 抛出带 `[CODE]` 的错误」，保留 inFlight 标记。 */
@@ -130,6 +139,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
   const openLocks = new Map<string, Promise<unknown>>();
   let releaseRetryTimer: ReturnType<typeof setInterval> | null = null;
   let startInFlight: { owner: unknown; promise: Promise<void> } | null = null;
+  const runInBackground = <T>(run: () => T): T => deps.runInBackground ? deps.runInBackground(run) : run();
   const ownerToken = () => (deps.getOwnerToken ? deps.getOwnerToken() : deps);
   let activeOwner: unknown = ownerToken();
   const ownerCurrent = () => activeOwner === ownerToken();
@@ -174,6 +184,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     deviceName: nameOf,
     saveReport: saveWorkerRemoteReport,
     isOwnerCurrent: ownerCurrent,
+    notifyBlockedInput: deps.notifyBlockedInput,
     onTurnStarted: async (proxySessionId) => {
       await deps.getTeamService()?.handleWorkerTurnStarted(proxySessionId);
     },
@@ -201,7 +212,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     onWorkerStateChanged: deps.broadcastOrcaWorkerChanged,
     now: Date.now,
     setTimeout: (fn, ms) => {
-      const handle = setTimeout(fn, ms);
+      const handle = runInBackground(() => setTimeout(fn, ms));
       handle.unref?.();
       return handle;
     },
@@ -209,10 +220,14 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     log: deps.log,
   });
 
+  async function refreshDirectory() {
+    const directory = await deps.listDevices();
+    for (const device of directory.devices) if (device.name) deviceNames.set(device.deviceId, device.name);
+    return directory;
+  }
+
   async function refreshDeviceNames(): Promise<DeviceLinkDeviceView[]> {
-    const { devices } = await deps.listDevices();
-    for (const device of devices) if (device.name) deviceNames.set(device.deviceId, device.name);
-    return devices;
+    return (await refreshDirectory()).devices;
   }
 
   async function probeSupported(deviceId: string): Promise<OrcaRemoteWorkerCaps | false | null> {
@@ -231,6 +246,25 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     } catch (err) {
       return codeOf(err) === 'CHANNEL_NOT_ALLOWED' ? false : null;
     }
+  }
+
+  async function listExecutionDirectory(): Promise<OrcaExecutionDirectory> {
+    const directory = await refreshDirectory();
+    const candidates = directory.devices.filter(isExecutionDeviceCandidate);
+    const supported = await Promise.all(candidates.map(device => probeSupported(device.deviceId)));
+    const devices = candidates.flatMap((device, index) => {
+      const caps = supported[index];
+      if (caps === null) return [];
+      return [{
+        deviceId: device.deviceId,
+        name: device.name,
+        platform: device.platform,
+        supported: caps !== false,
+        ...(caps && caps.agentDevice === true ? { supportsAgentDevice: true } : {}),
+        ...(caps && caps.modelGroup === true ? { supportsModelGroup: true } : {}),
+      }];
+    }).sort((a, b) => Number(b.supported) - Number(a.supported) || a.name.localeCompare(b.name));
+    return { devices, authoritative: directory.stale !== true && directory.partial !== true };
   }
 
   function releaseAndMark(row: {
@@ -361,26 +395,18 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     },
 
     deviceName: nameOf,
+    workerStatusProjection(proxySessionId: string, deviceId: string) {
+      const workingDir = runtime.workingDir(proxySessionId);
+      return {
+        deviceName: nameOf(deviceId),
+        reachable: runtime.isReachable(proxySessionId),
+        ...(workingDir ? { workingDir } : {}),
+      };
+    },
 
+    listExecutionDirectory,
     async listExecutionDevices(): Promise<OrcaExecutionDeviceView[]> {
-      const devices = (await refreshDeviceNames()).filter(isExecutionDeviceCandidate);
-      const supported = await Promise.all(devices.map((device) => probeSupported(device.deviceId)));
-      return devices
-        .flatMap((device, index) =>
-          supported[index] === null
-            ? []
-            : [
-                {
-                  deviceId: device.deviceId,
-                  name: device.name,
-                  platform: device.platform,
-                  supported: supported[index] !== false,
-                  ...((supported[index] as OrcaRemoteWorkerCaps)?.agentDevice === true ? { supportsAgentDevice: true } : {}),
-                  ...((supported[index] as OrcaRemoteWorkerCaps)?.modelGroup === true ? { supportsModelGroup: true } : {}),
-                },
-              ],
-        )
-        .sort((a, b) => Number(b.supported) - Number(a.supported) || a.name.localeCompare(b.name));
+      return (await listExecutionDirectory()).devices;
     },
     async readModels(deviceId: string, request: OrcaRemoteWorkerModelsRequest): Promise<OrcaRemoteWorkerModelsResult> {
       const owner = ownerToken();
@@ -401,6 +427,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     },
     async openRemoteWorker(
       input: Parameters<NonNullable<OrcaWorkerCreationDeps['openRemoteWorker']>>[0],
+      beforeOpen?: () => void,
     ): Promise<OrcaRemoteWorkerOpenResult> {
       const owner = ownerToken();
       assertOwner(owner);
@@ -431,7 +458,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           message: `${name} 当前不可达，Worker 没有创建。`,
         };
       }
-      if (input.agentDeviceId !== undefined && supported.agentDevice !== true) {
+      const nonLocalAgent = input.agentDeviceId && input.agentDeviceId !== input.deviceId && input.agentDeviceId !== 'local';
+      if (nonLocalAgent && supported.agentDevice !== true) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: `${name} 需要更新后才能为跨设备 Worker 选择 Agent 所在电脑。` };
       }
@@ -445,6 +473,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       const remoteSessionId = createId();
       let opened: DeviceOpenResult | undefined;
       let uncertainOpen = false;
+      beforeOpen?.();
       await saveRemoteWorkerOpen(input.deviceId, remoteSessionId);
       assertOwner(owner);
       opening.add(remoteSessionId);
@@ -456,7 +485,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             ...(input.model ? { model: input.model } : {}),
             ...(input.modelGroup ? { modelGroup: input.modelGroup } : {}),
             ...(input.providerId ? { providerId: input.providerId } : {}),
-            ...(input.agentDeviceId !== undefined ? { agentDeviceId: input.agentDeviceId } : {}),
+            ...(input.agentDeviceId !== undefined && supported.agentDevice === true
+              ? { agentDeviceId: nonLocalAgent ? input.agentDeviceId : null } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
             ...(input.fast !== undefined ? { fastMode: input.fast } : {}),
             permissionMode: input.permissionMode,
@@ -477,6 +507,10 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             openArgs,
           )) as DeviceOpenResult;
         } catch (err) {
+          if (codeOf(err) === 'DELIVERY_UNKNOWN') {
+            uncertainOpen = true;
+            throw err;
+          }
           if (codeOf(err) !== 'INVOKE_TIMEOUT' && (err as { inFlight?: boolean }).inFlight !== true)
             throw err;
           uncertainOpen = true;
@@ -535,16 +569,20 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           return agentFailure;
         }
         deps.log.warn('orca remote worker: open failed', { deviceId: input.deviceId, code });
+        if (uncertainOpen) {
+          return {
+            ok: false,
+            errorCode: code === 'DELIVERY_UNKNOWN' ? code : 'INTERNAL',
+            message: `无法确认 ${name} 上的创建结果，尚未派活。连接恢复后会核对并解除未关联任务的协同标记。`,
+          };
+        }
         return {
           ok: false,
           errorCode:
-            !uncertainOpen &&
             (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'LINK_NOT_OPEN')
               ? 'REMOTE_AGENT_DEVICE_UNREACHABLE'
               : 'INTERNAL',
-          message: uncertainOpen
-            ? `无法确认 ${name} 上的创建结果，尚未派活。连接恢复后会核对并解除未关联任务的协同标记。`
-            : `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,
+          message: `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,
         };
       } finally {
         if (!opened) opening.delete(remoteSessionId);
@@ -661,7 +699,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const owner = ownerToken();
     if (startInFlight && startInFlight.owner === owner) return startInFlight.promise;
     if (releaseRetryTimer && owner === activeOwner) return;
-    const promise = restore(owner);
+    const promise = runInBackground(() => restore(owner));
     startInFlight = { owner, promise };
     try {
       await promise;

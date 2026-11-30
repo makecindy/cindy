@@ -12,7 +12,7 @@
  *   拓扑图经中转的线上写对方那一段的走法，本机那一段写在本机到中转的线上）。控制流一准备好就说一次，之后每轮重验时
  *   发现变了再说；旧节点不认识这个字段，照旧忽略，这一端也就一直不知道对方那段怎么走。
  */
-import type { PathPreference, PeerPathMetrics, RelayRoute } from './types.js';
+import type { PathPreference, PeerPathMetrics, PeerRelayVia, RelayRoute } from './types.js';
 
 /** 备用路径（直连时测中转，或优先中转时测直连）的首次与定期测速间隔。 */
 export const STANDBY_INITIAL_MEASURE_MS = 2_000;
@@ -100,8 +100,8 @@ export interface PathRoutePort<R> {
   localRelayVia?(): RelayRoute['via'] | null;
 }
 
-function isRelayVia(value: unknown): value is RelayRoute['via'] {
-  return value === 'udp' || value === 'websocket';
+function isPeerRelayVia(value: unknown): value is PeerRelayVia {
+  return value === 'udp' || value === 'websocket' || value === 'webrtc';
 }
 
 export class PathRouter<R> {
@@ -121,7 +121,7 @@ export class PathRouter<R> {
   private lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
   /** What this side last told the peer about its relay leg, and what the peer last told this side about its own. */
   private announcedRelayVia: RelayRoute['via'] | null = null;
-  private peerRelayVia: RelayRoute['via'] | null = null;
+  private peerRelayVia: PeerRelayVia | null = null;
   private reprobe: ReturnType<typeof setInterval> | null = null;
   private standbyMeasure: ReturnType<typeof setInterval> | null = null;
   private initialStandbyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -176,7 +176,7 @@ export class PathRouter<R> {
 
   /** A control-stream message: how the peer's datagrams reach the relay now (`relayVia`); other fields are not this. */
   onPeerRelayVia(message: { relayVia?: unknown }): void {
-    if (isRelayVia(message.relayVia)) this.peerRelayVia = message.relayVia;
+    if (isPeerRelayVia(message.relayVia)) this.peerRelayVia = message.relayVia;
   }
 
   /**
@@ -200,6 +200,11 @@ export class PathRouter<R> {
     if (this.localPreference !== 'auto') return this.localPreference === 'relay';
     if (this.peerPreference !== 'auto') return this.peerPreference === 'relay';
     return this.autoPreferRelay || this.peerAutoPreferRelay;
+  }
+
+  effectivePreferDirect(): boolean {
+    if (this.localPreference !== 'auto') return this.localPreference === 'direct';
+    return this.peerPreference === 'direct';
   }
 
   private freshRtt(value: number | null, at: number, now: number): number | null {

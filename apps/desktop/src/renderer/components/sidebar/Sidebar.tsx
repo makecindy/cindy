@@ -263,7 +263,7 @@ export function Sidebar({
           会话搜索状态,经 context 共享。外壳本身仍不感知搜索细节,只负责放置 Provider。 */}
         {shouldMountFeatureContent && (
           <PluginNavigationDirectorySource.Provider value={pluginDirectorySource}>
-            <ConversationSearchProvider>
+            <ConversationSearchProvider isRail={isRail} isHidden={isCollapsed && !isPeek}>
               {/* 顶部常驻动作/导航列表(新建 / 自动任务 / Skill / 搜索)。
                 取代原 HorizontalTabbar:同级等权列表行,无单独项目 Tab。
                 rail（收窄）态放不下,隐藏——rail 自身承担入口;展开后回归。

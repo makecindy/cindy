@@ -334,6 +334,8 @@ export function ProviderShareManagePage({
 
   const ready = state?.ready === true;
   const canCreateLink = gate === 'on' && ready && !loadFailed;
+  const remoteInvocationEnabled = gate === 'on'
+    || (gate !== 'remote-off' && (deviceId ? remoteCatalog.providers : providers).some((provider) => provider.remoteInvocationEnabled === true));
   const providerForApproval = isPluginEngine
     ? undefined
     : (deviceId ? remoteCatalog.providers : providers).find((provider) => provider.id === providerId);
@@ -564,7 +566,11 @@ export function ProviderShareManagePage({
 
       <ProviderShareVisibilitySection key={`${deviceId ?? 'local'}:${providerId}`} providerId={providerId} deviceId={deviceId} />
 
-      <RemoteAgentLimitsSection key={deviceId ?? 'local'} deviceId={deviceId} />
+      <RemoteAgentLimitsSection
+        key={deviceId ?? 'local'}
+        deviceId={deviceId}
+        remoteInvocationEnabled={remoteInvocationEnabled}
+      />
 
       <ProviderUsageSection
         providerId={providerId}

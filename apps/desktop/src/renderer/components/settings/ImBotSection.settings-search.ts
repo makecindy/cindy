@@ -17,6 +17,7 @@ export const imBotSettings = defineSettings({
       'settings.imBot.replyTarget.label',
       'settings.imBot.replyTarget.companionHint',
       'settings.imBot.replyTarget.cindyHint',
+      'settings.imBot.replyTarget.cindyDescription',
       'settings.imBot.replyTarget.companionSettingsHint',
       'settings.imBot.rows.projectFullAccessTitle',
       'settings.imBot.rows.projectFullAccessDescription',
@@ -150,6 +151,11 @@ export const imBotSettings = defineSettings({
     targetId: 'personal-im-feishu',
     titleKey: 'settings.feishuBot.title',
     sectionKey: 'settings.imBot.groups.personal',
+    keywordKeys: [
+      'settings.feishuBot.serviceLabel',
+      'settings.feishuBot.qr.description',
+      'settings.feishuBot.qr.cardActionHint',
+    ],
     aliases: ['Feishu', '飞书', '飞书机器人'],
   },
   lark: {

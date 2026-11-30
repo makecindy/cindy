@@ -238,7 +238,9 @@ export function summarizeRun(
         : presentationText(localizer, 'session.failedScheduleNotice.actionExpired', '这次操作的任务授权已失效。请查看自动化最近一次运行的结果。')
       : run.status === 'failed' && isOneTimeModelRebuildFailure(error)
         ? presentationText(localizer, 'session.failedScheduleNotice.modelRebuildRetry', '指令未发送。请在电脑端打开自动化，选择「立即运行」重试。')
-        : error || previewText(result) || null,
+        : run.status === 'failed' && isScheduleModelOverloaded(error)
+          ? presentationText(localizer, 'session.failedScheduleNotice.modelOverloaded', '所选模型服务暂时满载，自动运行未能完成。')
+          : error || previewText(result) || null,
     markReadLabel: canMarkRead
       ? presentationText(localizer, 'devices.automations.presentation.run.markRead', '已读')
       : null,
@@ -709,6 +711,19 @@ export function isScheduleActionExpired(message?: string): boolean {
   return detail === 'TASK_ACTION_AUTHORIZATION_EXPIRED';
 }
 
+/** Only classify host/provider overload details, not bare numeric tokens or pre-run hook output. */
+export function isScheduleModelOverloaded(message?: string): boolean {
+  const detail = message?.replace(/^scheduled task auto-resume failed: /, '').trim();
+  if (!detail || /^pre-run hook\b/i.test(detail)) return false;
+  return (
+    /\bat capacity\b/i.test(detail) ||
+    /\bcurrently overloaded\b/i.test(detail) ||
+    /\boverloaded_error\b/i.test(detail) ||
+    // Collapse whitespace once so the status pattern never backtracks over whitespace runs.
+    /\b(?:HTTP|API Error:?|status(?: ?code)? ?[:=]?) ?529\b/i.test(detail.replace(/\s+/g, ' '))
+  );
+}
+
 /** The run may be gone by the time a diagnosis task is opened. */
 export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
   const date = new Date(run.firedAt);
@@ -739,6 +754,9 @@ export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): strin
   if ((!run.failureKind || run.failureKind === 'execution') && isScheduleActionExpired(run.errorMsg)) {
     return run.nextFireAt && run.nextFireAt > Date.now() ? 'actionScheduled' : 'actionExpired';
   }
+  if ((!run.failureKind || run.failureKind === 'execution') && isScheduleModelOverloaded(run.errorMsg)) {
+    return 'modelOverloaded';
+  }
   return run.failureKind === 'rate-limit' ? 'rateLimited'
     : run.failureKind === 'precheck' ? 'precheck' : 'text';
 }
@@ -749,6 +767,15 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
     return /rate limit/i.test(run.preRunHookResult.stderr ?? '') ? 'rate-limit' : 'precheck';
   }
   return run.errorMsg?.startsWith('pre-run hook') ? 'precheck' : 'execution';
+}
+
+function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
+  if (classifyScheduleFailure(run) !== 'execution') return true;
+  // An unbound script run can already be executing. Agent runs start with
+  // unavailable cost attribution; scripts start with zero before dispatch.
+  return run.status === 'interrupted' && run.errorMsg === 'app restarted'
+    && !run.sessionId?.trim() && !run.preRunHookResult
+    && run.costAttribution === 'unavailable';
 }
 
 /** Full-history callers and lightweight host projections use the same recovery rule. */
@@ -769,7 +796,7 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
     const success = successes.get(run.scheduleId);
-    const check = classifyScheduleFailure(run) !== 'execution' ? checks.get(run.scheduleId) : undefined;
+    const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
     return ![success, check].some((recovered) => recovered
       && compareFailedScheduleRuns(recovered, { runId: run.id, firedAt: toMillis(run.firedAt) }) > 0);
   }).map((run) => run.id));
