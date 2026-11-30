@@ -8818,8 +8818,9 @@ export class AgentInputCoordinator {
     message?: string,
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
-    return this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) === true
-      && this.getProviderGroupSwitchCandidate(sessionId, item, message, signals) === 'usage-limit';
+    if (this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) !== true) return false;
+    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals);
+    return cause === 'usage-limit' || cause === 'overload';
   }
 
   /** 只查询可由组接管的输入；判定不可用时保留通用重试与错误呈现。 */

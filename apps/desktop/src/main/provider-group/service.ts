@@ -258,6 +258,10 @@ export interface ProviderGroupServiceDeps {
    * 不提供 = 不在同一台电脑上换账号(subscription-account-pools.md「账号间自动换号」)。
    */
   readAccountSwitch?(sessionId: string): Promise<string | null>;
+  /** Commit a reserved interrupted-turn budget slot after this service actually takes over. */
+  commitExternalAutomaticRecovery?(sessionId: string): void;
+  /** Return an unused slot before handing the failure to another recovery owner. */
+  releaseExternalAutomaticRecovery?(sessionId: string): void;
   isLocalAccountPoolTurn?(sessionId: string): boolean;
   isLocalSubscriptionMultiAccountTurn?(sessionId: string): boolean;
   /** 不换电脑时交回原有处理(额度重置后自动继续等)。 */
@@ -2256,7 +2260,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       } catch (error) {
         deps.log.warn('provider group: automatic switch failed', { sessionId, error: errorText(error) });
       }
-      if (handled) return;
+      if (handled) {
+        deps.commitExternalAutomaticRecovery?.(sessionId);
+        return;
+      }
+      deps.releaseExternalAutomaticRecovery?.(sessionId);
       if (hooks?.notHandled?.()) return;
       hooks?.beforeFallback?.();
       if (hooks?.fallback) hooks.fallback(token);

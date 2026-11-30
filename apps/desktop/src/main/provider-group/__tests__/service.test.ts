@@ -2401,6 +2401,7 @@ describe('local multi-account pool overload failover', () => {
     async poolKind => {
       const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6' } });
       const readAccountSwitch = vi.fn(async () => 'local#openai:sub-1');
+      const commitExternalAutomaticRecovery = vi.fn();
       const notHandled = vi.fn(() => true);
       const fallback = vi.fn();
       const service = createProviderGroupService({
@@ -2408,6 +2409,7 @@ describe('local multi-account pool overload failover', () => {
         readAccountSwitch,
         isLocalAccountPoolTurn: () => poolKind === 'mixed',
         isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
+        commitExternalAutomaticRecovery,
       });
       const signals = { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
       expect(service.mayHandleTurnError('s1', signals)).toBe(true);
@@ -2422,6 +2424,7 @@ describe('local multi-account pool overload failover', () => {
       expect(notHandled).not.toHaveBeenCalled();
       expect(fallback).not.toHaveBeenCalled();
       expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(commitExternalAutomaticRecovery).toHaveBeenCalledOnce();
     },
   );
 
@@ -2433,16 +2436,19 @@ describe('local multi-account pool overload failover', () => {
       const notHandled = vi.fn(() => true);
       const fallback = vi.fn();
       const beforeFallback = vi.fn();
+      const releaseExternalAutomaticRecovery = vi.fn();
       const service = createProviderGroupService({
         ...h.deps,
         readAccountSwitch,
         isLocalAccountPoolTurn: () => poolKind === 'mixed',
         isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
+        releaseExternalAutomaticRecovery,
       });
       const signals = { reason: 'upstream-overload', errorStatus: 529 };
       await service.onTurnError('s1', signals, 7, { notHandled, fallback, beforeFallback });
       expect(readAccountSwitch).toHaveBeenCalledWith('s1');
       expect(notHandled).toHaveBeenCalledOnce();
+      expect(releaseExternalAutomaticRecovery).toHaveBeenCalledOnce();
       expect(fallback).not.toHaveBeenCalled();
       expect(beforeFallback).not.toHaveBeenCalled();
       expect(h.deps.fallback).not.toHaveBeenCalled();

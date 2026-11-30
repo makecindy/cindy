@@ -651,7 +651,7 @@ it.each(['billing', 'partial-output', 'rate-limit', 'subscription'] as const)(
 // Unit through real Orca dispatch acceptance, Session, input coordinator,
 // allocator, group recovery and product terminal ownership. The vendor and DB
 // are fixtures; neither the subscription failure nor Key health is pre-set.
-it.each(['subscription-to-key', 'subscription-to-subscription', 'key-to-subscription',
+it.each(['subscription-to-key', 'subscription-to-key-overload', 'subscription-to-subscription', 'key-to-subscription',
   'disabled', 'no-candidate', 'candidate-disappears', 'candidate-model-mismatch', 'tool-progress', 'migrated-binding'] as const)('continues one dispatched Orca Worker within its mixed pool (%s)', async scenario => {
   const task = 'worker-pool-task';
   const model = 'gpt-6';
@@ -700,8 +700,11 @@ it.each(['subscription-to-key', 'subscription-to-subscription', 'key-to-subscrip
               queue.push({ type: 'tool_result', source: 'codex', data: { toolUseIds: ['fixture-tool'], summary: 'artifact PINEAPPLE-42' } });
               queue.push({ type: 'text', source: 'codex', data: { text: 'Tool already ran: artifact PINEAPPLE-42' } });
             }
-            queue.push({ type: 'error', source: 'codex', data: { isTerminal: true, codexErrorInfo: 'usageLimitExceeded',
-              message: keyFirst ? 'Quota exceeded. Check your plan and billing details.' : "You've hit your usage limit",
+            queue.push({ type: 'error', source: 'codex', data: { isTerminal: true,
+              codexErrorInfo: scenario === 'subscription-to-key-overload' ? 'serverOverloaded' : 'usageLimitExceeded',
+              ...(scenario === 'subscription-to-key-overload' ? { reason: 'upstream-overload', errorStatus: 529 } : {}),
+              message: scenario === 'subscription-to-key-overload' ? 'Selected model is at capacity'
+                : keyFirst ? 'Quota exceeded. Check your plan and billing details.' : "You've hit your usage limit",
             } });
             wake?.();
           });

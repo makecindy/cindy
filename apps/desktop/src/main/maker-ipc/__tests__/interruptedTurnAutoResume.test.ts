@@ -580,6 +580,14 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({ action: 'allow', attempt: 1 });
   });
 
+  it('returns a declined provider-group reservation before normal auto-resume claims it', () => {
+    const g = createGuard();
+    expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({ action: 'allow', attempt: 1 });
+    expect(g.guard.releaseExternalAutomaticRecovery(SID)).toBe(true);
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({ action: 'resume', attempt: 1 });
+    expect(g.guard.commitExternalAutomaticRecovery(SID)).toBe(false);
+  });
+
   it('grants up to MAX consecutive attempts, then stops and waits for the user', () => {
     const g = createGuard();
     for (let i = 1; i <= INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS; i++) {
