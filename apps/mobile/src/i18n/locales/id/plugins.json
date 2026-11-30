@@ -387,5 +387,7 @@
   "automationDesktopNotificationUnsupported": "Perangkat ini belum mendukung notifikasi desktop.",
   "automationRemoteAgentLocationUnsupported": "Perangkat ini belum bisa menjalankan Agent tugas terjadwal di perangkat lain.",
   "reinstallCleanupPending": "Pencopotan sebelumnya belum selesai. Coba pasang Plugin lagi nanti.",
-  "reinstallStartupCleanupPending": "Pencopotan sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dimulai. Kamu bisa memasang ulang Plugin setelah pembersihan selesai."
+  "reinstallStartupCleanupPending": "Pencopotan sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dimulai. Kamu bisa memasang ulang Plugin setelah pembersihan selesai.",
+  "partialListUnavailable": "Daftar Plugin di sebagian komputer sementara tidak tersedia.",
+  "updateComputer": "Perbarui Cindy di {{device}} untuk membaca Plugin-nya."
 }

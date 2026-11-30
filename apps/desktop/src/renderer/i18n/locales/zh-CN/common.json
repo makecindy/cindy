@@ -2852,7 +2852,7 @@
       "openLogsDirError": "打开日志目录失败",
       "autoUpdateLabel": "空闲时自动安装更新",
       "autoUpdateDescription": "更新下载完成后，当这台电脑 10 分钟无操作且没有任务运行时，自动重启应用完成安装。",
-      "linuxUpdateDescription": "系统 .deb 安装需要系统密码，更新在你选择重启时生效；用户目录安装不需要密码，可在空闲时自动安装。其他安装方式请通过对应包管理器更新。",
+      "linuxUpdateDescription": "系统 .deb 安装更新时需要输入系统密码，更新在你选择重启时生效。其他安装方式请通过对应包管理器更新。",
       "autoUpdateEnabledToast": "已开启空闲时自动安装更新",
       "autoUpdateDisabledToast": "已关闭空闲时自动安装更新",
       "autoUpdateSaveFailed": "保存自动更新设置失败",
@@ -9743,6 +9743,8 @@
         "settingsPageUnavailable": "请在 {{device}} 的 Cindy 中打开此插件的设置页，目标电脑当前版本暂不支持远程显示。",
         "offlineNotice": "「{{device}}」已离线，暂时无法管理。连接恢复后可继续。",
         "publishOnTarget": "请在「{{device}}」上的 Cindy 中发布插件，或更新那台电脑上的 Cindy 后远程发布。",
+        "updateRequired": "请在 {{device}} 上更新 Cindy，再读取插件列表。",
+        "fileInstallUnavailable": "{{device}} 暂时不能从文件安装插件。已安装插件的启用和批准状态保持不变，需要浏览器的插件暂时无法运行。",
         "managingTarget": "正在管理「{{device}}」",
         "managingDescription": "更改将保存在这台电脑上。",
         "viewingTarget": "「{{device}}」的已装插件",
@@ -16394,6 +16396,7 @@
       "credentialSwitchBusy": "其他 Codex 任务仍在运行，暂时无法应用本任务选择的供应商（共享的 Codex 进程需要重启）。等这些任务结束后再点「重试」。",
       "accountBoundaryPending": "Cindy 正在切换账号状态，暂时无法开始这个任务。稍等片刻后点「重试」；如果一直出现，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权模式已切换，当前任务无法继续。新建任务后即可生效。",
+      "codexTaskLoginDisconnected": "此任务使用的 Codex 登录已断开。请重新登录 ChatGPT，然后重试。",
       "codexSharedAuthLinkUnavailable": "本机的 Codex 已经登录，但这个任务读不到那份登录：指向它的链接建不出来（Windows 上通常是普通权限建不了）。请确认这台电脑上的 {{appName}} 有权限创建链接（Windows 上可以用管理员身份运行一次，或开启开发者模式），然后点「重试」。也可以点「重新登录 ChatGPT」，让 Cindy 用自己的一份登录来跑这个任务。",
       "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试",
       "claudeGatewayOpusPlanMismatch": "这次 Opus 请求实际走的是 XD Gateway，不是你的 Claude.ai 订阅；该网关路由拒绝了此模型。可切换到 Claude.ai 订阅后重试，或换一个模型。",
@@ -18941,6 +18944,7 @@
     "ultra": "极致"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "本轮任务在所选远程电脑上运行时，Pi 报告了此错误。请在该电脑上查看 Pi 日志并检查模型连接。",
     "billingWait": "正在等待点数或订阅恢复。恢复后，用此连接成功发送一条消息，即可继续运行定时任务。",
     "prTrigger": {
       "fallback": "未接通 GitHub App 通知，仍会按计划检查。",
@@ -24249,8 +24253,9 @@
       "accounts_other": "{{count}} 个账号",
       "computers_other": "{{count}} 台电脑",
       "hiddenTag": "已隐藏",
-      "show": "选模型时显示",
-      "routedAccounts": "这几个账号在智能路由「{{route}}」里各算一个来源：这次用哪个、谁先谁后都在那里调。",
+      "show": "选模型时提供这条路由",
+      "hiddenHint": "已关闭。选模型时，各个来源会分开显示。来源和顺序已保留，正在使用这条路由的任务会继续使用。",
+      "routedAccounts": "选「{{route}}」智能路由时，这些账号分别参与选择。直接用电脑组时，如果选中了这台电脑，就只用这台电脑上的账号。",
       "viewInRouting": "在智能路由里查看"
     },
     "sources": {

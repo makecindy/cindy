@@ -9769,7 +9769,9 @@
         "projectsUnsupported": "Komputer tujuan belum mendukung pengelolaan proyek. Perbarui Cindy di komputer tersebut.",
         "noProjects": "Belum ada proyek yang tersedia di komputer ini.",
         "projectLoading": "Membaca pengaturan proyek…",
-        "projectReadFailed": "Gagal membaca pengaturan proyek. Coba lagi."
+        "projectReadFailed": "Gagal membaca pengaturan proyek. Coba lagi.",
+        "fileInstallUnavailable": "{{device}} belum bisa memasang Plugin dari berkas saat ini. Plugin yang terpasang tetap mempertahankan pengaturan aktif dan persetujuannya. Plugin yang memerlukan browser belum bisa berjalan untuk sementara.",
+        "updateRequired": "Perbarui Cindy di {{device}} untuk membaca Plugin-nya."
       },
       "usage": {
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
@@ -16463,7 +16465,8 @@
       "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian",
       "usageLimitReachedWithResetWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian. Diperkirakan reset pada {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian. Tunggu batas reset atau beralih ke model lain.",
-      "invalidEncryptedContentWithProvider": "{{provider}} tidak dapat membaca sebagian riwayat terenkripsi dari giliran sebelumnya. Kembali ke penyedia asal atau lanjutkan di tugas baru."
+      "invalidEncryptedContentWithProvider": "{{provider}} tidak dapat membaca sebagian riwayat terenkripsi dari giliran sebelumnya. Kembali ke penyedia asal atau lanjutkan di tugas baru.",
+      "codexTaskLoginDisconnected": "Login Codex yang dipakai tugas ini terputus. Masuk lagi ke ChatGPT, lalu coba lagi."
     },
     "backgroundActivity": {
       "status": "Subtugas latar belakang berjalan, penggunaan model masih terpakai…",
@@ -19898,7 +19901,8 @@
       "usage": "Menunggu batas pemakaian reset",
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
-    }
+    },
+    "remotePiNotFoundHint": "Sesi Pi di komputer jarak jauh yang dipilih melaporkan galat ini selama giliran. Periksa log Pi dan koneksi model di komputer itu."
   },
   "issueTracker": {
     "list": {
@@ -24240,7 +24244,8 @@
       "accounts_other": "{{count}} accounts",
       "computers_other": "{{count}} computers",
       "routedAccounts": "Tiap akun ini adalah sumber tersendiri di rute Perutean pintar “{{route}}”: mana yang dipakai dan urutannya diatur di sana.",
-      "viewInRouting": "Lihat di Perutean pintar"
+      "viewInRouting": "Lihat di Perutean pintar",
+      "hiddenHint": "Nonaktif. Sumber muncul terpisah di pemilih model. Sumber dan urutannya tetap tersimpan. Tugas yang sudah memakai rute ini tetap memakainya."
     },
     "sources": {
       "autoTag": "Otomatis",

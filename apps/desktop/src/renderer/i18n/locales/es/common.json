@@ -2920,7 +2920,7 @@
       "openLogsDirError": "No se pudo abrir el directorio de registros",
       "autoUpdateLabel": "Instalar actualizaciones mientras está inactivo",
       "autoUpdateDescription": "Cuando termine de descargarse una actualización, la aplicación se reiniciará para instalarla si esta computadora lleva 10 minutos inactiva y no hay tareas en ejecución.",
-      "linuxUpdateDescription": "Las instalaciones .deb del sistema piden la contraseña del sistema, así que las actualizaciones se aplican al reiniciar cuando tú lo decidas. Las instalaciones gestionadas en el directorio de usuario no necesitan contraseña y pueden instalarse en reposo. Otras instalaciones usan su propio gestor de paquetes.",
+      "linuxUpdateDescription": "Las instalaciones .deb del sistema piden la contraseña del sistema al actualizar, así que las actualizaciones se aplican al reiniciar cuando tú lo decidas. Otras instalaciones se actualizan mediante su gestor de paquetes.",
       "autoUpdateEnabledToast": "Instalación de actualizaciones en inactividad habilitada",
       "autoUpdateDisabledToast": "Instalación de actualizaciones en inactividad deshabilitada",
       "autoUpdateSaveFailed": "No se pudo guardar la configuración de actualización automática",
@@ -9865,6 +9865,8 @@
         "settingsPageUnavailable": "Abre Cindy en {{device}} para usar la página de configuración de este complemento. Esta versión de la computadora de destino no permite mostrarla de forma remota.",
         "offlineNotice": "{{device}} está sin conexión. La administración no estará disponible hasta que se restablezca la conexión.",
         "publishOnTarget": "Publica los complementos en Cindy en {{device}} o actualiza Cindy en ese equipo para publicarlos de forma remota.",
+        "updateRequired": "Actualiza Cindy en {{device}} para leer sus complementos.",
+        "fileInstallUnavailable": "{{device}} no puede instalar complementos desde un archivo por ahora. Los complementos instalados conservan su estado de activación y aprobación. Los que necesitan un navegador no pueden ejecutarse por el momento.",
         "managingTarget": "Administrando {{device}}",
         "managingDescription": "Los cambios se guardan en esta computadora.",
         "viewingTarget": "Instalado en {{device}}",
@@ -16577,6 +16579,7 @@
       "credentialSwitchBusy": "Otra tarea de Codex sigue en ejecución, por lo que aún no se puede aplicar el proveedor de esta sesión (el proceso compartido de Codex necesita reiniciarse). Reintenta cuando terminen esas tareas.",
       "accountBoundaryPending": "Cindy aún está cambiando el estado de la cuenta, por lo que esta tarea todavía no puede iniciarse. Espera un momento y presiona Reintentar. Si el problema persiste, reinicia Cindy.",
       "codexThreadStale": "Cambió el modo de autenticación de Codex; esta sesión no puede continuar. Inicia una nueva sesión para aplicarlo.",
+      "codexTaskLoginDisconnected": "Se ha desconectado la cuenta de Codex que usa esta tarea. Vuelve a iniciar sesión en ChatGPT e inténtalo de nuevo.",
       "codexSharedAuthLinkUnavailable": "En este ordenador ya has iniciado sesión en Codex, pero esta sesión no puede acceder a ese inicio de sesión: no se puede crear el vínculo con él (con una cuenta estándar de Windows normalmente no se puede). Comprueba que {{appName}} en este ordenador puede crear ese vínculo (en Windows, ejecútalo una vez como administrador o activa el modo de desarrollador) y luego haz clic en «Reintentar». También puedes hacer clic en «Volver a iniciar sesión en ChatGPT» para que Cindy use un inicio de sesión propio para esta sesión.",
       "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
       "claudeGatewayOpusPlanMismatch": "Esta solicitud de Opus pasó por XD Gateway, no por tu suscripción de Claude.ai. Esa ruta de la puerta de enlace rechazó el modelo. Cambia a tu suscripción de Claude.ai y reintenta, o elige otro modelo.",
@@ -19224,6 +19227,7 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "La sesión de Pi en el equipo remoto seleccionado informó de este error durante el turno. Revisa los registros de Pi y la conexión del modelo en ese equipo.",
     "billingWait": "En espera de que se restablezca el saldo o la suscripción. Cuando recuperes el acceso, envía un mensaje con esta conexión para reanudar las tareas programadas.",
     "prTrigger": {
       "fallback": "Las comprobaciones programadas continúan sin notificaciones de GitHub App.",
@@ -24600,8 +24604,9 @@
       "computers_many": "{{count}} ordenadores",
       "computers_other": "{{count}} ordenadores",
       "hiddenTag": "Oculto",
-      "show": "Mostrar en el selector de modelos",
-      "routedAccounts": "Cada una de estas cuentas es una fuente propia en la ruta «{{route}}» del enrutamiento inteligente: cuál se usa y en qué orden se decide allí.",
+      "show": "Ofrecer esta ruta al elegir un modelo",
+      "hiddenHint": "Desactivado. Las fuentes aparecen por separado al elegir un modelo. Se conservan las fuentes y su orden. Las tareas que ya usan esta ruta siguen usándola.",
+      "routedAccounts": "Al elegir la ruta inteligente «{{route}}», cada cuenta participa como una fuente distinta. Si un grupo de equipos elige este equipo, solo se usan sus cuentas.",
       "viewInRouting": "Ver en Enrutamiento inteligente"
     },
     "sources": {
