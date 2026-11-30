@@ -24,11 +24,22 @@ export interface GuestHomeRetentionLog {
   warn(message: string, meta?: Record<string, unknown>): void;
 }
 
+export interface ActiveGuestScopesSnapshot {
+  guestDirs: ReadonlySet<string>;
+  nativeIds: ReadonlySet<string>;
+}
+
+export type GuestHomeLockRunner = <T>(guestDirName: string, fn: () => Promise<T>) => Promise<T>;
+
 export interface PruneExpiredGuestHomesInput {
   runsRoot: string;
   limits: Pick<RemoteAgentLimits, 'guestHomeRetentionEnabled' | 'guestHomeRetentionDays'> | null | undefined;
   activeGuestDirs?: ReadonlySet<string>;
   activeNativeIds?: ReadonlySet<string>;
+  /** 每次加锁后实时读取当前活跃占用，防止扫描期间恢复的任务被误删。 */
+  readActiveGuestScopes?: () => ActiveGuestScopesSnapshot;
+  /** 与宿主启动任务共用的按受邀者目录串行锁。 */
+  withGuestHomeLock?: GuestHomeLockRunner;
   now?: number;
   log?: GuestHomeRetentionLog;
 }
@@ -56,12 +67,59 @@ function isTransientFsError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
-function matchesActiveNativeId(name: string, activeNativeIds: ReadonlySet<string>): boolean {
+function normalizePathForMatch(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function matchesActiveNativeId(
+  targetPath: string,
+  fileName: string,
+  activeNativeIds: ReadonlySet<string>,
+): boolean {
   if (activeNativeIds.size === 0) return false;
+  const normalizedTarget = normalizePathForMatch(targetPath);
   for (const id of activeNativeIds) {
-    if (id.length >= 4 && name.includes(id)) return true;
+    if (!id) continue;
+    // Pi 的 handle.id 通常是历史文件的完整绝对路径；先比对完整路径，再按文件名兜底。
+    if (id.includes('/') || id.includes('\\')) {
+      if (normalizePathForMatch(id) === normalizedTarget) return true;
+      const base = path.posix.basename(id.replace(/\\/g, '/'));
+      if (base.length >= 4 && (process.platform === 'win32' ? base.toLowerCase() === fileName.toLowerCase() : base === fileName)) {
+        return true;
+      }
+      continue;
+    }
+    if (id.length >= 4 && fileName.includes(id)) return true;
   }
   return false;
+}
+
+/**
+ * 逐级用 lstat 校验每一层目录，拒绝任何中间或目标符号链接 / Windows 目录联接，
+ * 防止受邀者目录内的父目录链接导致越界删除外部文件。
+ */
+async function resolveSafeSubdir(
+  rootDir: string,
+  segments: readonly string[],
+): Promise<{ dir: string | null; hadError: boolean }> {
+  let current = rootDir;
+  for (const segment of segments) {
+    if (!isSafeChildName(segment)) return { dir: null, hadError: false };
+    const next = path.resolve(current, segment);
+    if (!isInside(rootDir, next)) return { dir: null, hadError: false };
+    let stat;
+    try {
+      stat = await fsp.lstat(next);
+    } catch (error) {
+      return { dir: null, hadError: !isTransientFsError(error) };
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return { dir: null, hadError: false };
+    }
+    current = next;
+  }
+  return { dir: current, hadError: false };
 }
 
 interface TreeActivity {
@@ -133,19 +191,19 @@ async function inspectGuestTree(dir: string): Promise<TreeActivity> {
 }
 
 async function pruneSubtreeFiles(
-  subtreeRoot: string,
+  guestDir: string,
+  segments: readonly string[],
   cutoffMs: number,
-  activeNativeIds: ReadonlySet<string>,
+  readActiveNativeIds: () => ReadonlySet<string>,
   counters: { removedFiles: number; removedBytes: number; errors: number },
 ): Promise<void> {
-  let rootStat;
-  try {
-    rootStat = await fsp.lstat(subtreeRoot);
-  } catch (error) {
-    if (!isTransientFsError(error)) counters.errors += 1;
+  const resolved = await resolveSafeSubdir(guestDir, segments);
+  if (resolved.hadError) {
+    counters.errors += 1;
     return;
   }
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return;
+  if (!resolved.dir) return;
+  const subtreeRoot = resolved.dir;
 
   const visit = async (dir: string, isRoot: boolean): Promise<void> => {
     let entries;
@@ -158,7 +216,8 @@ async function pruneSubtreeFiles(
 
     for (const entry of entries) {
       if (!isSafeChildName(entry.name)) continue;
-      const target = path.join(dir, entry.name);
+      const target = path.resolve(dir, entry.name);
+      if (!isInside(subtreeRoot, target)) continue;
       let stat;
       try {
         stat = await fsp.lstat(target);
@@ -173,7 +232,7 @@ async function pruneSubtreeFiles(
       }
       if (!stat.isFile()) continue;
       if (stat.mtimeMs >= cutoffMs) continue;
-      if (matchesActiveNativeId(entry.name, activeNativeIds)) continue;
+      if (matchesActiveNativeId(target, entry.name, readActiveNativeIds())) continue;
       try {
         await fsp.unlink(target);
         counters.removedFiles += 1;
@@ -201,7 +260,13 @@ async function pruneExpiredCodexLogDb(
   cutoffMs: number,
   counters: { removedFiles: number; removedBytes: number; errors: number },
 ): Promise<void> {
-  const codexDir = path.join(guestDir, 'codex');
+  const resolvedCodex = await resolveSafeSubdir(guestDir, ['codex']);
+  if (resolvedCodex.hadError) {
+    counters.errors += 1;
+    return;
+  }
+  if (!resolvedCodex.dir) return;
+  const codexDir = resolvedCodex.dir;
   const mainDbPath = path.join(codexDir, CODEX_LOG_DB_FILES[0]);
   let mainStat;
   try {
@@ -248,9 +313,10 @@ async function pruneExpiredCodexLogDb(
  * 否则直接返回空操作，绝不访问或删除任何文件。
  *
  * 清理策略：
- * 1. 整个受邀者目录无进行中任务，且目录内最新文件修改时间早于截止时间 → 删除整个受邀者目录；
- * 2. 活跃或近期活动过的受邀者目录 → 仅清理 `codex/sessions/` 与 `pi-sessions/` 下早于截止时间且不属于
- *    当前运行中任务的单条历史文件（并清理空日期目录）；无活跃任务时同时清理过期的 `codex/logs_2.sqlite`。
+ * 1. 整个受邀者目录在目录锁内复核无活跃任务，且目录内最新文件修改时间早于截止时间 → 删除整个受邀者目录；
+ * 2. 活跃或近期活动过的受邀者目录 → 逐级拒绝链接目录后，仅清理 `codex/sessions/` 与 `pi-sessions/` 下早于
+ *    截止时间且不属于活跃 `nativeId`（兼容完整路径与会话 ID）的单条历史文件（并清理空日期目录）；
+ *    无活跃任务时同时清理过期的 `codex/logs_2.sqlite`。
  */
 export async function pruneExpiredGuestHomes(
   input: PruneExpiredGuestHomesInput,
@@ -269,8 +335,12 @@ export async function pruneExpiredGuestHomes(
 
   const now = input.now ?? Date.now();
   const cutoffMs = now - retentionDays * DAY_MS;
-  const activeGuestDirs = input.activeGuestDirs ?? new Set<string>();
-  const activeNativeIds = input.activeNativeIds ?? new Set<string>();
+  const fallbackScopes: ActiveGuestScopesSnapshot = {
+    guestDirs: input.activeGuestDirs ?? new Set<string>(),
+    nativeIds: input.activeNativeIds ?? new Set<string>(),
+  };
+  const readScopes = input.readActiveGuestScopes ?? (() => fallbackScopes);
+  const runWithLock: GuestHomeLockRunner = input.withGuestHomeLock ?? ((_name, fn) => fn());
   const guestHomesRoot = path.resolve(input.runsRoot, 'guest-homes');
 
   let entries;
@@ -309,28 +379,34 @@ export async function pruneExpiredGuestHomes(
     const guestDir = path.resolve(guestHomesRoot, entry.name);
     if (!isInside(guestHomesRoot, guestDir)) continue;
 
-    const isActive = activeGuestDirs.has(entry.name);
-    if (!isActive) {
-      const activity = await inspectGuestTree(guestDir);
-      if (!activity.hasError && activity.latestMtimeMs !== null && activity.latestMtimeMs < cutoffMs) {
-        try {
-          await fsp.rm(guestDir, { recursive: true, force: true });
-          removedGuestDirs += 1;
-          counters.removedBytes += activity.totalBytes;
-          continue;
-        } catch (error) {
-          if (!isTransientFsError(error)) counters.errors += 1;
+    await runWithLock(entry.name, async () => {
+      const liveScopes = readScopes();
+      const isActive = liveScopes.guestDirs.has(entry.name);
+      if (!isActive) {
+        const activity = await inspectGuestTree(guestDir);
+        if (!readScopes().guestDirs.has(entry.name) && !activity.hasError && activity.latestMtimeMs !== null && activity.latestMtimeMs < cutoffMs) {
+          try {
+            const dirStat = await fsp.lstat(guestDir);
+            if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
+              await fsp.rm(guestDir, { recursive: true, force: true });
+              removedGuestDirs += 1;
+              counters.removedBytes += activity.totalBytes;
+              return;
+            }
+          } catch (error) {
+            if (!isTransientFsError(error)) counters.errors += 1;
+          }
         }
       }
-    }
 
-    for (const segments of PRUNABLE_SUBDIRS) {
-      await pruneSubtreeFiles(path.join(guestDir, ...segments), cutoffMs, activeNativeIds, counters);
-    }
+      for (const segments of PRUNABLE_SUBDIRS) {
+        await pruneSubtreeFiles(guestDir, segments, cutoffMs, () => readScopes().nativeIds, counters);
+      }
 
-    if (!isActive) {
-      await pruneExpiredCodexLogDb(guestDir, cutoffMs, counters);
-    }
+      if (!readScopes().guestDirs.has(entry.name)) {
+        await pruneExpiredCodexLogDb(guestDir, cutoffMs, counters);
+      }
+    });
   }
 
   const result: PruneExpiredGuestHomesResult = {
@@ -358,7 +434,8 @@ export async function pruneExpiredGuestHomes(
 export interface GuestHomeRetentionSweeperDeps {
   runsRoot: string;
   readLimits(): RemoteAgentLimits;
-  activeGuestScopes(): { guestDirs: ReadonlySet<string>; nativeIds: ReadonlySet<string> };
+  activeGuestScopes(): ActiveGuestScopesSnapshot;
+  withGuestHomeLock?: GuestHomeLockRunner;
   now?: () => number;
   initialDelayMs?: number;
   intervalMs?: number;
@@ -398,13 +475,12 @@ export function createGuestHomeRetentionSweeper(
     }
     if (effectiveGuestHomeRetentionDays(limits) === null) return null;
 
-    const scopes = deps.activeGuestScopes();
     try {
       return await pruneExpiredGuestHomes({
         runsRoot: deps.runsRoot,
         limits,
-        activeGuestDirs: scopes.guestDirs,
-        activeNativeIds: scopes.nativeIds,
+        readActiveGuestScopes: () => deps.activeGuestScopes(),
+        withGuestHomeLock: deps.withGuestHomeLock,
         now: deps.now?.(),
         log: deps.log,
       });

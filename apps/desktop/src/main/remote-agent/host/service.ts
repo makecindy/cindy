@@ -1781,6 +1781,7 @@ export function installRemoteAgentHost(options: {
     runsRoot,
     readLimits: () => readRemoteAgentLimitsState().value,
     activeGuestScopes: () => current.activeGuestScopes(),
+    withGuestHomeLock: (guestDirName, fn) => current.withGuestHomeLock(guestDirName, fn),
     log,
   });
   stopLimitsRetentionWatch = onRemoteAgentLimitsChanged(() => {

@@ -169,6 +169,88 @@ describe('guest-homes time-based retention', () => {
     }
   });
 
+  it('rejects symlinked/junction intermediate parent dirs (codex) to prevent deleting outside files', async () => {
+    const outsideCodex = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-outside-codex-'));
+    try {
+      const outsideRollout = path.join(outsideCodex, 'sessions', '2026', '01', '01', 'rollout-outside.jsonl');
+      const outsideLogDb = path.join(outsideCodex, 'logs_2.sqlite');
+      await writeAgedFile(outsideRollout, 'outside-rollout', 100);
+      await writeAgedFile(outsideLogDb, 'outside-logs', 100);
+
+      // Guest dir stays alive via a fresh pi session; its `codex` subdir is a link pointing outside.
+      const guestDir = path.join(runsRoot, 'guest-homes', 'guest-linked-parent');
+      await writeAgedFile(path.join(guestDir, 'pi-sessions', 'proj', 'fresh.jsonl'), 'fresh', 1);
+      await fs.symlink(outsideCodex, path.join(guestDir, 'codex'), process.platform === 'win32' ? 'junction' : 'dir');
+
+      const result = await pruneExpiredGuestHomes({
+        runsRoot,
+        limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 7 },
+        now: NOW,
+      });
+
+      expect(result.removedGuestDirs).toBe(0);
+      expect(result.removedFiles).toBe(0);
+      expect(await exists(outsideRollout)).toBe(true);
+      expect(await exists(outsideLogDb)).toBe(true);
+    } finally {
+      await fs.rm(outsideCodex, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves active Pi session files when activeNativeIds contains full file paths', async () => {
+    const guestDir = path.join(runsRoot, 'guest-homes', 'guest-pi-active');
+    const activePiPath = path.join(guestDir, 'pi-sessions', 'workspace-1', 'pi-session-active.jsonl');
+    const expiredPiPath = path.join(guestDir, 'pi-sessions', 'workspace-1', 'pi-session-old.jsonl');
+    await writeAgedFile(activePiPath, 'active-pi-history', 45);
+    await writeAgedFile(expiredPiPath, 'expired-pi-history', 45);
+
+    const result = await pruneExpiredGuestHomes({
+      runsRoot,
+      limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 7 },
+      activeGuestDirs: new Set(['guest-pi-active']),
+      activeNativeIds: new Set([activePiPath]),
+      now: NOW,
+    });
+
+    expect(result.removedGuestDirs).toBe(0);
+    expect(result.removedFiles).toBe(1);
+    expect(await exists(activePiPath)).toBe(true);
+    expect(await exists(expiredPiPath)).toBe(false);
+  });
+
+  it('re-checks live active scopes inside the guest-home lock so a resuming task is never deleted mid-sweep', async () => {
+    const guestName = 'guest-resuming-race';
+    const guestDir = path.join(runsRoot, 'guest-homes', guestName);
+    const resumingFile = path.join(guestDir, 'pi-sessions', 'ws', 'resumed-session.jsonl');
+    const dbFile = path.join(guestDir, 'codex', 'state_5.sqlite');
+    await writeAgedFile(resumingFile, 'resuming-history', 30);
+    await writeAgedFile(dbFile, 'state', 30);
+
+    const activeGuestDirs = new Set<string>();
+    const activeNativeIds = new Set<string>();
+
+    const result = await pruneExpiredGuestHomes({
+      runsRoot,
+      limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 7 },
+      readActiveGuestScopes: () => ({ guestDirs: activeGuestDirs, nativeIds: activeNativeIds }),
+      withGuestHomeLock: async (dirName, fn) => {
+        // Simulate a guest task opening & resuming this dir between precheck and lock acquisition.
+        if (dirName === guestName) {
+          activeGuestDirs.add(guestName);
+          activeNativeIds.add(resumingFile);
+        }
+        return fn();
+      },
+      now: NOW,
+    });
+
+    expect(result.removedGuestDirs).toBe(0);
+    expect(result.removedFiles).toBe(0);
+    expect(await exists(guestDir)).toBe(true);
+    expect(await exists(resumingFile)).toBe(true);
+    expect(await exists(dbFile)).toBe(true);
+  });
+
   it('sweeper runs on trigger when enabled, coalesces concurrent triggers, and stops after dispose', async () => {
     const staleFile = path.join(runsRoot, 'guest-homes', 'guest-sweep-01', 'codex', 'sessions', '2026', '01', '01', 'rollout.jsonl');
     await writeAgedFile(staleFile, 'old', 40);
