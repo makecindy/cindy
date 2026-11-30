@@ -12241,7 +12241,6 @@
       "defaultModel": "常例模型",
       "defaultModelHint": "僅用於同伴，與新差事之模型擇選各自獨立。各同伴可另擇。",
       "title": "同伴",
-      "description": "關乎同伴之通用規制。單一同伴之設，在{{pronoun}}自家頁中。",
       "rosterNote": "預置陣容隨版本而增。",
       "showReplyTarget": "顯回覆所應之訊",
       "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。"

@@ -12385,7 +12385,6 @@
       "defaultModel": "Modèle par défaut",
       "defaultModelHint": "Pour les amis, indépendamment du modèle choisi pour les nouvelles tâches. Chaque ami peut choisir un autre modèle.",
       "title": "Amis",
-      "description": "Paramètres communs à tous les amis. Ce qui concerne un seul ami se trouve sur sa propre page.",
       "rosterNote": "La liste fournie s'enrichit à chaque version.",
       "showReplyTarget": "Afficher le message auquel chaque réponse se rapporte",
       "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas."

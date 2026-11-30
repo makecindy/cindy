@@ -12241,7 +12241,6 @@
       "defaultModel": "常例模型",
       "defaultModelHint": "仅用于同伴，与新差事之模型择选各自独立。各同伴可另择。",
       "title": "同伴",
-      "description": "关乎同伴之通用规制。单一同伴之设，在{{pronoun}}自家页中。",
       "rosterNote": "预置阵容随版本而增。",
       "showReplyTarget": "显回复所应之讯",
       "showReplyTargetHint": "同伴回复之上，标其所回乃君何讯。较早之回复不显。"
