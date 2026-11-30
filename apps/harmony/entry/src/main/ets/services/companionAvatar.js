@@ -28,6 +28,10 @@ function imageData(bytes) {
   return 'data:' + mime + ';base64,' + new util.Base64Helper().encodeToStringSync(bytes);
 }
 
+// HTTP transport errors from NetworkKit and a peer link that is still opening.
+const transientAvatarErrors = new Set([2300006, 2300007, 2300018, 2300028, 2300052, 2300055, 2300056,
+  'LINK_NOT_OPEN', 'INVOKE_TIMEOUT']);
+
 export class CompanionAvatars {
   constructor(app) {
     this.app = app;
@@ -54,7 +58,7 @@ export class CompanionAvatars {
       let flight = this.flights.get(identity);
       if (!flight) {
         const consumers = new Set([visible]);
-        const promise = this.pool.run(() => [...consumers].some(onScreen => onScreen()) ? this.read(key, check) : '')
+        const promise = this.readVisible(key, check, consumers)
           .catch(() => '').finally(() => this.flights.delete(identity));
         flight = { consumers, promise };
         this.flights.set(identity, flight);
@@ -64,6 +68,22 @@ export class CompanionAvatars {
       const uri = await flight.promise;
       if (!current() || !visible() || !listed(true)) return '';
       if (uri) return uri;
+    }
+    return '';
+  }
+  async readVisible(key, check, consumers) {
+    // Keep backoff outside the two download slots. Other visible photos can load meanwhile.
+    for (const delay of [0, 1000, 3000]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      try {
+        // The limiter releases its slot when the promise settles, including an offscreen skip.
+        return await this.pool.run(async () => {
+          if (![...consumers].some(onScreen => onScreen())) return '';
+          return this.read(key, check);
+        });
+      } catch (error) {
+        if (!transientAvatarErrors.has(error?.code) && ![408, 502, 504].includes(error?.httpStatus)) throw error;
+      }
     }
     return '';
   }

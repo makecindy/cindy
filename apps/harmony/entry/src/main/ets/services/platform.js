@@ -48,7 +48,10 @@ export async function downloadAvatarBytes(address) {
       expectDataType: http.HttpDataType.ARRAY_BUFFER, maxLimit: BOT_AVATAR_MAX_BYTES,
       maxRedirects: 0, usingCache: false, connectTimeout: 8000, readTimeout: 12000
     });
-    if (response.responseCode !== 200 || !(response.result instanceof ArrayBuffer)) return null;
+    if (response.responseCode !== 200) {
+      throw Object.assign(new Error('Avatar download failed'), { httpStatus: response.responseCode });
+    }
+    if (!(response.result instanceof ArrayBuffer)) return null;
     return new Uint8Array(response.result);
   } finally { client.destroy(); }
 }

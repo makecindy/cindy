@@ -32,6 +32,27 @@ const bundled = await build({
     }
   }]
 });
+// Integration: login can replace visible roster rows while two avatar reads are in flight.
+// Skipping two retired views must leave both download slots available for the visible row.
+test('roster changes during login do not stall the companion avatar queue', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#portrait-queue');
+  const app = new Workspace(() => {}, true);
+  const rows = Array.from({ length: 5 }, (_, i) => ({ key: String(i), cloudImage: 'https://fixture.invalid/photo-' + i }));
+  app.session = { id: 'owner' };
+  app.state.companions = rows;
+  app.companions = new Companions(app);
+  const reads = [];
+  app.cache = { read: async key => { reads.push(key[2]); return 'cached-photo'; } };
+  let oldRowsVisible = true;
+  const photos = rows.map((row, i) => app.companionAvatar(row, () => (i !== 2 && i !== 3) || oldRowsVisible));
+  oldRowsVisible = false;
+  const settled = await Promise.race([Promise.all(photos), new Promise(resolve => setImmediate(() => resolve('queue stalled')))]);
+  assert.deepEqual(settled, ['cached-photo', 'cached-photo', '', '', 'cached-photo']);
+  assert.deepEqual(reads, [rows[0].cloudImage, rows[1].cloudImage, rows[4].cloudImage]);
+});
+
 async function until(predicate) {
   for (let i = 0; i < 300; i++) {
     if (predicate()) return;
@@ -60,7 +81,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   const blobAvatar = 'cindy-media://blobs/' + 'b'.repeat(64) + '.png';
   const publicPhoto = 'https://fixture.invalid/avatar.png';
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');
-  let avatarFetches = 0, publicFetches = 0, publicPhotoReady = false;
+  let avatarFetches = 0, publicFetches = 0, publicPhotoReady = false, photoTimeout = false;
   const buddyResource = () => ({ ref, display: { title: 'Writer', preview: 'Hosted recent message', timestamp: Date.parse('2026-01-20T00:00:00Z'), avatar: { kind: 'media', value: blobAvatar, fallbackText: 'W' } }, links: [{ rel: 'conversation',
     target: { kind: 'session', sessionId: canonical } }] });
   let phoneName = 'Cindy HarmonyOS';
@@ -70,6 +91,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
     downloadAvatarBytes: async address => {
       if ([publicPhoto + '?group', publicPhoto + '?sixth'].includes(address)) return png;
       assert.equal(address, publicPhoto); publicFetches++;
+      if (photoTimeout) throw Object.assign(new Error('connection timed out'), { code: 2300028 });
       return publicPhotoReady ? png : Buffer.from('<html>not an image</html>');
     },
     accountUrl: 'https://fixture.invalid', directoryUrl: '/devices', relayUrl: 'wss://fixture.invalid',
@@ -354,10 +376,24 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   assert.equal(await app.companionAvatar(hosted, visible), image);
   assert.equal(avatarFetches, 1);
   assert.equal(await app.companionAvatar(cloud, visible), '');
-  publicPhotoReady = true;
+  // A visible portrait must recover from a transient first fetch without scrolling.
+  // Concurrent views share each read, and a hidden consumer must not receive it.
+  await t.test('recover visible portraits after login', async sub => {
+    sub.mock.timers.enable({ apis: ['setTimeout'] });
+    photoTimeout = true;
+    let onScreen = true;
+    const left = app.companionAvatar(cloud, () => onScreen);
+    const stayed = app.companionAvatar(cloud, visible);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(publicFetches, 2);
+    onScreen = false;
+    photoTimeout = false;
+    publicPhotoReady = true;
+    sub.mock.timers.tick(5000);
+    assert.deepEqual(await Promise.all([left, stayed]), ['', image]);
+  });
   assert.equal(await app.companionAvatar(cloud, visible), image);
-  assert.equal(await app.companionAvatar(cloud, visible), image);
-  assert.equal(publicFetches, 2);
+  assert.equal(publicFetches, 3);
   assert.ok(!state.tasks.some(row => row.id === canonical));
   // The host stores call transcripts in metadata with an empty assistant body.
   // Exercise the actual companion entry (integration), including an empty call.
