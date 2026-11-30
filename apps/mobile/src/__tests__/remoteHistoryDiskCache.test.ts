@@ -2,7 +2,7 @@ import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import type { RemoteMessage } from '@/session/types';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
   mountRemoteHistoryView } from '@/session/remoteHistoryViews';
@@ -37,6 +37,38 @@ function transport() {
 }
 afterEach(async () => { releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); await clearHistoryDisk(); setMobileAuthOwner(null); });
 describe('persistent history integration', () => {
+  // Android back-navigation stall (v0.1.150 emulator, 300-800 messages: 2-8 s on the way back,
+  // GC 0.45-1.96 s): blur wrote the snapshot synchronously and unmount wrote it again. Entry:
+  // mountRemoteHistoryView + the real disk cache over an in-memory IO. Leaving writes nothing;
+  // the background flush writes once; a newer write for the task replaces the parked one.
+  // Minimal failure: leave a task with a pending debounce -> immediate disk write. Tier: unit.
+  it('parks the snapshot on leave and writes it once when the app goes to the background', async () => {
+    setMobileAuthOwner('leave-path');
+    const source = transport();
+    const entry = getRemoteHistoryView('d', 'leave-task', source);
+    const leave = mount(entry, source);
+    await entry.view.refresh();
+    entry.view.setActive(false);
+    leave();
+    await Promise.resolve();
+    expect(files.size).toBe(0);
+    await flushParkedHistoryDiskWrites();
+    expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'leave-task')))).toContain('network');
+    const written = files.size;
+    await flushParkedHistoryDiskWrites();
+    expect(files.size).toBe(written);
+
+    // A read-ahead after leaving is newer than the parked snapshot; the flush must not undo it.
+    source.readHistoryView.mockResolvedValue({ version: 1, items: [...snapshot('second visit').items], hasMore: false, nextCursor: null });
+    const again = mount(entry, source);
+    await entry.view.refresh();
+    entry.view.setActive(false);
+    again();
+    expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'leave-task')))).not.toContain('second visit');
+    await writeHistoryDisk(historyDiskAuthority('d', 'leave-task'), snapshot('read ahead'));
+    await flushParkedHistoryDiskWrites();
+    expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'leave-task')))).toContain('read ahead');
+  });
   it('restores an evicted sixth task from disk without a network request', async () => {
     setMobileAuthOwner('five-task-cache');
     const source = transport();
@@ -50,7 +82,8 @@ describe('persistent history integration', () => {
       } });
     }
     expect(findRemoteHistoryView('d', 'saved-task')).toBeUndefined();
-    expect(await readHistoryDisk(historyDiskAuthority('d', 'saved-task'))).not.toBeNull();
+    // Eviction writes the parked snapshot right after the navigation that caused it.
+    await vi.waitFor(async () => expect(await readHistoryDisk(historyDiskAuthority('d', 'saved-task'))).not.toBeNull());
     const offline = transport();
     const reopened = getRemoteHistoryView('d', 'saved-task', offline);
     expect(reopened.view).not.toBe(entry.view);
@@ -96,6 +129,8 @@ describe('persistent history integration', () => {
     reopened.view.reset();
     await reopened.view.refresh();
     leave();
+    // Leaving parks the snapshot; going to the background writes it.
+    await flushParkedHistoryDiskWrites();
     expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 's')))).toContain('fresh');
   });
   it.each(['UNSUPPORTED_CAPABILITY', 'CHANNEL_NOT_ALLOWED'])('clears an existing %s before activation retries, preserving transient-error caches', async (code) => {
