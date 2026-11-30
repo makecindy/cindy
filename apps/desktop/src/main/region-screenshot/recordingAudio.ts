@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { desktopCapturer, ipcMain, type IpcMainInvokeEvent } from 'electron';
@@ -24,17 +24,44 @@ export interface RecordingAudioRuntime {
 async function defaultCheckPipewire(): Promise<boolean> {
   try {
     await access(PIPEWIRE_BIN, fsConstants.X_OK);
+    await pwRecordRawArgs();
     return true;
   } catch {
     return false;
   }
 }
 
+let rawFlag: string[] | undefined;
+const readPwRecordHelp = () =>
+  new Promise<string>((resolve, reject) => {
+    execFile(PIPEWIRE_BIN, ['--help'], { encoding: 'utf8', timeout: 1000, maxBuffer: 64 * 1024 }, (error, stdout) =>
+      error ? reject(error) : resolve(stdout),
+    );
+  });
+/** Newer PipeWire needs --raw to write bare PCM to stdout. PipeWire 1.0
+ * (Ubuntu 24.04) has no such option and already writes bare PCM for '-'.
+ * Probed once, asynchronously, before the first spawn (no sync I/O on IPC). */
+export async function pwRecordRawArgs(help: () => Promise<string> = readPwRecordHelp): Promise<string[]> {
+  if (rawFlag) return rawFlag;
+  try {
+    rawFlag = /(^|\s)--raw\b/m.test(await help()) ? ['--raw'] : [];
+  } catch {
+    // Keep the long-standing flag when the probe itself fails.
+    rawFlag = ['--raw'];
+  }
+  return rawFlag;
+}
+
+/** Test seam. */
+export function resetPwRecordRawArgsForTesting(): void {
+  rawFlag = undefined;
+}
+
 function defaultSpawnPipewire(): ChildProcessWithoutNullStreams {
   return spawn(
     PIPEWIRE_BIN,
     [
-      // '-' selects raw PCM on PipeWire, including Ubuntu 24.04 (no --raw option).
+      ...(rawFlag ?? ['--raw']),
       '--format', 'f32',
       '--rate', '48000',
       '--channels', '2',

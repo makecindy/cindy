@@ -1,7 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi, describe } from 'vitest';
 import { RECORDING_AUDIO } from '../../../shared/recordingAudio';
 
 const mocks = vi.hoisted(() => ({ handlers: new Map<string, (...args: any[]) => any>(), sources: vi.fn(), id: 0, windows: 0 }));
@@ -17,7 +17,7 @@ vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: cla
   assertSender(event: any) { if (event.sender !== this.contents || event.senderFrame !== this.contents.mainFrame) throw new Error('Wrong owner'); }
   registered(event: any) { this.assertSender(event); }
 } }));
-import { RecordingAudioHost, registerRecordingAudioIpc } from '../recordingAudio';
+import { RecordingAudioHost, registerRecordingAudioIpc, pwRecordRawArgs, resetPwRecordRawArgsForTesting } from '../recordingAudio';
 
 // Unit: real host/IPC lifecycle protects the isolated-media boundary described in
 // electron-security-and-process-boundaries.md. Existing window tests cover media
@@ -202,4 +202,23 @@ it('mixes Linux PipeWire system audio with microphone-only capture window and li
   host.stop();
   expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   expect(host.window!.dispose).toHaveBeenCalledOnce();
+});
+
+describe('pw-record stdout PCM arguments', () => {
+  it.each([
+    ['PipeWire 1.0 (Ubuntu 24.04) without --raw', '  -h, --help   Show this help\n  -f, --format  Sample format\n', []],
+    ['newer PipeWire with --raw', '  -h, --help   Show this help\n  -a, --raw     RAW mode\n', ['--raw']],
+  ])('chooses arguments for %s, probing once', async (_name, help, expected) => {
+    resetPwRecordRawArgsForTesting();
+    const probe = vi.fn(async () => help);
+    expect(await pwRecordRawArgs(probe)).toEqual(expected);
+    expect(await pwRecordRawArgs(probe)).toEqual(expected);
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
+  it('keeps --raw when the help probe fails', async () => {
+    resetPwRecordRawArgsForTesting();
+    expect(await pwRecordRawArgs(async () => { throw new Error('timeout'); })).toEqual(['--raw']);
+    resetPwRecordRawArgsForTesting();
+  });
 });
