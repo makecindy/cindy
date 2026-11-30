@@ -1058,6 +1058,8 @@ export interface CreateWorktreeOptions {
   awaitFullCheckout?: boolean;
   /** Host profile/owner fence, checked again immediately before metadata publication. */
   assertWriteAllowed?: () => void;
+  /** Defer the denormalized session row update until the caller commits the session. */
+  deferDbSync?: boolean;
   /** Local task creation can become stale while queued or while Git is running. */
   assertCurrent?: () => void;
   /** External abort signal (e.g. task deleted/archived during async provisioning). */
@@ -1497,7 +1499,7 @@ async function createWorktreeInner(
         options?.assertWriteAllowed?.();
         worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
         options?.assertCurrent?.();
-      }));
+      }, { syncDb: !options?.deferDbSync }));
 
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
