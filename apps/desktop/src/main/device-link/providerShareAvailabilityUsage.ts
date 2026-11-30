@@ -1,10 +1,19 @@
 import { shareAvailabilityRequest } from './providerShareAvailabilityTransport.js';
+import {
+  classifyStandbySyncFailure,
+  expectedErrorsForStandbyProbe,
+  standbyUsageImportBackoff,
+  standbyUsageReportBackoff,
+} from './providerShareAvailabilityBackoff.js';
 import fs from 'node:fs';
+import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { createLogger } from '../logger.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
+import { providerShareOwnerKey } from './providerShareApi.js';
 import { getProviderShareUsageStore, providerUsageLocalDay } from './providerShareUsageStore.js';
 
 const COUNTERS = ['turns', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens', 'sdkCostUsd'] as const;
@@ -53,6 +62,12 @@ export async function recordStandbyUsage(identity: Pick<Pending, 'shareId' | 'me
     return { entries };
   });
 }
+function usageImportKey(shareId: string): string {
+  return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), shareId]);
+}
+function usageReportKey(shareId: string, entryKey: string): string {
+  return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), shareId, entryKey]);
+}
 let flushing: Promise<void> | undefined;
 export function flushStandbyUsage(): Promise<void> {
   if (flushing) return flushing;
@@ -62,11 +77,30 @@ export function flushStandbyUsage(): Promise<void> {
     outbox.invalidateIfChanged();
     const entries = outbox.read().entries;
     if (!entries) throw new Error('Standby usage history is unavailable');
-    // Bound one background pass. New/changed totals remain pending for the next pass.
-    for (const [key, row] of Object.entries(entries).filter(([, row]) => row.sent !== row.sequence).slice(0, 100)) {
+    // Bound one background pass. Cooled-down entries do not starve healthy shares.
+    const pending = Object.entries(entries)
+      .filter(([key, row]) => row.sent !== row.sequence && standbyUsageReportBackoff.remaining(usageReportKey(row.shareId, key)) === 0)
+      .slice(0, 100);
+    for (const [key, row] of pending) {
       assertCurrent();
-      await shareAvailabilityRequest(row.shareId, 'usage-report', { usage: row });
+      const backoffKey = usageReportKey(row.shareId, key);
+      const priorKind = standbyUsageReportBackoff.kind(backoffKey);
+      const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
+      try {
+        await shareAvailabilityRequest(row.shareId, 'usage-report', { usage: row }, undefined, probeOptions);
+      } catch (error) {
+        assertCurrent();
+        if (usageReportKey(row.shareId, key) !== backoffKey) throw new ProviderShareScopeChangedError();
+        const kind = classifyStandbySyncFailure(error);
+        if (!kind) throw error;
+        const state = standbyUsageReportBackoff.fail(backoffKey, kind);
+        const details = { action: 'usage-report', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
+        if (state.firstFailure) log.warn('shared standby usage sync unavailable', details);
+        else log.debug('shared standby usage sync still unavailable', details);
+        continue;
+      }
       assertCurrent();
+      standbyUsageReportBackoff.success(backoffKey);
       await outbox.updateAtomic(({ value }) => {
         assertCurrent();
         if (!value.entries) throw new Error('Standby usage history is unavailable');
@@ -82,11 +116,29 @@ export async function importStandbyUsage(shareId: string): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
   const usage = getProviderShareUsageStore();
   if (!usage) return;
+  const key = usageImportKey(shareId);
+  if (standbyUsageImportBackoff.remaining(key) > 0) return;
+  const priorKind = standbyUsageImportBackoff.kind(key);
+  const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
   let cursor = '';
   // Pages are bounded server-side. Re-reading is idempotent, including after restart.
   for (;;) {
-    const rows = await shareAvailabilityRequest<StandbyUsageTotal[]>(shareId, 'usage-read', { cursor });
+    let rows: StandbyUsageTotal[];
+    try {
+      rows = await shareAvailabilityRequest<StandbyUsageTotal[]>(shareId, 'usage-read', { cursor }, undefined, probeOptions);
+    } catch (error) {
+      assertCurrent();
+      if (usageImportKey(shareId) !== key) throw new ProviderShareScopeChangedError();
+      const kind = classifyStandbySyncFailure(error);
+      if (!kind) throw error;
+      const state = standbyUsageImportBackoff.fail(key, kind);
+      const details = { action: 'usage-read', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
+      if (state.firstFailure) log.warn('shared standby usage sync unavailable', details);
+      else log.debug('shared standby usage sync still unavailable', details);
+      return;
+    }
     assertCurrent();
+    standbyUsageImportBackoff.success(key);
     for (const row of rows) await usage.importStandbyTotal(shareId, row);
     assertCurrent();
     if (rows.length < 100) return;
