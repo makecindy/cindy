@@ -1,3 +1,4 @@
+import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
 import { sessionProjectDirectory, sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionSnoozeAction, useSessionSnooze, type SnoozeAction } from './SessionSnoozeAction';
@@ -165,6 +166,7 @@ export type SessionCardProps = SessionItemProps & {
 export const SessionCard = withSidebarNavigation<SessionCardProps>(function SessionCard({
   navigate,
   inboxMode = false,
+  inboxRemoteRank,
   hideInboxActions = false,
   session,
   isActive,
@@ -210,7 +212,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const hoverText = pluginPage ? session.pluginPageHoverText : undefined;
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
   const liveActivity = resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity);
-  const remoteSchedule = useRemoteSessionScheduleInfo(session.id);
+  const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
   const worktreeCreation = useWorktreeCreation(session.deviceLinkDeviceId ? undefined : session.id);
   const pendingIssueConfirm = useSidebarIssueConfirm(
     session.deviceLinkDeviceId || session.remoteHostId || navigationOnly ? undefined : session.id,
@@ -222,18 +224,17 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     title: session.title,
     recordStatus: session.status,
     liveActivity,
-    attentionKind,
+    attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
     isUrgentFromContext:
-      isUrgentFromContext ||
+      (inboxRemoteRank === undefined && isUrgentFromContext) ||
       remoteSchedule?.hasUnreadFailedRun === true ||
       worktreeCreation?.status === 'failed',
     isRunning: session.deviceLinkDeviceId
-      ? remoteActivity?.phase === 'running'
+      ? remoteActivity?.phase === 'running' || inboxRemoteRank === LIVE_TASK_PRIORITY.running
       : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
-    hasAttentionNotification:
-      hasAttentionNotification ||
-      orcaWorkerAttentionKind !== undefined ||
-      remoteSchedule?.hasUnreadRun === true,
+    hasAttentionNotification: inboxRemoteRank === undefined
+      ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true
+      : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting || inboxRemoteRank === LIVE_TASK_PRIORITY.unread,
   });
   const leftIconRunning = sessionActivity.currentTurnActive === true;
   // 队列里还有没派发的消息 → 会话不是空闲：气泡已经标「排队中」，
