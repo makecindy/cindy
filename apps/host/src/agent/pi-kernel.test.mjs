@@ -21,6 +21,14 @@ test('Host Pi kernel manager reports and installs an explicitly selected release
   assert.deepEqual(calls.map(([kind]) => kind), ['beforePublish', 'selection']);
 });
 
+test('Host Pi kernel status reports the harness-resolved binary without a saved selection', async () => {
+  const manager = createHostPiKernelManager('/profile', {
+    current: () => '/profile/bundled/pi',
+    probe: async binary => binary.endsWith('/pi') ? '2.4.6' : null,
+  });
+  assert.equal((await manager.state()).currentVersion, '2.4.6');
+});
+
 test('Host Pi kernel exposes a recoverable state when its saved selection is invalid', async () => {
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-pi-invalid-'));
   try {

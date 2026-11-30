@@ -100,7 +100,7 @@ import { createTaskWritableDirsUpdater } from '../../desktop/src/main/projectDir
 import { extraDirsForRuntime, libraryRootForRuntime, replaceUserExtraDirs, validateExtraDirs, excludeDirectoryGrantConflictsWithSlots } from '../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
-import { createHostHarnessBinaries, HOST_HARNESS_KINDS } from './agent/harness-binary.js';
+import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { discoverHostOwner, ownerDatabasePath, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
@@ -368,7 +368,11 @@ if (command === '--help' || command === '-h') {
 } else if (command === 'pi') {
   try {
     const dataDir = resolveHostDataDir();
-    const manager = createHostPiKernelManager(dataDir, { officialBaseUrl: process.env.XDT_CDN_BASE_URL });
+    const cliPi = await resolveHarnessBinaryPath('pi', {
+      userDataDir: dataDir,
+      bundledCandidates: [bundledHarnessBinary('pi', hostRuntimeLayout().harnessRoot)],
+    });
+    const manager = createHostPiKernelManager(dataDir, { officialBaseUrl: process.env.XDT_CDN_BASE_URL, current: () => cliPi.binaryPath ?? undefined });
     const action = process.argv[3] ?? 'status';
     const json = process.argv.includes('--json');
     if (action === 'status') {
