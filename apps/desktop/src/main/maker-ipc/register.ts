@@ -19336,14 +19336,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       live: (id) => maker.getSession(id),
       readControl: async (id) => {
         const control = getSessionRuntimeControlSnapshot(id);
-        const group = readModelGroupSessionBinding(id);
+        const group = readModelGroupSessionBinding(id, { repair: false });
         const [locked, change] = await Promise.all([
           hasExplicitSessionTaskModel(id),
           control.lastRouteChange ?? readLatestAgentSwitchAttribution(id).catch(() => null),
         ]);
         return {
           runtimeGeneration: control.generation,
-          fallbackEnabled: !locked && ordinaryFallbackEnabled(group),
+          fallbackEnabled: !locked && group !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), group.selection),
           lastRouteChange: visibleRouteChange(id, change),
           pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, null),
           routeSource: { kind: 'local', providerDeviceId: 'local', providerDeviceName: describeAgentDevice(null),
