@@ -110,6 +110,7 @@ import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
 import { attachAgentsToMakerMemory, type createHostMemoryManager } from './agent/memory.mjs';
 import { createHostAgentGraph } from './agent/runtime.js';
+import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
 import { createHostGitSnapshot, type HostGitSnapshot } from './agent/git-snapshot.js';
@@ -272,7 +273,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 
 const command = process.argv[2];
 const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
+const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|pi [status|check|install --source=official|upstream --version=<semver>]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
 
 /**
  * `cindy-host remote …` arguments → the control request. `ssh-key add` reads the public key file here (bounded, one line
@@ -362,6 +363,30 @@ if (command === '--help' || command === '-h') {
     }
   } catch (error) {
     console.error(`cindy-host status failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
+} else if (command === 'pi') {
+  try {
+    const dataDir = resolveHostDataDir();
+    const manager = createHostPiKernelManager(dataDir, { officialBaseUrl: process.env.XDT_CDN_BASE_URL });
+    const action = process.argv[3] ?? 'status';
+    const json = process.argv.includes('--json');
+    if (action === 'status') {
+      const state = await manager.state();
+      console.log(json ? JSON.stringify(state) : `current: ${state.currentVersion ?? 'not installed'}\nrestart required: ${state.restartRequired}`);
+    } else if (action === 'check') {
+      const state = await manager.check();
+      console.log(JSON.stringify(state));
+    } else if (action === 'install') {
+      const sourceArg = process.argv.find(arg => arg.startsWith('--source='))?.slice('--source='.length);
+      const versionArg = process.argv.find(arg => arg.startsWith('--version='))?.slice('--version='.length);
+      if ((sourceArg !== 'official' && sourceArg !== 'upstream') || !versionArg || !/^\d+\.\d+\.\d+$/.test(versionArg))
+        throw new Error('Usage: cindy-host pi install --source=official|upstream --version=<semver>');
+      const version = await manager.install({ source: sourceArg, version: versionArg });
+      console.log(json ? JSON.stringify({ version, restartRequired: true }) : `installed: ${version}\nrestart required: true`);
+    } else throw new Error('Usage: cindy-host pi [status|check|install --source=official|upstream --version=<semver>]');
+  } catch (error) {
+    console.error(`cindy-host pi failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
   }
 } else if (command === 'migration-preflight') {
@@ -1370,6 +1395,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       binaryPath: claudeBinary,
       codexBinaryPath: codexBinary ?? undefined,
       piBinaryPath: piBinary ?? undefined,
+      piKernelOfficialBaseUrl: process.env.XDT_CDN_BASE_URL,
       storage: sessionStorage,
       gateway,
       makerMemory,
@@ -3165,6 +3191,11 @@ function startDeviceLink(): void {
     }, request) : null,
     inputDelivery: inputQueue.inputDelivery,
     piSubagent: piSubagentControl,
+    piKernel: agentGraph ? createHostPiKernelProvider({
+      manager: agentGraph.piKernel,
+      assertRead: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
+      assertWrite: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
+    }) : undefined,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
     remotePlugins: plugins ? {

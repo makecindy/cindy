@@ -1,0 +1,90 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, type RemoteResource } from '@cindy/device-link';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { cn } from '@/lib/utils';
+
+type PiKernelState = {
+  currentVersion: string | null;
+  restartRequired: boolean;
+  operation: { phase?: string } | null;
+};
+
+type Props = { deviceId: string; online: boolean };
+
+const client = (locale: string) => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['status', 'form'], locale });
+
+function stateFromResource(resource: RemoteResource | null): PiKernelState | null {
+  const block = resource?.blocks?.find((item) => item.id === 'state');
+  const state = block?.data as { state?: unknown } | undefined;
+  const value = state?.state as Partial<PiKernelState> | undefined;
+  if (!value || typeof value !== 'object') return null;
+  return {
+    currentVersion: typeof value.currentVersion === 'string' ? value.currentVersion : null,
+    restartRequired: value.restartRequired === true,
+    operation: value.operation && typeof value.operation === 'object' ? { phase: typeof value.operation.phase === 'string' ? value.operation.phase : undefined } : null,
+  };
+}
+
+/** Pi version management for a cloud Host, using the same remote-resource contract as mobile. */
+export function RemotePiKernelCard({ deviceId, online }: Props) {
+  const { t, i18n } = useTranslation();
+  const [resource, setResource] = useState<RemoteResource | null>(null);
+  const [version, setVersion] = useState('');
+  const [source, setSource] = useState('official');
+  const [reading, setReading] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  const state = stateFromResource(resource);
+  const ref = useMemo(() => ({ collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' }), []);
+  const read = useCallback(async () => {
+    if (!online) return;
+    setReading(true); setError(false);
+    try {
+      const next = await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{ client: client(i18n.language), ref }]);
+      setResource(next as RemoteResource);
+    } catch { setError(true); }
+    finally { setReading(false); }
+  }, [deviceId, i18n.language, online, ref]);
+  useEffect(() => { void read(); }, [read]);
+  const invoke = async (actionId: string, input?: Record<string, unknown>) => {
+    if (pending || !online) return;
+    setPending(actionId); setError(false);
+    try {
+      await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{ client: client(i18n.language), collectionId: 'pi-kernel', resourceRef: ref, actionId, ...(input ? { input } : {}) }]);
+      await read();
+    } catch { setError(true); }
+    finally { setPending(null); }
+  };
+  if (!online && !resource) return null;
+  const busy = reading || !!pending || !!state?.operation;
+  return (
+    <section className={cn('mt-3 flex flex-col gap-3 rounded-lg border border-[var(--border-default)] p-3', !online && 'opacity-60')} aria-label={t('cloudSettings.piKernel.title')}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('cloudSettings.piKernel.title')}</h3>
+          <p className="mt-0.5 text-11 leading-[1.5] text-[var(--text-tertiary)]">
+            {state?.currentVersion ? t('cloudSettings.piKernel.current', { version: state.currentVersion }) : t('cloudSettings.piKernel.notInstalled')}
+            {state?.restartRequired ? ` · ${t('cloudSettings.piKernel.restartRequired')}` : ''}
+          </p>
+        </div>
+        <Button compact variant="secondary" disabled={!online || busy} loading={reading} onClick={() => void read()}>
+          {t('cloudSettings.piKernel.refresh')}
+        </Button>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+        <Select label={t('cloudSettings.piKernel.source')} value={source} width="full" disabled={!online || busy} onValueChange={setSource} options={[{ value: 'official', label: t('cloudSettings.piKernel.official') }, { value: 'upstream', label: t('cloudSettings.piKernel.upstream') }]} />
+        <label className="flex min-w-0 flex-col gap-1 text-11 text-[var(--text-secondary)]">
+          {t('cloudSettings.piKernel.version')}
+          <Input aria-label={t('cloudSettings.piKernel.version')} value={version} placeholder={t('cloudSettings.piKernel.versionPlaceholder')} disabled={!online || busy} onChange={(event) => setVersion(event.target.value)} />
+        </label>
+        <Button disabled={!online || busy || !/^\d+\.\d+\.\d+$/.test(version)} loading={pending === 'install'} onClick={() => void invoke('install', { source, version })}>
+          {t('cloudSettings.piKernel.install')}
+        </Button>
+      </div>
+      {error ? <p role="alert" className="text-11 text-[var(--error-fg)]">{t('cloudSettings.piKernel.error')}</p> : null}
+    </section>
+  );
+}
