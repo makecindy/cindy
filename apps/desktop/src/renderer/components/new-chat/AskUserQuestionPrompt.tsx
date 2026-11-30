@@ -641,7 +641,7 @@ function AskUserQuestionForm({
               return next;
             });
           }
-        } else if (showCustomInput && customInput.trim()) {
+        } else if ((showCustomInput || options.length === 0) && customInput.trim()) {
           updatedAnswers = { ...answers, [k]: customInput.trim() };
           setAnswers(updatedAnswers);
           setSkippedKeys((prev) => {
