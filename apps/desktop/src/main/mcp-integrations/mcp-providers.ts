@@ -393,7 +393,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     ...(deps.historyRemote ? { listDevices: deps.historyRemote.listDevices } : {}),
     getSessionRuntime: async (sessionId) => {
       const svc = tryGetOrcaCollabService();
-      return svc ? svc.getSessionRuntime({ targetSessionId: sessionId }) : { ok: false as const };
+      return svc ? svc.getLocalSessionRuntime({ targetSessionId: sessionId }) : { ok: false as const };
     },
     readPersistedRouteChange: async (sessionId) =>
       (await import('../localDb/agentSwitchRows.js')).readLatestAgentSwitchAttribution(sessionId),
@@ -1285,7 +1285,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             return runRemoteControl(params.callerSessionId, (remote) =>
               remote.getSessionRuntime(target.deviceId, target.sessionId)) as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['getSessionRuntime']>;
           }
-          return wrap((service, p: { targetSessionId: string }) => service.getSessionRuntime(p))({ targetSessionId: target.sessionId });
+          return wrap((service, p: { targetSessionId: string }) => service.getLocalSessionRuntime(p))({ targetSessionId: target.sessionId });
         },
         setSessionRuntime: async (params) => {
           const target = splitControlTarget(params.targetSessionId);
@@ -1504,6 +1504,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             : { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
         });
       },
+      sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
       // 目标在另一台电脑(deviceId::sessionId):交给那台电脑按它本机的同一条通路投递。
       ...(remoteSessionHandoff
         ? {

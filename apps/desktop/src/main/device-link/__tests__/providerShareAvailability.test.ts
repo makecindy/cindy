@@ -8,7 +8,7 @@ const f = vi.hoisted(() => ({
   root: '', endpoint: 'https://fake.invalid', usage: null as any, connected: true, scope: 'owner', epoch: 0, self: 'owner-pc', remote: true, budget: false,
   invoke: vi.fn(), netFetch: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }, request: vi.fn(), remember: vi.fn(), reconcile: vi.fn(), apply: vi.fn(), invalidate: vi.fn(),
   members: [] as any[], leases: [] as any[], group: { allowFast: false } as { allowFast: boolean } | undefined,
-  fast: { revision: 7, allowFast: false }, subscription: false,
+  fast: { revision: 7, allowFast: false }, subscription: false, agentNetShares: new Set<string>(),
 }));
 vi.mock('electron', () => ({ net: { fetch: (...args: any[]) => f.netFetch(...args) } }));
 vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'zh-CN' }));
@@ -24,7 +24,8 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: (...args: a
 vi.mock('../../provider-group/managementScope.js', () => ({ captureProviderManagementScope: () => {
   const scope = f.scope; return () => { if (scope !== f.scope) throw new Error('account changed'); };
 } }));
-vi.mock('../providerShareApi.js', () => ({ providerShareOwnerKey: () => f.scope }));
+vi.mock('../providerShareApi.js', () => ({ providerShareOwnerKey: () => f.scope,
+  isAgentNetProviderShare: (shareId: string | undefined) => !!shareId && f.agentNetShares.has(shareId) }));
 vi.mock('../providerShareAvailabilityPolicy.js', () => ({ withAvailabilityPolicyLock: (work: () => unknown) => work(), rememberAvailabilityShare: (...args: any[]) => f.remember(...args) }));
 vi.mock('../providerShareAvailabilityGuests.js', () => ({ knownStandbyGuests: () => realGuests.knownStandbyGuests(), reconcileStandbyGuest: (...args: any[]) => f.reconcile(...args) }));
 vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => f.group }));
@@ -43,6 +44,12 @@ vi.mock('../providerShareUsageStore.js', async importOriginal => ({ ...await imp
 import { createProviderShareUsageStore } from '../providerShareUsageStore.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { publishShareAvailability, prepareShareAvailability, refreshStandbyGuests, allocateShareAvailability, readShareAvailabilityCatalog, beginShareAvailabilityTurn } from '../providerShareAvailability.js';
+import {
+  resetAllStandbySyncBackoff,
+  resetStandbyPublishBackoff,
+  resetStandbyUsageBackoff,
+} from '../providerShareAvailabilityBackoff.js';
+import { flushStandbyUsage, importStandbyUsage, recordStandbyUsage } from '../providerShareAvailabilityUsage.js';
 import { readDeviceProviderCatalog, readRemoteProviderRoute } from '../../remote-agent/controller/deviceCatalog.js';
 import { remoteAgentProviders } from '../../../renderer/components/new-chat/unifiedModelSelection.js';
 vi.mock('../../device-link', () => ({ remoteBackgroundInvoke: (...args: unknown[]) => f.invoke(...args) }));
@@ -52,9 +59,10 @@ const realGuests = await vi.importActual<typeof import('../providerShareAvailabi
 let dir: string;
 const model = { id: 'allowed', name: 'Fake model', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' };
 const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group', members: [{ memberId: 'member', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }] } as ProviderShareOwned;
-beforeEach(async () => {
+  beforeEach(async () => {
   vi.clearAllMocks();
-  f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false;
+  resetAllStandbySyncBackoff();
+  f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear();
   realDelegation.clearProviderShareDelegations(); f.apply.mockReset(); f.reconcile.mockReset(); f.invalidate.mockReset();
   f.endpoint = 'https://fake.invalid';
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-availability-'));
@@ -574,5 +582,297 @@ describe('standby client production entry points (all identities/providers are l
     expect(f.invalidate).toHaveBeenCalledWith(peer, 'task', 'nonce');
     expect(f.reconcile).toHaveBeenCalledTimes(1);
     expect(f.reconcile).toHaveBeenLastCalledWith(peer, 1);
+  });
+  // Unit: periodic publish / usage-read / usage-report retried 404/400 every 60s
+  // without backoff and starved healthy shares. Real serverApiFetch decoding +
+  // fake timers cover the 1m→30m curve, single WARN, healthy isolation & recovery.
+  it.each(['not_found', 'bad_request'] as const)('backs off publish on %s (1m→30m), suppresses repeat WARNs, and isolates healthy shares', async failureKind => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let clock = Date.parse('2026-11-30T00:00:00Z');
+    vi.setSystemTime(clock);
+    const advance = (ms: number) => { clock += ms; vi.setSystemTime(clock); };
+    const failing = { ...owned, shareId: 'failing-share' } as ProviderShareOwned;
+    const healthy = { ...owned, shareId: 'healthy-share' } as ProviderShareOwned;
+    await f.usage.reconcileMemberGenerations('owner', 'owner-pc', [failing, healthy]);
+    let recovered = false;
+    f.request.mockImplementation(realApi.serverApiFetch);
+    f.netFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/failing-share/') && !recovered) {
+        if (failureKind === 'not_found') return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+        if (url.endsWith('/policy')) return Response.json({ revision: 5, executors: [] });
+        return Response.json({ error: { code: 'INVALID_PARAMS' } }, { status: 400 });
+      }
+      if (url.endsWith('/policy')) return Response.json({ revision: 5, executors: [] });
+      return Response.json({ revision: 6 });
+    });
+    const failingCalls = () => f.netFetch.mock.calls.filter(([url]) => String(url).includes('/failing-share/')).length;
+    const healthyPublishCalls = () => f.netFetch.mock.calls.filter(([url]) => String(url).includes('/healthy-share/publish')).length;
+    const callsPerAttempt = failureKind === 'not_found' ? 1 : 2;
+    try {
+      await publishShareAvailability([failing, healthy]);
+      expect(failingCalls()).toBe(callsPerAttempt);
+      expect(healthyPublishCalls()).toBe(1);
+      // 1st failure emits WARN once from serverApiFetch + once from publisher.
+      const initialWarnCount = f.log.warn.mock.calls.length;
+      expect(initialWarnCount).toBe(2);
+
+      // Immediate retry inside 1m window skips failing share, keeps healthy share fresh.
+      await publishShareAvailability([failing, healthy]);
+      expect(failingCalls()).toBe(callsPerAttempt);
+      expect(healthyPublishCalls()).toBe(2);
+
+      // Walk the full 1m → 2m → 4m → 8m → 16m → 30m cap schedule.
+      const delays = [60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000];
+      for (let i = 0; i < delays.length; i++) {
+        advance(delays[i] - 1_000);
+        await publishShareAvailability([failing]);
+        expect(failingCalls()).toBe((i + 1) * callsPerAttempt);
+        advance(1_000);
+        await publishShareAvailability([failing]);
+        expect(failingCalls()).toBe((i + 2) * callsPerAttempt);
+      }
+      // Repeat probes with the same failure kind must not emit extra WARNs.
+      expect(f.log.warn).toHaveBeenCalledTimes(initialWarnCount);
+      expect(f.log.debug).toHaveBeenCalled();
+
+      // Still capped at 30m on subsequent attempt.
+      advance(1_800_000 - 1_000);
+      await publishShareAvailability([failing]);
+      expect(failingCalls()).toBe((delays.length + 1) * callsPerAttempt);
+      advance(1_000);
+      recovered = true;
+      await publishShareAvailability([failing]);
+      expect(failingCalls()).toBe((delays.length + 1) * callsPerAttempt + 2);
+      // Recovery clears backoff immediately.
+      await publishShareAvailability([failing]);
+      expect(failingCalls()).toBe((delays.length + 1) * callsPerAttempt + 4);
+    } finally { vi.useRealTimers(); }
+  });
+  // Unit: revocation and substantive local policy edits cannot be trapped behind
+  // a prior 400 payload rejection, and explicit disable stays fail-closed.
+  it('bypasses bad_request backoff on local revocation, respects reset, and keeps disable fail-closed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T00:00:00Z'));
+    f.request.mockImplementation(async (url: string) => {
+      if (url.endsWith('/policy')) return { revision: 5, executors: [] };
+      if (url.endsWith('/publish')) throw Object.assign(new Error('bad policy'), { statusCode: 400, code: 'HTTP_400' });
+      return {};
+    });
+    try {
+      await publishShareAvailability([owned]);
+      expect(f.request).toHaveBeenCalledTimes(2);
+      // Still backed off while locally enabled.
+      await publishShareAvailability([owned]);
+      expect(f.request).toHaveBeenCalledTimes(2);
+
+      // Disabling remote control locally bypasses bad_request backoff to publish empty policy.
+      f.remote = false;
+      f.request.mockImplementation(async (url: string) => url.endsWith('/policy') ? { revision: 5, executors: [] } : { revision: 6 });
+      await publishShareAvailability([owned]);
+      expect(f.request).toHaveBeenCalledTimes(4);
+      const published = f.request.mock.calls.findLast(([url]) => String(url).endsWith('/publish'))![1].body.policy;
+      expect(published).toMatchObject({ executors: [], members: [], allowFast: false });
+
+      // Policy change reset clears only bad_request, leaving a separate not_found share backed off.
+      f.remote = true;
+      const missingShare = { ...owned, shareId: 'missing-share' } as ProviderShareOwned;
+      const badShare = { ...owned, shareId: 'bad-share' } as ProviderShareOwned;
+      f.request.mockImplementation(async (url: string) => {
+        if (url.includes('/missing-share/')) throw Object.assign(new Error('missing'), { statusCode: 404, code: 'NOT_FOUND' });
+        if (url.endsWith('/policy')) return { revision: 5, executors: [] };
+        throw Object.assign(new Error('bad policy'), { statusCode: 400, code: 'HTTP_400' });
+      });
+      await publishShareAvailability([missingShare, badShare]);
+      f.request.mockClear();
+      resetStandbyPublishBackoff({ kind: 'bad_request' });
+      await publishShareAvailability([missingShare, badShare]);
+      expect(f.request.mock.calls.some(([url]) => String(url).includes('/missing-share/'))).toBe(false);
+      expect(f.request.mock.calls.some(([url]) => String(url).includes('/bad-share/'))).toBe(true);
+
+      // Clock step backward does not trap backoff past its window.
+      vi.setSystemTime(new Date('2026-11-29T23:00:00Z'));
+      f.request.mockClear();
+      await publishShareAvailability([missingShare]);
+      expect(f.request.mock.calls.some(([url]) => String(url).includes('/missing-share/'))).toBe(true);
+
+      // Transient 500 is never swallowed into backoff.
+      resetAllStandbySyncBackoff();
+      f.request.mockRejectedValueOnce(Object.assign(new Error('server error'), { statusCode: 500, code: 'HTTP_500' }));
+      await expect(publishShareAvailability([owned])).rejects.toThrow('server error');
+
+      // Explicit disable when source is missing/suspended stays fail-closed even on 404.
+      resetAllStandbySyncBackoff();
+      f.request.mockImplementation(async (url: string) => {
+        if (url.endsWith('/policy')) return { revision: 5, executors: [] };
+        if (url.endsWith('/disable')) throw Object.assign(new Error('gone'), { statusCode: 404, code: 'NOT_FOUND' });
+        return {};
+      });
+      await expect(publishShareAvailability([{ ...owned, providerId: 'missing-provider' } as ProviderShareOwned])).rejects.toThrow('gone');
+    } finally { vi.useRealTimers(); }
+  });
+  // Unit: standby usage import/report must back off 404/400 independently per
+  // share/entry so a stale share never blocks healthy standby usage delivery.
+  it('backs off usage-read and usage-report on 404/400 without starving healthy entries', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let clock = Date.parse('2026-11-30T00:00:00Z');
+    vi.setSystemTime(clock);
+    f.request.mockImplementation(realApi.serverApiFetch);
+    let importRecovered = false;
+    f.netFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/usage-read')) {
+        if (url.includes('/missing/') && !importRecovered) return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+        return Response.json([]);
+      }
+      if (url.includes('/usage-report')) {
+        if (url.includes('/stale-share/')) return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+        return Response.json({ ok: true });
+      }
+      return Response.json({});
+    });
+    try {
+      await importStandbyUsage('missing');
+      await importStandbyUsage('missing');
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/missing/usage-read'))).toHaveLength(1);
+      const warnsAfterFirstImport = f.log.warn.mock.calls.length;
+      clock += 60_000;
+      vi.setSystemTime(clock);
+      await importStandbyUsage('missing');
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/missing/usage-read'))).toHaveLength(2);
+      expect(f.log.warn.mock.calls.length).toBe(warnsAfterFirstImport);
+      importRecovered = true;
+      resetStandbyUsageBackoff({ shareId: 'missing' });
+      await importStandbyUsage('missing');
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/missing/usage-read'))).toHaveLength(3);
+
+      // Flush two pending outbox entries: first fails with 404, second must still deliver.
+      await recordStandbyUsage(
+        { shareId: 'stale-share', memberId: 'm1', guestDeviceId: 'g1', sessionId: 's1', generation: 'gen-1' },
+        [{ model: 'allowed', turns: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 }],
+      );
+      await recordStandbyUsage(
+        { shareId: 'good-share', memberId: 'm2', guestDeviceId: 'g2', sessionId: 's2', generation: 'gen-2' },
+        [{ model: 'allowed', turns: 1, inputTokens: 20, outputTokens: 8, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 }],
+      );
+      await flushStandbyUsage();
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/stale-share/usage-report'))).toHaveLength(1);
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/good-share/usage-report'))).toHaveLength(1);
+      // Immediate second flush skips cooled-down stale-share and does not resend sent good-share.
+      await flushStandbyUsage();
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/stale-share/usage-report'))).toHaveLength(1);
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/good-share/usage-report'))).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+  // Unit: PR #14086 review — page-2 failure must escalate backoff instead of
+  // resetting on page-1 success; a >356 failing backlog must not evict active
+  // backoff entries or starve a trailing healthy share.
+  it('escalates backoff on later usage-read page failures and prevents outbox backlog eviction or starvation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let clock = Date.parse('2026-11-30T00:00:00Z');
+    vi.setSystemTime(clock);
+    f.request.mockImplementation(realApi.serverApiFetch);
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      id: i.toString(16).padStart(64, '0'), memberId: 'member', guestDeviceId: 'g1', sessionId: 's1',
+      generation: 'gen-1', executorDeviceId: 'standby', providerId: 'group', kind: 'codex',
+      day: '2026-11-30', model: 'allowed', sequence: 1,
+      totals: { turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+    }));
+    let page2Fails = true;
+    f.netFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/paged/usage-read')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { cursor?: string };
+        if (!body.cursor) return Response.json(page1);
+        if (page2Fails) return Response.json({ error: { code: 'INVALID_PARAMS' } }, { status: 400 });
+        return Response.json([]);
+      }
+      if (url.includes('/usage-report')) {
+        if (url.includes('/good-share/')) return Response.json({ ok: true });
+        return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+      }
+      return Response.json({});
+    });
+    try {
+      // Failure #1 (1m backoff): page 1 succeeds, page 2 returns 400.
+      await importStandbyUsage('paged');
+      const pageReads = () => f.netFetch.mock.calls.filter(([url]) => String(url).includes('/paged/usage-read')).length;
+      expect(pageReads()).toBe(2);
+      const warnsAfterFirst = f.log.warn.mock.calls.length;
+      // After 60s -> Failure #2 escalates to 120s (not reset to 60s by page 1!).
+      clock += 60_000; vi.setSystemTime(clock);
+      await importStandbyUsage('paged');
+      expect(pageReads()).toBe(4);
+      expect(f.log.warn.mock.calls.length).toBe(warnsAfterFirst);
+      // At +60s inside the 120s window, must still be skipped!
+      clock += 60_000; vi.setSystemTime(clock);
+      await importStandbyUsage('paged');
+      expect(pageReads()).toBe(4);
+      // At +120s, recovery completes all pages and clears backoff.
+      clock += 60_000; vi.setSystemTime(clock);
+      page2Fails = false;
+      await importStandbyUsage('paged');
+      expect(pageReads()).toBe(6);
+      await importStandbyUsage('paged');
+      expect(pageReads()).toBe(8);
+
+      // Seed 360 failing outbox entries for stale-share + 1 trailing healthy entry for good-share.
+      const outboxFile = path.join(dir, 'provider-share-standby-usage.json');
+      const seeded: Record<string, unknown> = {};
+      for (let i = 0; i < 360; i++) {
+        const key = JSON.stringify(['stale-share', `gen-${i}`, '2026-11-30', 'allowed']);
+        seeded[key] = {
+          shareId: 'stale-share', memberId: 'm1', guestDeviceId: 'g1', sessionId: `s-${i}`,
+          generation: `gen-${i}`, day: '2026-11-30', model: 'allowed', sequence: 1,
+          id: '', kind: '', providerId: '', executorDeviceId: '',
+          totals: { turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+        };
+      }
+      const goodKey = JSON.stringify(['good-share', 'gen-good', '2026-11-30', 'allowed']);
+      seeded[goodKey] = {
+        shareId: 'good-share', memberId: 'm2', guestDeviceId: 'g2', sessionId: 's-good',
+        generation: 'gen-good', day: '2026-11-30', model: 'allowed', sequence: 1,
+        id: '', kind: '', providerId: '', executorDeviceId: '',
+        totals: { turns: 1, inputTokens: 2, outputTokens: 2, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+      };
+      fs.writeFileSync(outboxFile, JSON.stringify({ entries: seeded }));
+      // Pass 1 delivers good-share immediately despite 360 stale-share entries ahead of it.
+      await flushStandbyUsage();
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/good-share/usage-report'))).toHaveLength(1);
+      // Four more passes cool down all 360 stale entries without evicting earlier ones.
+      for (let pass = 0; pass < 4; pass++) await flushStandbyUsage();
+      const staleCallsAfterDrain = f.netFetch.mock.calls.filter(([url]) => String(url).includes('/stale-share/usage-report')).length;
+      expect(staleCallsAfterDrain).toBe(360);
+      // An immediate next pass must make ZERO requests (no eviction-induced retry storm).
+      await flushStandbyUsage();
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/stale-share/usage-report'))).toHaveLength(360);
+    } finally { vi.useRealTimers(); }
+  });
+  // Unit: server-channel-review / follow-up to #14086. #14086 filtered native
+  // Agent-Net shares in queueAvailabilityPublish, but direct executor admission
+  // (prepareShareAvailability / refreshStandbyGuests) and direct publish/usage
+  // callers still hit legacy /api/device-link/provider-shares/availability/* and 404.
+  it('skips legacy availability requests for native Agent-Net shares across prepare, publish, and usage-read', async () => {
+    const agentNetOwned = { ...owned, shareId: 'agent-net-share' };
+    f.agentNetShares.add(agentNetOwned.shareId);
+    const agentNetGuest = providerShareGuestPeer(agentNetOwned.shareId, 'member', 'guest');
+    const legacyGuest = providerShareGuestPeer(owned.shareId, 'member', 'guest');
+    await realGuests.reconcileStandbyGuest(agentNetGuest, 1);
+    await realGuests.reconcileStandbyGuest(legacyGuest, 1);
+    f.request.mockImplementation(async (reqPath: string) => {
+      if (reqPath.endsWith('/policy')) return { revision: 5, executors: [] };
+      if (reqPath.endsWith('/prepare')) return { joinedAt: 1, assignments: [] };
+      return [];
+    });
+
+    await prepareShareAvailability(agentNetGuest);
+    await refreshStandbyGuests();
+    await publishShareAvailability([agentNetOwned, owned]);
+    await importStandbyUsage(agentNetOwned.shareId);
+
+    expect(f.request.mock.calls.map(([reqPath]) => reqPath)).toEqual([
+      '/api/device-link/provider-shares/availability/share/prepare',
+      '/api/device-link/provider-shares/availability/share/policy',
+      '/api/device-link/provider-shares/availability/share/publish',
+    ]);
+    expect(f.remember).toHaveBeenCalledTimes(1);
+    expect(f.remember).toHaveBeenCalledWith('share', 'group');
   });
 });

@@ -15,6 +15,7 @@ import {
   isSubstantiveProgressEvent,
   shouldPreserveWaitingContinuationOnlyAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
+  shouldPreservePreSendAutoResumeRebuild,
 } from '../interruptedTurnAutoResume.js';
 
 describe('runtime fallback rebuild ownership', () => {
@@ -25,6 +26,39 @@ describe('runtime fallback rebuild ownership', () => {
     for (const stale of [{ leasedAttemptToken: undefined }, { guardIsCurrentAttempt: false },
       { bookIsCurrentAttempt: false }, { coordinatorAttemptToken: 2 }, { isAutoResumePending: false }, { hasLiveSchedule: false }]) {
       expect(shouldPreserveRuntimeFallbackAutoResume({ ...input, ...stale })).toBe(false);
+    }
+  });
+});
+
+// Basis: pre-send subscription/plugin failover and native-session recovery close
+// the old runtime inside both rehydrateCloseSuppression and the auto-resume
+// send lease while the retry is already in sendToAgent. Gap: previously either
+// pre-send rebuilds tore down autoResumeBookkeeping and failed the active
+// scheduler run, or without the send-scope lease an unrelated close could
+// inherit preservation. Tier: unit.
+describe('pre-send auto-resume rebuild ownership', () => {
+  it.each([
+    { closeReason: 'runtime-refresh', expected: true },
+    { closeReason: 'requested', expected: true },
+    { closeReason: 'agent-switch', expected: true },
+    { closeReason: 'unexpected', expected: true },
+    { closeReason: 'deleted', expected: false },
+    { closeReason: 'account-boundary', expected: false },
+    { closeReason: 'app-quit', expected: false },
+  ])('returns $expected for closeReason=$closeReason only when all fences hold', ({ closeReason, expected }) => {
+    const allFences = {
+      closeReason,
+      isRehydrateCloseSuppressed: true,
+      isPreSendAutoResumeRebuild: true,
+      hasInFlightPreSendAutoResume: true,
+    };
+    expect(shouldPreservePreSendAutoResumeRebuild(allFences)).toBe(expected);
+    for (const missing of [
+      { isRehydrateCloseSuppressed: false },
+      { isPreSendAutoResumeRebuild: false },
+      { hasInFlightPreSendAutoResume: false },
+    ]) {
+      expect(shouldPreservePreSendAutoResumeRebuild({ ...allFences, ...missing })).toBe(false);
     }
   });
 });
@@ -578,6 +612,14 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     g.guard.noteUserSend(SID);
     expect(g.guard.isBudgetExhausted(SID)).toBe(false);
     expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({ action: 'allow', attempt: 1 });
+  });
+
+  it('returns a declined provider-group reservation before normal auto-resume claims it', () => {
+    const g = createGuard();
+    expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({ action: 'allow', attempt: 1 });
+    expect(g.guard.releaseExternalAutomaticRecovery(SID)).toBe(true);
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({ action: 'resume', attempt: 1 });
+    expect(g.guard.commitExternalAutomaticRecovery(SID)).toBe(false);
   });
 
   it('grants up to MAX consecutive attempts, then stops and waits for the user', () => {

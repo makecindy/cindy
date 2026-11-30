@@ -30,6 +30,7 @@ import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from
 import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { remarkGroupMessageLines } from './remarkGroupMessageLines';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
 import { rehypeHighlightShared } from './rehypeHighlightShared';
@@ -298,6 +299,7 @@ const REHYPE_PLUGINS: PluggableList = [
 ];
 // 流式分片各自解析，rehype-slug 的去重计数跨不了分片：同一位置改为只记录标题文本，
 // 提交后由 assignStreamingHeadingIds 按文档顺序统一分配 id（见 streamingHeadingIds.ts）。
+
 const STREAMING_REHYPE_PLUGINS: PluggableList = REHYPE_PLUGINS.map((plugin) =>
   plugin === rehypeSlug ? rehypeMarkHeadingSlugText : plugin,
 );
@@ -400,6 +402,7 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
 };
 
 interface MarkdownRendererProps {
+  preserveGroupMessageLines?: boolean;
   renderRichAnswers?: boolean;
   /**
    * The reply's client id. With it, an image shown more than once in the reply
@@ -1934,6 +1937,7 @@ function InlineCodeWithTarget({
 }
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
+  preserveGroupMessageLines,
   workingDir,
   content,
   isStreaming = false,
@@ -1957,6 +1961,10 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   // 按渲染耗时退避，docs/design-rules/chat-surfaces.md「Stream pacing」）。这里不再叠加固定节流：
   // 叠加会把逐帧放出重新压回 ~10Hz 的成块跳变。
   const throttledContent = content;
+  const remarkPlugins = useMemo(() => {
+    const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
+    return preserveGroupMessageLines ? [...plugins, remarkGroupMessageLines] : plugins;
+  }, [allowPrivilegedLinks, preserveGroupMessageLines]);
   // 流式逐词淡入（DESIGN.md §14.4）：消息级 state 跨 parse / remount 保留，
   // 各稳定 Markdown 分片只维护自己的内容匹配状态，但共享同一条连续时间线。
   // isStreaming 翻 false 时整段回落到普通 Markdown，终版没有流式 span 包装。
@@ -2408,7 +2416,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         ))
       ) : (
         <ReactMarkdown
-          remarkPlugins={allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS}
+          remarkPlugins={remarkPlugins}
           rehypePlugins={REHYPE_PLUGINS}
           components={components}
           urlTransform={urlTransform}

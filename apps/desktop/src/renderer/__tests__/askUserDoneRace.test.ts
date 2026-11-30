@@ -68,6 +68,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
+import { setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import { aroundClientId, updateContent as updateMessageContent } from '@/lib/messageService';
 import { makerChatStore, type AskUserQuestionItem } from '@/lib/makerChatStore';
 
@@ -745,6 +746,54 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.answerUserQuestion(SESSION_ID, request.requestId, { 'Choose?': 'A' });
     await vi.waitFor(() => expect(pendingAskStatuses()).toEqual(['answered']));
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+  });
+
+  it('releases protected draft image URLs when interaction_dismissed or session purge discards the draft', () => {
+    const syncSpy = vi.mocked(setRemoteOptimisticAttachmentUrls);
+    const blobUrlA = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const blobUrlB = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+
+    emitAskUserRequest('req-gc-dismiss', [{ question: 'Screenshot?' }]);
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'req-gc-dismiss',
+      answers: {},
+      customInput: '',
+      showCustomInput: false,
+      currentIndex: 0,
+      attachments: [
+        { id: 'img-a', name: 'a.png', path: 'clipboard://a', ext: '.png', size: 8, category: 'image', mimeType: 'image/png', url: blobUrlA },
+      ],
+    });
+    expect(syncSpy.mock.calls.at(-1)?.[0]).toContain(blobUrlA);
+
+    // Another window answers -> interaction_dismissed clears draft -> GC protection released.
+    syncSpy.mockClear();
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'req-gc-dismiss',
+      reason: 'resolved',
+      decision: { answers: { 'Screenshot?': 'Done' } },
+    });
+    expect(syncSpy).toHaveBeenCalled();
+    expect(syncSpy.mock.calls.at(-1)?.[0]).not.toContain(blobUrlA);
+
+    // Purging a session with an unsent draft also releases GC protection.
+    emitAskUserRequest('req-gc-purge', [{ question: 'Another screenshot?' }]);
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'req-gc-purge',
+      answers: {},
+      customInput: '',
+      showCustomInput: false,
+      currentIndex: 0,
+      attachments: [
+        { id: 'img-b', name: 'b.png', path: 'clipboard://b', ext: '.png', size: 8, category: 'image', mimeType: 'image/png', url: blobUrlB },
+      ],
+    });
+    expect(syncSpy.mock.calls.at(-1)?.[0]).toContain(blobUrlB);
+    syncSpy.mockClear();
+    makerChatStore.purgeSession(SESSION_ID);
+    expect(syncSpy).toHaveBeenCalled();
+    expect(syncSpy.mock.calls.at(-1)?.[0]).not.toContain(blobUrlB);
   });
 
 });

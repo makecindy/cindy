@@ -714,6 +714,10 @@
       "idleMinutes": "アイドル回収（分）",
       "idleHint": "セッションがこの時間アイドル状態になると、このパソコンはその Agent を終了して枠を解放します。次にメッセージを送ると、同じ会話に自動で再接続されます。実行中のセッションは回収しません。0 にすると回収しません。",
       "idleInvalid": "0～{{max}} の整数を入力してください。",
+      "guestHomeRetentionEnabled": "期限切れのゲストデータを自動で削除",
+      "guestHomeRetentionDays": "ゲストデータの保持日数",
+      "guestHomeRetentionHint": "指定した日数を過ぎたこのコンピューターの guest-homes 配下のゲスト履歴とキャッシュを自動削除します。実行中のタスクは削除されません。このコンピューターのみに適用され、コンピューターグループには同期されません。未チェックまたは -1 で無効になります。",
+      "guestHomeRetentionInvalid": "1～{{max}} の整数を入力してください。",
       "usage": "使用中 {{used}} / {{total}}、{{devices}} 台から接続。1 台あたりの最多使用数は {{largest}} です。",
       "applyHint": "保存後すぐに適用されます。上限を下げても既存のセッションは中断せず、新規作成のみ制限します。グループ経由の接続は直接接続しているデバイスに集計されます。",
       "save": "保存",
@@ -4246,6 +4250,7 @@
         "disableModel": "このモデルを無効にする",
         "paymentRequired": "有料",
         "paymentUnlock": "有料で解放",
+        "upstreamApplicationRequired": "要申請",
         "enableModel": "このモデルを有効にする",
         "capabilityGroupHint": "モデル選択には表示されません。スイッチで、各機能がこのモデルを使えるかどうかを切り替えます。",
         "accessWriteFailed": "変更を保存できませんでした。もう一度お試しください。",
@@ -4710,6 +4715,7 @@
         "source": "プラグインが提供",
         "declaredName": "プラグインでの名前：{{name}}",
         "note": "このプロバイダーはインストール済みのプラグインが提供しており、プラグイン自身のエンジンでタスクを実行します。ログインと接続はプラグイン側で管理します。プラグインを無効にするかアンインストールすると、この一覧から消えます。",
+        "noteAccounts": "このプロバイダーはインストール済みのプラグインが提供しており、プラグイン自身のエンジンでタスクを実行します。ログインとアカウントの管理は下の「サブスクリプションアカウント」で行います。プラグインを無効にするかアンインストールすると、この一覧から消えます。",
         "openPlugin": "プラグインを開く",
         "resetName": "プラグインでの名前に戻す",
         "suspendedBanner": "このプロバイダーは無効になっており、新しいタスクや自動化では使われません。他のパソコンや共有した相手も利用できません。プラグイン自体には影響しません。モデル選択に表示したくないだけなら、非表示に切り替えられます。",
@@ -9060,7 +9066,7 @@
         "hostTools_discovery": "ホストの機能を確認",
         "hostTools_discoveryDetail": "実行するコンピュータのサービスと、このプラグインが宣言し許可されたツール群を読み取ります。他のプラグインのインストール、無効化、権限取り消しはできません。",
         "hostTools_browser": "ブラウザ操作",
-        "hostTools_browserDetail": "Cindy で選択したブラウザのページを読み取り、操作します。「マイブラウザ」に切り替え、ログイン済みのページへアクセスし、ファイルをアップロードできます。",
+        "hostTools_browserDetail": "Cindy で選択したブラウザのページを読み取り、操作します。「自分のブラウザ」に切り替え、ログイン済みのページへアクセスし、ファイルをアップロードできます。",
         "hostTools_computer": "コンピュータ操作",
         "hostTools_computerDetail": "Cindy のツールでウィンドウを表示し、キーボードやマウスを操作します。システム権限、機密入力の保護、ホストのリスク規則が引き続き適用されます。",
         "hostTools_ssh": "SSH 接続",
@@ -10612,6 +10618,17 @@
         "verifying": "ファイルを検証中",
         "switching": "場所を切り替え中",
         "cleaning": "バックアップを整理中"
+      }
+    },
+    "databaseMigration": {
+      "title": "ローカルデータベースをアップグレード中",
+      "progressLabel": "ローカルデータベースのアップグレード進捗",
+      "safetyHint": "アップグレード前にローカルデータを自動でバックアップしています。完了まで Cindy を閉じないでください。",
+      "stepCount": "{{current}} / {{total}} 件目",
+      "phase": {
+        "backingUp": "ローカルデータベースをバックアップ中",
+        "migrating": "データベース構造をアップグレード中",
+        "finalizing": "古いバックアップを整理中"
       }
     }
   },
@@ -12225,7 +12242,6 @@
       "defaultModel": "デフォルトのモデル",
       "defaultModelHint": "新規タスクとは独立した、仲間用のモデルです。各仲間で別のモデルも選べます。",
       "title": "仲間",
-      "description": "仲間全体に共通する設定です。個々の仲間の設定は、それぞれのページにあります。",
       "rosterNote": "あらかじめ用意された顔ぶれは、バージョンごとに増えていきます。",
       "showReplyTarget": "返信の対象メッセージを表示",
       "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。"
@@ -12547,6 +12563,12 @@
           "NETWORK_ERROR": "{{name}}は返信できませんでした。ネットワーク接続に失敗しました。\nネットワークやプロキシを確認し、メッセージを再送してください。",
           "RUNTIME_TIMEOUT": "{{name}}の返信がタイムアウトしました。\nメッセージを再送するか、別の利用可能なモデルを選んでください。",
           "RUNTIME_ERROR": "{{name}}は今回は返信できませんでした。\nメッセージを再送してください。再度失敗する場合は、ログを確認して問題を報告してください。"
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "エラー詳細を表示",
+          "hide": "エラー詳細を隠す",
+          "copy": "コピー",
+          "copied": "コピー済み"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} のツールは実行されませんでした。グループの許可が失効しているか、この操作が許可されていません。仲間の所有者がこのグループで改めて依頼してください。",
@@ -15166,6 +15188,15 @@
         "description": "有料プランを購読するか、残高をチャージすると、このモデルを利用できます。",
         "action": "支払い方法を見る"
       },
+      "upstreamApplication": {
+        "badge": "要申請",
+        "unlock": "申請する",
+        "title": "先に申請が必要です",
+        "description": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。承認されると利用できます。",
+        "descriptionNoLink": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。申請方法は管理者に確認してください。承認されると利用できます。",
+        "action": "利用を申請",
+        "dismiss": "閉じる"
+      },
       "hidden": "非表示",
       "modelListAria": "モデル一覧",
       "subscriptionDirectDisabled": {
@@ -15270,6 +15301,7 @@
         "railFavorites": "お気に入り",
         "railRecent": "最近",
         "railAll": "すべて",
+        "brandTabs": "メーカーで絞り込む",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "そのパソコンのモデルを読み込み中…",
         "remoteFavoriteUnavailable": "{{source}} · そのパソコンのモデルを読み込めません",
@@ -15290,7 +15322,6 @@
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
-        "fastTip": "Fast · 優先処理で高速 · 使用量が増えます",
         "effortEndFast": "高速",
         "effortEndSmart": "高精度",
         "railSameEngine": "{{agent}} のみ",
@@ -15315,7 +15346,6 @@
         "unavailableOn": "「{{device}}」の {{provider}} は現在使えません。"
       },
       "preparation": {
-        "pending": "次のメッセージ",
         "preparing": "準備中…",
         "failed": "切り替えに失敗",
         "usingPrevious": "このメッセージは {{actual}} を使用します。{{target}} はまだ準備ができていません。"
@@ -16202,6 +16232,10 @@
       "close": "閉じる",
       "customAnswer": "別の回答を入力…",
       "answerPlaceholder": "回答を入力…",
+      "addImage": "画像を追加",
+      "dropImagesHint": "ドロップして画像を添付",
+      "imageOnlyRejection": "質問カードでは画像ファイル（PNG、JPG、GIF、WebP）のみ添付できます",
+      "tooManyImages": "画像は最大 {{max}} 枚まで添付できます",
       "validation": {
         "required": "この必須項目を入力してください。",
         "choice": "一覧の選択肢から選んでください。",
@@ -16369,6 +16403,7 @@
       "codexHelperUnavailable": "このタスクでは cindy_helper が有効ですが、利用できません。タスクの結果を報告できない可能性があります。",
       "codexHelperUnverified": "このタスクの cindy_helper が利用可能か確認できませんでした。タスクの結果を報告できない可能性があります。",
       "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
+      "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
@@ -16391,6 +16426,7 @@
       "codexUsageLimit": "接続中の Codex アカウントは利用上限に達しました。上限のリセットを待つか、別の利用可能なアカウントに切り替えてから再試行してください。",
       "gatewayQuotaExhausted": "Cindy AI の残高が不足しています。チャージすると続行できます。",
       "viewBalance": "残高を見る",
+      "pluginEngineSignIn": "ログイン",
       "viewBalanceTitle": "「使用量と請求」を開いて残高を確認・チャージ",
       "credentialSwitchBusy": "他の Codex タスクが実行中のため、このセッションで選択したプロバイダーへまだ切り替えられません（共有 Codex プロセスの再起動が必要です）。他のタスクの終了後に「再試行」を押してください。",
       "accountBoundaryPending": "Cindy がアカウント状態を切り替え中のため、まだこのタスクを開始できません。少し待ってから「再試行」を押してください。繰り返し表示される場合は Cindy を再起動してください。",
@@ -16510,6 +16546,7 @@
       "actionScheduled": "この操作に対するセッションの許可が失効しました。次の実行は予定されています。",
       "actionExpired": "この操作に対するセッションの許可が失効しました。自動化の直近の実行結果を確認してください。",
       "modelRebuildRetry": "指示は送信されませんでした。パソコンで自動化を開き、「今すぐ実行」を選んで再試行してください。",
+      "modelOverloaded": "選択したモデルサービスが一時的に混雑していたため、自動実行を完了できませんでした。",
       "actionRecovered": "この操作の許可は失効しましたが、その後、同じ自動化が正常に実行されました。",
       "text": "自動実行に失敗した記録があります。",
       "prCheck_dns": "{{device}} で {{host}} を名前解決できません。問題が続く場合は、この端末のネットワークか DNS を確認してください。連続失敗回数は {{failures}} 回です。{{retry}} 以降の定期確認で再試行できます。",
@@ -18921,6 +18958,8 @@
         "label": "検索条件",
         "active": "フィルター {{count}} 件",
         "reset": "リセット",
+        "pinnedOnly": "ピン留めのみ",
+        "removePinned": "ピン留めの絞り込みを解除",
         "allProjects": "すべてのプロジェクト"
       },
       "match": {
@@ -23887,6 +23926,10 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
+    "pluginLoginBusy": "ログイン中です。完了するまでお待ちください。",
+    "pluginLoginUnsupported": "プラグインはこのログイン方法に対応していません。",
+    "pluginLoginInvalidSecret": "プラグインでこのキーを使用できません。キーを確認して再試行してください。",
     "existing": {
       "menu": "アカウントの追加方法",
       "connect": "既存のログインを接続…",
@@ -24225,13 +24268,17 @@
       "mapTitle": "新しいタスクのモデルの決まり方",
       "mapDescription": "左から右へ：新しいタスクが通るルート、行き着くソース、そしてソースが複数のコンピューターやアカウントにまたがるときに割り当てられるコンピューターとアカウント。ルートをクリックすると変更できます。",
       "columnSources": "ソース",
-      "columnComputers": "コンピューター",
       "columnAccounts": "アカウント",
       "columnEmpty": "まだありません",
+      "fold": {
+        "collapse": "「{{name}}」の先の {{count}} 件を折りたたむ",
+        "expand": "「{{name}}」の先の {{count}} 件を展開",
+        "collapseAll": "すべて折りたたむ",
+        "expandAll": "すべて展開"
+      },
       "openRoute": "ルート「{{name}}」を開く",
       "openProvider": "{{name}} のプロバイダー設定を開く",
       "balance": {
-        "average": "平均で残り {{percent}}%",
         "left": "残りのクォータ",
         "payg": "従量課金",
         "paygNote": "従量課金のため、サブスクリプションのクォータはありません",
@@ -24307,6 +24354,16 @@
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
+    },
+    "balance": {
+      "current": "使用中",
+      "sources": "すべてのソース",
+      "expiringShort": "まもなく失効",
+      "expiringTitle_one": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringTitle_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringMore_one": "ほか {{count}} 件",
+      "expiringMore_other": "ほか {{count}} 件",
+      "expiringHint": "リセット後は残りません。今のうちに使いましょう。"
     }
   },
   "projectSettings": {

@@ -538,7 +538,13 @@ import {
   releaseQueueEditLockAfter,
   type QueueEditLockOwner,
 } from '@/session/queueEditLifecycle';
-import { findErrorTailClientId, isContinuationQueueItem, resolveSessionTailBanner } from '@/session/sessionTailBannerModel';
+import {
+  findErrorTailClientId,
+  findRetryableDismissedErrorTailClientId,
+  isSessionTailContinuationSuppressed,
+  isContinuationQueueItem,
+  resolveSessionTailBanner,
+} from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
@@ -9179,23 +9185,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 会话若开着计划模式,隐藏指令会被路由进计划评审而不是立刻续跑(对齐桌面 sendUiTrigger)。
   // error-tail 不做本地乐观隐藏:busy 挡住点击窗口,enqueue 成功后 projection 里的
   // 续跑项接管抑制;这样续跑被取消 / 落库失败时 banner 自动恢复,错误入口不丢(review P1)。
-  const continueTailBanner = useCallback(async () => {
-    const state = tailBannerState;
+  // errorClientId 为 null 表示中断提示的「继续任务」;否则是对该失败行的重试(尾部提示
+  // 或关掉提示后的历史错误卡，两者共用短窗口 hidden 与在途续跑抑制)。
+  const sendTailContinuation = useCallback(async (errorClientId: string | null, interrupted: boolean) => {
     const sessionAtSend = currentSession;
-    if (!state || tailBannerBusy || !sessionId || isHistoryRecoveryPending()) return;
+    if (tailBannerBusy || !sessionId || isHistoryRecoveryPending()) return;
     if (!sessionAtSend || sessionAtSend.cacheSeeded) {
       setError(t('session.screen.sessionNotSyncedRetry'));
       return;
     }
-    const interrupted = state.kind === 'interrupted' || state.continueKind === 'interrupted';
     invalidateHistoryRecoveryNavigation();
     const prompt = interrupted ? CONTINUE_AFTER_APP_EXIT_PROMPT : CONTINUE_AFTER_ERROR_PROMPT;
     setTailBannerBusy(true);
     // 乐观熄灭:error-tail 走短窗口 hidden(交棒释放见上方声明处注释);interrupted
     // 乐观 acked,「继续」不写 ack RPC(对齐桌面:续跑在排队期丢失时标记必须还在,
     // 重启才会再提示;真正跑起来后 turn 时间戳演进就是权威状态)。
-    if (state.kind === 'error-tail') {
-      setRetryHiddenTailClientId(state.clientId);
+    if (errorClientId) {
+      setRetryHiddenTailClientId(errorClientId);
     } else {
       setTailInterruptAcked(true);
     }
@@ -9211,9 +9217,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         projectionEpochAtRequestStart,
       );
     } catch (err) {
-      if (state.kind === 'error-tail') {
+      if (errorClientId) {
         setRetryHiddenTailClientId((current) =>
-          current === state.clientId ? null : current,
+          current === errorClientId ? null : current,
         );
       } else {
         setTailInterruptAcked(false);
@@ -9222,7 +9228,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       setTailBannerBusy(false);
     }
-  }, [currentSession, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, maker, sessionId, t, tailBannerBusy, tailBannerState]);
+  }, [currentSession, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, maker, sessionId, t, tailBannerBusy]);
+  const continueTailBanner = useCallback(async () => {
+    const state = tailBannerState;
+    if (!state) return;
+    await sendTailContinuation(
+      state.kind === 'error-tail' ? state.clientId : null,
+      state.kind === 'interrupted' || state.continueKind === 'interrupted',
+    );
+  }, [sendTailContinuation, tailBannerState]);
+  // 关掉提示后，仍是任务结尾的临时故障在历史错误卡上保留「重试」(对齐桌面)。
+  // 门控与尾部提示相同：实时错误、凭证切换、自动续跑等待、运行中、续跑在途
+  // 或刚点过重试时都不显示。
+  const retryErrorClientId = useMemo(() => {
+    if (isSessionTailContinuationSuppressed({
+      projection: inputProjection,
+      isSessionStreaming,
+      continuationInFlight: tailContinuationInFlight,
+    })) return null;
+    const id = findRetryableDismissedErrorTailClientId(messages, dismissedTailErrorClientIds);
+    return id && id !== retryHiddenTailClientId ? id : null;
+  }, [dismissedTailErrorClientIds, inputProjection, isSessionStreaming, messages, retryHiddenTailClientId,
+    tailContinuationInFlight]);
+  const retryDismissedTailError = useCallback(() => {
+    if (retryErrorClientId) void sendTailContinuation(retryErrorClientId, false);
+  }, [retryErrorClientId, sendTailContinuation]);
 
   //「忽略」:error-tail 持久化 dismiss(被控端 merge dismissed:true,重拉不复活),
   // 本地 dismissed 集合乐观熄灭 banner,同时错误卡回流消息流(errorTailClientId 排除
@@ -11207,6 +11237,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}
         resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={!remoteUnavailableReason}
+        beginDeletion={companionEntry.beginDeletion}
         settingsRequest={companionSettingsRequest?.sessionId === sessionId ? companionSettingsRequest : undefined}
         working={!!companionWorkingLabel}
         sessionId={sessionId ?? ''}
@@ -11954,6 +11985,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onAddMessageToComposer={canUseComposer ? addMessageToComposer : undefined}
                     onSideChatMessage={canUseSideChats && currentSession?.source !== 'side-chat' ? askInSideChat : undefined}
                     onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
+                    retryErrorClientId={retryErrorClientId}
+                    onRetryError={retryDismissedTailError}
+                    retryErrorBusy={tailBannerBusy}
                     onDeleteMessage={isSharedTaskPeer(deviceId) ? undefined : deleteMessage}
                     onForkMessage={isSharedTaskPeer(deviceId) ? undefined : forkAtMessage}
                     onLoadEarlier={loadEarlierMessages}

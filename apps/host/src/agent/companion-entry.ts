@@ -314,7 +314,7 @@ export function createHostCompanionEntry(ports: {
           assertScope();
           assertAccess();
         });
-        return botDeleteResponse(receipt.cleanupPending);
+        return botDeleteResponse(source.id, receipt.cleanupPending);
       });
     },
     async invokeSettingsAction(context, request, assertAccess) {

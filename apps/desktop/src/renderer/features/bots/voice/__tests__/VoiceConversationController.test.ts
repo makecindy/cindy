@@ -2492,4 +2492,45 @@ describe('microphone-only mute', () => {
     await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('listening'));
     f.controller.end();
   });
+
+  it('pauses mic and playback while suspended for dictation and restores prior mute state on resume', async () => {
+    const f = fixture();
+    await f.controller.start({
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+    });
+    expect(f.createMicrophone).toHaveBeenCalledTimes(1);
+
+    // Unmuted call: suspending closes the microphone and pauses audio output without ending the call.
+    f.emit({ type: 'dictation-suspended', suspended: true });
+    await vi.waitFor(() => expect(f.microphone.stop).toHaveBeenCalledTimes(1));
+    expect(f.player.pause).toHaveBeenCalledTimes(1);
+    expect(f.api.end).not.toHaveBeenCalled();
+
+    // A final task result can interrupt old progress audio. Neither it nor a
+    // reconnect may resume the player while the mic belongs to dictation.
+    f.emit({ type: 'realtime-interrupt', throughResponse: 1 });
+    expect(f.api.interrupt).toHaveBeenLastCalledWith('call-1', undefined, 1);
+    f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 2 });
+    f.emit({ type: 'realtime-reconnected' });
+    expect(f.player.resume).not.toHaveBeenCalled();
+
+    // Resuming restores playback and reopens the microphone because the call was not manually muted.
+    f.emit({ type: 'dictation-suspended', suspended: false });
+    await vi.waitFor(() => expect(f.createMicrophone).toHaveBeenCalledTimes(2));
+    expect(f.player.resume).toHaveBeenCalledTimes(1);
+
+    // Manually muted call: suspending and resuming must keep the microphone closed.
+    f.controller.toggleMute();
+    await vi.waitFor(() => expect(f.controller.getSnapshot().muted).toBe(true));
+    f.emit({ type: 'dictation-suspended', suspended: true });
+    f.emit({ type: 'dictation-suspended', suspended: false });
+    await Promise.resolve();
+    expect(f.createMicrophone).toHaveBeenCalledTimes(2);
+    expect(f.player.resume).toHaveBeenCalledTimes(2);
+    f.controller.end();
+  });
 });
