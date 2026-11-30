@@ -1173,6 +1173,9 @@ describe("native plugin card deliberate actions", () => {
     }));
     expect(container.textContent).not.toContain('plugins.actionFailed');
     expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    await act(async () => {
+      expect(await pendingGhostCardFormDelivery(JSON.stringify(['device', 'mail-retry']))).toBeUndefined();
+    });
     // Submit buttons stay disabled with disabled visual cue while awaiting host revision.
     expect(sendButton().disabled).toBe(true);
     expect(sendButton().style.opacity).toBe('0.45');

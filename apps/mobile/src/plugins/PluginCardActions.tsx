@@ -422,6 +422,7 @@ function CardControls({
   useEffect(() => () => releaseGhostCardFormDelivery(JSON.stringify([deviceId, sessionId]), callId),
     [deviceId, sessionId, callId, formKey, formRetired]);
   const changeQueue = useRef(Promise.resolve(true));
+  const changeGeneration = useRef(0);
   const unconfirmedChange = useRef(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const incoming = Object.fromEntries(
@@ -561,6 +562,7 @@ function CardControls({
       return false;
     const token = lifetime.current,
       expectedRevision = revision;
+    const expectedChangeGeneration = changeGeneration.current;
     const valid = () =>
       token.active &&
       lifetime.current === token &&
@@ -659,6 +661,11 @@ function CardControls({
         if (passive) {
           unconfirmedChange.current = false;
           setUnknown(false);
+        } else if (expectedChangeGeneration === changeGeneration.current) {
+          releaseGhostCardFormDelivery(
+            JSON.stringify([deviceId, sessionId]),
+            callId,
+          );
         }
       }
       return true;
@@ -736,7 +743,8 @@ function CardControls({
     const values = { ...formValues, ...related, [name]: value };
     setFormState({ key: formKey, values, base: incoming });
     if (changeAction) {
-      changeQueue.current = changeQueue.current.then(() =>
+      changeGeneration.current += 1;
+      const delivery = changeQueue.current.then(() =>
         submit(
           {
             id: changeAction,
@@ -748,10 +756,22 @@ function CardControls({
           values,
         ),
       );
+      let trackedDelivery!: Promise<boolean>;
+      trackedDelivery = delivery.then(ok => {
+        if (ok) {
+          releaseGhostCardFormDelivery(
+            JSON.stringify([deviceId, sessionId]),
+            callId,
+            trackedDelivery,
+          );
+        }
+        return ok;
+      });
+      changeQueue.current = trackedDelivery;
       trackGhostCardFormDelivery(
         JSON.stringify([deviceId, sessionId]),
         callId,
-        changeQueue.current,
+        trackedDelivery,
       );
     }
   };
