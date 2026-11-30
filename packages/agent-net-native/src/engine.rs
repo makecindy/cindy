@@ -37,8 +37,10 @@ const MAX_REPORTED_STREAMS: usize = 40;
 /// `udpTraffic`。和电脑端 WASM 传输（relayUdp.ts）一致。
 /// `udp-rebind`（2026-11-26）：换网（`migrate`）、UDP 发送连续报错/致命 fd 错误（`EPIPE`/`EBADF`/`ENOTSOCK`）或静默黑洞时
 /// 重建底层 `UdpSocket`（不中断既有加密连接和中转通道），`Waiter` 自动跟踪新套接字，并在 `poll` 中上报 `udpPort` / `udpRebind`。
-const FEATURES: [&str; 11] = ["stream-buffered", "stun", "relay-udp-v2", "native-wait", "binary-io", "stream-levels", "stream-retired", "probe-grants",
-    "relay-udp-health", "path-routing", "udp-rebind"];
+/// `relay-udp-outbound-control`（2026-11-29）：`admit` 条目支持可选 `relayUdpSend: false`，保留中转 UDP 入站接收映射
+/// （`relay_links`），仅把该对端的出站数据包交给 JS（供 WebRTC DataChannel 承载），避免对端回退中转时丢包。
+const FEATURES: [&str; 12] = ["stream-buffered", "stun", "relay-udp-v2", "native-wait", "binary-io", "stream-levels", "stream-retired", "probe-grants",
+    "relay-udp-health", "path-routing", "udp-rebind", "relay-udp-outbound-control"];
 /// Relayed datagrams the application still has to carry over its relay WebSocket; beyond this the oldest go (the
 /// transport resends them). Only fills while the application does not poll.
 const MAX_OUTBOX: usize = 1024;
@@ -88,6 +90,8 @@ pub struct NativeEngine {
     /// Relay link ↔ the device's tag in relay UDP packets, from the admitted peers' relay device ids.
     relay_tags: BTreeMap<u32, [u8; 8]>,
     relay_links: BTreeMap<[u8; 8], u32>,
+    /// Links currently carried over a JS WebRTC overlay (`relayUdpSend: false`): excluded from relay-UDP health accounting.
+    rtc_links: BTreeSet<u32>,
     relay_udp: Option<RelayUdp>,
     stun: Option<Stun>,
     local_streams: BTreeMap<u32, BTreeSet<u32>>,
@@ -146,7 +150,7 @@ impl NativeEngine {
             Some(Udp::new(socket))
         } else { None };
         let wait_slot = Arc::new(RwLock::new(WaitSlot::from_udp(udp.as_ref())));
-        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), relay_udp: None,
+        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), relay_udp: None,
             stun: None, local_streams: BTreeMap::new(), udp, clock: Instant::now(), now: 0,
             streams: BTreeMap::new(), finishing: BTreeMap::new(), poisoned: false, outbox: Vec::new(), stash: None, blobs: Vec::new(),
             reported: String::new(), reported_hash: 0, media: Default::default(), media_http: None, wait_slot,
@@ -213,7 +217,9 @@ impl NativeEngine {
                 if !self.admitted.borrow().values().any(|id| *id == link) { return Err("PEER_NOT_ADMITTED"); }
                 let data = bytes(&command["data"])?;
                 if data.len() > IO_SIZE { return Err("DATAGRAM_TOO_LARGE"); }
-                if let Some(relay) = &mut self.relay_udp { relay.note_inbound(false); }
+                if let Some(relay) = &mut self.relay_udp {
+                    if !self.rtc_links.contains(&link) { relay.note_inbound(false); }
+                }
                 self.endpoint.on_datagram(self.now, from, &data);
                 Ok(Value::Null)
             },
@@ -349,17 +355,21 @@ impl NativeEngine {
         let entries = command["peers"].as_array().filter(|p| p.len() <= MAX_PEERS).ok_or("INVALID_PEER_LIST")?;
         let mut next = BTreeMap::new();
         let mut links = BTreeSet::new();
-        let (mut tags, mut tagged) = (BTreeMap::new(), BTreeMap::new());
+        let (mut tags, mut tagged, mut rtc_links) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
         for peer in entries {
             let key: [u8; 32] = bytes(&peer["key"])?.try_into().map_err(|_| "INVALID_PUBLIC_KEY")?;
             let link = number(peer, "link")?;
             if link == 0 || next.insert(key, link).is_some() || !links.insert(link) { return Err("DUPLICATE_PEER"); }
+            let rtc_excluded = peer["relayUdpSend"].as_bool() == Some(false);
+            if rtc_excluded { rtc_links.insert(link); }
             // Older JS sends no relay device id: that peer stays on the relay WebSocket.
             if let Some(relay_id) = peer["relayId"].as_str() {
                 if relay_id.is_empty() || relay_id.len() > 256 { return Err("INVALID_RELAY_ID"); }
                 let tag = udp_paths::peer_hash(relay_id);
-                tags.insert(link, tag);
                 tagged.insert(tag, link);
+                if !rtc_excluded {
+                    tags.insert(link, tag);
+                }
             }
         }
         let removed: Vec<u32> = self.endpoint.ids().filter(|id| self.endpoint.connection(*id)
@@ -368,6 +378,7 @@ impl NativeEngine {
         *self.admitted.borrow_mut() = next;
         self.relay_tags = tags;
         self.relay_links = tagged;
+        self.rtc_links = rtc_links;
         for id in removed {
             self.endpoint.close(id);
             self.streams.remove(&id);
@@ -542,7 +553,9 @@ impl NativeEngine {
             let data = next(&datagram[1])?;
             // As the `datagram` operation: only a relay link admitted right now, never a UDP source address.
             if link > 0 && self.admitted.borrow().values().any(|id| *id == link) {
-                if let Some(relay) = &mut self.relay_udp { relay.note_inbound(false); }
+                if let Some(relay) = &mut self.relay_udp {
+                    if !self.rtc_links.contains(&link) { relay.note_inbound(false); }
+                }
                 self.endpoint.on_datagram(self.now, Address::Link(link), data);
             }
         }
@@ -656,7 +669,7 @@ impl NativeEngine {
                 relay.tick(now, socket);
                 if relay.sample_due(now) {
                     let send_stats: Vec<(u32, bool, u64, u64, u64)> = self.endpoint.ids().filter_map(|id| {
-                        let is_relay = matches!(self.endpoint.peer_addr(id), Some(Address::Link(_)));
+                        let is_relay = matches!(self.endpoint.peer_addr(id), Some(Address::Link(link)) if !self.rtc_links.contains(&link));
                         let stats = self.endpoint.connection(id)?.stats();
                         Some((id, is_relay, stats.retransmitted_segments, stats.packets_sent, stats.acknowledged_bytes))
                     }).collect();

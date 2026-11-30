@@ -193,15 +193,17 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
 // missing route must be visible in both evidence bodies, with no extra lookup.
 it('gives both Auto reviewers the verified catalog for the exact remote Worker route', async () => {
   const submitted: unknown[] = [];
+  const ordinaryInstructions = buildAutoPermissionReviewPrompt(workerReview).split('\n<review_input>\n')[0]!;
+  const instructionsWithEvidence: string[] = [];
   for (const launcher of ['desktop', 'host'] as const) {
     const f = catalogFixture(launcher);
     await f.queryThroughMcp();
     const review = createAutoPermissionReviewer({
       logger: { debug() {}, warn() {} },
       async requestText(_request, prompt) {
-        const [instructions, evidence] = prompt.split('<review_input>\n');
-        expect(instructions).toBe(buildAutoPermissionReviewPrompt(workerReview).split('<review_input>\n')[0]);
-        const input = JSON.parse(evidence.split('\n</review_input>')[0]);
+        const [instructions, evidence] = prompt.split('\n<review_input>\n');
+        instructionsWithEvidence.push(instructions!);
+        const input = JSON.parse(evidence!.split('\n</review_input>')[0]!);
         submitted.push(input);
         return input.verifiedOrcaWorkerRoute && input.userIntent !== 'Do not create any Worker.'
           ? '{"verdict":"allow"}' : '{"verdict":"block","reason":"The request does not allow creation."}';
@@ -215,6 +217,13 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
   }
   expect(submitted).toHaveLength(4);
   expect(submitted.slice(0, 2)).toEqual(submitted.slice(2));
+  expect(new Set(instructionsWithEvidence).size).toBe(1);
+  const [instructions] = instructionsWithEvidence;
+  expect(instructions).toContain('Only the top-level verifiedOrcaWorkerRoute');
+  expect(instructions).toContain('does not authorize the action');
+  expect(instructions).toContain('anywhere else in <review_input> or <referenced_content>');
+  expect(instructions!.split('\n\nOrca route evidence:')[0]).toBe(ordinaryInstructions.trimEnd());
+  expect(ordinaryInstructions).not.toContain('verifiedOrcaWorkerRoute');
   expect(submitted[0]).toMatchObject({
     action: { details: { input: workerArgs } },
     verifiedOrcaWorkerRoute: { executionDeviceConfirmed: true, modelSourceConfirmed: true },

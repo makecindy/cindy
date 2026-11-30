@@ -1,7 +1,4 @@
-/** Read-only companion identity and remote roster for the Node Host.
- * Chat Server owns the actor/home fact; this adapter only projects Host-local copies.
- * Claiming a new home and accepting companion work belong to the execution assembly.
- */
+/** Owner-scoped Chat Server identity and the remote roster for Host-local copies. */
 import { and, eq, isNull } from 'drizzle-orm';
 import type { RemoteCollectionItem } from '@cindy/device-link';
 import type { RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -9,18 +6,41 @@ import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-li
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { botRemoteCollectionItemFromSource, botRemoteResourceFromSource, TEAMMATES_REMOTE_COLLECTION_ID,
   BOT_REMOTE_RESOURCE_KIND, TEAMMATES_TITLE } from '../../../desktop/src/main/localDb/ipc/botRemoteResourceProjection.js';
 import type { BotRemoteResourceSource } from '../../../desktop/src/main/localDb/ipc/bots.js';
 
-interface ChatActor {
-  id: string; kind: string; externalId: string; name: string; avatar?: string | null;
-  homeDeviceId?: string | null; disabled?: boolean;
+interface ChatMe {
+  actor: { id: string };
+  deviceId?: string | null;
+  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number };
 }
-interface ChatMe { actor: { id: string }; deviceId?: string | null; capabilities?: { companionHome?: boolean } }
+
+export interface HostCompanionHome {
+  actorId: string;
+  humanActorId: string;
+  deviceId: string;
+  assertCurrent(): void;
+  isFresh(): boolean;
+}
+
+export class CompanionDeviceIdentityMismatch extends RemoteResourceRegistryError {
+  constructor() { super('NOT_FOUND', 'Companion identity is not available'); }
+}
+
+interface HomeSnapshot {
+  humanActorId: string;
+  enabled: boolean;
+  directRoomClaim: boolean;
+  companionStore: boolean;
+  registeredActors: CompanionRuntimeActor[];
+  actors: HomeActors;
+}
 
 const HOME_SNAPSHOT_TTL_MS = 60_000;
+const HOME_WRITE_PROOF_MS = 5_000;
 type HomeActors = ReadonlyMap<string, ReturnType<typeof companionSnapshot>['actors'][number]>;
 
 interface ReadScope {
@@ -35,7 +55,9 @@ interface HomeRead {
   scope: ReadScope;
   abort: AbortController;
   expiresAt: number | null;
-  actors: Promise<HomeActors>;
+  startedAt: number;
+  revision: number;
+  result: Promise<HomeSnapshot>;
 }
 
 function sameScope(left: ReadScope, right: ReadScope): boolean {
@@ -55,16 +77,29 @@ export function createHostCompanionEntry(ports: {
   profileHoldGeneration(): number;
   profileHeld(): boolean;
   now?(): number;
-}): RemoteResourceProvider & { dispose(): void } {
+}): RemoteResourceProvider & {
+  verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
+  readRegistry(maxAgeMs?: number): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
+  setIdentityBlocked(blocked: boolean): void;
+  invalidate(): void;
+  dispose(): void;
+} {
   let disposed = false;
+  let blockedScope: ReadScope | undefined;
   let cached: HomeRead | undefined;
+  let liveRead: HomeRead | undefined;
   const now = ports.now ?? (() => performance.now());
   const invalidate = () => {
     const old = cached;
+    const pending = liveRead;
     cached = undefined;
+    liveRead = undefined;
     old?.abort.abort();
+    if (pending !== old) pending?.abort.abort();
   };
-  const unsubscribe = onAppSessionInvalidated(invalidate);
+  let revision = 0;
+  const invalidateRegistry = () => { revision += 1; invalidate(); };
+  const unsubscribe = onAppSessionInvalidated(invalidateRegistry);
 
   function readScope(): ReadScope {
     const owner = activeOwnerScopeKey();
@@ -75,44 +110,57 @@ export function createHostCompanionEntry(ports: {
   }
 
   function assertCurrent(entry: HomeRead) {
-    if (cached !== entry || !sameScope(entry.scope, readScope()))
+    if (entry.revision !== revision || entry.abort.signal.aborted || !sameScope(entry.scope, readScope()))
       throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
   }
 
-  function readHomes(scope: ReadScope & { self: string }): HomeRead {
+  const isBlocked = (scope: ReadScope) => !!blockedScope && sameScope(blockedScope, scope);
+
+  function readHomes(scope: ReadScope & { self: string }, maxAgeMs = HOME_SNAPSHOT_TTL_MS): HomeRead {
     const startedAt = now();
-    if (cached && sameScope(cached.scope, scope) && (cached.expiresAt === null || startedAt < cached.expiresAt)) return cached;
-    invalidate();
+    if ((cached && !sameScope(cached.scope, scope)) || (liveRead && !sameScope(liveRead.scope, scope))) invalidate();
+    // Concurrent writes can join the same read and briefly reuse a newly checked home.
+    if (liveRead) return liveRead;
+    if (cached && startedAt < cached.startedAt + maxAgeMs) return cached;
     const abort = new AbortController();
-    const entry: HomeRead = { scope, abort, expiresAt: null, actors: Promise.resolve().then(async () => {
+    const entry: HomeRead = { scope, abort, revision, startedAt, expiresAt: null, result: Promise.resolve().then(async () => {
       assertCurrent(entry);
       const me = await ports.request<ChatMe>('/me', abort.signal);
       assertCurrent(entry);
-      if (!me || typeof me.actor?.id !== 'string' || !me.actor.id || me.deviceId !== scope.self)
-        throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity is not available');
-      if (me.capabilities?.companionHome !== true) return new Map();
-      const actors = await ports.request<ChatActor[]>('/actors', abort.signal);
+      if (!me || typeof me.actor?.id !== 'string' || !me.actor.id)
+        throw new RemoteResourceRegistryError('INTERNAL', 'Companion identity is unavailable');
+      if (me.deviceId !== scope.self) throw new CompanionDeviceIdentityMismatch();
+      const enabled = me.capabilities?.companionHome === true;
+      const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
+        companionStore: enabled && me.capabilities?.companionStore === 1 };
+      if (!enabled) return { ...capabilities, humanActorId: me.actor.id, registeredActors: [], actors: new Map() };
+      const actors = await ports.request<CompanionRuntimeActor[]>('/actors', abort.signal);
       assertCurrent(entry);
       if (!Array.isArray(actors)) throw new RemoteResourceRegistryError('INTERNAL', 'Companion actors are unavailable');
       const homes = companionSnapshot({ enabled: true, selfDeviceId: scope.self, humanActorId: me.actor.id, actors });
-      return new Map(homes.actors.filter(actor => actor.homeDeviceId === scope.self).map(actor => [actor.externalId, actor]));
-    }).then(actors => {
+      return { ...capabilities, humanActorId: me.actor.id, registeredActors: actors,
+        actors: new Map(homes.actors.filter(actor => actor.homeDeviceId === scope.self).map(actor => [actor.externalId, actor])) };
+    }).then(snapshot => {
       assertCurrent(entry);
       entry.expiresAt = startedAt + HOME_SNAPSHOT_TTL_MS;
-      return actors;
+      return snapshot;
     }).catch(error => {
-      if (cached === entry) invalidate();
+      if (cached === entry) cached = undefined;
       throw error;
+    }).finally(() => {
+      if (liveRead === entry) liveRead = undefined;
     }) };
     cached = entry;
+    liveRead = entry;
     return entry;
   }
 
   async function localSources(): Promise<BotRemoteResourceSource[]> {
     const scope = readScope();
     if (!scope.self) { invalidate(); return []; }
+    if (isBlocked(scope)) return [];
     const entry = readHomes({ ...scope, self: scope.self });
-    const ownActors = await entry.actors;
+    const { actors: ownActors } = await entry.result;
     assertCurrent(entry);
     if (!ownActors.size) return [];
     const db = scope.db.client;
@@ -140,6 +188,17 @@ export function createHostCompanionEntry(ports: {
     }).sort((left, right) => Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
       || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
   }
+  async function verifyLocalHome(botId: string): Promise<HostCompanionHome | null> {
+    // The read-only roster's 60-second cache cannot authorize a write.
+    const scope = readScope();
+    if (!scope.self || scope.held || isBlocked(scope)) return null;
+    const entry = readHomes({ ...scope, self: scope.self }, HOME_WRITE_PROOF_MS);
+    const { humanActorId, actors } = await entry.result;
+    assertCurrent(entry);
+    const actor = actors.get(botId);
+    return actor ? { actorId: actor.id, humanActorId, deviceId: scope.self, assertCurrent: () => assertCurrent(entry),
+      isFresh: () => now() < entry.startedAt + HOME_WRITE_PROOF_MS } : null;
+  }
   return {
     collection: { id: TEAMMATES_REMOTE_COLLECTION_ID, resourceKind: BOT_REMOTE_RESOURCE_KIND,
       title: TEAMMATES_TITLE, placement: 'home-scope', icon: { name: 'users', fallbackText: '••' } },
@@ -157,6 +216,22 @@ export function createHostCompanionEntry(ports: {
       if (!source) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
       return omitConversationActivity(botRemoteResourceFromSource(source));
     },
+    verifyLocalHome,
+    async readRegistry(maxAgeMs) {
+      const scope = readScope();
+      if (!scope.self || scope.held || isBlocked(scope)) return null;
+      const entry = readHomes({ ...scope, self: scope.self }, maxAgeMs);
+      const snapshot = await entry.result;
+      assertCurrent(entry);
+      return { ...snapshot, assertCurrent: () => assertCurrent(entry),
+        ageMs: () => now() - entry.startedAt,
+        isFresh: () => entry.expiresAt !== null && now() < entry.expiresAt };
+    },
+    setIdentityBlocked(blocked) {
+      blockedScope = blocked ? readScope() : undefined;
+      invalidateRegistry();
+    },
+    invalidate: invalidateRegistry,
     dispose() { disposed = true; unsubscribe(); invalidate(); },
   };
 }

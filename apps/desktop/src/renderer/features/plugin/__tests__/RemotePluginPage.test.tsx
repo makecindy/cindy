@@ -887,6 +887,18 @@ describe('selected plugin host', () => {
     expect(screen.getByText('settings.ghosts.installConsent.originSourceChanged')).toBeTruthy();
     unmount();
   });
+  // Renderer unit regression: the target explicitly reports no secure file receiver.
+  it('keeps installed plugins visible while hiding the unsupported file installation entry', async () => {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation((device, channel, args) =>
+      args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
+        ? Promise.resolve({ effects: [], result: { ...snapshot(device), installFile: false } })
+        : normal(device, channel, args),
+    );
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
+  });
   // These Host receipts used to show the generic remote failure after file delivery.
   it.each([
     ['GHOST_REINSTALL_CLEANUP_PENDING', 'reinstallCleanupPending'],

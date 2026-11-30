@@ -89,7 +89,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
     listAgentModels: listHookAgentModels,
     assemble: store => {
       const currentStore = () => {
-        try { assertCurrent(); return store.get().telegramEnabled ? store : null; }
+        try { assertCurrent(); return store.get().telegramEnabled || store.get().feishuEnabled ? store : null; }
         catch { return null; }
       };
       const workspaceSync = createProjectWorkspaceSync({
@@ -106,11 +106,14 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
         dispatcher: createHookDispatcher({
           getConnection: id => {
-            if (!ports.isCurrent() || !id.endsWith(':telegram')) return null;
+            if (!ports.isCurrent()) return null;
+            const feishu = id.endsWith(':feishu');
+            if (!feishu && !id.endsWith(':telegram')) return null;
             const config = store.get();
             return {
-              id, name: `${BRAND_NAME} Telegram`, url: ports.getTelegramUrl(),
-              enabled: config.telegramEnabled,
+              id, name: `${BRAND_NAME} ${feishu ? 'Feishu' : 'Telegram'}`,
+              url: feishu ? ports.getFeishuUrl?.() ?? '' : ports.getTelegramUrl(),
+              enabled: feishu ? config.feishuEnabled : config.telegramEnabled,
               workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
               retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
                 name => !Object.hasOwn(config.workspaces, name),

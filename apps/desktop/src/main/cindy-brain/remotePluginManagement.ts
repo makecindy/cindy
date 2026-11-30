@@ -130,6 +130,8 @@ export interface RemotePluginManagementDeps {
     assertCurrent: () => void,
   ): Promise<void>;
   uninstall(id: string, approval: string, assertCurrent: () => void): Promise<void>;
+  /** Advertise an explicit false when this target cannot receive package files. */
+  advertiseFileInstall?: boolean;
   installShare?(
     snapshot: LocalPluginShareSnapshot,
     prompt: GhostInstallConsentPrompt,
@@ -456,6 +458,7 @@ export class RemotePluginManagement {
         market,
         ...(this.deps.preferences ? { hostPreferences: true } : {}),
         ...(this.deps.settingsPage ? { settingsPage: true } : {}),
+        ...(this.deps.advertiseFileInstall ? { installFile: !!this.deps.installFile } : {}),
         ...(this.deps.installShare ? { localShares: true } : {}),
         ...(this.deps.publication ? { communityPublication: true } : {}),
         ...(scopeProjects ? { projects: scopeProjects.map(({ id, name, path }) => ({ id, name, ...(path ? { path } : {}) })) } : {}),
