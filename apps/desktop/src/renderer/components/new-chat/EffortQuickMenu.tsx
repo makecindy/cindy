@@ -95,7 +95,7 @@ export function EffortQuickMenu({
     <div data-effort-quick-menu className={cn('flex max-w-full flex-col', className ?? 'w-[244px]')}>
       {showSlider && (
         <div>
-          <div className="flex items-center justify-between gap-3 text-12 leading-4">
+          <div className="flex items-center justify-between gap-3 text-12 leading-[1.333]">
             <span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>
             {labelEffort && (
               <span
@@ -141,7 +141,7 @@ export function EffortQuickMenu({
             showSlider && 'mt-2.5 border-t border-[var(--model-dropdown-border)] pt-2.5',
           )}
         >
-          <span className="shrink-0 text-12 leading-4 text-[var(--text-tertiary)]">
+          <span className="shrink-0 text-12 leading-[1.333] text-[var(--text-tertiary)]">
             {t('newChat.modelSelector.speed.label')}
           </span>
           <SegmentedControl

@@ -1430,8 +1430,8 @@ function UnifiedModelPanelContent({
             });
           },
           updateFavoriteEffort: (resolved, nextEffort) => {
-            if (nextEffort === resolved.effort) return;
-            void runExternal(async () => {
+            if (nextEffort === resolved.effort) return true;
+            return runExternal(async () => {
               const live = isPluginEngineFavoriteActive(
                 resolved,
                 pluginEngines.active,
@@ -1614,7 +1614,7 @@ function UnifiedModelPanelContent({
     enabled: windowEnabled,
     sections: listSections,
     listRef,
-    flyAnchor,
+    flyAnchor: flyAnchor ?? quickMenu?.anchor ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
   });
@@ -2669,9 +2669,9 @@ function UnifiedModelPanelContent({
                 effort={pluginTarget.effort}
                 recommended={pluginTarget.row.defaultEffort ?? null}
                 labelOf={(effort) => (isPluginEngineEffort(effort) ? pluginEngineEffortLabel(effort) : effort)}
-                onEffortChange={(effort) => {
-                  if (isPluginEngineEffort(effort)) pluginEngineFavoritesController?.updateFavoriteEffort(pluginTarget, effort);
-                }}
+                onEffortChange={(effort) => isPluginEngineEffort(effort)
+                  ? (pluginEngineFavoritesController?.updateFavoriteEffort(pluginTarget, effort) ?? false)
+                  : false}
                 speed={null}
                 disabled={interactionDisabled || actionPending}
               />

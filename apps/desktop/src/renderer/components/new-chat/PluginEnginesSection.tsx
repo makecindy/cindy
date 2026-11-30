@@ -210,7 +210,7 @@ export interface PluginEngineFavoritesController {
     flashKey: string,
   ): void;
   removeFavorite(uid: string): void;
-  updateFavoriteEffort(resolved: ResolvedPluginEngineFavorite, effort: PluginEngineEffort): void;
+  updateFavoriteEffort(resolved: ResolvedPluginEngineFavorite, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   justFavoritedKey: string | null;
   configurationEnabled: boolean;
   interactionDisabled: boolean;
@@ -224,7 +224,7 @@ interface EngineBlockProps {
   /** The level a row runs with if picked (null = none shown). */
   effortOf(row: PluginEngineModelRow): PluginEngineEffort | null;
   /** Picks the row's model with this level; the picker stays open. */
-  onChooseEffort(modelId: string, effort: PluginEngineEffort): void;
+  onChooseEffort(modelId: string, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   favorites?: PluginEngineFavoritesController;
   panelElement?: HTMLElement | null;
   overlayClassName?: string;
@@ -907,9 +907,9 @@ function EngineBlock({
             effort={effortOf(quickMenuRow)}
             recommended={quickMenuRow.defaultEffort ?? null}
             labelOf={(level) => (isPluginEngineEffort(level) ? effortLabel(level) : level)}
-            onEffortChange={(level) => {
-              if (isPluginEngineEffort(level)) onChooseEffort(quickMenuRow.id, level);
-            }}
+            onEffortChange={(level) => isPluginEngineEffort(level)
+              ? onChooseEffort(quickMenuRow.id, level)
+              : false}
             speed={null}
             disabled={interactionDisabled}
           />
@@ -985,7 +985,7 @@ export function PluginEngineModelConfig({
   label: string;
   effort: PluginEngineEffort | null;
   effortLabel: (effort: PluginEngineEffort) => string;
-  onChange(effort: PluginEngineEffort): void;
+  onChange(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   state?: 'recommended' | 'customized' | 'favorite';
   canFavorite?: boolean;
   justFavorited?: boolean;
@@ -1316,16 +1316,18 @@ export function PluginEnginesSection({
   const { t } = useTranslation();
   const sectionRef = useRef<HTMLDivElement>(null);
   const selectionInFlight = useRef(false);
-  const choose = async (selection: PluginEngineSelection, dismiss: boolean) => {
-    if (selectionInFlight.current) return;
+  const choose = async (selection: PluginEngineSelection, dismiss: boolean): Promise<boolean> => {
+    if (selectionInFlight.current) return false;
     selectionInFlight.current = true;
     try {
       const handler = !dismiss && picker.onSelectEffort ? picker.onSelectEffort : picker.onSelect;
       const selectionResult = handler(selection);
       const applied = typeof selectionResult === 'object' ? await selectionResult : selectionResult;
       if (applied !== false && dismiss && sectionRef.current) onPicked();
+      return applied !== false;
     } catch {
       // Selection failures leave the panel open. The task's selection handler reports the error.
+      return false;
     } finally {
       selectionInFlight.current = false;
     }
@@ -1365,9 +1367,9 @@ export function PluginEnginesSection({
           // A row shows the level it would run with: the chosen one where it is offered, else its own.
           effortOf={(row) => resolvePluginEngineEffort(
             engine, row.id, effort, purpose)}
-          onChooseEffort={(modelId, effort) => { void choose({
+          onChooseEffort={(modelId, effort) => choose({
             providerId: engine.providerId, modelId, effort, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-          }, false); }}
+          }, false)}
           {...(favorites ? { favorites } : {})}
           panelElement={panelElement ?? null}
           {...(overlayClassName !== undefined ? { overlayClassName } : {})}
@@ -1467,9 +1469,10 @@ export function PluginEngineSessionPanel({
       : undefined;
   const chooseEffort = (modelId: string, effort: PluginEngineEffort) => {
     setPending({ modelId, effort });
-    void Promise.resolve(picker.onSelectModel(modelId, effort)).then((applied) => {
+    return Promise.resolve(picker.onSelectModel(modelId, effort)).then((applied) => {
       if (applied === false) setPending(null);
-    }, () => setPending(null));
+      return applied !== false;
+    }, () => { setPending(null); return false; });
   };
   const list = (
     <div
