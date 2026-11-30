@@ -146,6 +146,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   });
   await once(hookRelay, 'listening');
   const feishuCanary = 'synthetic_official_feishu_authorization_state';
+  const feishuBindCodeCanary = '7KQ4-M2XD';
   const feishuLink = (app, state = feishuCanary) =>
     `https://accounts.${app.brand === 'lark' ? 'larksuite.com' : 'feishu.cn'}/open-apis/authen/v1/authorize?client_id=${app.appId}&redirect_uri=https%3A%2F%2Ffixture.invalid%2Fcallback&state=${state}`;
   const storeApp = { appId: 'cli_fixture_store', brand: 'lark', appType: 'store', botName: 'Store test bot', organization: null };
@@ -172,6 +173,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   let pendingFeishu;
   let selectReply = 'confirm';
   let deferFeishuSnapshot = false;
+  let flapFeishuConnections = 0;
   const sendFeishu = frame => {
     const encoded = serializeHookMessage(frame);
     assert.equal(parseHookMessage(encoded).ok, true, `Invalid synthetic ${frame.type} fixture`);
@@ -212,6 +214,10 @@ test('local Telegram management validates, receives, resumes and removes the enc
           ...(feishuMode === 'multi' ? [HOOK_FEATURE_FEISHU_MULTI_APP] : []),
         ] }));
         if (!deferFeishuSnapshot && feishuMode !== 'unsupported') sendFeishuSnapshot();
+        if (flapFeishuConnections > 0) {
+          flapFeishuConnections--;
+          socket.close(1011);
+        }
       }
       if (frame.type === 'provider.bind.start') {
         assert.equal(frame.payload.provider, 'feishu');
@@ -220,7 +226,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
           ...unboundFeishu, replyTo: frame.payload.requestId, state: attemptReply,
           attemptId: `fixture-feishu-attempt-${++attemptCount}`, scopeId: app.appId, scopeName: app.botName,
           ...(attemptReply === 'pending' ? {
-            connectUrl: feishuLink(app), bindCode: '7KQ4-M2XD', expiresAt: Date.now() + 60_000,
+            connectUrl: feishuLink(app), bindCode: feishuBindCodeCanary, expiresAt: Date.now() + 60_000,
             actions: ['open_connect_url', 'cancel'],
           } : { reason: feishuCanary, actions: ['retry'] }),
         };
@@ -493,7 +499,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     telegram?.start();
   };
   const cli = (args, token) => runTelegramCommand(profile, args, Readable.from(token ? [token + '\n'] : []));
-  const hasNoCanary = value => ![canary, rejected, hookCanary, feishuCanary].some(secret => {
+  const hasNoCanary = value => ![canary, rejected, hookCanary, feishuCanary, feishuBindCodeCanary].some(secret => {
     const serialized = JSON.stringify(value);
     return serialized.includes(secret) || serialized.includes(encodeURIComponent(secret));
   });
@@ -501,7 +507,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const files = (await fs.readdir(logDir)).filter(name => name.startsWith('main-') && name.endsWith('.log'));
     const lines = (await Promise.all(files.map(name => fs.readFile(path.join(logDir, name), 'utf8')))).join('\n');
     return lines.replaceAll(canary, '[redacted]').replaceAll(rejected, '[redacted]')
-      .replaceAll(hookCanary, '[redacted]').replaceAll(feishuCanary, '[redacted]').slice(-5000);
+      .replaceAll(hookCanary, '[redacted]').replaceAll(feishuCanary, '[redacted]')
+      .replaceAll(feishuBindCodeCanary, '[redacted]').slice(-5000);
   };
 
   await boot(new TypeError(rejected));
@@ -731,7 +738,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
 
   // The real Feishu CLI, Host control listener, shared hook manager and dispatcher
   // must agree on application authority. The relay and Maker are synthetic.
-  await t.test('official Feishu authorizes the chosen application and preserves the other binding on unlink', async () => {
+  await t.test('official Feishu authorizes the chosen application and preserves the other binding on unlink', async t => {
     let terminal = '';
     const cli = (...args) => runFeishuCommand(profile, ['official', ...args], Readable.from([]), {
       isTTY: true, write(line) { terminal += line; },
@@ -842,6 +849,28 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await until(async () => (await cli('list')).bindings.length === 2, readTestLog);
     assert.equal(count('provider.bind.select'), 3, 'uncertain selection must not be retransmitted');
     selectReply = 'confirm';
+
+    await t.test('brief welcomes with binding snapshots increase the Host retry delay', async t => {
+      // A genuine query on this connection resets any prior retry debt.
+      assert.equal((await exchange(query(storeBinding, 'before-flapping'), 'query.response', 'queryId', 'before-flapping')).ok, true);
+      const retries = [];
+      const realSetTimeout = globalThis.setTimeout;
+      t.mock.method(Math, 'random', () => 0);
+      t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+        if ([700, 1400, 2800].includes(ms)) {
+          retries.push(ms);
+          return realSetTimeout(callback, 1, ...args);
+        }
+        return realSetTimeout(callback, ms, ...args);
+      });
+      // Only shorten the test clock. The real Host and relay still exchange
+      // hello, welcome, the initial binding snapshot, and the close frame.
+      const before = feishuConnections;
+      flapFeishuConnections = 2;
+      feishuSocket.close(1011);
+      await until(async () => feishuConnections === before + 3 && (await cli('list')).bindings.length === 2, readTestLog);
+      assert.deepEqual(retries, [700, 1400, 2800]);
+    });
 
     attemptReply = 'denied';
     await assert.rejects(cli('connect', storeApp.appId));

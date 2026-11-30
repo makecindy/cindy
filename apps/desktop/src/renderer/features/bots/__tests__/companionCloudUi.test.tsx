@@ -412,6 +412,7 @@ describe('BotHomeComputerSetting', () => {
   const bot = { id: 'mia', name: 'Mia' };
   const openMenu = () => fireEvent.keyDown(screen.getByTestId('bot-home-computer-row'), { key: 'ArrowDown' });
   const laptop = { deviceId: 'laptop', name: 'Laptop', online: true };
+  const cloud = { deviceId: 'cloud-device-0123456789abcdef01234567', name: 'Cloud Cindy', online: true };
   const local = (targets: CompanionTransferTarget[] = [laptop]) => ({ homeDeviceId: 'desk', mode: 'local', targets });
   const show = (cloud: CompanionCloudSnapshot, props: Partial<typeof bot & { status: string }> = {}) => {
     resetCompanionCloudStoreForTests(cloud);
@@ -475,18 +476,22 @@ describe('BotHomeComputerSetting', () => {
     expect(await screen.findByText('bots.cloud.homeOutdated:{"name":"Mia","device":"Laptop"}')).toBeTruthy();
   });
 
-  // B2 post-merge review, unit. A v3 cloud target can be selected even
-  // though it cannot run the companion's project features.
-  it('explains limited project support before moving to an eligible target', async () => {
-    maker.getCompanionHomeChoices.mockResolvedValue(local([{ ...laptop, outdated: true }]));
+  // #13976 follow-up, unit: the same outdated flag needs a different next step
+  // for a cloud target and for a desktop that can be upgraded.
+  it.each([
+    { target: cloud, item: 'projectUnavailableItem', note: 'projectUnavailableNote' },
+    { target: laptop, item: 'targetOutdatedItem', note: 'olderTargetNote' },
+  ])('explains project support in the menu and confirmation for $target.name', async ({ target, item, note }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([{ ...target, outdated: true }]));
     maker.switchCompanionHome.mockResolvedValue({ ok: true });
     show(snapshot('desk'));
     openMenu();
-    fireEvent.click(await screen.findByText('bots.cloud.projectUnavailableItem:{"device":"Laptop"}'));
-    expect(await screen.findByText('bots.cloud.projectUnavailableNote:{"device":"Laptop"}')).toBeTruthy();
+    const params = JSON.stringify({ device: target.name });
+    fireEvent.click(await screen.findByText(`bots.cloud.${item}:${params}`));
+    expect(await screen.findByText(`bots.cloud.${note}:${params}`)).toBeTruthy();
     expect(maker.switchCompanionHome).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.switchAction:{"device":"Laptop"}' }));
-    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', 'laptop', undefined));
+    fireEvent.click(screen.getByRole('button', { name: `bots.cloud.switchAction:${params}` }));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', target.deviceId, undefined));
   });
 
   it('explains a local Cindy conflict when changing the main computer', async () => {
@@ -521,21 +526,26 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/local-orphan?settings=1'));
   });
 
-  // #12112, unit: distinguish oversized skills from older hosts' generic version refusals;
-  // either refusal keeps the owner on the current buddy instead of navigating to the target.
+  // #12112 and #13976 follow-up, unit: preserve the refusal and skill detail,
+  // and offer an update only for a desktop destination.
+  const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
   it.each([
-    { code: 'OFFLINE', key: 'switchOffline' },
-    { code: 'TARGET_OUTDATED', key: 'projectMoveRefused' },
-    { code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },
-    { code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated', oversizedSkill: { slug: 'research-paper-writing', bodyBytes: 71_560 } },
-  ])('shows why a move did not happen ($code)', async ({ code, key, oversizedSkill }) => {
-    maker.getCompanionHomeChoices.mockResolvedValue(local());
+    { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
+    { target: cloud, code: 'TARGET_OUTDATED', key: 'projectMoveRefused' },
+    { target: laptop, code: 'TARGET_OUTDATED', key: 'targetOutdated' },
+    { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },
+    { target: laptop, code: 'SKILL_TARGET_OUTDATED', key: 'desktopSkillTargetOutdated' },
+    { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated', oversizedSkill: skill },
+    { target: laptop, code: 'SKILL_TARGET_OUTDATED', key: 'desktopSkillTargetOutdated', oversizedSkill: skill },
+  ])('shows why a move to $target.name did not happen ($code)', async ({ target, code, key, oversizedSkill }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([target]));
     maker.switchCompanionHome.mockResolvedValue({ ok: false, code, oversizedSkill });
     show(snapshot('desk'));
     openMenu();
-    fireEvent.click(await screen.findByText('bots.cloud.switchTo:{"device":"Laptop"}'));
-    fireEvent.click(await screen.findByRole('button', { name: 'bots.cloud.switchAction:{"device":"Laptop"}' }));
-    const params = { name: 'Mia', device: 'Laptop', ...(oversizedSkill && { context: 'skill', ...oversizedSkill }) };
+    const deviceParams = JSON.stringify({ device: target.name });
+    fireEvent.click(await screen.findByText(`bots.cloud.switchTo:${deviceParams}`));
+    fireEvent.click(await screen.findByRole('button', { name: `bots.cloud.switchAction:${deviceParams}` }));
+    const params = { name: 'Mia', device: target.name, ...(oversizedSkill && { context: 'skill', ...oversizedSkill }) };
     expect((await screen.findByRole('alert')).textContent).toBe(`bots.cloud.${key}:${JSON.stringify(params)}`);
     expect(h.navigate).not.toHaveBeenCalled();
   });
