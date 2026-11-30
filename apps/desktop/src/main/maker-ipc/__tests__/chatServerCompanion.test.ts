@@ -583,12 +583,22 @@ describe('Chat Server cloud companions', () => {
     deps = { ...deps, companionCloud: host } as BotGroupChatServiceDeps;
     home = 'desk-1';
     fixture.profiles = [{ id: 'local-bot', displayName: 'Mia (other install)', avatar: null, status: 'active' }];
+    let finishInstallCheck!: (response: unknown) => void;
+    const installCheck = new Promise(resolve => { finishInstallCheck = resolve; });
     // The other Cindy installation on this computer runs the companion.
     fixture.handle.mockImplementation((route, method, body) => route === '/preferences' && method === 'GET'
-      ? { body: [{ key: 'companion.install.v1', value: { installationId: 'install-a', deviceId: 'desk-1' }, revision: 1 }] }
+      ? installCheck
       : respond(route, method, body));
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
     claimed = true;
+    try {
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(calls('/preferences', 'GET')).not.toHaveLength(0);
+      expect(host.homes.snapshot().actors).toContainEqual(expect.objectContaining({ id: botActor, homeDeviceId: 'desk-1' }));
+      expect(host.homes.rosterAbsenceCandidates().has(botActor)).toBe(false);
+    } finally {
+      finishInstallCheck({ body: [{ key: 'companion.install.v1', value: { installationId: 'install-a', deviceId: 'desk-1' }, revision: 1 }] });
+    }
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls(`/actors/${botActor}/profile`)).toHaveLength(0);
     expect(calls('/executions/claim')).toHaveLength(0);

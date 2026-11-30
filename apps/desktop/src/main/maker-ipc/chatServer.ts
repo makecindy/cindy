@@ -1428,8 +1428,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (key !== JSON.stringify(host.homes.persistedShadows())) host.homes.setPersistedShadows(shadows);
     // Reconciliation can publish the entire actor table while later actors still
     // await their recovery decision. Only its completed pass can confirm absence.
-    host.homes.update(companionSnapshot({ enabled: true, selfDeviceId, humanActorId: selfId, actors, demotedBotIds: shadows,
-      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup }), actors === reconciledActors);
+    const view = companionSnapshot({ enabled: true, selfDeviceId, humanActorId: selfId, actors, demotedBotIds: shadows,
+      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup });
+    const localIds = new Set(profiles.map(profile => profile.id));
+    const confirmed = actors === reconciledActors ? view.actors
+      .filter(actor => actor.homeDeviceId === selfDeviceId
+        && (!localIds.has(actor.externalId) || companion?.installConfirmed(actor.externalId)))
+      .map(actor => actor.id) : [];
+    host.homes.update(view, confirmed);
   }
   /** Publish name and avatar now (before handing `botId` over); unlike refreshHomes, its failure surfaces. */
   async function syncActorProfiles(botId: string) {

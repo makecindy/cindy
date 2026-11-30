@@ -45,21 +45,21 @@ it('confirms only omitted actors already homed here and outside recovery', async
   const homes = { enabled: true, selfDeviceId: 'new-home', humanActorId: 'human', actors: [actor], demotedBotIds: [] };
   const arrived = { ...homes, actors: [{ ...actor, homeDeviceId: 'new-home' }] };
   try {
-    companionHomes.update(homes, true);
+    companionHomes.update(homes, ['actor']);
     await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
     companionHomes.update(arrived);
     await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
-    companionHomes.update({ ...arrived, demotedBotIds: ['bot-1'] }, true);
+    companionHomes.update({ ...arrived, demotedBotIds: ['bot-1'] }, ['actor']);
     await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
-    companionHomes.update({ ...arrived, actors: [{ ...arrived.actors[0], needsModelSetup: true }] }, true);
+    companionHomes.update({ ...arrived, actors: [{ ...arrived.actors[0], needsModelSetup: true }] }, ['actor']);
     await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
-    companionHomes.update(arrived, true);
+    companionHomes.update(arrived, ['actor']);
     await expect(remoteResourceRegistry.list(context, request)).resolves.toMatchObject({
       items: [], absentCompanionActorIds: ['actor'],
     });
     await expect(remoteResourceRegistry.list(context, { ...request, cursor: 'next' })).resolves.not.toHaveProperty('absentCompanionActorIds');
     await expect(remoteResourceRegistry.list(context, { ...request, query: 'other' })).resolves.not.toHaveProperty('absentCompanionActorIds');
-    db.list.mockImplementationOnce(async () => { companionHomes.update(homes, true); return []; });
+    db.list.mockImplementationOnce(async () => { companionHomes.update(homes, ['actor']); return []; });
     await expect(remoteResourceRegistry.list(context, request)).resolves.not.toHaveProperty('absentCompanionActorIds');
   } finally {
     companionHomes.reset();
