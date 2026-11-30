@@ -651,6 +651,7 @@ interface SchedulerRunContextOwner {
 
 /** Execution ports supplied by the launcher; no desktop imports in the runner. */
 export interface SchedulerRunnerRuntime {
+  remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
@@ -5069,7 +5070,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
           finish();
         } else if (isTerminalAgentErrorEvent(ev)) {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          const error = this.runtime.terminalErrorText(ev.data);
+          let error = this.runtime.terminalErrorText(ev.data);
+          if (owner.agentKind === 'pi' && owner.agentDeviceId && error === '404 status code (no body)') {
+            error += '\n' + this.runtime.remotePiNotFoundHint();
+          }
           if (owner.agentKind === 'pi' && !owner.agentDeviceId && !owner.remoteHostId &&
               isGrokBillingRejection(ev.data) && isDataOwnerBroadcastScopeCurrent(billingOwner)) {
             const providerId = getSessionProvider(owner.id);
