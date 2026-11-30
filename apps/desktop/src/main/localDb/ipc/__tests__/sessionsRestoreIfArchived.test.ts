@@ -467,6 +467,12 @@ describe('bounded reconciliation read', () => {
       () => batch({}, ['target'])) as Array<Record<string, unknown>>;
     expect(afterClear[0]).toHaveProperty('runtimeLastRouteChange', null);
   });
+  it('returns no running elapsed time for a deleted task with an unmatched start', async () => {
+    const get = h.handlers.get('local-db:sessions:get')!;
+    h.sqlite!.prepare("UPDATE sessions SET status = 'deleted', active_turn_started_at = 301, last_turn_ended_at = 300 WHERE id = 'target'").run();
+    expect(await get({}, 'target')).toMatchObject({ status: 'deleted', turnElapsedMs: null });
+  });
+
   it('rejects untrusted local callers and oversized remote batches before querying', async () => {
     const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
     const batch = h.handlers.get('local-db:sessions:get-many')!;
