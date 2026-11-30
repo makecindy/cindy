@@ -1,3 +1,4 @@
+import { MessageActionGlyph } from './CompanionMessageActions';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { PickerBrand } from '../services/modelBrand';
 
@@ -26,6 +27,7 @@ export struct PillAction {
 
 @Component
 export struct IconAction {
+  @Prop image: Resource | undefined = undefined;
   @Prop icon: Resource = $r('sys.symbol.plus');
   @Prop label: Resource = $r('app.string.add_file');
   @Prop controlId: string = '';
@@ -38,7 +40,8 @@ export struct IconAction {
   @Builder
   glyph() {
     Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph(this.icon).fontSize(20).fontColor([this.prominent ? $r('app.color.on_action') : $r('app.color.ink')])
+      if (this.image) { MessageActionGlyph({ icon: this.image, glyphSize: 20, tint: $r('app.color.ink') }) }
+      else { SymbolGlyph(this.icon).fontSize(20).fontColor([this.prominent ? $r('app.color.on_action') : $r('app.color.ink')]) }
       if (this.reminder) {
         FilterReminderDot().position({ x: 19, y: 0 })
       }

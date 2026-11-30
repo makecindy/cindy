@@ -4,7 +4,7 @@ import pushService from '@hms.core.push.pushService';
 import notification from '@ohos.notificationManager';
 import { taskTarget } from './media';
 import { receiveWant } from './sso';
-import { cleanStaging, pickFile, uploadFile } from './nativeMedia';
+import { cleanStaging, pickFile, uploadFile, stageFilePreview, downloadFilePreview } from './nativeMedia';
 import { dictation } from './dictation';
 import { readSession, saveSession, request, notificationPreferences } from './platform';
 import { deviceLinkApiBaseUrl } from './protocol.generated';
@@ -42,7 +42,7 @@ export function foreground(active) { lifecycle?.(active); }
 
 export function installInputs(workspace) {
   workspace.native = {
-    cleanStaging, pickFile, uploadFile, dictation,
+    cleanStaging, pickFile, uploadFile, stageFilePreview, downloadFilePreview, dictation,
     invalidateExternal() { sequence++; queued = null; },
     listen(fn) { listener = fn; if (queued) { const e = queued; queued = null; fn(e); } },
     async notificationSettings(context) {

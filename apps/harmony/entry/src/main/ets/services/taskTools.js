@@ -1,0 +1,191 @@
+import { RemoteDesktopViewerSession, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_FRAME_BYTES,
+  filterFileNameMatches, FILE_INLINE_MAX_BYTES, DEVICE_LINK_MEDIA_FETCH_CHANNEL, buildLegacyAttachmentOssRef, exportDeviceFile,
+  normalizeRemoteOpDirEntries, buildFileBrowserGridItems, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, resolveProjectIcon,
+  PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseProjectLetters, parseAutomaticProjectIcon } from './protocol.generated';
+
+export async function projectMark(invoke, projectKey, owner) {
+  const info = parseHostProjectAliasesSnapshot(await invoke(PROJECT_ALIASES_GET_CHANNEL, []));
+  if (!info || (info.ownerStamp && info.ownerStamp.dataOwnerId !== owner)) return {};
+  const value = resolveProjectIcon(info, projectKey);
+  if (isProjectImage(value)) {
+    const image = await invoke(PROJECT_ICON_IMAGE_CHANNEL, [{ projectKey }]);
+    if (isProjectImageDraft(image)) return { image };
+  } else if (!value && info.settingsVersion >= 4) {
+    const result = parseAutomaticProjectIcon(await invoke(PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]));
+    if (result?.image && !result.candidate) return { image: result.image };
+  }
+  return { letters: parseProjectLetters(value)?.text };
+}
+
+export function desktopViewer(workspace) {
+  const { version, client } = workspace;
+  const owner = workspace.session?.id;
+  const { device: host, task } = workspace.state;
+  const current = () => workspace.client === client && workspace.version === version && workspace.state.task === task && workspace.state.linked;
+  // Keep the issuing transport for teardown. A start receipt arriving after navigation
+  // still belongs to this viewer and must reach the shared lease cleanup.
+  const request = async (operation, beforeSend) => {
+    const guard = () => {
+      if (workspace.session?.id !== owner || (operation.op !== 'stop' && !current())) throw new Error('DESKTOP_VIDEO_STOPPED');
+      beforeSend?.();
+    };
+    guard();
+    const reply = await client.invoke(host, { channel: REMOTE_DESKTOP_CHANNEL, args: [operation] }, undefined, { beforeDispatch: guard });
+    if (!reply.ok) {
+      const code = reply.error?.message?.match(/\bDESKTOP_[A-Z_]+\b/)?.[0] || reply.error?.code;
+      throw new Error(code || 'DESKTOP_UNAVAILABLE');
+    }
+    return reply.result;
+  };
+  const session = new RemoteDesktopViewerSession(request);
+  let sequence = 0;
+  let controlEpoch = 0;
+  let accepting = false;
+  let queue = Promise.resolve();
+  const cancelInput = () => { accepting = false; controlEpoch++; };
+  return {
+    async connect() {
+      const { caps, lease } = await session.connect({ isCurrent: current, control: true });
+      accepting = lease.controlling;
+      return { canControl: !!caps.canControl, controlling: accepting, width: lease.display.width, height: lease.display.height };
+    },
+    async control(enabled) {
+      cancelInput();
+      const epoch = controlEpoch;
+      const reply = await session.control(enabled);
+      if (epoch !== controlEpoch || !current()) return false;
+      accepting = enabled && reply.controlling;
+      return accepting;
+    },
+    async heartbeat() {
+      const result = await session.heartbeat();
+      if (!result.controlling && accepting) cancelInput();
+      return accepting;
+    },
+    input(events) {
+      const lease = session.lease;
+      if (!accepting || !lease?.controlling || !current()) return Promise.reject(new Error('DESKTOP_VIEW_ONLY'));
+      const epoch = controlEpoch;
+      const check = () => {
+        if (!accepting || epoch !== controlEpoch || session.lease !== lease || !lease.controlling || !current()) throw new Error('DESKTOP_VIEW_ONLY');
+      };
+      const dispatch = async () => {
+        check();
+        try { await request({ op: 'input', lease: lease.lease, sequence: ++sequence, events }, check); }
+        catch (error) {
+          // A lost input receipt is ambiguous. Never replay the click or keystroke.
+          if (epoch === controlEpoch) cancelInput();
+          throw error;
+        }
+      };
+      const result = queue.then(dispatch);
+      queue = result.catch(() => {});
+      return result;
+    },
+    async frame() {
+      const lease = session.lease;
+      if (!lease || !current()) throw new Error('DESKTOP_VIDEO_STOPPED');
+      const { jpeg } = await request({ op: 'frame', lease: lease.lease });
+      if (session.lease !== lease || !current()) return '';
+      return typeof jpeg === 'string' && jpeg.length && jpeg.length <= Math.ceil(REMOTE_DESKTOP_MAX_FRAME_BYTES / 3) * 4
+        ? 'data:image/jpeg;base64,' + jpeg : '';
+    },
+    stop() { cancelInput(); return session.stop(); },
+  };
+}
+
+export function desktopPoint(x, y, width, height, screenWidth, screenHeight) {
+  if (![x, y, width, height, screenWidth, screenHeight].every(Number.isFinite) ||
+      Math.min(width, height, screenWidth, screenHeight) <= 0) return undefined;
+  const scale = Math.min(width / screenWidth, height / screenHeight);
+  const w = screenWidth * scale, h = screenHeight * scale;
+  const px = (x - (width - w) / 2) / w, py = (y - (height - h) / 2) / h;
+  return px >= 0 && py >= 0 && px <= 1 && py <= 1 ? { x: px, y: py } : undefined;
+}
+
+export class TaskFileSearch {
+  constructor(invoke, workdir) {
+    this.invoke = invoke;
+    this.workdir = workdir;
+    this.revision = 0;
+  }
+  supersede() { this.revision++; }
+  async search(query, content) {
+    query = query.trim();
+    if (content) {
+      if (query.length < 2) return [];
+      // A large directory may still be scanning when the next query settles.
+      // Finish that read and dispatch only the newest visible query behind it.
+      const revision = ++this.revision;
+      const read = async () => revision === this.revision
+        ? this.invoke('file-browser:remote-op', [{ op: 'searchCollect', workdir: this.workdir, query, maxMatches: 200 }])
+        : { matches: [] };
+      const pending = this.pending ? this.pending.then(read) : read();
+      this.pending = pending.catch(() => {});
+      const res = await pending;
+      if (!Array.isArray(res?.matches)) throw new Error('SEARCH_FAILED');
+      return res.matches.map(m => ({ relPath: m.relPath, name: m.relPath.split('/').pop(), type: 'file', line: m.lineNumber, excerpt: m.lineText }));
+    }
+    if (!query) return [];
+    // One index per open browser. Typing never rescans the host on every keystroke.
+    this.index ??= this.invoke('file-browser:remote-op', [{ op: 'listAllFiles', workdir: this.workdir, cap: 20000 }])
+      .then(res => { if (!Array.isArray(res?.files)) throw new Error('SEARCH_FAILED'); return res.files; })
+      .catch(error => { this.index = undefined; throw error; });
+    return filterFileNameMatches(await this.index, query).map(m => ({ ...m, type: 'file' }));
+  }
+}
+
+export async function taskMedia(ws, workdir, relPath, kind, isVisible, onCancel) {
+  const version = ws.version;
+  const guard = () => {
+    ws.guard(version);
+    if (!isVisible() || !workdir || !ws.state.task || !ws.state.linked || !ws.state.taskTools || ws.state.taskDirectory !== workdir) throw new Error('PREVIEW_CLOSED');
+  };
+  // Recheck the same file ownership and navigation generation before every transfer step.
+  const invoke = async (ch, args) => { guard(); const value = await ws.invoke(ch, args, version); guard(); return value; };
+  const op = args => invoke('file-browser:remote-op', [args]);
+  const caps = await op({ op: 'caps', workdir });
+  let media;
+  if (caps?.fileRead) {
+    const ref = await op({ op: 'fileUrl', workdir, relPath });
+    if (ref?.ok !== true || !ref.url?.startsWith('xdt-file://open?')) throw new Error('READ_FAILED');
+    media = await invoke(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{ url: ref.url }]);
+  } else {
+    media = await exportDeviceFile(op, workdir, relPath);
+  }
+  guard();
+  let asset;
+  if (typeof media?.inlineBase64 === 'string') {
+    if (!Number.isSafeInteger(media.size) || media.size < 1 || media.size > FILE_INLINE_MAX_BYTES ||
+        media.inlineBase64.length !== 4 * Math.ceil(media.size / 3)) throw new Error('INVALID_PREVIEW');
+    asset = await ws.native.stageFilePreview(ws.context, relPath, media.inlineBase64);
+  } else {
+    if (!media?.ossKey) throw new Error('READ_FAILED');
+    const url = await ws.attachmentUrl(buildLegacyAttachmentOssRef({ ossKey: media.ossKey }), guard);
+    if (kind !== 'pdf' && kind !== 'document') return { url };
+    asset = await ws.native.downloadFilePreview(ws.context, relPath, url, media.size, onCancel);
+  }
+  try { guard(); return asset; }
+  catch (error) { await asset.dispose(); throw error; }
+}
+
+export function directoryRows(entries, sort, locale) {
+  const dates = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const localizer = {
+    translate: (key, fallback, args) => args?.time ?
+      dates.format(key.endsWith('.yesterday') ? -1 : 0, 'day') + ' ' + args.time : fallback,
+  };
+  return buildFileBrowserGridItems(entries, sort, Date.now(), localizer).map(item => ({
+    name: item.name, type: item.kind === 'dir' ? 'directory' : 'file', relPath: item.relPath, meta: item.metaLabel,
+  }));
+}
+
+export async function readTaskFiles(invoke, workdir, relPath, directory) {
+  const res = await invoke('file-browser:remote-op', [{ op: directory ? 'listDir' : 'readFile', workdir, relPath }]);
+  if (directory) {
+    if (!Array.isArray(res) && !Array.isArray(res?.entries)) throw new Error('READ_FAILED');
+    return { entries: normalizeRemoteOpDirEntries(res) };
+  }
+  if (res?.ok !== true || typeof res.data?.content !== 'string') throw new Error(res?.code || 'READ_FAILED');
+  return { text: res.data.content, truncated: res.data.truncated === true };
+}

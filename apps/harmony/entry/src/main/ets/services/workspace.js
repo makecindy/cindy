@@ -1,3 +1,8 @@
+import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
+import { TaskTimeline } from './taskTimeline';
+import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './protocol.generated';
+import { desktopViewer, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
+import { taskWorkRows } from './taskWork';
 import { feedbackError, feedbackText, setFeedbackResources } from './interfaceFeedback';
 import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
@@ -14,7 +19,7 @@ import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdent
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
@@ -29,6 +34,9 @@ export class Workspace {
   constructor(changed, taskHome = false) {
     this.taskHome = taskHome;
     this.home = taskHome ? new HomeDevices(this) : null;
+    this.openWork = new Set();
+    this.promptMemory = new Map();
+    this.promptVisible = true;
     this.localMedia = new Map();
     this.recentImages = new Map();
     this.thumbnailQueue = Promise.resolve();
@@ -62,8 +70,14 @@ export class Workspace {
       const host = this.state.device;
       patch.homeIndex = [...(this.state.homeIndex || []).filter(row => row.host !== host), ...patch.tasks.map(row => ({ ...row, host }))];
     }
-    if (patch.linked === false) patch.editSubmitting = false;
+    if (patch.linked === false) {
+      patch.editSubmitting = false;
+      this.timeline?.view.setNetworkAvailable(false);
+    } else if (patch.linked === true) {
+      this.timeline?.view.setNetworkAvailable(true);
+    }
     const wasRunning = !!(this.state.running || this.state.live);
+    if (('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) this.openWork.clear();
     Object.assign(this.state, patch);
     if (this.home) {
       const live = [...this.home.peers.values()].filter(peer => peer.loaded);
@@ -78,6 +92,7 @@ export class Workspace {
       this.visibleMessages = messageActionRows(this.state.messages, running, writable && !this.companion && !this.botSession,
         writable && this.state.canEditHistory && !this.state.cards.length);
       if (this.state.taskCompanion) this.visibleMessages = conversationRows(this.visibleMessages, this.locale, true, true);
+      else this.visibleMessages = taskWorkRows(this.visibleMessages, running, this.openWork, this.locale, this.state.hasOlder);
     }
     if (this.editing && !this.state.editSubmitting && (this.state.queuedInputs ||
         ((refreshActions || 'editSubmitting' in patch) && !this.currentEditRow(this.editing.id)))) {
@@ -89,7 +104,27 @@ export class Workspace {
       this.state.editFileCount = 0;
       if (!running) this.previewMessageEdit(this.editing);
     }
+    if (patch.running === false) { this.metrics = undefined; this.turnStart = undefined; }
+    if (this.state.running) this.runningMetrics();
+    this.state.metrics = this.metrics?.snapshot();
+    this.state.prompt = this.suggestion?.observe(this.state) || '';
     this.changed({ ...this.state, messages: this.visibleMessages || this.state.messages });
+  }
+  runningMetrics() {
+    // Opening a running task may deliver the activity snapshot before its history.
+    // Keep samples intact when the host subsequently supplies the actual turn start.
+    this.metrics ??= new TaskRunMetrics(this.turnStart || Date.now());
+    const start = this.turnStart || this.visibleMessages?.find(row => row.role === 'work' && row.running)?.startedAt;
+    if (start > 0 && start <= Date.now()) this.metrics.start = start;
+    return this.metrics;
+  }
+  toggleWork(id) {
+    const work = this.visibleMessages?.find(row => row.id === id && row.role === 'work');
+    if (!work) return;
+    if (this.openWork.has(id)) this.openWork.delete(id);
+    else this.openWork.add(id);
+    for (const key of work.rangeKeys || []) this.timeline?.view.setExpanded(key, this.openWork.has(id));
+    this.show({ messages: this.state.messages });
   }
   putHomeRows(host, tasks) {
     const homeIndex = [...(this.state.homeIndex || []).filter(row => row.host !== host), ...tasks.map(row => ({ ...row, host }))];
@@ -104,13 +139,15 @@ export class Workspace {
   setLocale(locale) {
     if (!locale || locale === this.locale) return;
     this.locale = locale;
-    if (this.state.taskCompanion) this.show({ messages: this.state.messages });
+    if (this.state.task) this.show({ messages: this.state.messages });
     if (this.companions?.open) this.companions.present(this.companions.open);
   }
   async init(context, locale) {
     this.context = context;
     setFeedbackResources(context.resourceManager);
     this.locale = locale || context.config?.language || 'zh-CN';
+    try { this.state.promptEnabled = homeDisplayPreferences(context).getSync('prompt-enabled', true) === true; }
+    catch { this.state.promptEnabled = false; }
     if (this.native?.readPushPreview) {
       try { this.show({ pushPreview: this.native.readPushPreview(context) }); }
       catch (error) { this.show({ pushPreview: false }); this.report(error); }
@@ -495,7 +532,9 @@ export class Workspace {
       return;
     }
     try {
-      await this.client.openLink(id, { controllerName: 'Cindy HarmonyOS', protocolVersion: PROTOCOL_VERSION, appVersion: '0.1.0', capabilities: [] });
+      const accepted = await this.client.openLink(id, { controllerName: 'Cindy HarmonyOS', protocolVersion: PROTOCOL_VERSION, appVersion: '0.1.0', capabilities: [] });
+      this.guard(version);
+      this.peerHistory = accepted?.capabilities?.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1);
     } catch (error) {
       if (version === this.version && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.forgetHost(id);
       throw error;
@@ -534,6 +573,12 @@ export class Workspace {
     else throw feedbackError('network_offline');
   }
   resetTask() {
+    this.timeline?.dispose();
+    this.timeline = undefined;
+    this.suggestion?.cancel();
+    this.suggestion = undefined;
+    this.metrics = undefined;
+    this.turnStart = undefined;
     this.editing = null;
     this.companion = null;
     this.botSession = false;
@@ -841,7 +886,26 @@ export class Workspace {
       if (this.companion && (row?.source !== 'bot' || row.status !== 'active')) throw Object.assign(new Error('伙伴会话已不可用'), { code: 'COMPANION_CHANGED' });
       if (!row || row.id !== id || row.status === 'deleted' || row.hiddenAt) throw Object.assign(new Error('任务已不可访问'), { code: 'NOT_FOUND' });
       this.botSession = row.source === 'bot';
-      this.show({ canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', permission: row.permissionMode || '' });
+      const canProject = this.home ? this.home.peers.get(this.state.device)?.capabilities?.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1) : this.peerHistory;
+      if (this.timeline?.version !== version || !canProject) {
+        this.timeline?.dispose();
+        this.timeline = undefined;
+      }
+      if (!this.timeline && canProject && !this.companion && !this.botSession) this.timeline = new TaskTimeline(this, version, id);
+      const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
+      const directory = tools ? row.workingDir : undefined;
+      this.show({ taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', permission: row.permissionMode || '' });
+      this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
+      if (!row.remoteHostId && tools && !this.botSession && !this.suggestion) {
+        this.suggestion = new TaskPrompt(this, JSON.stringify([this.session?.id, this.state.device, id]), this.promptMemory);
+      }
+      this.show({ completionRevision: row.lastTurnEndedAt || 0 });
+      const project = homeTask(row).project;
+      if (tools && project && row.workspaceKind !== 'dialogue') {
+        const projectKey = row.remoteHostId ? 'remote:' + encodeURIComponent(row.remoteHostId) + ':' + project : 'local:' + project;
+        projectMark((ch, args) => this.invoke(ch, args, version), projectKey, this.session?.id)
+          .then(mark => { if (this.version === version && this.state.task === id) this.show({ taskMark: mark }); }).catch(() => {});
+      }
       if (subscribe) await this.invoke('device-link:subscribe', [{ topics: ['session:' + id], controllerName: 'Cindy HarmonyOS', capabilities: [] }], version);
       const tick = this.runtimeTick;
       await Promise.all([
@@ -876,7 +940,22 @@ export class Workspace {
     }
   }
   push(channel, payload) {
+    if (channel === 'maker:history-view-changed') {
+      if (this.timeline) this.scheduleHistory();
+      return;
+    }
+    if (channel === 'maker:history-work-patch') {
+      if (payload.item?.type === 'work' && payload.item.summary && typeof payload.baseRevision === 'string') this.timeline?.view.applyWorkPatch(payload);
+      else if (this.timeline) this.scheduleHistory();
+      return;
+    }
     const event = payload.event;
+    if (channel === 'local-db:sessions:patched') {
+      const start = payload.patch?.activeTurnStartedAt;
+      const end = payload.patch?.lastTurnEndedAt;
+      if (typeof start === 'number' && start > (end ?? this.state.completionRevision)) this.turnStart = start;
+      if (typeof end === 'number') this.show({ completionRevision: end });
+    }
     if (channel === 'maker:interaction-request' || channel === 'maker:interaction-dismissed') {
       this.cardTick++;
       const id = payload.request?.requestId || payload.requestId;
@@ -903,10 +982,13 @@ export class Workspace {
       this.show({ running: true, activity: (event.type === 'tool_use' ? '正在使用 ' : '已完成 ') + (data.toolName || data.name || '工具') });
     } else if (event.type === 'status' && typeof data.isRunning === 'boolean') {
       this.runtimeTick++;
-      if (data.isRunning || !isTurnContinuationBoundaryEvent(event)) this.show({ running: data.isRunning, activity: data.isRunning ? this.state.activity : '' });
+      if (data.isRunning) {
+        this.runningMetrics().update(data);
+        this.show({ running: true, terminalError: false, activity: data.status || this.state.activity });
+      } else if (!isTurnContinuationBoundaryEvent(event)) this.show({ running: false, activity: '' });
     } else if (['done','error'].includes(event.type) && !isTurnContinuationBoundaryEvent(event)) {
       this.runtimeTick++;
-      this.show({ running: false, activity: '', error: event.type === 'error' ? (data.message || '执行失败') : '' });
+      this.show({ running: false, terminalError: event.type === 'error', activity: '', error: event.type === 'error' ? (data.message || '执行失败') : '' });
       this.scheduleHistory();
     }
   }
@@ -1005,6 +1087,22 @@ export class Workspace {
   }
   async history(version, older = false, reset = false) {
     const task = this.state.task;
+    if (this.timeline) {
+      const timeline = this.timeline;
+      const available = await timeline.read(older, reset);
+      this.guard(version);
+      if (available) {
+        const rows = this.state.messages;
+        const cached = rows.slice(-240).map(row => row.rangeKey ? { ...row, rangeRows: undefined, rangeReady: false, rangeError: false } : row);
+        this.cachedCount = cached.length;
+        await this.cache.write(this.key('history'), { messages: cached, hasOlder: this.state.hasOlder || rows.length > cached.length });
+        return;
+      }
+      timeline.dispose();
+      this.timeline = undefined;
+      older = false;
+      reset = true;
+    }
     const before = older && this.state.messages[0]?.id;
     if (older && (!before || !this.state.hasOlder)) return;
     const sequence = older ? 0 : (this.readSequence = (this.readSequence || 0) + 1);
@@ -1016,9 +1114,15 @@ export class Workspace {
     // A cold/reconnected peer may have cleared or rewound the task offline.
     // Revalidate only the already-loaded window, preserving authoritative order.
     const restoreSize = reset ? Math.min(240, Math.max(this.cachedCount, this.state.messages.length)) : 0;
-    while (messages.length < restoreSize && hasOlder && messages.length) {
+    // A single long run can fill the first raw page. On opening a task, read enough
+    // context to recover its user boundary, within the existing restoration budget.
+    let additionalPages = 0;
+    const needsTurnStart = () => reset && additionalPages < 3 && !this.state.taskCompanion && messages.length < 240 &&
+      !messages.some(row => row.realUser) && messages.some(row => row.role === 'tool_use' || row.role === 'thinking');
+    while ((messages.length < restoreSize || needsTurnStart()) && hasOlder && messages.length) {
       if (sequence !== this.readSequence) return;
       const next = await this.readPage(version, task, messages[0].id);
+      additionalPages++;
       const combined = mergePage(messages, next.page, true, next.more);
       hasOlder = next.more && combined.length > messages.length;
       messages = combined;
@@ -1030,6 +1134,28 @@ export class Workspace {
     await this.cache.write(this.key('history'), {messages: cached, hasOlder: hasOlder || messages.length > cached.length});
   }
   older() { return this.history(this.version, true); }
+  setForeground(visible) {
+    if (this.promptVisible === visible) return;
+    this.promptVisible = visible;
+    this.show({});
+  }
+  async changePrompts(enabled) {
+    const prefs = homeDisplayPreferences(this.context);
+    prefs.putSync('prompt-enabled', enabled);
+    this.show({ promptEnabled: enabled });
+    await prefs.flush();
+  }
+  dismissPrompt() {
+    this.suggestion?.consume();
+    this.show({});
+  }
+  acceptPrompt() {
+    const text = this.state.prompt;
+    if (!text || this.state.draft.trim()) return false;
+    this.suggestion.consume();
+    this.editDraft(text);
+    return true;
+  }
   cancelDraftTimer() { clearTimeout(this.draftTimer); this.draftTimer = null; this.dirtyDraft = null; }
   editDraft(text) {
     if (!this.session || (!this.state.task && !this.newDraft)) return;
@@ -1187,6 +1313,28 @@ export class Workspace {
   async engines() {
     const list = await this.invoke('maker:list-available-agents', [], this.version);
     return list.filter(id => ['codex', 'claude-code', 'pi'].includes(id));
+  }
+  async taskFileDisplay(value) {
+    const directory = this.state.taskDirectory;
+    const key = this.key('file-browser-display', this.state.device, directory);
+    if (value) await this.cache.write(key, value);
+    const prefs = value || await this.cache.read(key);
+    return { view: prefs?.view === 'list' ? 'list' : 'grid', sort: ['name','mtime','size'].includes(prefs?.sort) ? prefs.sort : 'name' };
+  }
+  taskFiles(path, directory) {
+    if (!this.state.taskDirectory || !this.state.linked || !this.state.taskTools) throw new Error('TASK_UNAVAILABLE');
+    const version = this.version;
+    return readTaskFiles((ch, args) => this.invoke(ch, args, version), this.state.taskDirectory, path, directory);
+  }
+  taskFileSearch() {
+    const version = this.version;
+    if (!this.state.taskDirectory || !this.state.linked || !this.state.taskTools) throw new Error('TASK_UNAVAILABLE');
+    return new TaskFileSearch((ch, args) => this.invoke(ch, args, version), this.state.taskDirectory);
+  }
+  taskMedia(path, kind, visible, onCancel) { return taskMedia(this, this.state.taskDirectory, path, kind, visible, onCancel); }
+  taskDesktop() {
+    if (!this.state.task || !this.state.linked || !this.state.taskTools) throw new Error('TASK_UNAVAILABLE');
+    return desktopViewer(this);
   }
   async browse(path) {
     const result = await this.invoke('fs:list-dir', [{ path: path || '~' }], this.version);

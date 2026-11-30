@@ -7,7 +7,9 @@ export interface ReplyQuote { excerpt: string; authorName?: string; clientId?: s
 export interface TaskCard { title: string; state: string; summary?: string }
 export interface TrackedMention { botId: string; label: string; start: number }
 export interface RoomPending { tracked?: TrackedMention[]; signature?: string; text: string; mentionIds: string[]; files: Attachment[]; quoteId: string }
-export interface Row { ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
+export interface RunMetrics { since: number; tokens: number; rate?: number; until: number }
+export interface WorkLine { id: string; title: string; tool: boolean; settled: boolean }
+export interface Row { pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
 export interface Companion { group?: boolean; recentCall?: boolean; faces?: Companion[]; preview?: string; subtitle?: string; searchText?: string; key: string; id: string; host: string; title: string; avatar: string; avatarImage?: string; cloudImage?: string; preset?: string; actor?: string }
 export interface GroupMember extends Companion { role?: string }
 export interface GroupProfile { writable?: boolean; attachments?: boolean; running?: boolean; title: string; topic?: string; description?: string; members: GroupMember[] }
@@ -20,7 +22,21 @@ export interface PendingUpload { id: string; previewUri?: string; title: string;
 export interface Attachment extends MediaInfo { id: string }
 export interface FolderList { path: string; parent: string; rows: Row[] }
 export interface NewTaskDraft { owner: string; text: string; attachments: Attachment[]; media: Map<string, string> }
-export interface ViewState {
+export interface TaskFileEntry { type: string; relPath: string; name: string; meta?: string; line?: number; excerpt?: string }
+export interface TaskFileDisplay { view: string; sort: string }
+export interface TaskFiles { entries?: TaskFileEntry[]; text?: string; truncated?: boolean }
+export interface TaskSearch { supersede(): void; search(query: string, content: boolean): Promise<TaskFileEntry[]> }
+export interface PreviewAsset { url: string; path?: string; dispose?: () => Promise<void> }
+export interface DesktopConnection { canControl: boolean; controlling: boolean; width: number; height: number }
+export interface DesktopPoint { x: number; y: number }
+export interface DesktopInput { kind: string; x?: number; y?: number; dx?: number; dy?: number; button?: number; down?: boolean; code?: string; text?: string }
+export interface DesktopViewer {
+  connect(): Promise<DesktopConnection>; control(enabled: boolean): Promise<boolean>; heartbeat(): Promise<boolean>;
+  input(events: DesktopInput[]): Promise<void>; frame(): Promise<string>; stop(): Promise<void>;
+}
+export interface ProjectMark { image?: string; letters?: string }
+export interface ViewState { metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
+  taskDirectory?: string; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
   companionsCollapsed: boolean; showCollapsedCompanionAvatars: boolean;
@@ -33,6 +49,10 @@ export interface ViewState {
 }
 export class Workspace {
   constructor(changed: (state: ViewState) => void, taskHome?: boolean);
+  acceptPrompt(): boolean;
+  dismissPrompt(): void;
+  changePrompts(enabled: boolean): Promise<void>;
+  setForeground(visible: boolean): void;
   setLocale(locale: string): void;
   init(context: common.UIAbilityContext, locale?: string): Promise<void>;
   code(phone: string): Promise<void>;
@@ -71,6 +91,12 @@ export class Workspace {
   moveRoom(target: string, retry: boolean): Promise<void>;
   closeCloudCompanion(): void;
   cloudHistory(older: boolean): Promise<void>;
+  taskFileDisplay(value?: TaskFileDisplay): Promise<TaskFileDisplay>;
+  taskFiles(path: string, directory: boolean): Promise<TaskFiles>;
+  taskFileSearch(): TaskSearch;
+  taskMedia(path: string, kind: string, visible: () => boolean, onCancel?: (abort: () => void) => void): Promise<PreviewAsset>;
+  taskDesktop(): DesktopViewer;
+  toggleWork(id: string): void;
   openTask(id: string): Promise<void>;
   create(title: string, project?: string, firstText?: string, engine?: string, draftOnly?: boolean): Promise<boolean | undefined>;
   snapshotNew(): NewTaskDraft | undefined;

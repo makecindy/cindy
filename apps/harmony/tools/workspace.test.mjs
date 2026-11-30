@@ -214,6 +214,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
                 clientId: id, state: rows.some(r => r.id === id) ? 'accepted' : 'unknown'
               }))}; break;
               case 'local-db:sessions:list': result = [host]; break;
+              case 'sidebar-settings:get-project-aliases': result = { platform: 'darwin', aliases: [] }; break;
               case 'local-db:sessions:get': result = args[0] === 'task' ? host : { ...host, id: args[0], source: 'bot', status: 'active' }; break;
               case 'local-db:messages:list': result = rows.slice().reverse(); break;
               case 'device-link:unsubscribe': break;
@@ -488,6 +489,207 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
 
 // Integration: only the native home opens this preference store. Two accounts with
 // the same display name must independently retain disclosure and avatar visibility on relaunch.
+// Tier 2, task-page controller and shared Host transport. Android's pure history
+// tests cannot catch Harmony eagerly reading long ranges or offering a paid
+// recommendation just because the reader reopened a completed task.
+test('open a long task, expand its Host range on demand and accept a recommendation into the draft', async t => {
+  t.mock.timers.enable({ apis:['setTimeout'] });
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#logical-task');
+  const requests = [], start = Date.now() - 150_000;
+  const message = (id, role, content, ms) => ({ id, clientId: 'c-' + id, sessionId: 'task', role, content, createdAt: new Date(ms).toISOString() });
+  const one = message('call', 'tool_use', { toolName:'Read', input:{ file_path:'sample.txt' } }, start);
+  const two = message('result', 'tool_result', 'ok', start + 100_000);
+  const done = { ...message('answer', 'assistant', 'Done', start + 103_000), agentMeta: { turnCompleted:true } };
+  const summary = { key:'work:call', firstMessageId:one.id, lastMessageId:two.id, revision:'r1',
+    startedAtMs:start, endedAtMs:start + 103_000, isStreaming:false, messageCount:2, toolCount:1 };
+  let view, delayedBody, holdBody = false, nextPrompt = 'Check the result';
+  const app = new Workspace(value => { view = value; });
+  const cache = new Map();
+  app.cache = { read:async k => cache.get(JSON.stringify(k)), write:async (k,v) => cache.set(JSON.stringify(k),v) };
+  app.session = { id:'owner' };
+  app.peerHistory = true;
+  app.show({ account:'Owner', device:'host', linked:true, relay:'online', tasks:[{id:'task'}], promptEnabled:true });
+  app.client = { async invoke(host, { channel, args }, _timeout, options) {
+    options.beforeDispatch();
+    requests.push({ channel, args });
+    let result;
+    switch (channel) {
+      case 'local-db:sessions:get': result = { id:'task', agentKind:'codex', workspaceKind:'dialogue', lastTurnEndedAt:100 }; break;
+      case 'device-link:subscribe': case 'local-db:messages:view-intent': break;
+      case 'local-db:messages:view':
+        result = { version:1, items:[{type:'work', key:'w', summary}, {type:'messages', key:'a', messages:[done]}],
+          nextCursor:'opaque-earlier', hasMore:true }; break;
+      case 'local-db:messages:work-details':
+        if (holdBody) await new Promise(resolve => { delayedBody = resolve; });
+        result = {version:1, messages:[one,two], nextCursor:null, hasMore:false}; break;
+      case 'maker:get-pending-interactions': case 'maker:list-active': result = []; break;
+      case 'maker:input:get-projection': result = {inputDeliveryVersion:1, pendingQueue:[]}; break;
+      case 'maker:predict-prompt': result = {prompt:nextPrompt}; break;
+      default: assert.fail('Unexpected channel ' + channel);
+    }
+    return {ok:true, result};
+  } };
+  t.after(() => { app.resetTask(); app.cancelDraftTimer(); });
+  const reads = ch => requests.filter(r => r.channel === ch);
+  await app.openTask('task');
+  const work = view.messages.find(row => row.role === 'work');
+  assert.equal(view.hasOlder, true);
+  assert.equal(work.title, '1m 43s');
+  assert.equal(reads('local-db:messages:view').length, 1);
+  assert.equal(reads('local-db:messages:work-details').length, 0);
+  assert.equal(view.messages.some(m => m.id === 'call'), false);
+  app.toggleWork(work.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(view.messages.filter(m => m.id === one.id || m.id === two.id).map(m => m.id), ['call','result']);
+  assert.equal(reads('local-db:messages:work-details').length, 1);
+  app.toggleWork(work.id);
+  assert.equal(view.messages.some(m => m.id === one.id), false);
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.prompt, nextPrompt);
+  assert.equal(reads('maker:predict-prompt')[0].args[0].cacheOnly, true);
+  assert.equal(app.acceptPrompt(), true);
+  assert.equal(view.draft, nextPrompt);
+  assert.equal(view.prompt, '');
+  assert.equal(reads('maker:input:enqueue').length, 0);
+  app.editDraft('');
+  assert.equal(view.prompt, '');
+  app.setForeground(false);
+  assert.equal(typeof app.foreground, 'function');
+  app.setForeground(true);
+  app.push('maker:event', {event:{type:'status',data:{isRunning:true,tokenUsage:1350}}});
+  assert.equal(view.metrics.tokens, 1350);
+  app.push('maker:event', {event:{type:'status',data:{isRunning:false}}});
+  nextPrompt = 'Another step';
+  app.push('local-db:sessions:patched', {patch:{lastTurnEndedAt:200}});
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.prompt, nextPrompt);
+  assert.deepEqual(reads('maker:predict-prompt').map(r=>r.args[0].cacheOnly), [true,false]);
+  app.dismissPrompt();
+  app.show({}); assert.equal(view.prompt, '');
+  holdBody = true;
+  summary.revision = 'r2';
+  await app.history(app.version, false, true);
+  app.toggleWork(work.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof delayedBody, 'function');
+  app.toggleWork(work.id);
+  delayedBody(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.messages.some(m => m.id === two.id), false);
+});
+
+// Tier 2. A released desktop lease may still have an input behind a slow device-link
+// dispatch. Exercise the viewer returned by the task toolbar, including its send guard.
+test('a task desktop drops queued input after release and retires its original lease on navigation', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#desktop-input');
+  const app = new Workspace(() => {});
+  app.session = {id:'owner'};
+  app.show({device:'host', task:'task', linked:true, taskTools:true});
+  const delivered = [], ops = [];
+  let dispatch, granted = false;
+  app.client = { async invoke(host, {args:[op]}, _timeout, {beforeDispatch}) {
+    assert.equal(host, 'host');
+    if (op.op === 'input' && !dispatch) await new Promise(resolve => { dispatch = resolve; });
+    beforeDispatch();
+    ops.push(op.op);
+    let result;
+    switch (op.op) {
+      case 'capabilities': result = {version:1,enabled:true,canControl:true,autoControl:false,displays:[{id:'display'}]}; break;
+      case 'start': assert.equal(op.control, undefined); result = {lease:'lease',display:{width:800,height:600},controlling:false}; break;
+      case 'control': granted = op.enabled; result = {controlling:granted}; break;
+      case 'heartbeat': result = {controlling:granted}; break;
+      case 'input': delivered.push(op); break;
+      case 'stop': assert.equal(op.lease,'lease'); break;
+      default: assert.fail('Unexpected viewer op ' + op.op);
+    }
+    return {ok:true,result};
+  } };
+  try {
+    const viewer = app.taskDesktop();
+    const tap = [{kind:'button',button:0,down:true,x:.5,y:.5},{kind:'button',button:0,down:false,x:.5,y:.5}];
+    assert.equal((await viewer.connect()).controlling, false);
+    await assert.rejects(viewer.input(tap), /VIEW_ONLY/);
+    assert.equal(await viewer.control(true), true);
+    const first = viewer.input(tap);
+    const second = viewer.input(tap);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await viewer.control(false), false);
+    dispatch();
+    await Promise.all([assert.rejects(first,/VIEW_ONLY/), assert.rejects(second,/VIEW_ONLY/)]);
+    assert.equal(delivered.length, 0);
+    await viewer.control(true);
+    await viewer.input(tap);
+    assert.equal(delivered.length, 1);
+    granted = false;
+    assert.equal(await viewer.heartbeat(), false);
+    await assert.rejects(viewer.input(tap), /VIEW_ONLY/);
+    app.version++;
+    app.show({task:'other'});
+    await viewer.stop();
+    assert.equal(ops.at(-1), 'stop');
+  } finally { delete globalThis.harmonyPorts; }
+});
+
+// Tier 2. A file-format or picker test cannot catch a late native preview handed
+// back to a different task, or queued content searches scanning an abandoned folder.
+test('the task file browser reuses its name index, supersedes queued scans and disposes a retired preview', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#task-files');
+  const app = new Workspace(() => {});
+  app.session = {id:'owner'};
+  app.show({device:'host', task:'task', linked:true, taskTools:true, taskDirectory:'/project'});
+  let indexes = 0, finishSearch, finishPreview, disposed = 0;
+  const scans = [];
+  app.client = { async invoke(_host, {channel,args:[op]}, _timeout, {beforeDispatch}) {
+    beforeDispatch();
+    let result;
+    if (channel === 'file-browser:remote-op') {
+      assert.equal(op.workdir, '/project');
+      switch (op.op) {
+        case 'listAllFiles': indexes++; result = {files:['docs/guide.md', 'public/logo.png']}; break;
+        case 'searchCollect':
+          scans.push(op.query);
+          if (scans.length === 1) await new Promise(resolve => { finishSearch = resolve; });
+          result = {matches:[{relPath:'docs/guide.md',lineNumber:8,lineText:'matched'}]}; break;
+        case 'caps': result = {fileRead:true}; break;
+        case 'fileUrl': result = {ok:true,url:'xdt-file://open?fixture'}; break;
+        default: assert.fail(op.op);
+      }
+    } else {
+      assert.deepEqual(op,{url:'xdt-file://open?fixture'});
+      result = {inlineBase64:'YWJj',size:3};
+    }
+    return {ok:true,result};
+  } };
+  app.native = {stageFilePreview:async () => {
+    await new Promise(resolve => { finishPreview = resolve; });
+    return {url:'file://fixture', dispose:async () => { disposed++; }};
+  }};
+  try {
+    const finder = app.taskFileSearch();
+    const [guide, logo] = await Promise.all([finder.search('guide',false),finder.search('logo',false)]);
+    assert.deepEqual([guide[0].relPath,logo[0].relPath], ['docs/guide.md','public/logo.png']);
+    assert.equal(indexes,1);
+    const previous = finder.search('first',true), old = finder.search('intermediate',true), newest = finder.search('final',true);
+    finishSearch();
+    assert.deepEqual(await old, []);
+    assert.equal((await newest)[0].line, 8);
+    await previous;
+    assert.deepEqual(scans, ['first','final']);
+    const preview = app.taskMedia('public/logo.png','image',() => true);
+    await new Promise(resolve => setImmediate(resolve));
+    app.version++;
+    app.show({task:'next'});
+    finishPreview();
+    await assert.rejects(preview);
+    assert.equal(disposed,1);
+  } finally { delete globalThis.harmonyPorts; }
+});
+
 test('restore companion display choices independently per account on the task home', async t => {
   const saved = new Map();
   let owner = 'first';
@@ -670,6 +872,7 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
           if (loseCreation) { loseCreation = false; throw new Error('reply lost'); }
           result = {sessionId:id.id}; break;
         case 'local-db:sessions:patch-meta': Object.assign(sessions.get(id),args[1]); break;
+        case 'sidebar-settings:get-project-aliases': result = { platform: 'darwin', aliases: [] }; break;
         case 'local-db:sessions:get': result = sessions.get(id); break;
         case 'device-link:subscribe': case 'device-link:unsubscribe': break;
         case 'local-db:messages:list': {
@@ -734,6 +937,33 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   assert.match(app.messageLink(task,'settled'), /message=c-settled/);
   await assert.rejects(app.forkMessage(task,'worker'));
   await assert.rejects(app.forkMessage(task,'initial'));
+  // Production workspace projection: a completed turn retains its answer, while opening
+  // its work exposes tools. A new running turn cannot reopen the older group. Tier: unit.
+  const previousHistory = history;
+  const timed = (id, role, content, seconds, meta) => ({ ...message(id,role,content,meta), createdAt: new Date(seconds * 1000).toISOString() });
+  history = [timed('asked','user','question',100),timed('read','tool_use',{name:'Read',input:{file_path:'demo.txt'}},104),
+    timed('received','tool_result','example',155),timed('delivered','assistant','answer',203,{turnCompleted:true}),
+    timed('another','user','next',220),
+    ...Array.from({length: 6}, (_, i) => timed('scan-' + i, 'tool_use', {name:'Read', input:{file_path:'scan-' + i + '.txt'}}, 221 + i)),
+    timed('latest','tool_use',{name:'Read',input:{file_path:'next.txt'}},229)];
+  await app.history(app.version, false, true);
+  const completed = view.messages.find(row => row.role === 'work' && !row.running);
+  assert.equal(completed.title, '1m 43s');
+  assert.equal(view.messages.some(row => row.id === 'read'), false);
+  assert.ok(view.messages.find(row => row.id === 'delivered').actions);
+  const liveLines = view.messages.find(row => row.running && row.role === 'work').workLines;
+  assert.equal(liveLines.length, 5);
+  assert.ok(liveLines[0].title.includes('scan-2.txt'));
+  assert.ok(liveLines.at(-1).title.includes('next.txt'));
+  app.toggleWork(completed.id);
+  assert.ok(view.messages.some(row => row.id === 'read'));
+  await app.history(app.version);
+  assert.ok(view.messages.find(row => row.id === completed.id).expanded);
+  app.toggleWork(completed.id);
+  assert.equal(view.messages.some(row => row.id === 'read'), false);
+  history = previousHistory;
+  await app.history(app.version, false, true);
+  if (view.hasOlder) await app.older();
   app.editDraft('original draft');
   await Promise.all([app.forkMessage(task,'next'), app.forkMessage(task,'next')]);
   assert.equal(view.task,'fixture-fork');

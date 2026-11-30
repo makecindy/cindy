@@ -1,7 +1,10 @@
-import { isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName } from './protocol.generated';
+import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName } from './protocol.generated';
+import { toolLabels } from './taskWork';
 import { editSource } from './messageEdit';
 import { readChatReplyQuote, normalizeAskQuestions, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
   selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId } from './protocol.generated';
+
+export { formatDuration as workElapsed } from './protocol.generated';
 
 function decode(content) {
   if (typeof content !== 'string') return content;
@@ -168,7 +171,16 @@ export function taskPage(rows, task, viewer = {}) {
     if (source && source.text === (media.length ? content?.text || '' : messageText)) delete source.text;
     const emptyText = !row.systemCardType && !row.toolName && !media.length &&
       ((row.role === 'assistant' && emptyTextContent(row.content)) || (row.role === 'thinking' && emptyTextContent(content)));
-    page.push({ ...(row.role === 'user' ? { realUser, editSource: source, ownBubble: !row.systemCardType && isOwnUserBubble({
+    page.push({ createdAt: messageTimestamp(row.createdAt), turnCompleted: row.agentMeta?.turnCompleted === true,
+      ...(row.role === 'tool_use' ? { workLabels: toolLabels(row, content, title) } : {}),
+      ...(['tool_use','tool_result'].includes(row.role) ? { toolKey: row.toolUseId || content?.toolUseId || content?.tool_use_id || content?.id } : {}),
+      ...(row.agentMeta?.parentUuid ? { nested: true } : {}),
+      ...(row.role === 'thinking' && Number.isFinite(content?.durationMs) ? { thinkingMs: Math.max(0, content.durationMs) } : {}),
+      ...(row.systemCardType ? { systemCard: row.systemCardType } : {}),
+      ...(row.agentMeta?.assistantPhase === 'commentary' ? { commentary: true } : {}),
+      ...(row.agentMeta?.failedSamplingAttempt ? { failedSampling: true } : {}),
+      ...(isSteerUserRow(row) ? { steer: true } : {}), ...(isContinuationMessage(row) ? { continuation: true } : {}),
+      ...(row.role === 'user' ? { realUser, editSource: source, ownBubble: !row.systemCardType && isOwnUserBubble({
       sharedAuthorName: sharedTaskAuthorName(row.agentMeta), sharedAuthorAccountId: sharedTaskAuthorAccountId(row.agentMeta)
     }, viewer) } : {}), ...messageMetadata(row, content, messageText, media.length > 0), ...(detail ? { detail } : {}), ...(media.length ? { media, messageText: content.text || '' } : {}), id: row.id, clientId: row.clientId || '', role: row.role || '',
       title: emptyText ? '' : (typeof title === 'string' && title) || messageText || row.toolName || '暂不支持显示此消息' });

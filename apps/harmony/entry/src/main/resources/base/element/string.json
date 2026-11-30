@@ -1239,6 +1239,150 @@
     {
       "name": "size_extra_large",
       "value": "特大"
+    },
+    {
+      "name": "task_worked",
+      "value": "已工作 %s"
+    },
+    {
+      "name": "task_work_details",
+      "value": "工作过程"
+    },
+    {
+      "name": "task_work_close",
+      "value": "收起工作过程"
+    },
+    {
+      "name": "task_work_open",
+      "value": "展开工作过程"
+    },
+    {
+      "name": "task_files",
+      "value": "任务文件"
+    },
+    {
+      "name": "task_desktop",
+      "value": "远程桌面"
+    },
+    {
+      "name": "task_folder_empty",
+      "value": "此目录为空"
+    },
+    {
+      "name": "task_file_binary",
+      "value": "此文件无法预览为文本"
+    },
+    {
+      "name": "task_file_partial",
+      "value": "仅显示部分内容"
+    },
+    {
+      "name": "task_try_again",
+      "value": "重试"
+    },
+    {
+      "name": "task_desktop_wait",
+      "value": "正在连接电脑…"
+    },
+    {
+      "name": "task_desktop_disabled",
+      "value": "电脑未开启远程桌面"
+    },
+    {
+      "name": "task_desktop_denied",
+      "value": "电脑未授权屏幕录制"
+    },
+    {
+      "name": "task_desktop_busy",
+      "value": "这台电脑正由其他设备查看"
+    },
+    {
+      "name": "task_desktop_error",
+      "value": "无法读取电脑画面"
+    },
+    {
+      "name": "task_details_loading",
+      "value": "正在读取执行明细…"
+    },
+    {
+      "name": "task_details_retry",
+      "value": "读取失败，重新展开可重试"
+    },
+    {
+      "name": "task_prompt_dismiss",
+      "value": "忽略建议"
+    },
+    {
+      "name": "task_composer_preferences",
+      "value": "对话"
+    },
+    {
+      "name": "task_prompt_setting",
+      "value": "推荐下一条输入"
+    },
+    {
+      "name": "task_file_search",
+      "value": "搜索工作目录"
+    },
+    {
+      "name": "task_files_grid",
+      "value": "网格"
+    },
+    {
+      "name": "task_files_list",
+      "value": "列表"
+    },
+    {
+      "name": "task_files_modified",
+      "value": "修改时间"
+    },
+    {
+      "name": "task_files_size",
+      "value": "大小"
+    },
+    {
+      "name": "task_file_name",
+      "value": "文件名"
+    },
+    {
+      "name": "task_file_content",
+      "value": "文件内容"
+    },
+    {
+      "name": "task_search_minimum",
+      "value": "输入至少两个字符"
+    },
+    {
+      "name": "task_no_matches",
+      "value": "没有匹配的文件"
+    },
+    {
+      "name": "task_control_release",
+      "value": "结束控制"
+    },
+    {
+      "name": "task_control_request",
+      "value": "控制电脑"
+    },
+    {
+      "name": "task_view_only",
+      "value": "仅查看"
+    },
+    {
+      "name": "task_desktop_keyboard",
+      "value": "键盘"
+    },
+    {
+      "name": "task_desktop_enter",
+      "value": "回车"
+    },
+    {
+      "name": "task_desktop_text",
+      "value": "输入到电脑"
+    },
+    {
+      "name": "task_type_text",
+      "value": "输入"
     }
   ]
 }

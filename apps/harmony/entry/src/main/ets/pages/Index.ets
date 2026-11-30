@@ -1,3 +1,4 @@
+import { MessageActionGlyph } from './CompanionMessageActions';
 import { titleTypography } from './titleTypography';
 import { window, FrameCallback, LengthMetrics, KeyboardAvoidMode as WindowKeyboardAvoidMode } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -14,8 +15,10 @@ import { LoginBrand } from './LoginBrand';
 import { DeviceNamePage } from './DeviceNamePage';
 import { SettingsPage } from './SettingsPage';
 import { groupHomeRows, HomeGroup, matchingCompanions } from '../services/homeList';
+import { TaskFilesPage } from './TaskFilesPage';
+import { TaskDesktopPage } from './TaskDesktopPage';
 import { HistorySource } from './HistorySource';
-import { HistoryMessage, InteractionPanel, MessageBody } from './TaskContent';
+import { HistoryMessage, InteractionPanel, MessageBody, WorkElapsed } from './TaskContent';
 import { ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow, PreferenceChip } from './Controls';
 import { Row as Item, PreferenceOption, Workspace, Companion, ViewState, PendingUpload, Attachment, MediaInfo, Card, FolderList, Question, Choice } from '../services/workspace';
 
@@ -183,6 +186,7 @@ struct Index {
       this.folders = { path: '', parent: '', rows: [] }; this.project = ''; this.renaming = '';
       this.resetEditorSelection();
     }
+    if (!state.linked && ['task-files', 'task-desktop'].includes(this.panel)) this.panel = '';
     if (this.selectedFile && this.view.pendingUploads?.some((p: PendingUpload) => p.id === this.selectedFile?.path) &&
       !state.pendingUploads?.some((p: PendingUpload) => p.id === this.selectedFile?.path)) {
       this.selectedFile = state.attachments.find((a: Attachment) => this.workspace.localPreview(a.id) === this.previewSource);
@@ -288,6 +292,8 @@ struct Index {
   }
 
   // The workspace owns task and draft lifetime. Project its settled state into ArkUI's page stack.
+  private pageVisible: boolean = true;
+
   private scheduleRoutes(): void {
     if (this.routesScheduled) return;
     this.routesScheduled = true;
@@ -305,8 +311,10 @@ struct Index {
         if (this.sharePicker()) next.push('share');
         if (this.panel === 'settings' || this.panel === 'device-name') next.push('settings');
         if (this.panel === 'device-name') next.push('device-name');
+        if (this.view.task && ['task-files', 'task-desktop'].includes(this.panel)) next.push(this.panel);
         if (this.selectedFile) next.push('preview');
       }
+      this.workspace.setForeground(this.pageVisible && next[next.length - 1] === 'task');
       const current = this.paths.getAllPathName();
       let common = 0;
       while (common < current.length && common < next.length && current[common] === next[common]) common++;
@@ -363,8 +371,13 @@ struct Index {
     }
   }
 
+  onPageShow(): void { this.pageVisible = true; this.scheduleRoutes(); }
+
   onPageHide(): void {
+    this.pageVisible = false;
+    this.workspace.setForeground(false);
     this.resumeTyping = false; this.caretRevision++;
+    if (this.panel === 'task-desktop') this.panel = '';
     this.workspace.cancelVoice();
     this.workspace.flushDraft().catch((e: Error) => { this.notice = e.message; });
   }
@@ -779,7 +792,7 @@ struct Index {
   @Builder
   taskContent() {
     List({ space: 14, scroller: this.scroll }) {
-      if (!this.view.messages.length && this.view.hasOlder && this.view.linked) {
+      if (this.view.hasOlder && this.view.linked && this.view.messages.length < 10) {
         ListItem() { PillAction({ label: $r('app.string.older'), available: !this.busy,
           onTap: () => this.run(() => this.workspace.older()) }) }
       }
@@ -796,9 +809,9 @@ struct Index {
                 }
               }
               Column() {
-                HistoryMessage({ item: item, locateQuote: (clientId: string) => {
+                HistoryMessage({ item: item, toggleWork: () => { this.followEnd = false; this.workspace.toggleWork(item.id); }, locateQuote: (clientId: string) => {
                   const index = this.view.messages.findIndex((r: Item) => r.clientId === clientId);
-                  if (index >= 0) this.scroll.scrollToIndex(index, true, ScrollAlign.CENTER);
+                  if (index >= 0) this.scroll.scrollToIndex(index + (this.view.hasOlder && this.view.linked && this.view.messages.length < 10 ? 1 : 0), true, ScrollAlign.CENTER);
                   else this.getUIContext().getPromptAction().showToast({ message: $r('app.string.room_quote_outside') });
                 }, openLink: (url: string) => this.run(() => this.openPolicy(url)),
               loadImage: (file: MediaInfo, visible: () => boolean) => this.workspace.thumbnail(file, visible),
@@ -857,8 +870,20 @@ struct Index {
         if (this.view.running) {
           Row({ space: 8 }) {
             LoadingProgress().width(14).height(14).color($r('app.color.running'))
-            Text(this.view.activity || $r('app.string.working')).fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1)
-          }.alignSelf(ItemAlign.Start)
+            Text(this.view.activity || $r('app.string.working')).fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            if (this.view.metrics) { WorkElapsed({ metrics: this.view.metrics }) }
+          }.id('task-run-status').width('100%')
+        } else if (this.view.prompt && !this.panel && !this.busy) {
+          Row() {
+            Button({ type: ButtonType.Capsule }) {
+              Row({ space: 8 }) {
+                MessageActionGlyph({ icon: $r('app.media.task_prompt_sparkle'), glyphSize: 18 })
+                Text(this.view.prompt).fontSize(14 * this.uiScale).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).fontColor($r('app.color.ink'))
+              }.padding({ left: 14 })
+            }.id('task-prompt').backgroundColor(Color.Transparent).layoutWeight(1).height(44)
+              .onClick(() => { if (this.workspace.acceptPrompt()) { this.inputOpen = true; this.getUIContext().getFocusController().requestFocus('composer'); } })
+            IconAction({ icon: $r('sys.symbol.xmark'), label: $r('app.string.task_prompt_dismiss'), controlId: 'task-prompt-dismiss', onTap: () => this.workspace.dismissPrompt() })
+          }.width('100%').borderRadius(24).backgroundColor($r('app.color.chip')).margin({ bottom: 6 })
         }
         this.composer()
       }
@@ -1193,7 +1218,7 @@ struct Index {
     else this.panel = '';
   }
 
-  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name'; }
+  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name' && this.panel !== 'task-files' && this.panel !== 'task-desktop'; }
   private sharePicker(): boolean { return !!this.view.shareLabel && this.pickingShareTarget; }
 
   private openRename(): void {
@@ -1277,6 +1302,12 @@ struct Index {
           CompanionAvatar({ row, load: (buddy: Companion, visible: () => boolean) => this.workspace.companionAvatar(buddy, visible) })
         }, (row: Companion) => companionPortraitKey(row))
       }
+      else if (!cloud && this.view.taskTools && (this.view.taskDirectory || this.view.dialogue)) {
+        if (this.view.taskMark?.image) { Image(this.view.taskMark.image).width(20).height(20).borderRadius(4).objectFit(ImageFit.Cover) }
+        else if (this.view.taskMark?.letters) { Text(this.view.taskMark.letters).fontSize(12).fontColor($r('app.color.muted')).maxLines(1) }
+        else { if (this.view.dialogue) { MessageActionGlyph({ icon: $r('app.media.task_dialogue'), glyphSize: 18 }) }
+          else { SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('app.color.muted')]) } }
+      }
       Column({ space: 1 }) {
         Text(cloud && this.view.cloudThread ? $r('app.string.room_topic') : cloud ? this.titleCompanion(true)?.title || '' : this.headerTitle())
           .id(cloud ? 'cloud-title' : 'task-title').fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.ink'))
@@ -1321,7 +1352,13 @@ struct Index {
   @Builder
   taskMenu() {
     Row() {
-      IconAction({ icon: $r('sys.symbol.ellipsis_circle'), controlId: 'account-menu', label: $r('app.string.task_info'),
+      if (this.view.taskTools && !this.view.taskCompanion) {
+        IconAction({ image: $r('app.media.task_monitor'), label: $r('app.string.task_desktop'), controlId: 'task-desktop',
+          available: this.view.linked, onTap: () => { this.panel = 'task-desktop'; } })
+        IconAction({ icon: $r('sys.symbol.folder'), label: $r('app.string.task_files'), controlId: 'task-files',
+          available: !!this.view.taskDirectory && this.view.linked, onTap: () => { this.panel = 'task-files'; } })
+      }
+      IconAction({ image: $r('app.media.message_more'), controlId: 'account-menu', label: $r('app.string.task_info'),
         onTap: () => { this.panel = 'detail'; } })
     }.height('100%').padding({ right: 12 })
   }
@@ -2028,7 +2065,7 @@ struct Index {
         if (this.view.shareLabel) { this.infoRow($r('app.string.choose_target'), this.headerTitle()) }
         else if (this.view.task) { this.taskContent() }
       } else if (page === 'settings') {
-        SettingsPage({ scroller: this.settingsScroller, account: this.view.account, email: this.view.accountEmail || '', avatar: this.view.accountAvatar || '',
+        SettingsPage({ prompts: !!this.view.promptEnabled, changePrompts: (v: boolean) => this.run(() => this.workspace.changePrompts(v)), scroller: this.settingsScroller, account: this.view.account, email: this.view.accountEmail || '', avatar: this.view.accountAvatar || '',
             relay: this.view.relay, pushEnabled: this.view.pushEnabled, pushStatus: this.view.pushStatus, pushDetail: this.view.pushDetail || '', busy: this.busy,
             selfName: this.view.selfName || 'Cindy HarmonyOS', pushPreview: this.view.pushPreview ?? true,
             editDeviceName: () => { this.panel = 'device-name'; },
@@ -2055,6 +2092,11 @@ struct Index {
       NavDestination() { this.cloudConversation() }
         .title(this.cloudTitle(), { backgroundColor: $r('app.color.canvas') }).menus(this.groupMenu())
         .onBackPressed(() => this.onBackPress())
+    } else if (page === 'task-files') {
+      TaskFilesPage({ workspace: this.workspace, rootTitle: this.view.taskDirectory?.split(/[\\/]/).filter((name: string) => !!name).pop() || '',
+        locale: this.interfaceLocale, close: () => { this.panel = ''; } })
+    } else if (page === 'task-desktop') {
+      TaskDesktopPage({ workspace: this.workspace, close: () => { this.panel = ''; } })
     } else if (page === 'group-profile') {
       NavDestination() {
         if (this.view.cloudCompanion?.group) {

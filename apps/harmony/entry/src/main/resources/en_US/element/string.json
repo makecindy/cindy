@@ -1239,6 +1239,150 @@
     {
       "name": "size_extra_large",
       "value": "Extra large"
+    },
+    {
+      "name": "task_worked",
+      "value": "Worked for %s"
+    },
+    {
+      "name": "task_work_details",
+      "value": "Work details"
+    },
+    {
+      "name": "task_work_close",
+      "value": "Collapse work details"
+    },
+    {
+      "name": "task_work_open",
+      "value": "Expand work details"
+    },
+    {
+      "name": "task_files",
+      "value": "Task files"
+    },
+    {
+      "name": "task_desktop",
+      "value": "Remote desktop"
+    },
+    {
+      "name": "task_folder_empty",
+      "value": "This folder is empty"
+    },
+    {
+      "name": "task_file_binary",
+      "value": "This file has no text preview"
+    },
+    {
+      "name": "task_file_partial",
+      "value": "Showing part of the file"
+    },
+    {
+      "name": "task_try_again",
+      "value": "Retry"
+    },
+    {
+      "name": "task_desktop_wait",
+      "value": "Connecting to the computer…"
+    },
+    {
+      "name": "task_desktop_disabled",
+      "value": "Remote desktop is turned off on this computer"
+    },
+    {
+      "name": "task_desktop_denied",
+      "value": "Screen recording permission is required on the computer"
+    },
+    {
+      "name": "task_desktop_busy",
+      "value": "Another device is viewing this computer"
+    },
+    {
+      "name": "task_desktop_error",
+      "value": "Could not load the computer screen"
+    },
+    {
+      "name": "task_details_loading",
+      "value": "Loading work details…"
+    },
+    {
+      "name": "task_details_retry",
+      "value": "Couldn’t load details. Reopen to retry."
+    },
+    {
+      "name": "task_prompt_dismiss",
+      "value": "Dismiss suggestion"
+    },
+    {
+      "name": "task_composer_preferences",
+      "value": "Chat"
+    },
+    {
+      "name": "task_prompt_setting",
+      "value": "Suggest next prompt"
+    },
+    {
+      "name": "task_file_search",
+      "value": "Search workspace"
+    },
+    {
+      "name": "task_files_grid",
+      "value": "Grid"
+    },
+    {
+      "name": "task_files_list",
+      "value": "List"
+    },
+    {
+      "name": "task_files_modified",
+      "value": "Date modified"
+    },
+    {
+      "name": "task_files_size",
+      "value": "Size"
+    },
+    {
+      "name": "task_file_name",
+      "value": "File name"
+    },
+    {
+      "name": "task_file_content",
+      "value": "File contents"
+    },
+    {
+      "name": "task_search_minimum",
+      "value": "Enter at least two characters"
+    },
+    {
+      "name": "task_no_matches",
+      "value": "No matching files"
+    },
+    {
+      "name": "task_control_release",
+      "value": "Stop controlling"
+    },
+    {
+      "name": "task_control_request",
+      "value": "Control computer"
+    },
+    {
+      "name": "task_view_only",
+      "value": "View only"
+    },
+    {
+      "name": "task_desktop_keyboard",
+      "value": "Keyboard"
+    },
+    {
+      "name": "task_desktop_enter",
+      "value": "Return"
+    },
+    {
+      "name": "task_desktop_text",
+      "value": "Type on computer"
+    },
+    {
+      "name": "task_type_text",
+      "value": "Type"
     }
   ]
 }

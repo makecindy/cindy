@@ -85,11 +85,12 @@ export class HomeDevices {
       peer.deltas = new Map();
       peer.activity = new Map();
       if (!peer.opened) {
-        await peer.client.openLink(id, { controllerName: 'Cindy HarmonyOS', protocolVersion: PROTOCOL_VERSION, appVersion: '0.1.0', capabilities: [] });
+        const accepted = await peer.client.openLink(id, { controllerName: 'Cindy HarmonyOS', protocolVersion: PROTOCOL_VERSION, appVersion: '0.1.0', capabilities: [] });
         // A scope change can overtake the handshake. A replacement reader owns
         // its link, otherwise release the late handshake immediately.
         if (this.peers.get(id) !== peer && !this.peers.has(id)) peer.client.closeLink(id, 'user');
         guard();
+        peer.capabilities = accepted?.capabilities || [];
         peer.opened = true;
       }
       if (!peer.subscribed) {

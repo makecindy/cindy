@@ -11,10 +11,55 @@ import { request } from './platform';
 import { uploadedFile } from './media';
 
 const directory = ctx => ctx.cacheDir + '/attachment-staging';
+function previewPath(ctx, name) {
+  const ext = /\.[a-z0-9]{1,10}$/i.exec(name)?.[0] || '';
+  return directory(ctx) + '/preview-' + util.generateRandomUUID(true) + ext;
+}
+function previewAsset(path) {
+  return { path, url: fileUri.getUriFromPath(path), dispose: () => fs.unlink(path).catch(() => {}) };
+}
+// Small inline media must be seekable for the native audio/video player.
+export async function stageFilePreview(ctx, name, base64) {
+  const path = previewPath(ctx, name);
+  let file;
+  try {
+    file = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
+    const bytes = new util.Base64Helper().decodeSync(base64);
+    if (await fs.write(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('INVALID_PREVIEW');
+    await fs.close(file); file = undefined;
+    return previewAsset(path);
+  } catch (error) {
+    if (file) await fs.close(file).catch(() => {});
+    await fs.unlink(path).catch(() => {});
+    throw error;
+  }
+}
+// Native document readers need a private, seekable file. Stream signed, task-scoped
+// media to disk and cancel the transfer when its preview is left.
+export async function downloadFilePreview(ctx, name, url, expectedSize, onCancel) {
+  const path = previewPath(ctx, name);
+  const session = rcp.createSession();
+  let finished = false;
+  try {
+    onCancel?.(() => { if (!finished) session.cancel(); });
+    const req = new rcp.Request(url, 'GET');
+    req.destination = { kind: 'file', file: path };
+    req.configuration = { transfer: { autoRedirect: false, timeout: { connectMs: 15000, transferMs: 300000 } } };
+    const response = await session.fetch(req);
+    if (response.statusCode !== 200 || (Number.isSafeInteger(expectedSize) && (await fs.stat(path)).size !== expectedSize)) {
+      throw new Error('INVALID_PREVIEW');
+    }
+    return previewAsset(path);
+  } catch (error) {
+    await fs.unlink(path).catch(() => {});
+    throw error;
+  } finally { finished = true; session.close(); }
+}
+
 export async function cleanStaging(ctx) {
   const dir = directory(ctx);
   if (!fs.accessSync(dir)) fs.mkdirSync(dir);
-  for (const name of await fs.listFile(dir)) if (/^[a-f0-9-]{36}$/.test(name)) await fs.unlink(dir + '/' + name);
+  for (const name of await fs.listFile(dir)) if (/^(?:[a-f0-9-]{36}|preview-[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?)$/i.test(name)) await fs.unlink(dir + '/' + name);
 }
 
 export async function pickFile(ctx, image, remaining) {

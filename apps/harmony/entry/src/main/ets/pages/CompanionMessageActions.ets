@@ -4,12 +4,14 @@ import { pasteboard } from '@kit.BasicServicesKit';
 export struct MessageActionGlyph {
   @Prop icon: Resource;
   @Prop subdued: boolean = false;
+  @Prop glyphSize: number = 14;
+  @Prop tint: ResourceColor = $r('app.color.muted');
 
   build() {
     Stack() {
       Image(this.icon).width('100%').height('100%')
-      Rect().width('100%').height('100%').fill(this.subdued ? $r('app.color.faint') : $r('app.color.muted')).blendMode(BlendMode.SRC_IN)
-    }.width(14).height(14).blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN).accessibilityLevel('no')
+      Rect().width('100%').height('100%').fill(this.subdued ? $r('app.color.faint') : this.tint).blendMode(BlendMode.SRC_IN)
+    }.width(this.glyphSize).height(this.glyphSize).blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN).accessibilityLevel('no')
   }
 }
 

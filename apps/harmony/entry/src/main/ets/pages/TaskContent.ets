@@ -1,8 +1,11 @@
-import { Row as Item, Card, Question, Choice, MediaInfo, CallLine, CallTranscript } from '../services/workspace';
+import { Row as Item, Card, Question, Choice, MediaInfo, WorkLine, CallLine, CallTranscript } from '../services/workspace';
+import { MessageActionGlyph } from './CompanionMessageActions';
+import { RunMetrics } from '../services/workspace';
+import { runMetricsText } from '../services/taskComposerInfo';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ChoiceRow, PillAction } from './Controls';
 
-import { messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../services/taskModel';
+import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../services/taskModel';
 
 @Component
 export struct MessageBody {
@@ -51,7 +54,7 @@ export struct MessageBody {
               if (s.url) {
                 Span(s.text).decoration({ type: TextDecorationType.Underline }).onClick(() => this.openLink(s.url!))
               } else {
-                Span(s.text).fontWeight(s.bold || b.kind === 'heading' ? FontWeight.Medium : FontWeight.Normal)
+                Span(s.text).fontWeight(s.bold || b.kind === 'heading' ? FontWeight.Bold : FontWeight.Normal)
                   .fontFamily(s.code ? 'monospace' : 'sans-serif')
               }
             })
@@ -155,12 +158,26 @@ struct VoiceCallHistory {
 }
 
 @Component
+export struct WorkElapsed {
+  @Prop metrics: RunMetrics | undefined = undefined;
+  @Prop since: number = 0;
+  @State now: number = Date.now();
+  private timer: number = -1;
+  aboutToAppear(): void { this.timer = setInterval(() => { this.now = Date.now(); }, 1000); }
+  aboutToDisappear(): void { clearInterval(this.timer); }
+  build() {
+    Text(this.metrics ? runMetricsText(this.metrics, this.now) : workElapsed(this.now - this.since)).fontSize(12).fontColor($r('app.color.muted'))
+  }
+}
+
+@Component
 export struct HistoryMessage {
   @StorageProp('messageTypeScale') private messageScale: number = 1;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('userBubbleFill') private bubbleFill: string = '';
   @StorageProp('userBubbleBorder') private bubbleBorder: string = '';
 
+  toggleWork: () => void = () => {};
   locateQuote: (clientId: string) => void = () => {};
   @Prop item: Item = { id: '', title: '' };
 
@@ -185,7 +202,40 @@ export struct HistoryMessage {
   }
 
   build() {
-    if (this.item.voiceCall) {
+    if (this.item.role === 'work') {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          if (this.item.running) { LoadingProgress().width(15).height(15).color($r('app.color.muted')) }
+          else { MessageActionGlyph({ icon: $r('app.media.task_work_layers'), glyphSize: 15 }) }
+          Text(this.item.running ? $r('app.string.working') : this.item.title ? $r('app.string.task_worked', this.item.title) : $r('app.string.task_work_details'))
+            .fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).layoutWeight(1)
+          if (this.item.running && this.item.startedAt) { WorkElapsed({ since: this.item.startedAt }) }
+          SymbolGlyph(this.item.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.muted')])
+        }.width('100%')
+      }.id('task-work-toggle').width('100%').height(44).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityDescription(this.item.expanded ? $r('app.string.task_work_close') : $r('app.string.task_work_open')).onClick(this.toggleWork)
+      if (this.item.pendingDetails) {
+        Text(this.item.detailError ? $r('app.string.task_details_retry') : $r('app.string.task_details_loading'))
+          .fontSize(12 * this.uiScale).fontColor($r('app.color.muted'))
+      }
+      if (this.item.workLines?.length) {
+        Button({ type: ButtonType.Normal }) {
+          Column() {
+            ForEach(this.item.workLines, (line: WorkLine) => {
+              Row({ space: 6 }) {
+                if (line.tool) {
+                  if (line.settled) { SymbolGlyph($r('sys.symbol.checkmark')).fontSize(12).fontColor([$r('app.color.muted')]) }
+                  else { LoadingProgress().width(12).height(12).color($r('app.color.muted')) }
+                }
+                Text(line.title).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).layoutWeight(1)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.width('100%').constraintSize({ minHeight: 23 })
+            }, (line: WorkLine) => line.id)
+          }.padding({ left: 10 }).borderWidth({ left: 1 }).borderColor($r('app.color.line'))
+        }.id('task-work-preview').width('100%').padding(0).backgroundColor(Color.Transparent)
+          .accessibilityDescription($r('app.string.task_work_open')).onClick(this.toggleWork)
+      }
+    } else if (this.item.voiceCall) {
       VoiceCallHistory({ record: this.item.voiceCall })
     } else if (this.item.role === 'user') {
       Row() {

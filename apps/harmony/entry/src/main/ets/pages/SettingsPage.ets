@@ -31,6 +31,9 @@ export struct SettingsPage {
   private modes: DisplayMode[] = ['system', 'light', 'dark'];
   private languages: InterfaceLanguage[] = ['system', 'zh-CN', 'en-US'];
 
+  @Prop prompts: boolean = true;
+  changePrompts: (enabled: boolean) => void = () => {};
+
   editDeviceName: () => void = () => {};
   changePreview: (enabled: boolean) => Promise<void> = async () => {};
   changePush: (enabled: boolean) => Promise<void> = async () => {};
@@ -246,6 +249,15 @@ export struct SettingsPage {
           control: 'settings-message-size', action: () => { this.picker = 'messageTextSize'; } }) }
         ListItem() { OptionRow({ label: $r('app.string.settings_bubble'), value: bubbleLabel(this.bubble),
           control: 'settings-bubble', action: () => { this.picker = 'bubble'; } }) }
+      }
+      ListItemGroup({ header: this.heading($r('app.string.task_composer_preferences')), style: ListItemGroupStyle.CARD }) {
+        ListItem() {
+          Row() {
+            Text($r('app.string.task_prompt_setting')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.prompts }).id('settings-prompt-switch').selectedColor($r('app.color.action'))
+              .accessibilityText($r('app.string.task_prompt_setting')).onChange((value: boolean) => this.changePrompts(value))
+          }.width('100%').height(48).padding({ left: 12, right: 12 })
+        }
       }
       ListItemGroup({ header: this.heading($r('app.string.settings_language')), style: ListItemGroupStyle.CARD }) {
         ListItem() { OptionRow({ label: $r('app.string.settings_app_language'), value: this.choiceLabel(this.language),

@@ -10,6 +10,18 @@ await build({
   stdin: {
     resolveDir: root,
     contents: `
+      export { normalizeRemoteOpDirEntries, buildFileBrowserGridItems, filterFileNameMatches } from './packages/maker-shared/src/fileBrowserGrid.ts';
+      export { parseHostProjectAliasesSnapshot, resolveProjectIcon, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
+      export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters } from './packages/maker-shared/src/projectIcons.ts';
+      export { projectHistoryWorkLines } from './packages/maker-shared/src/historyWorkLines.ts';
+      export { formatToolRowText } from './packages/maker-shared/src/messagePresentation.ts';
+      export { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './apps/mobile/src/i18n/agentActionVerbKeys.ts';
+      export { agentActionRow as englishTool } from './apps/mobile/src/i18n/locales/en/chat.json';
+      export { groupWorkRuns, isDeliveryProseText, isSteerUserRow, formatDuration } from './packages/maker-shared/src/messageRender.ts';
+      export { isContinuationMessage } from './packages/maker-shared/src/syntheticTrigger.ts';
+      export { FILE_INLINE_MAX_BYTES } from './packages/device-link/src/fileAccess.ts';
+      export { RemoteDesktopViewerSession } from './packages/device-link/src/remoteDesktopViewerSession.ts';
+      export { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_FRAME_BYTES } from './packages/device-link/src/remoteDesktop.ts';
       export { USER_BUBBLE_PRESETS, bubbleHueColor, parseUserBubblePreference, resolveUserBubbleColors } from './packages/maker-shared/src/userBubbleAppearance.ts';
       export { isOwnUserBubble } from './apps/mobile/src/session/userBubbleOwnership.ts';
       export { sharedTaskAuthorName, sharedTaskAuthorAccountId } from './packages/maker-shared/src/sharedTask.ts';
@@ -36,6 +48,11 @@ await build({
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
       export { buildSessionScheduleIndex } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
+      export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';
+      export { historyViewLeaves, isHistoryViewUnavailable } from './packages/maker-shared/src/historyView.ts';
+      export { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './packages/device-link/src/transport.ts';
+      export { exportDeviceFile } from './packages/device-link/src/fileAccess.ts';
+      export { readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, emptyRateHistory, recordTokenSpeed, recordRunningTokenRate, RATE_SAMPLE_FRESH_MS } from './packages/maker-shared/src/runningTokenRateHistory.ts';
       export { getSessionListCollapseView } from './packages/maker-shared/src/sessionListCollapse.ts';
       export { sessionTaskProjectIconDirectory } from './packages/maker-shared/src/worktreePaths.ts';
       export { hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';

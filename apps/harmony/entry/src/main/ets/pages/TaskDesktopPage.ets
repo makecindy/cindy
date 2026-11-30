@@ -1,0 +1,214 @@
+import { Workspace, DesktopViewer, DesktopInput, DesktopPoint } from '../services/workspace';
+import { desktopPoint } from '../services/taskTools';
+import { IconAction, PillAction } from './Controls';
+import { titleTypography } from './titleTypography';
+
+@Component
+export struct TaskDesktopPage {
+  workspace?: Workspace;
+  close: () => void = () => {};
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @State source: string = '';
+  @State problem: Resource | undefined = undefined;
+  @State canControl: boolean = false;
+  @State controlling: boolean = false;
+  @State changing: boolean = false;
+  @State typing: boolean = false;
+  @State inputText: string = '';
+  private screenWidth: number = 0;
+  private screenHeight: number = 0;
+  private viewWidth: number = 0;
+  private viewHeight: number = 0;
+  private pointer?: DesktopPoint;
+  private latestMove?: DesktopPoint;
+  private moving: boolean = false;
+  private viewer: DesktopViewer | undefined;
+  private frameTimer: number = -1;
+  private lastFrame: number = 0;
+  private beatTimer: number = -1;
+
+  private stop(): void {
+    const viewer = this.viewer;
+    this.viewer = undefined; this.source = ''; this.canControl = false; this.controlling = false;
+    this.typing = false; this.inputText = ''; this.changing = false; this.pointer = undefined; this.latestMove = undefined;
+    clearTimeout(this.frameTimer); clearTimeout(this.beatTimer);
+    viewer?.stop().catch(() => {});
+  }
+
+  private fail(error: Error): void {
+    this.stop();
+    const code = error.message;
+    this.problem = code.includes('DISABLED') ? $r('app.string.task_desktop_disabled') :
+      code.includes('PERMISSION') ? $r('app.string.task_desktop_denied') :
+      code.includes('BUSY') ? $r('app.string.task_desktop_busy') : $r('app.string.task_desktop_error');
+  }
+
+  private async start(): Promise<void> {
+    if (this.viewer) return;
+    this.problem = undefined; this.lastFrame = Date.now();
+    let viewer: DesktopViewer | undefined;
+    try {
+      viewer = this.workspace!.taskDesktop();
+      this.viewer = viewer;
+      const connection = await viewer.connect();
+      if (this.viewer !== viewer) return;
+      this.canControl = connection.canControl; this.controlling = connection.controlling;
+      this.screenWidth = connection.width; this.screenHeight = connection.height;
+      this.frame(viewer); this.heartbeat(viewer);
+    } catch (error) { if (viewer === this.viewer) this.fail(error as Error); }
+  }
+
+  private async frame(viewer: DesktopViewer): Promise<void> {
+    try {
+      const frame = await viewer.frame();
+      if (this.viewer !== viewer) return;
+      if (frame) { this.source = frame; this.lastFrame = Date.now(); }
+      else if (Date.now() - this.lastFrame > 60000) { this.fail(new Error('DESKTOP_FRAME_TIMEOUT')); return; }
+      this.frameTimer = setTimeout(() => { this.frame(viewer); }, 1000);
+    } catch (error) { if (this.viewer === viewer) this.fail(error as Error); }
+  }
+
+  private heartbeat(viewer: DesktopViewer): void {
+    this.beatTimer = setTimeout(async () => {
+      try {
+        const controlling = await viewer.heartbeat();
+        if (this.viewer === viewer) {
+          if (!this.changing) this.controlling = controlling;
+          if (!this.controlling) { this.typing = false; this.inputText = ''; }
+          this.heartbeat(viewer);
+        }
+      } catch (error) { if (this.viewer === viewer) this.fail(error as Error); }
+    }, 3000);
+  }
+
+  private async toggleControl(): Promise<void> {
+    const viewer = this.viewer;
+    if (!viewer || this.changing) return;
+    const target = !this.controlling;
+    this.changing = true; this.controlling = false; this.typing = false; this.inputText = '';
+    this.pointer = undefined; this.latestMove = undefined;
+    try {
+      const granted = await viewer.control(target);
+      if (viewer !== this.viewer) return;
+      this.controlling = granted;
+      if (target && !granted) this.getUIContext().getPromptAction().showToast({ message: $r('app.string.task_desktop_denied') });
+    } catch (error) { if (viewer === this.viewer) this.fail(error as Error); }
+    finally { if (viewer === this.viewer) this.changing = false; }
+  }
+
+  private point(event: GestureEvent): DesktopPoint | undefined {
+    const finger = event.fingerList[0];
+    return finger && desktopPoint(finger.localX, finger.localY, this.viewWidth, this.viewHeight, this.screenWidth, this.screenHeight);
+  }
+
+  private async send(events: DesktopInput[]): Promise<boolean> {
+    const viewer = this.viewer;
+    if (!viewer || !this.controlling || this.changing || !this.source) return false;
+    try {
+      await viewer.input(events);
+      return this.viewer === viewer;
+    } catch (error) {
+      if (viewer === this.viewer && this.controlling) this.fail(error as Error);
+      return false;
+    }
+  }
+
+  private clickAt(event: GestureEvent, button: number, count: number): void {
+    const point = this.point(event);
+    if (!point) return;
+    const events: DesktopInput[] = [];
+    for (let i = 0; i < count; i++) {
+      events.push({ kind: 'button', button, down: true, x: point.x, y: point.y }, { kind: 'button', button, down: false, x: point.x, y: point.y });
+    }
+    this.send(events);
+  }
+
+  private async move(point: DesktopPoint): Promise<void> {
+    this.latestMove = point;
+    if (this.moving) return;
+    this.moving = true;
+    try {
+      while (this.latestMove && this.pointer && this.controlling) {
+        const next = this.latestMove;
+        this.latestMove = undefined;
+        if (!await this.send([{ kind: 'move', x: next.x, y: next.y }])) break;
+      }
+    } finally { this.moving = false; }
+  }
+
+  private endDrag(): void {
+    const point = this.pointer;
+    this.latestMove = undefined; this.pointer = undefined;
+    if (point) this.send([{ kind: 'button', button: 0, down: false, x: point.x, y: point.y }]);
+  }
+
+  private pressKey(code: string): void {
+    this.send([{ kind: 'key', down: true, code }, { kind: 'key', down: false, code }]);
+  }
+
+  @Builder
+  controls() {
+    Row({ space: 6 }) {
+      if (this.canControl) {
+        Button(this.controlling ? $r('app.string.task_control_release') : $r('app.string.task_control_request')).id('task-desktop-control')
+          .height(44).fontSize(14 * this.uiScale).enabled(!this.changing).backgroundColor($r('app.color.chip')).fontColor($r('app.color.ink'))
+          .onClick(() => this.toggleControl())
+      } else { Text($r('app.string.task_view_only')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')) }
+      if (this.controlling) {
+        IconAction({ icon: $r('sys.symbol.keyboard'), label: $r('app.string.task_desktop_keyboard'), controlId: 'task-desktop-keyboard',
+          onTap: () => { this.typing = !this.typing; } })
+        Button('Esc').id('task-desktop-escape').height(44).backgroundColor(Color.Transparent).fontColor($r('app.color.ink')).onClick(() => this.pressKey('Escape'))
+        Button('↵').id('task-desktop-enter').height(44).accessibilityText($r('app.string.task_desktop_enter')).backgroundColor(Color.Transparent)
+          .fontColor($r('app.color.ink')).onClick(() => this.pressKey('Enter'))
+      }
+    }.width('100%').justifyContent(FlexAlign.Center)
+    if (this.controlling && this.typing) {
+      Row({ space: 4 }) {
+        TextInput({ text: this.inputText, placeholder: $r('app.string.task_desktop_text') }).id('task-desktop-text').layoutWeight(1).maxLength(4096)
+          .onChange((value: string) => { this.inputText = value; })
+        Button($r('app.string.task_type_text')).id('task-desktop-type').enabled(!!this.inputText)
+          .onClick(async () => {
+            const value = this.inputText;
+            this.inputText = '';
+            await this.send([{ kind: 'text', text: value }]);
+          })
+      }.width('100%').padding({ left: 12, right: 12 })
+    }
+  }
+
+  aboutToDisappear(): void { this.stop(); }
+  build() {
+    NavDestination() {
+      Column({ space: 12 }) {
+        if (this.problem) {
+          Text(this.problem).fontColor($r('app.color.muted'))
+          PillAction({ label: $r('app.string.task_try_again'), onTap: () => { this.start(); } })
+        } else if (this.source) {
+          Image(this.source).id('task-desktop-frame').width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
+            .onAreaChange((_old: Area, area: Area) => { this.viewWidth = Number(area.width); this.viewHeight = Number(area.height); })
+            .gesture(GestureGroup(GestureMode.Exclusive,
+              PanGesture({ fingers: 2 }).onActionEnd((e: GestureEvent) => {
+                this.send([{ kind: 'scroll', dx: Math.max(-2000, Math.min(2000, -e.offsetX)), dy: Math.max(-2000, Math.min(2000, -e.offsetY)) }]);
+              }),
+              LongPressGesture({ repeat: false }).onAction((e: GestureEvent) => this.clickAt(e, 2, 1)),
+              PanGesture({ fingers: 1 }).onActionStart((e: GestureEvent) => {
+                const point = this.point(e);
+                if (!point || !this.controlling) return;
+                this.pointer = point;
+                this.send([{ kind: 'button', button: 0, down: true, x: point.x, y: point.y }]);
+              }).onActionUpdate((e: GestureEvent) => {
+                const point = this.point(e);
+                if (this.pointer && point) { this.pointer = point; this.move(point); }
+              }).onActionEnd(() => this.endDrag()).onActionCancel(() => this.endDrag()),
+              TapGesture({ count: 2 }).onAction((e: GestureEvent) => this.clickAt(e, 0, 2)),
+              TapGesture().onAction((e: GestureEvent) => this.clickAt(e, 0, 1))))
+          this.controls()
+        } else {
+          LoadingProgress().width(28).height(28)
+          Text($r('app.string.task_desktop_wait')).fontColor($r('app.color.muted'))
+        }
+      }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor($r('app.color.canvas'))
+    }.title($r('app.string.task_desktop'), titleTypography(this.uiScale, $r('app.color.canvas')))
+      .onShown(() => { this.start(); }).onHidden(() => { this.stop(); }).onBackPressed(() => { this.close(); return true; })
+  }
+}
