@@ -1128,6 +1128,19 @@ describe("durable mobile outbox ownership", () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
     expect(deps.cleanup).not.toHaveBeenCalled();
   });
+  // B2 input recovery (unit): a different device can supersede a failed queue
+  // head before the phone reconciles its lost enqueue result. There is no user row.
+  it('settles a Host-removed input at its original ID without replay or history confirmation', async () => {
+    const { store, runner, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', retrySafe: true,
+      prepared: { clientId: 'id-1', durableDelivery: true } as QueuedRemoteMessage });
+    deps.projection.mockResolvedValue(projection('id-1', 'removed'));
+    await runner.run();
+    expect(deps.projection).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ clientId: 'id-1' }) }));
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.history).not.toHaveBeenCalled();
+  });
   it.each(['removed', 'history'] as const)('does not authorize remote attachment deletion from %s evidence', async (evidence) => {
     const { store, runner, deps } = await setup();
     await store.add({ ...message(), state: 'confirming', cancelRequested: true,

@@ -8,7 +8,7 @@ import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js
 import { listRecentWorkdirs } from '../localDb/ipc/recentWorkdirsCore.js';
 import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import type { PluginObserveTask, PluginObserveTaskStatus, PluginSessionStatus } from '../../shared/pluginObserve.js';
-import { createCanonicalSessionRightStatusBatchReader, type PersistedSessionActivityFacts, type ReadSessionActivityFlags } from './sessionActivityProjection.js';
+import { createCanonicalSessionRightStatusBatchReader, type PersistedSidebarActivityFacts, type ReadSessionActivityFlags } from './sessionActivityProjection.js';
 
 const MAX_PROJECT_TASKS = 200;
 const projectKey = (dir: string) => projectKeyComparisonKey(`local:${dir}`, process.platform);
@@ -49,7 +49,7 @@ function withWorkerAttention(own: SessionRightStatus, workers: SessionRightStatu
 
 async function readObserveStatuses(
   db: DbClient['drizzle'],
-  matched: Array<PersistedSessionActivityFacts & Pick<typeof sessions.$inferSelect, 'id' | 'orcaRole'>>,
+  matched: Array<PersistedSidebarActivityFacts & Pick<typeof sessions.$inferSelect, 'id' | 'orcaRole'>>,
   readLive?: ReadSessionActivityFlags,
 ): Promise<Map<string, PluginObserveTaskStatus>> {
   const statuses = new Map<string, PluginObserveTaskStatus>();
@@ -66,7 +66,7 @@ async function readObserveStatuses(
       isNull(orcaWorkers.executionDeviceId),
       eq(sessions.status, 'active'),
     ));
-  const persisted = new Map<string, PersistedSessionActivityFacts>([...matched, ...workers].map((row) => [row.id, row]));
+  const persisted = new Map<string, PersistedSidebarActivityFacts>([...matched, ...workers].map((row) => [row.id, row]));
   const readStatus = createCanonicalSessionRightStatusBatchReader(persisted, db, readLive);
   const workerStatuses = new Map<string, SessionRightStatus[]>();
   for (const worker of workers) {

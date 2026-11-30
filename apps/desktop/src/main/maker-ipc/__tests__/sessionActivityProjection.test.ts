@@ -10,6 +10,7 @@ import {
   createCanonicalSessionRightStatusBatchReader,
   createSessionActivityReader,
   type PersistedSessionActivityFacts,
+  type PersistedSidebarActivityFacts,
 } from '../sessionActivityProjection.js';
 
 const desktopFlags = vi.hoisted(() => new Map<string, Pick<SessionActivitySnapshot, 'phase' | 'attention'>>());
@@ -18,8 +19,8 @@ vi.mock('../../agent-island/current.js', () => ({
 }));
 
 function facts(
-  patch: Partial<PersistedSessionActivityFacts> = {},
-): PersistedSessionActivityFacts {
+  patch: Partial<PersistedSidebarActivityFacts> = {},
+): PersistedSidebarActivityFacts {
   return {
     status: 'active',
     title: '任务',
