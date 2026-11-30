@@ -25,7 +25,7 @@ export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemot
     unregisterCodexMcpThreadContext: codex.unregisterCodexMcpThreadContext,
     closeCodexMcpSessionInstance: codex.closeCodexMcpSessionInstance,
     prepareCodexMcpToolCancellation: codex.prepareCodexMcpToolCancellation,
-    withCodexMcpDiscoveryContext: (context, run) => codex.withCodexMcpDiscoveryContext({ ...context, agentKind: 'codex' }, run),
+    withCodexMcpDiscoveryContext: (context, run, signal) => codex.withCodexMcpDiscoveryContext({ ...context, agentKind: 'codex' }, run, signal),
   };
   // PiAgent calls (providers, ctx); the shared environment also takes the logger.
   const piDeps: Required<Pick<AgentDeps, 'preparePiExtraSpawnConfig'>> = {

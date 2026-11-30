@@ -35,18 +35,28 @@ export function defaultDecisionForPending(
   return { kind, behavior: 'deny', reason } as InteractionDecision;
 }
 
+const codexMcpRecoveryKeys: ReadonlyMap<string, string> = new Map([
+  ['CINDY_EXPECTED_HELPER_UNAVAILABLE', 'chat.errorBanner.codexHelperUnavailable'],
+  ['CINDY_EXPECTED_HELPER_UNVERIFIED', 'chat.errorBanner.codexHelperUnverified'],
+  ['CINDY_CUSTOM_MCP_UNAVAILABLE', 'chat.errorBanner.codexCustomMcpUnavailable'],
+  ['CINDY_CUSTOM_MCP_NEEDS_AUTH', 'chat.errorBanner.codexCustomMcpNeedsAuth'],
+  ['CINDY_CUSTOM_MCP_RECOVERED', 'chat.errorBanner.codexCustomMcpRecovered'],
+]);
+
 /** A post-terminal runtime recovery receipt, in the user's language; other events unchanged. */
-export function localizeRuntimeRecoveryEvent(event: AgentEvent, t: (key: string) => string): AgentEvent {
-  // Helper readiness is Host-authored, not vendor prose. Translate fixed codes
+export function localizeRuntimeRecoveryEvent(event: AgentEvent, t: (key: string, fallback: string) => string): AgentEvent {
+  // MCP readiness is Host-authored. Translate fixed codes
   // before either error-banner delivery or the independent durable message;
   // preserve the original event for other listeners and never rewrite model text.
   if (event.source === 'codex' && (event.type === 'error' || event.type === 'text' && event.standaloneText)) {
     const data = event.data as Record<string, unknown> | null;
-    const text = data?.code === 'CINDY_EXPECTED_HELPER_UNAVAILABLE'
-      ? t('chat.errorBanner.codexHelperUnavailable')
-      : data?.code === 'CINDY_EXPECTED_HELPER_UNVERIFIED'
-        ? t('chat.errorBanner.codexHelperUnverified') : undefined;
-    if (text !== undefined) {
+    const key = typeof data?.code === 'string' ? codexMcpRecoveryKeys.get(data.code) : undefined;
+    if (key !== undefined) {
+      const value = event.type === 'error' ? data?.message : data?.text;
+      const count = typeof data?.connectionCount === 'number' ? data.connectionCount : undefined;
+      const fallback = typeof value === 'string' ? value : '';
+      const translated = t(key, fallback);
+      const text = count !== undefined && translated !== fallback ? `${translated} (${count})` : translated;
       event = { ...event, data: { ...data, ...(event.type === 'error' ? { message: text } : { text }) } };
     }
   }
@@ -57,7 +67,7 @@ export function localizeRuntimeRecoveryEvent(event: AgentEvent, t: (key: string)
       ...event,
       data: {
         ...(event.data as Record<string, unknown>),
-        text: t('settings.piPackages.failure.runtimeRetirementFailed'),
+        text: t('settings.piPackages.failure.runtimeRetirementFailed', (event.data as { text: string }).text),
       },
     };
   }

@@ -88,6 +88,10 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_HISTORY_UNAVAILABLE] ')) {
     return 'chat.errorBanner.piRetryHistoryUnavailable';
   }
+  if (message.startsWith('[CINDY_MCP_RECOVERY_FAILED] ') ||
+      message.startsWith('provider-rejected-before-dispatch: [CINDY_MCP_RECOVERY_FAILED] ')) {
+    return 'chat.errorBanner.codexMcpRecoveryFailed';
+  }
   if (message.startsWith('provider-rejected-before-dispatch: Provider rejected the Session send before dispatch: ')) {
     return 'chat.errorBanner.messageNotSent';
   }

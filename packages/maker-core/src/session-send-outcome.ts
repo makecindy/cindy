@@ -34,6 +34,14 @@ export function toSessionDispatchOutcome(
       message: `[PI_RETRY_HISTORY_UNAVAILABLE] Your message was not sent. Pi could not read the history needed to send it${status}. You can retry, or continue in a new task.`,
     };
   }
+  if (result.reason === 'provider-rejected-before-dispatch' && result.diagnostic === 'codex-mcp-recovery-failed') {
+    return {
+      dispatched: false,
+      reason: result.reason,
+      context,
+      message: '[CINDY_MCP_RECOVERY_FAILED] Could not restore the tool connections for this task. The message is still unsent.',
+    };
+  }
   const message = result.reason === 'provider-rejected-before-dispatch'
     ? `Provider rejected the Session send before dispatch: ${context}`
     : `Session send was cancelled before vendor dispatch: ${context}`;

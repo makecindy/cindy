@@ -19,6 +19,7 @@ import {
   CINDY_MAKE_MCP_SERVER_NAME,
   isCindyMakeVendorOptions,
 } from '../../shared/cindyMakeSession.js';
+import { CustomMcpProvider } from './custom-mcp-provider.js';
 import type { CodexHttpBridge } from './codexHttpBridge.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 
@@ -33,6 +34,7 @@ export interface CodexExtraSpawnConfig {
   bridge: CodexHttpBridge | null;
   /** bridge 上实际挂出的 server 名 (远端注入 config.toml 时按此渲染 mcp_servers 段)。 */
   bridgeServerNames: string[];
+  readCustomMcpServerNames?: () => readonly string[];
   /**
    * 为本地 app-server 的具体 thread 绑定 Session instance 的 URL overrides;
    * session 事实(vendorOptions)用于按线程隐藏任务专属 server(如 cindy_make)。
@@ -253,7 +255,7 @@ function unregisterCodexMcpThreadContext(
   activeBridge?.unregisterThreadContext(threadId, expectedSessionInstanceId);
 }
 
-/** Thread replacement retains the instance; only its terminal lifecycle releases transports. */
+/** Release connections owned by the local Codex instance. */
 function closeCodexMcpSessionInstance(sessionInstanceId: string): void {
   activeBridge?.closeSessionInstance(sessionInstanceId);
 }
@@ -312,6 +314,7 @@ async function doStart(
     { url: string; bearerTokenEnvVar?: string; envHttpHeaders?: Record<string, string> }
   > = Object.create(null);
   const extraEnv: Record<string, string> = {};
+  const customProviders = new Map<string, CustomMcpProvider>();
   for (const provider of opts.mcpProviders) {
     if (provider.isEnabled && !provider.isEnabled(ctx)) continue;
 
@@ -375,6 +378,7 @@ async function doStart(
       }
       return createServer();
     };
+    if (provider instanceof CustomMcpProvider) customProviders.set(provider.name, provider);
     const pluginId = pluginIdForKnownProviderName(provider.name);
     if (pluginId) pluginIdByServerName[provider.name] = pluginId;
   }
@@ -385,10 +389,13 @@ async function doStart(
 
   // 只有存在 in-process SDK server 时才起 HTTP bridge；纯远程 MCP (如 Slack 官方)
   // 不需要 bridge，bridge 保持 null。
-  const bridge = Object.keys(serverFactories).length > 0
+  const bridgeServerNames = Object.keys(serverFactories);
+  const appIds = new Set(appServerIds());
+  const bridgeAppServerNames = bridgeServerNames.filter(name => appIds.has(name));
+  const bridge = bridgeServerNames.length > 0
     ? await startCodexHttpBridge({
         serverFactories,
-        appServerNames: Object.keys(serverFactories).filter(name => appServerIds().includes(name)),
+        appServerNames: bridgeAppServerNames,
         pluginIdByServerName,
         // 远端常驻 daemon 经 SSH remote-forward 直连本 bridge:接受 persistent
         // token (safeStorage, 跨 app 重启稳定)。函数形式读取,token 首用时惰性
@@ -400,7 +407,6 @@ async function doStart(
         logger: opts.logger,
       })
     : null;
-  const bridgeServerNames = Object.keys(serverFactories);
   activeBridge = bridge;
   activeBridgeServerNames = bridge ? bridgeServerNames : null;
 
@@ -428,7 +434,7 @@ async function doStart(
     // bearer_token_env_var 让 codex 从 env 读 token，不暴露在 process args。
     extraArgs.push('-c', `mcp_servers.${name}.url="${url}"`);
     extraArgs.push('-c', `mcp_servers.${name}.bearer_token_env_var="${TOKEN_ENV}"`);
-    if (appServerIds().includes(name)) extraArgs.push('-c', `mcp_servers.${name}.enabled=false`);
+    if (appIds.has(name)) extraArgs.push('-c', `mcp_servers.${name}.enabled=false`);
     extraArgs.push('-c', `mcp_servers.${name}.startup_timeout_sec=${MCP_TIMEOUT_SEC}`);
     extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=${MCP_TIMEOUT_SEC}`);
   }
@@ -448,38 +454,53 @@ async function doStart(
     },
     bridge,
     bridgeServerNames,
+    ...(customProviders.size ? {
+      readCustomMcpServerNames: () => {
+        if (!bridge || activeBridge !== bridge) return [];
+        // Config saves replace provider objects before the shared bridge can
+        // refresh. Keep the offered IDs frozen and discard superseded providers.
+        const liveProviders = new Set(opts.mcpProviders);
+        return bridgeAppServerNames.filter(name => {
+          const provider = customProviders.get(name);
+          return provider !== undefined && liveProviders.has(provider);
+        });
+      },
+    } : {}),
     ...(bridge
       ? {
           buildSessionMcpConfig: (
             sessionInstanceId: string,
             session?: { vendorOptions?: Record<string, unknown> },
-          ) => ({
-            ...Object.fromEntries(
-              bridgeServerNames.map((name) => [
-                `mcp_servers.${name}.url`,
-                withMcpRouteIdentity(bridge.url(name), { sessionInstanceId }),
-              ]),
-            ),
-            ...Object.fromEntries(bridgeServerNames.filter((name) => appServerIds().includes(name))
-              .map((name) => [`mcp_servers.${name}.enabled`, isFrozenMcpServerAllowed(session?.vendorOptions, name)])),
-            // Cindy Make 个人版工具:app-server 共享一份 spawn 级 transport,只能按
-            // 线程关。transport 与本 config 同源(上面刚写了 url),所以 enabled=false
-            // 不会落成"只有 enabled 没有 transport"的非法条目(codex 先解析 transport)。
-            ...(bridgeServerNames.includes(CINDY_MAKE_MCP_SERVER_NAME)
-              && !isCindyMakeVendorOptions(session?.vendorOptions)
-              ? { [`mcp_servers.${CINDY_MAKE_MCP_SERVER_NAME}.enabled`]: false }
-              : {}),
-            // Telegram Bot API 直通同理: 只有带 Telegram 渠道标记(专线 chat / 伙伴绑了 Telegram)
-            // 的线程看得到, 普通桌面任务按线程关掉。工具本身没有租约也 fail closed, 这里是让
-            // 工具清单别在无关任务里出现。
-            ...(bridgeServerNames.includes('cindy_imessage')
-              && !hasImChannelVendorOptions(session?.vendorOptions, 'imessage')
-              ? { 'mcp_servers.cindy_imessage.enabled': false } : {}),
-            ...(bridgeServerNames.includes(TELEGRAM_BOT_MCP_SERVER_NAME)
-              && !hasImChannelVendorOptions(session?.vendorOptions, 'telegram')
-              ? { [`mcp_servers.${TELEGRAM_BOT_MCP_SERVER_NAME}.enabled`]: false }
-              : {}),
-          }),
+          ) => {
+            const liveAppIds = new Set(appServerIds());
+            return {
+              ...Object.fromEntries(
+                bridgeServerNames.map((name) => [
+                  `mcp_servers.${name}.url`,
+                  withMcpRouteIdentity(bridge.url(name), { sessionInstanceId }),
+                ]),
+              ),
+              ...Object.fromEntries(bridgeAppServerNames
+                .map((name) => [`mcp_servers.${name}.enabled`, liveAppIds.has(name) && isFrozenMcpServerAllowed(session?.vendorOptions, name)])),
+              // Cindy Make 个人版工具:app-server 共享一份 spawn 级 transport,只能按
+              // 线程关。transport 与本 config 同源(上面刚写了 url),所以 enabled=false
+              // 不会落成"只有 enabled 没有 transport"的非法条目(codex 先解析 transport)。
+              ...(bridgeServerNames.includes(CINDY_MAKE_MCP_SERVER_NAME)
+                && !isCindyMakeVendorOptions(session?.vendorOptions)
+                ? { [`mcp_servers.${CINDY_MAKE_MCP_SERVER_NAME}.enabled`]: false }
+                : {}),
+              // Telegram Bot API 直通同理: 只有带 Telegram 渠道标记(专线 chat / 伙伴绑了 Telegram)
+              // 的线程看得到, 普通桌面任务按线程关掉。工具本身没有租约也 fail closed, 这里是让
+              // 工具清单别在无关任务里出现。
+              ...(bridgeServerNames.includes('cindy_imessage')
+                && !hasImChannelVendorOptions(session?.vendorOptions, 'imessage')
+                ? { 'mcp_servers.cindy_imessage.enabled': false } : {}),
+              ...(bridgeServerNames.includes(TELEGRAM_BOT_MCP_SERVER_NAME)
+                && !hasImChannelVendorOptions(session?.vendorOptions, 'telegram')
+                ? { [`mcp_servers.${TELEGRAM_BOT_MCP_SERVER_NAME}.enabled`]: false }
+                : {}),
+            };
+          },
         }
       : {}),
   };
@@ -489,8 +510,9 @@ async function doStart(
 function withCodexMcpDiscoveryContext<T>(
   ctx: LiziMcpSessionContext,
   run: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  return activeBridge ? activeBridge.withDiscoveryContext(ctx, run) : run();
+  return activeBridge ? activeBridge.withDiscoveryContext(ctx, run, signal) : run();
 }
 return { getCodexExtraSpawnConfig, setCodexEnvironmentShutdownHook, getActiveCodexBridgeInstanceId, getActiveCodexBridgeServerNames, shutdownCodexEnvironment, registerCodexMcpThreadContext, prepareCodexMcpToolCancellation, unregisterCodexMcpThreadContext, closeCodexMcpSessionInstance, withCodexMcpDiscoveryContext };
 }

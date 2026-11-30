@@ -1899,8 +1899,8 @@ export function getMaker(): Maker {
         },
         proxy: { setCodexProxyAuthInjection, setCodexProxyGatewayKeyReader, setCodexSubagentOAuthReader, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, releaseCodexCustomContextProxy, ensureCodexControlPlaneProxyReady, ensureCodexProxyReady, isCodexControlPlaneProxyHandleReady, isCodexProxyHandleReady, getCodexCustomContextProxyEndpoint, getCodexControlPlaneProxyEndpoint, getCodexProxyEndpoint, setCodexAppliedCustomProviderRoutes },
       }),
-      withCodexMcpDiscoveryContext: (ctx, run) =>
-        withCodexMcpDiscoveryContext({ ...ctx, agentKind: 'codex' }, run),
+      withCodexMcpDiscoveryContext: (ctx, run, signal) =>
+        withCodexMcpDiscoveryContext({ ...ctx, agentKind: 'codex' }, run, signal),
       registerCodexTextOnlyPolicy,
       registerCodexMcpThreadContext: ({
         threadId,

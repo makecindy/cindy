@@ -154,7 +154,7 @@ export function prepareSessionEvent(
     });
     return;
   }
-  event = localizeRuntimeRecoveryEvent(event, t);
+  event = localizeRuntimeRecoveryEvent(event, key => t(key));
   if (event.turnScope !== 'background'
     && deps.agentInputCoordinatorHolder?.isActiveInputOwnerAuthored?.(session.id, event.sessionTurnGeneration)) {
     revealScheduledOutput(event.turnOrigin);

@@ -51,7 +51,7 @@ export interface CodexHttpBridge {
   /** 拼出 codex 端 config 用的 URL，例如 http://127.0.0.1:54321/mcp/lizi_feishu */
   url(serverName: string): string;
   /** Startup identity for App initialization and tools/list, never tool execution. */
-  withDiscoveryContext<T>(ctx: LiziMcpSessionContext, run: () => Promise<T>): Promise<T>;
+  withDiscoveryContext<T>(ctx: LiziMcpSessionContext, run: () => Promise<T>, signal?: AbortSignal): Promise<T>;
   prepareToolCancellation(identity: AppToolCallIdentity): () => void;
   registerThreadContext(threadId: string, ctx: LiziMcpSessionContext): void;
   unregisterThreadContext(threadId: string, expectedSessionInstanceId?: string): void;
@@ -132,6 +132,7 @@ export interface StartCodexHttpBridgeOptions {
 interface DispatchOpts {
   req: http.IncomingMessage;
   res: http.ServerResponse;
+  startedAt: number;
   createMcpServer: () => McpServer;
   transports: Map<string, SessionTransport>;
   serverName: string;
@@ -144,6 +145,7 @@ interface DispatchOpts {
   remoteBotHelper?: boolean;
   remoteAppServer?: boolean;
   appServer?: boolean;
+  isAppRouteCurrent?: () => boolean;
   pluginId?: string;
   /** per-session token 命中时解析出的 ctx;存在即优先于 _meta.threadId 路由。 */
   sessionTokenCtx?: LiziMcpSessionContext;
@@ -468,6 +470,7 @@ async function startCodexHttpBridge(
   let orphanSweepTimer: NodeJS.Timeout | undefined;
 
   const httpServer = http.createServer((req, res) => runTaskActionRequest(async () => {
+    const startedAt = performance.now();
     res.setHeader('Server', SERVER_HEADER);
 
     try {
@@ -593,15 +596,16 @@ async function startCodexHttpBridge(
       // A process-wide daemon has no frozen mount policy. App facades
       // may attach upstream credentials only for an explicitly bound Session,
       // including Codex's short-lived discovery lease before thread/start returns.
+      const currentInstanceContext = () => instanceQuery === null ? undefined
+        : threadContextStore.getContextForSessionInstanceId(instanceQuery) ?? discoveryContexts.get(instanceQuery);
       const boundContext = appServer || serverName === 'cindy'
-        ? sessionTokenCtx ?? (instanceQuery === null ? undefined
-          : threadContextStore.getContextForSessionInstanceId(instanceQuery) ?? discoveryContexts.get(instanceQuery))
-        : undefined;
+        ? sessionTokenCtx ?? currentInstanceContext() : undefined;
       const appContext = appServer ? boundContext : undefined;
       if (appServer && (!appContext?.sessionId || (isScopedRemoteToken && !appContext.remoteHostId))) {
         res.statusCode = 401;
         res.end('MCP App server requires a bound Session');
         (ports.appBindingLogger ?? log).warn('rejected MCP App request without a bound Session', {
+          serverName, stage: 'bind-session', status: 401, elapsedMs: Math.round(performance.now() - startedAt),
           reason: appContext?.sessionId ? 'missing_remote_host' : 'missing_session',
           hasSessionQuery: sessionQuery !== null,
           hasInstanceQuery: instanceQuery !== null,
@@ -615,6 +619,7 @@ async function startCodexHttpBridge(
         ((isPiSessionToken || appServer) && !isFrozenMcpServerAllowed((appContext ?? sessionTokenCtx)?.vendorOptions, serverName))) {
         res.statusCode = 403;
         res.end('MCP server is not mounted for this Session');
+        log.warn('MCP App bridge rejected request', { serverName, stage: 'check-mount', status: 403, elapsedMs: Math.round(performance.now() - startedAt) });
         return;
       }
       const createMcpServer = opts.serverFactories[serverName];
@@ -640,6 +645,7 @@ async function startCodexHttpBridge(
         await dispatchToTransport({
           req,
           res,
+          startedAt,
           createMcpServer: () => createMcpServer(serverName === 'cindy' ? boundContext : undefined),
           transports,
           serverName,
@@ -650,6 +656,15 @@ async function startCodexHttpBridge(
           discoveryContexts,
           remoteAppServer,
           appServer,
+          ...(appContext && !sessionTokenCtx && !isScopedRemoteToken ? {
+            isAppRouteCurrent: () => {
+              const current = currentInstanceContext();
+              return current?.sessionId === appContext.sessionId &&
+                current?.sessionInstanceId === appContext.sessionInstanceId &&
+                appServerIds().includes(serverName) &&
+                isFrozenMcpServerAllowed(current?.vendorOptions, serverName);
+            },
+          } : {}),
           pluginId: opts.pluginIdByServerName?.[serverName],
           sessionTokenCtx,
           ownerSessionId: sessionQuery ?? undefined,
@@ -776,6 +791,7 @@ async function startCodexHttpBridge(
   };
 
   const closeSessionInstance = (sessionInstanceId: string): void => {
+    discoveryContexts.delete(sessionInstanceId);
     const handshake = instanceHandshakes.get(sessionInstanceId);
     if (handshake) handshake.generation++;
     let closed = 0;
@@ -795,6 +811,7 @@ async function startCodexHttpBridge(
   };
 
   const shutdown = async (): Promise<void> => {
+    discoveryContexts.clear();
     liveBridges.delete(bridge);
     if (orphanSweepTimer) clearInterval(orphanSweepTimer);
     log.info('shutting down http bridge', {
@@ -846,14 +863,28 @@ async function startCodexHttpBridge(
     token,
     instanceId: randomBytes(8).toString('hex'),
     url: (serverName) => `http://127.0.0.1:${port}${MCP_PATH_PREFIX}${encodeURIComponent(serverName)}`,
-    withDiscoveryContext: async (ctx, run) => {
+    withDiscoveryContext: async (ctx, run, signal) => {
+      signal?.throwIfAborted();
       const instance = ctx.sessionInstanceId;
       if (!instance) return run();
       // Each lease owns its exact object, so late completion cannot delete a replacement.
       const lease = { ...ctx };
       discoveryContexts.set(instance, lease);
-      try { return await run(); }
-      finally { if (discoveryContexts.get(instance) === lease) discoveryContexts.delete(instance); }
+      let completed = false;
+      const release = () => {
+        if (discoveryContexts.get(instance) !== lease) return;
+        discoveryContexts.delete(instance);
+        if (signal && !completed && !threadContextStore.getContextForSessionInstanceId(instance)) closeSessionInstance(instance);
+      };
+      signal?.addEventListener('abort', release, { once: true });
+      try {
+        const result = await run();
+        completed = true;
+        return result;
+      } finally {
+        signal?.removeEventListener('abort', release);
+        release();
+      }
     },
     prepareToolCancellation: (identity) => {
       const current = () => threadContextStore.getContextForThreadId(identity.threadId);
@@ -952,6 +983,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
   const {
     req,
     res,
+    startedAt,
     createMcpServer,
     transports,
     serverName,
@@ -968,6 +1000,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     remoteBotHelper,
     remoteAppServer,
     appServer,
+    isAppRouteCurrent,
   } = opts;
 
   const sessionIdHeader = req.headers['mcp-session-id'];
@@ -1064,10 +1097,13 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
           // and extension notifications can mutate the credentialed upstream too.
           return item.method !== 'notifications/initialized';
         });
-        if (!isFrozenMcpServerAllowed(activeContext?.vendorOptions, serverName) ||
+        if (isAppRouteCurrent?.() === false || !isFrozenMcpServerAllowed(activeContext?.vendorOptions, serverName) ||
           (needsSession && (!activeContext?.sessionId || !activeContext.sessionInstanceId ||
             (remoteAppServer && !activeContext.remoteHostId)))) {
-          res.statusCode = 401;res.end('MCP App server requires a bound Session instance');return;
+          res.statusCode = 401;
+          res.end('MCP App server requires a bound Session instance');
+          log.warn('MCP App bridge rejected request', { serverName, stage: 'bind-transport', status: 401, elapsedMs: Math.round(performance.now() - startedAt) });
+          return;
         }
       }
       // Startup discovery may list tools, but calls still need the registered thread.
@@ -1181,6 +1217,14 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     return;
   }
 
+  // The owner can close while the initialize body is being read.
+  if (isAppRouteCurrent && (!isAppRouteCurrent() || isInstanceGenerationCurrent?.() === false)) {
+    res.statusCode = 401;
+    res.end('MCP App server requires a bound Session instance');
+    log.warn('MCP App bridge rejected request', { serverName, stage: 'bind-initialize', status: 401, elapsedMs: Math.round(performance.now() - startedAt) });
+    return;
+  }
+
   const ownerKey = ownerSessionInstanceId
     ? `inst:${ownerSessionInstanceId}`
     : ownerSessionId
@@ -1229,7 +1273,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     // The scan only sees transports already in the table. Recheck both
     // lifetimes once initialize has inserted its transport.
     const ownerGone = ownerSessionId !== undefined && isOwnerLive && !isOwnerLive(ownerSessionId);
-    if (transport.sessionId && (ownerGone || isInstanceGenerationCurrent?.() === false)) {
+    if (transport.sessionId && (ownerGone || isAppRouteCurrent?.() === false || isInstanceGenerationCurrent?.() === false)) {
       transports.delete(transport.sessionId);
       void transport.close().catch((e: unknown) => {
         log.warn('transport close threw', { message: (e as Error).message });

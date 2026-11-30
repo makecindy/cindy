@@ -16551,6 +16551,10 @@
     "errorBanner": {
       "codexHelperUnavailable": "cindy_helper está ativado, mas não está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "codexHelperUnverified": "Não foi possível verificar se cindy_helper está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
+      "codexCustomMcpUnavailable": "Há conexões com ferramentas personalizadas indisponíveis.",
+      "codexCustomMcpNeedsAuth": "Há conexões com ferramentas personalizadas que precisam de autorização.",
+      "codexCustomMcpRecovered": "Há conexões com ferramentas personalizadas disponíveis novamente.",
+      "codexMcpRecoveryFailed": "Não foi possível restaurar as conexões com ferramentas desta tarefa. A mensagem ainda não foi enviada.",
       "requestFormatError": "O aplicativo enviou uma solicitação inválida, por isso não foi possível concluir esta resposta.",
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou um quadro que excedia o limite local de 16 MiB. Você pode continuar em uma nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",

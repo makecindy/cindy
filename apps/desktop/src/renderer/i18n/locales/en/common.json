@@ -16441,6 +16441,10 @@
     "errorBanner": {
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this task. Task result reporting may be unavailable.",
+      "codexCustomMcpUnavailable": "Custom tool connections are unavailable.",
+      "codexCustomMcpNeedsAuth": "Custom tool connections need authorization.",
+      "codexCustomMcpRecovered": "Custom tool connections are available again.",
+      "codexMcpRecoveryFailed": "Could not restore the tool connections for this task. The message is still unsent.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new task.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",

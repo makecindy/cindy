@@ -267,6 +267,45 @@ describe('MCP Apps over the existing remote bridge', () => {
     await response.text();
     expect(createAppServer).toHaveBeenCalledTimes(created);
   });
+  // Loopback bridge regression for cold resume: the old registered thread
+  // had a transport, and cancellation happens before the new binding commits.
+  it('reclaims the old and cancelled local transports without closing a newer instance', async () => {
+    const f = await fixture();
+    const signal = new AbortController();
+    const existing = bridge!.mcpSessionCount();
+    const context = {
+      agentKind: 'codex' as const, sessionId: 'pending-task',
+      sessionInstanceId: 'pending-instance', workingDir: '/local',
+    };
+    const initialize = async (instance = context.sessionInstanceId) => {
+      const response = await fetch(`${f.base}?instance=${instance}`, {
+        method: 'POST', headers: { ...headers, authorization: `Bearer ${bridge!.token}` },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+        }),
+      });
+      await response.text();
+      return response.status;
+    };
+    bridge!.registerThreadContext('native-thread', context);
+    expect(await initialize()).toBe(200);
+    expect(bridge!.mcpSessionCount()).toBe(existing + 1);
+    bridge!.unregisterThreadContext('native-thread', context.sessionInstanceId);
+    bridge!.closeSessionInstance(context.sessionInstanceId);
+    expect(bridge!.mcpSessionCount()).toBe(existing);
+    await bridge!.withDiscoveryContext(context, async () => {
+      expect(await initialize()).toBe(200);
+      expect(bridge!.mcpSessionCount()).toBe(existing + 1);
+      signal.abort();
+      expect(await initialize()).toBe(401);
+      expect(bridge!.mcpSessionCount()).toBe(existing);
+      bridge!.registerThreadContext('native-thread', { ...context, sessionInstanceId: 'next-instance' });
+      expect(await initialize('next-instance')).toBe(200);
+    }, signal.signal);
+    expect(bridge!.mcpSessionCount()).toBe(existing + 1);
+  });
+
   it('enforces the same mount boundary for local Codex primary-token discovery and execution', async () => {
     const logDir = mkdtempSync(join(tmpdir(), 'cindy-mcp-binding-'));
     onTestFinished(() => rmSync(logDir, { recursive: true, force: true }));
@@ -294,9 +333,11 @@ describe('MCP Apps over the existing remote bridge', () => {
       const records = readdirSync(logDir).filter(file => /^main-.*\.log$/.test(file))
         .flatMap(file => readFileSync(join(logDir, file), 'utf8').split('\n'))
         .filter(line => line.includes('[mcp-app-binding]'));
-      expect(records.map(line => line.slice(line.indexOf('[WARN')))).toEqual([false, true].map(hasInstanceQuery =>
+      const normalizeElapsed = (line: string) => line.slice(line.indexOf('[WARN')).replace(/"elapsedMs":\d+/, '"elapsedMs":0');
+      expect(records.map(normalizeElapsed)).toEqual([false, true].map(hasInstanceQuery =>
         '[WARN ] [mcp-app-binding] rejected MCP App request without a bound Session ' +
-        JSON.stringify({ reason: 'missing_session', hasSessionQuery: false, hasInstanceQuery })));
+        JSON.stringify({ serverName: 'example', stage: 'bind-session', status: 401, elapsedMs: 0,
+          reason: 'missing_session', hasSessionQuery: false, hasInstanceQuery })));
     });
     await bridge!.withDiscoveryContext(context, async () => {
       const excluded = await fetch(url, { method: 'POST', headers: localHeaders, body: JSON.stringify(initialize) });

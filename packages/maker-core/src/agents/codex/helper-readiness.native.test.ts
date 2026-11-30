@@ -244,9 +244,11 @@ for await (const line of createInterface({ input: process.stdin })) {
 // call. Minimal failure is one stalled initialize/tools/list, then a healthy URL.
 // The plugin-gateway cases cover the missing branch in helper-only recovery:
 // helper stays healthy while ALL_TOOLS loses ghost_info until the cold resume.
+// A registered custom connection exercises the same native failure without a built-in name.
 it.skipIf(!binaryPath).each([
   ['initialize', 'cindy_helper'], ['tools/list', 'cindy_helper'],
   ['initialize', 'cindy'], ['tools/list', 'cindy'],
+  ['initialize', 'custom_fixture'],
 ] as const)(
   'recovers a timed-out %s %s in the same task without retiring a healthy peer', async (failedMethod, serverName) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-helper-recovery-'));
@@ -308,9 +310,10 @@ it.skipIf(!binaryPath).each([
       const endpoint = `http://127.0.0.1:${address.port}`;
       host = new AppServerHost({
         logger, clientInfo: { name: 'cindy-helper-recovery-test', version: '1' },
+        readCustomMcpServerNames: () => serverName === 'custom_fixture' ? [serverName] : [],
         buildSessionMcpConfig: instance => ({
           // The plugin gateway can fail independently of a healthy helper.
-          ...(serverName === 'cindy' ? { 'mcp_servers.cindy_helper.url': `${endpoint}/docs` } : {}),
+          ...(serverName !== 'cindy_helper' ? { 'mcp_servers.cindy_helper.url': `${endpoint}/docs` } : {}),
           [`mcp_servers.${serverName}.url`]: `${endpoint}/helper`,
           [`mcp_servers.${serverName}.enabled`]: instance !== 'peer',
           [`mcp_servers.${serverName}.startup_timeout_sec`]: 0.25,

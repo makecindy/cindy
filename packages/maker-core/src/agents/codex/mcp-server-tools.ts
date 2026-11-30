@@ -6,6 +6,7 @@ import {
 } from './app-server/protocol.js';
 
 const MAX_STATUS_PAGES = 5;
+const MAX_CONCURRENT_STATUS_QUERIES = 4;
 
 type StatusRequest = <T>(
   method: string,
@@ -38,11 +39,20 @@ export async function readCodexThreadMcpServersTools(
   timeoutMs = 5_000,
 ): Promise<Map<string, AgentMcpServerToolsReport>> {
   const deadline = Date.now() + timeoutMs;
-  const reports = await Promise.all([...new Set(serverNames)].map(async serverName => [
-    serverName,
-    await readCodexThreadMcpServerToolsBeforeDeadline(request, threadId, serverName, deadline),
-  ] as const));
-  return new Map(reports);
+  const names = [...new Set(serverNames)];
+  const reports = new Map<string, AgentMcpServerToolsReport>();
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(names.length, MAX_CONCURRENT_STATUS_QUERIES) }, async () => {
+    while (next < names.length && Date.now() < deadline) {
+      const name = names[next++]!;
+      try {
+        reports.set(name, await readCodexThreadMcpServerToolsBeforeDeadline(request, threadId, name, deadline));
+      } catch {
+        // A missing report is unknown. Keep independently confirmed siblings.
+      }
+    }
+  }));
+  return reports;
 }
 
 async function readCodexThreadMcpServerToolsBeforeDeadline(

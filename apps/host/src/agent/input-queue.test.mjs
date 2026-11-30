@@ -9342,6 +9342,21 @@ test('a question the runtime withdraws after its turn ended leaves the pending c
     sessionId: 'withdrawn', requestId: 'question-1', reason: 'question_withdrawn', withdrawalReason: 'answered in the conversation' }]);
 });
 
+// Unit over the Host's history fixture. Ordinary Codex MCP notices used to
+// bypass the shared translation step before standalone history routing.
+test('a custom MCP notice uses the Host locale and keeps its connection count', { timeout: 30_000 }, async t => {
+  bindHostUiText(() => ['zh-CN']);
+  t.after(() => configureUiText((_key, fallback) => fallback));
+  const f = await preparationFixture(t, 'custom-mcp-notice');
+  await f.endTurn();
+  f.session.emit({
+    type: 'text', source: 'codex', standaloneText: true,
+    data: { code: 'CINDY_CUSTOM_MCP_UNAVAILABLE', text: 'Custom tool connections are unavailable. (2)', connectionCount: 2 },
+  });
+  await waitFor(() => f.rows('assistant').includes('自定义工具连接暂不可用。 (2)'));
+  assert.deepEqual(f.rows('assistant'), ['自定义工具连接暂不可用。 (2)']);
+});
+
 test('a standalone notice is its own row in and out of a turn, never reply text or a client text event', { timeout: 30_000 }, async t => {
   const f = await preparationFixture(t, 'notices');
   f.turnEvent({ type: 'text', standaloneText: true, data: { text: 'Extension ready' } });
