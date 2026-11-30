@@ -3,6 +3,8 @@ import { GLM_REALTIME_FLASH } from './glmRealtimeDiscovery.js';
 import { alibabaSystemVoices } from './alibabaSpeechVoices.js';
 import { normalizeSpeechVoiceId, type SpeechVoice } from './voiceConversation.js';
 
+export const CINDY_REALTIME_MODEL_ID = 'cindy/realtime';
+export const CINDY_TRANSCRIPTION_MODEL_ID = 'cindy/transcription';
 export const COMPATIBLE_REALTIME_PROTOCOLS = ['openai-realtime', 'qwen-audio-realtime'] as const;
 const REALTIME_PROTOCOLS = [...COMPATIBLE_REALTIME_PROTOCOLS, 'glm-realtime'] as const;
 export type RealtimeProtocol = (typeof REALTIME_PROTOCOLS)[number];

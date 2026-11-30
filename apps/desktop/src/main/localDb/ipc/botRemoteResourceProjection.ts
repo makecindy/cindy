@@ -124,7 +124,7 @@ export function botRemoteCollectionItemFromSource(
         : source.lastMessageRole === 'assistant' && source.lastMessageAt === source.lastReplyAt ? 'completed' : 'idle' },
       lastReplyAt: source.lastReplyAt ?? 0,
       // Read position kept on this computer; also tells controllers the `read` action exists.
-      lastReadAt: source.lastReadAt ?? 0,
+      ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
       // Sent whenever the conversation exists: it also tells controllers this row can be snoozed.
       ...(source.inboxSnooze ? { inboxSnooze: source.inboxSnooze } : {}),
       ...(source.description ? { subtitle: source.description } : {}),

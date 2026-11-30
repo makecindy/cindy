@@ -51,6 +51,7 @@ import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../mak
 import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
 import { isBotToolsetAvailableOnTarget } from '../../../../shared/botRemoteCapabilities';
 import { resolveBotAllowedBuiltinPluginIds } from '../../../maker-host/plugins/types';
+import { bindImRuntimeFixture } from '../../../im/__tests__/bindImRuntimeFixture.js';
 
 import {
   botDelegations,
@@ -2711,11 +2712,13 @@ describe('Bot canonical Session lifecycle', () => {
   // turn runner for two groups sharing one transport, beyond the HTTP receiver's dedup receipt.
   it('routes only the delegated iMessage group to its new teammate session', async () => {
     const { BlueBubblesIM } = await import('@cindy/im');
-    // The application-wide maker IPC registers native windows at import. This test only needs its
-    // disposable vendor-options subscription; the adapter, turn runner and lane database are real.
-    vi.doMock('../../../maker-ipc/register', () => ({ registerSwitchedSessionVendorOptionsResolver: () => () => {} }));
-    const { wireIMessageOrchestrator } = await import('../../../im/imessage/adapter')
-      .finally(() => vi.doUnmock('../../../maker-ipc/register'));
+    // The real companion lane resolver depends on desktop IPC for callbacks
+    // outside this routing test. Keep the iMessage adapter and its DB work real.
+    vi.doMock('../../../maker-ipc/register', () => ({}));
+    const [{ wireIMessageOrchestrator }, { createImCompanionRouteDeps }] = await Promise.all([
+      import('../../../im/imessage/adapter'),
+      import('../../../im/shared/imBotBindingRuntime'),
+    ]).finally(() => vi.doUnmock('../../../maker-ipc/register'));
     const store = await import('../../../im/shared/botImConnectionStore');
     await invoke('local-db:bots:create', { id: 'bot-2', name: 'Group recipient' });
     const selected = 'any;+;selected', other = 'any;+;control';
@@ -2728,15 +2731,22 @@ describe('Bot canonical Session lifecycle', () => {
       id: connectionId, botId: 'bot-1', channel: 'imessage', createdAt: 1, botContextId: contextId,
       iMessageGroupRoutes: { [selected]: { botId: 'bot-2', authorization, revision: 'abcdef123456', replyMode: 'always' } },
     });
-    const router = wireIMessageOrchestrator(im, {} as never, { instanceKey: connectionId, companionBotId: 'bot-1', connectionId });
+    // The adapter, turn runner and lane DB are real. The desktop normally binds
+    // the vendor-options subscription when bootstrapping IM.
+    const unbind = bindImRuntimeFixture({
+      companionRoutes: createImCompanionRouteDeps,
+      sessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} },
+    });
+    let router: ReturnType<typeof wireIMessageOrchestrator> | undefined;
     try {
+      router = wireIMessageOrchestrator(im, {} as never, { instanceKey: connectionId, companionBotId: 'bot-1', connectionId });
       for (const [group, botId] of [[selected, 'bot-2'], [other, 'bot-1']]) {
         const target = await router.turnRunner.resolveRouteTarget(contextId, group);
         expect(target?.botOwned).toEqual({ botId, lane: 'channel' });
         const saved = h.sqlite!.prepare('SELECT bot_id,route_key FROM bot_session_links WHERE session_id=?').get(target!.row.id);
         expect(saved).toMatchObject({ bot_id: botId, route_key: `im:imessage:${contextId}:g:${group}` });
       }
-    } finally { router.unregister(); read.mockRestore(); await im.dispose(); }
+    } finally { router?.unregister(); unbind(); read.mockRestore(); await im.dispose(); }
   });
 
   it('creates one IM channel lane per route key, notifies the task list and keeps it out of private history search', async () => {
@@ -4667,6 +4677,29 @@ describe('Bot canonical Session lifecycle', () => {
       ).toBe(updated.currentVersion);
       expect(latestIdentity(created.id)).toBe(expected);
       expect(soul(created.id)).toBe(expected);
+    });
+
+    // §3.2 db/integration: restore through the fenced profile writer with a
+    // real ENOTDIR. A failed Home write must not cancel restoration or prevent
+    // opening the task; switching owners still rejects before deriving a version.
+    it('keeps a restored profile usable without Home I/O and still fences an owner change', async () => {
+      const id = 'unwritable-restored-home';
+      const dir = home(id);
+      mkdirSync(join(dir, '..'), { recursive: true });
+      writeFileSync(dir, 'a fixture file prevents creating a directory here');
+      const restored = await createBotProfile({ id, name: 'Restored fixture', identitySource: 'Cloud identity' },
+        { assertCurrent: () => {} });
+      expect(restored.identitySource).toBe('Cloud identity');
+      expect(await reconcileBotProfileFolder(id)).toBeNull();
+      expect(latestIdentity(id)).toBe('Cloud identity');
+      h.ownerBoundaryPending = true;
+      try {
+        await expect(reconcileBotProfileFolder(id)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(createBotProfile({ id: 'switching-profile', name: 'Switching fixture' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('账号正在切换，请稍后重试') });
+      } finally {
+        h.ownerBoundaryPending = false;
+      }
     });
 
     it('rebuilds the generated default SOUL on consecutive renames', async () => {

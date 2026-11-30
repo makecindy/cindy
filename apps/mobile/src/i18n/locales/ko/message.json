@@ -21,6 +21,34 @@
       "completed": "결과를 받았습니다"
     }
   },
+  "piSubagentControl": {
+    "open": "하위 에이전트 제어",
+    "title": "하위 에이전트",
+    "loading": "하위 에이전트 불러오는 중…",
+    "unavailable": "하위 에이전트 기록을 사용할 수 없습니다",
+    "loadFailed": "하위 에이전트를 불러올 수 없습니다",
+    "refreshFailed": "하위 에이전트를 불러올 수 없습니다",
+    "overview": "개요",
+    "message": "지시 보내기",
+    "status": {
+      "running": "실행 중",
+      "completed": "완료됨",
+      "failed": "실패",
+      "stopped": "중지됨",
+      "queued": "대기 중"
+    },
+    "resumeHint": "이 하위 에이전트 계속하기…",
+    "followUpHint": "후속 지시를 보내세요 — 완료된 결과는 덮어쓰지 않습니다…",
+    "resume": "하위 에이전트 재개",
+    "followUp": "후속 지시 추가",
+    "steer": "현재 도구 완료 후 수정",
+    "stop": "이 작업 중지",
+    "upgrade": "원격 기기의 앱 버전이 오래되어 원격 세션에서 이 명령을 사용할 수 없습니다. 해당 기기의 {{appName}}를 업데이트해 주세요.",
+    "controlFailed": "지시를 전달하지 못했습니다. 하위 에이전트를 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
+    "childEndedControlHint": "이 하위 에이전트는 종료되었습니다. 개요 또는 실행 중인 하위 에이전트를 선택해 지시를 보내세요.",
+    "remoteStopUnsupported": "원격 컴퓨터의 {{appName}} 버전이 오래되어 여기에서 백그라운드 작업을 중지할 수 없습니다. 업데이트 후 다시 시도해 주세요",
+    "remoteStopUnreachable": "원격 컴퓨터가 지금 응답하지 않아 백그라운드 작업을 중지하지 못했습니다. 잠시 후 다시 시도해 주세요"
+  },
   "renderer": {
     "sourceLocalApp": "로컬 앱 “{{name}}”에서 전송",
     "sourceLocalAppId": "앱 ID: {{id}}",
@@ -467,7 +495,42 @@
     "downloadVideo": "동영상 다운로드",
     "openVideoSource": "원본 동영상 열기",
     "calculationUnavailable": "이 값을 계산할 수 없습니다.",
-    "incomplete": "일부 내용을 표시하지 못했습니다."
+    "incomplete": "일부 내용을 표시하지 못했습니다.",
+    "run": "실행",
+    "calling": "처리 중…",
+    "callDone": "제출됨",
+    "callUnavailable": "이 버튼의 작업을 사용할 수 없습니다. 어시스턴트에게 확인을 요청하세요.",
+    "callFailed": "처리되지 않았습니다. 입력한 내용은 그대로 있으니 다시 시도하세요.",
+    "callNeedsDesktopUpdate": "이 버튼을 사용하려면 이 작업을 실행하는 컴퓨터의 Cindy를 업데이트하세요.",
+    "resultTooLarge": "실행했지만 결과가 너무 커서 여기에 표시할 수 없습니다.",
+    "addRow": "행 추가",
+    "removeRow": "이 행 삭제",
+    "step": {
+      "done": "완료",
+      "current": "진행 중",
+      "pending": "시작 전",
+      "failed": "반려"
+    },
+    "expand": "전체 화면으로 보기",
+    "close": "닫기",
+    "showMore": "모두 보기",
+    "showLess": "접기",
+    "annotate": {
+      "select": "선택",
+      "pan": "화면 이동",
+      "point": "점",
+      "box": "영역",
+      "brush": "브러시",
+      "arrow": "화살표",
+      "undo": "실행 취소",
+      "redo": "다시 실행",
+      "remove": "주석 삭제",
+      "zoomIn": "확대",
+      "zoomOut": "축소",
+      "fit": "창에 맞추기",
+      "imageUnavailable": "이 이미지를 표시할 수 없습니다."
+    },
+    "open": "링크 열기"
   },
   "usageCost": {
     "title": "비용 내역",

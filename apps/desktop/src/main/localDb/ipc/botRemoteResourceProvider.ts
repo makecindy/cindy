@@ -10,6 +10,7 @@ import { WORKING_PHASES } from '../../../shared/workingStatus.js';
 import { resolveSystemLocale } from '../../../shared/locale.js';
 import type { botRemoteManagement } from './botRemoteManagement.js';
 import { editorCopy } from './botRemoteEditors.js';
+import { createTeammatesCollection } from './botRemoteManagementCore.js';
 import { BOT_SETTINGS_ACTION_ID } from '../../../shared/botRemoteSettings.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../device-link/broadcast-tap.js';
 import {
@@ -22,7 +23,6 @@ import { isIpcError } from '../../../shared/ipc-errors.js';
 import {
   BOT_REMOTE_RESOURCE_KIND,
   TEAMMATES_REMOTE_COLLECTION_ID,
-  TEAMMATES_TITLE,
   botRemoteCollectionItemFromSource,
   botRemoteResourceFromSource,
   visibleBotRemoteResourceSources,
@@ -80,15 +80,7 @@ let registered = false;
 export function registerBotRemoteResourceProvider(management?: typeof botRemoteManagement): void {
   if (registered) return;
   remoteResourceRegistry.register({
-    collection: {
-      id: TEAMMATES_REMOTE_COLLECTION_ID,
-      resourceKind: BOT_REMOTE_RESOURCE_KIND,
-      title: TEAMMATES_TITLE,
-      placement: 'home-scope',
-      icon: { name: 'users', fallbackText: '••' },
-      // `management:settings` tells a desktop controller this host runs the teammate settings pages itself.
-      ...(management ? { actions: [{ id: 'open-create', label: editorCopy.create }, { id: BOT_SETTINGS_ACTION_ID, label: editorCopy.settingsAction }] } : {}),
-    },
+    collection: createTeammatesCollection(management ? { settings: true, create: true } : {}),
     async list(_context, request) {
       const scope = captureDataOwnerBroadcastScope();
       const rawQuery = request.query?.trim().toLocaleLowerCase() ?? '';

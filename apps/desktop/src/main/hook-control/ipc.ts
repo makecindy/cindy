@@ -28,7 +28,6 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { app, ipcMain, BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
 
-import { isModelVisible, visibleModelUnion } from '@cindy/model-providers';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
@@ -38,7 +37,6 @@ import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
 import { getMaker } from '../maker-host/index.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import { resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
 import { prepareHandoffWorktree } from '../maker-ipc/handoffWorktree.js';
 import {
@@ -79,12 +77,11 @@ import {
 } from '../im/defaultSettingsStore.js';
 import {
   OFFICIAL_PREFS_CHANNELS,
-  absorbChannelChange,
   adoptReadyChannels,
   clearLegacyGlobalDefaultsOnce,
   listSharedProjectPrefs,
   projectSharedOntoChannel,
-  rowsAfterServerSnapshot,
+  settleSharedProjectPrefs,
   setSharedProjectPref,
 } from './sharedProjectPrefs.js';
 import { createProjectWorkspaceSync } from './projectWorkspaceSync.js';
@@ -130,7 +127,7 @@ import {
   HookPrefsTimeoutError,
   type HookControlManager,
 } from './manager.js';
-import { createHookTransport } from './transport.js';
+import { createDesktopHookTransport } from './transport.desktop.js';
 import { registerSlackToolBridge, unregisterSlackToolBridge } from './slackToolBridge.js';
 import { createHookBindingStore } from './bindings.js';
 import { createHookRequestLedger } from './requestLedger.js';
@@ -141,10 +138,13 @@ import {
   mergeTelegramGroupActivationViews,
   resetGroupContextCursorsSafely,
 } from './groupWindow.js';
+import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
 import { collectOfficialGroupHistoryImages } from './groupHistoryImages.js';
 import { createHookDispatcher } from './dispatcher.js';
-import { hookModelProviderName } from './modelProviderName.js';
-import { createMakerHookSessionRunner } from './session-runner.js';
+import { projectOfficialTelegramStatus } from './officialTelegramStatus.js';
+import { setOfficialTelegramRemoteStatus } from '../device-link/telegramRemoteControl.js';
+import { listHookAgentModels } from './agentModels.js';
+import { createDesktopHookSessionRunner } from './session-runner.desktop.js';
 import { resolveHookInteraction } from './interactions.js';
 import { listRecentHookSessions } from './recentSessions.js';
 import { validateTelegramExternalUrl } from './telegramDeepLink.js';
@@ -417,17 +417,7 @@ function settleChannelIntoShared(
   snapshot: { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] } | null,
 ): void {
   try {
-    let sharedChanged = false;
-    if (!isSharedPrefsAdopted(channel)) {
-      sharedChanged = adoptReadyChannels().length > 0;
-    } else if (snapshot !== null) {
-      sharedChanged =
-        absorbChannelChange(
-          snapshot.before,
-          rowsAfterServerSnapshot(listWorkspacePrefs(channel), snapshot.server),
-        ).length > 0;
-    }
-    if (sharedChanged) {
+    if (settleSharedProjectPrefs(channel, snapshot)) {
       broadcastSharedPrefs();
       rebroadcastWorkspaceProviderSources();
     }
@@ -438,12 +428,6 @@ function settleChannelIntoShared(
   }
   syncSharedProjectPrefs();
 }
-
-/** 重连镜像拉到服务端快照那一刻, 这个渠道本机的行(用来看出快照带来了哪些改动)。 */
-const mirrorRowsBeforeSnapshot = new Map<
-  HookPrefsChannel,
-  { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] }
->();
 
 function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWorkspacePrefs[]): void {
   try {
@@ -503,29 +487,22 @@ const mirrorWorkspacePrefs = createWorkspacePrefsMirror({
   getLiveBindingKey: channelLiveBindingKey,
   isMirrorTargetCurrent: channelMirrorTargetCurrent,
   getRemoteSnapshotGeneration: (channel) => remotePrefsSnapshotGenerations.get(channel) ?? 0,
-  getRemotePrefs: async (channel) => {
+  getRemotePrefs: (channel) => {
     const manager = ensureInstances().manager;
-    const remote = await (channel === 'slack'
+    return channel === 'slack'
       ? manager.getWorkspacePrefs()
-      : manager.getProviderWorkspacePrefs(channel));
-    mirrorRowsBeforeSnapshot.set(channel, {
-      before: listWorkspacePrefs(channel),
-      server: remote.prefs,
-    });
-    return remote;
+      : manager.getProviderWorkspacePrefs(channel);
   },
   setRemotePrefs: async (channel, workspace, patch, teamId) => {
     const manager = ensureInstances().manager;
     if (channel === 'slack') await manager.setWorkspacePrefs(workspace, patch, teamId);
     else await manager.setProviderWorkspacePrefs(channel, workspace, patch);
   },
-  onLocalPrefsChanged: (channel) => {
+  onLocalPrefsChanged: (channel, snapshot) => {
     // 重连镜像同样经 applyIncomingServerWorkspacePrefs 落快照, 可能清掉配对来源(issue #5912)。
     rebroadcastWorkspaceProviderSources();
     // 快照可能把改名前旧名称下的行带回来; 没有可挪的行时什么也不做。
     applyRetiredProjectNames();
-    const snapshot = mirrorRowsBeforeSnapshot.get(channel) ?? null;
-    mirrorRowsBeforeSnapshot.delete(channel);
     settleChannelIntoShared(channel, snapshot);
   },
   onError: (channel, err) => {
@@ -653,9 +630,7 @@ function throwHookPrefsError(err: unknown): never {
   throw err;
 }
 
-function providerNameField(name: string | undefined): { provider?: string } {
-  return name === undefined ? {} : { provider: name };
-}
+
 
 function ensureInstances(): { store: SlackHookStore; manager: HookControlManager } {
   if (!store) {
@@ -749,11 +724,16 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         log,
       }),
       mediaStore,
-      runner: createMakerHookSessionRunner({ log }),
+      runner: createDesktopHookSessionRunner({
+        log,
+        attachmentRoot: () => path.join(app.getPath('userData'), 'hook-attachments'),
+      }),
       resolveCompanionTarget: (botId, externalKey, subject, provider) =>
         resolveOfficialCompanionTarget(provider, botId, externalKey, subject),
       buildContextPrefix: buildGroupContextPrefix,
-      collectGroupHistoryImages: collectOfficialGroupHistoryImages,
+      collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
+        resolveGroupHistoryImageFile, warn: message => log.warn(message),
+      }, ...args),
       // 新建 hook 会话默认预建独立 worktree(并发隔离); deps 组装与
       // maker-ipc/register.ts 的 use_worktree 分支同款。失败由 dispatcher
       // 回退共享目录。
@@ -841,7 +821,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
     manager = createHookControlManager({
       store,
       isAvailable: hookControlAvailable,
-      createTransport: createHookTransport,
+      createTransport: createDesktopHookTransport,
       getTelegramUrl: () => getClientEndpoint('telegramHookWsUrl'),
       getXUrl: () => getClientEndpoint('xHookWsUrl'),
       getFeishuUrl: () => getClientEndpoint('feishuHookWsUrl'),
@@ -893,37 +873,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // 与 IM /model 同源), 拍平 first-wins 去重(visibleModelUnion)。
       // permissionModes 仍取 capabilities(运行时能力, 与供应商无关), server
       // 侧据此渲染权限档下拉(选中值经 dispatch options.permissionMode 回流)
-      listAgentModels: async () => {
-        const providers = await getDesktopProviderService().listProviders({ allowSideEffects: true });
-        await waitForModelVisibilityMirror();
-        // 动态取 runtime 已注册的 agent(含 Pi,若已安装);上游此处硬编码 cc/codex(早于 Pi),
-        // 本 PR 的 Pi 接入以 listAvailableAgents() 为准 —— 与新建入口按注册结果门控同源。
-        return getMaker().listAvailableAgents().map((agentKind) => {
-          const models = visibleModelUnion(providers, agentKind, (providerId, m) =>
-            isModelVisible(
-              getModelVisibilityOverride(agentKind, providerId, m.id),
-              m.defaultEnabled,
-            ),
-          );
-          return {
-            agentKind,
-            models: models.map((m) => ({
-              id: m.id,
-              displayName: m.name,
-              efforts: m.efforts,
-              defaultEffort: m.defaultEffort,
-              // 分组随行: 折扣版(gpt-budget)与官方版 displayName 故意同名,
-              // Slack 卡与 Tina 下拉都靠 group 加区分后缀
-              ...(m.group !== undefined ? { group: m.group } : {}),
-              // 供应商名随行: 不同供应商会提供同名模型, 飞书选择卡把它写在模型名前面
-              ...providerNameField(hookModelProviderName(providers, agentKind, m.id)),
-            })),
-            permissionModes: getMaker()
-              .getCapabilities(agentKind)
-              .permissionModes.map((pm) => ({ id: pm.id, displayName: pm.displayName })),
-          };
-        });
-      },
+      listAgentModels: listHookAgentModels,
       // 绑定授权链接: 用系统浏览器打开(远程控制时落被控机, 设置页另给复制链接)
       openExternalUrl: (url) => {
         const opened = cloudAuthorizationWindows
@@ -1106,6 +1056,8 @@ export function readXCompanionSummary(): { available: boolean; visible: boolean;
 
 /** 注册 IPC 并按配置 + 登录态拉起连接。bootstrap 里调用一次。 */
 export function registerHookControlIpc(): void {
+  setOfficialTelegramRemoteStatus(() => manager && hookControlAvailable()
+    ? projectOfficialTelegramStatus(manager.snapshot().telegram) : undefined);
   configureCloudHookManagement(() => { requireHookControl(); return ensureInstances().manager; });
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.GET, async () => {
     if (!hookControlAvailable()) {
@@ -1686,7 +1638,6 @@ export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boole
   void closeCloudAuthorizationWindows();
   cloudAuthorizationWindows = null;
   mirrorWorkspacePrefs.invalidateOwnerBoundary();
-  mirrorRowsBeforeSnapshot.clear();
   unregisterSlackToolBridge();
   registerGroupImageReader(null);
   resetGroupContextCursorsSafely(options);

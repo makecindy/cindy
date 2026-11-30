@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { chatExecutionClaimBody, chatExecutionUpdateBody } from './chatExecutionRequests.js';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, chatGroupNotificationPreference, botGroupStopRunEpoch, canStopBotGroupWork, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
@@ -50,7 +51,7 @@ import WebSocket from 'ws';
 import { z } from 'zod';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
-import { botGroups, botProfiles, botProfileVersions, botGroupMembers, botGroupMessages, botGroupPlans, botGroupPlanSteps, botSessionLinks } from '../localDb/schema.js';
+import { botGroups, botProfiles, botGroupMembers, botGroupMessages, botGroupPlans, botGroupPlanSteps, botSessionLinks } from '../localDb/schema.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import {
@@ -74,8 +75,10 @@ import { botGroupRuntimeFailureCode, botGroupRuntimeFailureDetail } from './botG
 import { chatGroupMemberName, chatGroupOwnerName, botGroupExecutionFailureBatches, latestBotGroupMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
+import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
 import { startCompanionCloud, type CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId } from '../companion-cloud/directRoom.js';
+import { downloadTaskAttachments as readTaskAttachments, settleBounded, TURN_DOWNLOAD_CONCURRENCY } from './chatTaskAttachments.js';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
 import { readAllRoomMessages } from '../companion-cloud/room.js';
@@ -163,6 +166,8 @@ interface Running {
   /** The conversation this turn answers in (see executionLane); unknown until its source is read. */
   lane?: string;
   laneLookup?: Promise<void>;
+  laneLookupFailures?: number;
+  laneLookupAfter?: number;
   replyQuote?: { messageId: string; members: Member[]; multiple: boolean };
   attachmentAfter?: string;
   /** The group's Cindy answered with this computer's model instead of the selected one: said once, before the reply. */
@@ -295,21 +300,6 @@ const SUMMARY_REUSE_MS = 60_000;
 const FAILURE_BATCH_CONCURRENCY = 4;
 /** Sidebar summaries read at once. */
 const SUMMARY_CONCURRENCY = 8;
-/** Attachment downloads at once while a Bot prepares its turn. */
-const TURN_DOWNLOAD_CONCURRENCY = 4;
-/** Settles every item a few at a time, in input order; never rejects. */
-async function settleBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<Array<PromiseSettledResult<R>>> {
-  const results: Array<PromiseSettledResult<R>> = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await run(items[index]!).then(value => ({ status: 'fulfilled' as const, value }), reason => ({ status: 'rejected' as const, reason }));
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
 /** The values in order, or the first failure in input order (the former serial order). */
 function settledValues<R>(results: Array<PromiseSettledResult<R>>): R[] {
   const failed = results.find(result => result.status === 'rejected');
@@ -735,6 +725,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const queuedHints = new Map<string, Map<string, WorkHint>>();
   /** When each busy companion's own rooms are next re-read for work its realtime notices missed. */
   const laneSweeps = new Map<string, number>();
+  /**
+   * The group's Cindy only (bot-group-chat.md §9): every computer of the account hears of its work,
+   * but the server hands each group's requests only to that member's chosen computer, so an empty
+   * claim by execution ID is common and tells neither "not yet" nor "never". Such an execution keeps
+   * its notice and is asked again on the work-request failure ladder (2 s doubling to 60 s, as in
+   * `chatWorkPolling`), from notices and room sweeps alike. Companions claim only on their home
+   * computer, where an empty claim is rare, and keep the immediate retry. `lane` is the conversation
+   * found when it was refused, so the order check below needs no extra reads.
+   */
+  const emptyAssistantClaims = new Map<string, { failures: number; retryAt: number; roomId: string; lane: string }>();
+  /**
+   * The group's Cindy's claims by execution ID still on their way. A notice for the room, or naming
+   * the execution, that arrives meanwhile is newer than the answer may be (the member may have chosen
+   * this computer since): an empty answer then counts as a refusal but leaves the execution due.
+   * Entries live only while the request does.
+   */
+  const assistantClaimsInFlight = new Map<string, { roomId: string; noticed: boolean }>();
   const metadata = new Map<string, Promise<void>>();
   /**
    * Followed room scopes, each with the newest cursor this process has read or acked. It only
@@ -1225,42 +1232,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     // Only the confirmed home installation publishes (same predicate as claiming work).
     if (companionHome && (found.homeDeviceId !== selfDeviceId || !!companion?.isShadowed(profile.id)
       || !companion?.installConfirmed(profile.id))) return;
-    // A take-over that could not read the cloud image stores a default locally. Publishing that
-    // default would replace the address; a later real image is the first one allowed back up.
-    let keepCloudAvatar = false;
-    if (companionHome) {
-      // Reconciliation may have materialized a newer profile after registration
-      // read the roster. Read the avatar and its provenance from one DB snapshot.
-      const [saved] = await getDbClient().drizzle.select({ profile: botProfiles, capabilitiesJson: botProfileVersions.capabilitiesJson })
-        .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
-          eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, profile.id)).limit(1);
-      // Missing/unreadable profile data must not turn a stand-in into a cloud edit.
-      if (!saved) throw new Error('PROFILE_UNAVAILABLE');
-      profile = saved.profile;
-      if (profile.status !== 'active') return;
-      keepCloudAvatar = JSON.parse(saved.capabilitiesJson).cloudAvatarFallback === true;
-      if (!current()) throw new Error('OWNER_CHANGED');
-    }
-    if (keepCloudAvatar) {
-      if (found.name === profile.displayName) return;
-      await request(`/actors/${found.id}/profile`, 'POST', { name: profile.displayName, avatar: found.avatar ?? null, avatarSource: found.avatarSource ?? null });
-      found.name = profile.displayName;
-      return;
-    }
-    const source = profile.avatar?.startsWith('cindy-media://') ? createHash('sha256').update(profile.avatar).digest('hex') : null;
-    let avatar = source && found.avatarSource === source ? found.avatar ?? null : profile.avatar || null;
-    if (source && found.avatarSource !== source) {
-      const media = await readMedia(profile.avatar!);
-      if (media.buffer.length > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(media.mimeType)) throw new Error('INVALID_AVATAR');
-      if (!current()) throw new Error('OWNER_CHANGED');
-      const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
-        { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
-      if (!uploaded.ok) throw new Error('AVATAR_UPLOAD_FAILED');
-      avatar = uploaded.publicUrl;
-    }
-    if (found.name === profile.displayName && (found.avatar ?? null) === avatar && (found.avatarSource ?? null) === source) return;
-    await request(`/actors/${found.id}/profile`, 'POST', { name: profile.displayName, avatar, avatarSource: source });
-    Object.assign(found, { name: profile.displayName, avatar, avatarSource: source });
+    const saved = companionHome ? await readCompanionActorProfile(profile.id) : { profile, keepCloudAvatar: false };
+    if (saved.profile.status !== 'active') return;
+    const assertCurrent = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
+    await publishCompanionActorProfile({
+      actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
+      async uploadAvatar(media) {
+        const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
+          { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
+        if (!uploaded.ok) throw new Error('AVATAR_UPLOAD_FAILED');
+        return uploaded.publicUrl;
+      },
+    });
   }
   /**
    * Read and send paths use the registration they already have and refresh it in the background
@@ -1594,6 +1577,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               for (const change of changes) {
                 const value = change as { entityId?: unknown; data?: { botId?: unknown } };
                 if (!queuedForThisDevice(change) || typeof value.entityId !== 'string' || typeof value.data?.botId !== 'string') continue;
+                // The group's Cindy adds no hint from the room stream (it carries other members' requests too),
+                // but its own execution waiting out an empty claim is asked again at once, without restarting the ladder.
+                if (value.data.botId === assistantActorId) {
+                  const backoff = emptyAssistantClaims.get(value.entityId);
+                  if (backoff) backoff.retryAt = 0;
+                  const flight = assistantClaimsInFlight.get(value.entityId);
+                  if (flight) flight.noticed = true;
+                  continue;
+                }
                 // Only companions this installation claims for: other notices would never be read.
                 const botActor = actors.find(a => a.id === value.data!.botId);
                 if (!botActor || !claimable(botActor)) continue;
@@ -1613,8 +1605,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 for (const hint of change.data.work) {
                   if (!id.safeParse(hint?.botId).success || !id.safeParse(hint?.conversationId).success) continue;
                   noteUnresolvedWork(hint.botId, hint.conversationId);
-                  // The group's Cindy has no actor of ours: a notice for it just looks for work now.
-                  if (hint.botId === assistantActorId) { targets.push(hint.botId); continue; }
+                  // The group's Cindy has no actor of ours. This stream carries only this account's own
+                  // requests, so its room is noted as a companion's is: while Cindy is busy in another
+                  // conversation only noted rooms are read (#10454). Noted only while it is polled here.
+                  if (hint.botId === assistantActorId) {
+                    if (boundAssistantDevice && selfId) {
+                      const hints = queuedHints.get(hint.botId) ?? new Map<string, WorkHint>();
+                      hints.set(`room:${hint.conversationId}`, { roomId: hint.conversationId });
+                      queuedHints.set(hint.botId, hints);
+                      // A new notice (such as after the member chose this computer) asks again at once,
+                      // without restarting the ladder: repeated notices cost one claim each.
+                      for (const entry of emptyAssistantClaims.values()) if (entry.roomId === hint.conversationId) entry.retryAt = 0;
+                      for (const flight of assistantClaimsInFlight.values()) if (flight.roomId === hint.conversationId) flight.noticed = true;
+                    }
+                    targets.push(hint.botId); continue;
+                  }
                   const bot = actors.find(actor => actor.id === hint.botId);
                   if (!bot || !claimable(bot)) continue;
                   const hints = queuedHints.get(bot.id) ?? new Map<string, WorkHint>();
@@ -2927,10 +2932,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }
   async function updateExecution(run: Running, action: string, extra: Record<string, unknown> = {}) {
     const send = (withExecutor: boolean) => api(`/conversations/${run.execution.conversation_id}/${run.execution.mask_owner_id ? 'mask/' : ''}executions/${run.execution.id}`, 'POST', {
-      // Each heartbeat must extend the lease rather than replay a cached receipt.
-      // Terminal retries keep their operation ID and immutable result body.
-      operationId: action === 'heartbeat' ? randomUUID() : `chat:${run.execution.id}:${run.execution.epoch}:${action}`,
-      executorId, epoch: run.execution.epoch, action, ...extra,
+      ...chatExecutionUpdateBody(run.execution, executorId, action, extra),
       ...(withExecutor ? { executor: run.executor } : {}),
     }, run.execution.bot_id);
     const withExecutor = action === 'heartbeat' && supportsExecutor && !!run.executor && !run.executorRefused;
@@ -3127,14 +3129,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (limitReached) return 'ATTACHMENTS_LIMIT_REACHED';
     return undefined;
   }
-  async function downloadTaskAttachments(roomId: string, messages: Pick<Message, 'content'>[]) {
-    const mediaIds = [...new Set(messages.flatMap(message => message.content.flatMap(block =>
-      block.type === 'media' && block.mediaId ? [block.mediaId] : [])))];
-    const downloads = await settleBounded(mediaIds.slice(0, BOT_GROUP_ATTACHMENTS_MAX), TURN_DOWNLOAD_CONCURRENCY,
-      mediaId => media.download(roomId, id.parse(mediaId)));
-    const attachments = downloads.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
-    return { attachments, downloadFailed: attachments.length < downloads.length, limitReached: downloads.length < mediaIds.length };
-  }
+  const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[]) =>
+    readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)));
   /**
    * The requester's own words in the Thread under a task card go into the card's task as one
    * ordinary message, when this computer runs that task (bot-group-chat.md §10). It is this
@@ -4315,11 +4311,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const source = await readMessage(room, execution.source_message_id, work);
     return source?.threadRootId ? `${room}:thread:${source.threadRootId}` : `${room}:main`;
   }
-  /** Reads a turn's conversation once at a time; a failed read is tried again on the next claim pass. */
+  /** Keep a failed lane lookup local to this turn and retry with bounded backoff. */
   function resolveLane(run: Running) {
-    if (run.lane || run.laneLookup) return;
-    run.laneLookup = executionLane(run.execution).then(value => { run.lane = value; }, () => undefined)
-      .finally(() => { run.laneLookup = undefined; });
+    if (run.lane || run.laneLookup || Date.now() < (run.laneLookupAfter ?? 0)) return;
+    run.laneLookup = executionLane(run.execution).then(value => { run.lane = value; }, () => {
+      const failures = run.laneLookupFailures = (run.laneLookupFailures ?? 0) + 1;
+      run.laneLookupAfter = Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5));
+    }).finally(() => { run.laneLookup = undefined; });
   }
   const runsOf = (botId: string) => [...running.values()].filter(run => run.execution.bot_id === botId);
   /**
@@ -4337,8 +4335,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }
   /** Leases one execution: the oldest the server offers, or exactly `executionId`. */
   async function claim(actorId: string, executionId?: string): Promise<Execution | null> {
-    const payload = { operationId: randomUUID(), executorId, accessPolicyVersion: 1, planVersion: 1, ...(directRoomClaims ? { directRoomVersion: 1 } : {}),
-      ...(executionId ? { executionId } : {}) };
+    const payload = chatExecutionClaimBody(executorId, directRoomClaims, executionId);
     // The group's Cindy never answers in AI reply mode.
     const assistant = !!assistantActorId && actorId === assistantActorId;
     if (personalMask && !executionId && !assistant) {
@@ -4361,22 +4358,44 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return claimed;
   }
 
+  /** Drops the empty-claim backoff of a room's executions, except those still queued in `keep`. */
+  function forgetEmptyAssistantClaims(roomId: string, keep?: ReadonlySet<string>) {
+    for (const [executionId, entry] of emptyAssistantClaims)
+      if (entry.roomId === roomId && !keep?.has(executionId)) emptyAssistantClaims.delete(executionId);
+  }
+  function noteEmptyAssistantClaim(executionId: string, roomId: string, lane: string, noticed: boolean) {
+    const failures = (emptyAssistantClaims.get(executionId)?.failures ?? 0) + 1;
+    // Re-inserted, so the first entry is the one longest without a new refusal.
+    emptyAssistantClaims.delete(executionId);
+    emptyAssistantClaims.set(executionId, { failures, roomId, lane,
+      retryAt: noticed ? 0 : Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5)) });
+    if (emptyAssistantClaims.size <= 1000) return;
+    // Over the bound, the evicted execution loses its notice as well. It is asked again only when its
+    // room is read for another reason (a notice, a sweep), once, and then starts the ladder anew.
+    const evicted = emptyAssistantClaims.keys().next().value!;
+    emptyAssistantClaims.delete(evicted);
+    queuedHints.get(assistantActorId!)?.delete(evicted);
+  }
   /**
    * A busy companion takes only work in its other conversations: a turn in a Thread never waits for
    * one in the main timeline or another Thread, while turns in one conversation stay in order. The
    * server offers the oldest work first, so this names each execution it may take.
    */
   async function claimBesideRuns(actorId: string, runs: Running[], mayRequest: () => boolean = () => true) {
+    const assistant = !!assistantActorId && actorId === assistantActorId;
     const lanes = new Set(runs.map(run => run.lane));
     const hints = queuedHints.get(actorId) ?? new Map<string, WorkHint>();
     const rooms = new Set([...hints.values()].map(hint => hint.roomId));
+    const swept = new Set<string>();
     if (Date.now() >= (laneSweeps.get(actorId) ?? 0)) {
       laneSweeps.set(actorId, Date.now() + LANE_SWEEP_MS);
-      for (const run of runs) rooms.add(run.execution.conversation_id);
+      for (const run of runs) { rooms.add(run.execution.conversation_id); swept.add(run.execution.conversation_id); }
     }
     for (const room of [...rooms].sort()) {
       if (!mayRequest()) return;
       const observed = [...hints].filter(([, hint]) => hint.roomId === room);
+      // Only notices still waiting out an empty claim: nothing to ask this room yet.
+      if (assistant && !swept.has(room) && observed.every(([key]) => Date.now() < (emptyAssistantClaims.get(key)?.retryAt ?? 0))) continue;
       const retireHint = (key: string, hint: WorkHint) => { if (hints.get(key) === hint) hints.delete(key); };
       let rows: Execution[];
       try {
@@ -4385,12 +4404,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         // Left or removed from the room: its notices can never be taken, and the next rooms still are.
         if (!(error instanceof ChatResponseError) || ![403, 404, 410].includes(error.status)) throw error;
         for (const [key, hint] of observed) retireHint(key, hint);
+        if (assistant) forgetEmptyAssistantClaims(room);
         continue;
       }
       // The group's Cindy runs here only for this account's own requests; others' are not ours to claim.
       const queued = rows.filter(row => row.bot_id === actorId && row.status === 'queued'
         && (actorId !== assistantActorId || row.requester_id === selfId))
         .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id));
+      if (assistant) forgetEmptyAssistantClaims(room, new Set(queued.map(row => row.id)));
       // A notice is dropped once its work is no longer queued, or once it waits behind a turn in
       // its own conversation (that room is re-read anyway). A failed read or claim keeps it for the next pass.
       // Convert a room hint to actual pending executions before dropping it.
@@ -4398,18 +4419,34 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (observed.some(([key]) => key === `room:${room}`))
         for (const row of queued) if (!hints.has(row.id)) hints.set(row.id, { roomId: room });
       for (const [key, hint] of observed) if (!queued.some(row => row.id === key)) retireHint(key, hint);
+      // The group's Cindy waits out an earlier empty claim and keeps the notice (see `emptyAssistantClaims`),
+      // but never lets a newer request of the same conversation go first: an older one still waiting is
+      // asked just before it, as without the backoff.
+      const checkedAt = Date.now();
+      const waiting: Execution[] = [];
       for (const row of queued) {
         if (!mayRequest()) return;
+        if (assistant && checkedAt < (emptyAssistantClaims.get(row.id)?.retryAt ?? 0)) { waiting.push(row); continue; }
         let lane: string;
         try { lane = await executionLane(row, true); } catch { continue; }
         if (lanes.has(lane)) { hints.delete(row.id); continue; }
-        // A claim failure (such as a rate limit) is reported to the poll, and keeps the notice.
-        if (!mayRequest()) return;
-        const execution = await claim(actorId, row.id);
-        if (!execution) continue;
-        hints.delete(row.id);
-        lanes.add(lane);
-        void runExecution(execution, lane);
+        for (const candidate of [...waiting.filter(older => emptyAssistantClaims.get(older.id)?.lane === lane), row]) {
+          if (lanes.has(lane)) { if (candidate === row) hints.delete(row.id); break; }
+          // Each execution is asked at most once per pass.
+          if (candidate !== row) waiting.splice(waiting.indexOf(candidate), 1);
+          // A claim failure (such as a rate limit) is reported to the poll, and keeps the notice.
+          if (!mayRequest()) return;
+          const flight = { roomId: room, noticed: false };
+          if (assistant) assistantClaimsInFlight.set(candidate.id, flight);
+          let execution: Execution | null;
+          try { execution = await claim(actorId, candidate.id); }
+          finally { if (assistantClaimsInFlight.get(candidate.id) === flight) assistantClaimsInFlight.delete(candidate.id); }
+          if (!execution) { if (assistant) noteEmptyAssistantClaim(candidate.id, room, lane, flight.noticed); continue; }
+          emptyAssistantClaims.delete(candidate.id);
+          hints.delete(candidate.id);
+          lanes.add(lane);
+          void runExecution(execution, lane);
+        }
       }
     }
     if (!hints.size && queuedHints.get(actorId) === hints) queuedHints.delete(actorId);
@@ -4448,6 +4485,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     accept: execution => {
       laneSweeps.delete(execution.bot_id);
       queuedHints.get(execution.bot_id)?.delete(execution.id);
+      emptyAssistantClaims.delete(execution.id);
       void runExecution(execution);
     },
     empty: actorId => { queuedHints.delete(actorId); },

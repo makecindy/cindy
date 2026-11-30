@@ -17,8 +17,7 @@ import path from 'node:path';
 
 import { MEMORY_STORAGE_MIGRATION_RECEIPT, parseFilename } from '@cindy/maker-core';
 import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
-import { listProjectAliases, upsertProjectAlias } from '../localDb/ipc/projectAliases.js';
-import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirs.js';
+import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirsCore.js';
 import { createLogger } from '../logger.js';
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
 import { detectCwd } from '../worktree/WorktreeManager.js';
@@ -440,12 +439,6 @@ export async function ensureBotProjectAutomations(_input: {
   return false;
 }
 
-/** Turning project mode off removes the project's memory review. */
-export async function removeBotProjectAutomations(workingDir: string): Promise<void> {
-  const { getProjectAutomationLoader } = await import('../scheduler-host/index.desktop.js');
-  await getProjectAutomationLoader().removeSchedule(workingDir, BOT_PROJECT_MEMORY_REVIEW_ID);
-}
-
 export interface BotProjectPreparation {
   workingDir: string;
   repository: 'initialized' | 'already-git' | 'unavailable' | 'failed';
@@ -456,13 +449,18 @@ export interface BotProjectPreparation {
   skippedSkillLinks: string[];
 }
 
-/** Idempotent. Never overwrites existing files, history or a user-chosen project name. */
-export async function prepareBotProjectWorkspace(input: {
+export interface BotProjectWorkspaceInput {
   botId: string;
   displayName: string;
   ownerRoot: string;
   legacyUserDataDir?: string;
-}): Promise<BotProjectPreparation> {
+}
+
+/** Idempotent. Never overwrites existing files, history or a user-chosen project name. */
+export async function prepareBotProjectWorkspace(
+  input: BotProjectWorkspaceInput,
+  nameBotProject: ReturnType<typeof createBotProjectNamer>,
+): Promise<BotProjectPreparation> {
   const workspace = await ensureBotWorkspaceDir(input.ownerRoot, input.botId, input.legacyUserDataDir);
   // An existing project's `.gitignore` gets the local entries before anything below records a version.
   // When it cannot, the teammate is still prepared; its versions (and a first commit) wait for the next start.
@@ -517,21 +515,21 @@ export function botProjectName(displayName: string): string {
  * Names the project after the teammate. A name the user gave the project is kept; only no name,
  * the bare teammate name (earlier default) or the standard name for `previousName` is replaced.
  */
-export async function nameBotProject(
-  botId: string,
-  projectDir: string,
-  displayName: string,
-  previousName?: string,
-): Promise<void> {
-  const name = displayName.trim();
-  if (!name) return;
-  const projectKey = `local:${projectDir}`;
-  const current = (await listProjectAliases().catch(() => []))
-    .find((row) => row.projectKey === projectKey)?.alias?.trim() ?? '';
-  const replaceable = new Set(['', name, `Teammate ${name}`,
-    ...(previousName?.trim() ? [previousName.trim(), botProjectName(previousName), `Teammate ${previousName.trim()}`] : [])]);
-  if (!replaceable.has(current) || current === botProjectName(name)) return;
-  await upsertProjectAlias(projectKey, botProjectName(name)).catch((error) => {
-    log.warn('teammate project name failed', { botId, error: String(error) });
-  });
+export function createBotProjectNamer(aliases: {
+  list(): Promise<readonly { projectKey: string; alias: string }[]>;
+  upsert(projectKey: string, alias: string): Promise<unknown>;
+}) {
+  return async function nameBotProject(botId: string, projectDir: string, displayName: string, previousName?: string): Promise<void> {
+    const name = displayName.trim();
+    if (!name) return;
+    const projectKey = `local:${projectDir}`;
+    const current = (await aliases.list().catch(() => []))
+      .find((row) => row.projectKey === projectKey)?.alias?.trim() ?? '';
+    const replaceable = new Set(['', name, `Teammate ${name}`,
+      ...(previousName?.trim() ? [previousName.trim(), botProjectName(previousName), `Teammate ${previousName.trim()}`] : [])]);
+    if (!replaceable.has(current) || current === botProjectName(name)) return;
+    await aliases.upsert(projectKey, botProjectName(name)).catch((error) => {
+      log.warn('teammate project name failed', { botId, error: String(error) });
+    });
+  };
 }

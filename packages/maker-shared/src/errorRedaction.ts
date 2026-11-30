@@ -86,6 +86,17 @@ function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
 }
 
 /**
+ * A plugin engine's Google account must be verified before it can run (Antigravity's
+ * "⚠ Verification Required"). Persisted and remote rows carry only this reason and message,
+ * so clients show verification guidance instead of the generic "sign in again" copy.
+ */
+export const ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE = 'Google account verification is required.';
+
+export function isAcpAccountVerificationRequiredError(message: string, reason?: unknown): boolean {
+  return reason === 'acp-auth-required' && /^Google account verification is (?:still )?required\.$/.test(message.trim());
+}
+
+/**
  * High-precision detection for upstream model provider safety / policy blocks.
  * Requires either the stable translator reason, a structured provider JSON error
  * envelope, or an anchored upstream refusal message (after known API/SDK wrappers),
