@@ -34,7 +34,7 @@ Cindy 另外还能：
 
 ## Cindy 和 Orca 有什么不同？
 
-两者都能由一个主 Agent 协调、让多个 Agent 在独立 worktree 里并行工作，并跟进 PR。
+两者都支持主 Agent 协调多个 Agent 并行工作，也支持独立 worktree 和 PR 跟进。
 Cindy 另外提供：
 
 - 手机上的完整远程桌面；
@@ -49,9 +49,12 @@ Cindy 另外提供：
 
 ## 能让多个 Agent 并行写代码，并跟进 PR 吗？
 
-可以。主 Agent 先规划，把任务拆给多个 Worker，每个 Worker 在自己的 Git worktree 里开发，
-最后交给独立的审阅者。每个角色可以用不同的 Harness 和模型，Worker 也能跑在你的其他
-电脑或 SSH 主机上。PR 开出后，Cindy 可以在后台跟进 GitHub 或 GitLab 上的 PR：
+可以。主 Agent 先规划，把工作拆给多个 Worker 并行开发，再交给独立的审阅者。
+本机 Worker 默认使用主任务的工作目录。需要隔离改动时，可以让 Cindy 为本机 Worker
+分别创建独立 Git worktree，或在桌面端创建时勾选「为 Worker 新建 worktree」。
+
+每个角色可以用不同的 Harness 和模型，Worker 也能跑在你的其他电脑或 SSH 主机上。
+PR 开出后，Cindy 可以在后台跟进 GitHub 或 GitLab 上的 PR：
 修复失败的检查、处理评审意见、解决合并冲突。
 
 ## 能从聊天软件给 Cindy 派活吗？
@@ -101,7 +104,7 @@ Cindy 有国际版（cindy.app）和中国版（cindy.cn）两个版本，账号
 | **Agent Harness** | 自动装好 Claude Code、Codex、Pi，另可接 ACP 插件引擎；任务中途可切换引擎并交接 | Claude Code、Codex、Cursor、OpenCode、Pi 等；ACP Agent | 30 多种 CLI Agent | Codex |
 | **没有自己的订阅也能用模型** | 可以：Cindy 模型服务，或本地模型（Cindy 可帮你装好 Ollama 或 llama.cpp，也能用 LM Studio） | 使用你安装的各 Agent 自己的账号 | 自带 | ChatGPT 订阅或 API key；CLI 可用本地模型 |
 | **调用另一台电脑上的模型供应商** | 可以 | 未见文档 | 未见文档 | 未见文档 |
-| **多个 Agent 在 Git worktree 里并行** | 可以。主 Agent 加多个 Worker，各有独立 worktree；可混用引擎；有审阅和测试角色；Worker 可在其他电脑或 SSH 主机上 | 可以。每个线程独立 worktree；`delegate_task` 子 Agent | 可以。协调者加多个各自独立工作区的 Worker | 可以。并行线程、worktree、子 Agent |
+| **多个 Agent 在 Git worktree 里并行** | 可以。主 Agent 加多个 Worker，可为本机 Worker 分别新建 worktree；可混用引擎；有审阅和测试角色；Worker 可在其他电脑或 SSH 主机上 | 可以。每个线程独立 worktree；`delegate_task` 子 Agent | 可以。协调者加多个各自独立工作区的 Worker | 可以。并行线程、worktree、子 Agent |
 | **PR 跟进**（CI、评审意见、冲突） | 可以，支持 GitHub 和 GitLab | 可以（watch PR） | 可以 | GitHub 上用 `@codex` 审阅和修复；CI 自动修复 Action |
 | **手机** | iOS 与安卓：接着做任务、浏览文件、发起目标，**完整远程桌面**操作电脑 | iOS 与安卓：线程与审批 | 配套应用：通知与回复 | ChatGPT 手机应用内（预览）：线程、审批、Diff |
 | **Computer Use** | 桌面应用、内置浏览器或你自己的 Chrome、安卓设备 | 内置浏览器、模拟器 | 桌面应用与浏览器 | macOS 与 Windows |

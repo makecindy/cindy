@@ -29,8 +29,8 @@ Cindy is a **free, open-source (Apache-2.0) AI agent for your computers and phon
 - **Set a model up once, use it from every device.** A provider configured on one
   of your computers can serve the others.
 
-When the work grows, she leads a team of agents in isolated Git worktrees, follows
-pull requests, takes tasks from chat apps and runs automations.
+When the work grows, she leads a team of agents that can work in separate Git
+worktrees, follows pull requests, takes tasks from chat apps and runs automations.
 
 ## At a glance
 
@@ -39,9 +39,9 @@ pull requests, takes tasks from chat apps and runs automations.
 | **Phone & remote** | iOS and Android apps: continue any task, browse its files, start long-running goals, and use **built-in remote desktop** to operate a connected computer. Your computers are the server — nothing to rent or self-host. |
 | **Switch harness mid-task** | Claude Code, Codex and Pi are installed for you. Start with one, hand the task to another halfway through, and keep going: the new harness receives a handoff of the work so far. More engines through ACP plugins. |
 | **Models** | Existing Claude and ChatGPT/Codex plans, your own API keys, local models (Cindy can set up Ollama or llama.cpp, or use LM Studio), or Cindy's model service. **Set a provider up on one computer and use it from your others.** |
-| **Parallel coding** | A lead agent splits the work across Workers, each in **its own Git worktree**, with mixed engines and models, and reviewer and tester roles. Workers can also run on your other computers or SSH hosts. See [team architecture](docs/dev-rules/orca-team-architecture.md). |
+| **Parallel coding** | A lead agent splits the work across Workers, with **optional separate Git worktrees for local Workers**, mixed engines and models, and reviewer and tester roles. Workers can also run on your other computers or SSH hosts. See [team architecture](docs/dev-rules/orca-team-architecture.md). |
 | **Pull requests** | Open a PR, then let Cindy follow it in the background: failing CI, review comments, merge conflicts and merge state. GitHub and GitLab. |
-| **Developer tools** | Diff review, terminal and file editor in the app; per-task worktrees cleaned up when the task is archived. |
+| **Developer tools** | Diff review, terminal and file editor in the app; optional per-task worktrees cleaned up when the task is archived. |
 | **Beyond code** | Operate desktop apps (computer use), a built-in browser or your own Chrome, and Android devices. Create Word, PowerPoint and Excel files, generate images and video, and talk by voice. |
 | **Reach it from chat** | WeChat, Feishu/Lark, DingTalk, WeCom, Slack, Telegram and Discord. |
 | **Automations** | Cron, interval and webhook schedules; long-running goals that keep working toward an outcome. |
@@ -94,11 +94,12 @@ evolves. Your session stays in Cindy; switching harnesses hands off or rebuilds
 the engine context rather than making their internal states identical.
 
 **One agent not enough? Let her lead a team.** A lead agent plans the work and
-hands parts to Workers that build **in parallel, each in its own Git worktree**,
-then sends the result to an independent reviewer — all toward a shared goal and
-clear acceptance criteria. Mix Claude Code, Codex and Pi in the same team. When
-the work becomes a pull request, Cindy keeps following it: fixing failing CI,
-answering review comments and resolving merge conflicts until it's ready.
+hands parts to Workers that build **in parallel**, then sends the result to an
+independent reviewer. To keep changes separate, ask Cindy to create a Git worktree
+for each local Worker. The team works toward a shared goal and clear acceptance
+criteria. Mix Claude Code, Codex and Pi in the same team. When the work becomes a
+pull request, Cindy keeps following it: fixing failing CI, answering review
+comments and resolving merge conflicts until it's ready.
 
 ## Real work, in your actual tools
 

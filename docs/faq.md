@@ -38,8 +38,8 @@ worktrees and PR follow-up. Cindy also:
 
 ## How is Cindy different from Orca?
 
-Both run parallel agents in isolated worktrees under a coordinating lead, and both
-follow PRs. Cindy adds:
+Both support parallel agents under a coordinating lead, separate worktrees, and PR
+follow-up. Cindy adds:
 
 - full remote desktop from your phone;
 - using a model provider set up on another of your computers;
@@ -53,12 +53,16 @@ follow PRs. Cindy adds:
 
 ## Can several agents code in parallel and follow up on pull requests?
 
-Yes. A lead agent plans the work and hands parts to Workers, each building in its own
-Git worktree. The result then goes to an independent reviewer. Each role can use a
-different harness and model, and Workers can also run on your other computers or SSH
-hosts. Once a pull request is open, Cindy can follow it in the background on GitHub or
-GitLab. She fixes failing checks, addresses review comments and resolves merge
-conflicts.
+Yes. A lead agent plans the work, splits it among parallel Workers, and sends the
+result to an independent reviewer. Local Workers use the lead task's working directory
+by default. To keep their changes separate, ask Cindy to give each local Worker a
+Git worktree, or select **Create a worktree for this Worker** when adding one in the
+desktop app.
+
+Each role can use a different harness and model. Workers can also run on your other
+computers or SSH hosts. Once a pull request is open, Cindy can follow it in the
+background on GitHub or GitLab. She fixes failing checks, addresses review comments
+and resolves merge conflicts.
 
 ## Can I hand Cindy work from chat apps?
 
@@ -114,7 +118,7 @@ prove the feature is missing.
 | **Agent harnesses** | Claude Code, Codex and Pi installed for you, plus ACP plugin engines; switch engines mid-task with a handoff | Claude Code, Codex, Cursor, OpenCode, Pi and others; ACP agents | 30+ CLI agents | Codex |
 | **Models without your own subscription** | Yes: Cindy's model service, or local models (Cindy can set up Ollama or llama.cpp; LM Studio works too) | Uses the accounts of the agents you install | Bring your own | ChatGPT plan or API key; CLI can use local models |
 | **Use a model provider from another of your computers** | Yes | Not documented | Not documented | Not documented |
-| **Parallel agents in Git worktrees** | Yes. A lead with Workers, each in its own worktree; mixed engines; reviewer and tester roles; Workers on other computers or SSH hosts | Yes. Per-thread worktrees; `delegate_task` subagents | Yes. A coordinator with workers in their own workspaces | Yes. Parallel threads, worktrees, subagents |
+| **Parallel agents in Git worktrees** | Yes. A lead with Workers and optional separate worktrees for local Workers; mixed engines; reviewer and tester roles; Workers on other computers or SSH hosts | Yes. Per-thread worktrees; `delegate_task` subagents | Yes. A coordinator with workers in their own workspaces | Yes. Parallel threads, worktrees, subagents |
 | **PR follow-up** (CI, review comments, conflicts) | Yes, GitHub and GitLab | Yes ("watch PR") | Yes | `@codex` review and fix on GitHub; CI autofix action |
 | **Phone** | iOS and Android: continue tasks, browse files, start goals, **full remote desktop** of your computer | iOS and Android: threads and approvals | Companion app: notifications and replies | In the ChatGPT mobile app (preview): threads, approvals, diffs |
 | **Computer use** | Desktop apps, built-in browser or your own Chrome, Android devices | Built-in browser, simulators | Desktop apps and browsers | macOS and Windows |

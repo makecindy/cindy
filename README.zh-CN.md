@@ -31,8 +31,8 @@ Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent，电脑和手机�
   工作的交接；用你已有的订阅、自己的 API key、本地模型或 Cindy 模型服务都可以。
 - **模型配一次，每台设备都能用。** 一台电脑上配好的模型供应商，其他设备也能调用。
 
-活多了，她还能带一队 Agent 在各自独立的 Git worktree 里并行开发、跟进 PR、从聊天软件
-接活、跑自动化。
+活多了，她还能带一队 Agent 并行开发，按需用独立 Git worktree 隔离改动；也能跟进 PR、
+从聊天软件接活、跑自动化。
 
 ## 一眼看懂 Cindy
 
@@ -41,9 +41,9 @@ Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent，电脑和手机�
 | **手机与远程** | iOS 与安卓应用：接着做任何任务、浏览任务文件、发起长期目标，并用**内置远程桌面**直接操作已连接的电脑。你的电脑就是服务器，不用另租、不用自己搭。 |
 | **中途换 Harness** | 自动装好 Claude Code、Codex 和 Pi。先用一个开工，干到一半交给另一个接着做，新的 Harness 会拿到前面工作的交接。还能通过 ACP 插件接入更多引擎。 |
 | **模型** | 已有的 Claude、ChatGPT/Codex 订阅，自己的 API key，本地模型（Cindy 可帮你装好 Ollama 或 llama.cpp，也能用 LM Studio），或 Cindy 模型服务。**一台电脑配好的模型供应商，其他电脑也能用。** |
-| **并行开发** | 主 Agent 把工作拆给多个 Worker，**每个 Worker 在自己的 Git worktree 里**开发；可混用不同引擎和模型，有审阅、测试角色；Worker 也能跑在你的其他电脑或 SSH 主机上。见[团队架构](docs/dev-rules/orca-team-architecture.md)。 |
+| **并行开发** | 主 Agent 把工作拆给多个 Worker，可**为本机 Worker 分别新建 Git worktree**；可混用不同引擎和模型，有审阅、测试角色；Worker 也能跑在你的其他电脑或 SSH 主机上。见[团队架构](docs/dev-rules/orca-team-architecture.md)。 |
 | **Pull Request** | 开 PR 后让 Cindy 在后台跟进：CI 失败、评审意见、合并冲突和合并状态。支持 GitHub 和 GitLab。 |
-| **开发工具** | 应用内有 Diff 审阅、终端和文件编辑器；每个任务一个 worktree，任务归档后自动清理。 |
+| **开发工具** | 应用内有 Diff 审阅、终端和文件编辑器；可为任务创建 worktree，归档后自动清理。 |
 | **不只写代码** | 操作桌面应用（Computer Use）、内置浏览器或你自己的 Chrome、安卓设备；生成 Word、PPT、Excel，生成图片和视频，语音对话。 |
 | **从聊天软件交办** | 微信、飞书/Lark、钉钉、企业微信、Slack、Telegram、Discord。 |
 | **自动化** | Cron、定时间隔和 Webhook 触发；可持续推进的长期目标。 |
@@ -88,10 +88,10 @@ Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent，电脑和手机�
 在支持的组合中选择 Harness 和模型，随任务需要切换。任务仍留在 Cindy，
 跨 Harness 时会交接或重建引擎上下文，并非把不同引擎的内部状态原样搬过去。
 
-**一个不够？让她带队。** 主 Agent 负责规划，把任务拆给多个 Worker，**各自在
-独立的 Git worktree 里并行开发**，再交给独立的审阅者把关，围绕同一个目标和验收
-标准一起开工。同一个团队里可以混用 Claude Code、Codex 和 Pi。工作变成 PR 之后，
-Cindy 会继续跟进：修 CI 失败、回应评审意见、解决合并冲突，直到可以合并。
+**一个不够？让她带队。** 主 Agent 负责规划，把任务拆给多个 Worker **并行开发**，
+再交给独立的审阅者把关。需要隔离改动时，可以让 Cindy 为本机 Worker 分别新建 Git worktree。
+整个团队可以混用 Claude Code、Codex 和 Pi，共用同一个目标和验收标准。
+工作变成 PR 之后，Cindy 会继续跟进：修 CI 失败、回应评审意见、解决合并冲突，直到可以合并。
 
 ## 在真实工具里，把工作做完。
 
