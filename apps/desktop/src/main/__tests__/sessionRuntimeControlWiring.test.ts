@@ -1660,6 +1660,13 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain(
       "runtimeAgentKind !== 'pi' &&\n          confirmedContextWindow !== targetContextWindow",
     );
+    // #6509: 确认窗口与核实目标不一致时（目标未知或目录刷新后已变化），重放同一条确认永远不会成功。
+    // 必须给出可操作的窗口错误码，发送边界才能停止重放同一条挂起意图；这里守住这个映射，
+    // 防止退回成一律 INVALID_PARAMS。
+    expect(setModel).toContain("'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',");
+    expect(setModel).toContain(
+      'confirmed context window ${confirmedContextWindow} does not match the verified target window ${targetContextWindow ?? \'unknown\'} for model "${model}"',
+    );
     expect(setModel).not.toContain('confirmedContextWindow > targetContextWindow');
   });
 

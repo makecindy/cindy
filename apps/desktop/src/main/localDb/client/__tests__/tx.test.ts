@@ -2388,6 +2388,32 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  // Request-owned forks must reject a rewound anchor even when it sits outside
+  // the copied prefix. The old inline worker lacked the bundled worker's fence.
+  // DB tier: real named transaction through both production transports.
+  it.each([false, true])('fork rechecks its selected anchor atomically (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      await client.exec('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)',
+        ['prefix', 'prefix', 'src', 'assistant', 'keep', 100, 'anchor', 'anchor', 'src', 'user', 'draft', 200]);
+      const args = { sourceSessionId: 'src', sourceAnchorClientId: 'anchor', targetCreatedAt: 200,
+        newSession: sessionRow('forked', { parentSessionId: 'src', forkedAtMessageId: 'anchor' }),
+        uuidMap: [], newMessageIds: [{ id: 'copy', clientId: 'copy' }] };
+      for (const change of ["UPDATE messages SET rewind_at = 500 WHERE id = 'anchor'",
+        "UPDATE sessions SET status = 'deleted' WHERE id = 'src'",
+        "UPDATE sessions SET cleared_at = 150 WHERE id = 'src'"]) {
+        await client.exec(change);
+        await expect(client.tx('fork.session', args)).rejects.toThrow('Source fork point changed');
+        expect(await client.queryOne('SELECT id FROM sessions WHERE id = ?', ['forked'])).toBeUndefined();
+        expect(await client.query('SELECT id FROM messages WHERE session_id = ?', ['forked'])).toEqual([]);
+        await client.exec("UPDATE messages SET rewind_at = NULL WHERE id = 'anchor'");
+        await client.exec("UPDATE sessions SET status = 'active', cleared_at = NULL WHERE id = 'src'");
+      }
+      await expect(client.tx('fork.session', args)).resolves.toEqual({ messageCount: 1 });
+      expect(await client.query('SELECT content FROM messages WHERE session_id = ?', ['forked'])).toEqual([{ content: 'keep' }]);
+    }, { useInlineWorker });
+  });
+
   // #11482: ordinary native forks need the same edit protection as recovery forks.
   it.each([[false, false], [false, true], [true, false], [true, true]])('fork validates the full ordered prefix despite unchanged count (inline=%s, recovery=%s)', async (useInlineWorker, recovery) => {
     await withClient(async (client) => {

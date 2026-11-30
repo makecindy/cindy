@@ -283,6 +283,7 @@ import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf, p
 import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
+import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
   isPluginEngineKind,
@@ -899,8 +900,10 @@ import {
   prepareCodexForCustomProviderHostChange,
   restartCodexAfterAuthModeChange,
   setBeforeLocalCodexSessionStartHook,
+  setRemoteExecBackgroundContinuation,
   setBotCapabilityAgentKindResolver,
   setModelContextRuntimeRefreshListener,
+  setModelGroupRuntimeRefreshListener,
   setAutoReviewContextResolver,
 } from '../maker-host/index.js';
 import {
@@ -1556,6 +1559,7 @@ import { modelGroupAutoSwitchFor, modelGroupCandidateKey, type ModelGroupSelecti
 import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
+  desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
   pickModelGroupRoute,
   readModelGroupRecoveryOffer,
@@ -1590,7 +1594,7 @@ import {
   stageProviderDisableOverridesClear,
   readModelDisableOverrides,
 } from '../maker-host/model-disable-store.js';
-import { readProviderOrder, setProviderOrder } from '../maker-host/provider-order-store.js';
+import { readProviderOrder, setProviderOrder, stageProviderOrderClear } from '../maker-host/provider-order-store.js';
 import {
   pinExclusiveSessionProvider,
   resolveLenientSessionRoute,
@@ -7146,6 +7150,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }));
   });
 
+  setModelGroupRuntimeRefreshListener(() => {
+    desktopModelGroupRuntime.invalidateLocalCatalog();
+  });
+
   setSessionTextSnapshotReader(getSessionTextSnapshot);
   log.info('registering maker:* IPC handlers');
   let readPendingModelGroupTarget: ((sessionId: string) => ReturnType<typeof projectPendingModelGroupTarget>) | null = null;
@@ -8000,6 +8008,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     listProviderIds: () => getDesktopSelectableCatalog().providers.map((provider) => provider.id),
     setProviderOrder: (providerIds) => setProviderOrder(providerIds),
     getProviderOrder: () => readProviderOrder(),
+    stageClearProviderOrder: stageProviderOrderClear,
     listPresets: () => getActiveCatalog().presets ?? [],
     getModelCatalog: () => getActiveCatalog(),
     testConnection: (input, signal) => testProviderConnection(input, undefined, signal),
@@ -12512,6 +12521,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     return { ...selection, providerId: target };
   };
+  configureForkTargetAdmission(async (target) => {
+    const resolver = createScheduledModelSelectionResolver({
+      readRemoteProviders: (deviceId, agent, model, providerId) =>
+        readUsableAgentDeviceProviders(deviceId, agent, model, providerId, 'MODEL_SELECTION_UNAVAILABLE'),
+      readSshCodexProviders: async () => { throwIpcError('UNSUPPORTED_CAPABILITY', 'SSH history handoff is unavailable'); },
+      resolveLocalSelection: async (route) => {
+        await assertModelRouteUsable(route.agentKind, route.model, route.providerId, undefined, 'MODEL_SELECTION_UNAVAILABLE');
+        return resolveScheduledModelSelectionLive(route);
+      },
+      resolvePluginEngineSelection: async (route) => {
+        const selected = { providerId: route.providerId ?? '', model: route.model, effort: route.effort };
+        const admitted = route.agentDeviceId
+          ? await agentSwitchDeps.admitRemotePluginEngineTarget!(route.agentDeviceId, selected)
+          : admitPluginEngineSwitchTarget(selected, listPluginEngineViews());
+        return { ...route, model: admitted.model, effort: admitted.effort as ScheduledModelSelection['effort'], fastMode: false };
+      },
+    });
+    const route = await resolver({ ...target, effort: (target.effort || null) as ScheduledModelSelection['effort'], fastMode: target.fastMode ?? false });
+    return { ...target, ...route, agentDeviceId: route.agentDeviceId ?? null, effort: route.effort ?? '' };
+  });
   const applyScheduledProfile = async (
     sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal,
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
@@ -14529,6 +14558,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     if (!result.ok) throw new Error(`Input handoff continuation not accepted: ${result.errorCode}`);
   };
+
+  // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：走统一排队通道（空闲时立刻拉起，
+  // 忙时排队并支持模型已用 BashOutput 读到完成态时撤回），保留目标会话原 planMode 与权限档。
+  setRemoteExecBackgroundContinuation({
+    dispatch: async ({ sessionId, clientId, message, assertDispatchCurrent }) => {
+      await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+      const result = await sendToSessionInternal({
+        targetSessionId: sessionId,
+        message,
+        persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
+        clientId,
+        forceQueue: true,
+        inheritTargetPlanMode: true,
+        resumeWithStoredPermissionMode: true,
+        assertDispatchCurrent,
+      }, 'bot');
+      return result.ok
+        ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
+        : { ok: false };
+    },
+    cancelQueued: (sessionId, clientId) => {
+      if (!inputCoordinator.hasPendingQueueItem(sessionId, clientId)) return false;
+      inputCoordinator.remove(sessionId, clientId);
+      return true;
+    },
+  });
 
   let handoffSessionControl: SessionHandoffControlDeps | null = null;
   const notReadyControl = {

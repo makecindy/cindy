@@ -57,7 +57,7 @@ import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccoun
 
 const log = createLogger('relationGraph');
 
-export type CandidateRef = Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
+export type CandidateRef = Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId' | 'merged'>;
 export type CandidateNames = ReturnType<typeof useModelGroupCandidateNames>;
 
 /** 「最近的选择」里一条记录选中的来源；不是选中(沿用原来的)或记录不全时为 null。 */
@@ -119,6 +119,11 @@ export interface MapNode {
    * 混合余额的界面上只为这件事提醒用户。没有时不带。
    */
   resetSoon?: ResetSoonAccount[];
+  /**
+   * 这一格引用的是下面「合并的供应商」里的哪一格(那一格的 id)：自定义路由里把合并的供应商的一个模型整体当一个来源的那一行
+   * (2026-12-01 用户裁决)。数字与悬停卡片取那一格的，线也接到那一格上。
+   */
+  sameAs?: string;
 }
 /** 一个快重置、还没用完的账号：是谁(账号格的名字)、那份额度还剩多少、什么时候重置。卡片里就按这一份写。 */
 export type ResetSoonAccount = UsageCardExpiring;
@@ -157,7 +162,16 @@ export function quotaProbes(userRoutes: readonly ModelGroupRoute[], providerRout
   }
   return probes;
 }
-export interface MapEdge { from: string; to: string; off?: boolean }
+export interface MapEdge {
+  from: string;
+  to: string;
+  off?: boolean;
+  /**
+   * 引用合并的供应商的那一格(from，在自定义路由的来源那一列)接到下面「合并的供应商」里的那一格(to，在最左一列)：
+   * to 在 from 的左边，线从 to 的右边缘画到 from 的左边缘，走两列之间的空当。之后怎么分到账号，看 to 自己连出去的线，不再画一遍。
+   */
+  back?: boolean;
+}
 
 export const nodeId = (kind: NodeKind, key: string) => `${kind}:${key}`;
 
@@ -513,9 +527,37 @@ export function buildRelationGraph({
       }
       return id;
     };
+    // 引用合并的供应商的那一行(candidate.merged)：在自定义路由的来源那一列占一格，写「模型 · 合并的供应商的名字」，
+    // 再接到下面「合并的供应商」里的那一格上——之后分到哪个成员、哪个账号看那一格，这里不再画一遍，数字也是同一个。
+    // 那条合并的供应商已经不在(被隐藏、成员都断开)时照它记着的那个真实成员画。
+    const owners = new Map(providerRoutes.map((item) => [item.route.id, item]));
+    const references = new Map<string, MapNode & { merged: NonNullable<CandidateRef['merged']> }>();
+    const placed = new Map<string, number>();
+    const reference = (candidate: CandidateRef & { merged: NonNullable<CandidateRef['merged']> }) => {
+      const key = modelGroupCandidateKey(candidate);
+      const id = nodeId('source', key);
+      if (!references.has(key)) {
+        const owner = owners.get(candidate.merged.id)!;
+        const child = owner.children.find((item) => (item.parent?.model ?? item.id) === candidate.merged.model);
+        const { merged, ...member } = candidate;
+        references.set(key, {
+          id, kind: 'source', merged, candidate: member, sameAs: nodeId('route', owner.route.id),
+          name: `${child?.name ?? namesOf(member).modelName} · ${owner.route.name}`,
+          detail: [t('modelGroups.kinds.byProvider'), t('modelGroups.sourceCount', { count: owner.route.sources.filter((item) => !item.off).length })].join(' · '),
+          ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(owner.route.id), openLabel: t('modelGroups.overview.openRoute', { name: owner.route.name }) } : {}),
+        });
+        placed.set(id, placed.size);
+      }
+      return id;
+    };
     const routes: MapNode[] = userRoutes.map((route) => {
       const id = nodeId('route', route.id);
-      for (const candidate of route.candidates) list.push({ from: id, to: source(candidate), off: candidate.off });
+      for (const candidate of route.candidates) {
+        const merged = candidate.merged && owners.has(candidate.merged.id) ? candidate.merged : null;
+        const to = merged ? reference({ ...candidate, merged }) : source(candidate);
+        if (!placed.has(to)) placed.set(to, placed.size);
+        list.push({ from: id, to, off: candidate.off });
+      }
       return { id, kind: 'route', name: route.name, open: () => onOpenRoute(route.id), openLabel: t('modelGroups.overview.openRoute', { name: route.name }) };
     });
     // 按模型排的来源：余量是这个模型自己的那一份，账号画出来也照旧写着。每一格都能点进它的供应商(别处的也是)。
@@ -535,13 +577,9 @@ export function buildRelationGraph({
     const members = new Map<string, MapNode>();
     // 成员格 → 路由点名的账号(账号 id → 在用到它的路由里是不是都被关掉了)。
     const memberAccounts = new Map<string, Map<string, boolean>>();
-    // 路由格 + 路由里的一个来源 → 它画在哪个成员格上(「最近一次任务走的路」按它找)。
-    const memberCells = new Map<string, string>();
     const providerNodes: MapNode[] = [];
-    const parents = new Map<string, string>();
     for (const { route, children } of providerRoutes) {
       const id = nodeId('route', route.id);
-      for (const child of children) parents.set(child.id, id);
       const off = new Set(route.sources.filter((item) => item.off).map(memberKey));
       // 只并同名模型的来源(别家的插件引擎)：在这条路由里单独画一格，不和它在别处的那一格共用——这里只算它的那几个模型。
       const sameOnly = new Set(route.sources.filter((item) => item.sameModelsOnly).map(memberKey));
@@ -592,7 +630,6 @@ export function buildRelationGraph({
           });
         }
         list.push({ from: id, to: members.get(key)!.id, off: off.has(sourceKey) });
-        memberCells.set(`${id}\u0000${sourceKey}`, members.get(key)!.id);
       }
       // 图标用这一家自己的成员的：只并同名模型的来源被拖到最前面时，这一格仍是这一家的样子。
       const first = routeCandidates.find((item) => !sameOnly.has(memberKey(item))) ?? routeCandidates[0];
@@ -640,7 +677,7 @@ export function buildRelationGraph({
     // 下面还有格子的(有几个账号的来源、路由)是下面各格的平均，关掉或暂停的那几条线不算；下面没有可读的数时，
     // 用它自己读到的那一份(不在本机的来源、没有账号池的连接：选路时读到的余额)。空位只是让线直穿，算的时候看穿过去。
     const all = new Map<string, MapNode>();
-    for (const node of [...routes, ...providerNodes, ...sources.values(), ...members.values(), ...accounts.values()]) all.set(node.id, node);
+    for (const node of [...routes, ...providerNodes, ...sources.values(), ...references.values(), ...members.values(), ...accounts.values()]) all.set(node.id, node);
     const below = new Map<string, MapEdge[]>();
     for (const edge of unique.values()) below.set(edge.from, [...(below.get(edge.from) ?? []), edge]);
     /** 这一格下面真正的格子(看穿空位)，连同那条线是不是关着。 */
@@ -714,6 +751,9 @@ export function buildRelationGraph({
       soonSettled.set(id, value);
       return value;
     };
+    // 引用合并的供应商的那一格写的就是那个合并的供应商的数(成员先各自平均，再平均)。放在这里才算：上面按模型算的那几格
+    // (插件引擎)要先定下来，早算一步会把合并的供应商连同它的成员按没改过的数记住。
+    for (const node of references.values()) settled.set(node.id, leftAt(node.sameAs!));
     for (const node of all.values()) {
       if (node.kind === 'via') continue;
       const own = node.left ?? null;
@@ -760,18 +800,24 @@ export function buildRelationGraph({
         ...(readable.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),
       };
     }
+    // 引用那一格的悬停卡片与下面那一格是同一份(逐个成员各剩多少)，只是名字写它自己的。
+    for (const node of references.values()) {
+      const owner = all.get(node.sameAs!);
+      if (owner?.usageCard) node.usageCard = { ...owner.usageCard, title: `${node.name} · ${node.detail}` };
+    }
     return {
       // 两种都有时各自写明是哪一种；只有一种时左边仍写「路由」。
       groups: [
         { key: 'model', title: providerNodes.length > 0 ? t('modelGroups.kinds.byModel') : t('modelGroups.routes'), routes,
-          sources: withEngineWhenAmbiguous([...sources.values()]) },
+          // 按路由里排的先后：引用合并的供应商的那几格与普通来源排在一起。
+          sources: [...withEngineWhenAmbiguous([...sources.values()]), ...references.values()]
+            .sort((a, b) => (placed.get(a.id) ?? 0) - (placed.get(b.id) ?? 0)) },
         { key: 'provider', title: routes.length > 0 ? t('modelGroups.kinds.byProvider') : t('modelGroups.routes'), routes: providerNodes,
           sources: [...members.values()] },
       ].filter((group) => group.routes.length > 0 || group.sources.length > 0),
       accounts: [...accounts.values()],
-      edges: [...unique.values()],
-      parents,
-      memberCells,
+      // 引用那一格接到合并的供应商那一格的线最后才加：上面按连线算余额、算快重置的账号时不把它当成员。
+      edges: [...unique.values(), ...[...references.values()].map((node): MapEdge => ({ from: node.id, to: node.sameAs!, back: true }))],
       nowMs: now,
     };
 }

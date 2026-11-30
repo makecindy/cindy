@@ -676,7 +676,7 @@ describe('LibraryVault', () => {
       if (st.ok) expect(st.usedBytes).toBe(Buffer.byteLength('hello'));
     });
 
-    it.each(['success', 'rename failure', 'identity mismatch'] as const)('preserves atomic write guarantees on %s', async (outcome) => {
+    it.each(['success', 'rename failure', 'identity mismatch', '64-bit identity mismatch'] as const)('preserves atomic write guarantees on %s', async (outcome) => {
       const vault = makeVault();
       await expect(vault.open()).resolves.toMatchObject({ ok: true });
       const target = path.join(vault.getRootDir(), 'one.txt');
@@ -686,6 +686,8 @@ describe('LibraryVault', () => {
       const rename = fs.promises.rename;
       const lstat = fs.promises.lstat;
       const unlink = fs.promises.unlink;
+      // 2^54 及其相邻值在 float64 中舍入为同一 number,用于跨平台回归验证 Windows NTFS 64 位 File ID 比较。
+      const highIno = 1n << 54n;
       const opened = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
         const handle = await open(...args);
         if (args[1] === 'wx') {
@@ -695,6 +697,15 @@ describe('LibraryVault', () => {
             calls.push('sync');
             await sync();
           });
+          if (outcome === '64-bit identity mismatch') {
+            const stat = handle.stat.bind(handle);
+            vi.spyOn(handle, 'stat').mockImplementation((async (...statArgs: Parameters<typeof stat>) => {
+              const stats = await stat(...statArgs);
+              return Object.assign(stats, {
+                ino: typeof stats.ino === 'bigint' ? highIno : Number(highIno),
+              });
+            }) as typeof stat);
+          }
         }
         return handle;
       });
@@ -703,16 +714,23 @@ describe('LibraryVault', () => {
         if (outcome === 'rename failure') throw Object.assign(new Error('rename failed'), { code: 'EIO' });
         await rename(...args);
       });
-      const inspected = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+      const inspected = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (...args: Parameters<typeof lstat>) => {
         const stats = await lstat(...args);
         if (args[0] === target && calls.at(-1) === 'rename') {
           calls.push('verify');
           if (outcome === 'identity mismatch') {
-            return Object.assign(stats, { ino: Number(stats.ino) + 1 });
+            return Object.assign(stats, {
+              ino: typeof stats.ino === 'bigint' ? stats.ino + 1n : stats.ino + 1,
+            });
+          }
+          if (outcome === '64-bit identity mismatch') {
+            return Object.assign(stats, {
+              ino: typeof stats.ino === 'bigint' ? highIno + 1n : Number(highIno + 1n),
+            });
           }
         }
         return stats;
-      });
+      }) as typeof lstat);
       const unlinked = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (...args) => {
         calls.push('unlink');
         await unlink(...args);

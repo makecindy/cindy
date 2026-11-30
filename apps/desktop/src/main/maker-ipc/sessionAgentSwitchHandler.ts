@@ -540,6 +540,8 @@ export interface PendingAgentSwitchIntent {
   sameAgentSelection?: boolean;
   /** Keep a rejected pick as a send barrier until a new user selection replaces it. */
   requiresModelReselection?: true;
+  /** Deterministic failure that set the barrier; replayed so later sends keep the actionable reason. */
+  reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   /** Original user input, before staging fills omitted axes from the current row. */
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
   /** A trusted local picker authorized this automation task's switch. Internal only. */
@@ -2061,7 +2063,10 @@ export function applyPendingAgentSwitchIfIdle(
         const access = sharedTask ? createSharedTaskPendingSelectionGuard(sharedTask, sessionId) : undefined;
         access?.();
         if (intent.requiresModelReselection) {
-          throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'Select an available model before sending');
+          const reselectionCode = intent.reselectionFailureCode ?? 'MODEL_SELECTION_UNAVAILABLE';
+          throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+            ? 'The target context window cannot be verified; choose the model again'
+            : 'Select an available model before sending');
         }
         // #7825: the guest triggers a send, but the choice above came from the
         // host registry. Apply only that choice under host authority; retain the
@@ -2160,13 +2165,32 @@ export function applyPendingAgentSwitchIfIdle(
       throwIfAgentSwitchAborted(opts?.signal);
     } catch (err) {
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
-      // 失败(包括 pre-check 后 running guard 的竞态)保留原 intent,下一次发送重试。
-      if (intent.sameAgentSelection && intent.targetAgentKind === 'pi' && isUserPendingAgentSwitchIntent(intent)
-        && isIpcError(err) && err.code === 'MODEL_SELECTION_UNAVAILABLE') {
-        // Mutate only the object that failed. A concurrent re-selection owns a fresh intent.
-        intent.requiresModelReselection = true;
+      // 确定性失败(模型已不可用、目标窗口无法核实)重放同一条意图永远不会成功。
+      // 用户 pick 保留为发送闸门并要求重选;系统/自动化登记的意图直接撤销,否则它会把
+      // 之后每条消息都拖进同一个失败,表现为「会话空闲但发不出去」(#6509)。
+      // 普通 INVALID_PARAMS(如模型暂时不在目录里)不在此列:目录恢复后同一条意图应能自动落地。
+      const applyFailureCode = isIpcError(err) ? err.code : undefined;
+      if (intent.sameAgentSelection
+        && (applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+          || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE')) {
+        if (isUserPendingAgentSwitchIntent(intent)) {
+          // Mutate only the object that failed. A concurrent re-selection owns a fresh intent.
+          intent.requiresModelReselection = true;
+          intent.reselectionFailureCode = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+            ? 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+            : 'MODEL_SELECTION_UNAVAILABLE';
+        } else if (deps.pendingSwitches?.get(sessionId) === intent) {
+          deps.pendingSwitches.clear(sessionId);
+          deps.onPendingSwitchChanged?.(sessionId, null);
+        }
+        deps.log.warn('agent-switch: deterministic apply failure; intent not retried', {
+          sessionId,
+          targetAgentKind: intent.targetAgentKind,
+          code: applyFailureCode,
+        });
         throw err;
       }
+      // 其余失败(包括 pre-check 后 running guard 的竞态)保留原 intent,下一次发送重试。
       deps.log.warn('agent-switch: pending apply failed; intent retained for next send', {
         sessionId,
         targetAgentKind: intent.targetAgentKind,
