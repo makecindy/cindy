@@ -7814,7 +7814,8 @@
           "wechat": "Conecta tu WeChat personal con un código QR",
           "personal": "Usa un bot que crees tú"
         },
-        "companionDedicated": "Propio del buddy: {{names}}"
+        "companionDedicated": "Propio del buddy: {{names}}",
+        "companionBot": "Bot de un amigo"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7835,9 +7836,14 @@
         "personalSetupHint": {
           "telegram": "Crea un bot con BotFather e introduce su token y tu ID de usuario.",
           "discord": "Crea un bot en el Discord Developer Portal e introduce su token.",
-          "feishu": "Crea una app en la plataforma de Feishu o Lark e introduce su App ID y App Secret."
+          "feishu": "Crea una app en la plataforma de Feishu o Lark e introduce su App ID y App Secret.",
+          "wechat": "Escanea un código QR para conectar tu WeChat personal.",
+          "wecom": "Crea un bot inteligente en la consola de WeCom e introduce su Bot ID y Secret.",
+          "dingtalk": "Crea una app de bot en DingTalk Open Platform e introduce su Client ID y Client Secret."
         },
-        "officialHint": "Sin crear una app propia: se conecta directamente a tu cuenta de Cindy."
+        "officialHint": "Sin crear una app propia: se conecta directamente a tu cuenta de Cindy.",
+        "added": "Añadido",
+        "personalOnlyOne": "Por ahora cada app solo puede conectar un bot tuyo. Para añadir más, añádelos a un amigo en Plataformas de mensajería."
       },
       "rows": {
         "model": "Modelo",
@@ -7870,7 +7876,14 @@
         "projectModel": "Modelo y permisos",
         "projectModelHint": "Se gestiona en Proyectos y modelos",
         "projectModelFollow": "Sigue a «{{name}}»",
-        "groupReplyHint": "Elige si el bot responde en grupos solo cuando se le menciona o a todos los mensajes"
+        "groupReplyHint": "Elige si el bot responde en grupos solo cuando se le menciona o a todos los mensajes",
+        "permission": "Permisos",
+        "projectDefaultModel": "Predeterminado del proyecto",
+        "followProjectField": "{{field}} · Igual que el proyecto",
+        "defaultsProjectHint": "Las tareas nuevas van a «{{name}}» y usan su modelo y permisos de Proyectos y modelos. Para usar otros en un grupo o mensaje directo, cámbialos abajo.",
+        "defaultsDialogueHint": "Las tareas nuevas van a la carpeta de conversación del bot y usan el modelo y los permisos de aquí. Para usar otros en un grupo o mensaje directo, cámbialos abajo.",
+        "groupPermission": "Permisos de tareas de grupo",
+        "groupPermissionHint": "Se usan cuando alguien menciona al bot en un grupo o envía /new"
       },
       "chats": {
         "title": "Chats grupales",
@@ -7963,12 +7976,33 @@
         "shownHint": "Mostrando {{shown}} de {{total}}. Escribe un nombre para filtrar.",
         "fieldsNote": "Los cambios de proyecto, modelo y permisos se aplican cuando empieza la siguiente tarea en este grupo; las tareas en curso no se mueven.",
         "channelCount_many": "{{count}} canales",
-        "membersCount_many": "{{count}} abiertos a miembros"
+        "membersCount_many": "{{count}} abiertos a miembros",
+        "dm": {
+          "name": "Mensajes directos",
+          "kind": "Todos los mensajes directos"
+        }
       },
       "companionBots": {
         "title": "Bots exclusivos de buddies",
         "description": "Configurados de forma individual en los ajustes del buddy. Siguen funcionando tras actualizar.",
         "manage": "Gestionar"
+      },
+      "sections": {
+        "defaults": "Predeterminados de tareas nuevas",
+        "defaultsHint": "Se usan cuando un mensaje inicia una tarea nueva.",
+        "chats": "Grupos y mensajes directos",
+        "chatsHint": "Abre una fila para darle su propio proyecto, modelo y permisos. Lo demás sigue los predeterminados de arriba.",
+        "more": "Más ajustes",
+        "connection": "Conexión"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Abre un bot para elegir qué pasa cuando llega un mensaje.",
+        "add": "Añadir un bot",
+        "emptyTitle": "Aún no hay bots",
+        "emptyDescription": "Conecta uno ahora. Puedes añadir más después.",
+        "addTitle": "Añadir un bot",
+        "officialBadge": "Oficial"
       }
     },
     "shortcuts": {

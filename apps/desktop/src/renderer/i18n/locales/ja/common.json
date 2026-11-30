@@ -7703,7 +7703,8 @@
           "wechat": "QR コードで個人の WeChat を接続",
           "personal": "自分で作ったボットを使います"
         },
-        "companionDedicated": "バディ専用: {{names}}"
+        "companionDedicated": "バディ専用: {{names}}",
+        "companionBot": "仲間専用ボット"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7724,9 +7725,14 @@
         "personalSetupHint": {
           "telegram": "BotFather でボットを作り、トークンと自分のユーザー ID を入力します。",
           "discord": "Discord Developer Portal でボットを作り、トークンを入力します。",
-          "feishu": "Feishu または Lark のオープンプラットフォームでアプリを作り、App ID と App Secret を入力します。"
+          "feishu": "Feishu または Lark のオープンプラットフォームでアプリを作り、App ID と App Secret を入力します。",
+          "wechat": "QR コードで個人の WeChat を接続します。",
+          "wecom": "WeCom 管理画面でスマートボットを作り、Bot ID と Secret を入力します。",
+          "dingtalk": "DingTalk オープンプラットフォームでボットアプリを作り、Client ID と Client Secret を入力します。"
         },
-        "officialHint": "アプリ作成は不要で、Cindy アカウントに直接連携できます。"
+        "officialHint": "アプリ作成は不要で、Cindy アカウントに直接連携できます。",
+        "added": "追加済み",
+        "personalOnlyOne": "今のところ、自分のボットは各アプリに 1 つまでです。さらに追加するときは、仲間の「メッセージプラットフォーム」で仲間に追加してください。"
       },
       "rows": {
         "model": "モデル",
@@ -7759,7 +7765,14 @@
         "projectModel": "モデルと権限",
         "projectModelHint": "「プロジェクトとモデル」でまとめて管理",
         "projectModelFollow": "「{{name}}」に従う",
-        "groupReplyHint": "グループでメンション時のみ返信するか、すべてに返信するかを設定します"
+        "groupReplyHint": "グループでメンション時のみ返信するか、すべてに返信するかを設定します",
+        "permission": "権限",
+        "projectDefaultModel": "プロジェクトの既定",
+        "followProjectField": "{{field}} · プロジェクトに従う",
+        "defaultsProjectHint": "新しいタスクは「{{name}}」に入り、「プロジェクトとモデル」にあるその設定のモデルと権限を使います。グループや DM ごとに変えるときは下で設定します。",
+        "defaultsDialogueHint": "新しいタスクはボット自身の会話フォルダに入り、ここのモデルと権限を使います。グループや DM ごとに変えるときは下で設定します。",
+        "groupPermission": "グループで作るタスクの権限",
+        "groupPermissionHint": "グループでボットを @ して新しいトピックを始めたり /new を送ったりしたときの権限"
       },
       "chats": {
         "title": "グループチャット",
@@ -7848,12 +7861,33 @@
         },
         "statusCustom": "個別に設定",
         "shownHint": "{{total}} 件中 {{shown}} 件を表示。名前を入力して絞り込めます。",
-        "fieldsNote": "プロジェクト・モデル・権限の変更は、このグループで次に新しいタスクを始めたときに反映され、進行中のタスクは移動しません。"
+        "fieldsNote": "プロジェクト・モデル・権限の変更は、このグループで次に新しいタスクを始めたときに反映され、進行中のタスクは移動しません。",
+        "dm": {
+          "name": "DM",
+          "kind": "すべての DM"
+        }
       },
       "companionBots": {
         "title": "バディ専用ボット",
         "description": "バディ設定で個別に構成されたボットです。アップデート後もそのまま動作します。",
         "manage": "管理"
+      },
+      "sections": {
+        "defaults": "新しいタスクの既定",
+        "defaultsHint": "メッセージから新しいタスクを開くときに使います。",
+        "chats": "グループと DM",
+        "chatsHint": "行を開くと、そのチャットだけのプロジェクト・モデル・権限を設定できます。設定していない項目は上の既定に従います。",
+        "more": "その他の設定",
+        "connection": "接続"
+      },
+      "bots": {
+        "title": "ボット",
+        "description": "ボットを開いて、メッセージを受け取ったときの動きを設定します。",
+        "add": "ボットを追加",
+        "emptyTitle": "まだボットがありません",
+        "emptyDescription": "まず 1 つ接続しましょう。あとから追加できます。",
+        "addTitle": "ボットを追加",
+        "officialBadge": "公式"
       }
     },
     "shortcuts": {
