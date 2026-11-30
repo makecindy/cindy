@@ -1497,7 +1497,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   });
   // A recovered plugin choice is separate from the draft and cannot be validated until
   // the plugin catalog returns. Never submit the draft's built-in fallback in that gap.
-  const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true && !activePluginEngineRaw;
+  const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true
+    && pluginEngineChoice.controlledDeviceId === selectedDeviceId
+    && !activePluginEngineRaw;
   const creationPending = runtimePending || recoveredPluginEnginePending;
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;

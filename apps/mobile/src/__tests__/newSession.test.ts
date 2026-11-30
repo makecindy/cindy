@@ -603,6 +603,7 @@ describe('isNewSessionRuntimePending', () => {
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
     expect(source).toContain('disabled={worktreeCreateBlocked || creationPending}');
+    expect(source).toContain('pluginEngineChoice.controlledDeviceId === selectedDeviceId');
   });
 
   it('aborts creation instead of sending an empty model after the submit-time catalog check', () => {
