@@ -585,8 +585,7 @@ const ACP_MOVE_PATH_INPUT_KEYS = ['source', 'destination', 'from', 'to'] as cons
 
 interface AcpStructuredDiff {
   path: string;
-  beforeExists: boolean;
-  beforeText: string;
+  created: boolean;
 }
 
 function extractAcpStructuredDiffs(content: readonly unknown[] | undefined): AcpStructuredDiff[] {
@@ -597,10 +596,8 @@ function extractAcpStructuredDiffs(content: readonly unknown[] | undefined): Acp
     if (item.type !== 'diff') continue;
     const targetPath = asNonEmptyString(item.path)?.trim();
     if (!targetPath) continue;
-    if (typeof item.oldText === 'string') {
-      diffs.push({ path: targetPath, beforeExists: true, beforeText: item.oldText });
-    } else if (item.oldText === null) {
-      diffs.push({ path: targetPath, beforeExists: false, beforeText: '' });
+    if (typeof item.oldText === 'string' || item.oldText === null) {
+      diffs.push({ path: targetPath, created: item.oldText === null });
     }
   }
   return diffs;
@@ -2257,17 +2254,18 @@ export class AcpSession {
     this.pendingOpaqueTools.delete(toolCallId);
   }
 
-  private isToolReliablyCovered(toolCall: AcpToolCallFields): boolean {
+  private isToolReliablyCovered(toolCall: AcpToolCallFields, diffs: readonly AcpStructuredDiff[]): boolean {
     const reliable = this.reliablePathsByTool.get(toolCall.toolCallId);
     if (!reliable || reliable.size === 0) return false;
-    const paths = extractAcpToolTargetPaths(toolCall);
+    const paths = [...extractAcpToolTargetPaths(toolCall), ...diffs.map((diff) => diff.path)];
     return paths.every((targetPath) => reliable.has(this.normalizeCapturePath(targetPath)));
   }
 
   private startDiffPreimageCapture(toolCallId: string, diff: AcpStructuredDiff): Promise<void> | null {
     const turn = this.turn;
     const capture = this.turnChangeCapture;
-    if (!turn || !capture?.recordKnownFilePreimage) return null;
+    // A string oldText may describe only the replacement target, even on a completed call.
+    if (!diff.created || !turn || !capture?.recordKnownFilePreimage) return null;
     const norm = this.normalizeCapturePath(diff.path);
     const key = this.captureKey(toolCallId, norm);
     const existing = this.inFlightCaptures.get(key);
@@ -2287,8 +2285,8 @@ export class AcpSession {
         provider: 'acp',
         cwd: this.cwd,
         targetPath: diff.path,
-        beforeExists: diff.beforeExists,
-        beforeText: diff.beforeText,
+        beforeExists: false,
+        beforeText: '',
       });
     } catch (error) {
       raw = Promise.reject(error);
@@ -2383,7 +2381,7 @@ export class AcpSession {
       await this.startPermissionPathCapture(toolCall.toolCallId, targetPath);
     }
     if (this.turn?.token !== turnToken) return;
-    if (isMutation && !this.isToolReliablyCovered(toolCall)) {
+    if (isMutation && !this.isToolReliablyCovered(toolCall, diffs)) {
       this.pendingOpaqueTools.add(toolCall.toolCallId);
     } else {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
@@ -2406,12 +2404,12 @@ export class AcpSession {
       }
       return;
     }
-    if (!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) return;
+    if ((!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) && diffs.length === 0) return;
     // Never read from disk on un-paused notifications: under bypassPermissions or after
     // a pathless permission approval, the agent may already have mutated the file before
-    // this notification arrives. Only pre-permission snapshots and exact structured diffs
+    // this notification arrives. Only pre-permission snapshots and explicit creations
     // count as reliable preimages; any remaining path or pathless write stays opaque.
-    if (this.isToolReliablyCovered(toolCall)) {
+    if (this.isToolReliablyCovered(toolCall, diffs)) {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
     } else if (toolCall.status === 'completed' || toolCall.status === 'failed') {
       this.markToolOpaque(toolCall.toolCallId);

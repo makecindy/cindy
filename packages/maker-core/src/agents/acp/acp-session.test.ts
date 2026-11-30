@@ -3331,7 +3331,7 @@ describe('AcpSession turnChangeCapture', () => {
     await ended;
   });
 
-  it('records structured diff preimages under bypassPermissions and defers opaque marking until tool settles', async () => {
+  it('records only explicit creations from unpaused structured diffs and defers opaque marking until tool settles', async () => {
     const beforeKnownFileWrite = vi.fn(async () => {});
     const recordKnownFilePreimage = vi.fn(async () => {});
     const noteOpaqueWrite = vi.fn();
@@ -3356,7 +3356,7 @@ describe('AcpSession turnChangeCapture', () => {
     });
     expect(noteOpaqueWrite).not.toHaveBeenCalled();
 
-    // Update delivers structured diffs (modify + create) — must record preimages and stay non-opaque.
+    // A reported oldText can be a fragment. Only the creation has a proven baseline.
     agent.update({
       sessionUpdate: 'tool_call_update',
       toolCallId: 'tc-diff',
@@ -3366,14 +3366,7 @@ describe('AcpSession turnChangeCapture', () => {
         { type: 'diff', path: 'src/new.ts', oldText: null, newText: 'export const x = 1;\n' },
       ],
     });
-    expect(recordKnownFilePreimage).toHaveBeenCalledWith({
-      sessionId: 'biz-session-2',
-      provider: 'acp',
-      cwd: '/work/project',
-      targetPath: 'src/app.ts',
-      beforeExists: true,
-      beforeText: 'const a = 1;\n',
-    });
+    expect(recordKnownFilePreimage).toHaveBeenCalledTimes(1);
     expect(recordKnownFilePreimage).toHaveBeenCalledWith({
       sessionId: 'biz-session-2',
       provider: 'acp',
@@ -3382,7 +3375,7 @@ describe('AcpSession turnChangeCapture', () => {
       beforeExists: false,
       beforeText: '',
     });
-    expect(noteOpaqueWrite).not.toHaveBeenCalled();
+    expect(noteOpaqueWrite).toHaveBeenCalledTimes(1);
 
     // Edit that completes with neither paths nor structured diffs marks opaque.
     agent.update({
@@ -3392,7 +3385,7 @@ describe('AcpSession turnChangeCapture', () => {
       kind: 'edit',
       status: 'completed',
     });
-    expect(noteOpaqueWrite).toHaveBeenCalledTimes(1);
+    expect(noteOpaqueWrite).toHaveBeenCalledTimes(2);
     expect(noteOpaqueWrite).toHaveBeenLastCalledWith({
       sessionId: 'biz-session-2',
       provider: 'acp',
@@ -3415,7 +3408,7 @@ describe('AcpSession turnChangeCapture', () => {
       locations: [{ path: 'src/late.ts' }],
     });
     expect(beforeKnownFileWrite).not.toHaveBeenCalled();
-    expect(noteOpaqueWrite).toHaveBeenCalledTimes(2);
+    expect(noteOpaqueWrite).toHaveBeenCalledTimes(3);
 
     // Shell execute immediately marks opaque.
     agent.update({
@@ -3425,7 +3418,7 @@ describe('AcpSession turnChangeCapture', () => {
       kind: 'execute',
       status: 'in_progress',
     });
-    expect(noteOpaqueWrite).toHaveBeenCalledTimes(3);
+    expect(noteOpaqueWrite).toHaveBeenCalledTimes(4);
 
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await session.close();
@@ -3468,7 +3461,7 @@ describe('AcpSession turnChangeCapture', () => {
       kind: 'edit',
       status: 'pending',
       locations: [{ path: 'src/raced.ts' }],
-      content: [{ type: 'diff', path: 'src/raced.ts', oldText: 'v1\n', newText: 'v2\n' }],
+      content: [{ type: 'diff', path: 'src/raced.ts', oldText: null, newText: 'v2\n' }],
     });
     let replied = false;
     const permPromise = agent.requestPermission({
@@ -4279,7 +4272,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       mkdirSync(workDir);
       mkdirSync(writableDir);
       const link = join(workDir, 'linked');
-      symlinkSync(writableDir, link);
+      symlinkSync(writableDir, link, process.platform === 'win32' ? 'junction' : 'dir');
       const target = join(link, 'race.ts');
       writeFileSync(join(writableDir, 'race.ts'), 'initial\n');
       const agent = createFakeAgent({ configOptions: modeConfigOptions });

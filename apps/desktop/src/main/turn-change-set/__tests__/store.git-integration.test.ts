@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { openAcpSession } from '@cindy/maker-core';
 import { runGit } from '../../git-review/gitRunner';
 
 const mocks = vi.hoisted(() => ({
@@ -1662,36 +1663,72 @@ describe('turn change-set sidecar store', () => {
     expect(detailRaw).not.toContain('TOKEN=');
   });
 
-  it('captures ACP beforeKnownFileWrite edits and round-trips undo/reapply', async () => {
-    const target = path.join(workdir, 'acp.ts');
-    await fs.writeFile(target, 'before\n', 'utf8');
-    await beginTurnChangeSet({
-      sessionId: 'session-1',
-      anchorClientId: 'user-1',
-      provider: 'acp',
+  // #14136: a four-line ACP replacement in a non-Git directory must never produce
+  // a whole-file undo from that fragment. Exercise the wire, sidecar and disk actions together.
+  it('round-trips only the ACP edit captured before approval in a mixed turn', async () => {
+    const original = Array.from({ length: 200 }, (_, i) => `line ${i}\n`).join('');
+    const fragment = 'line 98\nline 99\nline 100\nline 101\n';
+    const replacement = fragment.replace('line 100', 'changed');
+    const edited = original.replace(fragment, replacement);
+    for (const file of ['approved.ts', 'unpaused.ts']) {
+      await fs.writeFile(path.join(workdir, file), original);
+    }
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'acp', cwd: workdir });
+    let receive!: (line: string) => void;
+    const prompt = Promise.withResolvers<number>();
+    const approved = Promise.withResolvers<unknown>();
+    const deliver = (message: object) => receive(JSON.stringify({ jsonrpc: '2.0', ...message }));
+    const session = await openAcpSession({
       cwd: workdir,
+      captureSessionId: 'session-1',
+      clientInfo: { name: 'fixture', version: '1' },
+      turnChangeCapture: { beforeKnownFileWrite: captureKnownFileBefore, recordKnownFilePreimage, noteOpaqueWrite: noteOpaqueTurnChange },
+      transport: {
+        onLine(listener) { receive = listener; return () => {}; },
+        onClose: () => () => {},
+        close: async () => {},
+        write(line) {
+          const { id, method, result } = JSON.parse(line);
+          if (method === 'session/prompt') prompt.resolve(id);
+          else if (method === 'initialize') deliver({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+          else if (method === 'session/new') deliver({ id, result: { sessionId: 'fixture' } });
+          else if (id === 123) approved.resolve(result);
+        },
+      },
     });
-    await captureKnownFileBefore({
-      sessionId: 'session-1',
-      provider: 'acp',
-      cwd: workdir,
-      targetPath: 'acp.ts',
-    });
-    await fs.writeFile(target, 'after\n', 'utf8');
-    await finalizeTurnChangeSet('session-1', 'acp-turn-1', 'complete');
-
-    const [summary] = await listTurnChangeSets('session-1');
-    expect(summary).toMatchObject({
-      provider: 'acp',
-      state: 'complete',
-      files: [expect.objectContaining({ path: 'acp.ts', status: 'modified' })],
-    });
-
-    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
-    expect(await fs.readFile(target, 'utf8')).toBe('before\n');
-
-    await applyTurnChangeSetAction('session-1', summary!.id, 'reapply');
-    expect(await fs.readFile(target, 'utf8')).toBe('after\n');
+    try {
+      session.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+      await session.send({ type: 'user', content: 'edit files' });
+      const promptId = await prompt.promise;
+      const toolCall = (file: string) => ({
+        toolCallId: file, kind: 'edit', title: 'edit_file',
+        content: [{ type: 'diff', path: file, oldText: fragment, newText: replacement }],
+      });
+      deliver({ id: 123, method: 'session/request_permission', params: {
+        sessionId: 'fixture', toolCall: toolCall('approved.ts'),
+        options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow' }],
+      } });
+      expect(await approved.promise).toMatchObject({ outcome: { optionId: 'yes' } });
+      for (const file of ['approved.ts', 'unpaused.ts']) {
+        await fs.writeFile(path.join(workdir, file), edited);
+        deliver({ method: 'session/update', params: { sessionId: 'fixture', update: {
+          sessionUpdate: 'tool_call', status: 'completed', ...toolCall(file),
+        } } });
+      }
+      deliver({ id: promptId, result: { stopReason: 'end_turn' } });
+      await finalizeTurnChangeSet('session-1', 'acp-turn-1', 'complete');
+      const [summary] = await listTurnChangeSets('session-1');
+      expect(summary).toMatchObject({ state: 'partial', files: [
+        { path: 'approved.ts', status: 'modified', additions: 1, deletions: 1 },
+      ] });
+      await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+      expect(await fs.readFile(path.join(workdir, 'approved.ts'), 'utf8')).toBe(original);
+      expect(await fs.readFile(path.join(workdir, 'unpaused.ts'), 'utf8')).toBe(edited);
+      await applyTurnChangeSetAction('session-1', summary!.id, 'reapply');
+      expect(await fs.readFile(path.join(workdir, 'approved.ts'), 'utf8')).toBe(edited);
+    } finally {
+      await session.close();
+    }
   });
 
   it('records exact structured diff preimages via recordKnownFilePreimage without overwriting earlier tool calls', async () => {
@@ -1757,11 +1794,12 @@ describe('turn change-set sidecar store', () => {
     const safeFile = path.join(workdir, 'safe.ts');
     const envFile = path.join(workdir, '.env');
     const outsideFile = path.join(root, 'outside.txt');
-    const escapeLink = path.join(workdir, 'escape-link.txt');
+    const escapeLink = path.join(workdir, 'linked');
     await fs.writeFile(safeFile, 'new\n', 'utf8');
     await fs.writeFile(envFile, 'SECRET=new\n', 'utf8');
     await fs.writeFile(outsideFile, 'outside-new\n', 'utf8');
-    await fs.symlink(outsideFile, escapeLink);
+    const windows = process.platform === 'win32';
+    await fs.symlink(windows ? root : outsideFile, escapeLink, windows ? 'junction' : 'file');
 
     await beginTurnChangeSet({
       sessionId: 'session-1',
@@ -1797,7 +1835,7 @@ describe('turn change-set sidecar store', () => {
       sessionId: 'session-1',
       provider: 'acp',
       cwd: workdir,
-      targetPath: 'escape-link.txt',
+      targetPath: windows ? 'linked/outside.txt' : 'linked',
       beforeExists: true,
       beforeText: 'escape\n',
     });
