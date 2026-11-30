@@ -46,7 +46,12 @@ import {
 import { createInboundDispatch } from '../dispatch';
 import { readLegacySubscriptionQuota } from '../../subscription-accounts/legacyQuota';
 import { canRetrySharedTaskRecovery, sharedTaskFailureReason } from '../../../shared/sharedTaskRecovery';
+import * as realBroadcastTap from '../broadcast-tap';
 import { hasBroadcastTapListener, tapWindowBroadcast } from '../broadcast-tap';
+import { createBroadcastTap } from '../broadcastTapCore';
+import { MAX_SHARED_TASK_TOPICS } from '../sharedTaskDispatch';
+import { RECOVERY_CHECKPOINT_MARKER } from '../../maker-ipc/recoveryCoordinator';
+import { TASK_TAG_CHANNEL } from '../../localDb/ipc/taskTagService';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../shared/controlledModelCatalog';
 
 const GUEST = providerShareGuestPeer('share-1', 'member-1', 'laptop');
@@ -709,7 +714,7 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
       client,
       peer,
       `open-${peer}`,
-      { protocolVersion: 1, appVersion: '1.0.0', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] },
+      { controllerName: 'Guest Laptop', protocolVersion: 1, appVersion: '1.0.0', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] },
       0,
       true,
     );
@@ -1007,7 +1012,11 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
   it('isolates cached snapshots across owner scope and generation switches', async () => {
     let activeOwner = { ownerScopeKey: 'account:owner-a:1', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 } };
     let boundaryPending = false;
-    let tapListener: ((channel: string, payload: unknown) => void) | null = null;
+    const customTap = createBroadcastTap({
+      activeOwnerScopeKey: () => activeOwner.ownerScopeKey,
+      getActiveDataOwnerPushStamp: () => ({ ...activeOwner.ownerStamp }),
+      isAppSessionBoundaryPending: () => boundaryPending,
+    });
     const listProviders = vi.fn(async () => ({
       dataOwnerId: activeOwner.ownerStamp.dataOwnerId,
       ownerGeneration: activeOwner.ownerStamp.ownerGeneration,
@@ -1022,11 +1031,16 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
     const dispatch = createInboundDispatch({
       app: { getVersion: () => '0.0.0-test' } as never,
       readDeviceLinkSettings: () => ({
-        remoteControlEnabled: true, keepAwake: false, revokedControllers: [], disabledControlDeviceIds: [],
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: false,
+        keepAwake: false,
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        lastKnownDeviceNames: {},
       }),
       noteControllerAccessAllowed: () => {},
       noteControllerAccessDenied: () => {},
-      syncRemoteControlAccessGeneration: () => {},
+      syncRemoteControlAccessGeneration: () => 0,
       dispatchLocalInvoke: async (channel) => {
         if (channel === 'maker:provider:list') return listProviders();
         if (channel === 'maker:get-capabilities') {
@@ -1044,30 +1058,19 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
       assertSharedTaskInvoke: () => {},
       sharedTaskMetadataTopic: () => null,
       sharedTaskAccessFailure: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
-      MAX_SHARED_TASK_TOPICS: 8,
+      MAX_SHARED_TASK_TOPICS,
       refreshSharedTaskPeer: async () => {},
       releaseSharedTaskWatchesOnWorkdirChange: () => {},
       admitSharedTaskFsWatchTopics: async () => ({ topics: [], verified: new Set<string>(), isFresh: () => true }),
-      setBroadcastTapListener: (next) => { tapListener = next as typeof tapListener; },
-      broadcastTap: {
-        getSafeDataOwnerPushStamp: () => activeOwner.ownerStamp,
-        captureDataOwnerBroadcastScope: () => ({ ...activeOwner, ownerStamp: { ...activeOwner.ownerStamp } }),
-        isDataOwnerBroadcastScopeCurrent: (scope) => !boundaryPending
-          && scope.ownerScopeKey === activeOwner.ownerScopeKey
-          && scope.ownerStamp?.dataOwnerId === activeOwner.ownerStamp.dataOwnerId
-          && scope.ownerStamp?.ownerGeneration === activeOwner.ownerStamp.ownerGeneration,
-        tapWindowBroadcast: (channel, payload) => { tapListener?.(channel, payload); },
-        setBroadcastTapListener: (next) => { tapListener = next as typeof tapListener; },
-        hasBroadcastTapListener: () => tapListener !== null,
-        tapRemoteModelCatalogChange: () => {},
-      },
-      RECOVERY_CHECKPOINT_MARKER: '__recovery__',
+      setBroadcastTapListener: customTap.setBroadcastTapListener,
+      broadcastTap: { ...realBroadcastTap, ...customTap },
+      RECOVERY_CHECKPOINT_MARKER,
       sanitizeBotAuthorizationMetaForRemote: (v) => v,
       projectInteractionDismissedForRemote: (v) => v,
       projectInteractionRequestForRemote: (v) => v,
-      remoteWorkingDirRejectionToIpcError: () => new Error('rejected'),
-      executeTaskTags: async () => ({}),
-      TASK_TAG_CHANNEL: 'maker:task-tags',
+      remoteWorkingDirRejectionToIpcError: () => ({ code: 'PERMISSION_DENIED', message: 'rejected' }),
+      executeTaskTags: async () => ({ tags: [], sessions: [] }),
+      TASK_TAG_CHANNEL,
     });
     dispatch.setProviderShareAccess({
       guestAccess: (peer) => (peer === GUEST_A ? ACCESS_A : null),
@@ -1081,7 +1084,7 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
       client,
       GUEST_A,
       'open-owner-test',
-      { protocolVersion: 1, appVersion: '1.0.0', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] },
+      { controllerName: 'Guest Laptop', protocolVersion: 1, appVersion: '1.0.0', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] },
       0,
       true,
     );
