@@ -698,7 +698,10 @@ import { getSessionFsSnapshot, getSessionRowSnapshot } from '../localDb/ipc/sess
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore.js';
 import { getDirDepositVault, getSaveDepositVault, isPathInsideDir } from './dirDeposit.js';
 import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
-import { resolvePluginSessionInstallationKey } from './pluginSessionInstallationKey.js';
+import {
+  clearStalePluginPageActivityOnKeyChange,
+  resolvePluginSessionInstallationKey,
+} from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import { currentPluginUsageService } from '../plugin-usage/current.js';
 import type { PluginUsageEntryKind, PluginUsageHandle, PluginUsageOutcome } from '../../shared/pluginUsage.js';
@@ -8477,6 +8480,7 @@ async function updateLocalGhostPackageLocked(
     await stopGhostNodeRuntimeForUpdate(previousGhost);
     // 用户已明确选择了这份本地真实包：同 id 可以原位替换，市场来源不是永久所有权。
     // 替换前先切断旧市场更新路由；用户状态由安装事务隔离归档，落位失败再恢复。
+    const previousPageSourceKey = getPluginSessionInstallationKey(previousGhost);
     const detachMarketRecord = Boolean(marketRecord?.installed);
     const restoreMarketRecord = (): void => {
       if (!detachMarketRecord || !marketRecord) return;
@@ -8558,6 +8562,15 @@ async function updateLocalGhostPackageLocked(
     if (result.ghost.namespaceState === 'unconfirmed') {
       recheckOwner();
       result = { ghost: await manager.confirmUpdatedInstanceNamespace(result.ghost) };
+    }
+    try {
+      await clearStalePluginPageActivityOnKeyChange(
+        { pluginId: instanceId, sourceKey: previousPageSourceKey },
+        { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
+        pluginPageActivityCleaner,
+      );
+    } catch {
+      log.warn('Could not clear stale activity for updated plugin pages', { id: instanceId });
     }
     spawnIfResident(result.ghost);
     await bindPluginUsage(result.ghost,
@@ -9076,6 +9089,8 @@ async function installOrUpdateMarketGhostPackageLocked(
       return installedGhost;
     }
 
+    const previousPageSourceKey = getPluginSessionInstallationKey(installed);
+    const previousStoragePart = installedGhostStoragePart(installed);
     expected.beforeCommitInLock?.();
     if (expected.sourceChanged) assertGhostRelocationIdle(installedGhostStoragePart(installed));
     releaseBrowserUpdate = await getGhostBrowserExtensionSlot().prepareUpdate(installedGhostStoragePart(installed));
@@ -9169,6 +9184,15 @@ async function installOrUpdateMarketGhostPackageLocked(
         recheckOwner();
         result = { ghost: await manager.confirmUpdatedInstanceNamespace(result.ghost,
           expected.sourceChanged && expected.pendingMarketRecord?.source === 'market' ? expected.pluginId : undefined) };
+      }
+      try {
+        await clearStalePluginPageActivityOnKeyChange(
+          { pluginId: previousStoragePart, sourceKey: previousPageSourceKey },
+          { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
+          pluginPageActivityCleaner,
+        );
+      } catch {
+        log.warn('Could not clear stale activity for updated plugin pages', { id: previousStoragePart });
       }
       spawnIfResident(result.ghost);
       resumedAfterCommit = true;

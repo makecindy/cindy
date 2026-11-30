@@ -12,7 +12,10 @@ import * as schema from '../../localDb/schema';
 import { GhostManager } from '../../cindy-brain/GhostManager';
 import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageFixture';
 import { projectPluginInstallationSource } from '../../cindy-brain/pluginPublishingSource';
-import { resolvePluginSessionInstallationKey } from '../../cindy-brain/pluginSessionInstallationKey';
+import {
+  clearStalePluginPageActivityOnKeyChange,
+  resolvePluginSessionInstallationKey,
+} from '../../cindy-brain/pluginSessionInstallationKey';
 import { readInstalledGhostManifestSnapshot } from '../../installedGhostManifest';
 import { createPluginTaskService } from '../../maker-ipc/pluginTaskService';
 import { clearPluginPageActivity, createPluginTaskStore, openPluginPageSession, updatePluginPageSession } from '../../maker-ipc/pluginTaskStore';
@@ -510,6 +513,127 @@ it('clears stale activity on pre-upgrade custom Git page receipts during disable
     }, unverifiedKey);
     expect(await readPhase('legacy-waiting')).toBe('idle');
     expect(await readPhase('other-config')).toBe('running');
+  } finally {
+    clearCurrentDbClient();
+    await h.db.dispose();
+  }
+});
+
+/*
+ * 测试价值（PR #12731 复审 6113785068：无来源证明自定义 Git 原位更新轮换批准修订后，旧键页面不得残留活动态）
+ * - 生产入口与可观察结果：GhostManager.install / GhostManager.update（原位更新）+ resolvePluginSessionInstallationKey +
+ *   clearStalePluginPageActivityOnKeyChange + createPluginTaskService(createPage / updatePage / clearPageActivity) +
+ *   clearPluginPageActivity + bindPluginSessionPage。
+ * - Bug／规则依据：PR #12731 复审 6113785068（v1、v2 均无 sourceIdBinding 时，原位更新会轮换 approval.revision，
+ *   旧页归属键失效但未被清理，且后续按 v2 键停用/卸载也清不到 v1 修订键的 running/needs-interaction 行）。
+ * - 现有覆盖缺口：既有测试只覆盖停用与卸载后重装，未走真实 GhostManager.update 的 v1 → v2 原位更新。
+ * - 最小失败输入：omitBinding: true 的 v1 建页并置为 running/needs-interaction，经真实 GhostManager.update 原位更新到 v2。
+ * - tier：unit（内存 SQLite inline worker + 临时目录 GhostManager／账本，无外网或子进程）。
+ */
+it('clears stale activity when an unverified custom Git in-place update rotates approval revision while preserving verified same-source updates', async () => {
+  const h = await setupCustomGitPageHarness();
+  try {
+    const readPhase = async (id: string) => {
+      const row = await h.db.queryOne<{ payload: string }>(
+        "SELECT payload FROM plugin_task_requests WHERE id = ? AND operation = 'createPage'", [id],
+      );
+      return JSON.parse(row!.payload).phase as string;
+    };
+
+    // 1. Unverified Git v1 creates pages with active phases.
+    const v1 = await h.installFromRepo({ version: '1.0.0', actualUrl: null, omitBinding: true });
+    expect(v1.ghost.approval.state).toBe('approved');
+    const v1Key = registry.getKey!(v1.ghost)!;
+    const runningPage = await h.service.createPage(v1.instanceId, { requestKey: 'inplace-1', viewId: 'page', title: 'V1 Running' });
+    await h.service.updatePage(v1.instanceId, { taskId: runningPage.taskId, phase: 'running' });
+    const waitingPage = await h.service.createPage(v1.instanceId, { requestKey: 'inplace-2', viewId: 'page', title: 'V1 Waiting' });
+    await h.service.updatePage(v1.instanceId, { taskId: waitingPage.taskId, phase: 'needs-interaction' });
+
+    // Seed an unrelated custom Git config's active page under the same storagePart to verify isolation.
+    const otherConfigKey = JSON.stringify([
+      'market-installation',
+      null,
+      h.pluginId,
+      marketSourceKey({ type: 'git', url: 'https://other.example.test/team/market.git', ref: 'main', sparsePaths: [] }),
+      'other-rev',
+    ]);
+    await h.db.exec("INSERT INTO sessions (id, title, status, source) VALUES ('other-inplace', 'Other', 'active', 'plugin-page')");
+    await h.db.exec(
+      "INSERT INTO plugin_task_requests (id, plugin_id, operation, target_id, request_key, fingerprint, payload, revision, created_at) VALUES ('other-inplace', ?, 'createPage', '', 'req-other-inplace', 'fp-other', ?, 0, 1)",
+      [v1.instanceId, JSON.stringify({ viewId: 'page', name: 'Alpha', sourceKey: otherConfigKey, phase: 'running' })],
+    );
+
+    // 2. Real GhostManager in-place update v1 -> v2 (both unverified): approval.revision rotates.
+    const v2 = await h.installFromRepo({ version: '2.0.0', actualUrl: null, updateExisting: true, omitBinding: true });
+    expect(v2.instanceId).toBe(v1.instanceId);
+    expect(v2.ghost.approval.state).toBe('approved');
+    if (v1.ghost.approval.state !== 'approved' || v2.ghost.approval.state !== 'approved') throw new Error('expected approved');
+    expect(v2.ghost.approval.revision).not.toBe(v1.ghost.approval.revision);
+    const v2Key = registry.getKey!(v2.ghost)!;
+    expect(v2Key).not.toBe(v1Key);
+
+    // 2a. Host post-update cleanup clears superseded v1 active pages to idle immediately on key change.
+    const clearedOnUpdate = await clearStalePluginPageActivityOnKeyChange(
+      { pluginId: v1.instanceId, sourceKey: v1Key },
+      { pluginId: v2.instanceId, sourceKey: v2Key },
+      (pluginId, sourceKey) => h.service.clearPageActivity(pluginId, sourceKey),
+    );
+    expect(clearedOnUpdate).toBe(true);
+    expect(await readPhase(runningPage.taskId)).toBe('idle');
+    expect(await readPhase(waitingPage.taskId)).toBe('idle');
+    expect(await readPhase('other-inplace')).toBe('running');
+
+    // 2b. Crash-safe fallback: even if update cleanup were missed, disable/uninstall with v2's rotated key clears v1 rows.
+    await h.db.exec("UPDATE plugin_task_requests SET payload = json_set(payload, '$.phase', 'running') WHERE id = ?", [runningPage.taskId]);
+    await h.db.exec("UPDATE plugin_task_requests SET payload = json_set(payload, '$.phase', 'needs-interaction') WHERE id = ?", [waitingPage.taskId]);
+    await h.service.clearPageActivity(v2.instanceId, v2Key);
+    expect(await readPhase(runningPage.taskId)).toBe('idle');
+    expect(await readPhase(waitingPage.taskId)).toBe('idle');
+    expect(await readPhase('other-inplace')).toBe('running');
+
+    // Old v1 pages remain inaccessible after in-place revision rotation; v2 can create and update its own page.
+    await expect(h.openPage(runningPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.service.updatePage(v2.instanceId, { taskId: runningPage.taskId, title: 'Hijacked' }))
+      .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    await expect(h.service.createPage(v2.instanceId, { requestKey: 'inplace-1', viewId: 'page', title: 'V1 Running' }))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    const v2Page = await h.service.createPage(v2.instanceId, { requestKey: 'inplace-3', viewId: 'page', title: 'V2 Page' });
+    await h.service.updatePage(v2.instanceId, { taskId: v2Page.taskId, phase: 'running' });
+    expect(await readPhase(v2Page.taskId)).toBe('running');
+
+    // 3. Verified same-source in-place update keeps the exact same key and preserves active pages.
+    const verifiedV1 = await h.installFromRepo({
+      version: '3.0.0',
+      actualUrl: 'https://repo-a.example.test/team/market.git',
+      updateExisting: true,
+    });
+    const verifiedV1Key = registry.getKey!(verifiedV1.ghost)!;
+    // Switching from unverified v2 -> verified v3 also clears v2's superseded active page.
+    expect(await clearStalePluginPageActivityOnKeyChange(
+      { pluginId: v2.instanceId, sourceKey: v2Key },
+      { pluginId: verifiedV1.instanceId, sourceKey: verifiedV1Key },
+      (pluginId, sourceKey) => h.service.clearPageActivity(pluginId, sourceKey),
+    )).toBe(true);
+    expect(await readPhase(v2Page.taskId)).toBe('idle');
+
+    const verifiedPage = await h.service.createPage(verifiedV1.instanceId, { requestKey: 'verified-inplace', viewId: 'page', title: 'Verified Active' });
+    await h.service.updatePage(verifiedV1.instanceId, { taskId: verifiedPage.taskId, phase: 'running' });
+    const verifiedV2 = await h.installFromRepo({
+      version: '3.1.0',
+      actualUrl: 'https://repo-a.example.test/team/market.git',
+      updateExisting: true,
+    });
+    const verifiedV2Key = registry.getKey!(verifiedV2.ghost)!;
+    expect(verifiedV2Key).toBe(verifiedV1Key);
+    expect(await clearStalePluginPageActivityOnKeyChange(
+      { pluginId: verifiedV1.instanceId, sourceKey: verifiedV1Key },
+      { pluginId: verifiedV2.instanceId, sourceKey: verifiedV2Key },
+      (pluginId, sourceKey) => h.service.clearPageActivity(pluginId, sourceKey),
+    )).toBe(false);
+    expect(await readPhase(verifiedPage.taskId)).toBe('running');
+    expect((await h.openPage(verifiedPage.taskId)).projectContext?.({})).toMatchObject({
+      context: { sessionId: verifiedPage.taskId, task: { title: 'Verified Active', status: 'active' } },
+    });
   } finally {
     clearCurrentDbClient();
     await h.db.dispose();

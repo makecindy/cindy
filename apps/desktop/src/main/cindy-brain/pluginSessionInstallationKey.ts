@@ -76,13 +76,17 @@ export function resolvePluginSessionInstallationKey(
   }
 }
 
+export interface CustomGitPageCleanupScope {
+  namespace: string | null;
+  marketPluginId: string;
+  configSourceKey: string;
+}
+
 /**
- * Activity-cleanup keys for disable/uninstall only (never used for page open/update access).
- * For custom Git market keys, also include the pre-upgrade config-only 4-tuple so stale
- * `running`/`needs-interaction` receipts left from before the upgrade are cleared to `idle`.
+ * Extract the custom Git market cleanup scope from a verified 6-tuple or unverified
+ * 5-tuple installation key. Used only for activity cleanup (never page open/update access).
  */
-export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
-  const keys = [sourceKey];
+export function pluginSessionCustomGitCleanupScope(sourceKey: string): CustomGitPageCleanupScope | null {
   try {
     const parsed: unknown = JSON.parse(sourceKey);
     if (
@@ -94,11 +98,42 @@ export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
       typeof parsed[3] === 'string' &&
       parsed[3].length > 0
     ) {
-      const legacy = JSON.stringify(['market', parsed[1], parsed[2], parsed[3]]);
-      if (!keys.includes(legacy)) keys.push(legacy);
+      return { namespace: parsed[1], marketPluginId: parsed[2], configSourceKey: parsed[3] };
     }
   } catch {
-    // Opaque or non-JSON test keys stay single-key.
+    // Opaque or non-JSON test keys have no custom Git scope.
+  }
+  return null;
+}
+
+/**
+ * Activity-cleanup keys for disable/uninstall/update only (never used for page open/update access).
+ * For custom Git market keys, also include the pre-upgrade config-only 4-tuple so stale
+ * `running`/`needs-interaction` receipts left from before the upgrade are cleared to `idle`.
+ */
+export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
+  const keys = [sourceKey];
+  const scope = pluginSessionCustomGitCleanupScope(sourceKey);
+  if (scope) {
+    const legacy = JSON.stringify(['market', scope.namespace, scope.marketPluginId, scope.configSourceKey]);
+    if (!keys.includes(legacy)) keys.push(legacy);
   }
   return keys;
+}
+
+/**
+ * After an in-place plugin update commits, clear activity on the previous ownership key
+ * whenever the binding identity changed (e.g. an unverified custom Git install rotated
+ * approval.revision, or switched between unverified 5-tuple and verified 6-tuple).
+ * Verified same-source updates keep the exact same key and preserve active pages.
+ */
+export async function clearStalePluginPageActivityOnKeyChange(
+  previous: { pluginId: string; sourceKey: string | undefined },
+  next: { pluginId: string; sourceKey: string | undefined },
+  cleaner: ((pluginId: string, sourceKey: string) => Promise<void>) | null | undefined,
+): Promise<boolean> {
+  if (!previous.sourceKey || !cleaner) return false;
+  if (previous.pluginId === next.pluginId && previous.sourceKey === next.sourceKey) return false;
+  await cleaner(previous.pluginId, previous.sourceKey);
+  return true;
 }
