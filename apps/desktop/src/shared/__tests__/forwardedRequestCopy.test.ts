@@ -102,6 +102,7 @@ describe('forwarded-request copy injection', () => {
   });
 
   it('refuses to format before the host installs the table', async () => {
+    // reset-modules: a fresh module instance is the only way to observe the unconfigured state.
     vi.resetModules();
     const fresh = await import('../forwardedRequest');
     expect(() => fresh.formatForwardedRequest({ userText: 'x' }, 'y')).toThrow(/copy table/);

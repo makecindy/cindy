@@ -863,7 +863,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Panggilan Suara"
   },
   "companionImport": {
     "title": "Impor Rekan",
@@ -976,7 +977,7 @@
     "moveTitle": "Jalankan {{name}} di “{{device}}”?",
     "moveDescription": "Mulai sekarang {{name}} berjalan di “{{device}}”, dan riwayat obrolan ikut terbawa. Direktori kerja, koneksi, dan berkas lokal tetap di komputer asalnya.",
     "olderTarget": "Cindy versi lama",
-    "olderTargetNote": "Di “{{device}}” ada Cindy versi lama, jadi {{name}} berjalan dengan cara lama di sana: riwayat obrolan tetap tersinkron, tetapi aturan proyek dan otomasi tidak berlaku di sana.",
+    "olderTargetNote": "Riwayat obrolan tetap tersinkron. Aturan proyek dan otomasi berlaku setelah kamu memperbarui Cindy di “{{device}}”.",
     "moveAction": "Pindah ke “{{device}}”",
     "moving": "Memindahkan {{name}} ke “{{device}}”…",
     "busyTitle": "{{name}} masih membalas",
@@ -989,7 +990,13 @@
     "homeUnreachable": "“{{device}}” tidak bisa dihubungi sekarang. Komputer itu harus online dan mengaktifkan “Izinkan perangkat dengan akun sama mengendalikan komputer ini”",
     "sendUnreachable": "Pesan belum sampai ke komputer utama “{{device}}”; mungkin sudah offline. Bisa lanjut di komputer lain.",
     "skillTargetOutdated": "Skill di {{name}} punya isi lebih dari 64 KB, yang tidak bisa diterima Cindy versi lama di “{{device}}”. Perbarui Cindy di komputer itu sebelum memindahkan buddy-mu. Buddy-mu tetap di komputer asal",
-    "skillTargetOutdated_skill": "Cindy versi lama di “{{device}}” tidak bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer tujuan lalu coba lagi."
+    "skillTargetOutdated_skill": "Cindy versi lama di “{{device}}” tidak bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer tujuan lalu coba lagi.",
+    "desktopSkillTargetOutdated": "“{{device}}” belum bisa menerima Skill yang isinya lebih dari 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer itu atau pilih komputer lain.",
+    "desktopSkillTargetOutdated_skill": "“{{device}}” belum bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer itu atau pilih komputer lain.",
+    "projectMoveRefused": "“{{device}}” belum bisa menerima {{name}}. Pilih komputer lain.",
+    "projectUnavailable": "Dukungan proyek terbatas",
+    "projectUnavailableNote": "Riwayat obrolan tetap tersinkron. Aturan proyek dan otomasi tidak berlaku di “{{device}}”.",
+    "targetOutdated": "“{{device}}” belum bisa menerima {{name}}. Perbarui Cindy di komputer itu atau pilih komputer lain."
   },
   "sessionImport": {
     "entry": "Impor dari alat lain",

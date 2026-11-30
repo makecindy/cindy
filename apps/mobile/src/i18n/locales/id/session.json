@@ -405,7 +405,8 @@
       "preparing": "Menyiapkan…",
       "failed": "Pergantian gagal",
       "usingPrevious": "Pesan ini memakai {{actual}}; {{target}} belum siap."
-    }
+    },
+    "deleteUnconfirmed": "Penghapusan belum dikonfirmasi. Segarkan daftar tugas nanti untuk memeriksa."
   },
   "shareImage": {
     "title": "Bagikan obrolan",
@@ -893,7 +894,11 @@
       "ORCA_CREATE_UNCONFIRMED": "Pembuatan Worker kehabisan waktu dan belum bisa dipastikan. Periksa daftar Worker dulu, dan coba lagi hanya jika tidak ada Worker baru.",
       "ORCA_ACTION_UNCONFIRMED": "Permintaan kehabisan waktu, jadi hasilnya belum bisa dipastikan. Daftar sudah disegarkan; ikuti status yang tampil sekarang.",
       "PLUGIN_ENGINE_CANNOT_LEAD": "Versi komputer ini belum mendukung memulai kolaborasi pada tugas mesin plugin."
-    }
+    },
+    "permissionFollowingDefault": "Mengikuti default ({{mode}})",
+    "permissionRestoreDefault": "Kembalikan ke default ({{mode}})",
+    "permissionRestoreFailed": "Izin default Worker tidak dapat dikembalikan. Buka lagi formulir Worker lalu coba lagi",
+    "permissionRestoreWindowUnavailable": "Izin default Worker tidak dapat dikembalikan. Buka jendela utama Cindy di komputer tugas tersebut lalu coba lagi"
   },
   "resetAutoUse": {
     "label": "Pakai otomatis",

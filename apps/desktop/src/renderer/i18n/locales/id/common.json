@@ -13370,13 +13370,13 @@
       "projectUnavailableNote": "Riwayat obrolan tetap tersinkron. Aturan proyek dan otomasi tidak berlaku di “{{device}}”.",
       "desktopSkillTargetOutdated": "“{{device}}” belum bisa menerima Skill berisi lebih dari 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer itu atau ",
       "desktopSkillTargetOutdated_skill": "“{{device}}” belum bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal",
-      "projectDesktopNotificationUnavailable": "Otomatisasi proyek berjalan seperti biasa. Cloud tidak dapat mengirim notifikasi desktop. Pengaturan notifikasimu berlaku lagi saat kamu kembali ke desktop.",
+      "projectDesktopNotificationUnavailable": "Otomasi proyek berjalan seperti biasa. Cloud tidak dapat mengirim notifikasi desktop. Pengaturan notifikasimu berlaku lagi saat kamu kembali ke desktop.",
       "projectSchedules": {
         "configuration": "Pengaturan jadwal tidak dapat dibaca atau memakai fitur yang tidak tersedia di perangkat ini.",
         "empty": "Belum ada jadwal proyek yang tersedia di perangkat ini.",
         "more": "Hanya menampilkan 20 jadwal pertama.",
         "skipped": "Jadwal yang tidak tersedia di perangkat ini ({{count}})",
-        "title": "Otomatisasi proyek"
+        "title": "Otomasi proyek"
       }
     },
     "market": {

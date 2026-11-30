@@ -35,7 +35,8 @@
     "close": "Tutup",
     "submitShort": "Buat",
     "submit": "Buat obrolan grup",
-    "failed": "Obrolan grup gagal dibuat. Coba lagi nanti."
+    "failed": "Obrolan grup gagal dibuat. Coba lagi nanti.",
+    "cloudBuddyReplyLimit": "Rekan yang berjalan di komputer cloud bisa bergabung, tetapi belum bisa membalas di obrolan grup."
   },
   "memberStatus": {
     "paused": "Dijeda",
@@ -374,7 +375,8 @@
     "attachmentPreviewOpenOutside": "Buka di browser",
     "attachmentPreviewClose": "Tutup pratinjau lampiran",
     "previewUnavailable": "Pratinjau tidak tersedia",
-    "endpointUnavailable": "Konfigurasi layanan obrolan grup tidak tersedia. Coba lagi."
+    "endpointUnavailable": "Konfigurasi layanan obrolan grup tidak tersedia. Coba lagi.",
+    "cloudReadOnly": "Komputer ini belum bisa membalas di obrolan grup. Kamu tetap bisa melihat dan mengelola grup ini."
   },
   "lifecycle": {
     "dissolve": "Bubarkan grup",
@@ -468,7 +470,9 @@
       "file": "Berkas",
       "share": "Balasan bersama",
       "card": "Kartu"
-    }
+    },
+    "repliedToTopic": "Membalas topik",
+    "selectText": "Pilih teks"
   },
   "mask": {
     "toolAccess": "Izin tool",
@@ -709,5 +713,18 @@
     "add": "Tambah reaksi",
     "count": "{{emoji}} · {{count}} reaksi",
     "failed": "Reaksi tidak dapat diperbarui. Coba lagi."
+  },
+  "reactions": {
+    "addMine": "Beri reaksi {{emoji}}",
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "detailsTitle": "Reaksi",
+    "formerMember": "Mantan anggota",
+    "loadReactorsFailed": "Tidak dapat memuat siapa yang bereaksi",
+    "moreLabel": "{{count}} reaksi lainnya",
+    "morePicker": "Reaksi lainnya",
+    "pickerTitle": "Tambah reaksi",
+    "removeMine": "Hapus reaksi {{emoji}}",
+    "unknownMember": "Anggota",
+    "you": "Kamu"
   }
 }

@@ -398,7 +398,7 @@ describe('shared native cloud settings', () => {
         );
     });
     expect((await menu()).slice(6)).toEqual(
-      ['es', 'fr', 'de', 'pt-PT', 'pt-BR', 'classical'].map(
+      ['es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'classical'].map(
         (l) => `settings.language.options.${l}`,
       ),
     );

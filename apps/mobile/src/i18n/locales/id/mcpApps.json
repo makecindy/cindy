@@ -23,5 +23,13 @@
   "customMcp": "MCP kustom",
   "sourceLabel": "Sumber",
   "signatureLabel": "Tanda tangan",
-  "fullscreen": "Layar penuh"
+  "fullscreen": "Layar penuh",
+  "sessionDisabled": "Plugin untuk tugas ini dinonaktifkan.",
+  "sessionOffline": "Komputer yang menyediakan halaman ini sedang offline.",
+  "sessionPluginDetails": "Kelola Plugin",
+  "sessionSource": "Sumber tugas",
+  "sessionSource_all": "Semua tugas",
+  "sessionSource_ordinary": "Tugas biasa",
+  "sessionSource_plugins": "Tugas Plugin",
+  "sessionUninstalled": "Plugin untuk tugas ini sudah dicopot."
 }

@@ -382,5 +382,10 @@
     "archived": "Diarsipkan “{{title}}”",
     "undo": "Batalkan"
   },
-  "automationCheck": "Biarkan {{name}} memeriksa sebelum memakai model"
+  "automationCheck": "Biarkan {{name}} memeriksa sebelum memakai model",
+  "automationBoundModelSelectionUnsupported": "Perangkat ini belum bisa menimpa model, penyedia, atau pengaturan penalaran tugas terjadwal yang tertaut ke tugas yang ada.",
+  "automationDesktopNotificationUnsupported": "Perangkat ini belum mendukung notifikasi desktop.",
+  "automationRemoteAgentLocationUnsupported": "Perangkat ini belum bisa menjalankan Agent tugas terjadwal di perangkat lain.",
+  "reinstallCleanupPending": "Pencopotan sebelumnya belum selesai. Coba pasang Plugin lagi nanti.",
+  "reinstallStartupCleanupPending": "Pencopotan sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dimulai. Kamu bisa memasang ulang Plugin setelah pembersihan selesai."
 }
