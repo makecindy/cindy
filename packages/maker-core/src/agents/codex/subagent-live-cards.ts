@@ -134,6 +134,8 @@ export interface SubagentLiveCardTracker {
    * Never emits raw internal thread UUIDs as target names.
    */
   resolveCollabTargets(receiverThreadIds?: readonly string[]): ResolvedCollabTargets;
+  /** Resolve the best-known model for a child/descendant thread (and whether it was observed at runtime). */
+  getThreadModel(threadId: string): { model: string; confirmed: boolean } | undefined;
   /** 会话收口时清空(与 descendant MCP context 注销同点调用)。 */
   clear(): void;
   /** 诊断/测试用:当前跟踪的子代理卡数。 */
@@ -1418,6 +1420,29 @@ export function createSubagentLiveCardTracker(opts: {
         targetCount: runningCount,
         namesByThreadId,
       };
+    },
+
+    getThreadModel(threadId: string): { model: string; confirmed: boolean } | undefined {
+      const taskId = taskIdByThread.get(threadId);
+      const thread = taskId !== undefined ? cards.get(taskId)?.threads.get(threadId) : undefined;
+      if (thread?.model) {
+        return {
+          model: thread.model,
+          confirmed:
+            thread.modelSource === 'runtime' ||
+            (lockSubagentModel && thread.modelSource === 'configured'),
+        };
+      }
+      const pendingModel = pendingThreadModels.get(threadId);
+      if (pendingModel?.model) {
+        return {
+          model: pendingModel.model,
+          confirmed:
+            pendingModel.source === 'runtime' ||
+            (lockSubagentModel && pendingModel.source === 'configured'),
+        };
+      }
+      return undefined;
     },
 
     clear(): void {

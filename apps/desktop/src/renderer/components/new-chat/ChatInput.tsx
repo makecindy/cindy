@@ -702,6 +702,8 @@ interface ChatInputProps {
   disabled?: boolean;
   /** Block submissions while a draft-local picker is open, without locking typing. */
   sendBlocked?: boolean;
+  draftModelStatus?: string | null;
+  draftModelUnavailable?: boolean;
   /** Keep the unavailable saved model visible and open the model picker for recovery. */
   preserveDraftModel?: boolean;
   /** Freeze model/provider/effort/permission controls for audit-only tasks. */
@@ -1264,6 +1266,8 @@ export function ChatInput({
   onWorkingDirChange,
   disabled: disabledProp,
   sendBlocked = false,
+  draftModelStatus,
+  draftModelUnavailable,
   preserveDraftModel = false,
   settingsLocked: settingsLockedProp = false,
   isStreaming = false,
@@ -10274,6 +10278,7 @@ export function ChatInput({
                   )}
                 >
                   {!sessionModelLoading && <ModelSelector
+                    purpose="chat"
                     draftModelPending={draftModelPending}
                     openRequest={modelPickerRequest}
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
@@ -10476,6 +10481,7 @@ export function ChatInput({
                     // 无意图才回到会话 runtime 的 selectedProviderId。
                     currentProviderId={activeProviderId}
                     sourceDisconnected={selectedSourceDisconnected}
+                    draftModelWarning={draftModelUnavailable ? draftModelStatus : null}
                     // Only the untouched saved selection follows the host's silent switch; a new
                     // pick goes through the ordinary source checks.
                     silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
@@ -10484,7 +10490,7 @@ export function ChatInput({
                     {...(taskSourceProvider ? { taskSourceProvider } : {})}
                     // 断开来源回落到默认来源后,面板会高亮同模型的回落行;点击该行必须重新
                     // 发出来源选择,把显示中的默认来源钉回会话的显式来源。
-                    reselectEmitsChange={selectedSourceDisconnected}
+                    reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable}
                     // 已建会话按实际路由口径解析当前来源(含停用拷贝,跟真实扣费路由);
                     // 草稿是新路由选择,保持准入口径(PR #744 review 第十轮)。
                     actualRoute={!!sessionId}
@@ -10624,7 +10630,7 @@ export function ChatInput({
                                     ? t('newChat.sourceDisconnected.sendBlocked')
                                     // Keep Tip mounted while the action is disabled: removing it
                                     // remounts the button, losing focus and motion.
-                                    : t('newChat.sendButton.send')
+                                    : draftModelStatus ?? t('newChat.sendButton.send')
                         }
                         side="top"
                         forceOpen={voiceReleaseToSendActive}
@@ -10658,7 +10664,7 @@ export function ChatInput({
                                 ? t('newChat.pendingQueue.editSaveAria')
                                 : showStopButton
                                   ? t(`newChat.sendButton.${runningDeliveryMode}`)
-                                  : t('newChat.sendButton.send')
+                                  : [t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
                             }
                             alternateGlyph={
                               deliveryChoiceAvailable && alternateSendPreview ? alternateDeliveryMode : null

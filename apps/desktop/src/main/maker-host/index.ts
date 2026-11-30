@@ -271,6 +271,7 @@ import {
   getRipgrepBinaryPath,
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
+import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
 import { disposeLocalAgentHost, installLocalAgentHost } from '../local-agent/service.js';
@@ -688,6 +689,17 @@ let _codexCredentialChangeGuard: CodexLocalCredentialChangeGuard | null = null;
 let _beforeLocalCodexSessionStartHook: (() => Promise<void>) | null = null;
 export function setBeforeLocalCodexSessionStartHook(hook: (() => Promise<void>) | null): void {
   _beforeLocalCodexSessionStartHook = hook;
+}
+
+/**
+ * 远程执行器（`cindy_exec`）后台命令完成自动唤醒通道。
+ * 依赖方向：maker-ipc → maker-host，由 maker-ipc 注册阶段注入，跨 resetMaker 保留。
+ */
+let _remoteExecBackgroundContinuation: RemoteExecBackgroundContinuation | null = null;
+export function setRemoteExecBackgroundContinuation(
+  continuation: RemoteExecBackgroundContinuation | null,
+): void {
+  _remoteExecBackgroundContinuation = continuation;
 }
 
 /** IPC owns the existing idle retry and input queue wake lifecycle. */
@@ -2614,6 +2626,7 @@ export function getMaker(): Maker {
         attachmentStorageRoots: sessionId => attachmentStorageRoots(sessionId),
         ensureWorktreeReady: (sessionId, signal) =>
           WorktreeManager.ensureBackgroundCheckoutReady(sessionId, signal),
+        backgroundContinuation: () => _remoteExecBackgroundContinuation,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),

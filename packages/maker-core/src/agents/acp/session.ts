@@ -96,6 +96,7 @@ import {
   acpCindyErrorSignals,
   asNonEmptyString,
   readAcpCindyError,
+  readAcpCindyRequestUsage,
   type AcpCindyError,
   asRecord,
   normalizeAvailableCommandNames,
@@ -104,6 +105,7 @@ import {
   normalizePermissionOptions,
   normalizeStopReason,
   normalizeToolCallFields,
+  normalizeTurnThoughtTokens,
   normalizeTurnUsage,
   type AcpAuthMethod,
   type AcpConfigOption,
@@ -118,6 +120,7 @@ import {
   type AcpToolCallFields,
   type AcpTurnUsage,
 } from './protocol.js';
+import { AcpGenerationTiming } from './generation-timing.js';
 import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
 
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
@@ -609,6 +612,8 @@ interface QueuedPrompt {
 interface ActiveTurn {
   usageReceipts: AcpPromptUsageReceipt[];
   usage?: AcpTurnUsage;
+  thoughtTokens?: number;
+  allPromptsReportedThought: boolean;
   verification?: AbortController;
   token: number;
   permissionTurnId: string | null;
@@ -872,6 +877,7 @@ export class AcpSession {
   private elicitationSeq = 0;
   private usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   private lastTurnUsage: AcpTurnUsage | null = null;
+  private readonly generationTiming: AcpGenerationTiming;
   private title: string | undefined;
   private closing: Promise<void> | null = null;
   private ended = false;
@@ -935,6 +941,9 @@ export class AcpSession {
     this.recoverVerification = init.options.recoverVerification;
     this.onEnded = init.options.onEnded;
     this.now = init.options.now ?? Date.now;
+    this.generationTiming = new AcpGenerationTiming(this.model, this.now, () => {
+      if (this.turn) this.emitRunningStatus();
+    });
     this.openedAt = this.now();
     this.openToolQuietCapMs = init.options.openToolQuietCapMs ?? ACP_OPEN_TOOL_QUIET_CAP_MS;
     this.compactTimeoutMs = init.options.compactTimeoutMs ?? ACP_COMPACT_TIMEOUT_MS;
@@ -1241,7 +1250,10 @@ export class AcpSession {
       result = await this.connection.request(ACP_STEERING_METHOD, params, {
         onResult: (reply) => {
           // Finish the old segment before the decoder handles any following update.
-          if (reply.outcome === 'injected' && this.turn === turn) this.emit(this.translator.flushPending());
+          if (reply.outcome === 'injected' && this.turn === turn) {
+            this.generationTiming.noteSteerInjected(this.now());
+            this.emit(this.translator.flushPending());
+          }
         },
       });
     } catch (error) {
@@ -1566,6 +1578,7 @@ export class AcpSession {
       const turn: ActiveTurn = {
         token: ++this.turnSeq,
         usageReceipts: [],
+        allPromptsReportedThought: true,
         permissionTurnId: null,
         contextSelection: this.reportedSelection,
         settled: false,
@@ -1588,19 +1601,44 @@ export class AcpSession {
       this.turn = turn;
       this.backgroundPermission = null;
       this.resetTurnChangeCaptureState();
+      const usageModel = this.model;
+      const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
+      const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
       this.pushCompactionEvent(this.compactionStatus(true));
       this.connection.request('session/prompt', {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
       }, { timeoutMs: null }).then(
-        (result) => this.finishTurn(turn.token, { stopReason: normalizeStopReason(result) }),
+        (result) => {
+          if (this.turn !== turn) return;
+          const usage = normalizeTurnUsage(result);
+          if (usage) {
+            turn.usageReceipts.push({ usage, usageModel, ...(usagePrice && { usagePrice }) });
+            turn.usage = usage;
+          }
+          this.finishTurn(turn.token, { stopReason: normalizeStopReason(result) });
+        },
         (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
       );
     });
   }
 
-  private settleCompaction(compaction: AcpCompaction, outcome: AcpTurnOutcome): void {
+  private settleCompaction(
+    compaction: AcpCompaction,
+    outcome: AcpTurnOutcome,
+    receipt?: AcpPromptUsageReceipt & { usageParts?: AcpPromptUsageReceipt[] },
+  ): void {
     clearTimeout(compaction.timer);
+    if (receipt) {
+      this.pushCompactionEvent({
+        type: 'account_usage',
+        turnScope: 'background',
+        data: {
+          type: 'acp/compact_usage',
+          ...receipt,
+        },
+      });
+    }
     if ('error' in outcome || outcome.stopReason !== 'end_turn') {
       this.pushCompactionEvent(this.compactionStatus(false));
       compaction.reject(new Error(compaction.timedOut
@@ -1756,16 +1794,20 @@ export class AcpSession {
           return;
         }
         this.emit(this.translator.handleUpdate(update));
-        if (
-          this.turn
-          && this.turnChangeCapture
-          && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
-        ) {
-          const toolCallId = asNonEmptyString(update.toolCallId);
-          const merged = toolCallId ? this.translator.getToolCall(toolCallId) : undefined;
-          if (merged) this.captureFromToolCallUpdate(merged);
+        if (this.turn) {
+          if (this.observeTurnSpeedUpdate(update)) {
+            this.emitRunningStatus();
+          }
+          if (
+            this.turnChangeCapture
+            && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+          ) {
+            const toolCallId = asNonEmptyString(update.toolCallId);
+            const merged = toolCallId ? this.translator.getToolCall(toolCallId) : undefined;
+            if (merged) this.captureFromToolCallUpdate(merged);
+          }
+          return;
         }
-        if (this.turn) return;
         // Progress on a running call may change nothing on screen, yet it proves the agent
         // is still working: it keeps the runtime busy and restarts the open-call quiet bound.
         this.lastBackgroundAt = this.now();
@@ -1852,6 +1894,7 @@ export class AcpSession {
     const turn: ActiveTurn = {
       token: ++this.turnSeq,
       usageReceipts: [],
+      allPromptsReportedThought: true,
       permissionTurnId: this.initializeResult.permissionGate ? randomUUID() : null,
       contextSelection: this.reportedSelection,
       settled: false,
@@ -1927,7 +1970,9 @@ export class AcpSession {
     this.resetTurnChangeCaptureState();
     this.backgroundPermission = null;
     this.usage = { ...this.usage, tokenUsage: 0 };
-    this.emit([{ type: 'status', data: { status: 'running', ...this.usage, isRunning: true } }]);
+    this.generationTiming.setModel(this.model);
+    this.generationTiming.beginTurn(this.now());
+    this.emitRunningStatus();
     const nextAuthority = this.autoReviewContextForPolicy(next.gate?.policy);
     this.setAutoReviewIntent(
       appendAutoReviewUserIntent(
@@ -1967,6 +2012,7 @@ export class AcpSession {
         if (this.turn !== turn) return;
         // Each native prompt reports its own tokens, including one interrupted by verification.
         const usage = normalizeTurnUsage(result);
+        const thoughtTokens = normalizeTurnThoughtTokens(result);
         if (usage) {
           this.lastTurnUsage = usage;
           const prior = turn.usage;
@@ -1977,10 +2023,26 @@ export class AcpSession {
             cacheReadTokens: prior.cacheReadTokens + usage.cacheReadTokens,
             cacheCreationTokens: prior.cacheCreationTokens + usage.cacheCreationTokens,
           } : usage;
+          if (thoughtTokens !== undefined) {
+            if (prior === undefined) {
+              turn.thoughtTokens = thoughtTokens;
+              turn.allPromptsReportedThought = true;
+            } else if (turn.allPromptsReportedThought) {
+              turn.thoughtTokens = (turn.thoughtTokens ?? 0) + thoughtTokens;
+            }
+          } else {
+            turn.allPromptsReportedThought = false;
+            turn.thoughtTokens = undefined;
+          }
         }
         const stopReason = normalizeStopReason(result);
         if (!turn.cancelTimer && this.recoverVerification && stopReason === 'end_turn' && this.translator.verificationWarning()) {
           if (allowRecovery) {
+            this.generationTiming.observeIntermediatePromptUsage(
+              turn.usage,
+              turn.allPromptsReportedThought ? turn.thoughtTokens : undefined,
+              this.now(),
+            );
             void this.recoverPrompt(turn, params, this.recoverVerification);
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
@@ -1996,9 +2058,17 @@ export class AcpSession {
   private async recoverPrompt(turn: ActiveTurn, params: AcpRecord, recover: AcpVerificationRecovery): Promise<void> {
     const controller = new AbortController();
     turn.verification = controller;
-    const probe = () => this.connection.request('_cindy/checkAccountVerification', { sessionId: this.id },
-      { timeoutMs: 15000, signal: controller.signal });
-    const outcome = await recover(probe, controller.signal).catch(() => 'unavailable');
+    if (this.generationTiming.pauseInteraction('acp-verification', this.now())) {
+      this.emitRunningStatus();
+    }
+    let outcome: Awaited<ReturnType<AcpVerificationRecovery>> = 'unavailable';
+    try {
+      const probe = () => this.connection.request('_cindy/checkAccountVerification', { sessionId: this.id },
+        { timeoutMs: 15000, signal: controller.signal });
+      outcome = await recover(probe, controller.signal).catch(() => 'unavailable');
+    } finally {
+      this.generationTiming.resumeInteraction('acp-verification', this.now());
+    }
     if (this.turn !== turn || this.closing || controller.signal.aborted) return;
     delete turn.verification;
     if (outcome === 'ready') {
@@ -2037,10 +2107,24 @@ export class AcpSession {
       });
     }
     this.resetTurnChangeCaptureState();
+    const finishNow = this.now();
+    const { timing, publishFinalStatus } = this.generationTiming.finishTurn(
+      turn.usage,
+      turn.allPromptsReportedThought ? turn.thoughtTokens : undefined,
+      finishNow,
+    );
     this.turn = null;
+    const [first] = turn.usageReceipts;
+    const receipt = first && turn.usage ? {
+      usage: turn.usage,
+      usageModel: first.usageModel,
+      ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
+        ? first.usagePrice && { usagePrice: first.usagePrice }
+        : { usageParts: turn.usageReceipts }),
+    } : undefined;
     if (turn.compaction) {
       this.backgroundPermission = null;
-      this.settleCompaction(turn.compaction, outcome);
+      this.settleCompaction(turn.compaction, outcome, receipt);
       this.pump();
       if (!this.turn) this.armOpenToolCap();
       return;
@@ -2049,15 +2133,15 @@ export class AcpSession {
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
     // Turn-closing events belong to the turn that just ended, so they are not tagged background.
-    const [first] = turn.usageReceipts;
-    const receipt = first && turn.usage && {
-      usage: turn.usage,
-      usageModel: first.usageModel,
-      ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
-        ? first.usagePrice && { usagePrice: first.usagePrice }
-        : { usageParts: turn.usageReceipts }),
-    };
-    for (const event of this.translator.finish(outcome, receipt)) {
+    if (publishFinalStatus) {
+      const finalStatus: AgentEvent = {
+        type: 'status',
+        data: { status: 'running', ...this.generationTiming.statusData(this.usage, finishNow), isRunning: true },
+      };
+      this.autoReviewAgentText.observe(finalStatus);
+      this.queue.push(finalStatus);
+    }
+    for (const event of this.translator.finish(outcome, receipt, timing)) {
       this.autoReviewAgentText.observe(event);
       this.queue.push(event);
     }
@@ -2122,6 +2206,36 @@ export class AcpSession {
     this.armOpenToolCap();
   }
 
+  private emitRunningStatus(now = this.now()): void {
+    this.emit([{
+      type: 'status',
+      data: { status: 'running', ...this.generationTiming.statusData(this.usage, now), isRunning: true },
+    }]);
+  }
+
+  private observeTurnSpeedUpdate(update: AcpRecord): boolean {
+    switch (update.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const block = asRecord(update.content);
+        if (block.type !== 'text' || typeof block.text !== 'string' || block.text.length === 0) return false;
+        return this.generationTiming.observeChunk('visible', block.text, this.now());
+      }
+      case 'agent_thought_chunk': {
+        const block = asRecord(update.content);
+        if (block.type !== 'text' || typeof block.text !== 'string' || block.text.length === 0) return false;
+        return this.generationTiming.observeChunk('thinking', block.text, this.now());
+      }
+      case 'tool_call':
+      case 'tool_call_update': {
+        const fields = normalizeToolCallFields(update);
+        if (!fields) return false;
+        return this.generationTiming.observeToolCall(fields.toolCallId, fields.status, this.now());
+      }
+      default:
+        return false;
+    }
+  }
+
   private publishContextWatermark(): void {
     if (this.reviewMode || !this.onContextWatermarkChange) return;
     try {
@@ -2183,9 +2297,15 @@ export class AcpSession {
   }
 
   private applyUsage(update: AcpRecord): void {
+    const now = this.now();
+    const requestUsage = this.turn ? readAcpCindyRequestUsage(update) : null;
+    const speedRefresh = requestUsage ? this.generationTiming.observeRequestUsage(requestUsage, now) : false;
     const used = typeof update.used === 'number' && update.used >= 0 ? update.used : null;
     const size = typeof update.size === 'number' && update.size >= 0 ? update.size : null;
-    if (used === null || size === null) return;
+    if (used === null || size === null) {
+      if (speedRefresh && this.turn) this.emitRunningStatus(now);
+      return;
+    }
     const window = Number.isSafeInteger(size) && size > 0 ? size : undefined;
     const selectionStable = this.contextSelectionPending === 0
       && (!this.turn || this.turn.contextSelection === this.reportedSelection);
@@ -2252,7 +2372,7 @@ export class AcpSession {
       contextWindow: size,
       ...(cost.currency === 'USD' && typeof cost.amount === 'number' ? { costUsd: cost.amount } : {}),
     };
-    if (this.turn && !compaction) this.emit([{ type: 'status', data: { status: 'running', ...this.usage, isRunning: true } }]);
+    if (this.turn && !this.turn.compaction) this.emitRunningStatus(now);
   }
 
   private applyPermissionMode(mode: PermissionMode): void {
@@ -2444,6 +2564,9 @@ export class AcpSession {
     if ((gate?.policy || this.reviewMode) && !fields) return selected(reject);
     const { events, toolCall } = this.translator.noteToolCall(fields ?? { toolCallId: `acp-permission-${this.permissionSeq + 1}` });
     this.emit(events);
+    if (this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
+      this.emitRunningStatus();
+    }
     const rejectDecision = (): AcpPermissionOutcome => {
       this.notePermissionRejected(toolCall.toolCallId);
       return selected(reject);
@@ -2625,6 +2748,10 @@ export class AcpSession {
       },
     };
     const request = annotatePermissionRequestForAutoReview(baseRequest, autoReviewDecision);
+    const pauseId = request.requestId;
+    if (this.turn && this.generationTiming.pauseInteraction(pauseId, this.now())) {
+      this.emitRunningStatus();
+    }
     try {
       // Stop must answer the agent at once, even while a confirmation card is still open.
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
@@ -2643,6 +2770,7 @@ export class AcpSession {
       this.logger?.warn('acp: permission resolver failed; rejecting', { error: String(error) });
       return rejectDecision();
     } finally {
+      this.generationTiming.resumeInteraction(pauseId, this.now());
       signal.removeEventListener('abort', forwardAbort);
       this.interactionControllers.delete(controller);
     }
@@ -2669,6 +2797,10 @@ export class AcpSession {
       ...(toolCallId ? { toolUseId: toolCallId } : {}),
       questions: form.questions,
     };
+    const pauseId = request.requestId;
+    if (this.turn && this.generationTiming.pauseInteraction(pauseId, this.now())) {
+      this.emitRunningStatus();
+    }
     try {
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
       if (decision === ABORTED || controller.signal.aborted) return { action: 'cancel' };
@@ -2694,6 +2826,7 @@ export class AcpSession {
       this.logger?.warn('acp: elicitation resolver failed; cancelling', { error: String(error) });
       return { action: 'cancel' };
     } finally {
+      this.generationTiming.resumeInteraction(pauseId, this.now());
       signal.removeEventListener('abort', forwardAbort);
       this.interactionControllers.delete(controller);
     }
@@ -2959,6 +3092,7 @@ export class AcpSession {
             }
             // Agents that omit the response state still applied the change.
             this.configOptions = this.configOptions.map((option) => option.id === configId ? { ...option, currentValue: value } : option);
+            this.generationTiming.setModel(this.model);
             this.refreshCapabilities();
           },
         },
@@ -2975,6 +3109,9 @@ export class AcpSession {
     this.rememberNonPlanMode();
     if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
       this.autoReviewDecisionCache.clear();
+    }
+    if (this.model !== prevModel) {
+      this.generationTiming.setModel(this.model);
     }
     this.refreshCapabilities();
   }
@@ -3122,6 +3259,7 @@ export class AcpSession {
   private endEvents(): void {
     if (this.ended) return;
     this.ended = true;
+    this.generationTiming.dispose();
     this.autoReviewDecisionCache.clear();
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;

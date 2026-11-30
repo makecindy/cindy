@@ -343,7 +343,11 @@ function runCodexAccountRpc(
   const binary = getReadyBinaryPath('codex');
   if (!binary) return Promise.reject(new Error('Codex CLI unavailable'));
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, ['app-server'], {
+    const args = ['app-server'];
+    // Quota reads need no plugin catalogs, including when paired with an identity check.
+    if (requests.some(request => request.method === 'account/rateLimits/read'))
+      args.push('--disable', 'plugins', '--disable', 'remote_plugin');
+    const child = spawn(binary, args, {
       cwd: homedir(),
       env: codexProfileEnv(directory),
       stdio: ['pipe', 'pipe', 'ignore'],

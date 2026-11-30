@@ -26,8 +26,10 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { InvokeResultPayload } from '@cindy/device-link';
+import { isAutoResumeFailureSupersededBySession } from '@cindy/maker-shared/schedule-model';
 
-import { messages, recentWorkdirs, sessions } from '../../schema';
+import * as schema from '../../schema';
+import { createDbClientForHandle } from '../../client/createDbClientForHandle';
 import { tx as runDbTransaction } from '../../worker/opHandlers/tx';
 import type { SessionRouteLock } from '../../sessionRouteLock';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
@@ -37,6 +39,8 @@ import {
   readSessionContextWindowBudget,
   writeSessionContextWindowBudget,
 } from '../../../maker-host/session-context-budget-store.js';
+
+const { messages, recentWorkdirs, sessions } = schema;
 
 type SessionRouteLockMock = SessionRouteLock &
   MockInstance<(sessionId: string, task: () => Promise<unknown>) => Promise<unknown>>;
@@ -229,7 +233,13 @@ import {
   touchUserSendInDb,
   touchSessionActivityInDb,
 } from '../sessions';
-import { markSessionTurnEnded, drainSessionActiveTurnWrites, beginSessionTurnEndedSuppression } from '../../sessionActiveTurn';
+import {
+  beginSessionTurnEndedSuppression,
+  drainSessionActiveTurnWrites,
+  markSessionSilentContinuationStarted,
+  markSessionTurnEnded,
+  markSessionTurnEndedAfterBarrier,
+} from '../../sessionActiveTurn';
 import {
   clearAllSessionAttention,
   getAttentionCount,
@@ -274,6 +284,7 @@ function createDb(): void {
       working_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
@@ -1568,6 +1579,36 @@ describe('local-db:sessions:update handler wiring', () => {
     }
     expect(h.sqlite!.prepare('SELECT last_activity_at FROM sessions WHERE id = ?').get('codex-local'))
       .toEqual({ last_activity_at: 1_786_500_050_000 });
+  });
+
+  // #14183 / unit with SQLite. A cache loaded before a silent continuation
+  // keeps the old warning until the real completion push advances both clocks.
+  it('clears an old auto-resume warning with the silent continuation completion patch', async () => {
+    const sessionId = 'codex-local';
+    const cache = { userSendAt: 100, activeTurnStartedAt: 100, lastTurnEndedAt: 200 };
+    const failure = { finishedAt: 250, errorMsg: 'scheduled task auto-resume failed', failureKind: 'execution' as const };
+    h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ? WHERE id = ?')
+      .run(cache.activeTurnStartedAt, cache.lastTurnEndedAt, sessionId);
+    const db = createDbClientForHandle({ db: h.sqlite!, drizzle: drizzle(h.sqlite!, { schema }) });
+    const terminal = { sessionInstanceId: 'instance', sessionTurnGeneration: 2 };
+    const rollback = await markSessionSilentContinuationStarted(
+      sessionId, terminal.sessionInstanceId, terminal.sessionTurnGeneration, () => db, () => true,
+      (error) => { throw new Error(String(error)); },
+    );
+    expect(rollback).toBeTypeOf('function');
+
+    const persisted = Promise.withResolvers<void>();
+    markSessionTurnEndedAfterBarrier(sessionId, persisted.promise, terminal);
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+    expect(isAutoResumeFailureSupersededBySession(failure, cache)).toBe(false);
+    persisted.resolve();
+    await drainSessionActiveTurnWrites(sessionId);
+
+    expect(h.tapWindowBroadcast).toHaveBeenCalledOnce();
+    const [channel, payload] = h.tapWindowBroadcast.mock.calls[0]!;
+    expect(channel).toBe('local-db:sessions:patched');
+    expect(payload.sessionId).toBe(sessionId);
+    expect(isAutoResumeFailureSupersededBySession(failure, { ...cache, ...payload.patch })).toBe(true);
   });
 
   it('writes human send and activity together without rewinding a newer handoff', async () => {

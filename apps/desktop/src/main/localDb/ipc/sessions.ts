@@ -1,3 +1,4 @@
+import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
@@ -851,8 +852,9 @@ function notifyGhostSessionStatusChange(
 export async function applyAgentSwitchToSessionRow(
   sessionId: string,
   patch: AgentSwitchRowPatch,
+  modelChoiceCommit?: SessionModelChoiceCommit,
 ): Promise<void> {
-  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched });
+  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, modelChoiceCommit);
 }
 
 /** resume 停泊失败的原子 DB 回落,提交成功后再把 session 与边界新状态广播。 */
@@ -1256,17 +1258,13 @@ export function registerSessionIpc(
     // Windows that listed before the sweep finished drop the deleted leftover.
     onSwept: (sessionId) => emitSessionListChangedLocally(sessionId),
   });
-  // interrupted-turn-resume 假阳性修复:每次 last_turn_ended_at 真正落库(正常收尾 /
-  // barrier 版收尾 / ack)都广播 lastTurnEndedAt patch —— renderer 的 session 快照可能
-  // 是在 turn 飞行中或「done → ended 落库」空窗里取的(startedAt > endedAt),此前
-  // 只有「忽略」ack 会广播,正常收尾静默写导致快照永不纠正,任务正常结束后切回
-  // 会话仍弹「应用退出中断」。注入而非让 sessionActiveTurn 直接 import,避免
-  // 反向依赖成环(本文件已 import sessionActiveTurn)。
+  // 收尾落库后一次同步开始和结束时间。侧栏快照可能取于静默续跑开始前，
+  // 或取于「done → ended 落库」之间。注入回调避免与 sessionActiveTurn 循环依赖。
   setOnSessionTurnEndedPersisted(
-    (sid, endedAt, capturedOwnerScope) =>
+    (sid, patch, capturedOwnerScope) =>
       broadcastSessionPatched(
         sid,
-        { lastTurnEndedAt: endedAt },
+        patch,
         capturedOwnerScope as OwnerScope | undefined,
       ),
     captureOwnerScope,

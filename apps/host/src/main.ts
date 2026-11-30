@@ -1527,9 +1527,9 @@ const sessionDraftPorts = {
   notifyPluginSessionCreated: (input: { sessionId: string; workdir?: string }) => eventHub.publish({ type: 'session_created', ...input }),
 };
 setOnSessionTurnEndedPersisted(
-  (sessionId, endedAt, capturedScope) => {
+  (sessionId, patch, capturedScope) => {
     if (capturedScope && !isDataOwnerBroadcastScopeCurrent(capturedScope as ReturnType<typeof captureDataOwnerBroadcastScope>)) return;
-    eventHub.publish({ type: 'session_changed', sessionId, patch: { lastTurnEndedAt: endedAt } });
+    eventHub.publish({ type: 'session_changed', sessionId, patch });
   },
   captureDataOwnerBroadcastScope,
 );

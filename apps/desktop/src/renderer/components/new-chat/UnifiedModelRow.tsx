@@ -65,6 +65,7 @@ export function UnifiedModelRow({
   justFavorited,
   interactionDisabled,
   effortLabelOf,
+  compactEffortLabelOf,
   providers,
   onReveal,
   onSelect,
@@ -82,13 +83,18 @@ export function UnifiedModelRow({
   sourceLabel,
   sourceNotice,
   measurementOnly = false,
-  readable = false,
+  narrow = false,
   tabIndex = 0,
   position,
 }: {
   /** Hidden intrinsic-width probe: share row typography, omit interaction and fixed-size artwork. */
   measurementOnly?: boolean;
-  readable?: boolean;
+  /**
+   * 窄面板(宽不足 400px)的行排法(model-selector-unified §1.2 行规则):价格挪到第二行来源后面,
+   * 档位用缩写,未收藏的 ☆ 与「自定义」只在悬停 / 聚焦时盖在三元组上出现、不占宽度。
+   * 模型名最后才让位。定宽测量(measurementOnly)始终按宽排法量,窄排法不反过来缩面板。
+   */
+  narrow?: boolean;
   tabIndex?: number | undefined;
   position?: { index: number; total: number } | undefined;
   /**
@@ -106,6 +112,8 @@ export function UnifiedModelRow({
   justFavorited: boolean;
   interactionDisabled: boolean;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
+  /** 窄排法的档位缩写;不传时用 effortLabelOf。 */
+  compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
   onReveal: (anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean) => void;
   /** 单击 / Enter / 空格:选中这一行并收起面板。 */
@@ -136,6 +144,7 @@ export function UnifiedModelRow({
   onPaymentRequired?: () => void;
 }) {
   const { t } = useTranslation();
+  const narrowLayout = narrow && !measurementOnly;
   const displayName = localizedModelName(entry.displayName, t);
   const description = localizedModelDescription({ id: entry.modelId, group: entry.group }, t);
   const provider = providers.find((item) => item.id === entry.providerId);
@@ -226,6 +235,7 @@ export function UnifiedModelRow({
     },
   };
 
+  const starPinned = isFavoriteRow || justFavorited;
   const starButton = !measurementOnly && onStar ? (
     <button
       type="button"
@@ -300,7 +310,7 @@ export function UnifiedModelRow({
     // Reuse the source/account details without mounting another quota subscriber.
     !measurementOnly && (
       <ModelSourceDetails
-        className={readable ? 'w-full min-w-0 pl-0 pt-0' : undefined}
+        className={narrowLayout ? 'min-w-0 shrink pl-0 pt-0' : undefined}
         providerId={entry.providerId}
         label={sourceDisplayLabel ?? sourceLabel}
         accountIdentity={
@@ -319,12 +329,13 @@ export function UnifiedModelRow({
       title={descriptionLabel}
       className={cn(
         'min-w-0 max-w-[30ch] truncate text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
-        !readable && 'pl-[26px] pt-px',
+        !narrowLayout && 'pl-[26px] pt-px',
       )}
     >
       {descriptionLabel}
     </div>
   ) : null;
+  const hasPrice = priceDisplay?.kind === 'free' || (priceDisplay?.kind === 'tier' && priceDisplay.tier !== undefined);
   const price = (
     <>
       {priceDisplay?.kind === 'free' && (
@@ -342,13 +353,16 @@ export function UnifiedModelRow({
       )}
     </>
   );
+  const showCustomize = !!configurationEnabled && customizable;
   const tripleContent = (
     <>
       {measurementOnly
         ? <span className="h-3 w-3 shrink-0" />
         : <engineOption.Mark size={12} className="shrink-0" />}
       {configurationEnabled === true && config.effort && (
-        <span className="truncate">{effortLabelOf(config.agent, config.effort)}</span>
+        <span className="truncate">
+          {(narrowLayout ? compactEffortLabelOf ?? effortLabelOf : effortLabelOf)(config.agent, config.effort)}
+        </span>
       )}
       {configurationEnabled === true && config.fast && (measurementOnly
         ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
@@ -356,7 +370,7 @@ export function UnifiedModelRow({
     </>
   );
   const routeDetails = (
-    <span data-model-row-meta className={cn('flex shrink-0 items-center gap-2', !readable && 'ml-auto')}>
+    <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
       {quickConfigurable ? (
         <RowQuickConfigButton
           open={quickConfigOpen}
@@ -396,13 +410,13 @@ export function UnifiedModelRow({
         // The model panel is the one exception on the chosen row: whole-row fill, no check.
         COMPOSER_MENU_ROW,
         '[&+[data-unified-anchor]]:mt-1 group/row flex w-full cursor-pointer flex-col px-3 py-2',
-        readable && 'min-w-0',
+        'min-w-0',
         // The glide layer covers the hovered row, so the static fill steps aside there.
         selected && 'bg-sidebar-item-hover data-[menu-active]:bg-transparent',
         (interactionDisabled || paymentRequired) && 'cursor-not-allowed opacity-50',
       )}
     >
-      <div className={cn('flex gap-2', readable ? 'min-w-0 items-start' : 'items-center')}>
+      <div className="flex min-w-0 items-center gap-2">
         {/* 设计稿 .mark:18×18 定位盒(图标本体 13-17px 居中)。没有这个盒,名字起点
             随图标实际宽度浮动,第二行描述的 26px 缩进(18+8)就对不上第一行的名字。 */}
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
@@ -421,19 +435,31 @@ export function UnifiedModelRow({
         </span>
         <span
           title={displayName}
-          className={cn(
-            'min-w-0 font-medium leading-5',
-            readable ? 'flex-1 [overflow-wrap:anywhere]' : 'truncate',
-          )}
+          className="min-w-0 truncate font-medium leading-5"
         >
           {displayName}
         </span>
-        {!readable && price}
-        {onStar && (measurementOnly ? <span className="h-5 w-5 shrink-0" /> : starButton)}
-        {configurationEnabled && customizable && (
-          measurementOnly ? <span className="h-5 w-5 shrink-0" /> : customizeButton
+        {!narrowLayout && price}
+        {narrowLayout ? (
+          <>
+            {onStar && starPinned && starButton}
+            {/* 窄排法:未收藏的 ☆ 与「自定义」平时不占宽度，悬停或聚焦这一行时才出现;
+                行尾档位标是可点的快捷菜单(#13993)，不被遮住。 */}
+            {((onStar && !starPinned) || showCustomize) && (
+              <span data-row-hover-actions className="hidden shrink-0 items-center gap-1 group-hover/row:flex group-focus-within/row:flex">
+                {onStar && !starPinned && starButton}
+                {showCustomize && customizeButton}
+              </span>
+            )}
+            {routeDetails}
+          </>
+        ) : (
+          <>
+            {onStar && (measurementOnly ? <span className="h-5 w-5 shrink-0" /> : starButton)}
+            {showCustomize && (measurementOnly ? <span className="h-5 w-5 shrink-0" /> : customizeButton)}
+            {routeDetails}
+          </>
         )}
-        {!readable && routeDetails}
         {/* 行尾不放 ✅(Chris 2026-08-13 裁决:选中已有整行底色,再加勾是重复信号,
             还平白吃掉一列宽度);选中态语义由 aria-selected 承载。模型面板是输入框菜单
             「选中 = 勾 + 500」约定的唯一例外,2026-10-04 用户再次确认保留整行底色、不加勾。 */}
@@ -443,11 +469,14 @@ export function UnifiedModelRow({
           {wireModelId}
         </div>
       )}
-      {readable ? (
-        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[26px]">
-          {sourceDetails && <div className="min-w-[80px] flex-1">{sourceDetails}</div>}
-          {price}
-          {routeDetails}
+      {narrowLayout && (sourceDetails || hasPrice) ? (
+        // 窄排法第二行:来源 / 描述 · 价格。价格定宽不缩,来源先截断。
+        <div data-model-row-second-line className="flex min-w-0 items-center gap-1.5 pl-[26px] pt-px">
+          {sourceDetails}
+          {sourceDetails && hasPrice && (
+            <span aria-hidden className="shrink-0 text-12 leading-[1.4] text-[var(--text-tertiary)]">·</span>
+          )}
+          {hasPrice && <span className="flex shrink-0 items-center">{price}</span>}
         </div>
       ) : sourceDetails}
       {sourceNotice && !measurementOnly && (

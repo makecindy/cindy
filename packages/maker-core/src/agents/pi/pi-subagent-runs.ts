@@ -143,6 +143,16 @@ async function copyStagedRipgrep(
 
 export type PiSubagentRunState = 'queued' | 'running' | 'completed' | 'failed' | 'stopped';
 
+export interface PiSubagentUsageSegmentStatus {
+  id: string;
+  model?: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number;
+}
+
 export interface PiSubagentTaskStatus {
   childId: string;
   sessionId: string;
@@ -160,6 +170,7 @@ export interface PiSubagentTaskStatus {
     cacheWrite?: number;
     cost?: number;
   };
+  usageSegments?: PiSubagentUsageSegmentStatus[];
   output?: string;
   outputTruncated?: boolean;
   /** Final assistant response, distinct from intermediate output before tools. */
@@ -213,6 +224,7 @@ export interface PiSubagentRunStatus {
     cacheWrite?: number;
     cost?: number;
   };
+  usageSegments?: PiSubagentUsageSegmentStatus[];
   transcriptPath?: string;
   resultPath?: string;
   tasks: PiSubagentTaskStatus[];
@@ -809,6 +821,32 @@ function isState(value: unknown): value is PiSubagentRunState {
     || value === 'stopped';
 }
 
+function parseUsageSegments(raw: unknown): PiSubagentUsageSegmentStatus[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const segments: PiSubagentUsageSegmentStatus[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const seg = entry as Record<string, unknown>;
+    if (typeof seg.id !== 'string' || !seg.id.trim()) continue;
+    const input = finiteNonNegative(seg.input) ? seg.input : 0;
+    const output = finiteNonNegative(seg.output) ? seg.output : 0;
+    const cacheRead = finiteNonNegative(seg.cacheRead) ? seg.cacheRead : 0;
+    const cacheWrite = finiteNonNegative(seg.cacheWrite) ? seg.cacheWrite : 0;
+    const cost = finiteNonNegative(seg.cost) ? seg.cost : 0;
+    const model = typeof seg.model === 'string' && seg.model.trim() ? seg.model.trim() : undefined;
+    segments.push({
+      id: seg.id.trim(),
+      ...(model ? { model } : {}),
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      cost,
+    });
+  }
+  return segments;
+}
+
 function parseStatus(value: unknown, expectedRunId: string): PiSubagentRunStatus | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -833,9 +871,18 @@ function parseStatus(value: unknown, expectedRunId: string): PiSubagentRunStatus
       || !task.agent
       || !isState(task.status)
     ) return null;
-    tasks.push(value as PiSubagentTaskStatus);
+    const taskSegments = parseUsageSegments(task.usageSegments);
+    tasks.push({
+      ...(value as PiSubagentTaskStatus),
+      ...(taskSegments !== undefined ? { usageSegments: taskSegments } : {}),
+    });
   }
-  return { ...(value as PiSubagentRunStatus), tasks };
+  const usageSegments = parseUsageSegments(raw.usageSegments);
+  return {
+    ...(value as PiSubagentRunStatus),
+    ...(usageSegments !== undefined ? { usageSegments } : {}),
+    tasks,
+  };
 }
 
 async function readSmallJson(file: string): Promise<unknown> {
