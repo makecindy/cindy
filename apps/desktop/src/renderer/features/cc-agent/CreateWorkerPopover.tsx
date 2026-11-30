@@ -1668,7 +1668,7 @@ export function CreateWorkerPopover({
                 <PermissionSelector
                   permissionMode={effectivePermission}
                   disabled={resettingPermission}
-                  footer={permissionState ? (
+                  footer={permissionState ? (close) => (
                     followingPermission ? (
                       <p className="px-3 py-2 text-12 text-[var(--text-secondary-mid)]">
                         {t('orca.createWorker.permissionFollowingDefault', {
@@ -1676,7 +1676,10 @@ export function CreateWorkerPopover({
                         })}
                       </p>
                     ) : (
-                      <Button type="button" variant="secondary" tone="quiet" size="sm" onClick={() => void restoreDefaultPermission()}>
+                      <Button type="button" variant="secondary" tone="quiet" size="sm" onClick={() => {
+                        close();
+                        void restoreDefaultPermission();
+                      }}>
                         {t('orca.createWorker.permissionRestoreDefault', {
                           mode: t(`newChat.permissionSelector.modes.codex.${permissionState.defaultMode}.label`),
                         })}

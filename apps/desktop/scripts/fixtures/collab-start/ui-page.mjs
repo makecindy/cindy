@@ -16,6 +16,7 @@ export default {
     'missing-project': { about: 'A problem inside More Settings opens the section by itself' },
     remote: { about: 'Task on another computer: that computer’s roles and memory, changes sent to it, nothing kept here' },
     'saved-unavailable': { about: 'Saved source disconnected: explain the disabled form and recover through the real model picker without switching sources silently' },
+    'permission-default-unavailable': { about: 'A rejected permission reset tells the user how to retry' },
     'permission-default': { about: 'Restore the task computer’s current Worker default, with Full access confirmation and a reopen check' },
   },
   async ready(page) {
@@ -34,7 +35,7 @@ export default {
       exact: true,
     });
 
-    if (ui.case === 'permission-default') {
+    if (ui.case === 'permission-default' || ui.case === 'permission-default-unavailable') {
       const permission = page.getByTestId('worker-permission-mode').getByRole('button');
       const mode = await ui.t('newChat.permissionSelector.modes.codex.bypassPermissions.label');
       const restore = await ui.t('orca.createWorker.permissionRestoreDefault', { mode });
@@ -46,6 +47,11 @@ export default {
       await page.getByText(await ui.t('newChat.chatInput.fullAccessConfirmation.title'), { exact: true }).waitFor();
       await ui.capture('confirm-full-access');
       await page.getByRole('button', { name: await ui.t('newChat.chatInput.fullAccessConfirmation.confirm') }).click();
+      if (ui.case === 'permission-default-unavailable') {
+        await page.getByText(await ui.t('orca.createWorker.permissionRestoreFailed')).waitFor();
+        await ui.capture('restore-rejected');
+        return;
+      }
       if (!await page.getByText(following).isVisible()) await permission.click();
       await page.getByText(following).waitFor();
       await ui.capture('following-default');

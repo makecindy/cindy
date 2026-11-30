@@ -948,11 +948,13 @@ export function useOrcaWorkerForm(params: {
     resettingPermission.current = true;
     setRestoringPermission(true);
     try {
-      const confirmed = await confirmFullAccessChange('auto', permissionState.defaultMode);
+      const alreadyFull = permissionState.canSkipFullAccessConfirmation === true &&
+        permissionState.override === 'bypassPermissions';
+      const confirmed = await confirmFullAccessChange(alreadyFull ? permissionState.override : 'auto', permissionState.defaultMode);
       if (!confirmed || !isCurrent()) return;
       permissionReadRevision.current += 1;
       const value = permissionState.override === null ? permissionState : parseOrcaWorkerPermissionPreference(await maker.orca.workerPermissionPreference({
-        kind: 'reset', confirmedFullAccess: permissionState.defaultMode === 'bypassPermissions',
+        kind: 'reset', confirmedFullAccess: !alreadyFull && permissionState.defaultMode === 'bypassPermissions',
       }));
       if (!sameScope()) return;
       if (value?.override !== null) throw new Error('Worker permission reset was not confirmed');

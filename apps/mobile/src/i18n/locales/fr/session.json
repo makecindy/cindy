@@ -841,7 +841,7 @@
     "permissionAuto": "Revue automatique",
     "permissionRestoreDefault": "Rétablir la permission par défaut ({{mode}})",
     "permissionFollowingDefault": "Permission par défaut ({{mode}})",
-    "permissionRestoreFailed": "Impossible de rétablir la permission par défaut du Worker",
+    "permissionRestoreFailed": "Impossible de rétablir la permission par défaut du Worker. Rouvrez le formulaire du Worker et réessayez",
     "permissionFull": "Accès complet",
     "initialTaskLabel": "Tâche initiale (facultatif)",
     "initialTaskPlaceholder": "Indiquez la première chose à lui confier, ou laissez vide pour que le Lead répartisse le travail",

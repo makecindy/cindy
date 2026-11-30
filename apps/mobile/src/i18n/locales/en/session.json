@@ -838,7 +838,7 @@
     "permissionAuto": "Auto-review",
     "permissionRestoreDefault": "Restore default ({{mode}})",
     "permissionFollowingDefault": "Following default ({{mode}})",
-    "permissionRestoreFailed": "Could not restore the default Worker permission",
+    "permissionRestoreFailed": "Could not restore the default Worker permission. Reopen the Worker form and try again",
     "permissionFull": "Full access",
     "initialTaskLabel": "Initial task (optional)",
     "initialTaskPlaceholder": "Write the first thing to hand it, or leave blank and let the Lead assign work",

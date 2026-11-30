@@ -20,14 +20,16 @@ export type OrcaWorkerRolePermission = "auto" | "bypassPermissions";
 export interface OrcaWorkerPermissionPreference {
   defaultMode: OrcaWorkerRolePermission;
   override: OrcaWorkerRolePermission | null;
+  /** The execution computer can atomically recheck an existing Full access override. */
+  canSkipFullAccessConfirmation?: true;
 }
 
 export function parseOrcaWorkerPermissionPreference(value: unknown): OrcaWorkerPermissionPreference | null {
   if (!value || typeof value !== 'object') return null;
-  const { defaultMode, override } = value as Partial<OrcaWorkerPermissionPreference>;
+  const { defaultMode, override, canSkipFullAccessConfirmation } = value as Partial<OrcaWorkerPermissionPreference>;
   const valid = (mode: unknown) => mode === 'auto' || mode === 'bypassPermissions';
   if (!valid(defaultMode) || (override !== null && !valid(override))) return null;
-  return { defaultMode, override };
+  return { defaultMode, override, ...(canSkipFullAccessConfirmation === true ? { canSkipFullAccessConfirmation } : {}) };
 }
 
 /** 手动选定并提交过的模型路线；agentDeviceId 为 null 表示 Agent 就在任务所在的电脑上。 */

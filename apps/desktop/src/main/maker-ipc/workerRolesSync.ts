@@ -17,7 +17,7 @@ export interface WorkerRolesSyncDeps<TEvent> {
   /** renderer 镜像过来的当前账号角色清单；还没镜像到时为 null。 */
   getRoles: (owner: DataOwnerPushStamp) => OrcaWorkerRoles | null;
   /** 把一次改动交给本机 renderer 写回真源(localStorage)，随后它会把新的清单再镜像回来。 */
-  forwardMutation: (mutation: OrcaWorkerRolesMutation, ownerStamp: DataOwnerPushStamp) => void;
+  forwardMutation: (mutation: OrcaWorkerRolesMutation, ownerStamp: DataOwnerPushStamp) => boolean;
 }
 
 /**
@@ -47,7 +47,8 @@ export function createWorkerRolesHandlers<TEvent>(deps: WorkerRolesSyncDeps<TEve
       } catch {
         throwIpcError('INVALID_PARAMS', 'Invalid worker roles operation');
       }
-      deps.forwardMutation(operation, owner);
+      if (!deps.forwardMutation(operation, owner))
+        throwIpcError('PRECONDITION_FAILED', 'Worker preferences window is not ready');
       return { ok: true };
     },
   };

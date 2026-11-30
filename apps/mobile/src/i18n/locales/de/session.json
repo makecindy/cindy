@@ -838,7 +838,7 @@
     "permissionAuto": "Automatische Prüfung",
     "permissionRestoreDefault": "Standardberechtigung wiederherstellen ({{mode}})",
     "permissionFollowingDefault": "Standardberechtigung ({{mode}})",
-    "permissionRestoreFailed": "Die Standardberechtigung für Worker konnte nicht wiederhergestellt werden",
+    "permissionRestoreFailed": "Die Standardberechtigung für Worker konnte nicht wiederhergestellt werden. Öffne das Worker-Formular erneut und versuche es noch einmal",
     "permissionFull": "Vollzugriff",
     "initialTaskLabel": "Erste Aufgabe (optional)",
     "initialTaskPlaceholder": "Erste Aufgabe für den Worker eingeben oder leer lassen, dann verteilt der Lead die Arbeit",

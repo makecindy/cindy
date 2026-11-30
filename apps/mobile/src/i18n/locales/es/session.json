@@ -841,7 +841,7 @@
     "permissionAuto": "Revisión automática",
     "permissionRestoreDefault": "Restaurar permiso predeterminado ({{mode}})",
     "permissionFollowingDefault": "Permiso predeterminado ({{mode}})",
-    "permissionRestoreFailed": "No se pudo restaurar el permiso predeterminado del Worker",
+    "permissionRestoreFailed": "No se pudo restaurar el permiso predeterminado del Worker. Vuelve a abrir el formulario del Worker e inténtalo de nuevo",
     "permissionFull": "Acceso completo",
     "initialTaskLabel": "Tarea inicial (opcional)",
     "initialTaskPlaceholder": "Escribe lo primero que quieres encargarle o déjalo en blanco para que el Lead reparta el trabajo",

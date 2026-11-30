@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createWorkerCreationPrefsSyncHandler } from '../workerCreationPrefsSyncHandler.js';
 import { createWorkerRolesHandlers } from '../workerRolesSync.js';
+import { createDesktopWorkerPermissionPreferenceHandler } from '../workerPermissionPreference.js';
+import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode.js';
 
 describe('worker creation prefs sync IPC boundary', () => {
   it('rejects an untrusted sender before parsing or mutating the process-wide cache', () => {
@@ -86,7 +88,7 @@ describe('worker roles remote read/write boundary', () => {
     let mirror: typeof roles | null = null;
     let remote = true;
     let pending = false;
-    const forwardMutation = vi.fn();
+    const forwardMutation = vi.fn(() => true);
     const assertTrustedSender = vi.fn(() => { throw new Error('untrusted'); });
     const handlers = createWorkerRolesHandlers({
       isDeviceLinkInvoke: () => remote,
@@ -115,5 +117,58 @@ describe('worker roles remote read/write boundary', () => {
     remote = false;
     expect(() => handlers.get({})).toThrow('untrusted');
     expect(forwardMutation).toHaveBeenCalledTimes(1);
+    remote = true;
+    forwardMutation.mockReturnValueOnce(false);
+    expect(() => handlers.apply({}, { kind: 'forget', role: 'reviewer' })).toThrow('PRECONDITION_FAILED');
+  });
+});
+
+
+// The Desktop invoke implementation waits for its own live mirror. A stale
+// caller must not receive the next owner's value while that read was waiting.
+describe('worker permission preference invoke', () => {
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  function setup() {
+    let current = owner;
+    let override: OrcaWorkerPermissionMode | null | undefined;
+    const assertCaller = vi.fn();
+    const resetOverride = vi.fn(async () => false);
+    const handler = createDesktopWorkerPermissionPreferenceHandler({
+      assertCaller,
+      getActiveOwner: () => current,
+      isBoundaryPending: () => false,
+      readOverride: () => override,
+      resetOverride,
+    });
+    return {
+      handler, assertCaller, resetOverride,
+      setOverride: (value: OrcaWorkerPermissionMode | null) => { override = value; },
+      switchOwner: () => { current = { dataOwnerId: 'next', ownerGeneration: 2 }; },
+    };
+  }
+
+  it('answers the original read when the mirror is ready and rejects a read across an owner change', async () => {
+    const valid = setup();
+    const read = valid.handler.handle({}, undefined);
+    valid.setOverride('auto');
+    valid.handler.mirrorUpdated();
+    await expect(read).resolves.toMatchObject({ override: 'auto' });
+    expect(valid.assertCaller).toHaveBeenCalledTimes(2);
+
+    const moved = setup();
+    const stale = moved.handler.handle({}, undefined);
+    moved.switchOwner();
+    moved.setOverride('bypassPermissions');
+    moved.handler.mirrorUpdated();
+    await expect(stale).rejects.toThrow('PRECONDITION_FAILED');
+  });
+
+  it('rejects a reset with no writable renderer and still reads the saved override', async () => {
+    const app = setup();
+    app.setOverride('bypassPermissions');
+    await expect(app.handler.handle({}, { kind: 'reset', confirmedFullAccess: false }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(app.resetOverride).toHaveBeenCalledWith(owner, false);
+    await expect(app.handler.handle({}, undefined)).resolves.toMatchObject({ override: 'bypassPermissions' });
   });
 });

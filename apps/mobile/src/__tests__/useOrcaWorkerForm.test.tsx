@@ -103,6 +103,30 @@ it('requires Full access confirmation and keeps the cloud default on submission'
   await act(async () => refresh.resolve({ defaultMode: 'bypassPermissions', override: null }));
 });
 
+// Capable execution computers recheck the override when clearing it without an upgrade.
+it.each([false, true])('clears an explicit Full access default with execution-side check support %s', async (supported) => {
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => ({
+    defaultMode: 'bypassPermissions',
+    override: request ? null : 'bypassPermissions',
+    ...(supported ? { canSkipFullAccessConfirmation: true } : {}),
+  }));
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  vi.mocked(Alert.alert).mockClear();
+  await act(async () => {
+    const reset = latest!.restoreDefaultPermission();
+    // On an older computer, use the confirmation instead of trusting a stale mirror.
+    vi.mocked(Alert.alert).mock.lastCall?.[2]?.[1]?.onPress?.();
+    await reset;
+  });
+  expect(Alert.alert).toHaveBeenCalledTimes(supported ? 0 : 1);
+  expect(workerPermissionPreference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: !supported });
+  expect(latest!.form.followPermissionDefault).toBe(true);
+});
+
 // Unit regression: a Worker on B may use C's provider, with model/effort kept
 // as one explicit route. Old execution hosts must retain the local-only form.
 it.each([false, true])('permits remote providers on the selected work computer only with support %s', async supported => {

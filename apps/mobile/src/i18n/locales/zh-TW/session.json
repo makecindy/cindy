@@ -838,7 +838,7 @@
     "permissionAuto": "自動審批",
     "permissionRestoreDefault": "恢復為跟隨預設（{{mode}}）",
     "permissionFollowingDefault": "跟隨預設（{{mode}}）",
-    "permissionRestoreFailed": "未能恢復 Worker 預設權限",
+    "permissionRestoreFailed": "未能恢復 Worker 預設權限，請重新開啟 Worker 表單後再試",
     "permissionFull": "完全存取",
     "initialTaskLabel": "初始任務（選填）",
     "initialTaskPlaceholder": "寫下交給它的第一件事；留空則先待命，由 Lead 分派",

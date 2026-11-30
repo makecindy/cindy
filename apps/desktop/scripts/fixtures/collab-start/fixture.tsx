@@ -126,9 +126,10 @@ const capabilities = {
 void mountPage({
   route: '/',
   host: (ctx) => {
-    if (ctx.case === 'permission-default') setDataOwnerGeneration('fixture-owner');
+    const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
+    if (permissionDefault) setDataOwnerGeneration('fixture-owner');
     const owner = getDataOwnerGeneration();
-    if (ctx.case === 'permission-default') localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
+    if (permissionDefault) localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
     const savedUnavailable = ctx.case === 'saved-unavailable';
     if (savedUnavailable) {
       writeWorkerCreationPrefs({
@@ -157,6 +158,7 @@ void mountPage({
       workerPrefsOwnerScopeKey: () => '0123456789abcdef0123',
       workerPermissionPreference: async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
         if (request?.kind === 'reset') {
+          if (ctx.case === 'permission-default-unavailable') throw new Error('[PRECONDITION_FAILED] Worker preferences window is not ready');
           if (!request.confirmedFullAccess) throw new Error('Full access confirmation required');
           setWorkerPermissionModePreference(null, owner.dataOwnerId);
         }

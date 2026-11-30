@@ -62,7 +62,11 @@ import {
 } from '../../../desktop/src/main/maker-ipc/orcaWorkerWorktreeCore.js';
 import { registerOrcaTeamUiHandlers } from '../../../desktop/src/main/maker-ipc/orcaTeamUiHandlers.js';
 import { registerOrcaWorkerControlHandlers } from '../../../desktop/src/main/maker-ipc/orcaWorkerControlHandlers.js';
-import { assertWorkerPermissionReset } from '../../../desktop/src/main/maker-ipc/workerPermissionPreference.js';
+import {
+  assertWorkerPermissionReset,
+  describeWorkerPermissionPreference,
+  readWorkerPermissionResetConfirmation,
+} from '../../../desktop/src/main/maker-ipc/workerPermissionPreference.js';
 import { createOrcaUiAssignmentDispatchClaims, createOrcaUiAssignmentHistoryGate } from '../../../desktop/src/main/maker-ipc/orcaUiAssignmentHistoryGate.js';
 import { throwOrcaServiceFailure } from '../../../desktop/src/main/maker-ipc/orcaServiceFailure.js';
 import { OrcaWorkerPermissionConfirmBridge } from '../../../desktop/src/main/maker-ipc/orcaWorkerPermissionConfirmBridge.js';
@@ -795,13 +799,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
       if (raw === undefined) {
         const override = await permissions.read();
         assertCurrent();
-        return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override };
+        return describeWorkerPermissionPreference(override);
       }
-      assertWorkerPermissionReset(raw);
-      await permissions.reset(assertCurrent);
+      const confirmed = readWorkerPermissionResetConfirmation(raw);
+      await permissions.reset(assertCurrent, confirmed ? undefined : override => assertWorkerPermissionReset(false, override));
       if (current()) permissionMode = DEFAULT_ORCA_WORKER_PERMISSION_MODE;
       assertCurrent();
-      return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override: null };
+      return describeWorkerPermissionPreference(null);
     });
     registry.handle(MAKER_INVOKE.PLUGINS_GET_STATE, (_event, id, dir, kind) => {
       if (id !== 'collab') throwIpcError('UNSUPPORTED_CAPABILITY', 'This plugin setting is unavailable here');

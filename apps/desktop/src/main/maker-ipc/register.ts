@@ -755,7 +755,6 @@ import {
 } from './cindyAutoRouteFollow.js';
 import { readEffectiveBotModelChain, readEffectiveBotModelSelection, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
 import {
-  DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   isOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
@@ -1196,7 +1195,10 @@ import {
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
 import { startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
 import { createWorkerCreationPrefsSyncHandler } from './workerCreationPrefsSyncHandler.js';
-import { assertWorkerPermissionReset } from './workerPermissionPreference.js';
+import {
+  createDesktopWorkerPermissionPreferenceHandler,
+  WORKER_PREFS_RENDERER_TIMEOUT_MS,
+} from './workerPermissionPreference.js';
 import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
 import {
   ORCA_WORKER_ROLES_APPLY,
@@ -7303,63 +7305,92 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
   initRenameSessionsConfirm(renameSessionsConfirmBridge);
 
-  // Worker 创建偏好与模型默认值同样以 renderer localStorage 为真源。main 只保留
-  // 权限与当前账号本机路线镜像，供 Orca UI / MCP 创建路径读取。
+  // The main window's App subscribes to preference writes before it sends its mirror.
+  let workerPrefsFrame: Electron.WebFrameMain | null = null;
+  const sendWorkerPrefsMutation = (channel: string, payload: unknown): boolean => {
+    const primary = getDeepLinkMainWindow();
+    if (!workerPrefsFrame || !primary || !isTrustedAppRendererWindow(primary) || primary.webContents.isCrashed() ||
+      primary.webContents.isLoadingMainFrame() || primary.webContents.mainFrame !== workerPrefsFrame) return false;
+    try {
+      workerPrefsFrame.send(channel, payload);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  let pendingWorkerPermissionReset: { id: string; finish: (applied: boolean) => void } | undefined;
+  const workerPermissionPreference = createDesktopWorkerPermissionPreferenceHandler<Electron.IpcMainInvokeEvent>({
+    assertCaller: event => {
+      const caller = getDeviceLinkInvokeContext();
+      if (caller) {
+        if (!caller.assertWorkerPreferenceAccess)
+          throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+        caller.assertWorkerPreferenceAccess();
+      } else assertTrustedAppRendererEvent(event);
+    },
+    getActiveOwner: getActiveDataOwnerPushStamp,
+    isBoundaryPending: isAppSessionBoundaryPending,
+    readOverride: getWorkerPermissionOverrideMirror,
+    resetOverride: (ownerStamp, confirmedFullAccess) => {
+      if (pendingWorkerPermissionReset) return Promise.resolve(false);
+      return new Promise(resolve => {
+        const id = randomUUID();
+        const finish = (applied: boolean) => {
+          clearTimeout(timeout);
+          pendingWorkerPermissionReset = undefined;
+          resolve(applied);
+        };
+        const expiresAt = Date.now() + WORKER_PREFS_RENDERER_TIMEOUT_MS;
+        const timeout = setTimeout(() => finish(false), WORKER_PREFS_RENDERER_TIMEOUT_MS);
+        pendingWorkerPermissionReset = { id, finish };
+        if (!sendWorkerPrefsMutation(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, {
+          workerPermissionMode: null, ownerStamp, resetRequest: { id, confirmedFullAccess, expiresAt },
+        })) finish(false);
+      });
+    },
+  });
+
+  // Worker 创建偏好的真源是 renderer localStorage。main 缓存供本机和远端读取。
   ipcMain.on(
     MAKER_SEND.SYNC_WORKER_CREATION_PREFS,
-    createWorkerCreationPrefsSyncHandler({
-      assertTrustedSender: (event) =>
-        assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
-      setWorkerPermissionMode: (workerPermissionMode) =>
-        setWorkerCreationPrefsCache({ workerPermissionMode }),
+    createWorkerCreationPrefsSyncHandler<Electron.IpcMainEvent>({
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      setWorkerPermissionMode: workerPermissionMode => setWorkerCreationPrefsCache({ workerPermissionMode }),
       getActiveOwner: getActiveDataOwnerPushStamp,
       isBoundaryPending: isAppSessionBoundaryPending,
-      setSelection: (selection, ownerStamp, roles) => setWorkerCreationPrefsCache({
-        selection, roles, ownerStamp,
-      }),
+      setSelection: (selection, ownerStamp, roles) => setWorkerCreationPrefsCache({ selection, roles, ownerStamp }),
+      onMirrored: (event, mode, resetRequestId) => {
+        if (event.sender === getDeepLinkMainWindow()?.webContents) {
+          workerPrefsFrame = event.senderFrame;
+          const pending = pendingWorkerPermissionReset;
+          if (pending && pending.id === resetRequestId) pending.finish(mode === null);
+        }
+        workerPermissionPreference.mirrorUpdated();
+      },
     }),
   );
+  ipcMain.handle(ORCA_WORKER_PERMISSION_PREFERENCE, workerPermissionPreference.handle);
 
-  // 协同角色清单的远程读写：真源仍是这台电脑 renderer 的 workerCreationPrefs，main 只读镜像、
-  // 把手机或远程控制的电脑发来的改动转给本机 renderer 写回。
   const workerRoles = createWorkerRolesHandlers<Electron.IpcMainInvokeEvent>({
     isDeviceLinkInvoke,
-    assertTrustedSender: (event) =>
-      assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
+    assertTrustedSender: assertTrustedAppRendererEvent,
     getActiveOwner: getActiveDataOwnerPushStamp,
     isBoundaryPending: isAppSessionBoundaryPending,
     getRoles: getWorkerRolesMirror,
     forwardMutation: (mutation, ownerStamp) =>
-      broadcastToAllWindows(MAKER_PUSH.WORKER_ROLES_APPLY_REQUEST, { mutation, ownerStamp }),
+      sendWorkerPrefsMutation(MAKER_PUSH.WORKER_ROLES_APPLY_REQUEST, { mutation, ownerStamp }),
   });
   ipcMain.handle(ORCA_WORKER_ROLES_GET, (event) => workerRoles.get(event));
   ipcMain.handle(ORCA_WORKER_ROLES_APPLY, (event, mutation: unknown) => workerRoles.apply(event, mutation));
 
-  const applyWorkerPermissionModePreference = (
-    workerPermissionMode: OrcaWorkerPermissionMode | null,
-  ): void => {
+  // Explicit preferences supplied during Worker creation keep the existing update path.
+  const applyWorkerPermissionModePreference = (workerPermissionMode: OrcaWorkerPermissionMode): void => {
     const ownerStamp = getActiveDataOwnerPushStamp();
     if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Account is changing');
     setWorkerCreationPrefsCache({ workerPermissionMode });
     broadcastToAllWindows(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode, ownerStamp });
   };
-  ipcMain.handle(ORCA_WORKER_PERMISSION_PREFERENCE, (event, raw: unknown) => {
-    const caller = getDeviceLinkInvokeContext();
-    if (caller) {
-      if (!caller.assertWorkerPreferenceAccess)
-        throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
-      caller.assertWorkerPreferenceAccess();
-    } else assertTrustedAppRendererEvent(event);
-    const owner = getActiveDataOwnerPushStamp();
-    const override = getWorkerPermissionOverrideMirror(owner);
-    if (!owner.dataOwnerId || isAppSessionBoundaryPending() || override === undefined)
-      throwIpcError('PRECONDITION_FAILED', 'Worker permission preference is not ready');
-    if (raw !== undefined) {
-      assertWorkerPermissionReset(raw);
-      applyWorkerPermissionModePreference(null);
-    }
-    return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override: raw === undefined ? override : null };
-  });
 
   // device-link:被控端 providerModelMemory(草稿列表行的真实读源)全量镜像给 main。旧的
   // newMakerDraft.effortByModel 已不再写非选中模型,故必须把这一层也同步出去,控制端才能完整镜像

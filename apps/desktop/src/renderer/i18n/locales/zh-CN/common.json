@@ -21244,7 +21244,7 @@
       "permissionLabel": "权限模式",
       "permissionRestoreDefault": "恢复为跟随默认（{{mode}}）",
       "permissionFollowingDefault": "跟随默认（{{mode}}）",
-      "permissionRestoreFailed": "未能恢复 Worker 默认权限",
+      "permissionRestoreFailed": "未能恢复 Worker 默认权限，请重新打开 Worker 表单后重试",
       "noAvailableModels": "没有可用的 {{agent}} 模型，请在设置中检查供应商连接和凭证。",
       "savedModelUnavailable": "上次选择的模型或来源当前不可用。",
       "pluginEngineNoWorktree": "插件引擎 Worker 不能使用 worktree，取消勾选 worktree 后再创建。",

@@ -285,7 +285,7 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
     permissionMode: 'auto' | 'bypassPermissions';
     onPermissionModeChange: (mode: 'auto' | 'bypassPermissions') => void;
     allowedModes?: string[];
-    footer?: import('react').ReactNode;
+    footer?: (close: () => void) => import('react').ReactNode;
   }) => (
     <><button
       type="button"
@@ -299,7 +299,7 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
       }
     >
       {props.permissionMode}
-    </button>{props.footer}</>
+    </button>{props.footer?.(() => {})}</>
   ),
 }));
 
