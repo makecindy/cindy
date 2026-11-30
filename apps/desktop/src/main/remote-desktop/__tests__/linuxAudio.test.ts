@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
-import { LinuxDesktopAudio, rawOutputArgs, resetRawOutputArgsForTesting } from '../linuxAudio';
+import { LinuxDesktopAudio, probeRawOutputArgs, rawOutputArgs, resetRawOutputArgsForTesting } from '../linuxAudio';
 
 function fixture() {
   const child = Object.assign(new EventEmitter(), {
@@ -100,16 +100,19 @@ it('fails a stalled producer even while the renderer keeps polling', () => {
 it.each([
   ['PipeWire 1.0 (Ubuntu 24.04) without --raw', '  -h, --help   Show this help\n  -f, --format  Sample format\n', []],
   ['newer PipeWire with --raw', '  -h, --help   Show this help\n  -a, --raw     RAW mode\n', ['--raw']],
-])('chooses stdout PCM arguments for %s, probing once', (_name, help, expected) => {
+])('chooses stdout PCM arguments for %s, probing once and asynchronously', async (_name, help, expected) => {
   resetRawOutputArgsForTesting();
-  const probe = vi.fn(() => help);
-  expect(rawOutputArgs(probe)).toEqual(expected);
-  expect(rawOutputArgs(probe)).toEqual(expected);
+  const probe = vi.fn(async () => help);
+  expect(await probeRawOutputArgs(probe)).toEqual(expected);
+  expect(await probeRawOutputArgs(probe)).toEqual(expected);
+  expect(rawOutputArgs()).toEqual(expected);
   expect(probe).toHaveBeenCalledOnce();
+  resetRawOutputArgsForTesting();
 });
 
-it('keeps --raw when the help probe fails', () => {
+it('keeps --raw before the probe has run and when it fails', async () => {
   resetRawOutputArgsForTesting();
-  expect(rawOutputArgs(() => { throw new Error('timeout'); })).toEqual(['--raw']);
+  expect(rawOutputArgs()).toEqual(['--raw']);
+  expect(await probeRawOutputArgs(async () => { throw new Error('timeout'); })).toEqual(['--raw']);
   resetRawOutputArgsForTesting();
 });

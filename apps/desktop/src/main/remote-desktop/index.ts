@@ -72,7 +72,7 @@ import { transferDesktopClipboard, transferDesktopClipboardContent } from './cli
 import { NativeDesktopCapture, x11CaptureDisplay } from './nativeCapture';
 import { HyprlandCapture, supportsHyprlandCapture } from './hyprlandCapture';
 import { readLinuxDesktopInputSupport, isX11Desktop, x11PhysicalBounds } from './linuxInput';
-import { LinuxDesktopAudio, supportsLinuxAudio } from './linuxAudio';
+import { LinuxDesktopAudio, probeRawOutputArgs, supportsLinuxAudio } from './linuxAudio';
 import {
   isLinuxDesktopUnlocked,
   isLogindSessionUnlocked,
@@ -1106,6 +1106,9 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       enabled && gnomeWayland()
         ? (await gnomeMonitors().catch(() => [])).map(gnomeDisplay)
         : null;
+    // Viewers read capabilities before offering audio: settle the pw-record
+    // flag here, asynchronously, so starting capture never blocks.
+    if (enabled && process.platform === 'linux' && supportsLinuxAudio()) await probeRawOutputArgs();
     const x11Modes =
       enabled &&
       isX11Desktop() &&

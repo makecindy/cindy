@@ -96,6 +96,7 @@ vi.mock('../linuxSessionLock', () => ({
         : { kind: 'none' },
 }));
 vi.mock('../linuxAudio', () => ({
+  probeRawOutputArgs: async () => [],
   supportsLinuxAudio: () => h.linuxAudio,
   LinuxDesktopAudio: class {
     start = h.audioStart;
