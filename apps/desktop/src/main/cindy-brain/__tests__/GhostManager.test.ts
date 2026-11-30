@@ -21,6 +21,7 @@ import {
   DEFAULT_RENAME_RETRY_DELAYS_MS,
   GhostManager,
   RENAME_RETRY_EXHAUSTED_HINT,
+  piExtensionDigestsFromEntries,
   readLegacyGhostApprovalProjection,
   type GhostManagerOptions,
 } from '../GhostManager';
@@ -7604,4 +7605,19 @@ it('keeps an old receipt usable when its original archive already carried an unk
   expect(old.approval.state).toBe('approved');
   expect(old.approvedAutoTools).toBeUndefined();
   expect(old.manifest.tools?.[0].approval).toBeUndefined();
+});
+
+it('reads only the declared Pi extension files when sealing digests', async () => {
+  const read: string[] = [];
+  const entries = ['pi-ext/guard.ts', 'pi-ext/other.ts', 'README.md'].map((name) => ({
+    name: `pkg/${name}`,
+    dir: false,
+    async: async () => {
+      read.push(name);
+      return Buffer.from(name);
+    },
+  }));
+  const digests = await piExtensionDigestsFromEntries(entries, 'pkg/', ['pi-ext/guard.ts']);
+  expect(read).toEqual(['pi-ext/guard.ts']);
+  expect([...digests.keys()]).toEqual(['pi-ext/guard.ts']);
 });

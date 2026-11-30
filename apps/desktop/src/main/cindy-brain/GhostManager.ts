@@ -768,6 +768,26 @@ function canTakeBareKey(
   return allowInactiveRootHolder && holders.every((record) => !record.active && record.namespace === null);
 }
 
+/**
+ * 只读声明路径的摘要：包内其它文件（合法 Node 插件可达 256 MiB）不参与，避免每次安装
+ * 整包解压一遍。`entries` 是包投影里已有的条目，查找按名字精确命中。
+ */
+export async function piExtensionDigestsFromEntries(
+  entries: readonly { name: string; dir: boolean; async(type: 'nodebuffer'): Promise<Uint8Array> }[],
+  prefix: string,
+  paths: readonly string[],
+): Promise<Map<string, string>> {
+  const byName = new Map<string, (typeof entries)[number]>();
+  for (const entry of entries) if (!entry.dir) byName.set(entry.name, entry);
+  const digests = new Map<string, string>();
+  for (const rel of paths) {
+    const entry = byName.get(prefix + rel);
+    if (!entry) continue;
+    digests.set(rel, crypto.createHash('sha256').update(await entry.async('nodebuffer')).digest('hex'));
+  }
+  return digests;
+}
+
 export class GhostManager {
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
@@ -2172,12 +2192,11 @@ export class GhostManager {
     previous: readonly string[] | null = null,
     confirmed: readonly string[] | null = null,
   ): Promise<T> {
-    const digestByPath = new Map<string, string>();
-    for (const entry of allEntries) {
-      if (entry.dir) continue;
-      digestByPath.set(entry.name.slice(prefix.length), crypto.createHash('sha256').update(await entry.async('nodebuffer')).digest('hex'));
-    }
-    return this.sealPiExtensionApprovals(values, async (rel) => digestByPath.get(rel) ?? null, previous, confirmed);
+    // 没声明扩展的安装不必读包内任何文件：先看有没有，再决定是否物化。
+    const declaredPaths = declaredFileEntryPaths(values.approvedPiExtensions ?? []);
+    if (declaredPaths.length === 0) return values;
+    const digests = await piExtensionDigestsFromEntries(allEntries, prefix, declaredPaths);
+    return this.sealPiExtensionApprovals(values, async (rel) => digests.get(rel) ?? null, previous, confirmed);
   }
 
   private async sealPiExtensionApprovalsFromDir<T extends { approvedPiExtensions?: string[] }>(
