@@ -16,6 +16,9 @@ const h = vi.hoisted(() => ({
   gnomeSession: false,
   gnomeReady: false,
   x11Clipboard: false,
+  x11Capture: false,
+  x11LocalOnly: false,
+  x11PrivacyInput: false,
   gnomeClipboard: false,
   stopGnomeClipboard: vi.fn(),
   linuxInput: false,
@@ -85,7 +88,8 @@ vi.mock('../linuxDesktop', () => ({
 }));
 vi.mock('../linuxCapture', () => ({
   readLinuxCursorSupport: async () => false,
-  readLinuxX11CaptureSupport: async () => false,
+  readLinuxX11CaptureSupport: async () => h.x11Capture,
+  readLinuxX11LocalOnlySupport: async () => h.x11LocalOnly,
   resolveLinuxCaptureBinary: async () => '/missing/capture',
 }));
 vi.mock('../linuxSessionLock', () => ({
@@ -99,6 +103,10 @@ vi.mock('../linuxSessionLock', () => ({
         ? { kind: 'session', id: '2' }
         : { kind: 'none' };
   },
+}));
+vi.mock('../privacyInput', async (original) => ({
+  ...(await original<typeof import('../privacyInput')>()),
+  readLinuxX11PrivacyInputSupport: async () => h.x11PrivacyInput,
 }));
 vi.mock('../linuxAudio', () => ({
   probeRawOutputArgs: h.probeRawOutputArgs,
@@ -330,6 +338,9 @@ beforeEach(() => {
   h.gnomeSession = false;
   h.gnomeReady = false;
   h.x11Clipboard = false;
+  h.x11Capture = false;
+  h.x11LocalOnly = false;
+  h.x11PrivacyInput = false;
   h.gnomeClipboard = false;
   h.stopGnomeClipboard.mockReset();
   h.linuxInput = false;
@@ -1856,6 +1867,59 @@ it('keeps pure Portal Wayland without system audio, PipeWire capture, or loopbac
     await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_AUDIO)(event(), 'lease')).rejects.toThrow(
       'PERMISSION_DENIED',
     );
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Production entry: remoteDesktop capabilities().privacyScreen & privacyScreen(true) on Linux X11.
+// Basis: Linux X11 privacy screen requires all three runtime layers (X11 capture, XComposite
+// local-only rebuild, and XInput2 physical-input isolation) and fails closed if any is absent.
+// Gap: Linux X11 previously advertised privacyScreen: false and routed every Linux call to Hyprland.
+// Minimal failing input: Linux X11 with x11Capture=x11LocalOnly=x11PrivacyInput=true.
+// Tier: unit.
+it.each([
+  { label: 'all X11 layers ready', wayland: false, cap: true, local: true, input: true, expected: true },
+  { label: 'XComposite local-only missing', wayland: false, cap: true, local: false, input: true, expected: false },
+  { label: 'XInput2 privacy helper missing', wayland: false, cap: true, local: true, input: false, expected: false },
+  { label: 'X11 capture missing', wayland: false, cap: false, local: true, input: true, expected: false },
+  { label: 'Wayland session (non-Hyprland)', wayland: true, cap: true, local: true, input: true, expected: false },
+])('gates Linux X11 privacyScreen capability ($label -> $expected)', async ({ wayland, cap, local, input, expected }) => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = wayland;
+    h.hyprland = false;
+    h.gnomeSession = false;
+    h.gnomeReady = false;
+    h.x11Capture = cap;
+    h.x11LocalOnly = local;
+    h.x11PrivacyInput = input;
+    const settings = await import('../../device-link/settings-store.desktop');
+    const { screen } = await import('electron');
+    vi.spyOn(screen, 'getAllDisplays').mockReturnValue([
+      { id: 1, size: { width: 1600, height: 1000 }, bounds: { x: 0, y: 0, width: 1600, height: 1000 } },
+    ] as unknown as Electron.Display[]);
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+    expect((await h.deps.capabilities()).privacyScreen).toBe(expected);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+it('fails closed when X11 privacyScreen is requested without an active X11 Composite capture lease', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = false;
+    h.hyprland = false;
+    h.x11Capture = true;
+    h.x11LocalOnly = true;
+    h.x11PrivacyInput = true;
+    await expect(h.deps.privacyScreen(true, () => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
   } finally {
     Object.defineProperty(process, 'platform', { value: platform });
   }

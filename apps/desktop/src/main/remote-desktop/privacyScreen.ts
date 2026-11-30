@@ -204,9 +204,11 @@ export class PrivacyScreen {
           // (2026-11-06: a click behind the mask changed the page, its pixels did not).
           // A transparent window whose page is opaque is still treated as occluding.
           ...(nonActivating ? { type: 'panel' } : {}),
-          // Every macOS privacy screen, including the in-session one: an opaque cover made
-          // remote viewers and Agents read frozen Electron windows.
-          ...(process.platform === 'darwin' ? { opacity: AWAY_MASK_OPACITY } : {}),
+          // Every macOS and Linux X11 privacy screen: an opaque full-screen cover can
+          // mark Chromium/Electron windows behind as occluded so remote viewers read frozen frames.
+          ...(process.platform === 'darwin' || process.platform === 'linux'
+            ? { opacity: AWAY_MASK_OPACITY }
+            : {}),
           webPreferences: {
             session: partition,
             sandbox: true,

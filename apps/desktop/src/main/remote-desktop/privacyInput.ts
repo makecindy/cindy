@@ -1,5 +1,56 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { app } from 'electron';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { resolveDesktopInputBinary } from './inputHost';
+import { isX11Desktop } from './linuxInput';
+
+const exec = promisify(execFile);
+const LINUX_X11_PRIVACY_SCRIPT = 'linux-x11-privacy-input.py';
+let x11PrivacyInputReady: Promise<boolean> | null = null;
+
+export function resolveLinuxX11PrivacyInputScript(options?: {
+  isPackaged?: boolean;
+  resourcesPath?: string;
+  appPath?: string;
+}): string {
+  const packaged = options?.isPackaged ?? app.isPackaged;
+  return packaged
+    ? path.join(options?.resourcesPath ?? process.resourcesPath, 'tools', 'remote-desktop', LINUX_X11_PRIVACY_SCRIPT)
+    : path.join(options?.appPath ?? app.getAppPath(), 'native', 'remote-desktop', LINUX_X11_PRIVACY_SCRIPT);
+}
+
+/** Probe native X11 XInput2 physical-input isolation readiness. Positive probes
+ * are cached for the session; failed probes retry on subsequent checks. */
+export function readLinuxX11PrivacyInputSupport(
+  probe?: (script: string) => Promise<string>,
+): Promise<boolean> {
+  if (!isX11Desktop()) return Promise.resolve(false);
+  const runProbe = async (): Promise<boolean> => {
+    try {
+      const script = resolveLinuxX11PrivacyInputScript();
+      if (probe) return (await probe(script)).trim() === 'ready';
+      await access('/usr/bin/python3', constants.X_OK);
+      await access(script, constants.R_OK);
+      const { stdout } = await exec('/usr/bin/python3', ['-I', '-u', script, '--check'], {
+        timeout: 3000,
+        maxBuffer: 1024,
+        env: process.env,
+      });
+      return stdout.trim() === 'ready';
+    } catch {
+      return false;
+    }
+  };
+  if (probe) return runProbe();
+  x11PrivacyInputReady ??= runProbe().then((ready) => {
+    if (!ready) x11PrivacyInputReady = null;
+    return ready;
+  });
+  return x11PrivacyInputReady;
+}
 
 export interface PrivacyInputMonitor {
   confirm(): Promise<void>;
@@ -16,9 +67,22 @@ export async function watchPrivacyInput(
   localInput: () => void,
   failed: () => void,
   runtime = {
-    resolveBinary: resolveDesktopInputBinary,
+    resolveBinary: async () => {
+      if (process.platform === 'linux' && isX11Desktop()) {
+        const script = resolveLinuxX11PrivacyInputScript();
+        await access('/usr/bin/python3', constants.X_OK);
+        await access(script, constants.R_OK);
+        return script;
+      }
+      return resolveDesktopInputBinary();
+    },
     spawn: (binary: string): ChildProcessWithoutNullStreams =>
-      spawn(binary, ['--privacy-input'], { stdio: 'pipe', windowsHide: true }),
+      process.platform === 'linux' && isX11Desktop()
+        ? spawn('/usr/bin/python3', ['-I', '-u', binary, '--privacy-input'], {
+            stdio: 'pipe',
+            env: process.env,
+          })
+        : spawn(binary, ['--privacy-input'], { stdio: 'pipe', windowsHide: true }),
   },
   /** Physical pointer movement (never a lock trigger): the screen's notice brightens. */
   pointer: () => void = () => {},

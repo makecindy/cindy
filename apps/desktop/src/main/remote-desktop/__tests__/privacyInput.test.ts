@@ -1,7 +1,13 @@
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
-import { watchAwayGuardInput, watchPrivacyInput } from '../privacyInput';
+import {
+  readLinuxX11PrivacyInputSupport,
+  resolveLinuxX11PrivacyInputScript,
+  watchAwayGuardInput,
+  watchPrivacyInput,
+} from '../privacyInput';
 
 vi.mock('../inputHost', () => ({ resolveDesktopInputBinary: vi.fn() }));
 const platform = process.platform;
@@ -219,4 +225,48 @@ it('keeps the macOS permission denial when the away helper closes before ready',
   f.line('permission\n');
   f.child.emit('close');
   await expect(starting).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
+});
+
+// Production entry: resolveLinuxX11PrivacyInputScript & readLinuxX11PrivacyInputSupport in privacyInput.ts.
+// Basis: Linux X11 privacy screen uses XInput2 slave-device isolation via linux-x11-privacy-input.py
+// (packaged under resources/tools/remote-desktop) and must fail closed on Wayland or probe failure.
+// Gap: privacyInput.ts previously had no Linux X11 script resolver or XInput2 support probe.
+// Minimal failing input: Linux X11 env ({ DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }) calling probe/resolver.
+// Tier: unit (< 100ms, injected exec probe, zero process spawn).
+it('resolves the Linux X11 privacy input script and probes XInput2 readiness fail-closed', async () => {
+  expect(
+    resolveLinuxX11PrivacyInputScript({ isPackaged: false, appPath: '/app' }),
+  ).toBe(path.join('/app', 'native', 'remote-desktop', 'linux-x11-privacy-input.py'));
+  expect(
+    resolveLinuxX11PrivacyInputScript({ isPackaged: true, resourcesPath: '/opt/cindy/resources' }),
+  ).toBe(path.join('/opt/cindy/resources', 'tools', 'remote-desktop', 'linux-x11-privacy-input.py'));
+
+  const prevDisplay = process.env.DISPLAY;
+  const prevWayland = process.env.WAYLAND_DISPLAY;
+  const prevSession = process.env.XDG_SESSION_TYPE;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    process.env.DISPLAY = ':0';
+    process.env.XDG_SESSION_TYPE = 'wayland';
+    process.env.WAYLAND_DISPLAY = 'wayland-0';
+    const probe = vi.fn(async () => 'ready\n');
+    await expect(readLinuxX11PrivacyInputSupport(probe)).resolves.toBe(false);
+    expect(probe).not.toHaveBeenCalled();
+
+    process.env.XDG_SESSION_TYPE = 'x11';
+    delete process.env.WAYLAND_DISPLAY;
+    probe.mockResolvedValueOnce('error\n');
+    await expect(readLinuxX11PrivacyInputSupport(probe)).resolves.toBe(false);
+    // Failed probe must not poison subsequent retries.
+    probe.mockResolvedValueOnce('ready\n');
+    await expect(readLinuxX11PrivacyInputSupport(probe)).resolves.toBe(true);
+    expect(probe).toHaveBeenCalledTimes(2);
+  } finally {
+    if (prevDisplay === undefined) delete process.env.DISPLAY;
+    else process.env.DISPLAY = prevDisplay;
+    if (prevWayland === undefined) delete process.env.WAYLAND_DISPLAY;
+    else process.env.WAYLAND_DISPLAY = prevWayland;
+    if (prevSession === undefined) delete process.env.XDG_SESSION_TYPE;
+    else process.env.XDG_SESSION_TYPE = prevSession;
+  }
 });
