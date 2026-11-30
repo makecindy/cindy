@@ -155,6 +155,29 @@ const dualRuntime = {
   models: { ...local[0]!.models, pi: local[0]!.models.codex },
 } as ProviderView;
 let saved: ModelGroupsConfig = { routes: [config.routes[0]!] };
+// The `merged-source` case (2026-12-01 user decision): a route by model can take a model of a combined provider as one
+// source. It stores a reference to the combined provider (plus one real member for versions that do not know the field),
+// not the accounts it expands into. The route starts with one such source and one plain one; the picker adds more.
+const mergedRef = (routeId: string, member: ModelGroupCandidate): ModelGroupCandidate => ({ ...member, merged: { id: routeId, model: `src:${member.model}` } });
+const expanded = config.routes.filter((item) => item.parent);
+const mergedConfig: ModelGroupsConfig = {
+  ...config,
+  routes: [
+    { id: 'mine', name: '日常主力', strategy: 'order', candidates: [mergedRef('auto:anthropic', claude(null, 'claude-opus')), gpt('byok-1', 'gpt-6-astra')] },
+    ...expanded,
+  ],
+};
+// The busy variant: three routes by model, five sources that refer to a combined provider (two of the routes share
+// one of them) next to plain ones. It is there to look at how crowded the map gets.
+const busyConfig: ModelGroupsConfig = {
+  ...config,
+  routes: [
+    { id: 'mine', name: '日常主力', strategy: 'order', candidates: [mergedRef('auto:anthropic', claude(null, 'claude-opus')), mergedRef('auto:openai', gpt('openai', 'gpt-6-astra')), gpt('byok-1', 'gpt-6-astra')] },
+    { id: 'code', name: '写代码', strategy: 'expiring', candidates: [mergedRef('auto:openai', gpt('openai', 'gpt-6-sol')), mergedRef('auto:anthropic', claude(null, 'claude-sonnet')), claude(SHARES[0], 'claude-opus')] },
+    { id: 'cheap', name: '省钱', strategy: 'cheapest', candidates: [mergedRef('auto:openai', gpt('openai', 'gpt-6-luna')), mergedRef('auto:anthropic', claude(null, 'claude-opus')), gpt('openai', 'gpt-6-luna')] },
+    ...expanded,
+  ],
+};
 
 const RAIL: UnifiedRailItem[] = [
   { kind: 'all' },
@@ -203,7 +226,7 @@ function MixedElsewhere() {
 }
 
 void mountPage({
-  host: (ctx) => ({
+  host: (ctx) => (ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
       getModelContextLimit: async () => ({ limit: 400000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
@@ -231,7 +254,10 @@ void mountPage({
     // A share answers only with what its owner opened; nothing about whose accounts they are. Only the map asks; the
     // route editor of the harness case keeps running without this API, as before.
     ...(ctx.data.harness ? {} : { providerShare: new Proxy({
+      // The route editor's picker (merged-source case) also starts the list of received shares: it gets none.
+      ...(ctx.data.mergedSource ? { onReceivedChanged: () => () => {}, onRemoteCatalogChanged: () => () => {} } : {}),
       command: async (command: { action: string; shareId: string; includeUsage?: boolean }) => {
+        if (ctx.data.mergedSource && command.action === 'received') return [];
         if (command.action !== 'insights' || command.includeUsage) throw new Error(`unexpected share call ${command.action}`);
         calls.shareReads.push(command.shareId);
         return SHARE_QUOTA[command.shareId] ?? { version: 1, capabilities: { quota: false, usage: false }, status: { quota: 'disabled', usage: 'disabled' }, quota: null, usage: null };
@@ -242,19 +268,37 @@ void mountPage({
     }) }),
     modelGroups: {
     get: async () => saved,
-    set: async (next: ModelGroupsConfig) => { saved = next; return next; },
+    // The main process keeps what the user arranged and expands the combined providers again on every read.
+    set: async (next: ModelGroupsConfig) => {
+      saved = ctx.data.mergedSource ? { ...next, sourceRoutes: config.sourceRoutes, routes: [...next.routes.filter((item) => !item.parent), ...expanded] } : next;
+      return saved;
+    },
     decisions: async () => (ctx.data.empty === true ? [] : decisions),
     resolve: async ({ selection, cachedQuota }: { selection: ModelGroupSelection; cachedQuota?: boolean }) => {
       // The map asks twice: readings on hand first, then the usual read. Only the first round is counted.
       if (cachedQuota) calls.resolved.push(selection.id);
-      const route = (ctx.data.harness ? saved : config).routes.find((item) => item.id === selection.id)!;
+      const route = (ctx.data.harness || ctx.data.mergedSource ? saved : config).routes.find((item) => item.id === selection.id)!;
       return { outcome: 'routed', trace: route.candidates.map((candidate) => ({ ...candidate, modelName: candidate.model, sourceName: candidate.providerId,
         state: 'standby', why: 'expiring', quota: quotaOf(candidate) })) };
     },
   } }),
   render: (ctx) => {
+    if (ctx.data.mergedSource) {
+      overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
+      return (
+        <ConfirmDialogProvider>
+          <ProviderOpenerContext.Provider value={() => () => {}}>
+            <main className="mx-auto w-full max-w-[920px] p-6"><ModelGroupsSection /></main>
+          </ProviderOpenerContext.Provider>
+        </ConfirmDialogProvider>
+      );
+    }
     if (ctx.data.harness) {
-      overviewFixture.local = catalog([dualRuntime, local[1]!]);
+      overviewFixture.local = catalog([dualRuntime, local[1]!, local[2]!]);
+      overviewFixture.remote[SHARES[0]!] = catalog([
+        provider('anthropic', 'Anthropic', 'claude-code',
+          [['claude-opus', 'Shared Opus']], { remoteInvocationEnabled: true }),
+      ]);
       overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
       return <ConfirmDialogProvider><main className="mx-auto w-full max-w-[920px] p-6"><ModelGroupsSection /></main></ConfirmDialogProvider>;
     }

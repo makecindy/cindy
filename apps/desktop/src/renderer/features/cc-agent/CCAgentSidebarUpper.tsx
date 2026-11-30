@@ -2393,9 +2393,20 @@ function ExpandedView({
   const { now: inboxNow, hasUnread } = useInboxUnread(
     inboxSessions, inboxPriorityContext, isInboxTeammateTask,
   );
+  const inboxErrorSessionIds = useMemo(() => {
+    if (taskListMode !== 'inbox') return undefined;
+    const ids = new Set<string>();
+    for (const [sessionId, kind] of attentionKinds) {
+      if (kind === 'error') ids.add(sessionId);
+    }
+    return ids;
+  }, [taskListMode, attentionKinds]);
+
   const inboxEnvironmentHealth = useEnvironmentHealthAlerts({
     enabled: taskListMode === 'inbox',
     localSessions: inboxSessions,
+    scheduleSessions: sessions,
+    errorSessionIds: inboxErrorSessionIds,
   });
   const reportUnread = useContext(InboxUnreadReporter);
   useLayoutEffect(() => {

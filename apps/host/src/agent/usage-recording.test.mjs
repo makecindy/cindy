@@ -462,6 +462,48 @@ test('usage-recording: the owner teardown waits for the Pi writes and starts no 
   assert.equal(receiptRows(ownerA, h.id).length, 1);
 });
 
+// Case 16: ACP plugin engine turns write model ledger tokens and message-level turnUsageDetails
+// (including generation durationMs and trace) through the shared Host usage recorder.
+test('usage-recording: ACP turn records model tokens and message turnUsageDetails with durationMs and trace', async () => {
+  const h = harness({ agentKind: 'acp' });
+  const trace = {
+    durationMs: 3200,
+    requests: 1,
+    speed: [[1000, 52.4], [3200, 56.3]],
+    requestRateTimes: [3200],
+    marks: [[3200, 20, 1]],
+    reportedOutputTokens: 180,
+  };
+  await h.begin();
+  h.reply('acp-reply', 'acp done');
+  h.emit({
+    type: 'done',
+    source: 'acp',
+    data: {
+      type: 'acp/prompt_end',
+      status: 'completed',
+      usageModel: 'gemini-4-neon',
+      usage: { inputTokens: 1000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 },
+      durationMs: 3200,
+      turnDurationMs: 4100,
+      generationTrace: trace,
+    },
+  });
+  await h.settled();
+  assert.equal(h.added().model.input, 1000);
+  assert.equal(h.added().model.output, 180);
+  const rows = ownerA.sqlite.prepare(`SELECT client_id AS clientId, agent_meta AS agentMeta FROM messages WHERE session_id = ? AND role = 'assistant'`).all(h.id);
+  assert.equal(rows.length, 1);
+  const meta = JSON.parse(rows[0].agentMeta ?? '{}');
+  assert.equal(meta.turnUsageDetails.inputTokens, 1000);
+  assert.equal(meta.turnUsageDetails.outputTokens, 180);
+  assert.equal(meta.turnUsageDetails.cacheReadTokens, 200);
+  assert.equal(meta.turnUsageDetails.model, 'gemini-4-neon');
+  assert.equal(meta.turnUsageDetails.durationMs, 3200);
+  assert.equal(meta.turnUsageDetails.turnDurationMs, 4100);
+  assert.deepEqual(meta.turnUsageDetails.trace, trace);
+});
+
 test('usage-recording: ACP turn and background manual compact receipts persist to the Host owner DB once per generation', async () => {
   const h = harness({ agentKind: 'acp' });
   await h.begin();

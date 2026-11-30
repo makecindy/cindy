@@ -46,7 +46,9 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { requestFollowLatest } from '@/components/chat/autoFollowIntent';
 import type { Session } from '@/lib/ccAgent.types';
+import { resetSessionScrollToLatest } from '@/lib/sessionScrollStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
 import { prefetchDirtyWorktreeForRemoval } from '@/lib/worktreeRemovalWarning';
@@ -643,7 +645,7 @@ export function useConversationSearch({
         if (remoteDeviceId) {
           remoteProjectsStore.pinSessionOrigin(remoteDeviceId, item.session.id);
         }
-        const hit = hitOverride ?? item.contentHit;
+        const hit = hitOverride ?? null;
         // popover 形态:onResultChosen 关闭面板并通知托盘(SidebarActionBar 减 openChildCount),
         // 两种形态都保留 query。内联展开态不传 onResultChosen，
         // 结果 overlay 继续显示,用户可连续点开多条结果;只有点搜索区域以外才收起(见 conversationSearchContext)。
@@ -661,6 +663,10 @@ export function useConversationSearch({
           return;
         }
         const baseRoute = standardSessionRoute(item.session.id, remoteDeviceId);
+        if (!hit) {
+          resetSessionScrollToLatest(item.session.id);
+          requestFollowLatest(item.session.id);
+        }
         navigate(baseRoute, {
           state: hit
             ? {
@@ -1739,7 +1745,7 @@ function SearchResultRow({
     renderKeywordHighlights(resolvedSession.workingDir, query, SEARCH_INLINE_MARK_CLASS, MAX_PATH_MARKS);
 
   const primaryHit = item.contentHit;
-  const allHits = item.contentHits ?? (primaryHit ? [primaryHit] : []);
+  const allHits = item.contentHits?.length ? item.contentHits : (primaryHit ? [primaryHit] : []);
   const visibleHits = expanded ? allHits : allHits.slice(0, MAX_VISIBLE_HITS_PER_RESULT);
   const hiddenHitCount = Math.max(0, allHits.length - visibleHits.length);
   const subtitle = primaryHit

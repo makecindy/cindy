@@ -3387,7 +3387,9 @@ const mobileDeviceLinkLogger = {
 
 function logMobileDeviceLink(level: MobileDeviceLinkLogLevel, args: unknown[]): void {
   mobileDebugLog(level, 'device-link', ...args);
-  if (!__DEV__ && level === 'debug') return;
+  // Diagnostics go through mobileDebugLog above. In release builds console output only feeds
+  // the system log: formatting every reconnect/subscription line there costs JS time on resume.
+  if (!__DEV__ && level !== 'error') return;
   if (level === 'error') {
     console.error('[device-link]', ...args);
     return;

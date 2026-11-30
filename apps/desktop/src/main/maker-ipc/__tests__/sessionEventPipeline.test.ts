@@ -2670,6 +2670,55 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  // 2026-11-30: ACP plugin engine turns persist message-level turnUsageDetails (tokens, generation
+  // durationMs, turnDurationMs and speed trace) so finished plugin replies show tok/s and the
+  // hover trace chart just like built-in engines, without creating fake billing charges.
+  // Production entry: handleSessionEvent (text -> done acp/prompt_end); unit.
+  it('writes ACP turnUsageDetails with generation duration and trace onto the finished assistant message', async () => {
+    const h = harness(undefined, 'acp');
+    const trace = {
+      durationMs: 3200,
+      requests: 1,
+      speed: [[1000, 52.4], [3200, 56.3]],
+      requestRateTimes: [3200],
+      marks: [[3200, 20, 1]],
+      reportedOutputTokens: 180,
+    };
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-assistant-row');
+      h.emit({
+        type: 'done',
+        sessionTurnGeneration: 1,
+        data: {
+          type: 'acp/prompt_end',
+          status: 'completed',
+          usageModel: 'gemini-4-neon',
+          usage: { inputTokens: 1000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 },
+          durationMs: 3200,
+          turnDurationMs: 4100,
+          generationTrace: trace,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'acp-assistant-row',
+        turnUsageDetails: expect.objectContaining({
+          inputTokens: 1000,
+          outputTokens: 180,
+          cacheReadTokens: 200,
+          cacheCreateTokens: 0,
+          model: 'gemini-4-neon',
+          durationMs: 3200,
+          turnDurationMs: 4100,
+          trace,
+        }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
   const tokens = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 };
   const segment = { ...tokens, model: 'test-model', priceVariant: 'standard' };
   function usage(source: 'codex' | 'pi') {

@@ -34,8 +34,6 @@ import {
 import {
   buildRelationGraph,
   decisionCandidate,
-  memberKey,
-  nodeId,
   useRelationGraphData,
   type CandidateNames,
   type MapEdge,
@@ -57,7 +55,6 @@ import {
 } from '../../../shared/providerGroup';
 import { type SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import {
-  modelGroupCandidateKey,
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupTraceQuota,
@@ -173,7 +170,7 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function MapNodeButton({ node, left, active, latest, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
   /** 这一格后面还有格子时：是不是收起了、后面有几格。没有就不给收起的钮。 */
   fold?: { collapsed: boolean; count: number };
@@ -184,7 +181,6 @@ function MapNodeButton({ node, left, active, latest, enterDelayMs, nowMs, onHove
   paygLabel: string;
   active: boolean;
   /** 最近一次任务实际经过这一格。 */
-  latest: boolean;
   /** 入场错开的毫秒数：从左到右一列一列出现。 */
   enterDelayMs: number;
   nowMs: number;
@@ -225,7 +221,6 @@ function MapNodeButton({ node, left, active, latest, enterDelayMs, nowMs, onHove
       onMouseLeave={() => onHover(null)}
       onFocus={() => onHover(node.id)}
       onBlur={() => onHover(null)}
-      data-latest={latest ? '' : undefined}
       style={{ animationDelay: `${enterDelayMs}ms`, animationFillMode: 'both' }}
       className={cn(
         'animate-fade-in motion-reduce:animate-none',
@@ -235,7 +230,7 @@ function MapNodeButton({ node, left, active, latest, enterDelayMs, nowMs, onHove
         node.detail ? 'py-1' : 'h-9',
         'transition-[border-color,background-color] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         'hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-        active ? 'border-[var(--text-secondary)]' : latest ? 'border-[var(--text-tertiary)]' : 'border-[var(--settings-theme-card-border)]',
+        active ? 'border-[var(--text-secondary)]' : 'border-[var(--settings-theme-card-border)]',
         !node.open && 'cursor-default',
       )}
     >
@@ -252,7 +247,6 @@ function MapNodeButton({ node, left, active, latest, enterDelayMs, nowMs, onHove
         </span>
         {node.detail && <span data-model-group-node-detail className="truncate text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{node.detail}</span>}
       </span>
-      {latest && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--text-secondary)]" />}
     </button>
   );
   const { t } = useTranslation();
@@ -295,6 +289,7 @@ function MapNodeButton({ node, left, active, latest, enterDelayMs, nowMs, onHove
       <Tooltip.Trigger asChild>{button}</Tooltip.Trigger>
       <Tooltip.Content
         ref={placeTip}
+        data-smart-routing-quota-tooltip
         side={tip.side}
         align={tip.align}
         sideOffset={TIP_GAP}
@@ -351,7 +346,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
 
-  const { groups: allGroups, accounts: allAccounts, edges: allEdges, parents, memberCells, nowMs } = useMemo(() => buildRelationGraph({
+  const { groups: allGroups, accounts: allAccounts, edges: allEdges, nowMs } = useMemo(() => buildRelationGraph({
     userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo,
     decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale,
   }), [userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale]);
@@ -367,6 +362,8 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
     /** 这一格后面真正的格子(看穿空位)有几个：收起后写在钮上。 */
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
+        // 引用合并的供应商的那一格接过去的线不算「后面的格子」：那一格在下面自己那一段里，收不收起由它自己定。
+        if (edge.back) continue;
         if (kindOf.get(edge.to) === 'via') behind(edge.to, seen);
         else seen.add(edge.to);
       }
@@ -438,34 +435,21 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
     for (const node of [...groups.flatMap((group) => [...group.routes, ...group.sources]), ...accounts]) nodes.set(node.id, node);
     return scopedAccountLeft(hovered, edges, nodes);
   }, [hovered, edges, groups, accounts]);
-  // 最近一次任务实际走的路：选的路线和最后落到的来源。时段例外改走了别的路线时，选的路线连不到那个来源，不标。
-  const latest = useMemo(() => {
-    const last = decisions.find((item) => !!decisionCandidate(item));
-    const picked = last ? decisionCandidate(last) : null;
-    const out = new Set<string>();
-    if (!last || !picked) return out;
-    // 经合并整个供应商的路由开的任务，记录里记的是它在那个模型上展开出的那一条：标在那条路由和选中的成员上。
-    const parent = parents.get(last.groupId);
-    const group = parent ?? nodeId(last.groupType, last.groupId);
-    const end = parent ? memberCells.get(`${parent}\u0000${memberKey(picked)}`) ?? '' : nodeId('source', modelGroupCandidateKey(picked));
-    // 按整张图认(那条线被收起来了，路由那一格照样标着)。
-    if (allEdges.some((edge) => edge.from === group && edge.to === end)) {
-      out.add(group);
-      out.add(end);
-    }
-    return out;
-  }, [decisions, allEdges, parents, memberCells]);
   const paths = edges
     .map((edge) => {
-      const a = points.get(edge.from);
-      const b = points.get(edge.to);
+      // 接回左边那一列的线(edge.back)：从那一格的右边缘画到引用它的那一格的左边缘。
+      const a = points.get(edge.back ? edge.to : edge.from);
+      const b = points.get(edge.back ? edge.from : edge.to);
       if (!a || !b) return null;
       const dx = (b.l - a.r) / 2;
+      const on = !!related && related.has(edge.from) && related.has(edge.to);
+      // 接到合并的供应商那一格的线平时不画，悬停到这条路上才画(2026-12-01 用户裁决)：它和路由到来源的线走同一条空当，
+      // 引用多了挤成一股，分不出哪一格接到哪。平时那一格靠第二行「合并的供应商 · N 个来源」说明去向。
+      if (edge.back && !on) return null;
       return {
         key: `${edge.from}>${edge.to}`,
         d: `M${a.r} ${a.y} C${a.r + dx} ${a.y}, ${b.l - dx} ${b.y}, ${b.l} ${b.y}`,
-        on: !!related && related.has(edge.from) && related.has(edge.to),
-        latest: latest.has(edge.from) && latest.has(edge.to),
+        on,
         off: edge.off,
       };
     })
@@ -477,12 +461,12 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
     const touching = edges.filter((edge) => edge.from === node.id || edge.to === node.id);
     paths.push({
       key: `${node.id}:through`, d: `M${at.l} ${at.y} L${at.r} ${at.y}`,
-      on: !!related && related.has(node.id), latest: false, off: touching.every((edge) => edge.from !== node.id || edge.off),
+      on: !!related && related.has(node.id), off: touching.every((edge) => edge.from !== node.id || edge.off),
     });
   }
   paths
     // 高亮的线最后画，叠在别的线上面。
-    .sort((x, y) => (Number(x.on) * 2 + Number(x.latest)) - (Number(y.on) * 2 + Number(y.latest)));
+    .sort((x, y) => Number(x.on) - Number(y.on));
 
   const column = (key: string, title: string, nodes: readonly MapNode[], columnIndex: number, emptyNote = false) => (
     <div key={key} data-model-group-column={key} className="flex min-w-0 flex-col gap-2.5">
@@ -497,7 +481,6 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
             node={node}
             left={scoped?.get(node.id) ?? node.left}
             active={!!related?.has(node.id)}
-            latest={latest.has(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}
             nowMs={nowMs}
             onHover={setHovered}
@@ -550,7 +533,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
             strokeDasharray={path.off ? '3 3' : undefined}
             className={cn(
               'transition-[stroke] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
-              path.on ? 'stroke-[var(--text-primary)]' : path.latest ? 'stroke-[var(--text-tertiary)]' : 'stroke-[var(--border-default)]',
+              path.on ? 'stroke-[var(--text-primary)]' : 'stroke-[var(--border-default)]',
             )}
           />
         ))}
@@ -683,7 +666,6 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
   }, []);
 
   if (userRoutes.length === 0 && providerRoutes.length === 0 && !standaloneShown) return null;
-  const routed = (decisions ?? []).some((item) => item.outcome === 'routed');
   return (
     <SettingsSection title={t('modelGroups.overview.mapTitle')} description={t('modelGroups.overview.mapDescription')}>
       <SettingsCard>
@@ -693,7 +675,7 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
           onOpenRoute={onOpenRoute} onOpenSourceRoute={onOpenSourceRoute} providerOpener={providerOpener} namesOf={namesOf} />
         {decisions && (
           <>
-            {/* 「最近的选择」平时收着(2026-11-25 用户反馈：平时不看，占地方)：这一行既是图上圆点的说明，也是展开它的开关。 */}
+            {/* 「最近的选择」平时收着(2026-11-25 用户反馈：平时不看，占地方)：这一行是展开它的开关。 */}
             <button
               type="button"
               data-model-groups-recent-toggle
@@ -706,9 +688,7 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
                 'hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-visible:bg-[var(--surface-hover)] focus-visible:text-[var(--text-secondary)]',
               )}
             >
-              {routed && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--text-secondary)]" />}
-              <span className="min-w-0 flex-1 truncate">{routed ? t('modelGroups.overview.latest') : ''}</span>
-              <span className="shrink-0">{t('modelGroups.overview.recentTitle')}</span>
+              <span className="min-w-0 flex-1 truncate">{t('modelGroups.overview.recentTitle')}</span>
               <ChevronDown size={14} aria-hidden
                 className={cn('shrink-0 transition-transform duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none', recentOpen && 'rotate-180')} />
             </button>
