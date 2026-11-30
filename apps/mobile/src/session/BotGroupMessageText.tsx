@@ -23,7 +23,7 @@ import { Text } from '@/components/AppText';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
 import { fontWeight, monoFont, useThemedStyles, type ThemeColors } from '@/theme';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
-import { mobileMarkdownListMarkerText, mobileMarkdownTableToTsv, parseMobileMarkdown, type MobileMarkdownBlock, type MobileMarkdownInline } from './messageMarkdown';
+import { mobileMarkdownListMarkerText, mobileMarkdownTableToTsv, parseMobileMarkdown, parseMobileMarkdownDocument, type MobileMarkdownBlock, type MobileMarkdownInline } from './messageMarkdown';
 import { buildMessageContentLayout } from './messageContentLayout';
 import { buildMobileMarkdownTableColumnWidths } from './messageTableLayout';
 import { botGroupMentionMember, splitMobileBotGroupMentionSegments, type BotGroupMentionContext, type BotGroupMentionPoint } from './botGroupMentions';
@@ -289,6 +289,21 @@ const BotGroupMarkdownBlock = memo(function BotGroupMarkdownBlock({ block, style
   return renderBlock(block, styles, options, diagramLabel, context);
 });
 
+function parseHumanGroupBody(content: string): MobileMarkdownBlock[] {
+  const { blocks, ranges } = parseMobileMarkdownDocument(content);
+  const body: MobileMarkdownBlock[] = [];
+  for (const [index, block] of blocks.entries()) {
+    const previous = body[body.length - 1];
+    if (block.type === 'paragraph' && previous?.type === 'paragraph') {
+      const lineBreaks = ranges[index].startLine - ranges[index - 1].endLineExclusive + 1;
+      previous.inlines.push({ type: 'text', text: '\n'.repeat(lineBreaks) }, ...block.inlines);
+    } else {
+      body.push(block.type === 'paragraph' ? { ...block, inlines: [...block.inlines] } : block);
+    }
+  }
+  return body;
+}
+
 export function BotGroupMarkdownText({ content, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, onOpenDiagram, messageKey, messageId, readOnly = false }: {
   content: string; authorKind?: BotGroupAuthorKind; mentionContext?: BotGroupMentionContext;
   messageKey?: string; messageId?: string; readOnly?: boolean;
@@ -331,7 +346,7 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   const [payload, setPayload] = useState<MessagePayload | null>(null);
   const layout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const rich = authorKind === 'bot' && hasRichAnswer(content);
-  const blocks = useMemo(() => rich ? [] : botGroupBodyParts(content, authorKind).flatMap((part, index): MobileMarkdownBlock[] => part.kind === 'markdown'
+  const blocks = useMemo(() => rich ? [] : authorKind === 'user' ? parseHumanGroupBody(content) : botGroupBodyParts(content, authorKind).flatMap((part, index): MobileMarkdownBlock[] => part.kind === 'markdown'
     ? parseMobileMarkdown(part.content).map(block => ({ ...block, key: `${index}:${block.key}` }))
     : [{ type: 'paragraph', key: String(index), inlines: [{ type: 'text', text: part.content }] }]), [content, authorKind, rich]);
   const handleRichLinkLongPress = useCallback((url: string) => {
