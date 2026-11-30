@@ -3055,12 +3055,18 @@ export function getLiveScreenHost(): LiveScreenHost {
   liveScreenHostSingleton ??= new LiveScreenHost({
     plugins: availableGhosts,
     request: (instanceId, method, params, timeoutMs) =>
-      getGhostNodeRuntimeBroker().handleRequest(instanceId, {
-        type: 'node-request',
-        method,
-        params,
-        timeoutMs,
-      }),
+      getGhostNodeRuntimeBroker().handleRequest(
+        instanceId,
+        {
+          type: 'node-request',
+          method,
+          params,
+          timeoutMs,
+        },
+        // Background 15s liveScreen.list discovery polls must not reset the plugin's
+        // idle-update cooldown; active open/input/control/close operations still do.
+        { recordActivity: method !== 'liveScreen.list' },
+      ),
     locale: () => (currentGhostAppContext().context.locale === 'zh-CN' ? 'zh-CN' : 'en'),
   });
   return liveScreenHostSingleton;
