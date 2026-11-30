@@ -34,6 +34,7 @@ import { exitControl, getDirectPicker, getControlScope, isInControl } from './co
 import { isCommandAuthorized, isStopCommand } from './controlCommands';
 import type { ImSlashHandlers } from './slashCommands';
 import { looksLikeSlashCommand } from './slashCommands';
+import { tokenizeBotCommand } from './botCommands';
 import type { ImRunAgentTurnArgs, ImTurnRunner } from './turnRunner';
 import type { ImChannelAdapter } from './types';
 import type { PersonalGuestGate } from './guestGate';
@@ -201,8 +202,11 @@ export function createMessageHandler(
         (!event.threadTs || event.threadTs === getControlScope(event.contextId, event.senderId))
       : isInControl(event.contextId, event.senderId);
     const directChat = channel === 'feishu' && event.senderId.startsWith('ou_') && !event.speaker;
-    const recovery = blockedByControl && directChat && !notificationSessionId && pureTextCommandInput &&
-      /^\/(?:ctr|exctr)$/i.test(event.text.trim()) &&
+    const command = blockedByControl && directChat && !notificationSessionId &&
+      pureTextCommandInput && looksLikeSlashCommand(event.text)
+      ? tokenizeBotCommand(event.text).definition?.command
+      : undefined;
+    const recovery = (command === 'ctr' || command === 'exctr') &&
       !getDirectPicker(event.contextId, event.senderId)?.finishing;
     if (recovery) exitControl(event.contextId, event.senderId);
     if (blockedByControl && !notificationSessionId && !recovery) {

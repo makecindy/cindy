@@ -309,7 +309,7 @@ it('recovers the owner DM picker without letting late cards take over', async ()
   const pick = (messageId: string) => press(im, { ...SESSION_PICK, senderId: 'ou_owner', messageId });
   im.sendInteractiveCard.mockResolvedValueOnce({ messageId: 'old' });
   await send('/ctr');
-  await send('/ctr');
+  await send('/ctr retry');
   expect(im.sendInteractiveCard).toHaveBeenCalledTimes(2);
   await pick('old');
   expect(mocks.bindingAttach).not.toHaveBeenCalled();
@@ -318,7 +318,7 @@ it('recovers the owner DM picker without letting late cards take over', async ()
     { channel: 'feishu', userId: 'ou_owner', botContextId: 'cli_abc' }, 'sess-target', expect.anything(),
   );
   await send('/ctr');
-  await send('/exctr');
+  await send('/exitctr now');
   expect(mocks.executeDetach).toHaveBeenCalled();
   await pick('m-card');
   expect(mocks.bindingAttach).toHaveBeenCalledTimes(1);
