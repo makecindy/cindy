@@ -180,7 +180,11 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { device?: string }) =>
+      key === "plugins.updateComputer" && options?.device ? `${key}: ${options.device}` : key,
+    i18n: { language: "en" },
+  }),
 }));
 vi.mock("lucide-react-native", () =>
   Object.fromEntries(

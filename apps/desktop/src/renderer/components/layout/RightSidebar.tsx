@@ -86,6 +86,8 @@ interface RightSidebarProps {
   panelSide?: 'left' | 'right';
   /** 本 session 关掉最后一个 tab 时回调,由 MainLayout 用来自动收起侧栏。透传给 Shell。 */
   onAllTabsClosed?: () => void;
+  /** 本面板当前页签变化(页签 id;无页签为 null)。MainLayout 用来恢复插件页签的最大化记忆。透传给 Shell。 */
+  onActiveTabChange?: (tabId: string | null) => void;
 }
 
 export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(function RightSidebar(
@@ -107,6 +109,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
     onDetachTab,
     panelSide,
     onAllTabsClosed,
+    onActiveTabChange,
   },
   ref,
 ) {
@@ -290,6 +293,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
           chromeWindowDrag={false}
           panelSide={panelSide}
           onAllTabsClosed={onAllTabsClosed}
+          onActiveTabChange={onActiveTabChange}
         />
       </div>
 

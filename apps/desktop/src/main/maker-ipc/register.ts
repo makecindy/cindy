@@ -53,7 +53,8 @@ import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
-import { setVoiceTaskDispatch, setVoiceCallMemoryReader } from '../voice-conversation/taskBridge.js';
+import { setVoiceTaskDispatch, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
+import { getAuthState } from '../authManager.js';
 import { buildBotMemoryScopeKey, SessionCreationCleanupPendingError } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
@@ -750,6 +751,7 @@ import {
 } from '../localDb/schema.js';
 import { selectBotFallbackRoute, normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from './botModelRouteReconciler.js';
+import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { createBotRouteAppliedStore } from './botRouteAppliedStore.js';
 import {
   cindyAutoRouteToFollow,
@@ -13172,6 +13174,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       dispatchAgentIslandUserPrompt(targetSessionId!);
     };
 
+    let deferredBeforeSendUntilIdle = false;
     if (targetSessionId) {
       try {
         await assertReviewExternalInputAllowed(targetSessionId);
@@ -13186,9 +13189,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
       await syncBotLanePermission(targetSessionId);
-      await reconcileBotModelRoute(targetSessionId);
+      try {
+        await reconcileBotModelRoute(targetSessionId);
+      } catch (error) {
+        if (!(error instanceof BotRouteWaitingForIdleError)) throw error;
+        deferredBeforeSendUntilIdle = true;
+      }
       const compactedRuntime = maker.getSession(targetSessionId);
-      if (compactedRuntime) await refreshBotCapabilityEpochBeforeSend(compactedRuntime);
+      if (compactedRuntime) {
+        try {
+          await refreshBotCapabilityEpochBeforeSend(compactedRuntime);
+        } catch (error) {
+          if (!(error instanceof BotCapabilityRefreshDeferredError)) throw error;
+          deferredBeforeSendUntilIdle = true;
+        }
+      }
     }
 
     // ── create 分支 ──────────────────────────────────────────────────────────
@@ -13739,11 +13754,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // the ordinary send transaction. Restore under this send lock before
       // reading metadata or dispatching; busy inputs defer to the queued path.
       await scheduledModelScope.restore(targetSessionId);
-      await reconcileBotModelRoute(targetSessionId, true);
-      await runDesktopModelGroupBeforeSend(targetSessionId, {
-        bootstrapAfterSwitch: false,
-        hasImages: Boolean(params.files?.some((f) => f?.category === 'image')),
-      });
+      let deferredRouteUntilIdle = deferredBeforeSendUntilIdle;
+      try {
+        await reconcileBotModelRoute(targetSessionId, true);
+      } catch (error) {
+        if (!(error instanceof BotRouteWaitingForIdleError)) throw error;
+        deferredRouteUntilIdle = true;
+      }
+      if (!deferredRouteUntilIdle) {
+        await runDesktopModelGroupBeforeSend(targetSessionId, {
+          bootstrapAfterSwitch: false,
+          hasImages: Boolean(params.files?.some((f) => f?.category === 'image')),
+        });
+      }
       const [meta, initialDbRow] = await Promise.all([
         maker.getSessionMeta(targetSessionId).catch(() => null),
         getSessionRowSnapshot(targetSessionId),
@@ -13793,7 +13816,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Only Claude Code takes the queued shared reconnect path. Other engines keep the direct failure and manual retry.
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
-      if (sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
+      if (deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableScriptDelivery = qClientId.startsWith('schedule-delivery:');
@@ -14386,7 +14409,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   setVoiceTaskDispatch(dispatchBotSessionMessage);
   setVoiceCallMemoryReader(async botId =>
-    (await maker.makerMemory?.getStore(buildBotMemoryScopeKey(botId)))?.getIndex() ?? '');
+    (await maker.makerMemory?.getStore(buildBotMemoryScopeKey(botId)).catch(() => undefined))?.getIndex() ?? '');
+  setVoiceCallUserMemoryReader(async () => {
+    // Support account-level user memory when the runtime memory manager exposes it
+    // without coupling to an unmerged scope constant on main.
+    const mem = maker.makerMemory as
+      | { getPromptIndex?: (scopeKey: string) => Promise<string> }
+      | undefined;
+    if (typeof mem?.getPromptIndex === 'function') {
+      return (await mem.getPromptIndex('user:global').catch(() => '')) ?? '';
+    }
+    return '';
+  });
+  setVoiceCallUserNameReader(() => getAuthState().user?.name?.trim() ?? '');
 
   // 代输入 ended: hidden metadata-only continuation, mirroring the bot
   // authorization resume. A deterministic client id keeps delivery idempotent.
