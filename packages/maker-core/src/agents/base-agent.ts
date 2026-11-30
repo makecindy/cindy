@@ -2273,6 +2273,13 @@ export interface StartSessionOptions {
    */
   hostSkills?: HostSessionSkill[];
   /**
+   * Absolute paths of Pi extensions shipped inside enabled plugins. The host resolves them once
+   * (enabled + approved file set) and passes them as `--extension`; only local, non-Review pi
+   * sessions get them, because a remote host must not receive plugin code from this machine.
+   * undefined and an empty array are equivalent.
+   */
+  pluginExtensionPaths?: readonly string[];
+  /**
    * 是否启用 Maker Memory (本次 session 内). 跟 userPrompt 同模式 — renderer 启 session
    * 时透传当前 memoryMode='maker' → true, 'native' / 'off' → false。main 不持久化。
    *
