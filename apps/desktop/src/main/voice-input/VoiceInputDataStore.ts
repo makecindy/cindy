@@ -32,15 +32,24 @@ import {
   compactVoiceInputHistoryIfNeeded,
   createVoiceInputHistoryEntry,
   getDefaultVoiceInputSettings,
+  isLinuxX11GlobalVoiceSupported,
   normalizeVoiceInputDataSnapshot,
   normalizeVoiceInputHistory,
   normalizeVoiceInputSettings,
   type VoiceInputDataSnapshot,
   type VoiceInputDictionaryEntry,
   type VoiceInputHistoryEntry,
+  type VoiceInputNormalizationOptions,
   type VoiceInputSettings,
   type VoiceInputSyncErrorResult,
 } from '../../shared/voiceInputData.js';
+
+function getVoiceInputNormalizationOptions(
+  platform: string = process.platform,
+): VoiceInputNormalizationOptions | undefined {
+  if (platform !== 'linux') return undefined;
+  return { linuxX11Supported: isLinuxX11GlobalVoiceSupported(platform, process.env) };
+}
 
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields, isSettingBoolean } from '../maker-host/settings-inspection.js';
@@ -63,7 +72,12 @@ export function inspectVoiceInputSettings(ownerRoot: string, platform = process.
       dictionarySyncEnabled: isSettingBoolean, dictionarySyncEnabledOverride: value => value === null || typeof value === 'boolean',
       shortcut: value => value === null || normalizeVoiceInputShortcut(value) !== null,
     });
-    return normalizeVoiceInputSettings(settings, platform);
+    return normalizeVoiceInputSettings(
+      settings,
+      platform,
+      undefined,
+      platform === process.platform ? getVoiceInputNormalizationOptions(platform) : undefined,
+    );
   }, 8 * 1024 * 1024);
   if (inspection.status !== 'ready') return inspection;
   const persisted = isSettingsRecord(inspection.raw.settings) ? inspection.raw.settings : {};
@@ -160,7 +174,7 @@ export class VoiceInputDataStore {
     const nextSettings = normalizeVoiceInputSettings({
       ...current.settings,
       ...translateSpeakerFilterStrictnessPatch(translateComposerLongPressPatch(stripDictionaryFields(patch))),
-    }, process.platform);
+    }, process.platform, undefined, getVoiceInputNormalizationOptions());
     this.replaceState({
       ...current,
       settings: nextSettings,
@@ -436,6 +450,8 @@ export class VoiceInputDataStore {
     const nextSettings = normalizeVoiceInputSettings(
       { ...current.settings, ...projectMaterializedDictionary(materialized) },
       process.platform,
+      undefined,
+      getVoiceInputNormalizationOptions(),
     );
     // 顺序要紧:sidecar(状态 + key 基线)全部写完,最后才写投影并广播。
     //
@@ -508,7 +524,12 @@ export class VoiceInputDataStore {
 
     if (payload?.settingsRaw) {
       try {
-        settings = normalizeVoiceInputSettings(JSON.parse(payload.settingsRaw), process.platform);
+        settings = normalizeVoiceInputSettings(
+          JSON.parse(payload.settingsRaw),
+          process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
+        );
       } catch (error) {
         log.warn('legacy renderer voice-input settings migration failed', {
           error: error instanceof Error ? error.message : String(error),
@@ -569,6 +590,8 @@ export class VoiceInputDataStore {
         settings: normalizeVoiceInputSettings(
           { ...state.settings, ...projectMaterializedDictionary(materialized) },
           process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
         ),
       };
     } catch (error) {
@@ -602,6 +625,8 @@ export class VoiceInputDataStore {
       return normalizeVoiceInputSettings(
         { ...settings, ...projectMaterializedDictionary(materialized) },
         process.platform,
+        undefined,
+        getVoiceInputNormalizationOptions(),
       );
     } catch (error) {
       log.warn('legacy renderer dictionary reconcile failed, keeping migrated settings as-is', {
@@ -620,7 +645,11 @@ export class VoiceInputDataStore {
     try {
       const raw = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw) as unknown;
-      const snapshot = normalizeVoiceInputDataSnapshot(parsed, process.platform);
+      const snapshot = normalizeVoiceInputDataSnapshot(
+        parsed,
+        process.platform,
+        getVoiceInputNormalizationOptions(),
+      );
       const stampedOnDisk = isRecord(parsed) && parsed.dictionarySyncInitialized === true;
       this.state = {
         version: 1,
@@ -644,7 +673,11 @@ export class VoiceInputDataStore {
       }
       this.state = {
         version: 1,
-        settings: getDefaultVoiceInputSettings(process.platform),
+        settings: getDefaultVoiceInputSettings(
+          process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
+        ),
         history: [],
       };
       // 读不到投影文件时手上的 settings 是默认空值,拿它去回收等于宣告「用户把
@@ -727,6 +760,8 @@ export class VoiceInputDataStore {
         settings: normalizeVoiceInputSettings(
           { ...state.settings, ...projectMaterializedDictionary(materialized) },
           process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
         ),
       };
     } catch (error) {
@@ -743,7 +778,12 @@ export class VoiceInputDataStore {
       version: 1,
       legacyRendererStorageMigrated: next.legacyRendererStorageMigrated,
       dictionarySyncInitialized: next.dictionarySyncInitialized,
-      settings: normalizeVoiceInputSettings(next.settings, process.platform),
+      settings: normalizeVoiceInputSettings(
+        next.settings,
+        process.platform,
+        undefined,
+        getVoiceInputNormalizationOptions(),
+      ),
       history: compactVoiceInputHistoryIfNeeded(normalizeVoiceInputHistory(next.history)),
     };
     // 只有文件替换成功后才能提交内存状态和广播，避免 UI 显示未持久化的数据。

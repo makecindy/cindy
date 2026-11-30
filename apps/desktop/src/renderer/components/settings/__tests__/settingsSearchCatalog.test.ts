@@ -282,6 +282,28 @@ describe('settings discoverability regressions', () => {
     }
   });
 
+  // Production entry: buildSettingsSearchDocuments + searchSettings for VoiceInputSection shortcut row.
+  // Basis: Linux X11 enables global voice shortcuts (shows hint); Linux Wayland stays unsupported.
+  // Gap: platform-only test above assumed all Linux sessions show linuxUnsupported.
+  // Minimal failing input: { platform: 'linux', voiceGlobalShortcutSupported: true } searched by hint text.
+  // Tier: unit.
+  it.each([
+    { label: 'Linux X11', voiceGlobalShortcutSupported: true, visibleKey: 'settings.voiceInput.shortcut.hint', hiddenKey: 'settings.voiceInput.shortcut.linuxUnsupported' },
+    { label: 'Linux Wayland', voiceGlobalShortcutSupported: false, visibleKey: 'settings.voiceInput.shortcut.linuxUnsupported', hiddenKey: 'settings.voiceInput.shortcut.hint' },
+  ])('indexes the matching Linux voice shortcut description on $label', ({ voiceGlobalShortcutSupported, visibleKey, hiddenKey }) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported,
+    });
+    for (const lng of ['zh-CN', 'en']) {
+      expect(searchSettings(documents, searchI18n.t(visibleKey, { lng })).map(({ entry }) => entry.id))
+        .toContain('settings.voiceInput.shortcut.label');
+      expect(searchSettings(documents, searchI18n.t(hiddenKey, { lng })).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
+    }
+  });
+
   it.each(['linux', 'win32', 'darwin'])('finds only visible close-behavior choices on %s', (platform) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform });
     for (const lng of ['zh-CN', 'en']) {

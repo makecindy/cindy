@@ -9,6 +9,8 @@ export interface SettingsSearchContext extends ImBotIdentity {
   /** Loaded service selectors only; never index user endpoints, models, or credentials. */
   voiceInput?: { serviceMode: 'cindy' | 'byok'; asrProvider: string };
   voiceRefinementEnabled?: boolean;
+  /** Whether the current desktop session supports global voice shortcuts (false on Linux Wayland). */
+  voiceGlobalShortcutSupported?: boolean;
   /** Capability and profile presence only; never include voiceprint data. */
   speakerFilter?: { supported: boolean; enrolled: boolean };
   agentIsland?: {

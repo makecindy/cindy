@@ -1124,6 +1124,20 @@ function buildSwiftHelperForForgeArch(
   }
 }
 
+function buildLinuxVoiceInputHelper(platform: ForgePlatform): void {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
+  const dest = path.join(destDir, 'linux-x11-text-insertion.py');
+  if (platform !== 'linux') {
+    fs.rmSync(dest, { force: true });
+    return;
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, 'native', 'voice-input', 'linux-x11-text-insertion.py'),
+    dest,
+  );
+}
+
 function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void {
   const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
   fs.mkdirSync(destDir, { recursive: true });
@@ -2320,6 +2334,7 @@ const config: ForgeConfig = {
         ]);
       }
       buildMacVoiceInputModifierShortcutListener(platform, arch);
+      buildLinuxVoiceInputHelper(platform);
       buildMacAgentIslandHelper(platform, arch);
       buildMacComputerPermissionGuideHelper(platform, arch);
       buildMacSessionDragReleaseHelper(platform, arch);
