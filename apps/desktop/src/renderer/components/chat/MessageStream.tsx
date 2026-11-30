@@ -516,6 +516,9 @@ interface MessageStreamProps {
   messages: ChatMessage[];
   /** Exact row owned by a rendered replacement error banner; otherwise keep its history card. */
   activeErrorClientId?: string | null;
+  /** Dismissed failure that still ends the idle task; only its history card may offer retry. */
+  retryErrorClientId?: string | null;
+  onRetryError?: () => Promise<void>;
   /** The ongoing call appears only in its transcript popover, including history replays. */
   activeVoiceCallId?: string | null;
   /** This task's preparation card is shown in the composer, including after history reload. */
@@ -3300,6 +3303,8 @@ export function MessageStream({
   onBotReadThrough,
   messages,
   activeErrorClientId = null,
+  retryErrorClientId = null,
+  onRetryError,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
@@ -7241,6 +7246,9 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        onRetryError={
+                          msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
+                        }
                         localFileRefs={localFileRefs}
                         assistantAvatar={botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar}
                         simplifiedBotConversation={simplifiedBotConversation}
@@ -7436,6 +7444,7 @@ const MessageItem = memo(function MessageItem({
   isContinuationTurnOwner,
   continuationInFlightProjectionCapability,
   isActiveError,
+  onRetryError,
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
@@ -7489,6 +7498,8 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   /** The parent actually renders this exact error in a replacement banner. */
   isActiveError?: boolean;
+  /** Retry entry for this exact error's history card; see MessageStream.retryErrorClientId. */
+  onRetryError?: () => Promise<void>;
   localFileRefs: readonly KnownLocalFileRef[];
   /** Bot 对话:assistant 气泡左侧的伙伴头像。普通任务不传。 */
   assistantAvatar?: ReactNode;
@@ -7696,6 +7707,7 @@ const MessageItem = memo(function MessageItem({
           sessionSource={sessionSource}
           canConfigureAutoReview={canConfigureAutoReview}
           onDiagnose={onDiagnoseError}
+          onRetry={onRetryError}
         />
       );
     case 'thinking':
