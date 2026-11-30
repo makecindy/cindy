@@ -547,4 +547,24 @@ describe('summaryReplies targeted invalidation and concurrency', () => {
     expect(summaryThreadPage).toHaveBeenCalledTimes(3);
     expect(io.message).toHaveBeenCalledTimes(1);
   });
+
+  // Security regression: forgetRoom purges cached sources/summaries and drops in-flight reads for that room only.
+  it('purges one room on forgetRoom and drops its in-flight reads without clearing other rooms', async () => {
+    const otherRoom = '10000000-0000-4000-8000-000000000002';
+    const io = makeIo();
+    const projection = createThreadProjection(io);
+    const inFlightRoot = deferred<ThreadMessage | null>();
+    io.message.mockImplementation((r: string, id: string) => (r === room && id === rootA ? inFlightRoot.promise : Promise.resolve(message({ id, replyCount: 1 }))));
+
+    projection.sources(room, [rootA], []);
+    projection.sources(otherRoom, [rootB], []);
+    await vi.waitFor(() => expect(projection.sources(otherRoom, [rootB], []).get(rootB)?.id).toBe(rootB));
+
+    projection.forgetRoom(room);
+    inFlightRoot.resolve(message({ id: rootA, replyCount: 1 }));
+    await projection.settled();
+
+    expect(projection.sources(room, [rootA], []).has(rootA)).toBe(false);
+    expect(projection.sources(otherRoom, [rootB], []).get(rootB)?.id).toBe(rootB);
+  });
 });

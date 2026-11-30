@@ -6993,6 +6993,54 @@ describe('Chat Server result delivery and refresh', () => {
       });
     });
 
+    // Security regression (P1): HTTP RESET_REQUIRED rotates ChatHistory cacheGeneration (e.g. offline
+    // removal + rejoin) and must invalidate cached thread index entries so prior threads never resurface.
+    it('invalidates cached thread index when ChatHistory resets cacheGeneration after HTTP RESET_REQUIRED', async () => {
+      let savedHistory: ChatHistoryState | undefined;
+      deps.chatHistoryStore = () => ({
+        read: async () => savedHistory ? structuredClone(savedHistory) : undefined,
+        write: async (_room, state) => { savedHistory = state ? structuredClone(state) : undefined; },
+      });
+      const secretRootId = '70000000-0000-4000-8000-000000000095';
+      const secretRoot = { ...msg(secretRootId, 10, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Pre-removal secret thread' }] };
+      const secretReply = msg('70000000-0000-4000-8000-000000000096', 11, selfId, { threadRootId: secretRootId });
+      const postRejoinMsg = msg('70000000-0000-4000-8000-000000000097', 50, aliceId);
+      let rejoined = false;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.startsWith('/changes?')) {
+          if (rejoined) return { status: 409, body: { error: { code: 'RESET_REQUIRED' } } };
+          return { body: { cursor: '11', changes: [] } };
+        }
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: rejoined
+              ? { room: room(roomId), members, messages: [postRejoinMsg], cursor: '50', reads: [{ thread_key: 'main', read_seq: '50' }] }
+              : { room: room(roomId), members, messages: [secretReply, secretRoot], cursor: '11', reads: [{ thread_key: 'main', read_seq: '11' }] },
+          };
+        }
+        if (route === `/conversations/${roomId}/messages/${secretRootId}`) {
+          return rejoined ? { status: 403, body: { error: { code: 'FORBIDDEN' } } } : { body: secretRoot };
+        }
+        if (route.includes(`threadRootId=${secretRootId}`)) return rejoined ? { status: 403, body: { error: { code: 'FORBIDDEN' } } } : { body: [secretReply] };
+        if (route.includes('/messages?limit=100')) return { body: rejoined ? [postRejoinMsg] : [secretReply, secretRoot] };
+        return threadResponse(route, method, body);
+      });
+
+      const before = await service.getGroup(roomId, { includeHistoricalThreads: true });
+      if (!before.ok) throw new Error('Expected group');
+      const firstGeneration = savedHistory?.generation;
+      expect(firstGeneration).toBeTruthy();
+      expect(before.group.threads).toEqual([expect.objectContaining({ rootId: secretRootId, rootText: 'Pre-removal secret thread' })]);
+
+      // Advance past ChatHistory's 30s sync window and trigger HTTP RESET_REQUIRED on rejoin.
+      rejoined = true;
+      await vi.advanceTimersByTimeAsync(31_000);
+      const after = await service.getGroup(roomId, { includeHistoricalThreads: true });
+      if (!after.ok) throw new Error('Expected group');
+      expect(savedHistory?.generation).not.toBe(firstGeneration);
+      expect(after.group.threads).toEqual([]);
+    });
+
     it('records a Thread read once when its latest page is read, and never moves it back', async () => {
       let readSeq = '2';
       fixture.handle.mockImplementation((route, method, body) => {

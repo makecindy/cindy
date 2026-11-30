@@ -20,6 +20,7 @@ export interface CachedThreadIndexEntry {
 export interface CachedRoomThreadIndex {
   version: 1;
   roomId: string;
+  historyRevision?: string;
   cursor: string;
   backfillComplete: boolean;
   entries: Record<string, CachedThreadIndexEntry>;
@@ -31,6 +32,7 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 function isValidIndex(value: unknown, roomId: string): value is CachedRoomThreadIndex {
   const p = value as Partial<CachedRoomThreadIndex> | null;
   if (!p || p.version !== 1 || p.roomId !== roomId || !isSeq(p.cursor) || typeof p.backfillComplete !== 'boolean') return false;
+  if (p.historyRevision !== undefined && (typeof p.historyRevision !== 'string' || !p.historyRevision)) return false;
   if (!p.entries || typeof p.entries !== 'object' || Array.isArray(p.entries)) return false;
   return Object.entries(p.entries).every(([k, e]) =>
     !!e?.summary && e.summary.rootId === k && typeof e.summary.rootText === 'string'

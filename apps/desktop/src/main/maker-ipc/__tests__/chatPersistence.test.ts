@@ -103,6 +103,7 @@ it('persists room thread index across restarts, fences owners and removes revoke
   const index: CachedRoomThreadIndex = {
     version: 1,
     roomId,
+    historyRevision: 'gen-1',
     cursor: '300',
     backfillComplete: true,
     entries: {

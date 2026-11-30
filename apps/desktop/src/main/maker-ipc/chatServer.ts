@@ -950,8 +950,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const mentionThreadMessages = new Map<string, Map<string, Message>>();
   const backfilledThreadMessages = new Map<string, Map<string, Message>>();
   const threadBackfillState = new Map<string, { status: 'running' | 'done' | 'failed'; retryAt?: number; coveredCursor?: string }>();
+  const threadIndexRevisions = new Map<string, string>();
   const forgetRoomThreadIndex = (roomId: string) => {
+    threads.forgetRoom(roomId);
     threadIndexCache.forget(roomId);
+    threadIndexRevisions.delete(roomId);
     backfilledThreadMessages.delete(roomId);
     mentionThreadMessages.delete(roomId);
     threadBackfillState.delete(roomId);
@@ -1880,6 +1883,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   function threadSummaries(
     roomId: string, s: Snapshot, page: Message[], reads: Map<string, bigint>,
     hydrateHistorical = false, cachedIndex: CachedRoomThreadIndex | null = null, persistable = false,
+    historyRevision?: string,
   ): { summaries: BotGroupThreadSummary[]; ready: boolean } {
     const cachedEntries = cachedIndex?.entries ?? {};
     const knownById = new Map<string, Message>();
@@ -2082,6 +2086,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         : (covered > 0n ? String(covered) : '0');
       threadIndexCache.save(roomId, {
         version: 1, roomId,
+        ...(historyRevision ? { historyRevision } : {}),
         cursor: persistedCursor,
         backfillComplete: backfillComplete || covered > 0n,
         entries,
@@ -2628,11 +2633,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (current() && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection) publishGroupAttention(s);
     const reads = threadReads(s);
     if (reads) for (const view of [...messages, ...(messageUpdates ?? [])]) if (!view.threadRootId && (view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, s.mentionReadIds);
-    const cachedThreadIndex = await threadIndexRead;
+    const loadedThreadIndex = await threadIndexRead;
+    // Bind cached thread index to ChatHistory's visibility generation so HTTP RESET_REQUIRED
+    // or offline removal+rejoin always invalidates old threads and forces fresh authorization.
+    const prevThreadRevision = threadIndexRevisions.get(roomId);
+    const historyRevisionChanged = !!cacheGeneration && !!prevThreadRevision && prevThreadRevision !== cacheGeneration;
+    const cachedRevisionMismatch = !!loadedThreadIndex && (loadedThreadIndex.historyRevision ?? undefined) !== cacheGeneration;
+    if (historyRevisionChanged || cachedRevisionMismatch) forgetRoomThreadIndex(roomId);
+    if (cacheGeneration) threadIndexRevisions.set(roomId, cacheGeneration);
+    const cachedThreadIndex = historyRevisionChanged || cachedRevisionMismatch ? null : loadedThreadIndex;
     const hydrateHistorical = !direct && !summaryOnly && o.includeHistoricalThreads === true;
     if (hydrateHistorical && !o.beforeSequence) startThreadHistoryBackfill(roomId, s, page, cachedThreadIndex);
     const threadResult = reads && !direct
-      ? threadSummaries(roomId, s, page, reads, hydrateHistorical, cachedThreadIndex, !summaryOnly && !o.beforeSequence)
+      ? threadSummaries(roomId, s, page, reads, hydrateHistorical, cachedThreadIndex, !summaryOnly && !o.beforeSequence, cacheGeneration)
       : undefined;
     const threadList = threadResult?.summaries;
     const threadsSyncing = hydrateHistorical && (threadBackfillState.get(roomId)?.status === 'running' || threads.hasPending(roomId));
@@ -5372,7 +5385,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       incompleteDetails.clear();
       for (const [timer, finish] of capabilityNoticeRetries) { clearTimeout(timer); finish(); }
       capabilityNoticeRetries.clear();
-      threads.dispose(); threadIndexCache.dispose(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear();
+      threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear();
       clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); workPolling.dispose(); socket?.close();
       textProgress.clear();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();

@@ -51,7 +51,7 @@ import { createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { cacheChatMessages, flushChatMessageCache, peekChatMessages, readChatMessages } from '@/chat/chatMessageCache';
+import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
 import { isRemoteResourceUnread, clearRemoteResourceCache, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 const id = '00000000-0000-4000-8000-000000000001';
@@ -276,6 +276,23 @@ describe('opening a group the account already knows', () => {
     await act(async () => { chat.backfillThreads!(); });
     const ids = chat.state.kind === 'ready' ? chat.state.group.threads?.map(t => t.rootId) : [];
     expect(ids).toEqual(expect.arrayContaining([oldRootId, gapRootId]));
+  });
+  // Review regression (P2): mobile threadIndexMemory stays bounded by LRU while evicted rooms still restore from disk.
+  it('bounds mobile in-memory thread index cache by LRU and restores evicted rooms from disk', async () => {
+    for (let i = 0; i < 10; i++) {
+      const roomId = `00000000-0000-4000-8000-00000009${String(i).padStart(4, '0')}`;
+      cacheChatThreadIndex(roomId, {
+        version: 1, roomId, cursor: String(100 + i), revision: 'rev-1', mentionVersion: '',
+        result: { messages: [], roots: {}, retryRoots: [], pendingEdits: new Set() },
+      });
+    }
+    flushChatMessageCache();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const oldest = '00000000-0000-4000-8000-000000090000';
+    const newest = '00000000-0000-4000-8000-000000090009';
+    expect(peekChatThreadIndex(oldest)).toBeNull();
+    expect(peekChatThreadIndex(newest)?.cursor).toBe('109');
+    expect((await readChatThreadIndex(oldest))?.cursor).toBe('100');
   });
   it('reuses the identity and the room the list just verified', async () => {
     await render();

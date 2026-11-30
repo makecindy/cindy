@@ -122,12 +122,13 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   let epoch = 0;
   const INVALIDATED_IDS_PER_ROOM = 500;
   const roomGenerations = new Map<string, number>();
+  const roomEpochs = new Map<string, number>();
   const invalidatedIds = new Map<string, Map<string, number>>();
   const generation = (roomId: string) => epoch + (roomGenerations.get(roomId) ?? 0);
   const key = (roomId: string, id: string) => `${roomId}:${id}`;
   const waiting = (cacheKey: string) => inFlight.has(cacheKey) || (retryAt.get(cacheKey) ?? 0) > Date.now();
-  const isStale = (roomId: string, startedEpoch: number, startedGen: number, touchedIds: readonly string[]) => {
-    if (epoch !== startedEpoch) return true;
+  const isStale = (roomId: string, startedEpoch: number, startedRoomEpoch: number, startedGen: number, touchedIds: readonly string[]) => {
+    if (epoch !== startedEpoch || (roomEpochs.get(roomId) ?? 0) !== startedRoomEpoch) return true;
     if (generation(roomId) === startedGen) return false;
     const roomInvalidations = invalidatedIds.get(roomId);
     if (!roomInvalidations) return false;
@@ -142,6 +143,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
     if (!items.length) return;
     for (const { cacheKey } of items) inFlight.add(cacheKey);
     const startedEpoch = epoch;
+    const startedRoomEpoch = roomEpochs.get(roomId) ?? 0;
     const started = generation(roomId);
     const task = (async () => {
       let wrote = false;
@@ -153,10 +155,10 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
           const outcome = await read(item);
           settledRetry(roomId, cacheKey);
           if (outcome) {
-            if (!isStale(roomId, startedEpoch, started, outcome.touchedIds)) outcome.commit();
+            if (!isStale(roomId, startedEpoch, startedRoomEpoch, started, outcome.touchedIds)) outcome.commit();
             wrote = true;
           }
-        } catch { if (generation(roomId) === started) scheduleRetry(roomId, cacheKey); else wrote = true; }
+        } catch { if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) scheduleRetry(roomId, cacheKey); else wrote = true; }
         finally { inFlight.delete(cacheKey); }
       });
       if (wrote) io.filled(roomId);
@@ -332,10 +334,25 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       for (const [cacheKey, entry] of summaryPages)
         if (cacheKey.startsWith(`${roomId}:summary:`) && entry.replies.some(reply => reply.id === messageId)) summaryPages.delete(cacheKey);
     },
+    /** Drop all cached sources/previews/summary pages for one room (e.g. history generation reset or access change). */
+    forgetRoom(roomId: string) {
+      const prefix = `${roomId}:`;
+      roomEpochs.set(roomId, (roomEpochs.get(roomId) ?? 0) + 1);
+      roomGenerations.set(roomId, (roomGenerations.get(roomId) ?? 0) + 1);
+      invalidatedIds.delete(roomId);
+      const armed = retryTimers.get(roomId);
+      if (armed) { clearTimeout(armed.timer); retryTimers.delete(roomId); }
+      pendingRetries.delete(roomId);
+      for (const cacheKey of previews.keys()) if (cacheKey.startsWith(prefix)) previews.delete(cacheKey);
+      for (const cacheKey of summaryPages.keys()) if (cacheKey.startsWith(prefix)) summaryPages.delete(cacheKey);
+      for (const cacheKey of sources.keys()) if (cacheKey.startsWith(prefix)) sources.delete(cacheKey);
+      for (const cacheKey of retryAt.keys()) if (cacheKey.startsWith(prefix)) retryAt.delete(cacheKey);
+      for (const cacheKey of failures.keys()) if (cacheKey.startsWith(prefix)) failures.delete(cacheKey);
+    },
     /** Pushes may have been missed while disconnected. */
-    reset() { epoch += 1; previews.clear(); summaryPages.clear(); sources.clear(); invalidatedIds.clear(); retryAt.clear(); cancelRetries(); },
+    reset() { epoch += 1; previews.clear(); summaryPages.clear(); sources.clear(); invalidatedIds.clear(); roomEpochs.clear(); retryAt.clear(); cancelRetries(); },
     /** The adapter is gone (account switch or quit): no wake-up may outlive it. */
-    dispose() { epoch += 1; invalidatedIds.clear(); cancelRetries(); },
+    dispose() { epoch += 1; invalidatedIds.clear(); roomEpochs.clear(); cancelRetries(); },
     /** Raised by every reset and by invalidations in this room; views checked at an older one may be stale. */
     version(roomId: string) { return generation(roomId); },
     /** Tests: wait for background fills started so far. */

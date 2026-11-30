@@ -41,19 +41,34 @@ function validThreadIndex(value: unknown): value is SerializedChatThreadIndex {
     && Array.isArray(e.messages) && !!e.roots && typeof e.roots === 'object' && !Array.isArray(e.roots)
     && Array.isArray(e.retryRoots) && Array.isArray(e.pendingEdits);
 }
+const MAX_THREAD_INDEX_MEMORY_ROOMS = 8;
+function rememberThreadIndex(key: string, value: CachedChatThreadIndex): void {
+  threadIndexMemory.delete(key);
+  threadIndexMemory.set(key, value);
+  while (threadIndexMemory.size > MAX_THREAD_INDEX_MEMORY_ROOMS) {
+    const oldest = threadIndexMemory.keys().next().value;
+    if (oldest === undefined) break;
+    threadIndexMemory.delete(oldest);
+  }
+}
 export function peekChatThreadIndex(roomId: string): CachedChatThreadIndex | null {
-  own(); return owner.accountId ? threadIndexMemory.get(threadIndexKeyFor(roomId)) ?? null : null;
+  own();
+  if (!owner.accountId) return null;
+  const key = threadIndexKeyFor(roomId);
+  const value = threadIndexMemory.get(key) ?? null;
+  if (value) rememberThreadIndex(key, value);
+  return value;
 }
 export async function readChatThreadIndex(roomId: string): Promise<CachedChatThreadIndex | null> {
   own();
   const key = threadIndexKeyFor(roomId);
-  if (threadIndexMemory.has(key)) return threadIndexMemory.get(key)!;
+  if (threadIndexMemory.has(key)) return peekChatThreadIndex(roomId);
   const rev = revisions.get(key) ?? 0; revisions.set(key, rev);
   const authority = historyDiskAuthority(device, key);
   const v = await readConversationDisk(authority, validThreadIndex);
   if (!authority.current() || rev !== (revisions.get(key) ?? 0)) return null;
   if (v && v.roomId === roomId) {
-    threadIndexMemory.set(key, {
+    rememberThreadIndex(key, {
       version: 1, roomId: v.roomId, cursor: v.cursor, ...(v.revision !== undefined ? { revision: v.revision } : {}), mentionVersion: v.mentionVersion,
       result: { messages: v.messages, roots: v.roots, retryRoots: v.retryRoots, pendingEdits: new Set(v.pendingEdits) },
     });
@@ -66,7 +81,7 @@ export function cacheChatThreadIndex(roomId: string, value: CachedChatThreadInde
   const authority = historyDiskAuthority(device, key);
   if (!authority.current()) return;
   revisions.set(key, (revisions.get(key) ?? 0) + 1);
-  threadIndexMemory.set(key, value);
+  rememberThreadIndex(key, value);
   const serialized: SerializedChatThreadIndex = {
     version: 1, roomId: value.roomId, cursor: value.cursor, ...(value.revision !== undefined ? { revision: value.revision } : {}), mentionVersion: value.mentionVersion,
     messages: value.result.messages, roots: value.result.roots, retryRoots: value.result.retryRoots, pendingEdits: [...value.result.pendingEdits],
