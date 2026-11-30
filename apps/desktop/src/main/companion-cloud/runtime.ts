@@ -154,6 +154,8 @@ export interface CompanionCloudRuntime {
   attachment: (botId: string, mediaId: string) => Promise<CompanionHistoryAttachment>;
   /** The companion was deleted on its home (this computer): retire its cloud actor (retried until it succeeds). */
   retire: (botId: string) => Promise<void>;
+  /** Explicit deletion on the current, confirmed home. A conflict leaves the actor live. */
+  retireHere: (botId: string, expectedActorId: string) => Promise<boolean>;
   /** Demoted here, or homed on this device but owned by another Cindy installation. */
   isShadowed: (botId: string) => boolean;
   /** This installation is confirmed to run the companion (always true without an install guard). */
@@ -267,6 +269,8 @@ export function startCompanionCloud(input: {
   store?: { enabled: () => boolean; transfer?: CompanionStoreTransfer };
   log?: CompanionLog;
   uploadIntervalMs?: number;
+  /** Cloud hosts clean managed copies after retirement. Desktop retains its archived local history. */
+  onRetiredCopy?: (actor: CompanionRuntimeActor) => void;
   mirrorIntervalMs?: number;
   /** Run a first pass shortly after start (default). Harnesses drive passes explicitly. */
   initialKick?: boolean;
@@ -803,7 +807,7 @@ export function startCompanionCloud(input: {
     await retireActor(actor, mode);
   }
 
-  async function retireActor(actor: CompanionRuntimeActor, mode: 'foreground' | 'background') {
+  async function retireActor(actor: CompanionRuntimeActor, mode: 'foreground' | 'background', demoteLocal = false) {
     const api = mode === 'background' ? backgroundIdentityApi : input.api;
     // Compare-and-set on the home: if another computer took the companion over meanwhile, this
     // was only a copy, and deleting it never retires the companion itself.
@@ -816,11 +820,15 @@ export function startCompanionCloud(input: {
       state.update(actor.externalId, actor.id, entry => { delete entry.retirePending; });
       void (mode === 'background' ? input.refresh : refreshForeground)?.().catch(() => undefined);
       publish();
-      return;
+      return false;
     }
     actor.disabled = true;
-    state.update(actor.externalId, actor.id, entry => { delete entry.retirePending; });
+    state.update(actor.externalId, actor.id, entry => {
+      delete entry.retirePending;
+      if (demoteLocal) entry.demoted = true;
+    });
     publish();
+    return true;
   }
 
   class MissingRunnableCopy extends Error {}
@@ -995,6 +1003,17 @@ export function startCompanionCloud(input: {
         }
         const local = localProfiles.find(profile => profile.id === botId);
         let entry = state.bot(botId);
+        if (actor.disabled === true && input.onRetiredCopy) {
+          // A disabled actor cannot claim an unrelated local profile, including one that reused its id.
+          if (local && local.status !== 'deleting' && entry?.actorId === actor.id && !actorOf(botId)
+            && !autoPending.has(botId) && !materializing.has(botId) && !repairing.has(botId)) {
+            if (!entry.demoted || entry.retirePending) {
+              state.update(botId, actor.id, next => { next.demoted = true; delete next.retirePending; });
+            }
+            input.onRetiredCopy(actor);
+          }
+          continue;
+        }
         // A local id may now refer to a different cloud actor. In particular, an old
         // retirement must never disable that replacement (state.update uses the same boundary).
         if (entry && entry.actorId !== actor.id) entry = state.update(botId, actor.id, () => undefined);
@@ -1406,6 +1425,14 @@ export function startCompanionCloud(input: {
       if (actor.homeDeviceId !== self) return;
       state.update(botId, actor.id, entry => { entry.retirePending = true; });
       await retireOwned(actor, 'foreground');
+    },
+
+    async retireHere(botId, expectedActorId) {
+      const actor = actorOf(botId);
+      if (!live() || !input.selfDeviceId || !actor || actor.id !== expectedActorId
+        || actor.homeDeviceId !== input.selfDeviceId || !runtime.installConfirmed(botId) || runtime.isShadowed(botId)
+        || autoPending.has(botId) || materializing.has(botId) || repairing.has(botId)) return false;
+      return retireActor(actor, 'foreground', true);
     },
 
     isShadowed: botId => state.isDemoted(botId) || installOwner(botId) === 'other',

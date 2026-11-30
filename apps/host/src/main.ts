@@ -3009,6 +3009,11 @@ function startDeviceLink(): void {
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
+    deleteCompanion(...args) {
+      const active = companionAssembly?.runtime();
+      if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      return active.deleteHere(...args);
+    },
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -3072,6 +3077,11 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       onProjectAliasesChanged,
+      deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
+      onRetiredTasksChanged: (ids, status) => {
+        for (const sessionId of ids) eventHub.publish({ type: 'session_changed', action: 'update',
+          sessionId, status, patch: { status } });
+      },
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
     }),

@@ -58,7 +58,7 @@ export function createHostCompanionAssembly(ports: {
   token(): string | null;
   refreshToken(): Promise<unknown>;
   local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
-    | 'rebuildContext' | 'closeSession' | 'selfDeviceId' | 'coordination' | 'onChanged' | 'localChanges' | 'log'>;
+    | 'rebuildContext' | 'closeSession' | 'closeRetiredTask' | 'selfDeviceId' | 'coordination' | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'uploadAvatar'>;
   supportsProjectAutomation(): boolean;
   changed(): void;
@@ -138,6 +138,11 @@ export function createHostCompanionAssembly(ports: {
           return ports.input.rebuildCompanionContext(id, fence.assertCurrent);
         },
         closeSession: ports.input.closeRuntime,
+        async closeRetiredTask(id, assertRetired) {
+          await ports.input.stopCompanion(id, assertRetired);
+          assertRetired();
+          await ports.input.closeRuntime(id);
+        },
         onChanged(botId) { for (const notify of listeners) notify(botId); },
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
@@ -165,6 +170,11 @@ export function createHostCompanionAssembly(ports: {
         media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
+        async removeRetired(botId, keepTaskHistory, assertRetired) {
+          await local.removeRetired(botId, keepTaskHistory, assertRetired);
+          if (!current()) return;
+          for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
+        },
         wakeQueued: () => {
           if (!current()) return;
           for (const [id, botId] of knownSessions) {

@@ -33,6 +33,7 @@ import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import type { HostCompanionHome } from './companion-entry.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.js';
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import { createHostCompanionRemoval } from './companion-removal.js';
 import type { CompanionApi } from '../../../desktop/src/main/companion-cloud/types.js';
 
 type InputOptions = { clientId: string; text: string; files?: Array<{ name: string; mimeType: string; path?: string; url?: string }> };
@@ -59,6 +60,9 @@ export function createHostCompanionLocal(ports: {
   validateTaskModel(route: BotModelRoute): Promise<boolean>;
   listMcpServers: CompanionCloudHostPorts['listMcpServers'];
   projectIo: CompanionCloudHostPorts['projectIo'];
+  deleteProjectSchedules: Parameters<typeof createHostCompanionRemoval>[0]['deleteProjectSchedules'];
+  closeRetiredTask: Parameters<typeof createHostCompanionRemoval>[0]['closeTask'];
+  onRetiredTasksChanged: Parameters<typeof createHostCompanionRemoval>[0]['tasksChanged'];
   memory(): ReturnType<typeof createHostMemoryManager> | null;
   remoteControlEnabled(): boolean;
   captureDelivery(botId: string): Promise<HostCompanionHome | null>;
@@ -249,6 +253,11 @@ export function createHostCompanionLocal(ports: {
 
   return {
     host,
+    removeRetired: createHostCompanionRemoval({
+      captureOwner, deleteProjectSchedules: ports.deleteProjectSchedules,
+      closeTask: ports.closeRetiredTask, tasksChanged: ports.onRetiredTasksChanged,
+      onProjectChanged: ports.onProjectAliasesChanged,
+    }),
     async readEffectiveBotModelChain(config: Record<string, unknown>) {
       const owner = captureOwner();
       const chain = await ports.readEffectiveBotModelChain(config);
