@@ -15289,7 +15289,6 @@
         "recommendedConfig": "所荐之设",
         "customized": "已自择",
         "reset": "复所荐",
-        "fastTip": "Fast · 插队加速 · 耗用更多",
         "effortEndFast": "更疾",
         "effortEndSmart": "更慧",
         "railSameEngine": "仅 {{agent}}",
@@ -15315,7 +15314,6 @@
         "unavailableOn": "「{{device}}」之 {{provider}} 今不可用。"
       },
       "preparation": {
-        "pending": "下则消息",
         "preparing": "正备…",
         "failed": "切换未成",
         "usingPrevious": "此则用 {{actual}}，{{target}} 尚未备"
@@ -16360,6 +16358,7 @@
       "codexHelperUnavailable": "此差事已启用 cindy_helper，然今不可用；差事结果或无法回传。",
       "codexHelperUnverified": "未能核实此差事之 cindy_helper 是否可用；差事结果或无法回传。",
       "requestFormatError": "应用程序所发请求格式有谬，此答未能竟。",
+      "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
@@ -23887,6 +23886,10 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登录逾时，请重试。",
+    "pluginLoginBusy": "方登录，请俟其毕。",
+    "pluginLoginUnsupported": "法器不支持此登录之法。",
+    "pluginLoginInvalidSecret": "法器不能用此密钥，请核而重试。",
     "existing": {
       "menu": "更多添加方式",
       "connect": "连接已有登录…",

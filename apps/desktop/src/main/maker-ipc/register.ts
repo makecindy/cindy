@@ -21,7 +21,7 @@ import { accountProviderId, readMergedProviderAccount, resolveSubscriptionPoolPr
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import { markCindyOfficialSkills } from '../maker-host/managed-skills.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
+import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
@@ -32,6 +32,7 @@ import { listPluginEngineSeparateProviders, onPluginEngineAccountsChanged, readP
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
 import { createSessionControlRuntimeWriter } from './sessionControlRuntimeWriter.js';
+import { createLocalSessionRuntimeReader } from './localSessionRuntimeReader.js';
 import { createRuntimePluginTaskPrompt, createPrepareTaskRuntimePluginTurn, createRuntimePluginSettingsHandler, createRuntimePluginInputHooks } from './runtimePluginTaskBindings.js';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { readRuntimePluginSettings, writeRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
@@ -220,7 +221,7 @@ import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelI
 import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
-import { configureAppDefaultModelSelection, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
+import { configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
 import { configureCloudMemoryManagement, configureCloudMcpCredentials } from '../host-settings/managementData.js';
 import { cloudMcpCredentialStore } from '../secrets/providerSecretStore.js';
 import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerPrivateCloudManagementCall } from '../host-settings/managementCalls.js';
@@ -1787,6 +1788,7 @@ import {
 import {
   shouldPreserveWaitingContinuationOnlyAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
+  shouldPreservePreSendAutoResumeRebuild,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { readInterruptedTurnAutoResumeSettings } from '../maker-host/interrupted-turn-auto-resume-store.js';
@@ -3026,6 +3028,7 @@ interface OrcaCollabService {
         message: string;
       }
   >;
+  getLocalSessionRuntime: ReturnType<typeof createLocalSessionRuntimeReader>;
   getSessionRuntime: (params: {
     targetSessionId: string;
   }) => Promise<
@@ -4856,6 +4859,27 @@ function shouldPreserveContinuationOnlyAutoResume(
 }
 
 /**
+ * An auto-resume send already inside `makerSendTransaction` (before vendor
+ * reservation) can legitimately close and rebuild the old runtime via
+ * subscription account failover, unhealthy native session recovery,
+ * project-resource drift recycle, or active-session rehydrate. Preserve its
+ * auto-resume bookkeeping and scheduler claim across that planned close;
+ * explicit closes outside the suppression window and unexpected crashes still
+ * tear it down.
+ */
+function shouldPreservePreSendAutoResume(
+  session: WiredSession,
+  closeReason: ReturnType<typeof getWiredSessionCloseReason>,
+): boolean {
+  return shouldPreservePreSendAutoResumeRebuild({
+    closeReason,
+    isRehydrateCloseSuppressed: rehydrateCloseSuppression.isSuppressed(session.id),
+    hasInFlightPreSendAutoResume:
+      agentInputCoordinatorHolder?.hasInFlightPreSendAutoResume(session.id) === true,
+  });
+}
+
+/**
  * Runtime fallback runs inside the already-fired retry callback. A route change
  * may synchronously close the old process before autoRetryLastError can reuse
  * its recovery record, so preserve only that exact callback token across the
@@ -6279,6 +6303,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     const preserveAutoResumeIntent =
       shouldPreserveContinuationOnlyAutoResume(session, closeReason) ||
       shouldPreserveSessionRuntimeFallbackAutoResume(session, closeReason) ||
+      shouldPreservePreSendAutoResume(session, closeReason) ||
       (closeReason === 'unexpected' && session.wasClosedByRuntime() &&
         agentInputCoordinatorHolder?.hasUsageLimitRecovery(session.id) === true);
     // Scheduled turns deliberately skip the ordinary UI switch hold. Preserve
@@ -6321,7 +6346,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     runSessionCloseCleanup(context.preserveAutoResumeIntent, {
       cleanupInteractions: () => cleanupPendingInteractionsForSession(session.id, 'session_closed'),
       preserveAutoResume: () => {
-        log.info('preserving scheduled continuation-only auto-resume across provider rebuild', {
+        log.info('preserving auto-resume across provider rebuild', {
           sessionId: session.id,
           attemptToken: agentInputCoordinatorHolder?.getAutoResumeAttemptToken(session.id),
           closeReason: context.closeReason,
@@ -12151,6 +12176,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   providerGroupService = createProviderGroupService({
     isLocalApiAccount: isOpenAiGroupApiAccount,
     isLocalAccountPoolTurn,
+    isLocalSubscriptionMultiAccountTurn,
     prepareLocalAccountPool: prepareLegacyOpenAiPool,
     isMigratedLocalAccountGroup: migratedLocalAccountGroup,
     router: getProviderGroupRouter(),
@@ -12170,6 +12196,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isFailoverEligible: isProviderGroupFailoverEligible,
     leaseRecovery: (sessionId, token) =>
       agentInputCoordinatorHolder?.leaseUsageLimitRecovery(sessionId, token) ?? null,
+    commitExternalAutomaticRecovery: (sessionId) => {
+      interruptedTurnAutoResumeGuard.commitExternalAutomaticRecovery(sessionId);
+    },
+    releaseExternalAutomaticRecovery: (sessionId) => {
+      interruptedTurnAutoResumeGuard.releaseExternalAutomaticRecovery(sessionId);
+    },
     isLeaseCurrent: (sessionId, lease) =>
       agentInputCoordinatorHolder?.isUsageLimitRecoveryLeaseCurrent(sessionId, lease) ?? false,
     rearmContinue: (sessionId, lease, resumeAt) =>
@@ -13146,10 +13178,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       persistedText: extractPlainText(persistedContent ?? message),
       ...(queuedOrigin?.kind === 'session' && typeof params.autoReviewUserText === 'object'
         && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
-        recoveryItem: (session: Session, clientId: string) =>
-          buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
+        recoveryItem: async (session: Session, clientId: string) => {
+          const item = await buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
             persistedContent: persistedContent ?? message, origin: queuedOrigin,
-            autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard }),
+            autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard });
+          await tagDirectSessionModelGroupInput(session.id, item.createOpts);
+          return item;
+        },
       } : {}),
     };
 
@@ -18700,11 +18735,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   setBotCapabilityAgentKindResolver(async (sessionId, chain) =>
     (await reconcileBotModelRoute.preview(sessionId, chain))?.agentKind ?? null);
-  // New companion conversations start on the group's current pick (model-groups.md §6.2).
-  setBotModelGroupPreview(async (groupId) => {
+  // New companion conversations and saved companion validation resolve a group to its current pick (model-groups.md §6.2).
+  const previewBotModelGroup = async (groupId: string) => {
     const pick = await pickModelGroupRoute(groupId, { dryRun: true });
     return pick && modelGroupCandidateRoute(pick.route, groupId, pick.route.effort);
-  });
+  };
+  setBotModelGroupPreview(previewBotModelGroup);
+  configureTaskModelGroupPreview(previewBotModelGroup);
 
   const readBotFallbackCandidate = async (
     sessionId: string,
@@ -19102,6 +19139,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { pluginId, ...(name ? { name } : {}) };
   }
 
+  const ordinaryFallbackEnabled = (binding: ReturnType<typeof readModelGroupSessionBinding>) =>
+    binding ? modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)
+      : readSessionRuntimeFallbackSettings().enabled;
+  const visibleRouteChange = (sessionId: string, change: ReturnType<typeof getSessionRuntimeControlSnapshot>['lastRouteChange']) => {
+    const clearedAt = inputCoordinator.getClearBoundaryMs(sessionId);
+    return change && (clearedAt === null || Date.parse(change.at) > clearedAt) ? change : null;
+  };
   const sessionControlService = createSessionControlService({
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
@@ -19186,16 +19230,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(accountId !== null ? { accountId } : {}),
           managedBy,
         },
-        lastRouteChange: (() => {
-          const change = profiles.control.lastRouteChange ?? persistedRouteChange;
-          const clearedAt = inputCoordinator.getClearBoundaryMs(sessionId);
-          return change && (clearedAt === null || Date.parse(change.at) > clearedAt) ? change : null;
-        })(),
+        lastRouteChange: visibleRouteChange(sessionId, profiles.control.lastRouteChange ?? persistedRouteChange),
         fallbackEnabled: await hasExplicitSessionTaskModel(sessionId) ? false : botFallback.isBot
           ? botFallback.candidate !== null
-          : modelGroupBinding
-            ? modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), modelGroupBinding.selection)
-            : readSessionRuntimeFallbackSettings().enabled,
+          : ordinaryFallbackEnabled(modelGroupBinding),
       };
     },
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
@@ -19330,7 +19368,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     }
   };
-  const getSessionRuntimeForControl: NonNullable<typeof orcaCollabServiceHolder>['getSessionRuntime'] = async (params) => {
+  const getSessionRuntimeForControl = async (params: { targetSessionId: string }) => {
     const result = await sessionControlService.getSessionRuntime(params);
     // Agent reads also see a picker choice staged for the next send, as the task's own
     // composer does; host callers keep reading sessionControlService directly.
@@ -19366,6 +19404,40 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureTargetScope: () => captureOrcaCatalogAuthority(),
   });
   orcaCollabServiceHolder = {
+    getLocalSessionRuntime: createLocalSessionRuntimeReader({
+      readAcpTask: async (id) => {
+        const [row] = await getDbClient().drizzle.select({
+          model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,
+          permissionMode: sessions.permissionMode,
+        }).from(sessions).where(and(eq(sessions.id, id), eq(sessions.agentKind, 'acp'),
+          eq(sessions.source, 'desktop'), ne(sessions.status, 'deleted'),
+          isNull(sessions.agentDeviceId), isNull(sessions.remoteHostId))).limit(1);
+        return row ?? null;
+      },
+      readActivity: readCanonicalSessionActivity,
+      live: (id) => maker.getSession(id),
+      readControl: async (id) => {
+        const control = getSessionRuntimeControlSnapshot(id);
+        const group = readModelGroupSessionBinding(id, { repair: false });
+        const [locked, change] = await Promise.all([
+          hasExplicitSessionTaskModel(id),
+          control.lastRouteChange ?? readLatestAgentSwitchAttribution(id).catch(() => null),
+        ]);
+        return {
+          runtimeGeneration: control.generation,
+          fallbackEnabled: !locked && group !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), group.selection),
+          lastRouteChange: visibleRouteChange(id, change),
+          pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, null),
+          routeSource: { kind: 'local', providerDeviceId: 'local', providerDeviceName: describeAgentDevice(null),
+            managedBy: group ? 'model-group' : readProviderGroupBinding(id) ? 'provider-group' : null },
+        };
+      },
+      ownerGuard: () => {
+        const scope = captureDataOwnerBroadcastScope();
+        return () => isDataOwnerBroadcastScopeCurrent(scope);
+      },
+      readOther: (params) => getSessionRuntimeForControl(params),
+    }),
     workerApprovalCatalog: orcaWorkerApproval.catalogLookups,
     listSessionQueue: listSessionQueueForControl,
     listSessionQueuedCounts: async (sessionIds) => {
@@ -20355,6 +20427,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const botFallbackInputs = new WeakSet<object>();
   const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
   const scheduledQuotaInputs = new WeakSet<object>();
+  async function tagDirectSessionModelGroupInput(sessionId: string, createOpts: object): Promise<void> {
+    try {
+      const row = await getSessionRowSnapshot(sessionId);
+      const groupBinding = row && isModelGroupRecoverySource(row.source)
+        ? await activeModelGroupBinding(sessionId, row) : null;
+      if (groupBinding) {
+        modelGroupInputs.set(createOpts, modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), groupBinding.selection) ? 'enabled' : 'disabled');
+      } else {
+        modelGroupInputs.delete(createOpts);
+      }
+    } catch {
+      modelGroupInputs.delete(createOpts);
+    }
+  }
   // The coordinator and the stable-session lookup are assembled below; both are read when a hook runs.
   const interruptedTurnAutoResumeHooks = createInterruptedTurnAutoResumeHooks<Session>({
     inputCoordinator: {

@@ -15290,7 +15290,6 @@
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
-        "fastTip": "Fast · 우선 처리로 빠르게 · 사용량 증가",
         "effortEndFast": "더 빠르게",
         "effortEndSmart": "더 똑똑하게",
         "railSameEngine": "{{agent}} 전용",
@@ -15315,7 +15314,6 @@
         "unavailableOn": "“{{device}}”의 {{provider}}을(를) 지금 사용할 수 없습니다."
       },
       "preparation": {
-        "pending": "다음 메시지",
         "preparing": "준비 중…",
         "failed": "전환 실패",
         "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."
@@ -16369,6 +16367,7 @@
       "codexHelperUnavailable": "이 작업에서 cindy_helper가 활성화되어 있지만 사용할 수 없습니다. 작업 결과를 보고하지 못할 수 있습니다.",
       "codexHelperUnverified": "이 작업에서 cindy_helper를 사용할 수 있는지 확인하지 못했습니다. 작업 결과를 보고하지 못할 수 있습니다.",
       "requestFormatError": "앱이 보낸 요청 형식에 문제가 있어 답변을 완료하지 못했습니다.",
+      "acpImagePromptTooLarge": "메시지를 보내지 못했습니다. 한 번에 보내는 이미지 수를 줄이거나 이미지 크기를 줄인 후 다시 보내세요.",
       "piRetryHistoryTooLarge": "메시지를 보내지 못했습니다. Pi가 재시도에 필요한 기록을 읽는 동안 데이터 프레임이 로컬 한도인 16 MiB를 초과했습니다. 새 작업에서 계속할 수 있습니다.",
       "piRetryHistoryUnavailable": "메시지를 보내지 못했습니다. Pi가 전송에 필요한 기록을 읽지 못했습니다. 다시 시도하거나 새 작업에서 계속할 수 있습니다.",
       "upstreamStatusError": "모델 프로바이더 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
@@ -23887,6 +23886,10 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
+    "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",
+    "pluginLoginUnsupported": "플러그인이 이 로그인 방식을 지원하지 않습니다.",
+    "pluginLoginInvalidSecret": "플러그인이 이 키를 사용할 수 없습니다. 키를 확인하고 다시 시도하세요.",
     "existing": {
       "menu": "계정 추가 방법",
       "connect": "기존 로그인 연결…",
