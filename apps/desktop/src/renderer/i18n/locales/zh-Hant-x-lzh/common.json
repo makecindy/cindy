@@ -4715,6 +4715,7 @@
         "source": "法器所供",
         "declaredName": "法器中之名：{{name}}",
         "note": "此供方出於已安設之法器，以法器自身之引擎行差事。登門與連接皆於法器中理之；法器停用或卸除，則此項自此處隱去。",
+        "noteAccounts": "此供方出於已安設之法器，以法器自身之引擎行差事。登入與帳號皆於下方「訂閱帳號」理之；法器停用或卸除，則此項自此處隱去。",
         "openPlugin": "啟法器",
         "resetName": "復法器中之名",
         "suspendedBanner": "此供方已停，新差事與自運皆不復用之，君之他機與所共之友亦不得調用。法器自身不受其擾。若但不欲見於模型之選，可改為隱。",
@@ -16222,6 +16223,10 @@
       "close": "闔",
       "customAnswer": "另書他答…",
       "answerPlaceholder": "請書君答…",
+      "addImage": "附圖",
+      "dropImagesHint": "釋手以附圖",
+      "imageOnlyRejection": "問札唯納圖檔（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "至多附 {{max}} 圖",
       "validation": {
         "required": "此項必填。",
         "choice": "請擇所列之項。",
@@ -16412,6 +16417,7 @@
       "codexUsageLimit": "今所連之 Codex 名籍，耗用已達上限。請俟上限重置，或易他可用名籍，再試。",
       "gatewayQuotaExhausted": "Cindy AI 餘資不足，請儲值後續之",
       "viewBalance": "覽餘資",
+      "pluginEngineSignIn": "前往登入",
       "viewBalanceTitle": "開「耗用與計費」，覽餘資並儲值",
       "credentialSwitchBusy": "Codex 方行於他差事，暫不能依此差事所擇之模型來源而易（須重啟共用之 Codex 後臺程序）。俟其畢，點「再試」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之態，暫不能始此差事。稍候片刻，點「再試」；若屢見之，請重啟 Cindy。",
@@ -18952,6 +18958,8 @@
         "label": "尋之條件",
         "active": "篩 {{count}}",
         "reset": "重設",
+        "pinnedOnly": "只觀置頂",
+        "removePinned": "除置頂之篩",
         "allProjects": "諸案"
       },
       "match": {

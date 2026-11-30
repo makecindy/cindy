@@ -448,7 +448,13 @@ export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
   const cacheReadTokens = tokenCount(usage.cachedReadTokens) ?? 0;
   const cacheCreationTokens = tokenCount(usage.cachedWriteTokens) ?? 0;
   const cached = cacheReadTokens + cacheCreationTokens;
-  const inputIncludesCache = cached > 0 && tokenCount(usage.totalTokens) === input + outputTokens;
+  const thoughtTokens = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens) ?? 0;
+  const totalTokens = tokenCount(usage.totalTokens);
+  const inputIncludesCache =
+    cached > 0 &&
+    totalTokens !== null &&
+    (totalTokens === input + outputTokens ||
+      (thoughtTokens > 0 && totalTokens === input + outputTokens + thoughtTokens));
   return {
     inputTokens: inputIncludesCache ? Math.max(0, input - cached) : input,
     outputTokens,

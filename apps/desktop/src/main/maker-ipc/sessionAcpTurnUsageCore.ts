@@ -3,11 +3,7 @@ import type { RegionalMoney } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
-import {
-  rebroadcastTodaySpend,
-  recordModelTurnUsage,
-  recordTurnUsageOnMessage,
-} from './turnUsagePorts.js';
+import { rebroadcastTodaySpend, recordModelTurnUsage, recordTurnUsageOnMessage } from './turnUsagePorts.js';
 
 function referenceValue(raw: unknown, tokens: number[]): RegionalMoney | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -34,7 +30,6 @@ function isTokenCount(value: unknown): value is number {
 function positiveDuration(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
-
 function usageDelta(raw: unknown) {
   if (!raw || typeof raw !== 'object') return;
   const data = raw as { usage?: Record<string, unknown>; usageModel?: unknown; usagePrice?: unknown };
@@ -59,8 +54,7 @@ export function recordSessionAcpTurnUsage(
   turnAssistantPersistId?: string,
 ): void {
   // The controller owns the task ledger even when another device hosts its engine.
-  if (session.agentKind !== 'acp' || session.remoteHostId ||
-      (event.type !== 'done' && !isTerminalAgentErrorEvent(event)) || event.turnScope === 'background' || event.runtimeRecovery) return;
+  if (session.agentKind !== 'acp' || session.remoteHostId || event.runtimeRecovery) return;
   const data = event.data as {
     type?: string;
     usageParts?: unknown;
@@ -68,20 +62,34 @@ export function recordSessionAcpTurnUsage(
     turnDurationMs?: unknown;
     generationTrace?: unknown;
   } | undefined;
-  if (data?.type !== 'acp/prompt_end') return;
+  const isCompactReceipt = event.type === 'account_usage' && data?.type === 'acp/compact_usage';
+  const isPromptEnd =
+    (event.type === 'done' || isTerminalAgentErrorEvent(event)) &&
+    event.turnScope !== 'background' &&
+    data?.type === 'acp/prompt_end';
+  if (!isCompactReceipt && !isPromptEnd) return;
   const total = usageDelta(data);
   if (!total) return;
   let deltas = [total];
-  // A verification continuation can change the model or quote. The two receipts must cover the reported total.
-  if (Array.isArray(data.usageParts) && data.usageParts.length === 2) {
-    const [first, second] = data.usageParts.map(usageDelta);
-    if (first && second && (['inputTokensDelta', 'outputTokensDelta', 'cacheReadTokensDelta', 'cacheCreateTokensDelta'] as const)
-      .every(key => first[key] + second[key] === total[key])) deltas = [first, second];
+  // Verification or multi-prompt continuations can change the model or quote.
+  // The per-prompt receipts must collectively cover the reported total.
+  if (Array.isArray(data.usageParts) && data.usageParts.length >= 2) {
+    const parsed = data.usageParts.map(usageDelta);
+    if (
+      parsed.every((part): part is NonNullable<typeof part> => Boolean(part)) &&
+      (['inputTokensDelta', 'outputTokensDelta', 'cacheReadTokensDelta', 'cacheCreateTokensDelta'] as const).every(
+        key => parsed.reduce((sum, part) => sum + part[key], 0) === total[key],
+      )
+    ) {
+      deltas = parsed;
+    }
   }
 
-  const generation = event.sessionTurnGeneration ?? session.getTurnGeneration();
-  if (generation <= (lastRecordedGeneration.get(session) ?? -1)) return;
-  lastRecordedGeneration.set(session, generation);
+  if (isPromptEnd) {
+    const generation = event.sessionTurnGeneration ?? session.getTurnGeneration();
+    if (generation <= (lastRecordedGeneration.get(session) ?? -1)) return;
+    lastRecordedGeneration.set(session, generation);
+  }
 
   const scope = captureDataOwnerBroadcastScope();
   // ACP has already separated cache tokens from input in the prompt response.
@@ -92,7 +100,7 @@ export function recordSessionAcpTurnUsage(
     if (mayRecordTurnUsage()) return rebroadcastTodaySpend(scope);
   });
 
-  if (!turnAssistantPersistId) return;
+  if (!isPromptEnd || !turnAssistantPersistId) return;
   const models = deltas.map(delta => delta.model).filter(model => model !== 'unknown');
   const turnUsageDetails = buildTurnUsageDetails({
     inputTokens: total.inputTokensDelta,

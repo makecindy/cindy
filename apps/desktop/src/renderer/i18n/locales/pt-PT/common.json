@@ -4814,6 +4814,7 @@
         "source": "Fornecido por um plugin",
         "declaredName": "Nome no plugin: {{name}}",
         "note": "Este fornecedor vem de um plugin instalado e executa tarefas com o motor do próprio plugin. O início de sessão e a ligação são geridos no plugin. Se desativar ou desinstalar o plugin, ele desaparece desta lista.",
+        "noteAccounts": "Este fornecedor vem de um plugin instalado e executa tarefas com o motor do próprio plugin. Inicie sessão e faça a gestão das contas abaixo, em «Contas de subscrição». Se desativar ou desinstalar o plugin, ele desaparece desta lista.",
         "openPlugin": "Abrir plugin",
         "resetName": "Repor o nome do plugin",
         "suspendedBanner": "Este fornecedor está desativado: as novas tarefas e as automatizações deixam de o usar, e os seus outros computadores e as pessoas com quem partilha também não o podem usar. O plugin em si não é afetado. Se apenas não o quiser ver no seletor de modelos, oculte-o em vez disso.",
@@ -16399,6 +16400,10 @@
       "close": "Fechar",
       "customAnswer": "Escreva outra coisa…",
       "answerPlaceholder": "Escreva a sua resposta…",
+      "addImage": "Adicionar imagem",
+      "dropImagesHint": "Largue para anexar imagens",
+      "imageOnlyRejection": "Os cartões de pergunta apenas suportam imagens (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "Pode anexar até {{max}} imagens",
       "validation": {
         "required": "Preencha este campo obrigatório.",
         "choice": "Escolha uma das opções apresentadas.",
@@ -16604,6 +16609,7 @@
       "codexUsageLimit": "A conta Codex ligada atingiu o limite de utilização. Aguarde a reposição do limite ou mude para outra conta disponível antes de tentar novamente.",
       "gatewayQuotaExhausted": "O seu saldo do Cindy AI esgotou-se. Adicione fundos para continuar.",
       "viewBalance": "Ver saldo",
+      "pluginEngineSignIn": "Iniciar sessão",
       "viewBalanceTitle": "Abrir Utilização e faturação para consultar o saldo e adicionar fundos",
       "credentialSwitchBusy": "Ainda está outra tarefa Codex em execução, pelo que ainda não é possível aplicar o fornecedor desta sessão (o processo Codex partilhado precisa de ser reiniciado). Tente novamente quando essas tarefas terminarem.",
       "accountBoundaryPending": "O Cindy ainda está a alterar o estado da conta, pelo que esta tarefa ainda não pode começar. Aguarde um momento e prima Tentar novamente. Se isto persistir, reinicie o Cindy.",
@@ -19235,6 +19241,8 @@
         "label": "Critérios de pesquisa",
         "active": "{{count}} filtros",
         "reset": "Repor",
+        "pinnedOnly": "Apenas itens afixados",
+        "removePinned": "Remover filtro de itens afixados",
         "allProjects": "Todos os projetos"
       },
       "match": {

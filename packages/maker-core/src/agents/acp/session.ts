@@ -25,7 +25,7 @@ import {
   type TurnChangeCaptureHooks,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
-import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
@@ -342,7 +342,7 @@ export class AcpProtocolVersionError extends Error {
 
 export class AcpAuthRequiredError extends Error {
   constructor(readonly authMethods: readonly AcpAuthMethod[]) {
-    super('The agent needs you to sign in before it can start a session');
+    super(ACP_SIGN_IN_REQUIRED_MESSAGE);
     this.name = 'AcpAuthRequiredError';
   }
 }
@@ -1601,19 +1601,44 @@ export class AcpSession {
       this.turn = turn;
       this.backgroundPermission = null;
       this.resetTurnChangeCaptureState();
+      const usageModel = this.model;
+      const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
+      const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
       this.pushCompactionEvent(this.compactionStatus(true));
       this.connection.request('session/prompt', {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
       }, { timeoutMs: null }).then(
-        (result) => this.finishTurn(turn.token, { stopReason: normalizeStopReason(result) }),
+        (result) => {
+          if (this.turn !== turn) return;
+          const usage = normalizeTurnUsage(result);
+          if (usage) {
+            turn.usageReceipts.push({ usage, usageModel, ...(usagePrice && { usagePrice }) });
+            turn.usage = usage;
+          }
+          this.finishTurn(turn.token, { stopReason: normalizeStopReason(result) });
+        },
         (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
       );
     });
   }
 
-  private settleCompaction(compaction: AcpCompaction, outcome: AcpTurnOutcome): void {
+  private settleCompaction(
+    compaction: AcpCompaction,
+    outcome: AcpTurnOutcome,
+    receipt?: AcpPromptUsageReceipt & { usageParts?: AcpPromptUsageReceipt[] },
+  ): void {
     clearTimeout(compaction.timer);
+    if (receipt) {
+      this.pushCompactionEvent({
+        type: 'account_usage',
+        turnScope: 'background',
+        data: {
+          type: 'acp/compact_usage',
+          ...receipt,
+        },
+      });
+    }
     if ('error' in outcome || outcome.stopReason !== 'end_turn') {
       this.pushCompactionEvent(this.compactionStatus(false));
       compaction.reject(new Error(compaction.timedOut
@@ -2089,9 +2114,17 @@ export class AcpSession {
       finishNow,
     );
     this.turn = null;
+    const [first] = turn.usageReceipts;
+    const receipt = first && turn.usage ? {
+      usage: turn.usage,
+      usageModel: first.usageModel,
+      ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
+        ? first.usagePrice && { usagePrice: first.usagePrice }
+        : { usageParts: turn.usageReceipts }),
+    } : undefined;
     if (turn.compaction) {
       this.backgroundPermission = null;
-      this.settleCompaction(turn.compaction, outcome);
+      this.settleCompaction(turn.compaction, outcome, receipt);
       this.pump();
       if (!this.turn) this.armOpenToolCap();
       return;
@@ -2108,14 +2141,6 @@ export class AcpSession {
       this.autoReviewAgentText.observe(finalStatus);
       this.queue.push(finalStatus);
     }
-    const [first] = turn.usageReceipts;
-    const receipt = first && turn.usage && {
-      usage: turn.usage,
-      usageModel: first.usageModel,
-      ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
-        ? first.usagePrice && { usagePrice: first.usagePrice }
-        : { usageParts: turn.usageReceipts }),
-    };
     for (const event of this.translator.finish(outcome, receipt, timing)) {
       this.autoReviewAgentText.observe(event);
       this.queue.push(event);
