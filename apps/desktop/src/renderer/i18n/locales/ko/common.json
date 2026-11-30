@@ -2851,7 +2851,7 @@
       "openLogsDirError": "로그 디렉터리를 열지 못했습니다",
       "autoUpdateLabel": "유휴 상태일 때 업데이트 설치",
       "autoUpdateDescription": "업데이트 다운로드가 완료된 뒤, 이 컴퓨터가 10분 동안 조작되지 않았고 실행 중인 작업이 없으면 앱을 자동으로 다시 시작해 설치합니다.",
-      "linuxUpdateDescription": "시스템 .deb 설치에는 시스템 비밀번호가 필요하므로 재시작을 선택할 때 업데이트가 적용됩니다. 사용자 설치는 비밀번호가 필요 없고 유휴 상태일 때 자동으로 설치할 수 있습니다. 다른 설치 방식은 패키지 관리자를 사용하세요.",
+      "linuxUpdateDescription": "시스템 .deb 설치는 업데이트 시 시스템 비밀번호 입력이 필요하므로 재시작을 선택할 때 업데이트가 적용됩니다. 다른 설치 방식은 해당 패키지 관리자를 통해 업데이트하세요.",
       "autoUpdateEnabledToast": "유휴 상태 자동 업데이트 설치가 켜졌습니다",
       "autoUpdateDisabledToast": "유휴 상태 자동 업데이트 설치가 꺼졌습니다",
       "autoUpdateSaveFailed": "자동 업데이트 설정을 저장하지 못했습니다",

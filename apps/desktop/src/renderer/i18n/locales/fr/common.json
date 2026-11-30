@@ -2919,7 +2919,7 @@
       "openLogsDirError": "Impossible d'ouvrir le répertoire des journaux",
       "autoUpdateLabel": "Installer les mises à jour en période d'inactivité",
       "autoUpdateDescription": "Une fois une mise à jour téléchargée, l'application redémarre pour l'installer lorsque cet ordinateur est inactif depuis 10 minutes et qu'aucune tâche n'est en cours d'exécution.",
-      "linuxUpdateDescription": "Les installations .deb système demandent votre mot de passe système : les mises à jour s’appliquent donc au redémarrage que vous déclenchez. Les installations utilisateur gérées n’ont pas besoin de mot de passe et peuvent s’installer pendant l’inactivité. Les autres installations utilisent leur gestionnaire de paquets.",
+      "linuxUpdateDescription": "Les installations .deb système demandent votre mot de passe système lors de la mise à jour : les mises à jour s’appliquent donc au redémarrage que vous déclenchez. Les autres installations se mettent à jour via leur gestionnaire de paquets.",
       "autoUpdateEnabledToast": "Installation des mises à jour en période d'inactivité activée",
       "autoUpdateDisabledToast": "Installation des mises à jour en période d'inactivité désactivée",
       "autoUpdateSaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",

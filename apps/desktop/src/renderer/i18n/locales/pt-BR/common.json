@@ -2919,7 +2919,7 @@
       "openLogsDirError": "Não foi possível abrir o diretório de logs",
       "autoUpdateLabel": "Instalar atualizações durante a inatividade",
       "autoUpdateDescription": "Após o download de uma atualização, reiniciar o aplicativo para instalá-la quando este computador estiver inativo por 10 minutos e não houver tarefas em execução.",
-      "linuxUpdateDescription": "Instalações .deb do sistema solicitam sua senha do sistema, então as atualizações são aplicadas na reinicialização escolhida por você. Instalações gerenciadas por usuário não precisam de senha e podem ser instaladas quando o computador estiver ocioso. Outras instalações usam seu gerenciador de pacotes.",
+      "linuxUpdateDescription": "Instalações .deb do sistema solicitam sua senha do sistema ao atualizar, então as atualizações são aplicadas na reinicialização escolhida por você. Outras instalações são atualizadas pelo gerenciador de pacotes.",
       "autoUpdateEnabledToast": "Instalação de atualizações durante a inatividade ativada",
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível salvar as configurações de atualização automática",
