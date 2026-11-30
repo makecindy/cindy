@@ -24,7 +24,7 @@ import { markCindyOfficialSkills } from '../maker-host/managed-skills.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
-import { accountIdValid } from '../subscription-accounts/store.js';
+import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMembers.js';
 import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } from '../plugin-engine-accounts/failover.js';
@@ -12398,26 +12398,40 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const device = selection.agentDeviceId === undefined ? current?.agentDeviceId : selection.agentDeviceId;
     // Repeated fires and baseline restoration must not re-pin the former account after handoff.
     // Check the original model grant as well as the canonical destination's ordinary admission.
-    if (!current?.providerId || !selection.providerId || selection.providerId === current.providerId
-      || current.remoteHostId || dbToMakerEngineKind(current.agentKind) !== selection.agentKind
-      || (device ?? null) !== (current.agentDeviceId ?? null) || isProviderShareAgentDeviceId(device)) return selection;
-    let admittedAlias: boolean;
+    if (!current?.providerId || !selection.providerId || current.remoteHostId || isProviderShareAgentDeviceId(device)) return selection;
     if (device) {
+      if (selection.providerId === current.providerId || dbToMakerEngineKind(current.agentKind) !== selection.agentKind
+        || device !== (current.agentDeviceId ?? null)) return selection;
       const providers = await readDeviceProviderViews(remoteBackgroundInvoke, device, { live: true });
       const alias = providers.find(view => view.id === selection.providerId && view.subscriptionPoolAlias === true);
       const model = findCatalogModel(alias, selection.model, selection.agentKind, { exact: true });
       // Old hosts could only merge into OpenAI. A newer named destination must be
       // explicitly echoed by the executor; alias=true alone cannot authorize it.
-      admittedAlias = !!alias && (alias.subscriptionPoolTarget ?? 'openai') === current.providerId
+      const admittedAlias = !!alias && (alias.subscriptionPoolTarget ?? 'openai') === current.providerId
         && !!model && isModelSelectableForNewRoute(model, { userProvider: alias.source === 'user' });
-    } else {
-      // A connection restored to its own account is an ordinary provider again: the saved choice runs there.
-      const account = readMergedProviderAccount(selection.providerId);
-      const ref = resolveSubscriptionPoolProviderRef(selection.providerId);
-      admittedAlias = !!account && !!ref && accountProviderId(ref.kind, account) === current.providerId
-        && legacyCodexAccountCanRun(selection.providerId, selection.model, { remote: false, newRoute: false, modelSwitch: true });
+      return admittedAlias ? { ...selection, providerId: current.providerId } : selection;
     }
-    return admittedAlias ? { ...selection, providerId: current.providerId } : selection;
+    // A connection restored to its own account is an ordinary provider again: the saved choice runs there.
+    const account = readMergedProviderAccount(selection.providerId);
+    const ref = resolveSubscriptionPoolProviderRef(selection.providerId);
+    if (!account || !ref) return selection;
+    const target = accountProviderId(ref.kind, account);
+    if (target === selection.providerId) return selection;
+    const sameRouteMigrated = current.providerId === target
+      && dbToMakerEngineKind(current.agentKind) === selection.agentKind
+      && !current.agentDeviceId;
+    const binding = (ref.kind === 'openai' || selection.agentKind === 'claude-code')
+      ? readAccountBinding(`task:${sessionId}`, ref.kind)
+      : undefined;
+    // A migrated task may return to its baseline engine/provider between fires (or stay on the
+    // alias after a failed fire), so check its local task binding as well as the session row.
+    const taskMigrated = !!binding && (binding.via ?? ref.kind) === target
+      && accountProviderId(ref.kind, binding.accountId) === target;
+    if ((!sameRouteMigrated && !taskMigrated)
+      || !legacyCodexAccountCanRun(selection.providerId, selection.model, { remote: false, newRoute: false, modelSwitch: true })) {
+      return selection;
+    }
+    return { ...selection, providerId: target };
   };
   const applyScheduledProfile = async (
     sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal,

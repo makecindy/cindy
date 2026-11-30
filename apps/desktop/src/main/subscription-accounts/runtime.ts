@@ -3004,9 +3004,8 @@ export async function needsSubscriptionAccountHandoff(
   const provider = row.agentDeviceId
     ? taskSubscriptionProvider(row) ?? (row.providerId && ['codex', 'cc', 'claude-code', 'pi'].includes(row.agentKind) ? 'openai' : null)
     : local && (local.kind === 'openai' || ['cc', 'claude-code'].includes(row.agentKind)) ? local.kind : null;
-  if (!provider) return false;
+  if (!provider || !row.sdkSessionId) return false;
   if (row.agentDeviceId) {
-    if (!row.sdkSessionId) return false;
     if (!invokeRemote) throw new Error('Remote subscription account query is not configured');
     const remote = await readRemoteTaskAccount(provider,
       { ...row, agentDeviceId: row.agentDeviceId, sdkSessionId: row.sdkSessionId }, invokeRemote);
@@ -3023,7 +3022,7 @@ export async function needsSubscriptionAccountHandoff(
   const pool = readPool(provider);
   if (!pool) return false;
   const binding = readAccountBinding(`task:${sessionId}`, provider)
-    ?? (row.sdkSessionId ? readAccountBinding(`native:${row.sdkSessionId}`, provider) : undefined);
+    ?? readAccountBinding(`native:${row.sdkSessionId}`, provider);
   if (!binding && provider === 'openai' && !legacyCodexDefault(provider)) return false;
   // The user switched this task to another provider of this kind than its account was bound
   // through (2026-11-13; switching closes the runtime, see setModel). The next turn continues on
@@ -3035,7 +3034,7 @@ export async function needsSubscriptionAccountHandoff(
     candidate?.release();
     return true;
   }
-  const id = binding?.accountId ?? (row.sdkSessionId ? 'default' : undefined);
+  const id = binding?.accountId ?? 'default';
   if (!id || !pool.accounts.some(a => a.id === id && a.paused)) return false;
   // Pausing hands a task to another account of the provider that account belongs to now; a
   // provider with a single account (an independent one) has nowhere to hand it.

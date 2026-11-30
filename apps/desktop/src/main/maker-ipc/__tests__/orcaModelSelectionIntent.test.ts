@@ -346,6 +346,7 @@ describe('complete selection commit boundaries', () => {
       getSessionRowSnapshotStrict: async () => row, dbToMakerEngineKind: (kind: string) => kind,
       isProviderShareAgentDeviceId: () => false, readMergedProviderAccount: () => 'account-a',
       resolveSubscriptionPoolProviderRef: () => ({ kind: 'openai' }), accountProviderId: () => target,
+      readAccountBinding: () => undefined,
       legacyCodexAccountCanRun: () => true, findCatalogModel, isModelSelectableForNewRoute,
       readDeviceProviderViews: async () => [{ id: original, subscriptionPoolAlias: true,
         ...(target === 'openai' ? {} : { subscriptionPoolTarget: target }),
@@ -400,6 +401,7 @@ describe('complete selection commit boundaries', () => {
         readMergedProviderAccount: () => (mode === 'local-restored' ? undefined : 'account-a'),
         resolveSubscriptionPoolProviderRef: () => ({ kind: 'openai' }),
         accountProviderId: () => mode === 'local-wrong-target' ? 'different-target' : 'openai-sub-target',
+        readAccountBinding: () => undefined,
         legacyCodexAccountCanRun: () => mode !== 'local-model-disabled',
         readDeviceProviderViews: async () => [{ id: 'openai-old', subscriptionPoolAlias: mode !== 'remote-not-alias',
           subscriptionPoolTarget: mode === 'remote-missing-target' ? undefined : mode === 'remote-wrong-target' ? 'different-target' : 'openai-sub-target',
@@ -408,6 +410,31 @@ describe('complete selection commit boundaries', () => {
       });
       expect(await resolve('migrated', selection)).toBe(selection);
     });
+
+  // Regression (unit): when a migrated local task restores to another engine/provider baseline
+  // between scheduled fires (or was left on the merged alias after a failed fire), resolve the
+  // merged alias to the canonical target via the task binding without weakening model grants.
+  it.each([
+    ['cross-engine-baseline', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-b', via: 'openai-sub-target' }, 'openai-sub-target'],
+    ['stuck-on-alias', { agentKind: 'codex', providerId: 'openai-old', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-b', via: 'openai-sub-target' }, 'openai-sub-target'],
+    ['builtin-target-default-via', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai', { accountId: 'account-b' }, 'openai'],
+    ['unmigrated-alias-binding', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-a', via: 'openai-old' }, 'openai-old'],
+    ['moved-bound-account', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-moved', via: 'openai-sub-target' }, 'openai-old'],
+    ['model-disabled', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-b', via: 'openai-sub-target' }, 'openai-old'],
+  ] as const)('resolves migrated local alias across baseline switches (%s)', async (mode, row, target, binding, expectedProvider) => {
+    const selection: ScheduledModelSelection = { agentKind: 'codex', model: 'gpt-5', providerId: 'openai-old', effort: 'high', fastMode: false, agentDeviceId: null };
+    const resolve = compile(scheduledExecutionSelection, {
+      getSessionRowSnapshotStrict: async () => row,
+      dbToMakerEngineKind: (kind: string) => kind, isProviderShareAgentDeviceId: () => false,
+      readMergedProviderAccount: () => 'account-a',
+      resolveSubscriptionPoolProviderRef: () => ({ kind: 'openai' }),
+      accountProviderId: (_kind: string, id: string) => (id === 'account-moved' ? 'different-target' : target),
+      readAccountBinding: (key: string, kind: string) => (key === 'task:s1' && kind === 'openai' ? binding : undefined),
+      legacyCodexAccountCanRun: () => mode !== 'model-disabled',
+    });
+    const resolved = await resolve('s1', selection);
+    expect(resolved.providerId).toBe(expectedProvider);
+  });
 
   // Unit #10271: execute the actual bootstrap preparation adapter, with no DB row
   // for a new per-fire task. Existing tests covered only already-saved task sends.
