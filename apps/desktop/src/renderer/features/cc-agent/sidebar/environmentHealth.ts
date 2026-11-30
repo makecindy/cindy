@@ -5,13 +5,15 @@ import {
   auxiliaryModelHealthFingerprint,
   type AuxiliaryModelHealth,
 } from '../../../../shared/auxiliaryModelHealth';
+import type { WorktreeRecycleStatus } from '../../../../shared/worktreeRecycle';
 
 export type EnvironmentHealthAlertKind =
   | 'provider-auth'
   | 'github-auth'
   | 'gitlab-auth'
   | 'auxiliary-model'
-  | 'automation-stalled';
+  | 'automation-stalled'
+  | 'worktree-recycle';
 
 export type EnvironmentHealthSeverity = 'error' | 'warning';
 
@@ -70,12 +72,31 @@ export interface EnvironmentHealthInputs {
   auxiliaryRoutes?: readonly AuxiliaryHealthInput[];
   scheduleRuns?: readonly ScheduleSidebarIndexRun[];
   scheduleFocusPath?: (scheduleId: string) => string;
+  worktreeRecycles?: readonly WorktreeRecycleStatus[];
 }
 
 export const PROVIDERS_SETTINGS_PATH = '/settings?tab=providers';
 export const GITHUB_PLUGIN_SETTINGS_PATH = '/plugins?ghost=cindy-github';
 export const GITLAB_PLUGIN_SETTINGS_PATH = '/plugins?ghost=cindy-gitlab';
 export const AUTOMATIONS_PAGE_PATH = '/cc-agent/scheduled';
+export const STORAGE_SETTINGS_PATH = '/settings?tab=storage';
+
+function worktreeRecycleDescriptionKey(reason: WorktreeRecycleStatus['reason']): string {
+  switch (reason) {
+    case 'conflict':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc';
+    case 'submodule':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc';
+    case 'identity':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleIdentityDesc';
+    case 'storage':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleStorageDesc';
+    case 'integrity':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleIntegrityDesc';
+    default:
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleFailedDesc';
+  }
+}
 
 const DEFAULT_SCHEDULE_FOCUS_PATH = (scheduleId: string) =>
   `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`;
@@ -277,6 +298,38 @@ export function buildEnvironmentHealthAlerts(
         action: { type: 'navigate', path: AUTOMATIONS_PAGE_PATH },
       });
     }
+  }
+
+  // 6. Paused local worktree cleanup requests that require user review or retry.
+  const pausedRecycles = (inputs.worktreeRecycles ?? [])
+    .filter((item) => item.state === 'paused')
+    .sort((a, b) => a.id.localeCompare(b.id));
+  if (pausedRecycles.length === 1) {
+    const target = pausedRecycles[0];
+    alerts.push({
+      id: 'worktree-recycle',
+      kind: 'worktree-recycle',
+      severity: 'warning',
+      fingerprint: `worktree-recycle:${target.id}:${target.generation}:${target.reason}`,
+      titleKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSingleTitle',
+      titleParams: { name: target.name },
+      descriptionKey: worktreeRecycleDescriptionKey(target.reason),
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
+      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+    });
+  } else if (pausedRecycles.length > 1) {
+    alerts.push({
+      id: 'worktree-recycle',
+      kind: 'worktree-recycle',
+      severity: 'warning',
+      fingerprint: `worktree-recycle:${pausedRecycles.map((item) => `${item.id}:${item.generation}:${item.reason}`).join(',')}`,
+      titleKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiTitle',
+      titleParams: { count: pausedRecycles.length },
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiDesc',
+      descriptionParams: { names: formatNamePreview(pausedRecycles.map((item) => item.name)) },
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
+      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+    });
   }
 
   return alerts.sort((a, b) => {

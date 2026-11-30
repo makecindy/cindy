@@ -348,6 +348,7 @@ export async function bindDeviceModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
+  options: { taskEffort?: boolean } = {},
 ): Promise<void> {
   if (result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
   const route = !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
@@ -360,6 +361,7 @@ export async function bindDeviceModelGroupSession(
       ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
+    ...(options.taskEffort ? { taskEffort: true } : {}),
   }]).catch((err: unknown) => log.warn('device model group binding failed', err));
 }
 
@@ -389,9 +391,13 @@ export async function getDeviceModelGroupSessionBinding(
 export async function getDeviceModelGroupSwitchOffer(
   deviceId: string,
   sessionId: string,
+  hint?: { providerGroupExhausted?: boolean },
 ): Promise<ModelGroupSwitchOffer | null> {
   try {
-    const reply = await invoke<ModelGroupSwitchOffer | null>(deviceId, MODEL_GROUPS_IPC.SWITCH_OFFER, [{ sessionId }]);
+    // providerGroupExhausted 是追加字段：旧主机忽略，照旧给出提议。
+    const reply = await invoke<ModelGroupSwitchOffer | null>(deviceId, MODEL_GROUPS_IPC.SWITCH_OFFER, [{
+      sessionId, ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+    }]);
     return reply && typeof reply === 'object' ? reply : null;
   } catch (err) {
     log.warn('device model group switch offer unavailable', err);

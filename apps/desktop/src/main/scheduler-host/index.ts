@@ -61,7 +61,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   canTick?: () => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
-  projectAutomations?: boolean;
+  projectAutomations?: boolean | 'explicit';
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
   /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
@@ -278,7 +278,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _loader = loader;
     runtime.onStarted(scheduler, deps, passive);
     deps.logger.info?.(`[scheduler-host] started${passive ? ' (passive: auto-fire disabled)' : ''}`);
-    void loader?.reconcileAll().catch((err) => {
+    if (runtime.projectAutomations !== 'explicit') void loader?.reconcileAll().catch((err) => {
       deps.logger.warn?.(
         `[project-automation] reconcileAll failed (non-fatal): ${String(err)}`,
       );

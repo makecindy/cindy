@@ -196,6 +196,46 @@ function createHarness(overrides = {}) {
   return { maker, events, persisted, queue, onHubEvent };
 }
 
+// v1 control must invoke the engine's actual compaction capability. The relay
+// test covers the wire; this test covers the Host runtime boundary it delegates to.
+test('session control compaction uses native Pi capability and rejects unsupported engines', async () => {
+  const h = createHarness();
+  try {
+    const live = await h.maker.createSession({ id: 'compact-control', agentKind: 'pi',
+      model: 'stored-model', workingDir: os.tmpdir() });
+    const calls = [];
+    live.capabilities.manualCompact = { supported: true };
+    live.compactSession = async (instructions, beforeDelivery) => {
+      calls.push(instructions);
+      await beforeDelivery();
+      return { noop: false, tokensBefore: 120 };
+    };
+    const result = await h.queue.compactControl('compact-control', 'Keep the decision',
+      async () => calls.push('admitted'), async () => calls.push('delivered'));
+    assert.deepEqual(result, { noop: false, tokensBefore: 120 });
+    assert.deepEqual(calls, ['admitted', 'admitted', 'Keep the decision', 'delivered', 'admitted']);
+    live.capabilities.manualCompact = { supported: false };
+    await assert.rejects(h.queue.compactControl('compact-control', undefined,
+      async () => {}), { code: 'UNSUPPORTED_CAPABILITY' });
+    assert.deepEqual(calls, ['admitted', 'admitted', 'Keep the decision', 'delivered', 'admitted']);
+  } finally { await h.queue.dispose(); }
+});
+
+// A remote resume must release Host interaction answers deferred while paused.
+// The previous v1 assembly resumed only the queue, leaving answered cards stuck.
+test('session control resume delivers deferred Host interactions after its queue command', async () => {
+  const delivered = [];
+  const h = createHarness({ interactions: { pending: () => [], resume: id => delivered.push(id), detach: () => {} } });
+  try {
+    const result = await h.queue.sessionControlCommand('resume-control', () => ({ ok: true }),
+      { resumeInteractions: true });
+    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(delivered, ['resume-control']);
+    await h.queue.sessionControlCommand('resume-control', () => ({ ok: false }), { resumeInteractions: true });
+    assert.deepEqual(delivered, ['resume-control'], 'a failed resume cannot deliver a deferred answer');
+  } finally { await h.queue.dispose(); }
+});
+
 // Unit: preparation of a cold remote Pi task must use the stored route and never create a user turn.
 test('remote Pi skill preparation uses the stored session without sending input', async () => {
   const dir = os.tmpdir();
@@ -9833,6 +9873,31 @@ test('silent stop: with the continuation switched off in the profile, the turn e
   assert.deepEqual(r.rows('error'), []);
   assert.deepEqual(r.turnEnds(), [doneAt]);
   assert.equal(r.session.continuationClaim, null, 'the claim is released');
+});
+
+// #13806 regression (unit): the real queue and /api/chat must settle even when
+// the first of two subscribers throws. Existing settle cases have no failing
+// listener. node:test fails this test on any unhandled rejection.
+test('silent stop: a throwing subscriber cannot block the next subscriber or the input receipt', async t => {
+  const r = await silentStopHarness(t, { disabled: true });
+  const notifications = [];
+  const offFirst = r.h.queue.onSilentStopSettled('s', () => {
+    throw new Error('fixture silent-stop subscriber failure');
+  });
+  const offSecond = r.h.queue.onSilentStopSettled('s', (id, reason) => notifications.push([id, reason]));
+  try {
+    await r.turn('half done');
+    await r.decide();
+    await r.ended();
+
+    assert.deepEqual(notifications, [['s', 'skip']]);
+    assert.deepEqual(r.streamed().filter(event => event.type === 'input_receipt')
+      .map(({ sessionId, clientId, status }) => ({ sessionId, clientId, status })),
+      [{ sessionId: 's', clientId: 'a', status: 'recorded' }]);
+  } finally {
+    offSecond();
+    offFirst();
+  }
 });
 
 test('silent stop: a resumed turn that stops silently continues too; the stream of the input it resumed ends with it', async t => {

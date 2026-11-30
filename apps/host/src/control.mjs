@@ -62,6 +62,7 @@ export async function readHostProcessStatus(profile) {
       // How the running Host finds its outbound proxy (row 28; never an address or a setting).
       ...(health.outboundProxy && typeof health.outboundProxy === 'object' ? { outboundProxy: health.outboundProxy } : {}),
       ...(health.legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals: health.legacyPluginApprovals }),
+      ...(health.pluginChromium === undefined ? {} : { pluginChromium: health.pluginChromium }),
       ...(health.clientProtocol === undefined ? {} : { clientProtocol: health.clientProtocol }) };
   } catch (error) {
     // An unresponsive service is not proof that its process has exited.
@@ -84,4 +85,16 @@ export async function requestHostRemote(profile, action, deviceId, extra = {}) {
   // SSH access commands rewrite the authorized keys file and may end SSH sessions (a 2 s grace period).
   return controlRequest(profile, endpoint, '/control/remote', { ...extra, instanceId: endpoint.instanceId, action, deviceId },
     action === 'rejoin' || action.startsWith('ssh-') ? 30_000 : action === 'agent-net-on' ? 35_000 : undefined);
+}
+
+export async function requestHostTelegram(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/telegram', { action, ...input }, 45_000);
+}
+
+export async function requestHostFeishu(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
 }

@@ -365,6 +365,7 @@
     "resetResultTitle": "Resultado del restablecimiento",
     "resetFailedTitle": "No se pudo restablecer",
     "operationFailed": "Operación fallida",
+    "deleteUnconfirmed": "Aún no se ha confirmado la eliminación. Actualiza la lista de tareas más tarde para comprobarlo.",
     "sessionDeviceNotFound": "No se pudo encontrar el dispositivo al que pertenece esta sesión; asegúrate de que el dispositivo esté conectado e inténtalo de nuevo.",
     "deleteMessageTitle": "¿Eliminar este mensaje?",
     "deleteMessageBody": "Al eliminar un mensaje de usuario, solo se elimina ese mensaje; al eliminar un mensaje de IA, se elimina todo el turno generado después de la entrada anterior del usuario. Los mensajes posteriores se conservan. En tu próximo envío, el contexto de IA se reconstruye a partir de los registros restantes.",
