@@ -30,6 +30,7 @@ import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from
 import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { rehypeGroupMessageLines } from './rehypeGroupMessageLines';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
 import { rehypeHighlightShared } from './rehypeHighlightShared';
@@ -298,6 +299,7 @@ const REHYPE_PLUGINS: PluggableList = [
 ];
 // 流式分片各自解析，rehype-slug 的去重计数跨不了分片：同一位置改为只记录标题文本，
 // 提交后由 assignStreamingHeadingIds 按文档顺序统一分配 id（见 streamingHeadingIds.ts）。
+const GROUP_MESSAGE_REHYPE_PLUGINS: PluggableList = [rehypeGroupMessageLines, ...REHYPE_PLUGINS];
 const STREAMING_REHYPE_PLUGINS: PluggableList = REHYPE_PLUGINS.map((plugin) =>
   plugin === rehypeSlug ? rehypeMarkHeadingSlugText : plugin,
 );
@@ -400,6 +402,7 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
 };
 
 interface MarkdownRendererProps {
+  preserveGroupMessageLines?: boolean;
   renderRichAnswers?: boolean;
   /**
    * The reply's client id. With it, an image shown more than once in the reply
@@ -1906,6 +1909,7 @@ function InlineCodeWithTarget({
 }
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
+  preserveGroupMessageLines,
   workingDir,
   content,
   isStreaming = false,
@@ -2355,7 +2359,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       ) : (
         <ReactMarkdown
           remarkPlugins={allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
+          rehypePlugins={preserveGroupMessageLines ? GROUP_MESSAGE_REHYPE_PLUGINS : REHYPE_PLUGINS}
           components={components}
           urlTransform={urlTransform}
           skipHtml
