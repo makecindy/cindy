@@ -9211,7 +9211,6 @@ async function installOrUpdateMarketGhostPackageLocked(
     }
     runtime.resetFuse(installedGhostStoragePart(result.ghost));
     let resumedAfterCommit = false;
-    let clearedStaleActivity = false;
     try {
       await expected.afterCommitInLock?.(result.ghost, commitEvidence);
       if (result.ghost.namespaceState === 'unconfirmed') {
@@ -9220,7 +9219,6 @@ async function installOrUpdateMarketGhostPackageLocked(
           expected.sourceChanged && expected.pendingMarketRecord?.source === 'market' ? expected.pluginId : undefined) };
       }
       try {
-        clearedStaleActivity = true;
         await clearStalePluginPageActivityOnKeyChange(
           {
             pluginId: previousStoragePart,
@@ -9241,23 +9239,6 @@ async function installOrUpdateMarketGhostPackageLocked(
       return result.ghost;
     } catch (error) {
       if (!resumedAfterCommit && result.ghost.namespaceState !== 'unconfirmed' && isSameGhostMutationOwner(mutationOwner)) {
-        if (!clearedStaleActivity) {
-          try {
-            await clearStalePluginPageActivityOnKeyChange(
-              {
-                pluginId: previousStoragePart,
-                sourceKey: previousPageSourceKey,
-                ...(archiveUpdateOption.sourceStateArchiveId
-                  ? { archivedPluginId: archiveUpdateOption.sourceStateArchiveId }
-                  : {}),
-              },
-              { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
-              pluginPageActivityCleaner,
-            );
-          } catch {
-            log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? previousStoragePart });
-          }
-        }
         spawnIfResident(result.ghost);
       }
       throw error;
