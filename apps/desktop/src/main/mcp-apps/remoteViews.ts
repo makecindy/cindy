@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { MCP_APP_CINDY_LINKS, McpAppSdkCache } from '../../shared/mcpApps.js';
-import type { McpAppSandboxView } from '../../shared/mcpApps.js';
+import type { McpAppLinkAuthorization, McpAppSandboxView } from '../../shared/mcpApps.js';
 import { isMcpAppLinkAuthorizationCurrent } from '../../shared/mcpApps.js';
 import { MCP_APPS_MAX_BYTES, MCP_APPS_MAX_REMOTE_BYTES, safeAppLink } from './protocol.js';
 import { mcpAppOperationSchema } from './operations.js';
@@ -33,7 +33,7 @@ interface RemoteViewDeps {
   owner(): object | null | undefined;
   closeEpoch(deviceId: string): number;
   invoke(deviceId: string, sessionId: string, input: Record<string, unknown>, preSend: () => void, options?: { noResultCache?: boolean }): Promise<unknown>;
-  openLink(url: string): Promise<void>;
+  openLink(url: string, options?: { timeoutMs?: number }): Promise<void>;
   cindyLinks?: { parse: typeof parseMcpAppCindyLink; open: typeof openMcpAppCindyLink };
 }
 interface Opening {
@@ -205,10 +205,14 @@ export class RemoteMcpAppViews {
       this.assertView(view);
       if (view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
       if (view.linkEpoch !== linkEpoch) throw new Error('MCP_APP_DOCUMENT_CHANGED');
-      if (!isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt))
+      const elapsedMs = performance.now() - requestedAt;
+      if (!isMcpAppLinkAuthorizationCurrent(authorization, elapsedMs))
         throw new Error('MCP_APP_LINK_NOT_AUTHORIZED');
       if (target && cindy) cindy.open(target, view.deviceId);
-      else await this.deps.openLink(url);
+      else {
+        const remainingMs = Math.max(0, (authorization as McpAppLinkAuthorization).validForMs - elapsedMs);
+        await this.deps.openLink(url, { timeoutMs: remainingMs });
+      }
       return {};
     }
     const parsed = mcpAppOperationSchema.safeParse({ ...value, viewId: view.localId });

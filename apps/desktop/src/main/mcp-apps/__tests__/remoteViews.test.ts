@@ -241,7 +241,10 @@ describe('Main-bound remote MCP App Views', () => {
     await frame({ op: 'open-link', linkId: 'link', url: link.url });
     expect(f.invoke).toHaveBeenLastCalledWith('device-a', 'task',
       { op: 'authorize-link', viewId: 'remote-view', linkId: 'link' }, expect.any(Function));
-    expect(f.openLink).toHaveBeenCalledExactlyOnceWith(link.url);
+    expect(f.openLink).toHaveBeenCalledExactlyOnceWith(
+      link.url,
+      expect.objectContaining({ timeoutMs: expect.any(Number) }),
+    );
     await frame({ op: 'link-result', linkId: 'link', success: true });
     await expect(frame({ op: 'open-link', linkId: 'link', url: link.url })).rejects.toThrow('MCP_APP_INVALID_LINK');
   });
@@ -508,7 +511,10 @@ it('revokes pending remote link authorization on a replacement handshake', async
   await frame({ op: 'poll' });
   f.invoke.mockResolvedValueOnce({ authorized: true, validForMs: 30_000 });
   await frame({ op: 'open-link', linkId: next.id, url: next.url });
-  expect(f.openLink).toHaveBeenCalledExactlyOnceWith(next.url);
+  expect(f.openLink).toHaveBeenCalledExactlyOnceWith(
+    next.url,
+    expect.objectContaining({ timeoutMs: expect.any(Number) }),
+  );
   await f.views.releaseCaller('renderer:1');
 });
 

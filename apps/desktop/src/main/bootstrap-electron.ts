@@ -7589,11 +7589,21 @@ const registerIpcHandlers = () => {
     'shell:open-custom-external',
     async (event: Electron.IpcMainInvokeEvent, url: unknown) => {
       assertTrustedAppRendererEvent(event);
-      if (typeof url !== 'string') {
-        return { ok: false, status: 'blocked' as const };
+      if (typeof url !== 'string' || !url.trim()) {
+        throwIpcError('INVALID_PARAMS', 'CUSTOM_URL_INVALID');
       }
       const parentWindow = !event.sender.isDestroyed() ? BrowserWindow.fromWebContents(event.sender) : null;
-      return openCustomExternalUrl(url, { parentWindow });
+      const result = await openCustomExternalUrl(url, { parentWindow });
+      if (result.status === 'cancelled') {
+        return { ok: false, status: 'cancelled' as const, scheme: result.scheme };
+      }
+      if (result.status === 'blocked') {
+        throwIpcError('PERMISSION_DENIED', 'CUSTOM_URL_SCHEME_BLOCKED');
+      }
+      if (!result.ok) {
+        throwIpcError('INTERNAL', 'CUSTOM_URL_OPEN_FAILED');
+      }
+      return { ok: true, status: 'opened' as const, scheme: result.scheme };
     },
   );
 

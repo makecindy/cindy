@@ -166,7 +166,7 @@ function CustomUrlSchemesRow() {
             {schemes.map((scheme) => (
               <span
                 key={scheme}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-12 text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-2.5 py-0.5 font-mono text-12 text-[var(--text-primary)]"
               >
                 {`${scheme}://`}
                 <button
@@ -174,7 +174,7 @@ function CustomUrlSchemesRow() {
                   onClick={() => { void handleRemove(scheme); }}
                   disabled={saving}
                   aria-label={t('settings.linkOpen.customSchemes.removeAriaLabel', { scheme: `${scheme}://` })}
-                  className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-3 w-3" />
                 </button>

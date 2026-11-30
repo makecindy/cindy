@@ -76,6 +76,7 @@ import {
   type SmartResolveResult,
 } from '@/lib/localPathResolver';
 import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
+import { extractIpcError } from '@/utils/ipcError';
 import {
   classifyInlineCodeTarget,
   classifyMarkdownLinkTarget,
@@ -1216,18 +1217,16 @@ function MarkdownTargetLink({
   const openInlineTarget = async (browserTarget?: 'external') => {
     if (target.kind === 'custom-external') {
       try {
-        const res = await window.electronAPI.openCustomExternal(target.href);
-        if (res.status === 'failed') {
+        await window.electronAPI.openCustomExternal(target.href);
+      } catch (error) {
+        const ipcError = extractIpcError(error);
+        if (ipcError?.code === 'PERMISSION_DENIED' || ipcError?.code === 'INVALID_PARAMS') {
+          toast.error(t('chat.markdownRenderer.openLinkFailed'));
+        } else {
           toast.error(
             t('chat.markdownRenderer.openCustomSchemeFailed', { scheme: `${target.scheme}://` }),
           );
-        } else if (res.status === 'blocked') {
-          toast.error(t('chat.markdownRenderer.openLinkFailed'));
         }
-      } catch {
-        toast.error(
-          t('chat.markdownRenderer.openCustomSchemeFailed', { scheme: `${target.scheme}://` }),
-        );
       }
       return;
     }

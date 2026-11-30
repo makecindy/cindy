@@ -49,7 +49,7 @@ export class McpAppView {
     invoke: Invoke, deviceId: string, sessionId: string, clientId: string,
     private readonly changed: () => void,
     private readonly removed: () => void,
-    openLink: (url: string, isCurrent?: () => boolean) => Promise<void>, _ownerGeneration: number, placeholder = MCP_APP_DEFAULT_HEIGHT,
+    openLink: (url: string, options?: { isCurrent?: () => boolean; timeoutMs?: number }) => Promise<void>, _ownerGeneration: number, placeholder = MCP_APP_DEFAULT_HEIGHT,
     private readonly isPlugin = false,
     getUserCloseEpoch?: (device: string) => number,
     onUserClose?: (device: string, listener: () => void) => () => void,
@@ -150,9 +150,14 @@ export class McpAppView {
           else this.scheduleMeasurementFallback();
         }
       },
-      (error) => this.fail(error), (url, isDocumentCurrent) => openLink(url, isDocumentCurrent ? () =>
-        isDocumentCurrent() && !this.disposed && !this.closing && !isSharedTaskPeer(deviceId) &&
-        isMobileAuthOwnerCurrent(sdkOwner) && currentLinkEpoch() === linkEpoch : undefined),
+      (error) => this.fail(error), (url, options) => openLink(url, {
+        ...options,
+        ...(options?.isCurrent ? {
+          isCurrent: () =>
+            options.isCurrent!() && !this.disposed && !this.closing && !isSharedTaskPeer(deviceId) &&
+            isMobileAuthOwnerCurrent(sdkOwner) && currentLinkEpoch() === linkEpoch,
+        } : {}),
+      }),
       isPageSession ? 'session' : undefined,
       isPageSession ? ready => {
         if (this.closing) return;

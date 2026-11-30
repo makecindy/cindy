@@ -1482,8 +1482,9 @@ function matchCustomSchemeLink(
   let match: RegExpExecArray | null;
   while ((match = context.search.exec(re)) !== null) {
     if (match.index > 0 && input[match.index - 1] === '!') continue;
-    const candidate = trimUrlPunctuation(match[2]);
-    const parsed = parseCustomExternalUrl(candidate);
+    // Explicit Markdown `[label](url)` destinations preserve trailing punctuation
+    // such as `!` or `.` (unlike bare autolinks in prose).
+    const parsed = parseCustomExternalUrl(match[2]);
     if (!parsed) continue;
     return {
       index: match.index,

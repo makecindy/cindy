@@ -33,13 +33,13 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
   const changed = useCallback(() => { if (mounted.current) refresh((n) => n + 1); }, []);
   const open = useCallback((deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession = false) => {
     const view = new McpAppView(invoke, deviceId, sessionId, clientId, changed,
-      () => { views.current.delete(view); changed(); }, async (url, isCurrent) => {
+      () => { views.current.delete(view); changed(); }, async (url, options) => {
         if (typeof url !== 'string' || url.length > CUSTOM_URL_MAX_LENGTH) {
           throw new Error('MCP_APP_INVALID_LINK');
         }
         if (url.startsWith('cindy://')) {
           const assertCurrent = () => {
-            if (!isCurrent?.() || !mounted.current || AppState.currentState === 'background')
+            if (!options?.isCurrent?.() || !mounted.current || AppState.currentState === 'background')
               throw new Error('MCP_APP_VIEW_UNAVAILABLE');
           };
           assertCurrent();
@@ -91,14 +91,18 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
         }
         const custom = parseCustomExternalUrl(url);
         if (!custom) throw new Error('MCP_APP_INVALID_LINK');
-        const result = await openCustomExternalUrlMobile(custom.href);
+        const result = await openCustomExternalUrlMobile(custom.href, {
+          timeoutMs: options?.timeoutMs,
+        });
         if (!result.ok) {
           throw new Error(
-            result.status === 'cancelled'
-              ? 'MCP_APP_LINK_CANCELLED'
-              : result.status === 'blocked'
-                ? 'MCP_APP_INVALID_LINK'
-                : 'MCP_APP_OPEN_LINK_FAILED',
+            result.status === 'expired'
+              ? 'MCP_APP_LINK_NOT_AUTHORIZED'
+              : result.status === 'cancelled'
+                ? 'MCP_APP_LINK_CANCELLED'
+                : result.status === 'blocked'
+                  ? 'MCP_APP_INVALID_LINK'
+                  : 'MCP_APP_OPEN_LINK_FAILED',
           );
         }
       }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession);

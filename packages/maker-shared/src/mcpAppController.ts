@@ -1,4 +1,4 @@
-import { MCP_APPS_INVOKE, isMcpAppLinkAuthorizationCurrent, type McpAppOpenResult, type McpAppHostEvent } from './mcpApps.js';
+import { MCP_APPS_INVOKE, isMcpAppLinkAuthorizationCurrent, type McpAppLinkAuthorization, type McpAppOpenResult, type McpAppHostEvent } from './mcpApps.js';
 
 export type AppRpc = {
   jsonrpc: '2.0';
@@ -44,7 +44,7 @@ export class McpAppController {
     private readonly post: (message: AppRpc) => void,
     private readonly onState: (message: AppRpc) => void,
     private readonly onError: (error: unknown) => void,
-    private readonly openLink?: (url: string, isCurrent?: () => boolean) => Promise<void>,
+    private readonly openLink?: (url: string, options?: { isCurrent?: () => boolean; timeoutMs?: number }) => Promise<void>,
     private readonly resourceSource?: McpAppResourceSource | 'session',
     private readonly onSessionReady?: (ready: boolean) => void,
   ) {}
@@ -264,16 +264,23 @@ export class McpAppController {
                     viewId,
                     linkId: event.openLink.id,
                   });
+                  const elapsedMs = performance.now() - requestedAt;
                   if (
-                    !isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt)
+                    !isMcpAppLinkAuthorizationCurrent(authorization, elapsedMs)
                   )
                     throw new Error('MCP_APP_LINK_NOT_AUTHORIZED');
+                  const remainingMs = Math.max(0, (authorization as McpAppLinkAuthorization).validForMs - elapsedMs);
                   const isCurrent = () => !this.closing && !this.stopped && this.document?.viewId === viewId && currentDocument();
                   if (isCurrent()) {
                     const { url } = event.openLink;
-                    if (url.startsWith('cindy://')) await this.openLink(url, () =>
-                      isCurrent() && isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt));
-                    else await this.openLink(url);
+                    if (url.startsWith('cindy://')) {
+                      await this.openLink(url, {
+                        isCurrent: () => isCurrent() && isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt),
+                        timeoutMs: remainingMs,
+                      });
+                    } else {
+                      await this.openLink(url, { timeoutMs: remainingMs });
+                    }
                     success = true;
                   }
                 }

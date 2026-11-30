@@ -3455,7 +3455,7 @@ interface ElectronAPI {
   openExternal: (url: string) => Promise<{ success: boolean }>;
   openCustomExternal: (
     url: string,
-  ) => Promise<{ ok: boolean; status: 'opened' | 'cancelled' | 'blocked' | 'failed'; scheme?: string }>;
+  ) => Promise<{ ok: boolean; status: 'opened' | 'cancelled'; scheme?: string }>;
   customUrlSchemes: {
     get: () => Promise<{ allowedSchemes: string[] }>;
     add: (

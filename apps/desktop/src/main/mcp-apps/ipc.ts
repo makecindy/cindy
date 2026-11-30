@@ -188,7 +188,10 @@ export function registerMcpAppsIpc(
         throw new Error('MCP_APP_CHANNEL_NOT_ALLOWED');
       throw new Error(result.error.message);
     },
-    openLink: (url) => openMcpAppExternalLink(url, { openExternal: (target) => shell.openExternal(target) }),
+    openLink: (url, options) => openMcpAppExternalLink(url, {
+      openExternal: (target) => shell.openExternal(target),
+      timeoutMs: options?.timeoutMs,
+    }),
     cindyLinks: { parse: parseMcpAppCindyLink, open: openMcpAppCindyLink },
   });
   setMcpAppCallerCleanup(async (caller) => {
@@ -407,12 +410,13 @@ export function registerMcpAppsIpc(
                       sessionId,
                       document.viewId,
                       input,
-                      async (url) => {
+                      async (url, options) => {
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         const parentWindow = !event.sender.isDestroyed() ? BrowserWindow.fromWebContents(event.sender) : null;
                         await openMcpAppExternalLink(url, {
                           parentWindow,
                           openExternal: (target) => shell.openExternal(target),
+                          timeoutMs: options?.timeoutMs,
                         });
                       },
                       { parse: parseMcpAppCindyLink, open: (target) => {
