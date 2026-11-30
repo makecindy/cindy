@@ -12270,7 +12270,12 @@
       "followsDefault": "Usa o modelo predefinido",
       "ownModel": "Modelo próprio",
       "managedInSettings": "Os modelos dos parceiros são definidos em Fornecedores → Roteamento inteligente.",
-      "openSettings": "Abrir definições"
+      "openSettings": "Abrir definições",
+      "contextWindow": {
+        "title": "Limite de contexto",
+        "followDefault": "Seguir a predefinição do modelo",
+        "hint": "Todas as tarefas deste amigo usam esta janela de contexto por predefinição; pode ajustar uma tarefa em separado."
+      }
     },
     "modelChain": {
       "routeLabel": "Modelo candidato {{index}}"

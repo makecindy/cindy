@@ -12126,7 +12126,12 @@
       "followsDefault": "用預設模型",
       "ownModel": "單獨設定的模型",
       "managedInSettings": "夥伴的模型在「模型供應商 → 智慧路由」裡統一設定。",
-      "openSettings": "前往設定"
+      "openSettings": "前往設定",
+      "contextWindow": {
+        "title": "上下文上限",
+        "followDefault": "跟隨模型預設",
+        "hint": "這位夥伴的所有任務預設都用這個視窗；單一任務裡可以另外調整。"
+      }
     },
     "modelChain": {
       "routeLabel": "模型候選 {{index}}"

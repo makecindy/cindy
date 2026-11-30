@@ -12126,7 +12126,12 @@
       "followsDefault": "用默认模型",
       "ownModel": "单设之模型",
       "managedInSettings": "伙伴之模型统设于「模型供方 → 智能路由」。",
-      "openSettings": "往设"
+      "openSettings": "往设",
+      "contextWindow": {
+        "title": "上下文上限",
+        "followDefault": "从模型常例",
+        "hint": "此同伴诸差事皆常例用此窗口；单一差事中可另调之。"
+      }
     },
     "modelChain": {
       "routeLabel": "模型候选 {{index}}"

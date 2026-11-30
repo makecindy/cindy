@@ -12176,7 +12176,12 @@
       "followsDefault": "Uses the default model",
       "ownModel": "Own model",
       "managedInSettings": "Buddy models are set in Providers → Smart routing.",
-      "openSettings": "Open settings"
+      "openSettings": "Open settings",
+      "contextWindow": {
+        "title": "Context limit",
+        "followDefault": "Follow model default",
+        "hint": "Every task this buddy starts uses this window by default; a single task can still be adjusted."
+      }
     },
     "modelChain": {
       "routeLabel": "Model candidate {{index}}"

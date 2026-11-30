@@ -12270,7 +12270,12 @@
       "followsDefault": "Usa o modelo padrão",
       "ownModel": "Modelo próprio",
       "managedInSettings": "Os modelos dos parceiros são definidos em Provedores → Roteamento inteligente.",
-      "openSettings": "Abrir configurações"
+      "openSettings": "Abrir configurações",
+      "contextWindow": {
+        "title": "Limite de contexto",
+        "followDefault": "Seguir o padrão do modelo",
+        "hint": "Todas as tarefas deste amigo usam esta janela de contexto por padrão; você pode ajustar uma tarefa específica."
+      }
     },
     "modelChain": {
       "routeLabel": "Modelo candidato {{index}}"

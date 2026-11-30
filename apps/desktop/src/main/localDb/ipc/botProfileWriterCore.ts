@@ -10,6 +10,7 @@ import { buildDefaultBotIdentity } from '../../../shared/botProfileDefaults.js';
 import { inferBotTemplatePresetId, isBotTemplatePresetId } from '../../../shared/botTemplatePreset.js';
 import { isManagedBotAvatarUrl, isSupportedBotAvatarValue, portableBotAvatarOrFallback } from '../../../shared/botAvatarValue.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { botProfileDir, readBotProfileFolder, writeBotProfileFolder, migrateBotProfileFolder } from '../../maker-ipc/botProfileFolder.js';
 import { botProfileContentChanged, botProfileModelSelectionChanged, mergeBotProfileCapabilities, normalizeBotProfileModelChain } from './botProfileVersioning.js';
@@ -109,13 +110,32 @@ export function normalizeBotModelCapabilitiesOrThrow(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
   try {
-    return normalizeBotProfileModelChain(config);
+    return normalizeBotContextWindowBudgetCapability(normalizeBotProfileModelChain(config));
   } catch (error) {
     throwIpcError(
       'INVALID_PARAMS',
       error instanceof Error ? error.message : 'Bot model chain is invalid',
     );
   }
+}
+
+/**
+ * 伙伴级默认上下文预算（`capabilities.contextWindowBudget`）的写入口收敛。
+ *
+ * 非法值（非数字 / 非有限数 / <=0 / 低于下限）一律**丢弃** = 未设置、跟随模型默认，不抛错：
+ * 它只是伙伴设置里的一行，一个可疑数字不该让整份资料保存失败。量级荒谬的上界按与
+ * `session-context-budget-store.ts` 同一口径（1_000 ~ 100_000_000）夹紧；真正生效的窗口仍由
+ * 运行期按目录物理上限与模型级上限收敛（`resolveConfiguredContextWindow`）。
+ */
+export function normalizeBotContextWindowBudgetCapability(
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(config, 'contextWindowBudget')) return config;
+  const next = { ...config };
+  const budget = normalizeContextWindowBudget(next.contextWindowBudget);
+  if (budget === null) delete next.contextWindowBudget;
+  else next.contextWindowBudget = budget;
+  return next;
 }
 
 export function botUserContextSource(config: Record<string, unknown>): string {

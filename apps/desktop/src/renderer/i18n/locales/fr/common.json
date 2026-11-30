@@ -12270,7 +12270,12 @@
       "followsDefault": "Utilise le modèle par défaut",
       "ownModel": "Modèle propre",
       "managedInSettings": "Les modèles des compagnons se règlent dans Fournisseurs → Routage intelligent.",
-      "openSettings": "Ouvrir les réglages"
+      "openSettings": "Ouvrir les réglages",
+      "contextWindow": {
+        "title": "Limite de contexte",
+        "followDefault": "Suivre la valeur par défaut du modèle",
+        "hint": "Toutes les tâches de cet ami utilisent cette fenêtre par défaut ; vous pouvez ajuster une tâche en particulier."
+      }
     },
     "modelChain": {
       "routeLabel": "Modèle candidat {{index}}"

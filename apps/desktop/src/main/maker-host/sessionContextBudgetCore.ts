@@ -26,6 +26,14 @@ export interface SessionContextBudgetOpts {
 export interface SessionContextBudgetPorts {
   resolveContextProviderId: ModelContextProviderResolver;
   readSessionContextWindowBudget(sessionId: string): number | null;
+  /**
+   * 这个任务所属伙伴的默认预算（伙伴设置里的「上下文上限」）；null = 未设置／不是伙伴任务。
+   *
+   * 可选：Node Host 没有伙伴库，不绑定这个端口（缺席 = 视为 null）。返回值允许是
+   * Promise —— 桌面的库在 worker/utility-process 传输后面，同步读不出来；优先级语义
+   * （显式 > 任务 > 伙伴）与「前两项有值时不查伙伴」的判定不受影响。
+   */
+  readBotContextWindowBudget?(sessionId: string): number | null | Promise<number | null>;
   logger: { warn(message: string, fields?: Record<string, unknown>): void };
 }
 
@@ -58,11 +66,27 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     }
   }
 
+  /** 该任务所属伙伴的默认预算；端口缺席（Node Host）与读取失败都按未设置处理。 */
+  async function readStoredBotContextWindowBudget(sessionId: string): Promise<number | null> {
+    if (!ports.readBotContextWindowBudget) return null;
+    try {
+      return normalizeContextWindowBudget(await ports.readBotContextWindowBudget(sessionId));
+    } catch (error) {
+      ports.logger.warn('bot context window budget read failed', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
   /**
    * 把「本任务的工作上下文预算」写进会话创建参数（`opts.contextWindowBudget`）。
    *
-   * 口径唯一：调用方（远程 / IM / 定时任务）显式带值时同样按目录物理上限与模型级上限
-   * 重新收敛；未带则读本任务已保存的档位。按「未自定义」处理时不留下该字段，引擎回退
+   * 口径唯一：**显式带值（远程 / IM / 定时任务）> 任务级已保存档位 > 伙伴级默认 > 模型级上限
+   * / 目录默认**。前两项都没有时才去查伙伴库（伙伴 profile 的读取出现在每一条启动路径上，
+   * 能省就省）；三个来源都同样按目录物理上限与模型级上限重新收敛，伙伴级不得越过它们。
+   * 按「未自定义」处理时不留下该字段，引擎回退
    * 到模型级上限 / 目录默认（旧行为零变化）；收敛不出值时**删掉**字段而不是透传未收敛的
    * 数字（引擎侧按「已收敛」信任，部分引擎甚至不做 >0 校验）。
    *
@@ -89,7 +113,11 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       return;
     }
     const explicitBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
-    const requestedBudget = explicitBudget ?? await readStoredSessionContextWindowBudget(sessionId);
+    const sessionBudget = explicitBudget === null
+      ? await readStoredSessionContextWindowBudget(sessionId)
+      : null;
+    const requestedBudget = explicitBudget ?? sessionBudget
+      ?? await readStoredBotContextWindowBudget(sessionId);
     if (requestedBudget === null) {
       delete opts.contextWindowBudget;
       return;

@@ -12126,7 +12126,12 @@
       "followsDefault": "기본 모델 사용",
       "ownModel": "별도 모델",
       "managedInSettings": "버디 모델은 「제공자 → 스마트 라우팅」에서 한곳에 설정합니다.",
-      "openSettings": "설정 열기"
+      "openSettings": "설정 열기",
+      "contextWindow": {
+        "title": "컨텍스트 상한",
+        "followDefault": "모델 기본값 따르기",
+        "hint": "이 동반자의 작업은 기본적으로 이 컨텍스트 창을 사용합니다. 개별 작업에서는 따로 조정할 수 있습니다."
+      }
     },
     "modelChain": {
       "routeLabel": "모델 후보 {{index}}"

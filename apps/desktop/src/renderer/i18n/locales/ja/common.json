@@ -12126,7 +12126,12 @@
       "followsDefault": "デフォルトモデルを使用",
       "ownModel": "個別のモデル",
       "managedInSettings": "バディのモデルは「プロバイダー → スマートルーティング」でまとめて設定します。",
-      "openSettings": "設定を開く"
+      "openSettings": "設定を開く",
+      "contextWindow": {
+        "title": "コンテキスト上限",
+        "followDefault": "モデル既定に従う",
+        "hint": "この仲間のタスクは既定でこのコンテキストウィンドウを使います。タスクごとに個別に調整できます。"
+      }
     },
     "modelChain": {
       "routeLabel": "モデル候補 {{index}}"

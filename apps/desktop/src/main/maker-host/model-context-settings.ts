@@ -4,6 +4,7 @@ import { createModelContextProviderResolver } from './modelContextProvider.js';
 import { isCodexGatewayWireModel, type AgentKind, type Catalog, type Effort } from '@cindy/model-providers';
 
 import { desktopMakerLogger } from './logger-adapter.js';
+import { readBotContextWindowBudget } from './bot-context-budget.js';
 import { readSessionContextWindowBudget } from './session-context-budget-store.js';
 import { createSessionContextBudget, type SessionContextBudgetOpts } from './sessionContextBudgetCore.js';
 import { desktopCodexAuthAdapter, readClaudeApiKey } from './auth-adapters.js';
@@ -26,6 +27,8 @@ const desktopContextBudget = createSessionContextBudget({
   resolveContextProviderId: (catalog, agent, providerId, modelId) =>
     resolveDesktopModelContextProviderId(catalog, agent, providerId, modelId),
   readSessionContextWindowBudget: (sessionId) => readSessionContextWindowBudget(sessionId),
+  // 伙伴级默认预算：只在任务没有显式/已保存档位时才被查询，见 sessionContextBudgetCore.ts。
+  readBotContextWindowBudget: (sessionId) => readBotContextWindowBudget(sessionId),
   logger: { warn: (message, fields) => desktopMakerLogger.warn(message, fields) },
 });
 

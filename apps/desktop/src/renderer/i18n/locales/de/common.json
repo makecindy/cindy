@@ -12176,7 +12176,12 @@
       "followsDefault": "Nutzt das Standardmodell",
       "ownModel": "Eigenes Modell",
       "managedInSettings": "Buddy-Modelle werden unter Anbieter → Smartes Routing festgelegt.",
-      "openSettings": "Einstellungen öffnen"
+      "openSettings": "Einstellungen öffnen",
+      "contextWindow": {
+        "title": "Kontextlimit",
+        "followDefault": "Modellstandard folgen",
+        "hint": "Alle Aufgaben dieses Freundes nutzen standardmäßig dieses Kontextfenster; einzelne Aufgaben lassen sich weiterhin anpassen."
+      }
     },
     "modelChain": {
       "routeLabel": "Modellkandidat {{index}}"

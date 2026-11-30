@@ -12126,7 +12126,12 @@
       "followsDefault": "用默认模型",
       "ownModel": "单独设置的模型",
       "managedInSettings": "伙伴的模型在「模型供应商 → 智能路由」里统一设置。",
-      "openSettings": "去设置"
+      "openSettings": "去设置",
+      "contextWindow": {
+        "title": "上下文上限",
+        "followDefault": "跟随模型默认",
+        "hint": "这个伙伴的所有任务默认都用这个窗口；单个任务里可以单独调整。"
+      }
     },
     "modelChain": {
       "routeLabel": "模型候选 {{index}}"
