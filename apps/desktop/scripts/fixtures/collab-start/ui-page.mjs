@@ -16,6 +16,7 @@ export default {
     'missing-project': { about: 'A problem inside More Settings opens the section by itself' },
     remote: { about: 'Task on another computer: that computer’s roles and memory, changes sent to it, nothing kept here' },
     'saved-unavailable': { about: 'Saved source disconnected: explain the disabled form and recover through the real model picker without switching sources silently' },
+    'permission-default': { about: 'Restore the task computer’s current Worker default, with Full access confirmation and a reopen check' },
   },
   async ready(page) {
     await page.getByRole('dialog').waitFor();
@@ -32,6 +33,32 @@ export default {
       ),
       exact: true,
     });
+
+    if (ui.case === 'permission-default') {
+      const permission = page.getByTestId('worker-permission-mode').getByRole('button');
+      const mode = await ui.t('newChat.permissionSelector.modes.codex.bypassPermissions.label');
+      const restore = await ui.t('orca.createWorker.permissionRestoreDefault', { mode });
+      const following = await ui.t('orca.createWorker.permissionFollowingDefault', { mode });
+      await permission.click();
+      await page.getByRole('button', { name: restore }).waitFor();
+      await ui.capture('restore-default');
+      await page.getByRole('button', { name: restore }).click();
+      await page.getByText(await ui.t('newChat.chatInput.fullAccessConfirmation.title'), { exact: true }).waitFor();
+      await ui.capture('confirm-full-access');
+      await page.getByRole('button', { name: await ui.t('newChat.chatInput.fullAccessConfirmation.confirm') }).click();
+      if (!await page.getByText(following).isVisible()) await permission.click();
+      await page.getByText(following).waitFor();
+      await ui.capture('following-default');
+      await page.keyboard.press('Escape');
+      await submit.click();
+      const form = await page.evaluate(() => globalThis.collabStart.submitted());
+      assert.equal(form.followsWorkerPermissionDefault, true);
+      assert.equal(form.workerPermissionMode, undefined);
+      await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+      await permission.click();
+      await page.getByText(following).waitFor();
+      return;
+    }
 
     if (ui.case === 'saved-unavailable') {
       const notice = page.getByRole('status');
@@ -99,6 +126,18 @@ export default {
 
     // 没有上次的选择时停在排第一的「审查」。
     assert.equal(await (await template('reviewer')).getAttribute('aria-checked'), 'true');
+
+    // 任务框底栏提供与主输入框统一规范的 30px 圆形语音输入按钮。
+    const voiceButton = page.getByTestId('collab-task-voice');
+    await voiceButton.waitFor();
+    const voiceFrame = await voiceButton.evaluate((node) => ({
+      width: node.getBoundingClientRect().width,
+      height: node.getBoundingClientRect().height,
+      radius: parseFloat(getComputedStyle(node).borderTopLeftRadius),
+    }));
+    assert.equal(voiceFrame.width, 30, 'Collaboration voice input button follows unified 30px width');
+    assert.equal(voiceFrame.height, 30, 'Collaboration voice input button follows unified 30px height');
+    assert.ok(voiceFrame.radius >= 15, 'Collaboration voice input button stays pill-shaped');
 
     if (ui.case === 'draft') {
       assert.equal(await more.count(), 0);

@@ -11,7 +11,6 @@ import type { Capabilities, CapabilityStatus, EffortDescriptor, ModelDescriptor,
 import type { Effort, PermissionMode } from '../../types/common.js';
 import type { AcpConfigOption, AcpInitializeResult } from './protocol.js';
 
-const NOT_IMPLEMENTED: CapabilityStatus = { supported: false, reason: 'not-implemented' };
 const SDK_MISSING: CapabilityStatus = { supported: false, reason: 'sdk-missing', upstreamRef: 'Agent Client Protocol v1' };
 const SUPPORTED: CapabilityStatus = { supported: true };
 
@@ -72,8 +71,9 @@ export function mapModeValues(option: AcpConfigOption | undefined): MappedAcpMod
 
 /**
  * Permission modes offered for an ACP task. An agent that publishes modes Cindy can name offers
- * those (the agent switches its own mode; Cindy still asks you about every permission request),
- * followed by Full access; any other agent offers Ask each time / Full access.
+ * those (the agent switches its own mode; in `auto` Cindy reviews permission requests via AI
+ * Auto-Review, while other non-Full-access modes ask you), followed by Full access; any other
+ * agent offers Ask each time / Full access.
  */
 export function acpPermissionModes(options: readonly AcpConfigOption[]): PermissionModeDescriptor[] {
   const agentModes = mapModeValues(findModeOption(options));
@@ -149,7 +149,7 @@ export function buildAcpCapabilities(init: AcpInitializeResult, options: readonl
     .map((mapped) => ({ id: mapped.effort, displayName: mapped.name }));
   const permissionModes = acpPermissionModes(options);
   const hasPlanMode = permissionModes.some((mode) => mode.id === 'plan');
-  const { promptCapabilities, sessionCapabilities } = init.agentCapabilities;
+  const { promptCapabilities } = init.agentCapabilities;
   return {
     switchModel: modelOption && modelOption.options.length > 0 ? SUPPORTED : SDK_MISSING,
     availableModels: describeAcpModels(options),
@@ -175,8 +175,8 @@ export function buildAcpCapabilities(init: AcpInitializeResult, options: readonl
     // `_session/steering` extension take input into the running turn.
     sameTurnSteer: init.steering ? SUPPORTED : SDK_MISSING,
     memory: { supported: SDK_MISSING },
-    extraDirs: sessionCapabilities.additionalDirectories ? SUPPORTED : NOT_IMPLEMENTED,
-    writableDirs: NOT_IMPLEMENTED,
+    extraDirs: SUPPORTED,
+    writableDirs: SUPPORTED,
     sessionHtmlExport: SDK_MISSING,
     manualCompact: SDK_MISSING,
     // Host turn policies (IM groups, personal WeChat) need an agent that asks before every tool

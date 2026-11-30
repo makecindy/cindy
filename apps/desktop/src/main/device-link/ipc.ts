@@ -5,6 +5,7 @@
  * ipcMain.handle 只做 adapter),__tests__ 用内存 harness 直接调 handler body。
  */
 
+import { cachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
 import { promises as pluginFileFs } from 'node:fs';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
@@ -12,6 +13,11 @@ import { openRemotePluginSettings, closeRemotePluginSettings, answerRemotePlugin
 import { REMOTE_PLUGIN_SETTINGS_OPEN, REMOTE_PLUGIN_SETTINGS_CLOSE, REMOTE_PLUGIN_SETTINGS_DIRECTORY_ANSWER, REMOTE_PLUGIN_SETTINGS_MODEL_ANSWER } from '../../shared/remotePluginSettings.js';
 import {
   decodeModelSpeedPayload,
+  confirmRemoteSessionDeletion,
+  isScopedPeer,
+  remoteSessionDeleteTarget,
+  SESSION_DELETE_STATUS_CHANNEL,
+  unwrapSessionDeletionInvoke,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
@@ -54,6 +60,7 @@ import {
 } from './directoryThrottle.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
+import { registerSshAccessIpc } from '../ssh-access/ipc.desktop.js';
 import { createIpcError, isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 import { ReviewArtifactAuthorizationError } from '../reviewer/reviewArtifactAuthorization.js';
 import { decodeRemoteHistory } from '../../shared/remoteHistoryCache';
@@ -103,6 +110,7 @@ import {
   readControllerDisplayNameFreshnessSince,
   waitForNewerControllerDisplayNameDirectoryRefresh,
   getDeviceLinkPeerLinks,
+  captureRemoteControlTargetAccess,
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
@@ -208,7 +216,8 @@ export interface DeviceLinkIpcDeps {
   closeLink(deviceId: string): void;
   /** 设备身份冲突时用户确认换身份；只在已确认冲突时成功，随后应用重启。 */
   replaceDeviceIdentity?(): { restarting: true };
-  invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer' }): Promise<InvokeResultPayload>;
+  invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer'; preSend?: () => void }): Promise<InvokeResultPayload>;
+  captureRemoteControlTargetAccess?(target: string): () => void;
   /** 分享者电脑的只读请求：先建后台链路再发(relay 只在建链时登记受邀者的电脑)。缺省时用 invoke。 */
   invokeProviderShareHost?(target: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
@@ -255,6 +264,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     isDeviceDataPathAvailable,
     isPeerControlAvailable,
     getPeerControlState,
+    captureRemoteControlTargetAccess,
     isPresenceFreshAfterRequest,
     getState: () => {
       const s = readDeviceLinkSettings();
@@ -982,6 +992,29 @@ export async function handleInvoke(
     || channel === INPUT_HANDOFF_REMOTE_PICTURE_ANSWER_CHANNEL)
     throwIpcError('PERMISSION_DENIED', 'Authorization transport is Host-only');
   let callArgs = Array.isArray(args) ? args : [];
+  const deletionId = remoteSessionDeleteTarget(channel, callArgs);
+  if (deletionId && !isScopedPeer(normalizedDeviceId)) {
+    const owner = activeOwnerScopeKey();
+    const assertTargetCurrent = deps.captureRemoteControlTargetAccess?.(normalizedDeviceId);
+    const assertCurrent = () => {
+      assertControlTargetEnabled(deps, normalizedDeviceId);
+      if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) {
+        throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Remote task account changed');
+      }
+      assertTargetCurrent?.();
+    };
+    const invoke = async (requestChannel: string, requestArgs: unknown[]) =>
+      unwrapSessionDeletionInvoke(await deps.invoke(normalizedDeviceId, requestChannel, requestArgs, { preSend: assertCurrent }));
+    try {
+      return await confirmRemoteSessionDeletion(deletionId, {
+        write: () => invoke(channel, callArgs),
+        readStatus: () => invoke(SESSION_DELETE_STATUS_CHANNEL, [deletionId]),
+        assertCurrent,
+      });
+    } catch (error) {
+      rethrowDeviceLinkError(error);
+    }
+  }
 
   // Resolve controller-relative references first. If the source session is
   // foreign or unavailable, the rewrite drops only the optional reference
@@ -1125,7 +1158,16 @@ export async function handleInvoke(
   // 被控端透传回来的错误:IPC_ERROR 的 message 已是 `[CODE] message` 形态,
   // 直接抛原样 Error 让 renderer extractIpcError 解码;其余隧道码走映射
   if (result.error.code === 'IPC_ERROR') {
+    if (channel === 'local-db:messages:around-client-id' && scheduling && typeof scheduling === 'object'
+        && 'requireStructuredHistoryMiss' in scheduling && scheduling.requireStructuredHistoryMiss === true) {
+      // The renderer must distinguish an exact wire miss from a legacy error
+      // containing the same prefix before using it as resend evidence.
+      throwIpcError('INTERNAL', result.error.message);
+    }
     throw new Error(result.error.message);
+  }
+  if (channel === 'local-db:messages:around-client-id' && result.error.code === 'NOT_FOUND') {
+    throwIpcError('NOT_FOUND', result.error.message.replace(/^\[NOT_FOUND\]\s*/, ''));
   }
   throwIpcError(DEVICE_LINK_CODE_MAP[result.error.code] ?? 'INTERNAL', result.error.message);
 }
@@ -1670,7 +1712,7 @@ export async function handleMirrorCachePutSessionList(
   // 字段会在投影前触发预算,把本可缓存的会话误判成 oversized(review: codex P1)。
   const trimmed = devices.slice(0, MIRROR_CACHE_MAX_INBOUND_DEVICES).map((device) => {
     if (!device || typeof device !== 'object') return device;
-    const source = device as { deviceId?: unknown; deviceName?: unknown; sessions?: unknown };
+    const source = device as { deviceId?: unknown; deviceName?: unknown; projectAliases?: unknown; sessions?: unknown };
     const sessions: Record<string, unknown>[] = [];
     if (Array.isArray(source.sessions)) {
       for (
@@ -1688,6 +1730,8 @@ export async function handleMirrorCachePutSessionList(
       deviceName: typeof source.deviceName === 'string'
         ? source.deviceName.slice(0, MAX_CACHED_TEXT_CHARS)
         : undefined,
+      ...(source.projectAliases && withinStructuralBudget(source.projectAliases)
+        ? { projectAliases: cachedProjectAliases(source.projectAliases) } : {}),
       sessions,
     };
   });
@@ -1805,6 +1849,8 @@ export async function retryUnsubscribeAfterWindowGone(
 // ─── 注册(Electron adapter)──────────────────────────────────────────────────
 
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
+  // 「允许我的其他设备 SSH 到这台电脑」的设置入口(ssh-access/ipc.desktop.ts)，与远程连接设置同一页。
+  registerSshAccessIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
@@ -1920,7 +1966,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const stat = await pluginFileFs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES) throwIpcError('GHOST_FILE_INVALID', 'Invalid plugin file');
     assertCurrent();
-    const attachment = await tryUploadPeerAttachment(deviceId, file, 'application/octet-stream', deps.invoke);
+    const attachment = await tryUploadPeerAttachment(deviceId, file, 'application/octet-stream', deps.invoke, undefined, undefined, 'plugin-package');
     assertCurrent();
     if (!attachment) throwIpcError('UNSUPPORTED_CAPABILITY', 'Secure plugin file transfer is unavailable');
     return { attachment };

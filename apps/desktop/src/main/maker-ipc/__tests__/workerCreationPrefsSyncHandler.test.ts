@@ -41,23 +41,25 @@ describe('worker creation prefs sync IPC boundary', () => {
 
 // Unit: trusted IPC must mirror only the active owner's route, after sender admission.
 // Previous tests covered permission only; stale owner stamps must not change model routing.
-it('fences route snapshots by sender and active owner generation', () => {
+it('fences route and permission snapshots by sender and active owner generation', () => {
   const setSelection = vi.fn();
+  const setWorkerPermissionMode = vi.fn();
   const owner = { dataOwnerId: 'owner', ownerGeneration: 2 };
   const route = { agent: 'pi', model: 'test-model', effort: 'high', fast: false, providerId: 'test', agentDeviceId: null };
   let trusted = true;
   const handler = createWorkerCreationPrefsSyncHandler({
     assertTrustedSender: () => { if (!trusted) throw new Error('untrusted'); },
-    setWorkerPermissionMode: vi.fn(), getActiveOwner: () => owner, setSelection,
+    setWorkerPermissionMode, getActiveOwner: () => owner, setSelection,
   });
   handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, selection: route });
   // 快照里没带角色清单时第三个参数为 null。
   expect(setSelection).toHaveBeenLastCalledWith(route, owner, null);
-  handler({}, { workerPermissionMode: 'auto', ownerStamp: { ...owner, ownerGeneration: 1 }, selection: null });
-  handler({}, { workerPermissionMode: 'auto', ownerStamp: { ...owner, dataOwnerId: 'other' }, selection: null });
+  handler({}, { workerPermissionMode: null, ownerStamp: { ...owner, ownerGeneration: 1 }, selection: null });
+  handler({}, { workerPermissionMode: null, ownerStamp: { ...owner, dataOwnerId: 'other' }, selection: null });
   trusted = false;
   expect(() => handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, selection: null })).toThrow('untrusted');
   expect(setSelection).toHaveBeenCalledTimes(1);
+  expect(setWorkerPermissionMode.mock.calls).toEqual([['auto']]);
 });
 
 // 测试价值(unit)：协同角色清单以被控端为准(2026-11-10 用户裁决)，手机与远程控制的电脑经这两个

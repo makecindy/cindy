@@ -9,32 +9,47 @@ import { ModelCompatibilityNotice } from './ModelCompatibilityNotice';
 import { agentOptionOf } from './agentOptions';
 import { agentKindOfEngine, engineOfAgentKind, type UnifiedEngine } from './unifiedModelSelection';
 
-/** All available harnesses stay visible; protocol details do not compete with the choices. */
-export function ModelHarnessPicker({
-  entry,
-  value,
-  disabled = false,
+/**
+ * Harness choices for one model row, recommended first, then native protocols, then
+ * compatibility routes. Shared by the configuration flyout and the panel's quick-config
+ * footer so both list the same engines in the same order.
+ * Candidate membership already reflects the executing device's settings and availability:
+ * never restore compatibility routes the user has turned off.
+ */
+export function harnessChoicesOf(
+  entry: UnifiedModelEntry,
+  value: UnifiedEngine,
   locked = false,
-  onChange,
-}: {
-  entry: UnifiedModelEntry;
-  value: UnifiedEngine;
-  disabled?: boolean;
-  locked?: boolean;
-  onChange: (engine: UnifiedEngine) => void;
-}) {
-  const { t } = useTranslation();
+): UnifiedEngine[] {
+  if (locked) return [value];
   const rank = (agent: UnifiedModelEntry['recommended']) =>
     agent === entry.recommended
       ? 0
       : entry.capabilities[agent]?.protocolMode === 'matching'
         ? 1
         : 2;
-  // Candidate membership already reflects the executing device's settings and availability.
-  // The selector must never restore compatibility routes the user has turned off.
-  const engines = locked
-    ? [value]
-    : [...entry.candidates].sort((a, b) => rank(a) - rank(b)).map(engineOfAgentKind);
+  return [...entry.candidates].sort((a, b) => rank(a) - rank(b)).map(engineOfAgentKind);
+}
+
+/** All available harnesses stay visible; protocol details do not compete with the choices. */
+export function ModelHarnessPicker({
+  entry,
+  value,
+  disabled = false,
+  locked = false,
+  selectOnClick = false,
+  onChange,
+}: {
+  entry: UnifiedModelEntry;
+  value: UnifiedEngine;
+  disabled?: boolean;
+  locked?: boolean;
+  /** An explicit choice also submits a model with a single available Harness. */
+  selectOnClick?: boolean;
+  onChange: (engine: UnifiedEngine) => void;
+}) {
+  const { t } = useTranslation();
+  const engines = harnessChoicesOf(entry, value, locked);
   const current = entry.capabilities[agentKindOfEngine(value)];
   const nativeApi = current?.nativeApi;
   const labelOf = (engine: UnifiedEngine) =>
@@ -54,7 +69,7 @@ export function ModelHarnessPicker({
       .filter(Boolean)
       .join(' · ');
   };
-  const interactive = !disabled && !locked && engines.length > 1;
+  const interactive = !disabled && !locked && (selectOnClick || engines.length > 1);
 
   return (
     <div role="group" aria-label={t('settings.providers.models.advanced.engines')} className="pt-2">
