@@ -717,7 +717,8 @@ export function isScheduleModelOverloaded(message?: string): boolean {
     /\bat capacity\b/i.test(detail) ||
     /\bcurrently overloaded\b/i.test(detail) ||
     /\boverloaded_error\b/i.test(detail) ||
-    /\b(?:HTTP|API\s+Error:?|status(?:\s*code)?\s*[:=]?)\s*529\b/i.test(detail)
+    // Require punctuation after its leading whitespace to avoid overlapping quantifiers.
+    /\b(?:HTTP|API\s+Error:?|status(?:\s*code)?(?:\s*[:=])?)\s*529\b/i.test(detail)
   );
 }
 
