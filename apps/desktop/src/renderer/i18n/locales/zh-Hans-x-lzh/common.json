@@ -1341,6 +1341,7 @@
     "openPermissionInNewWindow": "另启一窗"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "发起操作之电脑已关闭远程控制。请开目标差事，于其中直接操作。",
     "DEVICE_LINK_STANDBY": "此机另一 Cindy 实例方用远程连接。阖之后，此实例将自行接管。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -2455,7 +2456,8 @@
         "loading": "方读系统设置…",
         "loadFailed": "无法读取启动之设，请重启此规制页再试",
         "saveFailed": "无法保存启动之设，请再试或查系统启动项目",
-        "notApplied": "系统未施此设，请查系统启动项目后再试"
+        "notApplied": "系统未施此设，请查系统启动项目后再试",
+        "installation": "此装法不支登录即启，请以 .deb 安装包或用户目录之法装之"
       },
       "title": "应用行止",
       "closeBehavior": {
@@ -9285,6 +9287,7 @@
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "当前 Cindy 不能识此法器之清单格式。",
         "reinstallCleanupPending": "此法器尚未卸毕，请稍后再纳",
+        "reinstallStartupCleanupPending": "此法器尚未卸毕。Cindy 下次启动时续理，清毕可复纳",
         "alreadyInstalled": "此法器已纳",
         "commandConflict": "其指令与已纳法器同名，请先卸除占用者，或请作者易名",
         "idReserved": "{{reservedGhostIdPrefixes}} 为官方法器保留前缀，不可经拖入、择档或自订法器坊纳之；请自 Cindy 法器坊纳相应之官方法器",
@@ -10168,6 +10171,7 @@
       },
       "reason": {
         "in-use": "仍在用",
+        "pi-subagent-reference": "Pi Subagent 之记录犹引用此 worktree，故留之",
         "changed": "卷之内容已变",
         "kept": "已请留存",
         "integrity": "备份验证未成",
@@ -10788,6 +10792,9 @@
       },
       "partial": "部分之机暂读不得最新耗用，合计或偏少。可于设备清单观各台之状。"
     },
+    "referenceValue": "估值",
+    "partialEstimate": "部分用量未估",
+    "estimateUnavailable": "暂无估值",
     "cacheHitTooltip": "缓存读取 ÷（输入 + 缓存读取 + 缓存写入），与讯卡同一计法。",
     "summary": {
       "title": "综览"
@@ -13272,12 +13279,12 @@
       "resumeToMove": "先复 {{name}}，再移至他机",
       "transferBusy": "{{name}} 方在回复，待此轮毕再换机",
       "targetUnavailable": "「{{device}}」今不可用，须在线并开远程控制",
-      "targetOutdated": "「{{device}}」之 Cindy 版本较旧，未能运行「{{name}}」，请先于彼机更新 Cindy",
-      "skillTargetOutdated": "「{{name}}」有技艺正文逾 64 KB，「{{device}}」之旧版 Cindy 无法接收。请先更新彼机之 Cindy，再换主力之机。同伴仍留原机",
-      "skillTargetOutdated_skill": "「{{device}}」之旧版 Cindy 无法接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请更新彼机之 Cindy，再换主力之机。",
-      "targetOutdatedItem": "移至「{{device}}」· 旧版 Cindy",
-      "targetOutdatedMeta": "旧版 Cindy",
-      "olderTargetNote": "「{{device}}」之 Cindy 为旧版，{{name}} 于彼依旧法而行：言谈记录照常同步，案之规约与自运于彼不行。",
+      "projectMoveRefused": "「{{device}}」暂不能接收「{{name}}」。请另择一机。",
+      "skillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技艺。「{{name}}」仍行于原机。请另择一机。",
+      "skillTargetOutdated_skill": "「{{device}}」不能接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请另择一机。",
+      "projectUnavailableItem": "移至「{{device}}」· 案之功能有约",
+      "projectUnavailableMeta": "案之功能有约",
+      "projectUnavailableNote": "言谈之录照常同步。案之规约与自运暂不行于「{{device}}」。",
       "shadowTitle": "此同伴已于「{{device}}」行事",
       "shadowHint": "此处言谈仅可观览。",
       "openOnHome": "启「{{device}}」上之同伴",
@@ -15257,7 +15264,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "今行于 {{device}}",
         "providerGroupRunningHere": "今行于此机",
-        "providerGroupUnassigned": "始后由机组择一机，耗用依彼机而示"
+        "providerGroupUnassigned": "始后由机组择一机，耗用依彼机而示",
+        "routeTaskEffort": "思之深浅，独施此务（路「{{name}}」不易）"
       },
       "modelListAria": "模型录",
       "speed": {
@@ -15826,6 +15834,9 @@
       "carryConfirm": "带着改动切换",
       "stashConfirm": "存起来并切换",
       "startWorktree": "用 worktree 开始",
+      "remoteAutoWorktreeSub": "将于新 worktree 内自最新本起役",
+      "autoWorktreeEnabled": "已启 worktree，将自 {{branch}} 起役",
+      "autoWorktreeSaveFailed": "未能存 worktree 之设",
       "showFiles": "查看",
       "hideFiles": "收起",
       "running": "运行中",
@@ -18040,6 +18051,7 @@
       "pinFailed": "操作未成",
       "muteNotificationsFailed": "设讯免扰未成",
       "deleteFailed": "删除未成，请再试",
+      "deleteUnconfirmed": "删否未明，请稍候重整差事录查看",
       "archiveFailed": "封存未成，请再试",
       "unarchiveFailed": "复原未成，请再试",
       "archiveBlocked": {
@@ -21070,7 +21082,9 @@
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "彼端电脑无可用之引擎。请于彼端安装引擎，重启 Cindy 后再试。",
       "remoteCapabilityUnavailable": "当前服务器或电脑尚不支此操作。",
+      "scheduleRemoteAgentLocationUnsupported": "此装置尚不支援使自运之 Agent 行于他机",
       "scheduleDesktopNotificationUnsupported": "此装置尚不支援桌面通知",
+      "scheduleBoundModelSelectionUnsupported": "此装置尚不可覆写所系差事之模型、供方及思之设定",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "hostProfileInUseByDesktopAtStart": "这份数据正被单独运行的 Cindy 电脑端使用，Cindy 后台服务没有启动。请先退出它，重新启动 Cindy 后台服务，然后重新打开当前这个 Cindy 窗口。",
       "hostProfileInUseByDesktopRetry": "这份数据正被单独运行的 Cindy 电脑端使用，暂时不能修改。请先退出它，再试一次。",
@@ -23218,7 +23232,40 @@
     "playVideo": "播影",
     "openVideoSource": "启原影",
     "calculationUnavailable": "此项暂不可计。",
-    "incomplete": "部分内容，未能示之。"
+    "incomplete": "部分内容，未能示之。",
+    "run": "行之",
+    "callDone": "已呈",
+    "callUnavailable": "此钮之事不可行，请助手察之。",
+    "callFailed": "未成，所填尚存，可再试。",
+    "callNeedsDesktopUpdate": "请先更行此务之机上 Cindy，乃用此钮。",
+    "resultTooLarge": "已行之，然所得过繁，此处不能尽列。",
+    "addRow": "增一行",
+    "removeRow": "去此行",
+    "step": {
+      "done": "已毕",
+      "current": "方行",
+      "pending": "未始",
+      "failed": "未准"
+    },
+    "expand": "满屏观之",
+    "close": "闭",
+    "showMore": "尽展",
+    "showLess": "收",
+    "annotate": {
+      "select": "择",
+      "pan": "移图",
+      "point": "点",
+      "box": "框",
+      "brush": "笔",
+      "arrow": "矢",
+      "undo": "复前",
+      "redo": "再行",
+      "remove": "去此注",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "合窗",
+      "imageUnavailable": "此图不能示。"
+    }
   },
   "forwardedRequest": {
     "sourcePresent": "[来源] 用户原话由宿主原样保留，以为请求之背景；目前之请求见 Agent补充。",
@@ -23950,7 +23997,7 @@
     "title": "智能路由",
     "description": "合模型供方已有之数源为一项。择模型时于「智能路由」取之，此番用何源，由 Cindy 定夺。",
     "routes": "路",
-    "routesDescription": "合数源为一项。源可为整供方（择模型如常，由路定用何者），亦可为某一模型。同家之数供方，自合之。",
+    "routesDescription": "合数源为一项。自定之路聚数指定之模型，由路择其一而用；合并之供应商合同家之数账号、数电脑为一，择模型如常，由路定用何者。同家者自合之。",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
     "strategy": {
@@ -24046,14 +24093,15 @@
       "name": "名",
       "nameHint": "择模型时显此名。",
       "routeType": "路径之类",
-      "routeTypeModel": "模型路径",
-      "routeTypeProvider": "供应商路径",
+      "routeTypeModel": "自定之路",
+      "routeTypeProvider": "合并之供应商",
       "switchTypeConfirmTitle": "易路径之类乎？",
       "switchTypeConfirmDescription": "既添之源将尽去。名、选法与例外仍存。",
       "switchTypeConfirmTargetWarning": "他路由指此路之时段例外亦将移除。",
       "switchTypeConfirmAction": "易之",
       "pick": "此番用何者",
       "moreStrategies": "他法",
+      "retiredStrategies": "今已不设",
       "effort": "思之深浅",
       "effortUnset": "不指定",
       "effortHint": "所择模型不支此档时，依其常例而行。",
@@ -24064,13 +24112,11 @@
       "sourcesEmpty": "可纳不同模型 · 实用何者皆书于差事之中 · 于下增已连线之模型",
       "sourcesEmptyMerged": "尚无源。于下增已连线之供应者。",
       "sourcesFull": "一路至多 {{count}} 源。",
-      "addSource": "增模型路径",
+      "addSource": "增模型",
       "chooseModel": "择一模型",
       "editSource": "编辑所出",
       "duplicateSource": "此路已有此源、模型与引擎。",
       "notConnected": "未连线",
-      "moveUp": "上移",
-      "moveDown": "下移",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
       "try": {
@@ -24113,14 +24159,28 @@
         "sameHour": "起讫不可同时。",
         "full": "至多 {{count}} 条例外。",
         "needOtherRoute": "再立一路，方可依时段改行之。"
-      }
+      },
+      "sourceEffortFollow": "从路",
+      "sourceEffort": "此源之思深"
     },
     "overview": {
       "mapTitle": "今如何行",
-      "mapDescription": "自左而右：行何路，终落何源。点路可修之。",
+      "mapDescription": "自左而右：行何路，落何源；源跨数机、数账号者，复分其机、其账号。点路可修之。",
       "columnSources": "源",
+      "columnComputers": "诸机",
+      "columnAccounts": "账号",
       "columnEmpty": "尚无",
       "openRoute": "启路「{{name}}」",
+      "openProvider": "启「{{name}}」之供应商设定",
+      "balance": {
+        "average": "均余 {{percent}}%",
+        "left": "余额",
+        "payg": "按量",
+        "paygNote": "按量计费，无订阅之余",
+        "unreadable": "余额不可读",
+        "off": "未用",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "近日所择",
       "recentEmpty": "尚无差事用过路。",
       "keptOriginal": "路中今无可用者，仍用原择之模型。",
@@ -24136,11 +24196,10 @@
       "accounts_other": "{{count}} 账号",
       "computers_one": "{{count}} 机",
       "computers_other": "{{count}} 机",
-      "pickFor": "{{name}} 之择法",
       "hiddenTag": "已隐",
       "show": "择模型时列之",
-      "assignedBy": "新差事依「{{strategy}}」分之",
-      "adjust": "于智能路由调之"
+      "routedAccounts": "此诸账号于智能路由「{{route}}」中各为一源：此番用谁、孰先孰后，皆于彼处定之。",
+      "viewInRouting": "于智能路由观之"
     },
     "sources": {
       "models_one": "{{count}} 模型",
@@ -24149,15 +24208,23 @@
       "chooseProvider": "择供应商",
       "removeAria": "自此路去 {{name}}",
       "note": "自成之路随供应商之连接增减：其员不可增删，然可易其先后、定其权重、停其一，亦可易择法或隐此路。",
-      "providers_one": "{{count}} 供应商",
-      "providers_other": "{{count}} 供应商",
-      "addWhole": "增供应商路径",
-      "addWholeHint": "其诸模型皆入此路：择模型时此路如一供应商，择模型如常，由路定用何员。",
-      "addModelHint": "独添某供应商之某模型：择此路时依择法于诸源择其一。"
+      "addWhole": "增供应商",
+      "addWholeHint": "合数供应商、账号或电脑为一：择模型如常，由路定此番用谁。",
+      "addModelHint": "聚数指定之模型为一，由路择其一而用。",
+      "shownModels": "所示模型",
+      "shownModelsNote": "此处开关，唯定模型择器列之与否。默从诸员：有一员示之，此即示之。于此所改，唯行于此路，诸员之设不易；不示之模型，已用之任务运行如常。",
+      "showModel": "于此路示 {{name}}",
+      "memberHidden": "供应商中未示",
+      "stoppedModels": "已停之模型",
+      "stoppedModelsNote": "此诸模型已于诸员之供应商页停之，此路不得用。欲复之，往其供应商页启之。",
+      "stoppedTag": "已停",
+      "sameModelsNamed": "唯用其 {{models}}",
+      "sameModelsCount_one": "唯用其同名模型 {{count}}",
+      "sameModelsCount_other": "唯用其同名模型 {{count}}"
     },
     "kinds": {
-      "byModel": "依模型",
-      "byProvider": "依供应商"
+      "byModel": "自定之路",
+      "byProvider": "合并之供应商"
     },
     "buddies": {
       "title": "伙伴之模型",

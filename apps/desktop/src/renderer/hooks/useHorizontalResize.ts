@@ -13,6 +13,11 @@
  * 调用方：拿到 { width, isDragging, handleDragStart, resetWidth } 自行渲染 handle，
  * 同时把 isDragging 透传给上层容器加 'select-none cursor-col-resize' 防止拖拽时
  * 误选中文字 / 鼠标 cursor 跳变。
+ *
+ * 拖拽期间给 body 挂 `resizing-pane`(globals.css 据此让 RSB 内置 webview wrapper
+ * pointer-events: none)。Electron `<webview>` 是独立 webContents,指针移进去后
+ * guest 接管 mousemove,document 上的 pointermove 收不到,分隔条就卡住——
+ * 例如文件浏览器打开 HTML 预览时,把树往左拉一经过预览区就拉不动。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -51,6 +56,9 @@ export interface HorizontalResizeOptions {
 
 /** 磁吸停靠的吸附半径(px)——进入 ±此值就吸到停靠点;拖出此带即脱离自由拖。 */
 const SNAP_TOLERANCE = 16;
+
+/** 拖拽期间让内置 webview 指针穿透的 body class,样式见 globals.css。 */
+const RESIZING_PANE_CLASS = 'resizing-pane';
 
 export interface HorizontalResizeResult {
   width: number;
@@ -107,13 +115,19 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
   snapPointsRef.current = opts.snapPoints;
   // 本次拖拽内的 rail 实时状态（move 里翻转，up 时定稿）
   const railActiveRef = useRef(false);
+  // 尺寸上下限、方向、storageKey 同样进 ref：文件树的 maxWidth 随容器宽度变化，拖拽中
+  // 折叠左栏等操作会改它。listener 若因此重建，已挂在 document 上的旧 listener 被
+  // 清理却不会重挂，松手收不到、resizing-pane 留在 body 上，所有内置网页都点不动。
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
 
   const handlePointerMove = useCallback(
     (e: PointerEvent) => {
       if (!isDraggingRef.current) return;
       // invert(右侧栏)先把 delta 取反,再走 rail 阈值判断与下限钳制。
       const rawDelta = e.clientX - startXRef.current;
-      const delta = opts.invert ? -rawDelta : rawDelta;
+      const { invert, minWidth, maxWidth } = optsRef.current;
+      const delta = invert ? -rawDelta : rawDelta;
       const raw = startWidthRef.current + delta;
       const rail = railRef.current;
       if (rail) {
@@ -128,8 +142,8 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
       }
       // 拖拽中宽度连续跟手（rail 启用时下限放宽到 railWidth，对照 redesign 稿：
       // min 钳制只在松手时做），rail 开关只切换渲染内容不打断宽度
-      const lower = rail ? rail.railWidth : opts.minWidth;
-      let newWidth = Math.min(opts.maxWidth, Math.max(lower, raw));
+      const lower = rail ? rail.railWidth : minWidth;
+      let newWidth = Math.min(maxWidth, Math.max(lower, raw));
       // 磁吸停靠:非 rail 态下,宽度进入某停靠点 ±SNAP_TOLERANCE 就吸到该点(自动停留),
       // 拖出该带即脱离继续自由拖。
       if (!railActiveRef.current) {
@@ -146,30 +160,31 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
       setWidth(newWidth);
       currentWidthRef.current = newWidth;
     },
-    [opts.maxWidth, opts.minWidth, opts.invert],
+    [],
   );
 
   const handlePointerUp = useCallback(() => {
     if (!isDraggingRef.current) return;
     isDraggingRef.current = false;
     setIsDragging(false);
+    document.body.classList.remove(RESIZING_PANE_CLASS);
 
     if (railActiveRef.current) {
       // rail 定稿：不把 rail 宽度写进持久化——退出 rail 时要还原到上次的展开宽度
-      const restored = readPersistedWidth(opts);
+      const restored = readPersistedWidth(optsRef.current);
       setWidth(restored);
       currentWidthRef.current = restored;
     } else {
-      const snapped = Math.max(opts.minWidth, currentWidthRef.current);
+      const snapped = Math.max(optsRef.current.minWidth, currentWidthRef.current);
       setWidth(snapped);
       currentWidthRef.current = snapped;
-      persistWidth(opts.storageKey, snapped);
+      persistWidth(optsRef.current.storageKey, snapped);
     }
 
     document.removeEventListener('pointermove', handlePointerMove);
     document.removeEventListener('pointerup', handlePointerUp);
-    // deps 刻意只列原始值——拖拽中 re-render 不得重建已挂到 document 的 listener
-  }, [handlePointerMove, opts.storageKey, opts.minWidth, opts.maxWidth, opts.defaultWidth]);
+    // 两个 listener 都是稳定引用（参数走 ref），拖拽中 re-render 不会让 document 上的监听失效
+  }, [handlePointerMove]);
 
   const handleDragStart = useCallback(
     (e: React.PointerEvent) => {
@@ -193,6 +208,7 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
         currentWidthRef.current = rail.railWidth;
       }
       setIsDragging(true);
+      document.body.classList.add(RESIZING_PANE_CLASS);
 
       document.addEventListener('pointermove', handlePointerMove);
       document.addEventListener('pointerup', handlePointerUp);
@@ -235,11 +251,15 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
     }
   }, [opts.maxWidth]);
 
-  // Cleanup on unmount
+  // 卸载时收掉 listener；拖拽中卸载(切任务、关面板)也不能把 webview 留在指针穿透状态。
   useEffect(() => {
     return () => {
       document.removeEventListener('pointermove', handlePointerMove);
       document.removeEventListener('pointerup', handlePointerUp);
+      if (isDraggingRef.current) {
+        isDraggingRef.current = false;
+        document.body.classList.remove(RESIZING_PANE_CLASS);
+      }
     };
   }, [handlePointerMove, handlePointerUp]);
 

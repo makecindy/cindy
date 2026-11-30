@@ -91,3 +91,9 @@ export async function requestHostTelegram(profile, action, input) {
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
   return controlRequest(profile, endpoint, '/control/telegram', { action, ...input }, 45_000);
 }
+
+export async function requestHostFeishu(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
+}

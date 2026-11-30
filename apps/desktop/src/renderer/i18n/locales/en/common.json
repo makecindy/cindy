@@ -1354,6 +1354,7 @@
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -2485,7 +2486,8 @@
         "loading": "Reading system settings…",
         "loadFailed": "Could not read startup settings. Reopen this settings page to retry.",
         "saveFailed": "Could not save startup settings. Retry or check your system startup items.",
-        "notApplied": "The system did not apply this setting. Check your system startup items and retry."
+        "notApplied": "The system did not apply this setting. Check your system startup items and retry.",
+        "installation": "Start at Login is available when Cindy is installed from the .deb package or into your user directory."
       },
       "title": "App Behavior",
       "closeBehavior": {
@@ -9342,6 +9344,7 @@
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
         "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
+        "reinstallStartupCleanupPending": "The previous uninstall didn’t finish. Cindy will resume cleanup the next time it starts. You can reinstall the plugin after cleanup is complete.",
         "alreadyInstalled": "This plugin is already installed",
         "commandConflict": "Its command conflicts with an installed plugin. Uninstall the other one or rename the command.",
         "idReserved": "{{reservedGhostIdPrefixes}} are reserved for official plugins and can’t be installed by dragging in a package, choosing a file, or using a custom plugin marketplace. Install the corresponding official plugin from the Cindy plugin market.",
@@ -10212,6 +10215,7 @@
       },
       "reason": {
         "in-use": "Still in use",
+        "pi-subagent-reference": "Kept because a Pi Subagent record still references this worktree",
         "changed": "Contents changed",
         "kept": "Kept by request",
         "integrity": "Backup verification failed",
@@ -10832,6 +10836,9 @@
       },
       "partial": "Some computers couldn't be read just now, so totals may be low. Check each device's status in the device list."
     },
+    "referenceValue": "Reference value",
+    "partialEstimate": "Some usage has no estimate",
+    "estimateUnavailable": "No estimate",
     "cacheHitTooltip": "Cache read / (input + cache read + cache write) — the same formula as the message card.",
     "summary": {
       "title": "Overview"
@@ -13322,12 +13329,12 @@
       "resumeToMove": "Resume {{name}} before moving it to another computer",
       "transferBusy": "{{name}} is still working on a reply. Move it after the reply finishes",
       "targetUnavailable": "“{{device}}” isn’t available. It must be online with remote control turned on",
-      "targetOutdated": "“{{device}}” runs an older Cindy that can’t run {{name}} yet. Update Cindy there first",
-      "skillTargetOutdated": "A Skill in {{name}} has a body larger than 64 KB, which the older Cindy on “{{device}}” cannot receive. Update Cindy on that computer before moving your buddy. Your buddy remains on the original computer",
-      "skillTargetOutdated_skill": "The older Cindy on “{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Update Cindy on the target computer and try again.",
-      "targetOutdatedItem": "Move to “{{device}}” · older Cindy",
-      "targetOutdatedMeta": "Older Cindy",
-      "olderTargetNote": "“{{device}}” runs an older Cindy, so {{name}} works the older way there: the chat history still syncs, but project rules and automations don’t apply there.",
+      "projectMoveRefused": "“{{device}}” can’t receive {{name}} yet. Choose another device.",
+      "skillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Choose another device.",
+      "skillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Choose another device.",
+      "projectUnavailableItem": "Move to “{{device}}” · limited project support",
+      "projectUnavailableMeta": "Limited project support",
+      "projectUnavailableNote": "Chat history still syncs. Project rules and automations don’t apply on “{{device}}”.",
       "shadowTitle": "This buddy now runs on “{{device}}”",
       "shadowHint": "The conversation here is read only.",
       "openOnHome": "Open on “{{device}}”",
@@ -15317,7 +15324,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Running on {{device}}",
         "providerGroupRunningHere": "Running on this computer",
-        "providerGroupUnassigned": "The Computer Group picks a computer when the task starts; usage then shows for that computer"
+        "providerGroupUnassigned": "The Computer Group picks a computer when the task starts; usage then shows for that computer",
+        "routeTaskEffort": "Reasoning effort for this task only (route “{{name}}” stays as is)"
       },
       "speed": {
         "label": "Speed",
@@ -15894,6 +15902,9 @@
       "carryConfirm": "Switch with changes",
       "stashConfirm": "Save and switch",
       "startWorktree": "Start with worktree",
+      "remoteAutoWorktreeSub": "Starts a new worktree from the latest merged code",
+      "autoWorktreeEnabled": "Worktree enabled — starting from {{branch}}",
+      "autoWorktreeSaveFailed": "Could not save worktree settings",
       "showFiles": "View",
       "hideFiles": "Hide",
       "running": "Running",
@@ -18122,6 +18133,7 @@
       "pinFailed": "Operation failed",
       "muteNotificationsFailed": "Failed to update notification settings",
       "deleteFailed": "Delete failed. Try again.",
+      "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the task list later to check.",
       "archiveFailed": "Archive failed. Try again.",
       "unarchiveFailed": "Restore failed. Try again.",
       "archiveBlocked": {
@@ -21159,7 +21171,9 @@
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
+      "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
+      "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing task yet.",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
       "hostProfileInUseByDesktopAtStart": "This data is in use by the Cindy desktop app running on its own, so the Cindy background service did not start. Quit that app, restart the Cindy background service, then reopen this Cindy window.",
       "hostProfileInUseByDesktopRetry": "This data is in use by the Cindy desktop app running on its own, so this can’t be changed right now. Quit that app, then try again.",
@@ -23319,7 +23333,40 @@
     "playVideo": "Play video",
     "openVideoSource": "Open original video",
     "calculationUnavailable": "Unable to calculate this value.",
-    "incomplete": "Some content could not be displayed."
+    "incomplete": "Some content could not be displayed.",
+    "run": "Run",
+    "callDone": "Submitted",
+    "callUnavailable": "This button's action is unavailable. Ask the assistant to check it.",
+    "callFailed": "Didn't go through. Your entries are kept; try again.",
+    "callNeedsDesktopUpdate": "Update Cindy on the computer running this task to use this button.",
+    "resultTooLarge": "Done, but the result is too large to show here.",
+    "addRow": "Add row",
+    "removeRow": "Remove row",
+    "step": {
+      "done": "done",
+      "current": "in progress",
+      "pending": "not started",
+      "failed": "failed"
+    },
+    "expand": "Open full view",
+    "close": "Close",
+    "showMore": "Show all",
+    "showLess": "Show less",
+    "annotate": {
+      "select": "Select",
+      "pan": "Move view",
+      "point": "Point",
+      "box": "Box",
+      "brush": "Brush",
+      "arrow": "Arrow",
+      "undo": "Undo",
+      "redo": "Redo",
+      "remove": "Delete mark",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit to view",
+      "imageUnavailable": "This image isn't available."
+    }
   },
   "setupMigration": {
     "title": "Migration Assistant",
@@ -24052,7 +24099,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A source can be a whole provider (pick a model as usual and the route decides which one runs it) or one specific model. Providers of the same brand are combined automatically.",
+    "routesDescription": "Combine several sources into one choice. A custom route puts several specific models together and picks one to use. A combined provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
@@ -24149,14 +24196,15 @@
       "name": "Name",
       "nameHint": "Shown in the model picker.",
       "routeType": "Route type",
-      "routeTypeModel": "Model route",
-      "routeTypeProvider": "Provider route",
+      "routeTypeModel": "Custom route",
+      "routeTypeProvider": "Combined provider",
       "switchTypeConfirmTitle": "Switch route type?",
       "switchTypeConfirmDescription": "Sources already added will be removed. The name, pick rule, and exceptions stay.",
       "switchTypeConfirmTargetWarning": "Time exceptions in other routes that point to this route will also be removed.",
       "switchTypeConfirmAction": "Switch type",
       "pick": "Which one to use",
       "moreStrategies": "More options",
+      "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortUnset": "Not set",
       "effortHint": "If the chosen model does not support this level, it runs at its own default.",
@@ -24167,13 +24215,11 @@
       "sourcesEmpty": "Different models can sit together · The task shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",
       "sourcesFull": "A route can hold up to {{count}} sources.",
-      "addSource": "Add model route",
+      "addSource": "Add a model",
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
       "notConnected": "Not connected",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
       "try": {
@@ -24216,14 +24262,28 @@
         "sameHour": "Start and end cannot be the same time.",
         "full": "Up to {{count}} exceptions.",
         "needOtherRoute": "Create another route to switch to it by time of day."
-      }
+      },
+      "sourceEffortFollow": "Follow route",
+      "sourceEffort": "Reasoning effort for this source"
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",
-      "mapDescription": "Left to right: the route a new task takes and the source it lands on. Click a route to change it.",
+      "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
+      "columnComputers": "Computers",
+      "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
       "openRoute": "Open route “{{name}}”",
+      "openProvider": "Open {{name}} in Model providers",
+      "balance": {
+        "average": "{{percent}}% left on average",
+        "left": "Quota left",
+        "payg": "Pay as you go",
+        "paygNote": "Pay as you go, no subscription quota",
+        "unreadable": "Quota cannot be read",
+        "off": "Not in use",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
@@ -24239,11 +24299,10 @@
       "accounts_other": "{{count}} accounts",
       "computers_one": "{{count}} computer",
       "computers_other": "{{count}} computers",
-      "pickFor": "Strategy for {{name}}",
       "hiddenTag": "Hidden",
       "show": "Show in the model picker",
-      "assignedBy": "New tasks are assigned by “{{strategy}}”",
-      "adjust": "Adjust in Smart routing"
+      "routedAccounts": "Each of these accounts is its own source in the Smart routing route “{{route}}”: which one is used and in what order is set there.",
+      "viewInRouting": "View in Smart routing"
     },
     "sources": {
       "models_one": "{{count}} model",
@@ -24252,15 +24311,23 @@
       "chooseProvider": "Choose a provider",
       "removeAria": "Remove {{name}} from this route",
       "note": "Automatic routes follow your connected providers. Members cannot be added or removed, but you can reorder them, set weights, turn one off, change the strategy or hide the route.",
-      "providers_one": "{{count}} provider",
-      "providers_other": "{{count}} providers",
-      "addWhole": "Add provider route",
-      "addWholeHint": "All of its models join this route. In the model picker the route works like one provider: pick a model as usual and the route decides which member runs it.",
-      "addModelHint": "Add one model from one provider. Choosing this route picks one of these sources by its strategy."
+      "addWhole": "Add a provider",
+      "addWholeHint": "Combine several providers, accounts or computers into one. Pick a model as usual and the route decides which one runs it.",
+      "addModelHint": "Put several specific models together; the route picks one of them to use.",
+      "shownModels": "Models shown",
+      "shownModelsNote": "These switches only decide whether a model is listed in the model picker. By default each follows the members: if any member shows the model, it is shown here. Changes made here apply to this route only and leave the members' own settings as they are; tasks already using a model that is not shown keep running.",
+      "showModel": "Show {{name}} under this route",
+      "memberHidden": "Not shown in its provider",
+      "stoppedModels": "Disabled models",
+      "stoppedModelsNote": "These models are disabled in the members' provider pages, so this route cannot use them. To bring one back, enable it in that provider's page.",
+      "stoppedTag": "Disabled",
+      "sameModelsNamed": "Only its {{models}}",
+      "sameModelsCount_one": "Only {{count}} matching model",
+      "sameModelsCount_other": "Only {{count}} matching models"
     },
     "kinds": {
-      "byModel": "By model",
-      "byProvider": "By provider"
+      "byModel": "Custom routes",
+      "byProvider": "Combined providers"
     },
     "buddies": {
       "title": "Buddy models",

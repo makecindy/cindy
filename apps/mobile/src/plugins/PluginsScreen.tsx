@@ -119,11 +119,11 @@ function PluginDirectory() {
     [devices.devices],
   );
   const list = useRemoteResourceList("plugins", targets);
+  const [deviceId, setDeviceId] = useState("");
   const listFailed = Boolean(
-    devices.error || (targets.length > 0 && list.error),
+    devices.error || (targets.length > 0 && (deviceId ? list.errorForDevice(deviceId) : list.error)),
   );
   const directoryLoading = Boolean(devices.loading || list.loading);
-  const [deviceId, setDeviceId] = useState("");
   const [query, setQuery] = useState("");
   const [settingsNotice, setSettingsNotice] = useState("");
   const transientScope = useRef("");
@@ -920,8 +920,19 @@ function PluginDirectory() {
     const key = JSON.stringify([selected.row.key, auth.accountGeneration, connectionEpoch, state.operationId]);
     if (failedOperationNotice.current === key) return;
     failedOperationNotice.current = key;
-    Alert.alert(t("plugins.notice.title.managementFailed"));
-  }, [management.state?.outcome, management.state?.operationId, selected?.row.key, focused, auth.accountGeneration, connectionEpoch]);
+    const title = t("plugins.notice.title.managementFailed");
+    switch (state.errorCode) {
+      case "GHOST_REINSTALL_CLEANUP_PENDING":
+        Alert.alert(title, t("plugins.reinstallCleanupPending"));
+        break;
+      case "GHOST_REINSTALL_STARTUP_CLEANUP_PENDING":
+        Alert.alert(title, t("plugins.reinstallStartupCleanupPending"));
+        break;
+      default:
+        Alert.alert(title);
+    }
+  }, [management.state?.outcome, management.state?.operationId, management.state?.errorCode,
+    selected?.row.key, focused, auth.accountGeneration, connectionEpoch, t]);
   const newTask = () => {
     if (!selected || !model || busy || !online || !detail || !enabled) return;
     if (!model.canUseTasks) return;

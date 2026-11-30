@@ -10,8 +10,12 @@ import {
 import {
   isPluginEngineSelectable,
   isSamePluginEngineChoice,
+  pluginEngineModelRows,
+  resolvePluginEngineEffort,
   visiblePluginEngineChoices,
 } from '@/lib/pluginEngineSelection';
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   isPluginEngineFavoriteActive,
   matchesPluginEngineFavoriteQuery,
@@ -88,6 +92,7 @@ import { UnifiedModelRow } from './UnifiedModelRow';
 import {
   UnifiedQuickConfigFooter,
   type UnifiedQuickConfigLeading,
+  type UnifiedQuickConfigLevelTarget,
   type UnifiedQuickConfigTarget,
 } from './UnifiedQuickConfigFooter';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
@@ -483,6 +488,8 @@ export interface UnifiedModelPanelProps {
     leading: UnifiedQuickConfigLeading | null;
     controls: boolean;
     onClose: () => void;
+    /** 正在用的不是一行模型(草稿选中智能路由)时，调用方给的只调档位的那一种；插件引擎的档位优先。 */
+    level?: UnifiedQuickConfigLevelTarget | null;
   };
 }
 
@@ -2044,16 +2051,18 @@ function UnifiedModelPanelContent({
     );
   };
   // ── 快速配置底栏调的那一行 = 正在用的模型本体 ─────────────────────────────────
-  // 只在 live 行上给:浏览另一台电脑的目录、选中的是插件模型 / 模型组、或这一行此刻不是
-  // 会话真正在跑的那个引擎时都不给 —— 底栏写的是实时状态,不能落到一行「看起来像」的模型上。
+  // 只在 live 行上给:选中的是插件模型 / 模型组、或这一行此刻不是会话真正在跑的那个引擎时都不给
+  // —— 底栏写的是实时状态,不能落到一行「看起来像」的模型上。正在用的模型在分享来的供应商或另一台
+  // 电脑上时,面板打开就停在那份目录(remoteRail),那一行照样是 live 行:是不是「正在用的那份目录」
+  // 由调用方的 quickConfig.controls 判定(ModelSelector 的 browsingLiveCatalog),这里只等目录到齐。
   const quickEntry = useMemo(
     () =>
-      quickConfig?.controls && configurationEnabled === true && remoteRail === null && selected.modelId
+      quickConfig?.controls && configurationEnabled === true && !remoteListPending && selected.modelId
         ? resolvableEntries.find((entry) =>
             entryMatchesModelId(entry, selected.modelId) &&
             (selected.providerId === null || selected.providerId === entry.providerId)) ?? null
         : null,
-    [quickConfig?.controls, configurationEnabled, remoteRail, resolvableEntries, selected.modelId, selected.providerId],
+    [quickConfig?.controls, configurationEnabled, remoteListPending, resolvableEntries, selected.modelId, selected.providerId],
   );
   const quickTarget = (() => {
     if (!quickEntry) return null;
@@ -2071,6 +2080,65 @@ function UnifiedModelPanelContent({
     };
     return { anchor, target };
   })();
+
+  // ── 插件引擎:底栏只调档位 ─────────────────────────────────────────────────
+  // 正在用(或草稿选中)的是插件引擎的模型时,没有目录行可调,底栏按该引擎给这个模型的档位表画滑杆;
+  // 写入走引擎块里档位菜单同一个出口(onSelectEffort,缺省 onSelect),同一引擎在跑时按任务口径取值。
+  const [pluginLevelPending, setPluginLevelPending] = useState<{
+    key: string;
+    stored: string | null;
+    effort: string;
+  } | null>(null);
+  const pluginLevel = (() => {
+    const picker = pluginEngines;
+    // 选中(含待切换)的引擎优先;没有待切换项时用当前运行的引擎。
+    const selection = picker?.active ?? picker?.running ?? null;
+    if (!quickConfig || configurationEnabled !== true || !picker || !selection) return null;
+    const engine = picker.engines.find((choice) => isSamePluginEngineChoice(choice, selection));
+    if (!engine) return null;
+    const running = isSamePluginEngineChoice(picker.running, engine) ? picker.running : null;
+    const purpose = running ? 'session' as const : 'new-task' as const;
+    const row = pluginEngineModelRows(engine, selection.modelId, purpose).find((item) => item.id === selection.modelId);
+    if (!row || row.efforts.length < 2) return null;
+    const key = `${engine.deviceId ?? ''}\n${engine.providerId}\n${selection.modelId}\n${purpose}`;
+    const stored = resolvePluginEngineEffort(engine, selection.modelId, running ? running.effort : selection.effort, purpose);
+    const effort = pluginLevelPending?.key === key && pluginLevelPending.stored === stored
+      ? pluginLevelPending.effort
+      : stored;
+    const target: UnifiedQuickConfigLevelTarget = {
+      mark: <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} />,
+      title: `${t('newChat.agentSelect.label')} · ${pluginEngineChoiceLabel(engine)}`,
+      efforts: row.efforts,
+      effort,
+      recommended: row.defaultEffort ?? null,
+      labelOf: (value) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
+      disabled: interactionDisabled || actionPending,
+      onChange: (next) => {
+        if (next === effort || !isPluginEngineEffort(next)) return;
+        const pending = { key, stored, effort: next };
+        setPluginLevelPending(pending);
+        const clearPending = () => setPluginLevelPending((current) => current === pending ? null : current);
+        const handler = picker.onSelectEffort ?? picker.onSelect;
+        void Promise.resolve()
+          .then(() => handler({
+            providerId: engine.providerId,
+            modelId: selection.modelId,
+            effort: next,
+            ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+          }))
+          .then((applied) => {
+            if (applied === false) clearPending();
+          }, clearPending);
+      },
+    };
+    return { key, stored, target };
+  })();
+  // 只看底栏当前目标的档位；运行中的其他引擎变化不影响待切换目标。
+  const pluginLevelKey = pluginLevel?.key;
+  const pluginLevelStored = pluginLevel?.stored;
+  useEffect(() => setPluginLevelPending((current) =>
+    current?.key === pluginLevelKey && current?.stored === pluginLevelStored ? current : null,
+  ), [pluginLevelKey, pluginLevelStored]);
 
   // 双击只等待同一手势的首次点击。Enter 始终重新应用该行显示的配置。
   const quickPickRef = useRef<{
@@ -2718,6 +2786,7 @@ function UnifiedModelPanelContent({
     <UnifiedQuickConfigFooter
       leading={quickConfig.leading}
       target={quickTarget?.target ?? null}
+      levelTarget={pluginLevel?.target ?? quickConfig.level ?? null}
       effortLabelOf={effortLabelOf}
       overlayClassName={overlayClassName}
       onEngineChange={(engine) => {
