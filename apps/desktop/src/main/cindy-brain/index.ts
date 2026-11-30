@@ -2397,6 +2397,20 @@ export function getGhostManager(): GhostManager {
           releaseMutation();
         }
       },
+      onCommittedSourceArchive: async (archivePart) => {
+        assertGhostRelocationDbReady();
+        const owner = captureGhostMutationOwner();
+        const releaseMutation = beginGhostMutation(owner);
+        try {
+          if (!isSameGhostMutationOwner(owner)) throw new Error('Ghost archive cleanup owner changed');
+          if (!archivedPluginPageActivityCleaner) {
+            throw new Error('Plugin task storage is not ready for archived page cleanup');
+          }
+          await archivedPluginPageActivityCleaner(archivePart);
+        } finally {
+          releaseMutation();
+        }
+      },
       onUninstallSourceState: async (fromPart, context) => {
         const owner = captureGhostMutationOwner();
         const releaseMutation = beginGhostMutation(owner);
@@ -2789,6 +2803,17 @@ let pluginTaskUninstaller: ((pluginId: string, remove: () => Promise<void>, sour
 export function setPluginTaskUninstaller(handler: typeof pluginTaskUninstaller): void { pluginTaskUninstaller = handler; }
 let pluginPageActivityCleaner: ((pluginId: string, sourceKey: string) => Promise<void>) | null = null;
 export function setPluginPageActivityCleaner(handler: typeof pluginPageActivityCleaner): void { pluginPageActivityCleaner = handler; }
+let archivedPluginPageActivityCleaner: ((archivePluginId: string) => Promise<void>) | null = null;
+export function setArchivedPluginPageActivityCleaner(handler: typeof archivedPluginPageActivityCleaner): void {
+  archivedPluginPageActivityCleaner = handler;
+  if (handler && pluginTaskRelocator) {
+    void managerSingleton?.retryInterruptedMutationsAfterDbReady().catch((error) => {
+      log.warn('ghost mutation recovery after archived page cleaner readiness failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+}
 let pluginTaskRelocator: ((from: string, to: string) => Promise<void>) | null = null;
 export function setPluginTaskRelocator(handler: typeof pluginTaskRelocator): void {
   pluginTaskRelocator = handler;
@@ -9186,6 +9211,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     }
     runtime.resetFuse(installedGhostStoragePart(result.ghost));
     let resumedAfterCommit = false;
+    let clearedStaleActivity = false;
     try {
       await expected.afterCommitInLock?.(result.ghost, commitEvidence);
       if (result.ghost.namespaceState === 'unconfirmed') {
@@ -9194,6 +9220,7 @@ async function installOrUpdateMarketGhostPackageLocked(
           expected.sourceChanged && expected.pendingMarketRecord?.source === 'market' ? expected.pluginId : undefined) };
       }
       try {
+        clearedStaleActivity = true;
         await clearStalePluginPageActivityOnKeyChange(
           {
             pluginId: previousStoragePart,
@@ -9214,6 +9241,23 @@ async function installOrUpdateMarketGhostPackageLocked(
       return result.ghost;
     } catch (error) {
       if (!resumedAfterCommit && result.ghost.namespaceState !== 'unconfirmed' && isSameGhostMutationOwner(mutationOwner)) {
+        if (!clearedStaleActivity) {
+          try {
+            await clearStalePluginPageActivityOnKeyChange(
+              {
+                pluginId: previousStoragePart,
+                sourceKey: previousPageSourceKey,
+                ...(archiveUpdateOption.sourceStateArchiveId
+                  ? { archivedPluginId: archiveUpdateOption.sourceStateArchiveId }
+                  : {}),
+              },
+              { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
+              pluginPageActivityCleaner,
+            );
+          } catch {
+            log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? previousStoragePart });
+          }
+        }
         spawnIfResident(result.ghost);
       }
       throw error;

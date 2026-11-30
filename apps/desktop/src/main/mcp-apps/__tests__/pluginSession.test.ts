@@ -18,8 +18,16 @@ import {
 } from '../../cindy-brain/pluginSessionInstallationKey';
 import { readInstalledGhostManifestSnapshot } from '../../installedGhostManifest';
 import { createPluginTaskService } from '../../maker-ipc/pluginTaskService';
-import { clearPluginPageActivity, createPluginTaskStore, openPluginPageSession, updatePluginPageSession } from '../../maker-ipc/pluginTaskStore';
+import {
+  clearArchivedPluginPageActivity,
+  clearPluginPageActivity,
+  createPluginTaskStore,
+  openPluginPageSession,
+  updatePluginPageSession,
+} from '../../maker-ipc/pluginTaskStore';
 import { PLUGIN_SESSION_SOURCE_SQL } from '../../localDb/sessionQueries';
+import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture';
+import { obtainGhostInstallConsent } from '../../cindy-brain/ghostInstallConsent';
 import { eq } from 'drizzle-orm';
 import { PluginMarketLedger, type PluginMarketInstallationRecord } from '../../plugin-market/ledger';
 import { createMarketSourceIdOf } from '../../plugin-market/sources/sourceId';
@@ -210,6 +218,9 @@ async function setupCustomGitPageHarness() {
     clearPageActivity: async (pluginId, sourceKey) => {
       await clearPluginPageActivity(db, pluginId, sourceKey);
     },
+    clearArchivedPageActivity: async (archivePluginId) => {
+      await clearArchivedPluginPageActivity(db, archivePluginId);
+    },
   });
 
   const pluginId = 'custom:team:alpha';
@@ -285,7 +296,7 @@ async function setupCustomGitPageHarness() {
   const openPage = (sessionId: string) =>
     bindPluginSessionPage(sessionId, { currentOwner: () => ownerSnapshot, revision: () => 'rev' });
 
-  return { root, db, ledger, manager, service, pluginId, configSourceKey, installFromRepo, openPage };
+  return { root, db, ledger, manager, taskStore, service, pluginId, configSourceKey, installFromRepo, openPage };
 }
 
 it('keeps custom Git task pages working across same-source updates, but blocks takeover after uninstall and reinstall from another actual repository', async () => {
@@ -747,6 +758,220 @@ it('clears archived plugin page activity on confirmed source change and local re
     expect(clearedLocal).toBe(true);
     expect(await projectPage(bPage.taskId)).toMatchObject({ instanceId: localArchiveId, phase: 'idle' });
     await expect(h.openPage(bPage.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+  } finally {
+    clearCurrentDbClient();
+    await h.db.dispose();
+  }
+});
+
+/*
+ * 测试价值（PR #12731 复审 6114402626：走真实市场更新入口，包提交后账本写失败或进程中断时，归档旧页清理仍可重试并在重启后幂等收敛）
+ * - 生产入口与可观察结果：installOrUpdateMarketGhostPackageLocked（生产函数）+ GhostManager.update /
+ *   retryInterruptedMutationsAfterDbReady + onArchiveSourceState + onCommittedSourceArchive +
+ *   clearArchivedPluginPageActivity + PLUGIN_SESSION_SOURCE_SQL。
+ * - Bug／规则依据：PR #12731 复审（包提交与回执归档完成后、afterCommitInLock 写账本报错或该窗口进程退出会跳过清理，
+ *   旧事务记录已在包提交时清除，重启后也无法补清，导致归档旧页在任务列表残留 running/needs-interaction）。
+ * - 现有覆盖缺口：上方用例未走生产 installOrUpdateMarketGhostPackageLocked 入口，也未覆盖包落位后账本写失败与重启恢复。
+ * - 最小失败输入：经 installOrUpdateMarketGhostPackageLocked 换源更新，注入 afterCommitInLock 抛错及清理中断后重启。
+ * - tier：unit（内存 SQLite inline worker + 临时目录真实 GhostManager 持久化收据与事务日志，无外网或子进程）。
+ */
+it('converges archived page activity to idle across post-commit ledger write failure and restart via the production market entry while keeping pre-commit rollback intact', async () => {
+  const h = await setupCustomGitPageHarness();
+  try {
+    const projectPage = async (sessionId: string) => {
+      const [row] = await h.db.drizzle
+        .select({ pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, sessionId));
+      return row?.pluginSessionJson ? JSON.parse(row.pluginSessionJson) as { instanceId: string; phase: string } : null;
+    };
+
+    // Use a real GhostManager with controllable onCommittedSourceArchive to test:
+    // (a) pre-commit rollback never triggers archive cleanup,
+    // (b) post-commit cleanup interruption + ledger write failure retains the durable journal,
+    // (c) restart recovery retries onCommittedSourceArchive idempotently only for committed archives.
+    let failArchiveCleanup = false;
+    let committedArchiveCalls = 0;
+    const makeManager = () => new GhostManager({
+      getRootDir: () => path.join(h.root, 'ghosts'),
+      getStateDir: () => path.join(h.root, 'approval'),
+      onUninstallSourceState: async () => {},
+      onArchiveSourceState: (from, to) => h.taskStore.relocatePlugin(from, to),
+      onCommittedSourceArchive: async (archivePart) => {
+        committedArchiveCalls += 1;
+        if (failArchiveCleanup) throw new Error('db unavailable during post-commit archive cleanup');
+        await h.service.clearArchivedPageActivity(archivePart);
+      },
+      sourcesForInstance: (record, receipt) => ({
+        installationSource: projectPluginInstallationSource(
+          record,
+          receipt,
+          h.ledger.lookupInstallationForAuthorization({ ghostId: record.ghostId, namespace: record.namespace }),
+        ),
+      }),
+    });
+    const manager = makeManager();
+    registry.manager = manager;
+
+    // 1. Install repo A and create active pages.
+    const pkgA = await writeTestCindyPackage(path.join(h.root, 'alpha-a-1.0.0.cindy'), {
+      schemaVersion: 2,
+      id: 'alpha',
+      name: 'Alpha',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      slots: ['tool'],
+      tools: [{ name: 'do_thing', description: 'do' }],
+    });
+    const installA = await manager.install(pkgA, { namespace: null, registrySource: 'market', pluginId: h.pluginId });
+    if ('rejection' in installA) throw new Error(installA.rejection.reason);
+    const snapA = readInstalledGhostManifestSnapshot(installA.ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+    if (!snapA.ok) throw new Error('unreadable manifest A');
+    h.ledger.upsertInstallation({
+      pluginId: h.pluginId,
+      ghostId: 'alpha',
+      releaseId: 'custom:team:alpha:1.0.0',
+      version: '1.0.0',
+      sha256: 'custom-unverified',
+      scope: 'public',
+      organizationId: null,
+      namespace: null,
+      source: 'git-market',
+      installed: true,
+      updatedAt: '2026-11-30T12:00:00.000Z',
+      sourceKey: h.configSourceKey,
+      rawManifestSha256: snapA.snapshot.rawManifestSha256,
+    });
+    const ghostA = manager.findInstalledInstance(installedGhostStoragePart(installA.ghost))!;
+    const instanceId = installedGhostStoragePart(ghostA);
+    const runningPage = await h.service.createPage(instanceId, { requestKey: 'mkt-1', viewId: 'page', title: 'Market A Running' });
+    await h.service.updatePage(instanceId, { taskId: runningPage.taskId, phase: 'running' });
+    const waitingPage = await h.service.createPage(instanceId, { requestKey: 'mkt-2', viewId: 'page', title: 'Market A Waiting' });
+    await h.service.updatePage(instanceId, { taskId: waitingPage.taskId, phase: 'needs-interaction' });
+
+    const pkgB = await writeTestCindyPackage(path.join(h.root, 'alpha-b-2.0.0.cindy'), {
+      schemaVersion: 2,
+      id: 'alpha',
+      name: 'Alpha',
+      version: '2.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      slots: ['tool'],
+      tools: [{ name: 'do_thing', description: 'do' }],
+    });
+    const inspectedB = await manager.inspect(pkgB);
+    if ('rejection' in inspectedB) throw new Error(inspectedB.rejection.reason);
+
+    let nextArchiveId = '_ns__cindy-archive-00000000-0000-4000-8000-000000000098__alpha';
+    let postCommitCleanerAvailable = true;
+    const buildMarketEntry = createGhostProductionCallbacks<{
+      installOrUpdateMarketGhostPackageLocked: (
+        cindyFilePath: string,
+        expected: Record<string, unknown>,
+      ) => Promise<InstalledGhost>;
+    }>({ functions: ['installOrUpdateMarketGhostPackageLocked'] });
+
+    const { installOrUpdateMarketGhostPackageLocked } = buildMarketEntry({
+      getGhostManager: () => manager,
+      blockedInstanceRegistryMarketError: () => null,
+      throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+      throwInstallError: (rejection: { reason: string }) => { throw new Error(rejection.reason); },
+      ghostManifestDigest: () => 'digest',
+      rejectReservedPublisherSlug: () => {},
+      requireGhostAvailableForActiveSession: () => {},
+      hasDeliveryNamespace: (value: { namespace?: string | null }) => value.namespace !== undefined,
+      createPluginLogicalIdentity: (namespace: string | null, ghostId: string) => ({ namespace, ghostId }),
+      findInstalledGhostByIdentity: (list: InstalledGhost[], identity: { namespace: string | null; ghostId: string }) =>
+        list.find((item) => item.manifest.id === identity.ghostId && (item.namespace ?? null) === identity.namespace),
+      organizationMarketPlacementError: () => null,
+      rejectUnauthorizedTokenBroker: () => {},
+      captureGhostMutationOwner: () => ({ owner: 'u1' }),
+      beginGhostMutation: () => () => {},
+      isSameGhostMutationOwner: () => true,
+      assertGhostRelocationIdle: () => {},
+      getGhostBrowserExtensionSlot: () => ({ prepareUpdate: async () => () => {} }),
+      getGhostRuntime: () => ({ stop: () => {}, resetFuse: () => {} }),
+      pluginDeviceSync: { beginMutation: () => () => {} },
+      stopGhostNodeRuntimeForUpdate: async () => {},
+      stopPluginAppInstance: async () => {},
+      getGhostAgentSlot: () => ({ clearGhost: () => {} }),
+      getGhostErrandSlot: () => ({ clearGhost: () => {} }),
+      getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
+      ghostSourceStateArchiveId: () => nextArchiveId,
+      getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
+      pluginPageActivityCleaner: async (pluginId: string, sourceKey: string) => {
+        if (!postCommitCleanerAvailable) throw new Error('process interrupted before post-commit cleaner');
+        await h.service.clearPageActivity(pluginId, sourceKey);
+      },
+      spawnIfResident: () => {},
+      bindPluginUsage: async () => {},
+      broadcastGhostsChanged: () => {},
+      log: { warn: () => {}, info: () => {}, error: () => {} },
+    });
+
+    const consent = await obtainGhostInstallConsent(
+      { mode: 'prompt', initiator: 'user', origin: 'custom-market', force: true, freshGrant: true, prompt: async () => true },
+      ghostA,
+      inspectedB.manifest,
+      inspectedB.packageSha256,
+    );
+
+    // 2. Pre-commit failure (assertCurrent throws in beforePackageCommit) rolls back archive & preserves A's activity.
+    let assertCallCount = 0;
+    await expect(installOrUpdateMarketGhostPackageLocked(pkgB, {
+      ghostId: 'alpha',
+      version: '2.0.0',
+      namespace: null,
+      sourceChanged: true,
+      expectedInstalledApproval: ghostInstallApprovalToken(ghostA.approval),
+      consent,
+      assertCurrent: () => {
+        assertCallCount += 1;
+        if (assertCallCount >= 2) throw new Error('aborted before receipt commit');
+      },
+    })).rejects.toThrow('aborted before receipt commit');
+    expect(committedArchiveCalls).toBe(0);
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId, phase: 'running' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId, phase: 'needs-interaction' });
+
+    // 3. Committed source-change update where BOTH post-commit archive cleanup and ledger write fail (interrupt window).
+    const committedArchiveId = '_ns__cindy-archive-00000000-0000-4000-8000-000000000099__alpha';
+    nextArchiveId = committedArchiveId;
+    failArchiveCleanup = true;
+    postCommitCleanerAvailable = false;
+    await expect(installOrUpdateMarketGhostPackageLocked(pkgB, {
+      ghostId: 'alpha',
+      version: '2.0.0',
+      namespace: null,
+      sourceChanged: true,
+      expectedInstalledApproval: ghostInstallApprovalToken(ghostA.approval),
+      consent,
+      afterCommitInLock: async () => { throw new Error('ledger write failed after package commit'); },
+    })).rejects.toThrow('ledger write failed after package commit');
+
+    // Durable journal & quarantine stay active because archive cleanup has not yet succeeded.
+    expect(manager.hasPendingMutationRecovery()).toBe(true);
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: committedArchiveId, phase: 'running' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: committedArchiveId, phase: 'needs-interaction' });
+
+    // 4. Restart while DB/cleaner is still temporarily unavailable -> journal remains retryable; once ready -> converges to idle.
+    const restartedBeforeReady = makeManager();
+    await restartedBeforeReady.retryInterruptedMutationsAfterDbReady();
+    expect(restartedBeforeReady.hasPendingMutationRecovery()).toBe(true);
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: committedArchiveId, phase: 'running' });
+
+    failArchiveCleanup = false;
+    const restarted = makeManager();
+    await restarted.retryInterruptedMutationsAfterDbReady();
+    expect(restarted.hasPendingMutationRecovery()).toBe(false);
+    expect(restarted.findInstalledInstance(instanceId)?.approval.state).toBe('approved');
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: committedArchiveId, phase: 'idle' });
+    expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: committedArchiveId, phase: 'idle' });
+
+    // Idempotent retry on subsequent startup does not fail or alter state.
+    await restarted.retryInterruptedMutationsAfterDbReady();
+    expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: committedArchiveId, phase: 'idle' });
   } finally {
     clearCurrentDbClient();
     await h.db.dispose();

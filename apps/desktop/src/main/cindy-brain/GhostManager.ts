@@ -404,6 +404,13 @@ export interface GhostManagerOptions {
   onNamespaceCommitted?: (ghostId: string, namespace: string | null) => void;
   beforeNamespaceCommit?: (ghostId: string, namespace: string | null) => void;
   onArchiveSourceState?: (fromPart: string, archivePart: string) => Promise<void>;
+  /**
+   * Idempotent post-commit cleanup for a committed source-change archive (e.g.
+   * clearing stale task-page activity relocated to `archivePart`). Runs before
+   * clearing the durable pending-mutation journal and is retried on startup
+   * recovery only for confirmed committed archives (never on rollback).
+   */
+  onCommittedSourceArchive?: (archivePart: string) => Promise<void>;
   /** Clean owner state while the journal isolates the source. Return false to defer
    * non-credential state cleanup without retaining the package. */
   onUninstallSourceState?: (fromPart: string, context: GhostUninstallStateContext) => Promise<boolean | void>;
@@ -1854,6 +1861,10 @@ export class GhostManager {
                   );
                   assertRecoveryCurrent();
                   if (committed) {
+                    if (this.options.onCommittedSourceArchive) {
+                      await this.options.onCommittedSourceArchive(archivePart);
+                      assertRecoveryCurrent();
+                    }
                     if (this.recoveryEntryKind(backupPath) === 'directory') {
                       fs.rmSync(backupPath, { recursive: true, force: true });
                     }
@@ -5131,8 +5142,12 @@ export class GhostManager {
         },
       };
     }
-    // receipt 已就位 = 事务提交,清标记后再回收 backup;顺序保证"标记在 ⟺ 可能未提交"。
+    // receipt 已就位 = 事务提交,先完成已提交归档的幂等清理再清标记并回收 backup;
+    // 任一步失败均保留 journal 与 quarantine,重启或 DB 就绪后幂等重试。
     try {
+      if (archiveId !== undefined && this.options.onCommittedSourceArchive) {
+        await this.options.onCommittedSourceArchive(archiveId);
+      }
       if (previousRelId) await this.receiptStore.remove(previousRelId);
       await this.receiptStore.clearPendingMutation(relId);
       this.untrustedApprovals.delete(this.isolationKey(relId));
