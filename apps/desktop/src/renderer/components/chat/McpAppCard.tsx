@@ -22,7 +22,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { CONTENT_HEADER_HEIGHT_PX } from '@/components/layout/ContentHeader';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
-import { desktopMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
+import { desktopMcpAppHeights, desktopSidebarMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
 import { createLogger } from '@/lib/logger';
 import { Spinner } from '@/components/ui/spinner';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
@@ -225,9 +225,13 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const heights = desktopMcpAppHeights;
   const heightKey = JSON.stringify([deviceId ?? null, sessionId, clientId]);
   const rememberLayout = !source && sizing === 'content' && chrome === 'card';
+  const sidebarSection = sizing === 'sidebar-section';
+  const sidebarHeights = sidebarSection ? desktopSidebarMcpAppHeights : undefined;
+  const sidebarHeightKey = sidebarSection
+    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement])
+    : undefined;
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
-  const sidebarSection = sizing === 'sidebar-section';
   const fixed = sizing === 'fill' || mode === 'fullscreen';
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
   const [border, setBorder] = useState(true);
@@ -248,13 +252,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
 
   useLayoutEffect(() => {
     if (fixed) return;
+    if (sidebarHeightKey) { setHeight(sidebarHeights?.get(sidebarHeightKey)); return; }
     if (!rememberLayout) { setHeight(undefined); return; }
     // The session sets its column width in a parent layout effect, after the
     // card's effect. Read the settled width and apply the height before paint.
     return afterCardLayout(() => {
       if (root.current) setHeight(heights.get(heightKey, root.current.clientWidth));
     });
-  }, [heightKey, heights, rememberLayout, fixed]);
+  }, [heightKey, heights, rememberLayout, fixed, sidebarHeights, sidebarHeightKey]);
 
   useEffect(() => {
     // A failed View collapses; observe the card so its retry stays visible.
@@ -329,6 +334,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         clearTimeout(heightFallbackTimer);
         if (rememberLayout && visibleRef.current && measuredWidth > 0 && measuredWidth === element.clientWidth)
           heights.remember(heightKey, measuredWidth, height);
+        if (sidebarHeightKey && visibleRef.current) sidebarHeights?.remember(sidebarHeightKey, height);
       }
       setHeight(height);
     };
@@ -694,7 +700,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         });
     }
     return dispose;
-  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout]);
+  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
