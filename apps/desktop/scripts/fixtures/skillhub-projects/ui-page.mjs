@@ -87,16 +87,17 @@ export default {
       const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-skills-refresh-'));
       const project = path.join(root, 'hf-parent');
       const refresh = page.getByRole('button', { name: await ui.t('skillhub.home.refreshLocal'), exact: true });
-      const oldDescription = page.getByText('新增项目功能的协议与业务实现。', { exact: true });
+      const originalDescription = 'Original project description from disk.';
+      const oldDescription = page.getByText(originalDescription, { exact: true });
       const newDescription = page.getByText('Updated project description from disk.', { exact: true });
       const globalSkill = page.getByText('fixture-global-skill', { exact: true });
       const failure = Promise.withResolvers();
       let requests = 0;
       try {
-        await writeSkill(project, 'add-feature', '新增项目功能的协议与业务实现。');
+        await writeSkill(project, 'add-feature', originalDescription);
         await page.exposeFunction('scanSyntheticSkillFiles', async ({ projects }) => {
           assert.deepEqual(projects.map(({ projectRoot }) => projectRoot), ['D:/Projects/hf-parent']);
-          if (++requests === 1) return failure.promise;
+          if (++requests === 2) return failure.promise;
           const { stdout } = await run(process.execPath, ['--import', 'tsx', '-e', scanScript, root, projects[0].hash], {
             cwd: desktop,
             env: {
@@ -107,6 +108,14 @@ export default {
           });
           return JSON.parse(stdout);
         });
+        // Replace the bootstrap fixture with a scan of the file we'll actually edit.
+        await ui.emit('skills');
+        await oldDescription.waitFor();
+        assert.equal(await globalSkill.count(), 0);
+        await ui.capture('before-disk-edit');
+        await writeSkill(root, 'fixture-global-skill', 'New global Skill from disk.');
+        await writeSkill(project, 'add-feature', 'Updated project description from disk.');
+
         await refresh.focus();
         await refresh.press('Enter');
         await refresh.and(page.locator('[aria-busy="true"]')).waitFor();
@@ -120,8 +129,6 @@ export default {
         assert.ok(await oldDescription.isVisible());
         await ui.capture('retained-on-error');
 
-        await writeSkill(root, 'fixture-global-skill', 'New global Skill from disk.');
-        await writeSkill(project, 'add-feature', 'Updated project description from disk.');
         assert.equal(await globalSkill.count(), 0);
         assert.ok(await oldDescription.isVisible());
         await refresh.click();
@@ -129,7 +136,7 @@ export default {
         await newDescription.waitFor();
         await error.waitFor({ state: 'detached' });
         assert.equal(await oldDescription.count(), 0);
-        assert.equal(requests, 2);
+        assert.equal(requests, 3); // baseline scan, failed refresh, successful retry
       } finally {
         await rm(root, { recursive: true, force: true });
       }
