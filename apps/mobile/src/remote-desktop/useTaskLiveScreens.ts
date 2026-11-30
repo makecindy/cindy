@@ -12,6 +12,18 @@ const REFRESH_MS = 15_000;
 export { taskLiveScreens };
 
 /**
+ * Whether a computer offers live screens, per connection. Every task page used to ask again on
+ * open and after each reconnect; a new connection epoch asks once more, and a failed read
+ * forgets the answer. Bounded by the number of linked computers.
+ */
+const liveScreenSupport = new Map<string, { epoch: number; supported: boolean }>();
+
+/** Tests: start from no remembered answers. */
+export function resetTaskLiveScreenSupportForTests(): void {
+  liveScreenSupport.clear();
+}
+
+/**
  * Plugin live screens (such as simulators) of this task on its computer, for
  * the task page's entries. Only computers advertising `liveScreens` are asked;
  * an older computer, an unreachable one or a failed read shows no entry.
@@ -23,6 +35,7 @@ export function useTaskLiveScreens(
 ): RemoteLiveScreen[] {
   const link = useDeviceLink();
   const online = link.status === "online";
+  const connectionEpoch = link.connectionEpoch;
   const invoke = link.invoke;
   const [state, setState] = useState<{
     key: string;
@@ -36,7 +49,6 @@ export function useTaskLiveScreens(
     if (!active || !online || !deviceId || !sessionId) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let supported: boolean | null = null;
     const publish = (screens: RemoteLiveScreen[]) => {
       if (cancelled) return;
       setState((current) =>
@@ -48,16 +60,20 @@ export function useTaskLiveScreens(
     };
     const refresh = async () => {
       try {
-        if (supported === null) {
+        let known = liveScreenSupport.get(deviceId);
+        if (!known || known.epoch !== connectionEpoch) {
           const caps = await invoke<RemoteDesktopCapabilities>(
             deviceId,
             REMOTE_DESKTOP_CHANNEL,
             [{ op: "capabilities" }],
           );
-          supported =
-            caps?.version === 1 && caps.enabled && caps.liveScreens === true;
+          known = {
+            epoch: connectionEpoch,
+            supported: caps?.version === 1 && caps.enabled && caps.liveScreens === true,
+          };
+          liveScreenSupport.set(deviceId, known);
         }
-        if (!supported) {
+        if (!known.supported) {
           publish([]);
           return;
         }
@@ -67,7 +83,7 @@ export function useTaskLiveScreens(
         publish(taskLiveScreens(result, sessionId));
       } catch {
         // Ask again next time: the computer may have been busy or reconnecting.
-        supported = null;
+        liveScreenSupport.delete(deviceId);
         publish([]);
       } finally {
         if (!cancelled) timer = setTimeout(() => void refresh(), REFRESH_MS);
@@ -78,6 +94,6 @@ export function useTaskLiveScreens(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [active, online, deviceId, sessionId, key, invoke]);
+  }, [active, online, connectionEpoch, deviceId, sessionId, key, invoke]);
   return active && online && state.key === key ? state.screens : [];
 }
