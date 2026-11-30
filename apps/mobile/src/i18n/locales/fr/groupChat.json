@@ -278,7 +278,8 @@
       "failed": "En erreur"
     },
     "askedBy": "Demandée par {{requester}}",
-    "untitled": "Tâche sans titre"
+    "untitled": "Tâche sans titre",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Ces fichiers se trouvent sur votre ordinateur. Ouvrez-les depuis celui-ci.",

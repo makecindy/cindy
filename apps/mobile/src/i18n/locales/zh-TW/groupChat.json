@@ -271,7 +271,8 @@
       "failed": "出錯了"
     },
     "askedBy": "{{requester}} 交辦的",
-    "untitled": "未命名任務"
+    "untitled": "未命名任務",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "檔案在電腦上，回電腦開啟",

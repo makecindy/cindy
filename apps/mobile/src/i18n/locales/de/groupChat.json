@@ -271,7 +271,8 @@
       "failed": "Fehlgeschlagen"
     },
     "askedBy": "Angefragt von {{requester}}",
-    "untitled": "Unbenannte Aufgabe"
+    "untitled": "Unbenannte Aufgabe",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Diese Dateien sind auf deinem Computer. Öffne sie dort.",

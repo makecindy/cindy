@@ -271,7 +271,8 @@
       "failed": "有誤"
     },
     "askedBy": "{{requester}} 所託",
-    "untitled": "無題之事"
+    "untitled": "無題之事",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "卷在機上，請歸機開啟",

@@ -4865,6 +4865,21 @@ it('enforces >= 44pt touch targets across reaction pills, quick reactions, and t
   expect(effectiveTarget('botGroup.messageMenu.react.more')).toEqual({ height: 44, width: 44 });
 });
 
+// Rule: bot-group-chat.md「群里显示什么」第 3 条. Before #14252 the phone showed a live task card as its
+// fallback line (which carried the PR link) or an empty bubble; the card must keep that link (#14252 review).
+it('draws a teammate live task card with who asked, its state and its pull request link', async () => {
+  const data = group();
+  const liveTask = { taskId: 't1', deviceId: null, title: '修登录', state: 'waiting' as const, requesterName: '小满', botName: '阿布',
+    summary: '等你确认改法', prUrl: 'https://github.com/makecindy/cindy/pull/14252' };
+  await render({ ...data, messages: [...data.messages, message('m10', 10, { authorBotId: 'abu', authorName: '阿布', content: '', liveTask })] });
+  const card = byId('botGroup.liveTask')!;
+  expect(card.textContent).toContain('修登录');
+  expect(card.textContent).toContain('等你确认改法');
+  expect(card.textContent).not.toContain('[');
+  await act(async () => (byId('botGroup.liveTask.pr') as HTMLElement).click());
+  expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
+});
+
 it('keeps default BotGroupQuote plain for companion DM while group timeline quotes use the accent card', async () => {
   await act(async () => root.render(el(testThemeContext.Provider, { value: 'light' },
     el(BotGroupQuote, {

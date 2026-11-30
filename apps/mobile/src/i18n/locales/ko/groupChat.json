@@ -271,7 +271,8 @@
       "failed": "오류"
     },
     "askedBy": "{{requester}} 님의 요청",
-    "untitled": "제목 없는 작업"
+    "untitled": "제목 없는 작업",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "파일은 컴퓨터에 있습니다. 컴퓨터에서 열어 주세요",

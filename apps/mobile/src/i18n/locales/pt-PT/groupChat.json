@@ -278,7 +278,8 @@
       "failed": "Com erro"
     },
     "askedBy": "Pedida por {{requester}}",
-    "untitled": "Tarefa sem título"
+    "untitled": "Tarefa sem título",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Estes ficheiros estão no seu computador. Abra-os aí.",

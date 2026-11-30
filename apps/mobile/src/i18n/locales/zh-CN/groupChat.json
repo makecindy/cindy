@@ -271,7 +271,8 @@
       "failed": "出错了"
     },
     "askedBy": "{{requester}} 让做的",
-    "untitled": "未命名任务"
+    "untitled": "未命名任务",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "文件在电脑上，回电脑打开",

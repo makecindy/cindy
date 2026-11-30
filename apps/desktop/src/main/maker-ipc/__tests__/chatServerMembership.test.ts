@@ -148,13 +148,14 @@ describe('Chat Server membership notices', () => {
     expect(result.ok && result.group.lastReplyAt).toBe(Date.parse(replyAt));
   });
 
-  it('uses the latest visible topic activity for the sidebar, not snapshot array order or a deleted message', async () => {
+  // Rule: bot-group-chat.md「群里显示什么」第 2 条 (2026-12-01): a newer topic reply no longer becomes the row.
+  it('quotes the newest main-chat message for the sidebar, never a newer topic reply or a deleted message, in any array order', async () => {
     const topic = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993',
       origin: 'user', threadRootId: joined().id, createdAt: '2026-10-09T00:00:00Z',
       content: [{ type: 'text', text: 'Latest topic reply' }] } as unknown as ReturnType<typeof joined>;
     messages = [joined(), { ...joined(), seq: '9007199254740994', deleted: true }, topic];
     const result = await service.getGroup(roomId);
-    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: topic.id, threadRootId: topic.threadRootId, preview: 'Latest topic reply', createdAt: Date.parse(topic.createdAt) });
+    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
   });
 
   it('keeps separate admissions for the same member after leaving and rejoining', async () => {

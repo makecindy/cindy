@@ -271,7 +271,8 @@
       "failed": "エラー"
     },
     "askedBy": "{{requester}} の依頼",
-    "untitled": "無題のタスク"
+    "untitled": "無題のタスク",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "ファイルはパソコンにあります。パソコンで開いてください",
