@@ -188,7 +188,7 @@ import {
 import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY } from '@cindy/device-link';
 import type { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure } from './sharedTaskDispatch.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
-import type { fetchLocalMediaToOss } from './mediaFetch';
+import type { MediaFetch } from './mediaFetch';
 import type { MAX_SHARED_TASK_TOPICS, refreshSharedTaskPeer, releaseSharedTaskWatchesOnWorkdirChange } from './sharedTaskDispatch.js';
 import type { admitSharedTaskFsWatchTopics } from './sharedTaskFileAccess.js';
 import type { transcribeRemoteVoiceInput } from './voiceTranscribe';
@@ -516,7 +516,7 @@ export interface InboundDispatchPorts {
   assertSharedTaskInvoke: typeof assertSharedTaskInvoke;
   sharedTaskMetadataTopic: typeof sharedTaskMetadataTopic;
   sharedTaskAccessFailure: typeof sharedTaskAccessFailure;
-  fetchLocalMediaToOss?: typeof fetchLocalMediaToOss;
+  fetchLocalMediaToOss?: MediaFetch['fetchLocalMediaToOss'];
   MAX_SHARED_TASK_TOPICS: typeof MAX_SHARED_TASK_TOPICS;
   refreshSharedTaskPeer: typeof refreshSharedTaskPeer;
   releaseSharedTaskWatchesOnWorkdirChange: typeof releaseSharedTaskWatchesOnWorkdirChange;

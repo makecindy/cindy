@@ -81,6 +81,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostServerApi } from './server-api.js';
 import { createHostMediaTransfer } from './media-transfer.js';
+import { createHostMediaFetch } from './media-fetch.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
 import { parseGhostSetupInteractionCommand } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { openSystemBrowser, openHostBrowser } from './browser-open.mjs';
@@ -785,6 +786,8 @@ const mediaTransfer = createHostMediaTransfer({
   serverApiFetch: serverApi,
   deviceLinkApiBaseUrl: () => readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl ?? '',
 });
+/** Relay media fetch: a controller reads Host media by object key, never through the relay frame. */
+const mediaFetch = createHostMediaFetch({ uploadLocalFile: mediaTransfer.uploadLocalFile });
 
 /** No renewal of the ended session or disposed runtime runs or is armed again. */
 function endAuthRefreshes(): void {
@@ -3090,6 +3093,7 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
+    fetchLocalMediaToOss: mediaFetch.fetchLocalMediaToOss,
     groupEntry: captureAccess => createHostGroupEntry({
       captureAccess,
       profileHoldGeneration: inputQueue.profileHoldGeneration,

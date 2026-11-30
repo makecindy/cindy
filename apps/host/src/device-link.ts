@@ -166,7 +166,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   assertSharedTaskInvoke: 'read',
   sharedTaskMetadataTopic: 'read',
   sharedTaskAccessFailure: 'read',
-  fetchLocalMediaToOss: 'unbound',
+  fetchLocalMediaToOss: 'read',
   MAX_SHARED_TASK_TOPICS: 'read',
   refreshSharedTaskPeer: 'read',
   releaseSharedTaskWatchesOnWorkdirChange: 'read',
@@ -249,6 +249,8 @@ export interface HostDeviceLinkPorts {
   };
   /** Coexistence plan A: the refusal while a desktop uses this profile, or null. */
   profileHold?(): ProfileHold | null;
+  /** Relay media fetch for controllers viewing media produced on this Host. */
+  fetchLocalMediaToOss?: InboundDispatchPorts['fetchLocalMediaToOss'];
   /** The remote plugin OAuth entry; the desktop's plugin-oauth runtime unless a test passes its own. */
   requestPluginOauth?(peer: string, raw: unknown): Promise<unknown>;
   /** Cancels a peer's (or every) pending plugin authorization in memory; the runtime's unless a test passes its own. */
@@ -1154,6 +1156,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const interactions = createInteractionProjection(supportsRemotePluginOauth);
   /** 「允许我的其他设备 SSH 到这台电脑」 (ssh-access.ts), created once the connection exists below. */
   let sshAccess: SshAccessTarget | null = null;
+  // Relay media fetch (cindy-media blobs and referenced local files) for controllers.
+  const fetchLocalMediaToOss: NonNullable<InboundDispatchPorts['fetchLocalMediaToOss']> =
+    deps.fetchLocalMediaToOss ?? (() => Promise.reject(throwIpcError('UNSUPPORTED_CAPABILITY', 'Media fetch is not connected on this Host')));
   /** Online peers and their self-reported platform, for SSH access announcements. */
   const onlinePeers = new Map<string, string | null>();
   const remotePlugins = deps.remotePlugins;
@@ -1206,6 +1211,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refreshSharedTaskPeer: sharedTasks.refreshSharedTaskPeer,
     releaseSharedTaskWatchesOnWorkdirChange: sharedTasks.releaseSharedTaskWatchesOnWorkdirChange,
     admitSharedTaskFsWatchTopics,
+    fetchLocalMediaToOss,
     // Phase 1: the usage pushes are not forwarded to remote devices (agent/usage-push-channels.ts).
     setBroadcastTapListener: (listener: Parameters<typeof broadcastTap.setBroadcastTapListener>[0]) =>
       broadcastTap.setBroadcastTapListener(withoutPhaseOneUsagePushes(listener)),

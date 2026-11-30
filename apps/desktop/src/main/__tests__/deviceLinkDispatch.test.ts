@@ -33,7 +33,7 @@ vi.mock('../task-migration/service', () => ({ requestTaskMigration: vi.fn() }));
 vi.mock('../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: vi.fn(async () => []) }));
 // media:fetch 拦截走 mediaFetch.fetchLocalMediaToOss;mock 掉避免拉起 OSS/cache-store 真实依赖。
 const fetchLocalMediaToOssMock = vi.hoisted(() => vi.fn());
-vi.mock('../device-link/mediaFetch', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
+vi.mock('../device-link/mediaFetch.desktop', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
 const transcribeRemoteVoiceInputMock = vi.hoisted(() => vi.fn());
 vi.mock('../device-link/voiceTranscribe', () => ({ transcribeRemoteVoiceInput: transcribeRemoteVoiceInputMock }));
 const adviseAndRecordVoiceInputDictionaryLearningMock = vi.hoisted(() => vi.fn());
