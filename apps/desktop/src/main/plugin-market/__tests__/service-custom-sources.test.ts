@@ -2794,6 +2794,199 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     }
   });
 
+  /* 测试价值（PR #12731 复审 6118456960 第 1 条：已有绑定的 keyId 缺失或格式损坏不能降级成存量静默更新）
+   * - 生产入口与可观察结果：PluginMarketService.detail / snapshot / runIdleUpgradeCheck / install，验证
+   *   updateRequiresConsent、installedSourceId、runtime.install 与 sourceChanged。
+   * - 缺口：此前 installedSourceProofOf 只比较 value.keyId === sourceIds.keyId，未先按 SOURCE_ID_KEY_ID_PATTERN
+   *   校验格式，导致缺失或损坏的 keyId 被当成「旧密钥轮换」（unverified），在 Git 市场里绕过更新守卫。
+   * - 最小失败输入：带对齐 approval 的 git-market 记录，分别测试缺失 keyId、格式损坏 keyId、格式有效的旧 keyId
+   *   （oldKeyOldKey）以及从未记录 sourceIdBinding 的旧记录。
+   * - tier：unit（临时目录，无外网）。
+   */
+  it('requires confirmation and isolation when sourceIdBinding.keyId is missing or malformed, while preserving valid earlier keyId and legacy records', async () => {
+    // 1. Missing or malformed keyId -> receipt-mismatch: hides installedSourceId, sets updateRequiresConsent,
+    // blocks background & idle updates, and requires isolated confirmation on explicit recovery.
+    for (const badKeyId of [undefined, '', 'bad', 'not-valid!!!'] as const) {
+      runtime.install.mockReset();
+      const { h, pluginId } = await installedAlphaWithUpdate({
+        source: 'git-market',
+        binding: (sourceKey, rawManifestSha256) => ({
+          sourceId: 'AAAAAAAAAAAAAAAAAAAAAA',
+          sourceKey,
+          rawManifestSha256,
+          ...(badKeyId !== undefined ? { keyId: badKeyId } : {}),
+          approval: APPROVED_INSTALL_TOKEN,
+        }),
+      });
+      const detail = await h.service.detail(pluginId);
+      expect(detail).toMatchObject({ installState: 'update-available', updateRequiresConsent: true });
+      expect(detail).not.toHaveProperty('installedSourceId');
+
+      await h.service.snapshot();
+      expect(runtime.install).not.toHaveBeenCalled();
+
+      const prompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => true);
+      await h.service.install(
+        pluginId,
+        {
+          expectedReleaseId: detail.releaseId,
+          expectedManifest: detail.manifest,
+          expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+        },
+        { consent: { prompt, initiator: 'user' } },
+      );
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect(prompt.mock.calls[0]?.[0]).toMatchObject({
+        origin: 'custom-market',
+        originSourceChanged: true,
+        facts: { kind: 'install', version: '2.0.0' },
+      });
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(runtime.install.mock.calls[0]?.[1]).toMatchObject({ sourceChanged: true });
+    }
+
+    // 2. Valid-format earlier keyId (12 base64url chars matching SOURCE_ID_KEY_ID_PATTERN) -> unverified:
+    // preserves key-rotation compatibility (background update proceeds without sourceChanged).
+    runtime.install.mockReset();
+    const earlierKey = await installedAlphaWithUpdate({
+      source: 'git-market',
+      binding: (sourceKey, rawManifestSha256) => ({
+        sourceId: 'AAAAAAAAAAAAAAAAAAAAAA',
+        sourceKey,
+        rawManifestSha256,
+        keyId: 'oldKeyOldKey',
+        approval: APPROVED_INSTALL_TOKEN,
+      }),
+    });
+    const earlierDetail = await earlierKey.h.service.detail(earlierKey.pluginId);
+    expect(earlierDetail).toMatchObject({ installState: 'update-available' });
+    expect(earlierDetail).not.toHaveProperty('installedSourceId');
+    expect(earlierDetail).not.toHaveProperty('updateRequiresConsent');
+    await earlierKey.h.service.snapshot();
+    expect(runtime.install).toHaveBeenCalledTimes(1);
+    expect(runtime.install.mock.calls[0]?.[1]).not.toHaveProperty('sourceChanged');
+
+    // 3. Legacy pre-sourceIdBinding record (no sourceIdBinding at all) -> unverified:
+    // background update proceeds without sourceChanged.
+    runtime.install.mockReset();
+    const legacy = await installedAlphaWithUpdate({ source: 'git-market' });
+    const legacyDetail = await legacy.h.service.detail(legacy.pluginId);
+    expect(legacyDetail).toMatchObject({ installState: 'update-available' });
+    expect(legacyDetail).not.toHaveProperty('installedSourceId');
+    expect(legacyDetail).not.toHaveProperty('updateRequiresConsent');
+    await legacy.h.service.snapshot();
+    expect(runtime.install).toHaveBeenCalledTimes(1);
+    expect(runtime.install.mock.calls[0]?.[1]).not.toHaveProperty('sourceChanged');
+  });
+
+  /* 测试价值（PR #12731 复审 6118456960 第 2 条：市场仍发布同一版本时，回执错配也必须提供可发现的显式恢复入口）
+   * - 生产入口与可观察结果：PluginMarketService.detail / snapshot / runIdleUpgradeCheck / install，验证同 releaseId
+   *   下 detail 返回 installState='update-available' 且带 updateRequiresConsent=true、后台与闲时自动更新均不写入、
+   *   从市场详情进入确认并传 sourceChanged=true 成功恢复后回到 installState='installed'。
+   * - 缺口：同清单同版本提交后账本写失败时，市场候选 releaseId 等于已装记录，此前 customToItem 返回 installed
+   *   并省略 updateRequiresConsent，导致桌面详情按钮被禁用，用户打不开恢复入口。
+   * - 最小失败输入：市场与已装实例均为 alpha 1.0.0（相同 releaseId 与 manifest 字节），轮换已提交 approval 制造错配。
+   * - tier：unit（临时目录，无外网）。
+   */
+  it('exposes explicit isolated recovery from market detail when the marketplace still serves the same version under a sourceIdBinding receipt mismatch', async () => {
+    const keyId = await currentSourceKeyId();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha', version: '1.0.0' }]);
+    const h = harness([], [{ name: 'team-lib', dir }]);
+    const installedDir = path.join(root, 'installed-alpha');
+    fs.mkdirSync(installedDir, { recursive: true });
+    const rawManifest = JSON.stringify(ghostManifest('alpha', '1.0.0'));
+    fs.writeFileSync(path.join(installedDir, 'ghost.json'), rawManifest);
+    runtime.ghosts = [{ manifest: ghostManifest('alpha', '1.0.0'), dir: installedDir, enabled: true }];
+    const sourceKey = marketSourceKey({ type: 'local', path: dir });
+    const rawManifestSha256 = crypto.createHash('sha256').update(rawManifest).digest('hex');
+    const pluginId = customMarketPluginId('team-lib', 'alpha');
+    const releaseId = customMarketReleaseId('team-lib', 'alpha', '1.0.0');
+    const candidateSourceId = (await h.service.detail(pluginId)).sourceIdentity!.sourceId;
+
+    h.ledger.upsertInstallation({
+      pluginId, ghostId: 'alpha', releaseId, version: '1.0.0',
+      sha256: 'custom-unverified', scope: 'public', organizationId: null, source: 'git-market',
+      installed: true, updatedAt: '2026-11-30T12:00:00.000Z', sourceKey,
+      manifestDigest: ghostManifestDigest(ghostManifest('alpha', '1.0.0')), rawManifestSha256,
+      sourceIdBinding: {
+        sourceId: candidateSourceId, sourceKey, rawManifestSha256, keyId, approval: APPROVED_INSTALL_TOKEN,
+      },
+    });
+
+    // Baseline: when receipt is aligned at the same releaseId, detail reports installed and no consent needed.
+    const aligned = await h.service.detail(pluginId);
+    expect(aligned).toMatchObject({ installState: 'installed', installedSourceId: candidateSourceId });
+    expect(aligned).not.toHaveProperty('updateRequiresConsent');
+
+    // Rotate committed approval revision under the EXACT same manifest and same releaseId (post-commit ledger failure).
+    const rotatedApproval = { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000002' };
+    const rotatedToken = ghostInstallApprovalToken(rotatedApproval);
+    runtime.ghosts = [{ ...runtime.ghosts[0]!, approval: rotatedApproval }];
+
+    // 1. Market detail MUST surface an actionable recovery state (not disabled 'installed'),
+    // hide stale installedSourceId, and require consent.
+    const recoveryDetail = await h.service.detail(pluginId);
+    expect(recoveryDetail).toMatchObject({
+      releaseId,
+      version: '1.0.0',
+      installState: 'update-available',
+      updateRequiresConsent: true,
+    });
+    expect(recoveryDetail).not.toHaveProperty('installedSourceId');
+
+    // 2. Background snapshot AND idle drain MUST NOT auto-install.
+    const heldSnap = await h.service.snapshot();
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(heldSnap.items[0]).toMatchObject({
+      releaseId,
+      installState: 'update-available',
+      updateRequiresConsent: true,
+    });
+    expect(heldSnap.items[0]).not.toHaveProperty('installedSourceId');
+
+    // 3. Explicit recovery driven from market detail: confirms with fresh permissions + sourceChanged,
+    // commits, writes aligned sourceIdBinding, and returns detail to 'installed'.
+    runtime.install.mockImplementation(async (_filePath: string, options: { beforeCommitInLock?: () => void }) => {
+      options.beforeCommitInLock?.();
+      const recovered = {
+        ...installedGhost(root, 'alpha', '1.0.0'),
+        approval: { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000003' },
+      };
+      runtime.ghosts = [recovered];
+      return recovered;
+    });
+    const prompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => true);
+    await h.service.install(
+      pluginId,
+      {
+        expectedReleaseId: recoveryDetail.releaseId,
+        expectedManifest: recoveryDetail.manifest,
+        expectedInstalledApproval: rotatedToken,
+        allowSourceReplacement: false,
+      },
+      { consent: { prompt, initiator: 'user' } },
+    );
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(prompt.mock.calls[0]?.[0]).toMatchObject({
+      origin: 'custom-market',
+      originSourceChanged: true,
+      originSource: recoveryDetail.sourceIdentity,
+      facts: { kind: 'install', version: '1.0.0' },
+    });
+    expect(runtime.install).toHaveBeenCalledTimes(1);
+    expect(runtime.install.mock.calls[0]?.[1]).toMatchObject({ sourceChanged: true });
+
+    const recoveredDetail = await h.service.detail(pluginId);
+    expect(recoveredDetail).toMatchObject({
+      releaseId,
+      installState: 'installed',
+      installedSourceId: candidateSourceId,
+    });
+    expect(recoveredDetail).not.toHaveProperty('updateRequiresConsent');
+  });
+
   it('rejects the install when the source vanishes before the commit point', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
     roots.push(root);
@@ -3734,7 +3927,7 @@ describe('installed operation attribution through remote management (V2.10)', ()
             ...ghost, approval: { state: 'approved', revision: '00000000-0000-4000-8000-0000000000b2' } }));
         },
       });
-      expect(pick(await remote.detail('phone-a', m.pluginId), EXIT_KEYS)).toEqual(UNATTRIBUTED());
+      expect(pick(await remote.detail('phone-a', m.pluginId), EXIT_KEYS)).toEqual(UNATTRIBUTED('update-available'));
     });
 
     it('does not pair the evidence with a snapshot instance replaced before the ledger was written', async () => {
@@ -3749,7 +3942,7 @@ describe('installed operation attribution through remote management (V2.10)', ()
       });
       const response = await remote.invoke('phone-a', 'snapshot', { read: 'installed' });
       const item = itemOf((response.market as { items: Wire[] }).items, m.pluginId);
-      expect(pick(item, EXIT_KEYS)).toEqual(UNATTRIBUTED());
+      expect(pick(item, EXIT_KEYS)).toEqual(UNATTRIBUTED('update-available'));
       expect((response.ghosts as Array<{ approval: { revision: string } }>)[0]!.approval.revision)
         .toBe('00000000-0000-4000-8000-0000000000b3');
     });
@@ -3934,7 +4127,7 @@ describe('installed operation attribution through remote management (V2.10)', ()
       // The package is placed again (new approval revision) while the copied binding stays: never 'self'.
       runtime.ghosts = runtime.ghosts.map((ghost) => ({
         ...ghost, approval: { state: 'approved', revision: '00000000-0000-4000-8000-0000000000c4' } }));
-      expect(await m.remote.seen('phone-a', m.pluginId)).toEqual(UNATTRIBUTED());
+      expect(await m.remote.seen('phone-a', m.pluginId)).toEqual(UNATTRIBUTED('update-available'));
     });
 
     /* 测试价值（#12731 维护者复审 91359dd6f2：目录、推荐、详情不得新增主线程全量安装扫描）
