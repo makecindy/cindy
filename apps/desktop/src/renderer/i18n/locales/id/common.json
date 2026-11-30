@@ -2453,7 +2453,8 @@
         "loading": "Membaca pengaturan sistem…",
         "loadFailed": "Tidak dapat membaca pengaturan startup. Buka ulang halaman pengaturan ini untuk mencoba lagi.",
         "saveFailed": "Tidak dapat menyimpan pengaturan startup. Coba lagi atau periksa item startup sistem.",
-        "notApplied": "Sistem tidak menerapkan pengaturan ini. Periksa item startup sistem lalu coba lagi."
+        "notApplied": "Sistem tidak menerapkan pengaturan ini. Periksa item startup sistem lalu coba lagi.",
+        "installation": "Mulai saat Login tersedia bila Cindy dipasang dari paket .deb atau ke direktori penggunamu."
       },
       "title": "Perilaku aplikasi",
       "closeBehavior": {
@@ -7665,7 +7666,13 @@
         "missingCompanion": "Buddy tidak tersedia",
         "busy": "Bot ini masih punya pesan antre atau tugas berjalan. Beralih setelah selesai.",
         "updateFailed": "Tidak dapat beralih. Pastikan buddy masih tersedia lalu coba lagi.",
-        "companionSettingsHint": "Model, izin, dan memori"
+        "companionSettingsHint": "Model, izin, dan memori",
+        "cindyDescription": "Tiap obrolan punya tugasnya sendiri, tanpa memori buddy",
+        "companionHintOfficial": "{{name}} membalas dengan memori dan pengaturannya sendiri dan mengingat apa yang pernah kamu bicarakan. Obrolan di sini disimpan sebagai catatan terpisah dari obrolanmu dengan {{name}}.",
+        "group": "Serahkan ke buddy · mengingat obrolanmu",
+        "searchPlaceholder_other": "Cari {{count}} buddy",
+        "noMatch": "Tidak ada buddy yang cocok dengan “{{query}}”",
+        "newBuddy": "Buddy baru…"
       },
       "nav": {
         "back": "Kembali",
@@ -9299,7 +9306,9 @@
         "brokerRedirectPortRequired": "Plugin ini mendeklarasikan broker otorisasi tetapi tidak mendeklarasikan redirectPort di konfigurasi OAuth yang sama. Minta penulis menambahkan kolom tersebut agar lompatan terakhir otorisasi dapat kembali ke port pendengar lokal.",
         "sourceMissing": "Berkas yang dipilih tidak ditemukan",
         "generic": "Tindakan gagal, coba lagi nanti.",
-        "updateIdMismatch": "Berkas yang dipilih adalah Plugin “{{id}}”, tidak cocok dengan Plugin ini “{{expected}}”"
+        "updateIdMismatch": "Berkas yang dipilih adalah Plugin “{{id}}”, tidak cocok dengan Plugin ini “{{expected}}”",
+        "reinstallCleanupPending": "Uninstal sebelumnya belum selesai. Coba pasang plugin lagi nanti.",
+        "reinstallStartupCleanupPending": "Uninstal sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dijalankan. Kamu bisa memasang ulang plugin setelah pembersihan selesai."
       },
       "detail": {
         "enable": "Aktifkan",
@@ -10167,7 +10176,10 @@
         "storage": "Periksa ruang disk dan izin",
         "identity": "Identitas direktori perlu diperiksa",
         "failed": "Pembersihan tidak selesai",
-        "pending": "Dalam antrean"
+        "pending": "Dalam antrean",
+        "pi-subagent-reference": "Disimpan karena catatan Subagent Pi masih merujuk worktree ini",
+        "conflict": "Konflik merge yang belum selesai",
+        "submodule": "Berisi submodul Git yang sudah diinisialisasi"
       },
       "remote": {
         "title": "Worktree tertunda jarak jauh",
@@ -18031,7 +18043,8 @@
         "discardDeleteAndArchive": "Buang, hapus, dan arsipkan",
         "deleteSchedules_other": "Delete linked automations",
         "deleteScheduleWarning_other": "The linked automations {{names}} will be deleted and cannot be restored.",
-        "deleteScheduleFailed_other": "Task archived, but failed to delete {{count}} linked automations. Delete them in Automations."
+        "deleteScheduleFailed_other": "Task archived, but failed to delete {{count}} linked automations. Delete them in Automations.",
+        "unmergedWorktreeWarning": "Tugas ini punya konflik merge Git yang belum selesai. Mengarsipkan tetap menyimpan direktori worktree agar kamu bisa menyelesaikannya, atau centang di bawah untuk membuang perubahan yang belum di-commit."
       },
       "dialogueAction": {
         "search": "Cari di grup obrolan ini",
@@ -18317,13 +18330,49 @@
             "inspectAutomation": "Periksa dan perbaiki",
             "viewAutomations": "Lihat otomasi",
             "connectGithub": "Hubungkan GitHub",
-            "openGithubPlugin": "Buka plugin GitHub"
+            "openGithubPlugin": "Buka plugin GitHub",
+            "openWorktreeCleanup": "Kelola pembersihan"
           },
           "summaryTitle_other": "{{count}} environment issues need attention",
           "providerAuthMultiTitle_other": "{{count}} model providers need reconnection",
           "prAffectedDesc_other": "Affects status updates for {{count}} PRs.",
           "auxiliaryMultiDesc_other": "{{count}} auxiliary model routes are degraded.",
-          "automationMultiTitle_other": "{{count}} automations need attention"
+          "automationMultiTitle_other": "{{count}} automations need attention",
+          "worktreeRecycleSingleTitle": "Pembersihan worktree “{{name}}” dijeda",
+          "worktreeRecycleConflictDesc": "Konflik merge Git yang belum selesai menghentikan pembersihan otomatis. Selesaikan atau simpan direktorinya.",
+          "worktreeRecycleSubmoduleDesc": "Submodul Git yang sudah diinisialisasi menghentikan pembersihan otomatis. Hapus atau simpan direktorinya.",
+          "worktreeRecycleIdentityDesc": "Identitas direktori perlu ditinjau sebelum pembersihan otomatis bisa lanjut.",
+          "worktreeRecycleStorageDesc": "Ruang disk atau izin menghalangi pembersihan otomatis.",
+          "worktreeRecycleIntegrityDesc": "Verifikasi cadangan gagal; direktori disimpan utuh.",
+          "worktreeRecycleFailedDesc": "Pembersihan otomatis tidak selesai. Coba lagi atau simpan direktori di pengaturan Penyimpanan.",
+          "worktreeRecycleMultiTitle_other": "{{count}} pembersihan worktree dijeda",
+          "worktreeRecycleMultiDesc": "Terdampak: {{names}}. Tinjau di pengaturan Penyimpanan."
+        },
+        "cleared": {
+          "coffee": {
+            "title": "Semua selesai",
+            "body": "Tertunda sudah bersih. Ambil kopi dan istirahat sebentar."
+          },
+          "sun": {
+            "title": "Kerja bagus hari ini",
+            "body": "Semua yang membutuhkanmu sudah ditangani. Keluar sebentar dan berjemur."
+          },
+          "moon": {
+            "title": "Waktunya beristirahat",
+            "body": "Tidak ada yang menunggumu. Hasil baru akan muncul di sini."
+          },
+          "sprout": {
+            "title": "Segar dan bersih",
+            "body": "Tarik napas dalam, regangkan badan, dan beri dirimu sedikit ruang."
+          },
+          "armchair": {
+            "title": "Kotak masuk nol",
+            "body": "Duduk nyaman dan bersantai. Kamu pantas mendapatkannya."
+          },
+          "music": {
+            "title": "Putar lagu untuk dirimu",
+            "body": "Pekerjaanmu sudah tuntas untuk sekarang. Pakai headphone dan nikmati."
+          }
         }
       },
       "taskListMode": {
@@ -18364,7 +18413,8 @@
         "createdByTaskNamed": "Dibuka oleh tugas “{{title}}”",
         "createdByRemoteTask": "Dibuka oleh tugas di {{device}}",
         "createdByRemoteTaskNamed": "Dibuka oleh “{{title}}” di {{device}}"
-      }
+      },
+      "deleteUnconfirmed": "Penghapusan belum terkonfirmasi. Segarkan daftar tugas nanti untuk memeriksa."
     },
     "rename": {
       "aiRename": "Ganti nama dengan AI",
@@ -24055,7 +24105,10 @@
       "sourcesEmptyMerged": "Belum ada sumber. Tambahkan penyedia yang terhubung di bawah.",
       "editSource": "Edit sumber",
       "duplicateSource": "Kombinasi sumber, model, dan harness ini sudah ada di rute.",
-      "deleteMergedRouteConfirmDescription": "Tugas yang sudah dimulai tidak terpengaruh."
+      "deleteMergedRouteConfirmDescription": "Tugas yang sudah dimulai tidak terpengaruh.",
+      "retiredStrategies": "Tidak lagi ditawarkan",
+      "sourceEffortFollow": "Ikuti rute",
+      "sourceEffort": "Tingkat penalaran untuk sumber ini"
     },
     "overview": {
       "mapTitle": "Cara tugas baru memilih model",
@@ -24067,10 +24120,23 @@
       "recentEmpty": "Belum ada tugas yang memakai mode.",
       "keptOriginal": "Tidak ada model yang bisa dipakai sekarang di dalamnya, jadi tetap memakai model yang kamu pilih sebelumnya.",
       "keptOriginalShort": "Tetap pakai modelmu",
-      "latest": "Rute yang dilalui tugas terakhir"
+      "latest": "Rute yang dilalui tugas terakhir",
+      "columnComputers": "Komputer",
+      "columnAccounts": "Akun",
+      "openProvider": "Buka {{name}} di Penyedia model",
+      "balance": {
+        "average": "Rata-rata {{percent}}% tersisa",
+        "left": "Sisa kuota",
+        "payg": "Bayar sesuai pemakaian",
+        "paygNote": "Bayar sesuai pemakaian, tanpa kuota langganan",
+        "unreadable": "Kuota tidak dapat dibaca",
+        "off": "Tidak dipakai",
+        "memberNote": "{{name}}: {{note}}"
+      }
     },
     "switchOffer": {
-      "action": "Lanjutkan dengan {{model}}"
+      "action": "Lanjutkan dengan {{model}}",
+      "failed": "Tidak dapat beralih ke {{model}}. Tugas tetap di model saat ini."
     },
     "auto": {
       "pickFor": "Strategi untuk {{name}}",
@@ -24079,7 +24145,9 @@
       "assignedBy": "Tugas baru ditetapkan oleh “{{strategy}}”",
       "adjust": "Sesuaikan di Perutean pintar",
       "accounts_other": "{{count}} accounts",
-      "computers_other": "{{count}} computers"
+      "computers_other": "{{count}} computers",
+      "routedAccounts": "Tiap akun ini adalah sumber tersendiri di rute Perutean pintar “{{route}}”: mana yang dipakai dan urutannya diatur di sana.",
+      "viewInRouting": "Lihat di Perutean pintar"
     },
     "sources": {
       "autoTag": "Otomatis",
@@ -24090,7 +24158,16 @@
       "addWholeHint": "Semua modelnya bergabung ke rute ini. Di pemilih model, rute bekerja seperti satu penyedia: pilih model seperti biasa dan rute menentukan anggotanya yang menjalankan.",
       "addModelHint": "Tambah satu model dari satu penyedia. Memilih rute ini akan memilih salah satu sumber sesuai strateginya.",
       "models_other": "{{count}} models",
-      "providers_other": "{{count}} providers"
+      "providers_other": "{{count}} providers",
+      "shownModels": "Model yang ditampilkan",
+      "shownModelsNote": "Sakelar ini hanya menentukan apakah model tercantum di pemilih model. Secara default masing-masing mengikuti anggota: jika ada anggota yang menampilkan model, model tampil di sini.",
+      "showModel": "Tampilkan {{name}} di rute ini",
+      "memberHidden": "Tidak ditampilkan di penyedianya",
+      "stoppedModels": "Model nonaktif",
+      "stoppedModelsNote": "Model ini dinonaktifkan di halaman penyedia anggotanya, jadi rute ini tidak dapat memakainya. Untuk mengaktifkan lagi, aktifkan di halaman penyedia itu.",
+      "stoppedTag": "Nonaktif",
+      "sameModelsNamed": "Hanya {{models}} miliknya",
+      "sameModelsCount_other": "Hanya {{count}} model yang cocok"
     },
     "kinds": {
       "byModel": "Berdasarkan model",
