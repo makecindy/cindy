@@ -404,6 +404,8 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     ['[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic', 'limited'],
     ['[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', 'loginRequired'],
     ['The task subscription account requires login or quota reset', 'legacy'],
+    // #14170 review: a plugin engine refusing session/new until it signs in carries only this text.
+    ['The agent needs you to sign in before it can start a session', 'loginRequired'],
   ])('localizes subscription startup failure %s', (message, key) => {
     const error = `LAZY_CREATE_FAILED: ${message}`;
     render(<ErrorBanner error={error} retryText="original" onRetry={vi.fn()} agentKind="cc" />);
@@ -419,6 +421,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   it.each([
     ['runtime auth-required', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, undefined, true],
     ['startup login-required', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, engineProvider, undefined, true],
+    ['session open auth-required', 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session', undefined, engineProvider, undefined, true],
     ['verification', 'Google account verification is required.', 'acp-auth-required', engineProvider, undefined, false],
     ['remote task', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, 'other-computer', false],
     ['built-in provider', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, 'anthropic', undefined, false],

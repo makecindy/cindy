@@ -37,6 +37,7 @@ import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-
 import {
   canOfferCodexHistoryRecovery,
   isAcpAccountVerificationRequiredError,
+  isAcpSignInRequiredStartupError,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
@@ -612,7 +613,8 @@ export function ErrorBanner({
   const pluginEngineSignInKey =
     isLocalAuthSession && !sharedRecoveryReason
     && ((errorReason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(error, errorReason))
-      || parseAgentErrorCode(error)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED')
+      || parseAgentErrorCode(error)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+      || isAcpSignInRequiredStartupError(error))
       ? pluginEngineKeyFromProviderId(authProviderId)
       : null;
   const externalProviderName = resolveExternalErrorProviderName({
