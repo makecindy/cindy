@@ -1,5 +1,7 @@
-import { closeSync, openSync, readSync, rmSync, statSync } from 'node:fs';
-import type { ToolLifecycleControl, ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
+import { closeSync, mkdirSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
 
 /**
  * Host-side custody of oversized tool results (plugin rules「工具结果大载荷」).
@@ -151,6 +153,42 @@ function readRetainedTransfer(event: ToolLifecycleEvent & { retained?: unknown }
 }
 
 /**
+ * Harnesses that hand the raw result straight to the hook (Claude Code, Codex) cannot
+ * trim it themselves, so the same preview rule runs here. One rule for every engine:
+ * whoever sees an untrimmed oversized result turns it into preview + `retained`.
+ */
+function retainLocally(
+  sessionId: string,
+  event: ToolLifecycleEvent,
+  retention: ToolResultRetention,
+): ToolLifecycleEvent {
+  // Only engines that can actually hand a replacement back to the model keep an original:
+  // writing a file for a verdict that will be rejected would promise a readback nobody needs.
+  if (!canRewriteToolResult(event.engine)) return event;
+  const payload = lifecyclePayloadForPlugin(
+    event as unknown, TOOL_LIFECYCLE_PAYLOAD_LIMIT, sessionId, undefined, TOOL_LIFECYCLE_FRAME_LIMIT,
+  );
+  if (!payload.retained || payload.keptText === undefined) return event;
+  const dir = join(tmpdir(), 'cindy-tool-retention');
+  const file = join(dir, payload.retained.token + '.txt');
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, Buffer.from(payload.keptText, 'utf16le'));
+  } catch {
+    // No place to keep the original means no handle: the hook keeps its old behaviour
+    // (budget failure) instead of promising a readback that cannot be served.
+    return event;
+  }
+  retention.put(payload.retained.token, {
+    sessionId,
+    toolUseId: event.toolCallId,
+    file,
+    chars: payload.keptText.length,
+  });
+  return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
+}
+
+/**
  * Plugins see the preview plus `retained`; the file stays here and only comes back
  * through the gated `lifecycle` host call. With no `did-tool-result` subscriber
  * nothing is kept and the event is handed over unchanged.
@@ -163,7 +201,11 @@ export function withRetainedToolResults(
     enabled: (sessionId, phase) => base.enabled(sessionId, phase),
     run: async (sessionId, event, signal) => {
       const transfer = readRetainedTransfer(event as ToolLifecycleEvent & { retained?: unknown });
-      if (!transfer || !base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
+      if (!transfer) {
+        if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
+        return base.run(sessionId, retainLocally(sessionId, event, retention), signal);
+      }
+      if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
       let chars = transfer.retained.chars;
       try { chars = statSync(transfer.file).size / 2; } catch { /* keep the declared length */ }
       retention.put(transfer.retained.token, {

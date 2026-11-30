@@ -10,6 +10,7 @@ import {
   TOOL_RESULT_READ_PAGE_CHARS,
   withRetainedToolResults,
 } from '../toolResultRetention.js';
+import { TOOL_LIFECYCLE_PAYLOAD_LIMIT } from '@cindy/maker-core/tool-lifecycle';
 
 /**
  * 测试价值
@@ -141,5 +142,36 @@ describe('withRetainedToolResults', () => {
     expect(retention.stats).toEqual({ chars: 0, entries: 0 });
     const seen = run.mock.calls[0] as unknown as [string, unknown];
     expect(seen[1]).toBe(data);
+  });
+
+  it('trims an oversized result the harness could not trim itself', async () => {
+    const { control, run } = base(true);
+    const retention = createToolResultRetention();
+    const withRetention = withRetainedToolResults(control, retention);
+    // Claude Code hands the raw 2 M-char result to the hook: only the host can turn it
+    // into preview + handle, because no bridge sits between the agent and this callback.
+    const original = 'y'.repeat(2_000_000);
+    await withRetention.run('session-claude', event({
+      engine: 'claude-code',
+      toolCallId: 'toolu_1',
+      result: { content: [{ type: 'text', text: original }], isError: false },
+    } as unknown as ToolLifecycleEvent), undefined);
+
+    const passed = run.mock.calls[0] as unknown as [string, ToolLifecycleEvent & { retained?: { token: string; chars: number } }];
+    const shown = passed[1].result as { content: Array<{ text: string }> };
+    expect(JSON.stringify(passed[1]).length).toBeLessThan(TOOL_LIFECYCLE_PAYLOAD_LIMIT);
+    expect(shown.content[0].text.length).toBe(4_000);
+    expect(passed[1].retained).toMatchObject({ chars: 2_000_000 });
+    expect(JSON.stringify(passed[1])).not.toContain('cindy-tool-retention');
+
+    // The promised readback is real: page 0 repeats exactly what the plugin saw, and the
+    // last page ends the original.
+    const token = passed[1].retained!.token;
+    expect(retention.read(token, 0, 4_000).text).toBe(shown.content[0].text);
+    const tail = retention.read(token, 1_999_000, TOOL_RESULT_READ_PAGE_CHARS);
+    expect(tail.text).toBe(original.slice(1_999_000));
+    expect(tail.nextOffset).toBeNull();
+    retention.dropSession('session-claude');
+    expect(retention.read(token).text).toBe('');
   });
 });
