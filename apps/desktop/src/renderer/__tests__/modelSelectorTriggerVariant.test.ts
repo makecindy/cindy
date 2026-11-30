@@ -593,7 +593,8 @@ describe('resolveRemoteModelListStatus', () => {
 describe('ModelSelector trigger variants', () => {
   // Unit regression for #9453: the existing trigger tests do not opt into the local shortcut. A connected
   // multi-effort model must render both controls, then hide the shortcut under route management.
-  it('only splits out the effort menu for an unmanaged task', () => {
+  // 2026-11-30: the shortcut opens the shared slider + speed menu (EffortQuickMenu), not a radio list.
+  it('only splits out the effort button for an unmanaged task', () => {
     const props = {
       remoteAgent: undefined,
       modelId: 'claude-opus-4-8',
@@ -610,10 +611,10 @@ describe('ModelSelector trigger variants', () => {
     const modelButton = { name: /Current: Opus 4\.8/ };
     const { rerender } = render(React.createElement(ModelSelector, props));
     expect(screen.getByRole('button', modelButton)).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole('button', effortButton), { key: 'Enter' });
-    const menu = screen.getByRole('menu', effortButton);
-    expect(within(menu).getByRole('menuitemradio', { checked: true })).toBeTruthy();
-    fireEvent.keyDown(menu, { key: 'Escape' });
+    // 这个文件里的 Popover 是常开的替身:只核对强度按钮带着「拉杆」这份内容;开合与 Esc 逐层关闭
+    // 由 ui:check 的 model-quick-config 场景在真实窗口里验证。
+    const menu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
+    expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
 
     const selection = { type: 'route' as const, id: 'managed' };
     rerender(React.createElement(ModelSelector, {
@@ -1465,7 +1466,9 @@ describe('ModelSelector trigger variants', () => {
       expect(trigger.title).not.toContain('previous-model');
       expect(trigger.title).toContain('Next message: Codex · GPT-6 Astra');
       expect(trigger.title.split('Next message:')[1]).not.toContain('快速');
-      expect(trigger.querySelector('[data-model-selection-pending]')).not.toBeNull();
+      // 2026-11-30 用户裁决:胶囊上写的就是下一条消息用的配置,待生效不再单独打标记;当前 / 下条的区分留在 title。
+      expect(trigger.querySelector('[data-model-selection-pending]')).toBeNull();
+      expect(trigger.textContent).not.toContain('下条消息');
       expect(Boolean(trigger.querySelector('[data-composer-engine-mark="codex"]'))).toBe(!ultra);
       expect(trigger.querySelector('.lucide-zap')).toBeNull();
       // The real selector must distinguish failed/preparing targets from an

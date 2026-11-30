@@ -131,7 +131,13 @@ export class AutoResumeBookkeeping {
   /** 待触发或正在异步判定的退避 attempt（sessionId → 句柄 + ownership 令牌）。 */
   private readonly schedules = new Map<
     string,
-    { timer: ReturnType<typeof setTimeout> | null; token: number; attemptToken: number | null }
+    {
+      timer: ReturnType<typeof setTimeout> | null;
+      token: number;
+      attemptToken: number | null;
+      deadlineMs: number;
+      fire: () => void;
+    }
   >();
 
   /**
@@ -588,6 +594,12 @@ export class AutoResumeBookkeeping {
       if (surfaceError && entry?.groupTerminal) this.deps.finalizeBotGroupSuppressedTerminal?.(entry.groupTerminal);
     }
     this.deps.abandonTakeover(sessionId, surfaceError ? detail?.message : undefined, token);
+    this.deps.log?.('auto-resume bookkeeping failed', {
+      sessionId,
+      attemptToken: token ?? null,
+      cause: 'finalized',
+      surfaceError,
+    });
     this.deps.onAutoResumeFailed?.(sessionId, token);
     if (entryAttemptToken !== null) this.releaseAttemptIfUnowned(sessionId, entryAttemptToken);
     if (token !== undefined) this.releaseAttemptIfUnowned(sessionId, token);
@@ -693,6 +705,12 @@ export class AutoResumeBookkeeping {
     this.releaseOrcaSuppressedTerminal(sessionId, orcaTerminal, true);
     if (entry?.groupTerminal) this.deps.finalizeBotGroupSuppressedTerminal?.(entry.groupTerminal);
     this.deps.rollbackGuardPendingResume(sessionId, attemptToken);
+    this.deps.log?.('auto-resume bookkeeping failed', {
+      sessionId,
+      attemptToken,
+      cause: 'unconfirmed',
+      clientId,
+    });
     this.deps.onAutoResumeFailed?.(sessionId, attemptToken);
     this.releaseAttemptIfUnowned(sessionId, attemptToken);
     return true;
@@ -734,7 +752,7 @@ export class AutoResumeBookkeeping {
     if (typeof run !== 'function') return;
     this.supersedeSchedule(sessionId);
     const token = ++this.scheduleSeq;
-    const timer = setTimeout(() => {
+    const fire = () => {
       const scheduled = this.schedules.get(sessionId);
       if (scheduled?.token !== token || scheduled.attemptToken !== attemptToken) {
         this.deps.log?.('interrupted-turn auto-resume callback superseded; ignoring', {
@@ -810,8 +828,10 @@ export class AutoResumeBookkeeping {
           error: error instanceof Error ? error.message : String(error),
         });
       }
-    }, delayMs);
-    this.schedules.set(sessionId, { timer, token, attemptToken });
+    };
+    const deadlineMs = performance.now() + delayMs;
+    const timer = setTimeout(fire, delayMs);
+    this.schedules.set(sessionId, { timer, token, attemptToken, deadlineMs, fire });
   }
 
   /** 新排期顶替旧排期：纯撤销，**不**回滚守卫额度（理由见 `schedule`）。 */
@@ -874,6 +894,44 @@ export class AutoResumeBookkeeping {
     );
   }
 
+  /**
+   * Shorten a still-waiting backoff timer for the exact attempt (e.g. when a
+   * healthy sibling account in the same pool is confirmed available right now).
+   * Only moves the timer to an earlier deadline. Once fired, cancelled, or
+   * superseded, this is a no-op.
+   */
+  rescheduleWaitingDelay(
+    sessionId: string,
+    attemptToken: number,
+    nextDelayMs: number,
+  ): boolean {
+    const scheduled = this.schedules.get(sessionId);
+    if (
+      !scheduled ||
+      scheduled.attemptToken !== attemptToken ||
+      scheduled.timer === null ||
+      this.currentAttempts.get(sessionId) !== attemptToken
+    ) {
+      return false;
+    }
+    const delayMs = Math.max(1, nextDelayMs);
+    const now = performance.now();
+    const deadlineMs = now + delayMs;
+    // The probe runs during backoff, so compare against the time still left.
+    if (deadlineMs >= scheduled.deadlineMs) return false;
+    const previousDelayMs = scheduled.deadlineMs - now;
+    clearTimeout(scheduled.timer);
+    scheduled.timer = setTimeout(scheduled.fire, delayMs);
+    scheduled.deadlineMs = deadlineMs;
+    this.deps.log?.('interrupted-turn auto-resume delay shortened', {
+      sessionId,
+      attemptToken,
+      previousDelayMs,
+      nextDelayMs: delayMs,
+    });
+    return true;
+  }
+
   // ── 会话终止收尾 ───────────────────────────────────────────────────────────
 
   /**
@@ -893,6 +951,11 @@ export class AutoResumeBookkeeping {
       this.currentAttempts.get(sessionId) ??
       this.pendingOutcomes.get(sessionId)?.attemptToken ??
       null;
+    const hadState =
+      attemptToken !== null ||
+      this.suppressedErrors.has(sessionId) ||
+      this.schedules.has(sessionId) ||
+      this.pendingOutcomes.has(sessionId);
     this.flushSuppressedError(sessionId, { force: true });
     const hadSchedule = this.cancelSchedule(sessionId);
     if (!hadSchedule && attemptToken !== null) {
@@ -905,6 +968,14 @@ export class AutoResumeBookkeeping {
     this.currentAttempts.delete(sessionId);
     this.suppressedErrorClients.delete(sessionId);
     this.failedTurnCompletionTails.delete(sessionId);
+    if (hadState) {
+      this.deps.log?.('auto-resume bookkeeping failed', {
+        sessionId,
+        attemptToken,
+        cause: 'teardown',
+        hadSchedule,
+      });
+    }
     this.deps.onAutoResumeFailed?.(sessionId, attemptToken ?? undefined);
   }
 }

@@ -714,6 +714,10 @@
       "idleMinutes": "閒久收回（分鐘）",
       "idleHint": "差事閒置滿此時長，此機即終其 Agent，名額隨釋；彼再遣訊時，將自動接回原言談。方行之差事不收回。填 0 則永不收回。",
       "idleInvalid": "請填 0～{{max}} 之整數。",
+      "guestHomeRetentionEnabled": "按日自動汰除受邀者舊籍",
+      "guestHomeRetentionDays": "留存日數",
+      "guestHomeRetentionHint": "本機 guest-homes 目錄中逾此日數之受邀者舊任務錄與快取將自動清除，方行之任務不刪。僅效於本機，不傳諸電腦組。未勾或填 -1 則不汰除。",
+      "guestHomeRetentionInvalid": "請填 1～{{max}} 之整數。",
       "usage": "今佔 {{used}} / {{total}}，出自 {{devices}} 台裝置；單台裝置至多佔 {{largest}} 個。",
       "applyHint": "存後即生效。調低上限不斷既有差事，僅限新增。機組轉送，按直接連線之裝置計數。",
       "save": "存之",
@@ -4246,6 +4250,7 @@
         "disableModel": "停此模型",
         "paymentRequired": "付費",
         "paymentUnlock": "付費解鎖",
+        "upstreamApplicationRequired": "需申請",
         "enableModel": "啟此模型",
         "capabilityGroupHint": "不見於模型之選；開關定相應功能可用此模型否",
         "accessWriteFailed": "停用之設未能存，請再試",
@@ -4710,6 +4715,7 @@
         "source": "法器所供",
         "declaredName": "法器中之名：{{name}}",
         "note": "此供方出於已安設之法器，以法器自身之引擎行差事。登門與連接皆於法器中理之；法器停用或卸除，則此項自此處隱去。",
+        "noteAccounts": "此供方出於已安設之法器，以法器自身之引擎行差事。登入與帳號皆於下方「訂閱帳號」理之；法器停用或卸除，則此項自此處隱去。",
         "openPlugin": "啟法器",
         "resetName": "復法器中之名",
         "suspendedBanner": "此供方已停，新差事與自運皆不復用之，君之他機與所共之友亦不得調用。法器自身不受其擾。若但不欲見於模型之選，可改為隱。",
@@ -10619,6 +10625,17 @@
         "switching": "易徑",
         "cleaning": "清舊備"
       }
+    },
+    "databaseMigration": {
+      "title": "方陞本機資料庫",
+      "progressLabel": "本機資料庫升級之進度",
+      "safetyHint": "升級前先自備份本機資料，請勿強行關閉 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 項",
+      "phase": {
+        "backingUp": "方備份本機資料庫",
+        "migrating": "方陞資料庫結構",
+        "finalizing": "方清舊備份"
+      }
     }
   },
   "welcome": {
@@ -12231,7 +12248,6 @@
       "defaultModel": "常例模型",
       "defaultModelHint": "僅用於同伴，與新差事之模型擇選各自獨立。各同伴可另擇。",
       "title": "同伴",
-      "description": "關乎同伴之通用規制。單一同伴之設，在{{pronoun}}自家頁中。",
       "rosterNote": "預置陣容隨版本而增。",
       "showReplyTarget": "顯回覆所應之訊",
       "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。"
@@ -12553,6 +12569,12 @@
           "NETWORK_ERROR": "{{name}}不能回覆：網路連線未成。\n請察網路或 Proxy，再遣之。",
           "RUNTIME_TIMEOUT": "{{name}}此番回覆逾時。\n請再遣訊，或擇他可用模型。",
           "RUNTIME_ERROR": "{{name}}此番未能回覆。\n請再遣訊；若仍未成，請察記錄並回報其事。"
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "察錯詳",
+          "hide": "收錯詳",
+          "copy": "錄之",
+          "copied": "已錄"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由夥伴主人在目前群組重新發起。",
@@ -15172,6 +15194,15 @@
         "description": "訂閱付費方案，或儲值餘資，即可用此模型。",
         "action": "覽付費之法"
       },
+      "upstreamApplication": {
+        "badge": "需申請",
+        "unlock": "前往申請",
+        "title": "須先申請",
+        "description": "此供方須本人申請使用權限，管理員不能代辦。申請獲准，即可用之。",
+        "descriptionNoLink": "此供方須本人申請使用權限，管理員不能代辦。請詢管理員申請之法，獲准即可用之。",
+        "action": "前往申請權限",
+        "dismiss": "知道了"
+      },
       "hidden": "已隱",
       "subscriptionDirectDisabled": {
         "chatgpt": "訂閱直連之 GPT 模型協議，暫不支援 SSH 遠端會話",
@@ -15275,6 +15306,7 @@
         "railFavorites": "珍藏",
         "railRecent": "近用",
         "railAll": "盡",
+        "brandTabs": "依廠家而擇",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "方讀彼機之模型…",
         "remoteFavoriteUnavailable": "{{source}} · 暫讀不得彼機之模型",
@@ -15295,7 +15327,6 @@
         "recommendedConfig": "所薦之設",
         "customized": "已自擇",
         "reset": "復所薦",
-        "fastTip": "Fast · 插隊加速 · 耗用更多",
         "effortEndFast": "更疾",
         "effortEndSmart": "更慧",
         "railSameEngine": "僅 {{agent}}",
@@ -15321,7 +15352,6 @@
         "unavailableOn": "「{{device}}」之 {{provider}} 今不可用。"
       },
       "preparation": {
-        "pending": "下則訊息",
         "preparing": "正備…",
         "failed": "切換未成",
         "usingPrevious": "此則用 {{actual}}，{{target}} 尚未備"
@@ -16199,6 +16229,10 @@
       "close": "闔",
       "customAnswer": "另書他答…",
       "answerPlaceholder": "請書君答…",
+      "addImage": "附圖",
+      "dropImagesHint": "釋手以附圖",
+      "imageOnlyRejection": "問札唯納圖檔（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "至多附 {{max}} 圖",
       "validation": {
         "required": "此項必填。",
         "choice": "請擇所列之項。",
@@ -16366,6 +16400,7 @@
       "codexHelperUnavailable": "此差事已啟用 cindy_helper，然今不可用；差事結果或無法回傳。",
       "codexHelperUnverified": "未能核實此差事之 cindy_helper 是否可用；差事結果或無法回傳。",
       "requestFormatError": "應用程式所發請求格式有謬，此答未能竟。",
+      "acpImagePromptTooLarge": "信未發。請分次傳圖，或縮圖再試。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
@@ -16388,6 +16423,7 @@
       "codexUsageLimit": "今所連之 Codex 名籍，耗用已達上限。請俟上限重置，或易他可用名籍，再試。",
       "gatewayQuotaExhausted": "Cindy AI 餘資不足，請儲值後續之",
       "viewBalance": "覽餘資",
+      "pluginEngineSignIn": "前往登入",
       "viewBalanceTitle": "開「耗用與計費」，覽餘資並儲值",
       "credentialSwitchBusy": "Codex 方行於他差事，暫不能依此差事所擇之模型來源而易（須重啟共用之 Codex 後臺程序）。俟其畢，點「再試」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之態，暫不能始此差事。稍候片刻，點「再試」；若屢見之，請重啟 Cindy。",
@@ -16507,6 +16543,7 @@
       "actionScheduled": "這次操作的任務授權已失效。下一輪仍會按計畫執行。",
       "actionExpired": "這次操作的任務授權已失效。請查看自動化最近一次執行的結果。",
       "modelRebuildRetry": "指令未發。請於電腦開此自動化，擇「即行」以重試。",
+      "modelOverloaded": "所選模型服務暫滿，自動運行未能竟功。",
       "actionRecovered": "這次操作的授權已失效。同一自動化後來已成功執行。",
       "text": "前有自運未成。",
       "prCheck_dns": "{{device}} 未能析 {{host}} 之址。若屢然，宜察此機之網路與 DNS。凡 {{failures}} 次未成。自 {{retry}} 始，循例可復檢。",
@@ -18927,6 +18964,8 @@
         "label": "尋之條件",
         "active": "篩 {{count}}",
         "reset": "重設",
+        "pinnedOnly": "只觀置頂",
+        "removePinned": "除置頂之篩",
         "allProjects": "諸案"
       },
       "match": {
@@ -23893,6 +23932,10 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登入逾時，請重試。",
+    "pluginLoginBusy": "方登入，請俟其畢。",
+    "pluginLoginUnsupported": "法器不支援此登入之法。",
+    "pluginLoginInvalidSecret": "法器不能用此金鑰，請核而重試。",
     "existing": {
       "menu": "更多新增方式",
       "connect": "連接既有登入…",
@@ -24231,13 +24274,17 @@
       "mapTitle": "今如何行",
       "mapDescription": "自左而右：行何路，落何源；源跨數機、數帳號者，復分其機、其帳號。點路可修之。",
       "columnSources": "源",
-      "columnComputers": "諸機",
       "columnAccounts": "帳號",
       "columnEmpty": "尚無",
+      "fold": {
+        "collapse": "收「{{name}}」之後 {{count}} 格",
+        "expand": "展「{{name}}」之後 {{count}} 格",
+        "collapseAll": "盡收",
+        "expandAll": "盡展"
+      },
       "openRoute": "啟路「{{name}}」",
       "openProvider": "啟「{{name}}」之供應商設定",
       "balance": {
-        "average": "均餘 {{percent}}%",
         "left": "餘額",
         "payg": "按量",
         "paygNote": "按量計費，無訂閱之餘",
@@ -24313,6 +24360,16 @@
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
+    },
+    "balance": {
+      "current": "方用",
+      "sources": "諸源",
+      "expiringShort": "將屆期",
+      "expiringTitle_one": "{{count}} 份配額將屆期而未盡",
+      "expiringTitle_other": "{{count}} 份配額將屆期而未盡",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置則不存，宜及今用之。"
     }
   },
   "projectSettings": {

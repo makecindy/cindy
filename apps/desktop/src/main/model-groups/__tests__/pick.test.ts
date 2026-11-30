@@ -863,16 +863,22 @@ it('asks for the quota readings on hand only when the request is for display', a
     id: 'a', name: 'a', source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
     models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
   } as unknown as ProviderView;
-  const quotaWindows = vi.fn(async (_options?: { cached?: boolean }) => new Map<string, ModelGroupTraceQuota[]>());
+  const quotaWindows = vi.fn(async (options?: { cached?: boolean; passive?: boolean }) => {
+    void options;
+    return new Map<string, ModelGroupTraceQuota[]>();
+  });
   const resolver = createModelGroupResolver({
     config: () => groups, views: async () => [view], agents: () => ['codex'],
     harnessInstalled: async () => true, quotaWindows, scope: () => 'owner', now: () => NOW,
   });
   const selection = { type: 'route', id: 'r1' } as const;
   await resolver.resolve({ selection, dryRun: true, cachedQuota: true });
+  await resolver.resolve({ selection, dryRun: true, cachedQuota: true, passiveQuota: true });
   await resolver.resolve({ selection, dryRun: true });
   await resolver.resolve({ selection });
-  expect(quotaWindows.mock.calls.map(([options]) => options?.cached === true)).toEqual([true, false, false]);
+  expect(quotaWindows.mock.calls.map(([options]) => [options?.cached === true, options?.passive === true])).toEqual([
+    [true, false], [true, true], [false, false], [false, false],
+  ]);
 });
 
 it('resolves SSH native Codex candidates from the SSH host catalog without local openai login or local codex install', async () => {

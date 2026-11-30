@@ -900,6 +900,7 @@ export class LibraryVault {
     const tmp = path.join(this.tmpDir, `${randomUUID()}.tmp`);
     let openedStat: fs.Stats | null = null;
     let fh: fs.promises.FileHandle | null = null;
+    let renameVerified = false;
     try {
       if (opts.createParent !== false) await fs.promises.mkdir(path.dirname(target), { recursive: true });
       fh = await fs.promises.open(tmp, 'wx', 0o600);
@@ -927,12 +928,13 @@ export class LibraryVault {
         // 就位后被换(或落到了非预期对象):如实报内部错误,不静默。
         return fail('INTERNAL', '写入就位校验失败(目标 identity 不一致)');
       }
+      renameVerified = !opts.ifNotExists;
       return { ok: true as const, dev: after.dev, ino: after.ino };
     } catch (err) {
       return this.tmpFailure(err, '写入失败(主机 IO 错误)');
     } finally {
       if (fh) await fh.close().catch(() => {});
-      await fs.promises.unlink(tmp).catch(() => {});
+      if (!renameVerified) await fs.promises.unlink(tmp).catch(() => {});
     }
   }
 

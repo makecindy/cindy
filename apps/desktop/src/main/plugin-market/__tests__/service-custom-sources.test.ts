@@ -158,6 +158,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
     if (runtime.failAfterCommit) throw new Error('post-commit step failed');
     return installed;
   },
+  hasAdditionalGhostActivity: vi.fn(() => false),
   hasPendingGhostCalls: vi.fn(() => runtime.pendingCalls),
   hasRunningGhostErrand: vi.fn(() => runtime.runningErrand),
   hasRunningGhostCindyWork: vi.fn(() => runtime.cindyWork),
