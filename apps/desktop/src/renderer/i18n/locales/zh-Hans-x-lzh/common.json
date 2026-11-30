@@ -18921,6 +18921,8 @@
         "label": "寻之条件",
         "active": "筛 {{count}}",
         "reset": "重设",
+        "pinnedOnly": "只观置顶",
+        "removePinned": "除置顶之筛",
         "allProjects": "诸案"
       },
       "match": {

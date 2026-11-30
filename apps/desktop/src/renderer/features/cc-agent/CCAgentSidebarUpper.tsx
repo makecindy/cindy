@@ -971,6 +971,7 @@ export function CCAgentSidebarUpper() {
             <CollapsedView
               navigate={navigate}
               allSearchProjects={visibleSearchProjects}
+              pinnedSearchSessions={searchProjectGroups.pinned}
               searchableSessionIds={visibleSearchSessionIds}
               pluginSources={filter.pluginSources}
               hiddenProjectKeys={hiddenProjectKeys}
@@ -1896,7 +1897,7 @@ function ExpandedView({
   // query 非空时同一份顶部导航 sticky 钉住,结果替换下方列表,不再用 overlay 盖输入框。
   const { search, openSignal } = useConversationSearchContext();
   // 伙伴 / 群聊并入侧栏总搜索,命中排在会话结果之前。
-  const teammateMatches = useTeammateSearchMatches(search.trimmed, search.lockedSessionGroupName);
+  const teammateMatches = useTeammateSearchMatches(search.pinnedOnly ? '' : search.trimmed, search.lockedSessionGroupName);
   const gcProjectKeys = useMemo(
     () => projectUniverse.projects.map((p) => p.projectKey),
     [projectUniverse.projects],
@@ -2603,8 +2604,9 @@ function ExpandedView({
   // 搜索结果替换同一滚动容器里的列表:打开 / 换词 / 换筛选时滚回顶部;
   // 清查询时还原搜索前记下的列表位置。
   const wasSearchActiveRef = useRef(false);
-  const searchProjectKey =
-    search.projectSelection === 'all' ? 'all' : search.projectSelection.join('\0');
+  const searchProjectKey = Array.isArray(search.projectSelection)
+    ? search.projectSelection.join('\0')
+    : search.projectSelection;
   useLayoutEffect(() => {
     const el = sidebarScrollRef.current;
     if (!el) return;
@@ -4352,6 +4354,7 @@ interface CollapsedProps {
   navigate: ReturnType<typeof useNavigate>;
   /** 全量项目(供 rail 搜索图标钮的 ConversationSearchBox 用)。 */
   allSearchProjects: ProjectNode[];
+  pinnedSearchSessions: readonly Session[];
   searchableSessionIds: string[];
   pluginSources?: UseSidebarFilterReturn['pluginSources'];
   hiddenProjectKeys: ReadonlySet<string>;
@@ -4381,6 +4384,7 @@ interface CollapsedProps {
 function CollapsedView({
   navigate,
   allSearchProjects,
+  pinnedSearchSessions,
   searchableSessionIds,
   pluginSources,
   hiddenProjectKeys,
@@ -4481,6 +4485,7 @@ function CollapsedView({
           <ConversationSearchBox
             navigate={navigate}
             allKnownProjects={allSearchProjects}
+            pinnedSessions={pinnedSearchSessions}
             allowedSessionIds={searchableSessionIds}
             pluginSources={pluginSources}
             hiddenProjectKeys={hiddenProjectKeys}

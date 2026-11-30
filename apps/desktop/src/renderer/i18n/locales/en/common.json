@@ -19009,6 +19009,8 @@
         "label": "Search criteria",
         "active": "{{count}} filters",
         "reset": "Reset",
+        "pinnedOnly": "Pinned only",
+        "removePinned": "Remove pinned filter",
         "allProjects": "All projects"
       },
       "match": {

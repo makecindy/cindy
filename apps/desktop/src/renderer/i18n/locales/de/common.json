@@ -19009,6 +19009,8 @@
         "label": "Suchkriterien",
         "active": "{{count}} Filter",
         "reset": "Zurücksetzen",
+        "pinnedOnly": "Nur angeheftete Einträge",
+        "removePinned": "Filter für angeheftete Einträge entfernen",
         "allProjects": "Alle Projekte"
       },
       "match": {
