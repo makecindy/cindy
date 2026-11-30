@@ -187,20 +187,40 @@ describe('Codex spawn MCP ownership', () => {
     await fs.symlink(outsideRules, path.join(migratedHome, 'rules'), process.platform === 'win32' ? 'junction' : 'dir');
     await expect(f.prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
     expect(await fs.readdir(outsideRules)).toEqual([]);
+
+    // Non-Cindy rule files inside a linked codex-home must be preserved without overwriting.
+    await fs.rm(path.join(migratedHome, 'rules'), { recursive: true, force: true });
+    await fs.mkdir(path.join(migratedHome, 'rules'));
+    await fs.writeFile(rulesFile, '# custom user policy');
+    await expect(f.prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
+    expect(await fs.readFile(rulesFile, 'utf8')).toBe('# custom user policy');
   });
 
-  it('skips rule installation without failing when codex-home links to standalone ~/.codex', async () => {
+  it('skips rule installation without failing when codex-home links to standalone ~/.codex or CODEX_HOME', async () => {
     const fakeUserHome = path.join(scratch, 'user-home');
     const standaloneCodex = path.join(fakeUserHome, '.codex');
     await fs.mkdir(standaloneCodex, { recursive: true });
     await fs.symlink(standaloneCodex, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
 
     const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeUserHome);
+    const previousCodexHome = process.env.CODEX_HOME;
+    delete process.env.CODEX_HOME;
     try {
       await expect(fixture().prepare([], {})).resolves.toBeDefined();
       expect(await fs.readdir(standaloneCodex)).toEqual([]);
+
+      const customCodexHome = path.join(scratch, 'custom-codex-home');
+      await fs.mkdir(customCodexHome);
+      await fs.rm(fixtureHome(), { recursive: true, force: true });
+      await fs.symlink(customCodexHome, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+      process.env.CODEX_HOME = customCodexHome;
+
+      await expect(fixture().prepare([], {})).resolves.toBeDefined();
+      expect(await fs.readdir(customCodexHome)).toEqual([]);
     } finally {
       homedirSpy.mockRestore();
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
     }
   });
 

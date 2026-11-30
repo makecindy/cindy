@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { COMPUTER_TOOL_NAMES } from '@cindy/mcps/computer';
+import { codexHomeDir } from '../../shared/codexHome.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 
 // Codex evaluates native prefix rules before spawning shell commands, including
@@ -57,10 +58,16 @@ async function resolveLinkedAppHomeRoot(appHome: string): Promise<'skip' | 'link
     throw new Error('Unexpected Codex desktop rule directory');
   }
 
-  // Never write persistent command restrictions into the user's standalone ~/.codex
-  // when codex-home itself links directly to it.
-  const standaloneHome = await fs.realpath(path.join(os.homedir(), '.codex')).catch(() => null);
-  if (standaloneHome && sameResolvedPath(resolvedAppHome, standaloneHome)) return 'skip';
+  // Never write persistent command restrictions into the user's standalone
+  // Codex CLI home (~/.codex or custom CODEX_HOME) when codex-home links to it.
+  const standaloneCandidates = new Set([
+    codexHomeDir(process.env, os.homedir()),
+    path.join(os.homedir(), '.codex'),
+  ]);
+  for (const candidate of standaloneCandidates) {
+    const standaloneHome = await fs.realpath(candidate).catch(() => null);
+    if (standaloneHome && sameResolvedPath(resolvedAppHome, standaloneHome)) return 'skip';
+  }
   return 'linked';
 }
 
