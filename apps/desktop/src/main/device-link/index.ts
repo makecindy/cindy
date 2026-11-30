@@ -2470,11 +2470,15 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
 
 /** 切换「允许远程桌面」开关后即时广播 presence-set，便于控制端直接短路探测。 */
 export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
-  pollExternalSettingsChange();
+  // 开关已先落盘；先同步快照基线再轮询外部变更，避免同一改动被 pollExternalSettingsChange
+  // 与下方 sendPresence 连续广播两次，同时保留对并发外部改写的收敛。
   if (appliedSettingsSnapshot) {
     appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteDesktopEnabled: enabled };
   }
-  client?.sendPresence({ remoteDesktopEnabled: enabled });
+  pollExternalSettingsChange();
+  if (readDeviceLinkSettings().remoteDesktopEnabled === enabled) {
+    client?.sendPresence({ remoteDesktopEnabled: enabled });
+  }
 }
 
 /**

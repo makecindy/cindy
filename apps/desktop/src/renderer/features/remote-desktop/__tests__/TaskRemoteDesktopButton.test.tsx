@@ -280,6 +280,7 @@ it('preserves confirmed availability across routine directory expiry renewals wi
 it('short-circuits remoteDesktopEnabled=false with zero RPCs and re-probes when enabled or on link reset', async () => {
   let onStatusChanged!: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void;
   let onDirectoryInvalidated!: () => void;
+  let onPresenceChanged!: (payload: DeviceLinkPresenceSnapshot) => void;
   Object.assign(window, {
     electronAPI: {
       deviceLink: {
@@ -292,7 +293,10 @@ it('short-circuits remoteDesktopEnabled=false with zero RPCs and re-probes when 
           onDirectoryInvalidated = cb;
           return () => {};
         },
-        onPresenceChanged: () => () => {},
+        onPresenceChanged: (cb: typeof onPresenceChanged) => {
+          onPresenceChanged = cb;
+          return () => {};
+        },
       },
       openRemoteDesktop: open,
     },
@@ -322,4 +326,48 @@ it('short-circuits remoteDesktopEnabled=false with zero RPCs and re-probes when 
   });
   await act(async () => {});
   expect(invoke).toHaveBeenCalledTimes(3);
+
+  // Legacy relay directory omits remoteDesktopEnabled while direct peer presence
+  // sends false then true: re-enabling must recover out of cached disabled state,
+  // and repeated true presence while already available must not re-probe.
+  invoke.mockResolvedValueOnce({ ...capabilities, enabled: false });
+  fixture.devices = [device()];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(4);
+  expect(unavailable().getAttribute('aria-label')).toContain(i18n.t('remoteDesktop.disabled'));
+
+  invoke.mockResolvedValueOnce(capabilities);
+  await act(async () => {
+    onPresenceChanged({
+      deviceId: 'remote',
+      deviceName: 'Remote computer',
+      platform: 'win32',
+      appVersion: '1',
+      online: true,
+      busy: false,
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      lastSeenAt: 2_000,
+    });
+  });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(5);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+
+  await act(async () => {
+    onPresenceChanged({
+      deviceId: 'remote',
+      deviceName: 'Remote computer',
+      platform: 'win32',
+      appVersion: '1',
+      online: true,
+      busy: true,
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      lastSeenAt: 3_000,
+    });
+  });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(5);
 });

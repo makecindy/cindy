@@ -724,28 +724,45 @@ export function handleListDevices(
           const controlAvailable = deps.isPeerControlAvailable?.(deviceId) !== false;
           const presenceFresh = deps.isPresenceFreshAfterRequest?.(deviceId, presenceRequestEpoch) === true;
           const evidence = appliedEvidence.get(deviceId);
+          const projectDesktopFlag = (
+            available: boolean,
+            preferCurrent: boolean,
+          ): { remoteDesktopEnabled?: boolean } => {
+            if (!available) return {};
+            const flag = preferCurrent
+              ? (typeof current?.remoteDesktopEnabled === 'boolean'
+                  ? current.remoteDesktopEnabled
+                  : device.remoteDesktopEnabled)
+              : (typeof device.remoteDesktopEnabled === 'boolean'
+                  ? device.remoteDesktopEnabled
+                  : current?.remoteDesktopEnabled);
+            return typeof flag === 'boolean' ? { remoteDesktopEnabled: flag } : {};
+          };
+          const { remoteDesktopEnabled: _deviceDesktopEnabled, ...deviceWithoutDesktop } = device;
           if (presenceFresh) {
             const online = current?.online === true || (current?.online !== false && retained);
             const available = current?.available === true && current.disabled !== true && nonMobile;
-            const { remoteDesktopEnabled: deviceDesktopEnabled, ...deviceRest } = device;
-            const remoteDesktopEnabled = !available
-              ? undefined
-              : typeof current?.remoteDesktopEnabled === 'boolean'
-                ? current.remoteDesktopEnabled
-                : deviceDesktopEnabled;
             return {
-              ...deviceRest,
+              ...deviceWithoutDesktop,
               online,
               remoteControlEnabled: available,
-              ...(typeof remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled } : {}),
+              ...projectDesktopFlag(available, true),
             };
           }
           if (evidence) {
             if (!evidence.online) {
-              return { ...device, ...(retained ? { online: true,
-                remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true } : { remoteControlEnabled: false }) };
+              const available = retained && nonMobile && controlAvailable && current?.disabled !== true;
+              return retained
+                ? { ...deviceWithoutDesktop, online: true, remoteControlEnabled: available, ...projectDesktopFlag(available, false) }
+                : { ...deviceWithoutDesktop, remoteControlEnabled: false };
             }
-            return { ...device, online: true, remoteControlEnabled: nonMobile && evidence.enabled === true };
+            const available = nonMobile && evidence.enabled === true;
+            return {
+              ...deviceWithoutDesktop,
+              online: true,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
           }
           // A bounded cached REST row is not new presence/control evidence.
           // Keep only the target whose current authenticated data path is verified.
@@ -755,13 +772,25 @@ export function handleListDevices(
             return { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
           }
           if (current?.disabled === true) {
-            return { ...device, online: device.online === true || retained, remoteControlEnabled: false };
+            return { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
           }
           if (device.online === true) {
-            const enabled = device.remoteControlEnabled === true && controlAvailable;
-            return { ...device, ...(nonMobile && enabled ? { remoteControlEnabled: true } : { remoteControlEnabled: false }) };
+            const available = nonMobile && device.remoteControlEnabled === true && controlAvailable;
+            return {
+              ...deviceWithoutDesktop,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
           }
-          if (retained) return { ...device, online: true, remoteControlEnabled: nonMobile && controlAvailable };
+          if (retained) {
+            const available = nonMobile && controlAvailable;
+            return {
+              ...deviceWithoutDesktop,
+              online: true,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
+          }
           return stale ? { ...device, online: false } : device;
         }),
         ...(stale ? { stale: true as const } : {}),

@@ -143,7 +143,10 @@ export function useRemoteDesktopAvailability(deviceId: string) {
       if (
         !snapshot.online ||
         !snapshot.remoteControlEnabled ||
-        snapshot.remoteDesktopEnabled === false
+        snapshot.remoteDesktopEnabled === false ||
+        (snapshot.remoteDesktopEnabled === true &&
+          checkedRef.current !== null &&
+          checkedRef.current.reason !== null)
       ) {
         invalidate();
       }
