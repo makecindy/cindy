@@ -927,17 +927,24 @@ export class InputHandoffSession {
       const windows = await driver.windows().catch(() => null);
       if (!windows || !current()) return;
       const mine = windows.apps.find((entry) => entry.pid === target.pid);
+      if (mine?.controlDenied) {
+        this.end('failed', 'failure', 'permission');
+        return;
+      }
       const matches = target.window.windowId !== undefined
         ? mine?.windows.filter((w) => w.windowId === target.window.windowId) ?? []
         : [];
       // A temporarily unidentifiable AX window may still be the bound window.
       if (matches.length > 1 || (target.window.windowId !== undefined && matches.length === 0 &&
           mine?.windows.some((w) => w.windowId === undefined))) return;
+      // A same-app popup does not replace the known scan window just by taking focus.
+      if (matches[0] && (!matches[0].focused || matches[0].minimized)) return;
       const window = target.window.windowId !== undefined
         ? (matches.length === 1 && matches[0].title === target.window.title ? matches[0] : undefined)
         : mine?.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
           ?? mine?.windows.find((w) => w.title === target.window.title);
-      const otherFocused = windows.frontmost === target.pid && mine?.windows.some((w) => w.focused && !w.minimized && w !== window);
+      const otherFocused = !matches.length && windows.frontmost === target.pid &&
+        mine?.windows.some((w) => w.focused && !w.minimized && w !== window);
       if (!window || otherFocused) {
         // The window closed, changed its title, or a new one of the same app took over. Whatever
         // other app happens to be in front is not followed: it says nothing about this sign-in.
@@ -948,7 +955,7 @@ export class InputHandoffSession {
         }
         if (follow === 'ended') {
           if (!mine) {
-            const all = await driver.windows({ background: true }).catch(() => null);
+            const all = await driver.windows({ background: true, targetPid: target.pid }).catch(() => null);
             if (!all || !current()) return;
             const hidden = all.apps.find((app) => app.pid === target.pid);
             if (hidden?.controlDenied) {
@@ -1748,6 +1755,8 @@ export class InputHandoffSession {
       if (front && window && !(currentAsks && unchanged)) return toTarget(front, window);
     }
     const matches = mine?.windows.filter((w) => sameWindowIdentity(w, current.window)) ?? [];
+    if (current.window.windowId !== undefined && (matches.length > 1 ||
+        (!matches.length && mine?.windows.some((w) => w.windowId === undefined)))) return null;
     const sameWindow = current.window.windowId !== undefined ? (matches.length === 1 ? matches[0] : undefined)
       : matches[0] ?? mine?.windows.find((w) => w.title === current.window.title);
     // A new window in the same app took focus (dialogs, popups, sign-in windows).

@@ -652,9 +652,15 @@ func handoffWindowList(_ request: [String: Any] = [:]) -> [String: Any] {
   }
   // An app with only minimized windows has nothing on screen (macOS may even report it hidden), yet the step may wait in one of them.
   let onScreen = pids
+  let targetPid = (request["targetPid"] as? Int).flatMap { Int32(exactly: $0) }
   if request["background"] as? Bool == true {
-    for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
-      pids.insert(running.processIdentifier)
+    if let targetPid = targetPid {
+      // A known off-Space window may belong to an accessory app with no Dock icon.
+      pids = [targetPid]
+    } else {
+      for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
+        pids.insert(running.processIdentifier)
+      }
     }
   }
   let chosenAppsOnly = !CGPreflightPostEventAccess() && controlsAllApps() == false
@@ -666,6 +672,7 @@ func handoffWindowList(_ request: [String: Any] = [:]) -> [String: Any] {
     let element = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(element, 0.3)
     let read = handoffWindows(element)
+    if targetPid == pid && read.error == .cannotComplete { return ["error": "unavailable"] }
     let controlDenied = chosenAppsOnly && read.error == .apiDisabled
     let focused = read.windows.isEmpty ? nil : handoffElement(handoffAttr(element, kAXFocusedWindowAttribute))
     let frames = read.windows.map { handoffFrame($0) ?? [] }

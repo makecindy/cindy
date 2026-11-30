@@ -467,6 +467,50 @@ describe('InputHandoffSession', () => {
     }
   });
 
+  // #8640 unit: the submitted form must not rebind to a pre-existing same-app
+  // window just because the original's AX identity became temporarily unavailable.
+  it('does not read a pre-existing focused window after the submitted target loses its ID', async () => {
+    const desktop = fakeDesktop({ rejects: true });
+    const windows = desktop.driver.windows;
+    const snapshot = desktop.driver.snapshot;
+    const act = desktop.driver.act;
+    let submitted = false;
+    let readOtherWindow = false;
+    desktop.driver.windows = async (options) => {
+      const list = await windows(options);
+      const app = list.apps.find((entry) => entry.pid === 10)!;
+      const original = app.windows[0];
+      app.windows = [
+        { ...original, focused: !submitted, windowId: submitted ? undefined : 71 },
+        { ...original, title: 'Unrelated', index: 1, focused: submitted, windowId: 72 },
+      ];
+      return list;
+    };
+    desktop.driver.snapshot = async (pid, window) => {
+      if (window?.windowId === 72) readOtherWindow = true;
+      if (submitted && window?.windowId === 71) return { error: 'target_gone' };
+      const raw = await snapshot(pid, window);
+      return 'error' in raw ? raw : { ...raw, window: { ...raw.window, windowId: 71 } };
+    };
+    desktop.driver.act = async (request) => {
+      const result = await act(request);
+      if (request.kind === 'press') submitted = true;
+      return result;
+    };
+    const { session, finished, latest } = harness(desktop.driver, { target: { app: 'Example', windowTitle: 'Sign in' } });
+    try {
+      await session.start();
+      const step = latest();
+      await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'owner@example.test' }, action: { kind: 'submit' } });
+      expect(submitted).toBe(true);
+      expect(readOtherWindow).toBe(false);
+      expect(finished).toEqual([]);
+      expect(latest()).toMatchObject({ phase: 'ready', stepNumber: 1 });
+    } finally {
+      session.cancel();
+    }
+  });
+
   it.each([true, false])('stays on a form when the owner switches to an unchanged app (previous identity known: %s)', async (knownBefore) => {
     const desktop = fakeDesktop({ rejects: true });
     let switched = false;

@@ -283,7 +283,7 @@ describe('代输入 scan-to-sign-in', () => {
       const app = list.apps[0];
       if (appearance === 'unknown') {
         app.windows = app.windows.map((window) => ({ ...window, windowId: undefined, minimized: true }));
-      } else if (appearance === 'hidden' && !options?.background) {
+      } else if (appearance === 'hidden' && (!options?.background || options.targetPid !== app.pid)) {
         list.apps = list.apps.filter((entry) => entry.pid !== app.pid);
       }
       return list;
@@ -303,6 +303,40 @@ describe('代输入 scan-to-sign-in', () => {
     desktop.stage = 'closed';
     await watch();
     expect(finished).toEqual([expect.objectContaining({ status: 'succeeded', reason: 'detected' })]);
+  });
+
+  // #8640 unit: a same-app popup without a code says nothing about the original QR window.
+  it('keeps waiting when a different window in the same app takes focus', async () => {
+    const desktop = qrDesktop({ windowId: 101 });
+    const windows = desktop.driver.windows;
+    const qr = desktop.driver.qr!;
+    let popup = false;
+    desktop.driver.windows = async (options) => {
+      const list = await windows(options);
+      if (popup) {
+        const original = list.apps[0].windows[0];
+        list.apps[0].windows = [
+          { ...original, focused: false },
+          { ...original, title: 'Save password?', index: 1, windowId: 102 },
+        ];
+      }
+      return list;
+    };
+    desktop.driver.qr = (target, frame) => target.window.windowId === 102 ? Promise.resolve(null) : qr(target, frame);
+    const { session, latest, finished } = harness(desktop.driver);
+    try {
+      await session.start();
+      popup = true;
+      await watch();
+      expect(latest()).toMatchObject({ phase: 'ready', qr: 'scan' });
+      expect(finished).toEqual([]);
+      popup = false;
+      desktop.stage = 'code';
+      await watch();
+      expect(latest().controls).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'Code' })]));
+    } finally {
+      session.cancel();
+    }
   });
 
   it('ends when the window with the code closes', async () => {
