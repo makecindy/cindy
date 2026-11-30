@@ -172,10 +172,11 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 
 按用户影响排序：
 
-**Agent-Net 测试设施（#13918，诊断中）。** 多文件并行启动 Host regressions 时，
-relay-only 的进程内 `AgentNetSocket` 偶发在 peer link 建立前关闭。原始[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)记录为
+**Agent-Net hello 名称校验（#13918，已修复）。** macOS CI 的 Host 回归失败是因为 GitHub runner 的主机名经过 Host 的
+`主机名 · Cindy Host` 回退后超过 Agent-Net relay 允许的 64 字符，relay 以 `1008 invalid control` 拒收 `metadata-deviceName`。
+原始[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)记录为
 `code=OTHER message=connection closed; stage=transport-handshake relayConnected=true relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none stun=not-attempted candidates=websocket-relay-only`。
-当前先收集两端中转 socket 的 close code、reason、调用方栈、进程号和活动句柄，保持原有同一 Host 回归进程、同时首拨和无重试形态；`CI && darwin` 跳过已删除。根因和测试设施修法待 macOS CI 诊断确认。
+Host 与 Desktop 现在共享 hello 名称规范化，清理控制字符、空值回退固定名称，并按字素安全截断到 64 字符；保留服务端关闭原因转发诊断。产品同时首拨裁决不变，`CI && darwin` 跳过已删除。
 
 1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，尚无 macOS 发布包。用户退出 macOS
    后重新登录时的自启，以及用本模板带真实账号运行时经 Electron 辅助进程访问钥匙串，均尚未实测。

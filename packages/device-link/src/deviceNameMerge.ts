@@ -3,6 +3,21 @@ import type { DeviceView } from './protocol.js';
 /** Agent-Net relay enforces a 64-character cap on custom device names. */
 export const AGENT_NET_DEVICE_NAME_MAX_LENGTH = 64;
 
+/** Keep the self-reported name within the Agent-Net relay's hello metadata contract. */
+export function normalizeAgentNetReportedName(value: unknown, fallback = 'Cindy Host'): string {
+  const clean = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim() : '';
+  const source = clean || fallback;
+  if (source.length <= AGENT_NET_DEVICE_NAME_MAX_LENGTH) return source;
+  const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  if (!segmenter) return Array.from(source).slice(0, AGENT_NET_DEVICE_NAME_MAX_LENGTH).join('');
+  let result = '';
+  for (const { segment } of segmenter.segment(source)) {
+    if (result.length + segment.length > AGENT_NET_DEVICE_NAME_MAX_LENGTH) break;
+    result += segment;
+  }
+  return result.trim() || fallback;
+}
+
 function trimmedName(value: string | null | undefined): string {
   return typeof value === 'string' ? value.trim() : '';
 }

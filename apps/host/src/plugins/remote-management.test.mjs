@@ -73,10 +73,7 @@ test('Host serves plugin management to certified controllers and binds package c
   const ownerId = bootstrap.ownerCertificate.subject;
   configureHostOwner({ userDataDir: profile, ownerId });
   cleanup.after(() => commitVolatileAppSession('signed-out', null, true));
-  const relayDiagnostics = [];
-  const relay = await startAgentNetRelay({ dataDir: path.join(profile, 'relay'), bootstrap,
-    logger: { info: () => {}, warn: (fields, message) => relayDiagnostics.push({ fields, message }), error: () => {} },
-  });
+  const relay = await startAgentNetRelay({ dataDir: path.join(profile, 'relay'), bootstrap });
   cleanup.after(() => relay.close());
   const module = await WebAssembly.compile(await fs.readFile(
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
@@ -88,11 +85,6 @@ test('Host serves plugin management to certified controllers and binds package c
       client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
       onRelayClosed: (code, reason) => socketDiagnostics.push({ label, event: 'relay-closed', code, reason: reason ?? null, pid: process.pid }),
     });
-    const close = socket.close.bind(socket);
-    socket.close = () => {
-      socketDiagnostics.push({ label, event: 'close-called', pid: process.pid, stack: new Error().stack?.split('\n').slice(1, 5).join('\n') });
-      return close();
-    };
     return socket;
   };
   async function enroll(name) {
@@ -213,8 +205,6 @@ test('Host serves plugin management to certified controllers and binds package c
         `rosterKnown=${socketForLink.knowsPeer(target)} certificatePresent=${Boolean(socketForLink.certificateFor(target))} ` +
         `dialing=${socketForLink.isDialing(target)} peerPath=${peer?.path ?? 'none'} ` +
         `diagnostics=${JSON.stringify(socketDiagnostics)} ` +
-        `relayDiagnostics=${JSON.stringify(relayDiagnostics)} ` +
-        `activeHandles=${process._getActiveHandles?.().map(handle => handle?.constructor?.name ?? 'unknown').join(',') ?? 'unavailable'} ` +
         'stun=not-attempted candidates=websocket-relay-only', { cause });
     }
     await client.openLink(target, { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' }, 5_000);
