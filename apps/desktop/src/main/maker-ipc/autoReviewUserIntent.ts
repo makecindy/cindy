@@ -22,7 +22,7 @@ export async function restoreAutoReviewSteerIntent(
   // Resource changes already carry an explicit replacement, including an empty one.
   if (options[AUTO_REVIEW_USER_INTENT] !== undefined) return options[AUTO_REVIEW_USER_INTENT];
   const context = options[MAIN_OWNED_SEND_CONTEXT];
-  if (context && context.origin.kind !== 'desktop' && context.origin.kind !== 'im') return undefined;
+  if (context && context.origin.kind !== 'desktop') return undefined;
   if (options[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
     const history = await readHistory();
     options.signal?.throwIfAborted();
