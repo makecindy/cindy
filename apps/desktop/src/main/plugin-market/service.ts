@@ -1093,6 +1093,7 @@ interface PluginMarketRefreshContext {
     ghosts: readonly InstalledGhost[];
     values: LocalInstallSnapshot['manifestIdentityByStoragePart'];
   };
+  onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
 }
 
 /** 未登录浏览公开目录时不读本机账本 / 已装列表，避免带出上一账号的安装态。 */
@@ -1624,8 +1625,11 @@ export class PluginMarketService {
     const includeCounts = !input.cursor && input.counts !== false;
     if (scope === 'custom' && !includeCounts) state.serverDone = true;
     // Start the independent server read before bounded local-source discovery.
-    const serverPage = state.serverDone ? null : this.api.catalog({ scope: scope === 'custom' ? 'all' : scope,
-      query: query || undefined, limit: scope === 'custom' ? 1 : limit, cursor: state.serverCursor, counts: includeCounts, ...(sort ? { sort } : {}) })
+    const serverPage = state.serverDone ? null : runWithPluginMarketRateLimitHooks(
+      this.rateLimitHooks(owner, false),
+      () => this.api.catalog({ scope: scope === 'custom' ? 'all' : scope,
+        query: query || undefined, limit: scope === 'custom' ? 1 : limit, cursor: state.serverCursor, counts: includeCounts, ...(sort ? { sort } : {}) }),
+    )
       .then(page => ({ page }), error => ({ error }));
     let discovered = !!owner && customSourceNames.length > 0 && (includeCounts || scope === 'custom' || (scope === 'all' && state.serverDone));
     let discovery = discovered ? await this.discoverCustomEntriesBounded(owner!, this.nextCustomIconProjectionGeneration(), customSourceNames)
@@ -2146,31 +2150,56 @@ export class PluginMarketService {
       // 自定义来源只影响自己的目录发现；暂时不可读的来源不能阻塞官方默认安装。
       // 已经落地的同 id 插件仍由 applyDefaultInstalls → installDetail 的本地事实检查保护。
       let completed = !namespaceReconciliationFailed;
-      await yieldMarketReconciliation(owner);
-      try {
-        if (!(await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh, upgradeTrigger))) {
-          completed = false;
+      const reconcileRateLimit: { event: PluginMarketRateLimitEvent | null } = { event: null };
+      refresh.onRateLimited = (info) => {
+        if (
+          !reconcileRateLimit.event
+          || info.retryAt > reconcileRateLimit.event.retryAt
+          || (reconcileRateLimit.event.suppressedByCooldown && !info.suppressedByCooldown)
+        ) {
+          reconcileRateLimit.event = info;
         }
-      } catch (error) {
-        completed = false;
-        log.warn('default plugin install reconciliation failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      await yieldMarketReconciliation(owner);
-      try {
-        if (!(await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh, upgradeTrigger))) {
+      };
+      return runWithPluginMarketRateLimitHooks(this.rateLimitHooks(owner, true), async () => {
+        await yieldMarketReconciliation(owner);
+        try {
+          if (!(await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh, upgradeTrigger))) {
+            completed = false;
+          }
+        } catch (error) {
           completed = false;
+          const rateLimit = this.recordCaughtRateLimit(owner, error, catalogServerRoot);
+          if (rateLimit) {
+            refresh.onRateLimited?.(rateLimit);
+          } else {
+            log.warn('default plugin install reconciliation failed', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
-      } catch (error) {
-        completed = false;
-        log.warn('automatic plugin upgrade reconciliation failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      const outcome = completed ? 'completed' : 'failed';
-      options.onDefaultReconciliationOutcome?.(outcome);
-      return outcome;
+        await yieldMarketReconciliation(owner);
+        try {
+          if (!(await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh, upgradeTrigger))) {
+            completed = false;
+          }
+        } catch (error) {
+          completed = false;
+          const rateLimit = this.recordCaughtRateLimit(owner, error, catalogServerRoot);
+          if (rateLimit) {
+            refresh.onRateLimited?.(rateLimit);
+          } else {
+            log.warn('automatic plugin upgrade reconciliation failed', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        if (!completed && reconcileRateLimit.event) {
+          options.onRateLimited?.(reconcileRateLimit.event);
+        }
+        const outcome = completed ? 'completed' : 'failed';
+        options.onDefaultReconciliationOutcome?.(outcome);
+        return outcome;
+      });
     };
     if (!options.discoveryOnly && !options.deferReconciliation) {
       await reconcileMarketInstallations();
@@ -4522,6 +4551,16 @@ export class PluginMarketService {
           continue;
         }
       }
+      const endpoint = getClientEndpoint('pluginApiBaseUrl');
+      const activeCooldown = this.getActiveRateLimitRetryAt(owner, endpoint);
+      if (activeCooldown !== null) {
+        completed = false;
+        refresh.onRateLimited?.({ retryAt: activeCooldown, suppressedByCooldown: true });
+        log.debug?.('default plugin install skipped during rate-limit cooldown', {
+          retryAfterMs: Math.max(0, activeCooldown - Date.now()),
+        });
+        break;
+      }
       try {
         await this.withMutation(summary.id, async () => {
           const runFreshTakeoverPass = async (): Promise<void> => {
@@ -4685,7 +4724,19 @@ export class PluginMarketService {
           this.idleUpgradeCoordinator?.resolve(takeoverRetryKey);
         }
       } catch (error) {
-        // 单个默认插件失败不拖垮整个市场；下次同步可重试。
+        // 单个默认插件失败不拖垮整个市场；命中 429 时立即记录冷却并停止同轮剩余请求。
+        const rateLimit = this.recordCaughtRateLimit(owner, error, endpoint);
+        if (rateLimit) {
+          completed = false;
+          refresh.onRateLimited?.(rateLimit);
+          const retryAfterMs = Math.max(0, rateLimit.retryAt - Date.now());
+          if (rateLimit.suppressedByCooldown) {
+            log.debug?.('default plugin install skipped during rate-limit cooldown', { retryAfterMs });
+          } else {
+            log.warn('default plugin install rate limited', { retryAfterMs });
+          }
+          break;
+        }
         if (error instanceof SilentOrganizationDefaultTakeoverSupersededError) {
           completed = false;
         } else if (error instanceof SilentUpgradeBusyError) {
@@ -4743,10 +4794,20 @@ export class PluginMarketService {
     let local = await this.localInstallSnapshotAsync(owner, ledger, refresh);
     requireSameMarketOwner(owner);
     for (const summary of plugins) {
-      const outcome = await this.applySingleServerAutomaticUpgrade(summary, owner, ledger, trigger, local);
+      const outcome = await this.applySingleServerAutomaticUpgrade(
+        summary,
+        owner,
+        ledger,
+        trigger,
+        local,
+        refresh.onRateLimited,
+      );
       if (outcome === 'updated') {
         local = await this.localInstallSnapshotAsync(owner, ledger, refresh);
         requireSameMarketOwner(owner);
+      } else if (outcome === 'rate-limited') {
+        reconciled = false;
+        break;
       } else if (outcome === 'failed') {
         reconciled = false;
       }
@@ -4770,7 +4831,8 @@ export class PluginMarketService {
     ledger: PluginMarketLedger,
     trigger: PluginIdleUpgradeTrigger,
     local: LocalInstallSnapshot,
-  ): Promise<'updated' | 'skipped' | 'deferred-idle' | 'failed'> {
+    onRateLimited?: (info: PluginMarketRateLimitEvent) => void,
+  ): Promise<'updated' | 'skipped' | 'deferred-idle' | 'rate-limited' | 'failed'> {
     const binding = this.serverMarketBinding(summary, local);
     const { target, record, installState } = binding;
     const recoverUi = this.needsDefaultUiRecovery(summary, binding, owner, ledger);
@@ -4821,6 +4883,15 @@ export class PluginMarketService {
       }
     } else if (isGhostBusy(target, local.ghosts)) {
       return 'skipped';
+    }
+    const endpoint = getClientEndpoint('pluginApiBaseUrl');
+    const activeCooldown = this.getActiveRateLimitRetryAt(owner, endpoint);
+    if (activeCooldown !== null) {
+      onRateLimited?.({ retryAt: activeCooldown, suppressedByCooldown: true });
+      log.debug?.('automatic Plugin update skipped during rate-limit cooldown', {
+        retryAfterMs: Math.max(0, activeCooldown - Date.now()),
+      });
+      return 'rate-limited';
     }
     try {
       await this.withMutation(summary.id, async () => {
@@ -4893,6 +4964,17 @@ export class PluginMarketService {
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'updated';
     } catch (error) {
+      const rateLimit = this.recordCaughtRateLimit(owner, error, endpoint);
+      if (rateLimit) {
+        onRateLimited?.(rateLimit);
+        const retryAfterMs = Math.max(0, rateLimit.retryAt - Date.now());
+        if (rateLimit.suppressedByCooldown) {
+          log.debug?.('automatic Plugin update skipped during rate-limit cooldown', { retryAfterMs });
+        } else {
+          log.warn('automatic Plugin update rate limited', { retryAfterMs });
+        }
+        return 'rate-limited';
+      }
       if (isGhostInstallConsentRequiredError(error)) {
         // 等用户确认不是失败：不退避、不告警，同一 release 不再重复下载。
         this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey);
@@ -5067,12 +5149,14 @@ export class PluginMarketService {
       const ledger = this.ledgerForOwner(entry.owner);
       const local = this.localInstallSnapshot(ledger);
       if (entry.kind === 'server') {
-        await this.applySingleServerAutomaticUpgrade(
-          entry.summary,
-          entry.owner,
-          ledger,
-          'idle-drain',
-          local,
+        await runWithPluginMarketRateLimitHooks(this.rateLimitHooks(entry.owner, true), () =>
+          this.applySingleServerAutomaticUpgrade(
+            entry.summary,
+            entry.owner,
+            ledger,
+            'idle-drain',
+            local,
+          ),
         );
       } else if (entry.kind === 'organization-default') {
         // Resolve upfront so non-busy early exits (opt-out, downgrade, state change)
@@ -5082,13 +5166,15 @@ export class PluginMarketService {
         if (currentState !== 'conflict') {
           continue;
         }
-        await this.applyDefaultInstalls(
-          [entry.summary],
-          entry.currentOrganization,
-          entry.owner,
-          ledger,
-          { installed: createMarketBackgroundRefresh() },
-          'idle-drain',
+        await runWithPluginMarketRateLimitHooks(this.rateLimitHooks(entry.owner, true), () =>
+          this.applyDefaultInstalls(
+            [entry.summary],
+            entry.currentOrganization,
+            entry.owner,
+            ledger,
+            { installed: createMarketBackgroundRefresh() },
+            'idle-drain',
+          ),
         );
       } else {
         const manager = this.sourceManagerForOwner(entry.owner);

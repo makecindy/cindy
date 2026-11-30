@@ -6,8 +6,14 @@ export const PLUGIN_MARKET_RATE_LIMIT_RETRY_JITTER_MIN_MS = 2_000;
 export const PLUGIN_MARKET_RATE_LIMIT_RETRY_JITTER_MAX_MS = 30_000;
 /** Maximum automatic compensation retries per rate-limit episode before waiting for the next periodic cycle. */
 export const PLUGIN_MARKET_MAX_RATE_LIMIT_RETRIES = 1;
+/** Upper bound on deferring an unspent compensation retry when interactive traffic extends Retry-After. */
+const MAX_COOLDOWN_EXTENSION_DEFERRALS = 5;
 
 export type PluginMarketRetryTrigger = 'owner-ready' | 'periodic' | 'resume';
+
+export interface ScheduleRateLimitRetryOptions {
+  suppressedByCooldown?: boolean;
+}
 
 export interface PluginMarketBackgroundSyncSchedulerOptions {
   periodicBaseMs?: number;
@@ -46,6 +52,10 @@ export class PluginMarketBackgroundSyncScheduler {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryScopeKey: string | null = null;
   private retryTargetAt = 0;
+  private scheduledCooldownUntil = 0;
+  private lastFiredCooldownUntil = 0;
+  private pendingCompensationOutcome = false;
+  private cooldownExtensionDeferrals = 0;
   private activeScopeKey: string | null = null;
   private retriesUsedInEpisode = 0;
   private disposed = false;
@@ -95,6 +105,8 @@ export class PluginMarketBackgroundSyncScheduler {
       // Each 30+ minute periodic cycle starts a fresh compensation budget if no retry is already pending.
       if (this.retryTimer === null) {
         this.retriesUsedInEpisode = 0;
+        this.pendingCompensationOutcome = false;
+        this.cooldownExtensionDeferrals = 0;
       }
       this.scheduleNextPeriodicTick();
       this.options.onPeriodicSync(this.periodicMinIntervalMs);
@@ -110,6 +122,7 @@ export class PluginMarketBackgroundSyncScheduler {
     }
     this.retryScopeKey = null;
     this.retryTargetAt = 0;
+    this.scheduledCooldownUntil = 0;
   }
 
   /** Start jittered periodic scheduling. Idempotent when already running. */
@@ -126,6 +139,9 @@ export class PluginMarketBackgroundSyncScheduler {
     }
     this.activeScopeKey = scopeKey;
     this.retriesUsedInEpisode = 0;
+    this.lastFiredCooldownUntil = 0;
+    this.pendingCompensationOutcome = false;
+    this.cooldownExtensionDeferrals = 0;
     this.cancelPendingRetry();
   }
 
@@ -137,6 +153,16 @@ export class PluginMarketBackgroundSyncScheduler {
     if (this.activeScopeKey === null || this.activeScopeKey === scopeKey) {
       this.activeScopeKey = scopeKey;
       this.retriesUsedInEpisode = 0;
+      this.lastFiredCooldownUntil = 0;
+      this.pendingCompensationOutcome = false;
+      this.cooldownExtensionDeferrals = 0;
+    }
+  }
+
+  /** Clear pending compensation tracking after a non-429 sync settlement. */
+  recordSyncNonRateLimitOutcome(scopeKey: string): void {
+    if (this.activeScopeKey === scopeKey) {
+      this.pendingCompensationOutcome = false;
     }
   }
 
@@ -148,6 +174,7 @@ export class PluginMarketBackgroundSyncScheduler {
     scopeKey: string,
     retryAt: number,
     trigger: PluginMarketRetryTrigger,
+    options?: ScheduleRateLimitRetryOptions,
   ): boolean {
     if (this.disposed || !scopeKey || !this.options.isScopeCurrent(scopeKey)) {
       return false;
@@ -155,27 +182,53 @@ export class PluginMarketBackgroundSyncScheduler {
     if (this.activeScopeKey !== scopeKey) {
       this.activeScopeKey = scopeKey;
       this.retriesUsedInEpisode = 0;
+      this.lastFiredCooldownUntil = 0;
+      this.pendingCompensationOutcome = false;
+      this.cooldownExtensionDeferrals = 0;
       this.cancelPendingRetry();
     }
+    const suppressedByCooldown = options?.suppressedByCooldown === true;
     if (this.retryTimer !== null && this.retryScopeKey === scopeKey) {
       // Already waiting for this owner's cooldown; only push forward if the server extended Retry-After.
       if (retryAt <= this.retryTargetAt) return false;
       this.cancelPendingRetry();
     } else if (this.retriesUsedInEpisode >= this.maxRateLimitRetries) {
-      return false;
+      // If the scheduled compensation attempt was suppressed locally without hitting the network
+      // because an interactive read extended Retry-After during the wait, defer the unspent
+      // compensation retry once more after the newer deadline.
+      if (
+        this.pendingCompensationOutcome
+        && suppressedByCooldown
+        && retryAt > this.lastFiredCooldownUntil
+        && this.cooldownExtensionDeferrals < MAX_COOLDOWN_EXTENSION_DEFERRALS
+      ) {
+        this.pendingCompensationOutcome = false;
+        this.cooldownExtensionDeferrals += 1;
+        this.retriesUsedInEpisode = Math.max(0, this.retriesUsedInEpisode - 1);
+      } else {
+        this.pendingCompensationOutcome = false;
+        return false;
+      }
+    } else if (!suppressedByCooldown) {
+      this.pendingCompensationOutcome = false;
     }
 
     const now = this.now();
     const delayMs = Math.max(0, retryAt - now) + this.nextRetryJitterMs();
     this.retryScopeKey = scopeKey;
     this.retryTargetAt = now + delayMs;
+    this.scheduledCooldownUntil = retryAt;
     const timer = setTimeout(() => {
       if (this.retryTimer !== timer) return;
+      const firedCooldownUntil = this.scheduledCooldownUntil;
       this.retryTimer = null;
       this.retryScopeKey = null;
       this.retryTargetAt = 0;
+      this.scheduledCooldownUntil = 0;
       if (this.disposed || !this.options.isScopeCurrent(scopeKey)) return;
       this.retriesUsedInEpisode += 1;
+      this.lastFiredCooldownUntil = firedCooldownUntil;
+      this.pendingCompensationOutcome = true;
       this.options.onRetrySync(scopeKey, trigger);
     }, delayMs);
     timer.unref?.();
@@ -192,5 +245,8 @@ export class PluginMarketBackgroundSyncScheduler {
     this.cancelPendingRetry();
     this.activeScopeKey = null;
     this.retriesUsedInEpisode = 0;
+    this.lastFiredCooldownUntil = 0;
+    this.pendingCompensationOutcome = false;
+    this.cooldownExtensionDeferrals = 0;
   }
 }

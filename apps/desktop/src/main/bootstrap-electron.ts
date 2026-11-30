@@ -3337,8 +3337,14 @@ authManager.setStableOwnerPostCommitTask(async ({ reason, scopeKey, dataOwnerId 
   } else if (marketOutcome === 'failed' && marketRateLimit.event) {
     // 429 cooldown is owned by the bounded Retry-After + jitter scheduler rather than
     // StableOwnerPostCommitCoordinator's unjittered 1s/5s/15s/60s retry loop.
-    pluginMarketSyncScheduler.scheduleRateLimitRetry(scopeKey, marketRateLimit.event.retryAt, 'owner-ready');
+    pluginMarketSyncScheduler.scheduleRateLimitRetry(
+      scopeKey,
+      marketRateLimit.event.retryAt,
+      'owner-ready',
+      { suppressedByCooldown: marketRateLimit.event.suppressedByCooldown },
+    );
   } else if (marketOutcome === 'failed') {
+    pluginMarketSyncScheduler.recordSyncNonRateLimitOutcome(scopeKey);
     needsRetry = true;
   }
   if (marketOutcome === 'deferred') deferred = true;
@@ -5453,7 +5459,14 @@ function syncPluginMarketForActiveOwner(
       if (outcome === 'completed') {
         pluginMarketSyncScheduler.recordSyncCompleted(scope);
       } else if (outcome === 'failed' && rateLimit.event) {
-        pluginMarketSyncScheduler.scheduleRateLimitRetry(scope, rateLimit.event.retryAt, trigger);
+        pluginMarketSyncScheduler.scheduleRateLimitRetry(
+          scope,
+          rateLimit.event.retryAt,
+          trigger,
+          { suppressedByCooldown: rateLimit.event.suppressedByCooldown },
+        );
+      } else {
+        pluginMarketSyncScheduler.recordSyncNonRateLimitOutcome(scope);
       }
     }
     return outcome;

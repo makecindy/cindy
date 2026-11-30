@@ -8181,4 +8181,45 @@ describe('429 Retry-After cooldown for background market sync', () => {
       vi.useRealTimers();
     }
   });
+
+  it('records 429 cooldown during default install detail/download, halts remaining installs in the round, and notifies onRateLimited', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(200_000);
+    try {
+      const firstDefault = summary({ id: `c${'a'.repeat(24)}`, ghostId: 'default-one', defaultInstall: true });
+      const secondDefault = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'default-two', defaultInstall: true });
+      const h = harness([firstDefault, secondDefault]);
+      h.api.detail.mockRejectedValueOnce(
+        Object.assign(new Error('请求失败 (429)'), {
+          statusCode: 429,
+          code: 'RATE_LIMITED',
+          retryAt: 260_000,
+          servedBaseUrl: 'https://plugin.test.invalid',
+        }),
+      );
+
+      const onOutcome = vi.fn();
+      const onRateLimited = vi.fn();
+      await h.service.snapshot({
+        trigger: 'owner-ready',
+        onDefaultReconciliationOutcome: onOutcome,
+        onRateLimited,
+      });
+
+      // Stops after the first 429 without requesting the second default plugin in the same round.
+      expect(h.api.detail).toHaveBeenCalledTimes(1);
+      expect(onOutcome).toHaveBeenCalledWith('failed');
+      expect(onRateLimited).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 260_000,
+        suppressedByCooldown: false,
+      });
+      expect(h.service.getActiveRateLimitRetryAt()).toBe(260_000);
+
+      // Subsequent background foreground check during the cooldown sends 0 network requests.
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

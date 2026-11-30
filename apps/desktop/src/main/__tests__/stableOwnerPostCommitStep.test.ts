@@ -90,7 +90,14 @@ function pipeline() {
   let owner: string | null = 'first';
   const market = deferred<'completed'>();
   const builtin = vi.fn(async () => 'completed' as const);
-  const syncMarket = vi.fn(() => market.promise);
+  const syncMarket = vi.fn<
+    (
+      trigger?: string,
+      options?: {
+        onRateLimited?: (info: { retryAt: number; suppressedByCooldown: boolean }) => void;
+      },
+    ) => Promise<'completed' | 'deferred' | 'failed'>
+  >(() => market.promise);
   const foreground = vi.fn(async () => 'completed' as const);
   const oauth = vi.fn(async () => true);
   const refreshUsage = vi.fn(async () => undefined);
@@ -262,8 +269,11 @@ describe('production background pipeline', () => {
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
       const run = pipeline();
+      type RateLimitOptions = {
+        onRateLimited?: (info: { retryAt: number; suppressedByCooldown: boolean }) => void;
+      };
       run.syncMarket
-        .mockImplementationOnce(async (_trigger, options) => {
+        .mockImplementationOnce(async (_trigger: string | undefined, options?: RateLimitOptions) => {
           options?.onRateLimited?.({ retryAt: 60_000, suppressedByCooldown: false });
           return 'failed';
         })
@@ -284,7 +294,7 @@ describe('production background pipeline', () => {
       expect(vi.getTimerCount()).toBe(0);
 
       // Owner switch cancels any newly scheduled compensation retry.
-      run.syncMarket.mockImplementationOnce(async (_trigger, options) => {
+      run.syncMarket.mockImplementationOnce(async (_trigger: string | undefined, options?: RateLimitOptions) => {
         options?.onRateLimited?.({ retryAt: Date.now() + 60_000, suppressedByCooldown: false });
         return 'failed';
       });

@@ -103,6 +103,52 @@ describe('PluginMarketBackgroundSyncScheduler', () => {
     scheduler.dispose();
   });
 
+  it('defers an unspent compensation retry when interactive traffic extends Retry-After during the wait', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const onRetrySync = vi.fn();
+    const scheduler = new PluginMarketBackgroundSyncScheduler({
+      retryJitterMinMs: 2_000,
+      retryJitterMaxMs: 2_000,
+      maxRateLimitRetries: 1,
+      isScopeCurrent: () => true,
+      onPeriodicSync: vi.fn(),
+      onRetrySync,
+    });
+
+    // Startup 429 schedules compensation at t=62s.
+    expect(scheduler.scheduleRateLimitRetry('cloud:u1:1', 60_000, 'owner-ready')).toBe(true);
+    vi.advanceTimersByTime(62_000);
+    expect(onRetrySync).toHaveBeenCalledTimes(1);
+
+    // At t=62s the attempt was suppressed locally because interactive browsing extended Retry-After to t=110s.
+    expect(
+      scheduler.scheduleRateLimitRetry('cloud:u1:1', 110_000, 'owner-ready', {
+        suppressedByCooldown: true,
+      }),
+    ).toBe(true);
+
+    // Fires once more after the extended deadline (110s + 2s jitter = 112s).
+    vi.advanceTimersByTime(49_999);
+    expect(onRetrySync).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(onRetrySync).toHaveBeenCalledTimes(2);
+
+    // If that real network attempt still receives a 429, no further retry is scheduled,
+    // and later locally suppressed resume triggers do not refund the spent retry.
+    expect(
+      scheduler.scheduleRateLimitRetry('cloud:u1:1', 170_000, 'owner-ready', {
+        suppressedByCooldown: false,
+      }),
+    ).toBe(false);
+    expect(
+      scheduler.scheduleRateLimitRetry('cloud:u1:1', 170_000, 'resume', {
+        suppressedByCooldown: true,
+      }),
+    ).toBe(false);
+    scheduler.dispose();
+  });
+
   it('cancels pending 429 compensation retries on owner switch, sign-out, or dispose', () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
