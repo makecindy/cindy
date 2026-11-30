@@ -1,46 +1,20 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
-  FlatList,
-  Platform,
-  Pressable,
-  RefreshControl,
   StyleSheet,
   View,
   useWindowDimensions,
-  type ListRenderItemInfo,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
 } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
-import {
-  ChevronDown,
-  Monitor,
-  Plus,
-  Search,
-  Timer,
-  X,
-} from 'lucide-react-native';
+import { Timer } from 'lucide-react-native';
 import { describeScheduleDeletePreview } from '@cindy/maker-shared/schedule-delete';
-import { summarizeSchedule } from '@cindy/maker-shared/schedule-model';
 import type { RemoteScheduleRun, RemoteScheduleWriteInput } from '@cindy/maker-shared/schedule-types';
 import { useAuth } from '@/auth/AuthContext';
-import { Text, TextInput } from '@/components/AppText';
-import { ErrorNotice } from '@/components/ErrorNotice';
-import {
-  MainWindowActionButton,
-  MainWindowEmptyState,
-  StatusDot,
-} from '@/components/MobilePrimitives';
-import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
+import { Text } from '@/components/AppText';
 import { formatRemoteError } from '@/device-link/remoteStatus';
-import {
-  SimpleStackHeader,
-  simpleScreenSafeAreaEdges,
-} from '@/platform/chrome/SimpleStackHeader';
+import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NewTaskSelectionRow } from '@/session/NewTaskSelectionRow';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
@@ -53,7 +27,6 @@ import {
   iconSize,
   iconStroke,
   lineHeight,
-  radius,
   spacing,
   typeScale,
   useTheme,
@@ -66,13 +39,18 @@ import { useGuardedPush } from '@/utils/useGuardedPush';
 import {
   AutomationDetailModal,
   AutomationDetailPane,
+  defersFollowupModalUntilDetailClosed,
 } from './AutomationDetailSheet';
 import { AutomationFormSheet } from './AutomationFormSheet';
+import { AutomationsDirectoryView } from './AutomationsDirectoryView';
+import {
+  AutomationsNativeHeader,
+  usesNativeAutomationsSearchBar,
+} from './AutomationsNativeHeader';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
   LIST_INITIAL_VISIBLE_COUNT,
   LIST_VISIBLE_PAGE_STEP,
-  automationStatusTone,
   countHostedAutomationsByStatus,
   mergeHydratedSchedule,
   selectHostedAutomations,
@@ -84,166 +62,12 @@ import { useAutomationsData } from './useAutomationsData';
 
 const NOW_TICK_INTERVAL_MS = 30_000;
 const RUNS_EVENT_DEBOUNCE_MS = 800;
-const LIST_PULL_UP_BOTTOM_THRESHOLD_PX = 120;
 const EMPTY_RUNS: readonly RemoteScheduleRun[] = [];
-const SWITCH_HIT_SLOP = { top: 10, bottom: 10, left: 6, right: 6 };
-const SEGMENT_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 };
 
 export default function AutomationsScreen({ initialDeviceId = '' }: { initialDeviceId?: string }) {
   const auth = useAuth();
   return <AutomationsDirectory key={auth.accountGeneration} initialDeviceId={initialDeviceId} />;
 }
-
-/**
- * Lightweight, theme-native grayscale pill switch for virtualized automation lists.
- * Avoids instantiating a native Jetpack Compose / SwiftUI Host per list item while
- * keeping a 44pt touch target and full switch accessibility semantics.
- */
-const CompactAutomationSwitch = memo(function CompactAutomationSwitch({
-  accessibilityLabel,
-  disabled,
-  onValueChange,
-  testID,
-  value,
-}: {
-  accessibilityLabel: string;
-  disabled?: boolean;
-  onValueChange(next: boolean): void;
-  testID?: string;
-  value: boolean;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <Pressable
-      accessibilityLabel={accessibilityLabel}
-      accessibilityRole="switch"
-      accessibilityState={{ checked: value, disabled: Boolean(disabled) }}
-      disabled={disabled}
-      hitSlop={SWITCH_HIT_SLOP}
-      onPress={() => onValueChange(!value)}
-      style={({ pressed }) => [
-        styles.switchTrack,
-        value ? styles.switchTrackOn : styles.switchTrackOff,
-        pressed && !disabled && styles.pressed,
-        disabled && styles.switchDisabled,
-      ]}
-      testID={testID}
-    >
-      <View
-        style={[
-          styles.switchThumb,
-          value ? styles.switchThumbOn : styles.switchThumbOff,
-        ]}
-      />
-    </Pressable>
-  );
-});
-
-interface AutomationRowProps {
-  item: HostedAutomationItem;
-  isFirst: boolean;
-  isLast: boolean;
-  isBusy: boolean;
-  isRunning: boolean;
-  selected: boolean;
-  showDeviceBadge: boolean;
-  nowMs: number;
-  offlineLabel: string;
-  toggleA11yLabel: string;
-  onOpen(item: HostedAutomationItem): void;
-  onToggle(item: HostedAutomationItem, nextActive: boolean): void;
-}
-
-const AutomationRow = memo(function AutomationRow({
-  item,
-  isFirst,
-  isLast,
-  isBusy,
-  isRunning,
-  selected,
-  showDeviceBadge,
-  nowMs,
-  offlineLabel,
-  toggleA11yLabel,
-  onOpen,
-  onToggle,
-}: AutomationRowProps) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  const { schedule, deviceName, online } = item;
-  const summary = useMemo(
-    () => summarizeSchedule(schedule, [], nowMs, automationsPresentationLocalizer),
-    [schedule, nowMs],
-  );
-  const tone = automationStatusTone(schedule.status, isRunning);
-  const isPaused = schedule.status === 'paused';
-  const subtitle = online ? summary.subtitle : `${summary.subtitle} · ${offlineLabel}`;
-
-  return (
-    <View
-      style={[
-        styles.rowCard,
-        isFirst && styles.rowCardFirst,
-        isLast && styles.rowCardLast,
-        selected && styles.rowSelected,
-      ]}
-    >
-      {!isFirst ? <View style={styles.divider} /> : null}
-      <View style={styles.rowInner}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${summary.title}, ${summary.statusLabel}`}
-          onPress={() => onOpen(item)}
-          style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
-          testID={`automations.row.${schedule.id}`}
-        >
-          <View style={styles.dotSlot}>
-            <StatusDot
-              tone={tone === 'running' ? 'busy' : tone === 'active' ? 'ready' : 'muted'}
-              pulsing={tone === 'running'}
-            />
-          </View>
-          <View style={styles.rowTextCol}>
-            <Text
-              style={[styles.rowTitle, isPaused && styles.rowTitlePaused]}
-              numberOfLines={1}
-            >
-              {summary.title}
-            </Text>
-            <View style={styles.rowMetaLine}>
-              <Text style={styles.rowSubtitle} numberOfLines={1}>
-                {subtitle}
-              </Text>
-              {showDeviceBadge ? (
-                <View style={styles.deviceTag}>
-                  <Text style={styles.deviceTagText} numberOfLines={1}>
-                    {deviceName}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-          </View>
-        </Pressable>
-
-        {schedule.status !== 'expired' ? (
-          <View style={styles.rowTrailing}>
-            {isBusy ? (
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-            ) : (
-              <CompactAutomationSwitch
-                accessibilityLabel={toggleA11yLabel}
-                disabled={!online || isBusy}
-                onValueChange={(next) => onToggle(item, next)}
-                testID={`automations.switch.${schedule.id}`}
-                value={schedule.status === 'active'}
-              />
-            )}
-          </View>
-        ) : null}
-      </View>
-    </View>
-  );
-});
 
 function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) {
   const router = useRouter();
@@ -277,11 +101,13 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const [deviceFilter, setDeviceFilter] = useState(initialDeviceId);
   const [statusFilter, setStatusFilter] = useState<AutomationsStatusFilter>('all');
   const [query, setQuery] = useState('');
+  const [searchResetToken, setSearchResetToken] = useState(0);
   const deferredQuery = useDeferredValue(query);
   const [visibleLimit, setVisibleLimit] = useState(LIST_INITIAL_VISIBLE_COUNT);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const [devicePickerSnap, setDevicePickerSnap] = useState<ContextSheetSnap>('half');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [modalDetailItem, setModalDetailItem] = useState<HostedAutomationItem | null>(null);
   const [detailSnap, setDetailSnap] = useState<ContextSheetSnap>('half');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [formState, setFormState] = useState<{
@@ -289,6 +115,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     item?: HostedAutomationItem;
   } | null>(null);
 
+  const pendingEditRef = useRef<HostedAutomationItem | null>(null);
   const lastRunsEventVersionRef = useRef<number | null>(null);
   const runsEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -355,6 +182,16 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     [rawSelectedItem, selectedDetailState?.schedule],
   );
 
+  // Keep the last selected item mounted while iOS native BottomSheet runs its dismiss animation
+  // so `onClosed` (`onDismiss`) fires reliably and hands off to queued sheets cleanly.
+  useEffect(() => {
+    if (selectedItem) {
+      setModalDetailItem(selectedItem);
+    } else if (!defersFollowupModalUntilDetailClosed) {
+      setModalDetailItem(null);
+    }
+  }, [selectedItem]);
+
   // Auto-select first item on wide layouts when selection is empty or deleted.
   useEffect(() => {
     if (!wide) return;
@@ -416,8 +253,19 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const canCreate = onlineTargets.length > 0;
 
   const openDetail = useCallback((item: HostedAutomationItem) => {
+    pendingEditRef.current = null;
     setDetailSnap('half');
+    setModalDetailItem(item);
     setSelectedKey(item.key);
+  }, []);
+
+  const handleDetailClosed = useCallback(() => {
+    const queuedEdit = pendingEditRef.current;
+    pendingEditRef.current = null;
+    setModalDetailItem(null);
+    if (queuedEdit) {
+      setFormState({ mode: 'edit', item: queuedEdit });
+    }
   }, []);
 
   const handleToggleStatus = useCallback(
@@ -532,6 +380,11 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         }
         resolved = mergeHydratedSchedule(target, hydrated);
       }
+      if (closeDetailFirst && defersFollowupModalUntilDetailClosed) {
+        pendingEditRef.current = resolved;
+        setSelectedKey(null);
+        return;
+      }
       if (closeDetailFirst) setSelectedKey(null);
       setFormState({ mode: 'edit', item: resolved });
     },
@@ -545,23 +398,31 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     [handleToggleStatus],
   );
 
+  const handleRunNowRow = useCallback(
+    (target: HostedAutomationItem) => {
+      void handleRunNow(target);
+    },
+    [handleRunNow],
+  );
+
+  const handleDeleteRow = useCallback(
+    (target: HostedAutomationItem) => {
+      void handleDelete(target);
+    },
+    [handleDelete],
+  );
+
   const handleLoadMoreItems = useCallback(() => {
     if (!hasMoreListItems) return;
     setVisibleLimit((prev) => prev + LIST_VISIBLE_PAGE_STEP);
   }, [hasMoreListItems]);
 
-  const handleListScrollNearEnd = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (!hasMoreListItems) return;
-      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-      if (contentSize.height <= 0) return;
-      const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-      if (distanceFromBottom <= LIST_PULL_UP_BOTTOM_THRESHOLD_PX) {
-        setVisibleLimit((prev) => prev + LIST_VISIBLE_PAGE_STEP);
-      }
-    },
-    [hasMoreListItems],
-  );
+  const handleClearFilters = useCallback(() => {
+    setQuery('');
+    setStatusFilter('all');
+    setDeviceFilter('');
+    setSearchResetToken((prev) => prev + 1);
+  }, []);
 
   const pickerHeights = useMemo(
     () =>
@@ -589,392 +450,66 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     ? (data.byDevice[deviceFilter]?.schedules.length ?? 0)
     : data.items.length;
 
-  const selectedRunsState = selectedItem ? data.runsByKey[selectedItem.key] : undefined;
+  const activeModalItem = selectedItem ?? modalDetailItem;
+  const activeModalDetailState = activeModalItem ? data.detailByKey[activeModalItem.key] : undefined;
+  const selectedRunsState = activeModalItem ? data.runsByKey[activeModalItem.key] : undefined;
   const selectedRuns = selectedRunsState?.runs ?? EMPTY_RUNS;
   const handleSelectedOpenSession = useCallback(
     (sessionId: string, runId?: string) => {
-      if (!selectedItem) return;
-      handleOpenSession(selectedItem, sessionId, runId);
+      if (!activeModalItem) return;
+      handleOpenSession(activeModalItem, sessionId, runId);
     },
-    [handleOpenSession, selectedItem],
+    [activeModalItem, handleOpenSession],
   );
   const handleSelectedDeleteRun = useCallback(
     (runId: string) => {
-      if (!selectedItem) return;
-      void deleteRun(selectedItem.deviceId, selectedItem.schedule.id, runId);
+      if (!activeModalItem) return;
+      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId);
     },
-    [deleteRun, selectedItem],
+    [activeModalItem, deleteRun],
   );
   const handleSelectedLoadMoreRuns = useCallback(() => {
-    if (!selectedItem) return;
-    void loadMoreRuns(selectedItem.deviceId, selectedItem.schedule.id);
-  }, [loadMoreRuns, selectedItem]);
+    if (!activeModalItem) return;
+    void loadMoreRuns(activeModalItem.deviceId, activeModalItem.schedule.id);
+  }, [activeModalItem, loadMoreRuns]);
   const handleSelectedMarkAllRead = useCallback(() => {
-    if (!selectedItem) return;
-    void markScheduleRunsRead(selectedItem.deviceId, selectedItem.schedule.id);
-  }, [markScheduleRunsRead, selectedItem]);
+    if (!activeModalItem) return;
+    void markScheduleRunsRead(activeModalItem.deviceId, activeModalItem.schedule.id);
+  }, [activeModalItem, markScheduleRunsRead]);
   const handleSelectedRetryDetail = useCallback(() => {
-    if (!selectedItem) return;
-    void loadScheduleDetail(selectedItem.deviceId, selectedItem.schedule.id, { force: true });
-  }, [loadScheduleDetail, selectedItem]);
+    if (!activeModalItem) return;
+    void loadScheduleDetail(activeModalItem.deviceId, activeModalItem.schedule.id, { force: true });
+  }, [activeModalItem, loadScheduleDetail]);
   const handleSelectedRetryRuns = useCallback(() => {
-    if (!selectedItem) return;
-    void loadRuns(selectedItem.deviceId, selectedItem.schedule.id);
-  }, [loadRuns, selectedItem]);
+    if (!activeModalItem) return;
+    void loadRuns(activeModalItem.deviceId, activeModalItem.schedule.id);
+  }, [activeModalItem, loadRuns]);
   const showDeviceBadge = !deviceFilter && data.targets.length > 1;
-  const offlineLabel = t('automations.offline');
 
-  const handleRefresh = useCallback(() => {
-    void refresh(deviceFilter || undefined);
-  }, [deviceFilter, refresh]);
-
-  const keyExtractor = useCallback((item: HostedAutomationItem) => item.key, []);
-
-  const renderItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<HostedAutomationItem>) => (
-      <AutomationRow
-        item={item}
-        isFirst={index === 0}
-        isLast={index === pagedItems.length - 1 && !hasMoreListItems}
-        isBusy={data.busyKeys.has(item.key)}
-        isRunning={data.runningKeys.has(item.key)}
-        selected={wide && selectedItem?.key === item.key}
-        showDeviceBadge={showDeviceBadge}
-        nowMs={nowMs}
-        offlineLabel={offlineLabel}
-        toggleA11yLabel={t('automations.a11y.toggleSchedule', {
-          name: item.schedule.name || item.schedule.id,
-        })}
-        onOpen={openDetail}
-        onToggle={handleToggleRow}
-      />
-    ),
-    [
-      data.busyKeys,
-      data.runningKeys,
-      handleToggleRow,
-      hasMoreListItems,
-      nowMs,
-      offlineLabel,
-      openDetail,
-      pagedItems.length,
-      selectedItem?.key,
-      showDeviceBadge,
-      t,
-      wide,
-    ],
+  const handleRefresh = useCallback(
+    () => refresh(deviceFilter || undefined),
+    [deviceFilter, refresh],
   );
 
-  const renderEmptyComponent = useCallback(() => {
-    if (scopeInitialLoading) {
-      return (
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator color={colors.textSecondary} />
-        </View>
-      );
-    }
-
-    if (data.targets.length === 0) {
-      return (
-        <MainWindowEmptyState
-          title={t('automations.empty.noComputerTitle')}
-          copy={t('automations.empty.noComputerCopy')}
-        >
-          <MainWindowActionButton
-            action={{
-              label: t('automations.empty.connectComputer'),
-              tone: 'primary',
-              onPress: () => router.push('/devices/manage'),
-              testID: 'automations.empty.connectComputer',
-            }}
-            density="compact"
-          />
-        </MainWindowEmptyState>
-      );
-    }
-
-    if (onlineTargets.length === 0 && scopedTotalItems === 0) {
-      return (
-        <MainWindowEmptyState
-          title={t('automations.empty.offlineTitle')}
-          copy={t('automations.empty.offlineCopy')}
-        />
-      );
-    }
-
-    if (scopedTotalItems === 0) {
-      return (
-        <MainWindowEmptyState
-          title={t('automations.empty.noneTitle')}
-          copy={t('automations.empty.noneCopy')}
-        >
-          {canCreate ? (
-            <MainWindowActionButton
-              action={{
-                label: t('automations.create'),
-                tone: 'primary',
-                onPress: () => setFormState({ mode: 'create' }),
-                testID: 'automations.empty.create',
-              }}
-              density="compact"
-            />
-          ) : null}
-        </MainWindowEmptyState>
-      );
-    }
-
-    return (
-      <MainWindowEmptyState
-        title={t('automations.empty.filteredTitle')}
-        copy={t('automations.empty.filteredCopy')}
-      >
-        <MainWindowActionButton
-          action={{
-            label: t('automations.empty.clearFilters'),
-            tone: 'secondary',
-            onPress: () => {
-              setQuery('');
-              setStatusFilter('all');
-              setDeviceFilter('');
-            },
-          }}
-          density="compact"
-        />
-      </MainWindowEmptyState>
-    );
-  }, [
-    canCreate,
-    colors.textSecondary,
-    data.targets.length,
-    onlineTargets.length,
-    router,
-    scopeInitialLoading,
-    scopedTotalItems,
-    styles.loadingWrap,
-    t,
-  ]);
-
-  const listHeaderNotices = useMemo(() => {
-    const showSyncing = !scopeInitialLoading && scopedLoadingDevices.length > 0;
-    if (!data.devicesError && !showSyncing && scopedDeviceErrors.length === 0) {
-      return undefined;
-    }
-    return (
-      <View style={styles.noticesWrap}>
-        {data.devicesError ? <ErrorNotice message={data.devicesError} /> : null}
-        {showSyncing ? (
-          <View style={styles.syncNoticeRow} testID="automations.syncingDevices">
-            <ActivityIndicator color={colors.textSecondary} size="small" />
-            <Text style={styles.syncNoticeText} numberOfLines={1}>
-              {t('automations.syncingDevices', {
-                devices: scopedLoadingDevices.map((entry) => entry.deviceName).join(', '),
-              })}
-            </Text>
-          </View>
-        ) : null}
-        {scopedDeviceErrors.length > 0 ? (
-          <View style={styles.partialErrorRow} testID="automations.partialLoadError">
-            <Text style={styles.partialErrorNote} numberOfLines={2}>
-              {t('automations.partialLoadError', {
-                devices: scopedDeviceErrors.map((entry) => entry.deviceName).join(', '),
-              })}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              hitSlop={spacing.sm}
-              onPress={() => retryFailedDevices(deviceFilter || undefined)}
-              style={({ pressed }) => [styles.retryPill, pressed && styles.pressed]}
-              testID="automations.retryFailedDevices"
-            >
-              <Text style={styles.retryPillText}>{t('automations.actions.retry')}</Text>
-            </Pressable>
-          </View>
-        ) : null}
-      </View>
-    );
-  }, [
-    colors.textSecondary,
-    data.devicesError,
-    deviceFilter,
-    retryFailedDevices,
-    scopeInitialLoading,
-    scopedDeviceErrors,
-    scopedLoadingDevices,
-    styles,
-    t,
-  ]);
-
-  const listFooter = useMemo(() => {
-    if (scopeInitialLoading || !hasMoreListItems) return undefined;
-    return (
-      <View style={[styles.rowCard, styles.rowCardLast]}>
-        <View style={styles.divider} />
-        <Pressable
-          accessibilityRole="button"
-          onPress={handleLoadMoreItems}
-          style={({ pressed }) => [styles.listLoadMoreRow, pressed && styles.pressed]}
-          testID="automations.list.loadMore"
-        >
-          <Text style={styles.listLoadMoreText}>
-            {t('automations.loadMoreItems', {
-              shown: pagedItems.length,
-              total: visibleItems.length,
-            })}
-          </Text>
-        </Pressable>
-      </View>
-    );
-  }, [
-    handleLoadMoreItems,
-    hasMoreListItems,
-    pagedItems.length,
-    scopeInitialLoading,
-    styles,
-    t,
-    visibleItems.length,
-  ]);
-
-  const listPane = (
-    <View style={[styles.directory, wide && styles.sidebar]}>
-      <View style={styles.toolbar}>
-        <View style={styles.toolbarRow}>
-          <View style={styles.searchBox}>
-            <Search color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder={t('automations.searchPlaceholder')}
-              placeholderTextColor={colors.textPlaceholder}
-              returnKeyType="search"
-              style={styles.searchInput}
-              testID="automations.searchInput"
-            />
-            {query.length > 0 ? (
-              <Pressable
-                accessibilityLabel={t('automations.a11y.clearSearch')}
-                accessibilityRole="button"
-                hitSlop={spacing.sm}
-                onPress={() => setQuery('')}
-                style={({ pressed }) => [styles.clearSearchButton, pressed && styles.pressed]}
-                testID="automations.clearSearch"
-              >
-                <X color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-              </Pressable>
-            ) : null}
-          </View>
-
-          {data.targets.length > 1 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('automations.a11y.chooseComputer')}
-              onPress={() => {
-                setDevicePickerSnap('half');
-                setDevicePickerOpen(true);
-              }}
-              style={({ pressed }) => [
-                styles.computerButton,
-                deviceFilter ? styles.computerButtonFiltered : null,
-                pressed && styles.pressed,
-              ]}
-              testID="automations.computerFilter"
-            >
-              <Monitor
-                color={deviceFilter ? colors.textPrimary : colors.textSecondary}
-                size={iconSize.sm}
-                strokeWidth={iconStroke.regular}
-              />
-              <Text
-                style={[
-                  styles.computerButtonText,
-                  deviceFilter ? styles.computerButtonTextFiltered : null,
-                ]}
-                numberOfLines={1}
-              >
-                {activeDeviceName}
-              </Text>
-              <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-            </Pressable>
-          ) : null}
-        </View>
-
-        <View style={styles.segmentedBar} accessibilityRole="tablist">
-          {(['all', 'active', 'paused'] as const).map((filter) => {
-            const isSelected = statusFilter === filter;
-            const count = counts[filter];
-            return (
-              <Pressable
-                key={filter}
-                accessibilityLabel={
-                  count > 0
-                    ? `${t(`automations.filters.${filter}`)} ${count}`
-                    : t(`automations.filters.${filter}`)
-                }
-                accessibilityRole="tab"
-                accessibilityState={{ selected: isSelected }}
-                hitSlop={SEGMENT_HIT_SLOP}
-                onPress={() => setStatusFilter(filter)}
-                style={({ pressed }) => [
-                  styles.segmentItem,
-                  isSelected && styles.segmentItemSelected,
-                  pressed && styles.pressed,
-                ]}
-                testID={`automations.filter.${filter}`}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.segmentLabel,
-                    isSelected && styles.segmentLabelSelected,
-                  ]}
-                >
-                  {t(`automations.filters.${filter}`)}
-                </Text>
-                {count > 0 ? (
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.segmentCount,
-                      isSelected && styles.segmentCountSelected,
-                    ]}
-                  >
-                    {count}
-                  </Text>
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
-
-      <FlatList
-        data={scopeInitialLoading ? [] : pagedItems}
-        keyExtractor={keyExtractor}
-        renderItem={renderItem}
-        ListHeaderComponent={listHeaderNotices}
-        ListEmptyComponent={renderEmptyComponent}
-        ListFooterComponent={listFooter}
-        onEndReached={handleLoadMoreItems}
-        onEndReachedThreshold={0.35}
-        onScrollEndDrag={handleListScrollNearEnd}
-        onMomentumScrollEnd={handleListScrollNearEnd}
-        contentContainerStyle={styles.listContent}
-        keyboardDismissMode="on-drag"
-        keyboardShouldPersistTaps="handled"
-        initialNumToRender={14}
-        maxToRenderPerBatch={10}
-        windowSize={7}
-        removeClippedSubviews={Platform.OS === 'android'}
-        refreshControl={
-          <RefreshControl
-            refreshing={data.refreshing}
-            onRefresh={handleRefresh}
-            tintColor={colors.textSecondary}
-          />
-        }
-        testID="automations.list"
-      />
-    </View>
+  const handleRetryFailed = useCallback(
+    () => retryFailedDevices(deviceFilter || undefined),
+    [deviceFilter, retryFailedDevices],
   );
+
+  const handleOpenCreate = useCallback(() => {
+    setFormState({ mode: 'create' });
+  }, []);
+
+  const handleOpenConnectComputer = useCallback(() => {
+    router.push('/devices/manage');
+  }, [router]);
+
+  const handleOpenComputerPicker = useCallback(() => {
+    setDevicePickerSnap('half');
+    setDevicePickerOpen(true);
+  }, []);
+
+  const backgroundSyncing = !scopeInitialLoading && scopedLoadingDevices.length > 0;
 
   return (
     <SafeAreaView
@@ -983,29 +518,62 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
       testID="automations.screen"
     >
       <WallpaperBackdrop />
-      <SimpleStackHeader
+      <AutomationsNativeHeader
         title={t('automations.title')}
-        titleTestID="automations.title"
-        backTestID="automations.back"
+        createLabel={t('automations.create')}
+        searchPlaceholder={t('automations.searchPlaceholder')}
+        query={query}
+        searchResetToken={searchResetToken}
+        canCreate={canCreate}
+        syncing={backgroundSyncing ? true : undefined}
+        showSearch={data.targets.length > 0}
         onBack={() => goBackGuarded(router)}
-        right={
-          canCreate ? (
-            <Pressable
-              accessibilityLabel={t('automations.create')}
-              accessibilityRole="button"
-              hitSlop={spacing.sm}
-              onPress={() => setFormState({ mode: 'create' })}
-              style={({ pressed }) => [styles.headerAddButton, pressed && styles.pressed]}
-              testID="automations.headerCreate"
-            >
-              <Plus color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
-            </Pressable>
-          ) : undefined
-        }
+        onCreate={handleOpenCreate}
+        onQueryChange={setQuery}
       />
 
       <View style={[styles.workspace, wide && styles.workspaceWide]}>
-        {listPane}
+        <AutomationsDirectoryView
+          wide={wide}
+          targets={data.targets}
+          onlineTargetsCount={onlineTargets.length}
+          byDevice={data.byDevice}
+          deviceFilter={deviceFilter}
+          activeDeviceName={activeDeviceName}
+          statusFilter={statusFilter}
+          counts={counts}
+          query={query}
+          pagedItems={pagedItems}
+          totalFilteredCount={visibleItems.length}
+          hasMoreListItems={hasMoreListItems}
+          scopedTotalItems={scopedTotalItems}
+          scopeInitialLoading={scopeInitialLoading}
+          refreshing={data.refreshing}
+          devicesError={data.devicesError}
+          scopedLoadingDevices={scopedLoadingDevices}
+          scopedDeviceErrors={scopedDeviceErrors}
+          busyKeys={data.busyKeys}
+          runningKeys={data.runningKeys}
+          selectedKey={selectedItem?.key ?? null}
+          showDeviceBadge={showDeviceBadge}
+          canCreate={canCreate}
+          nowMs={nowMs}
+          onQueryChange={setQuery}
+          onStatusFilterChange={setStatusFilter}
+          onDeviceFilterChange={setDeviceFilter}
+          onOpenComputerPicker={handleOpenComputerPicker}
+          onRefresh={handleRefresh}
+          onRetryFailedDevices={handleRetryFailed}
+          onLoadMoreItems={handleLoadMoreItems}
+          onOpenItem={openDetail}
+          onToggleItem={handleToggleRow}
+          onRunNowItem={handleRunNowRow}
+          onDeleteItem={handleDeleteRow}
+          onConnectComputer={handleOpenConnectComputer}
+          onCreate={handleOpenCreate}
+          onClearFilters={handleClearFilters}
+        />
+
         {wide ? (
           <View style={styles.detailPane}>
             {selectedItem ? (
@@ -1040,25 +608,34 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         ) : null}
       </View>
 
-      {!wide && selectedItem ? (
+      {!wide ? (
         <AutomationDetailModal
           visible={Boolean(selectedItem)}
           snap={detailSnap}
           onSnapChange={setDetailSnap}
           onClose={() => setSelectedKey(null)}
-          item={selectedItem}
-          detailLoading={selectedDetailState?.loading ?? false}
-          detailError={selectedDetailState?.error ?? null}
+          onClosed={handleDetailClosed}
+          item={activeModalItem}
+          detailLoading={activeModalDetailState?.loading ?? false}
+          detailError={activeModalDetailState?.error ?? null}
           runs={selectedRuns}
           runsLoading={selectedRunsState?.loading ?? false}
           runsLoadingMore={selectedRunsState?.loadingMore ?? false}
           hasMoreRuns={selectedRunsState?.hasMore ?? false}
           runsError={selectedRunsState?.error ?? null}
-          busy={data.busyKeys.has(selectedItem.key)}
-          onRunNow={() => void handleRunNow(selectedItem)}
-          onToggleStatus={(next) => void handleToggleStatus(selectedItem, next)}
-          onEdit={() => void handleOpenEdit(selectedItem, true)}
-          onDelete={() => void handleDelete(selectedItem)}
+          busy={activeModalItem ? data.busyKeys.has(activeModalItem.key) : false}
+          onRunNow={() => {
+            if (activeModalItem) void handleRunNow(activeModalItem);
+          }}
+          onToggleStatus={(next) => {
+            if (activeModalItem) void handleToggleStatus(activeModalItem, next);
+          }}
+          onEdit={() => {
+            if (activeModalItem) void handleOpenEdit(activeModalItem, true);
+          }}
+          onDelete={() => {
+            if (activeModalItem) void handleDelete(activeModalItem);
+          }}
           onOpenSession={handleSelectedOpenSession}
           onMarkAllRead={handleSelectedMarkAllRead}
           onDeleteRun={handleSelectedDeleteRun}
@@ -1078,61 +655,63 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         onClose={() => setFormState(null)}
       />
 
-      <SheetModal
-        nativePresentation
-        visible={devicePickerOpen}
-        onRequestClose={() => setDevicePickerOpen(false)}
-        onBackdropPress={() => setDevicePickerOpen(false)}
-      >
-        <SheetSurface
-          title={t('automations.computer')}
-          onClose={() => setDevicePickerOpen(false)}
-          heights={pickerHeights}
-          snap={devicePickerSnap}
-          onSnapChange={setDevicePickerSnap}
-          bottomInset={insets.bottom}
-          testID="automations.computerPicker"
+      {!usesNativeAutomationsSearchBar ? (
+        <SheetModal
+          nativePresentation
+          visible={devicePickerOpen}
+          onRequestClose={() => setDevicePickerOpen(false)}
+          onBackdropPress={() => setDevicePickerOpen(false)}
         >
-          <View>
-            <NewTaskSelectionRow
-              title={t('automations.allComputers')}
-              selected={!deviceFilter}
-              onPress={() => {
-                setDeviceFilter('');
-                setDevicePickerOpen(false);
-              }}
-              testID="automations.computerOption.all"
-            />
-            {data.targets.map((target) => {
-              const deviceState = data.byDevice[target.deviceId];
-              const subtitle = !target.online
-                ? t('automations.offline')
-                : deviceState?.loading
-                  ? t('automations.computerStatus.syncing')
-                  : deviceState?.error
-                    ? t('automations.computerStatus.failed')
-                    : deviceState?.loadedOnce
-                      ? t('automations.computerStatus.count', {
-                          count: deviceState.schedules.length,
-                        })
-                      : undefined;
-              return (
-                <NewTaskSelectionRow
-                  key={target.deviceId}
-                  title={target.deviceName}
-                  subtitle={subtitle}
-                  selected={deviceFilter === target.deviceId}
-                  onPress={() => {
-                    setDeviceFilter(target.deviceId);
-                    setDevicePickerOpen(false);
-                  }}
-                  testID={`automations.computerOption.${target.deviceId}`}
-                />
-              );
-            })}
-          </View>
-        </SheetSurface>
-      </SheetModal>
+          <SheetSurface
+            title={t('automations.computer')}
+            onClose={() => setDevicePickerOpen(false)}
+            heights={pickerHeights}
+            snap={devicePickerSnap}
+            onSnapChange={setDevicePickerSnap}
+            bottomInset={insets.bottom}
+            testID="automations.computerPicker"
+          >
+            <View>
+              <NewTaskSelectionRow
+                title={t('automations.allComputers')}
+                selected={!deviceFilter}
+                onPress={() => {
+                  setDeviceFilter('');
+                  setDevicePickerOpen(false);
+                }}
+                testID="automations.computerOption.all"
+              />
+              {data.targets.map((target) => {
+                const deviceState = data.byDevice[target.deviceId];
+                const subtitle = !target.online
+                  ? t('automations.offline')
+                  : deviceState?.loading
+                    ? t('automations.computerStatus.syncing')
+                    : deviceState?.error
+                      ? t('automations.computerStatus.failed')
+                      : deviceState?.loadedOnce
+                        ? t('automations.computerStatus.count', {
+                            count: deviceState.schedules.length,
+                          })
+                        : undefined;
+                return (
+                  <NewTaskSelectionRow
+                    key={target.deviceId}
+                    title={target.deviceName}
+                    subtitle={subtitle}
+                    selected={deviceFilter === target.deviceId}
+                    onPress={() => {
+                      setDeviceFilter(target.deviceId);
+                      setDevicePickerOpen(false);
+                    }}
+                    testID={`automations.computerOption.${target.deviceId}`}
+                  />
+                );
+              })}
+            </View>
+          </SheetSurface>
+        </SheetModal>
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -1148,15 +727,6 @@ const makeStyles = (c: ThemeColors) =>
     },
     workspaceWide: {
       flexDirection: 'row',
-    },
-    directory: {
-      flex: 1,
-    },
-    sidebar: {
-      borderRightColor: c.border,
-      borderRightWidth: StyleSheet.hairlineWidth,
-      flex: 0,
-      width: 340,
     },
     detailPane: {
       flex: 1,
@@ -1174,301 +744,4 @@ const makeStyles = (c: ThemeColors) =>
       lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.regular,
     },
-    toolbar: {
-      gap: spacing.sm,
-      paddingBottom: spacing.sm,
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.sm,
-    },
-    toolbarRow: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: spacing.sm,
-    },
-    searchBox: {
-      alignItems: 'center',
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.container,
-      flex: 1,
-      flexDirection: 'row',
-      gap: spacing.sm,
-      minHeight: 40,
-      paddingHorizontal: spacing.md,
-    },
-    searchInput: {
-      color: c.textPrimary,
-      flex: 1,
-      fontSize: typeScale.bodySmall,
-      fontWeight: fontWeight.regular,
-      paddingVertical: spacing.xs,
-    },
-    clearSearchButton: {
-      alignItems: 'center',
-      height: 24,
-      justifyContent: 'center',
-      width: 24,
-    },
-    computerButton: {
-      alignItems: 'center',
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.container,
-      flexDirection: 'row',
-      gap: spacing.xs,
-      maxWidth: 148,
-      minHeight: 40,
-      paddingHorizontal: spacing.md,
-    },
-    computerButtonFiltered: {
-      backgroundColor: c.surfaceElevated,
-      borderColor: c.border,
-      borderWidth: StyleSheet.hairlineWidth,
-    },
-    computerButtonText: {
-      color: c.textSecondary,
-      flexShrink: 1,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.medium,
-    },
-    computerButtonTextFiltered: {
-      color: c.textPrimary,
-    },
-    segmentedBar: {
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.container,
-      flexDirection: 'row',
-      gap: spacing.xs,
-      padding: 3,
-    },
-    segmentItem: {
-      alignItems: 'center',
-      borderRadius: radius.control,
-      flex: 1,
-      flexDirection: 'row',
-      gap: spacing.xs,
-      justifyContent: 'center',
-      minHeight: 34,
-      paddingHorizontal: spacing.sm,
-    },
-    segmentItemSelected: {
-      backgroundColor: c.surfaceElevated,
-    },
-    segmentLabel: {
-      color: c.textSecondary,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-    },
-    segmentLabelSelected: {
-      color: c.textPrimary,
-      fontWeight: fontWeight.medium,
-    },
-    segmentCount: {
-      color: c.textTertiary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontVariant: ['tabular-nums'],
-      fontWeight: fontWeight.regular,
-    },
-    segmentCountSelected: {
-      color: c.textSecondary,
-    },
-    listContent: {
-      flexGrow: 1,
-      paddingBottom: spacing.xxl,
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.xs,
-    },
-    noticesWrap: {
-      gap: spacing.xs,
-      marginBottom: spacing.sm,
-    },
-    syncNoticeRow: {
-      alignItems: 'center',
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.control,
-      flexDirection: 'row',
-      gap: spacing.sm,
-      minHeight: 36,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.xs,
-    },
-    syncNoticeText: {
-      color: c.textSecondary,
-      flex: 1,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-    },
-    partialErrorRow: {
-      alignItems: 'center',
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.control,
-      flexDirection: 'row',
-      gap: spacing.sm,
-      justifyContent: 'space-between',
-      minHeight: 40,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.xs,
-    },
-    partialErrorNote: {
-      color: c.textSecondary,
-      flex: 1,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-    },
-    retryPill: {
-      alignItems: 'center',
-      backgroundColor: c.surfaceElevated,
-      borderRadius: radius.control,
-      justifyContent: 'center',
-      minHeight: 30,
-      paddingHorizontal: spacing.md,
-    },
-    retryPillText: {
-      color: c.textPrimary,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.medium,
-    },
-    listLoadMoreRow: {
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: 44,
-      paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.sm,
-    },
-    listLoadMoreText: {
-      color: c.textSecondary,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.medium,
-    },
-    loadingWrap: {
-      alignItems: 'center',
-      paddingVertical: spacing.xxl,
-    },
-    rowCard: {
-      backgroundColor: c.surfaceElevated,
-      overflow: 'hidden',
-    },
-    rowCardFirst: {
-      borderTopLeftRadius: radius.container,
-      borderTopRightRadius: radius.container,
-    },
-    rowCardLast: {
-      borderBottomLeftRadius: radius.container,
-      borderBottomRightRadius: radius.container,
-    },
-    rowSelected: {
-      backgroundColor: c.surfaceChip,
-    },
-    rowInner: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      minHeight: 64,
-      paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.md,
-    },
-    rowMain: {
-      alignItems: 'flex-start',
-      flex: 1,
-      flexDirection: 'row',
-      gap: spacing.sm,
-      paddingRight: spacing.md,
-    },
-    dotSlot: {
-      alignItems: 'center',
-      height: lineHeight.body,
-      justifyContent: 'center',
-      width: 12,
-    },
-    rowTextCol: {
-      flex: 1,
-      gap: spacing.xs,
-    },
-    rowTitle: {
-      color: c.textPrimary,
-      fontSize: typeScale.body,
-      lineHeight: lineHeight.body,
-      fontWeight: fontWeight.medium,
-    },
-    rowTitlePaused: {
-      color: c.textSecondary,
-      fontWeight: fontWeight.regular,
-    },
-    rowMetaLine: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: spacing.xs,
-    },
-    rowSubtitle: {
-      color: c.textTertiary,
-      flexShrink: 1,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-    },
-    deviceTag: {
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.micro,
-      maxWidth: 112,
-      paddingHorizontal: spacing.xs + 2,
-      paddingVertical: 1,
-    },
-    deviceTagText: {
-      color: c.textTertiary,
-      fontSize: typeScale.micro,
-      lineHeight: lineHeight.micro,
-      fontWeight: fontWeight.regular,
-    },
-    rowTrailing: {
-      alignItems: 'center',
-      justifyContent: 'center',
-      minWidth: 40,
-    },
-    switchTrack: {
-      borderRadius: radius.pill,
-      height: 24,
-      justifyContent: 'center',
-      paddingHorizontal: 3,
-      width: 40,
-    },
-    switchTrackOn: {
-      backgroundColor: c.cta,
-    },
-    switchTrackOff: {
-      backgroundColor: c.surfaceChip,
-      borderColor: c.borderStrong,
-      borderWidth: StyleSheet.hairlineWidth,
-    },
-    switchDisabled: {
-      opacity: 0.45,
-    },
-    switchThumb: {
-      borderRadius: radius.pill,
-      height: 18,
-      width: 18,
-    },
-    switchThumbOn: {
-      alignSelf: 'flex-end',
-      backgroundColor: c.ctaText,
-    },
-    switchThumbOff: {
-      alignSelf: 'flex-start',
-      backgroundColor: c.surfaceElevated,
-    },
-    divider: {
-      backgroundColor: c.border,
-      height: StyleSheet.hairlineWidth,
-      marginLeft: spacing.lg + 12 + spacing.sm,
-    },
-    headerAddButton: {
-      alignItems: 'center',
-      height: 44,
-      justifyContent: 'center',
-      width: 44,
-    },
-    pressed: mobileInteractionStyles.pressed,
   });

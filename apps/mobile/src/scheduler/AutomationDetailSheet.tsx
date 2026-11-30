@@ -625,17 +625,24 @@ export function AutomationDetailBody(props: AutomationDetailProps) {
   return <AutomationDetailList {...props} />;
 }
 
+/** Non-iOS SheetModal does not require deferring follow-up modal presentation to native onDismiss. */
+export const defersFollowupModalUntilDetailClosed = false;
+
 export function AutomationDetailModal({
   visible,
   snap,
   onSnapChange,
   onClose,
+  onClosed: _onClosed,
+  item,
   ...detailProps
-}: AutomationDetailProps & {
+}: Omit<AutomationDetailProps, 'item'> & {
+  item: AutomationDetailProps['item'] | null;
   visible: boolean;
   snap: ContextSheetSnap;
   onSnapChange(snap: ContextSheetSnap): void;
   onClose(): void;
+  onClosed?(): void;
 }) {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
@@ -648,6 +655,8 @@ export function AutomationDetailModal({
     [height, insets.top],
   );
 
+  if (!item) return null;
+
   return (
     <SheetModal
       nativePresentation
@@ -656,7 +665,7 @@ export function AutomationDetailModal({
       onBackdropPress={onClose}
     >
       <SheetSurface
-        title={detailProps.item.schedule.name || detailProps.item.schedule.id}
+        title={item.schedule.name || item.schedule.id}
         onClose={onClose}
         heights={heights}
         snap={snap}
@@ -666,6 +675,7 @@ export function AutomationDetailModal({
         renderScrollContent={(scrollProps) => (
           <AutomationDetailList
             {...detailProps}
+            item={item}
             hideHeaderTitle
             scrollProps={scrollProps}
           />
