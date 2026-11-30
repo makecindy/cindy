@@ -15353,6 +15353,7 @@
         "railFavorites": "Favoriten",
         "railRecent": "Zuletzt verwendet",
         "railAll": "Alle",
+        "brandTabs": "Nach Hersteller filtern",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Modelle werden von diesem Computer geladen…",
         "remoteFavoriteUnavailable": "{{source}} · Modelle dieses Computers können gerade nicht gelesen werden",
@@ -24355,13 +24356,17 @@
       "mapTitle": "So wählen neue Aufgaben ein Modell",
       "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, die Quelle, bei der sie landet, und – wenn diese Quelle mehrere Computer oder Konten umfasst – der Computer und das Konto, die sie bekommt. Klicke auf eine Route, um sie zu ändern.",
       "columnSources": "Quellen",
-      "columnComputers": "Computer",
       "columnAccounts": "Konten",
       "columnEmpty": "Noch keine",
+      "fold": {
+        "collapse": "Ausblenden, was hinter {{name}} liegt ({{count}})",
+        "expand": "Einblenden, was hinter {{name}} liegt ({{count}})",
+        "collapseAll": "Alle einklappen",
+        "expandAll": "Alle ausklappen"
+      },
       "openRoute": "Route „{{name}}“ öffnen",
       "openProvider": "Anbietereinstellungen für {{name}} öffnen",
       "balance": {
-        "average": "Durchschnittlich {{percent}} % übrig",
         "left": "Verbleibendes Kontingent",
         "payg": "Nach Verbrauch",
         "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
@@ -24439,6 +24444,16 @@
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
+    },
+    "balance": {
+      "current": "In Verwendung",
+      "sources": "Alle Quellen",
+      "expiringShort": "Läuft ab",
+      "expiringTitle_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
+      "expiringTitle_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringMore_one": "{{count}} weitere",
+      "expiringMore_other": "{{count}} weitere",
+      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen."
     }
   },
   "projectSettings": {

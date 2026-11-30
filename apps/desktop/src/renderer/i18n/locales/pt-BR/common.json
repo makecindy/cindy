@@ -15479,6 +15479,7 @@
         "railFavorites": "Favoritos",
         "railRecent": "Recentes",
         "railAll": "Todos",
+        "brandTabs": "Filtrar por fabricante",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Carregando modelos daquele computador…",
         "remoteFavoriteUnavailable": "{{source}} · Não é possível ler os modelos daquele computador agora",
@@ -24599,13 +24600,17 @@
       "mapTitle": "Como as novas tarefas escolhem um modelo",
       "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue, a fonte em que ela termina e, quando essa fonte abrange vários computadores ou contas, o computador e a conta que ela recebe. Clique em uma rota para alterá-la.",
       "columnSources": "Fontes",
-      "columnComputers": "Computadores",
       "columnAccounts": "Contas",
       "columnEmpty": "Nenhuma ainda",
+      "fold": {
+        "collapse": "Ocultar o que está atrás de {{name}} ({{count}})",
+        "expand": "Mostrar o que está atrás de {{name}} ({{count}})",
+        "collapseAll": "Recolher tudo",
+        "expandAll": "Expandir tudo"
+      },
       "openRoute": "Abrir a rota “{{name}}”",
       "openProvider": "Abrir as configurações do provedor {{name}}",
       "balance": {
-        "average": "{{percent}}% restante em média",
         "left": "Cota restante",
         "payg": "Por uso",
         "paygNote": "Cobrança por uso, sem cota de assinatura",
@@ -24689,6 +24694,18 @@
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
+    },
+    "balance": {
+      "current": "Em uso",
+      "sources": "Todas as fontes",
+      "expiringShort": "Expirando",
+      "expiringTitle_one": "{{count}} cota prestes a reiniciar sem ser usada",
+      "expiringTitle_many": "{{count}} cotas prestes a reiniciar sem serem usadas",
+      "expiringTitle_other": "{{count}} cotas prestes a reiniciar sem serem usadas",
+      "expiringMore_one": "mais {{count}}",
+      "expiringMore_many": "mais {{count}}",
+      "expiringMore_other": "mais {{count}}",
+      "expiringHint": "O que não for usado se perde ao reiniciar. Use agora."
     }
   },
   "projectSettings": {

@@ -88,6 +88,7 @@ import { matchPluginModels, PluginModelIcon, PluginModelsSection, type PluginMod
 import { useFavoritePluginModelCount } from '@/features/cc-agent/pluginModelFavorites';
 import { MODEL_GROUPS_DEFAULTS, modelGroupUniformEffort } from '../../../shared/modelGroups';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
+import { MixedBalanceProvider } from './MixedBalance';
 import {
   buildPanelModelGroups,
   resolveModelSelectorDeviceGroups,
@@ -4153,6 +4154,11 @@ function ModelSelectorContentView({
           </div>
           {localCatalogNotice && <div className="shrink-0 p-2">{localCatalogNotice}</div>}
           {sshCodexNotice && <div className="shrink-0 p-2">{sshCodexNotice}</div>}
+          {/* 任务在本机时，路由和有几个账号的供应商那几格写成员的平均余额(MixedBalance.tsx)；面板关着或任务在别的电脑上时不读。 */}
+          <MixedBalanceProvider
+            config={rawHomeSourceRouteConfig}
+            enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
+          >
           <UnifiedModelPanel
             // The offline note above already explains why this share lists no models; skip the
             // generic "no matching models" line under it (a search still reports no results).
@@ -4524,7 +4530,8 @@ function ModelSelectorContentView({
               },
             } : {})}
           />
-          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。对话入口的底栏自带这一入口。 */}
+          </MixedBalanceProvider>
+          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。快速配置底栏自带这一入口。 */}
           {!quickConfig && showProvidersEntry && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--model-dropdown-border)] px-3.5 py-2">
               <button

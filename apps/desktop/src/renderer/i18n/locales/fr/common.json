@@ -15479,6 +15479,7 @@
         "railFavorites": "Favoris",
         "railRecent": "Récents",
         "railAll": "Tous",
+        "brandTabs": "Filtrer par éditeur",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Chargement des modèles depuis cet ordinateur…",
         "remoteFavoriteUnavailable": "{{source}} · Impossible de lire les modèles de cet ordinateur pour le moment",
@@ -24598,13 +24599,17 @@
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",
       "mapDescription": "De gauche à droite : la route empruntée par une nouvelle tâche, la source où elle aboutit et, si cette source couvre plusieurs ordinateurs ou comptes, l’ordinateur et le compte qui lui sont attribués. Cliquez sur une route pour la modifier.",
       "columnSources": "Sources",
-      "columnComputers": "Ordinateurs",
       "columnAccounts": "Comptes",
       "columnEmpty": "Aucune pour l'instant",
+      "fold": {
+        "collapse": "Masquer ce qui se trouve derrière {{name}} ({{count}})",
+        "expand": "Afficher ce qui se trouve derrière {{name}} ({{count}})",
+        "collapseAll": "Tout réduire",
+        "expandAll": "Tout développer"
+      },
       "openRoute": "Ouvrir la route « {{name}} »",
       "openProvider": "Ouvrir les réglages du fournisseur {{name}}",
       "balance": {
-        "average": "{{percent}} % restants en moyenne",
         "left": "Quota restant",
         "payg": "À l’usage",
         "paygNote": "Facturation à l’usage, pas de quota d’abonnement",
@@ -24688,6 +24693,18 @@
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
+    },
+    "balance": {
+      "current": "En cours",
+      "sources": "Toutes les sources",
+      "expiringShort": "Expire bientôt",
+      "expiringTitle_one": "{{count}} quota bientôt réinitialisé sans être utilisé",
+      "expiringTitle_many": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringTitle_other": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringMore_one": "{{count}} de plus",
+      "expiringMore_many": "{{count}} de plus",
+      "expiringMore_other": "{{count}} de plus",
+      "expiringHint": "Le quota inutilisé est perdu à la réinitialisation. Utilisez-le maintenant."
     }
   },
   "projectSettings": {

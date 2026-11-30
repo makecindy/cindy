@@ -15293,6 +15293,7 @@
         "railFavorites": "珍藏",
         "railRecent": "近用",
         "railAll": "盡",
+        "brandTabs": "依廠家而擇",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "方讀彼機之模型…",
         "remoteFavoriteUnavailable": "{{source}} · 暫讀不得彼機之模型",
@@ -24252,13 +24253,17 @@
       "mapTitle": "今如何行",
       "mapDescription": "自左而右：行何路，落何源；源跨數機、數帳號者，復分其機、其帳號。點路可修之。",
       "columnSources": "源",
-      "columnComputers": "諸機",
       "columnAccounts": "帳號",
       "columnEmpty": "尚無",
+      "fold": {
+        "collapse": "收「{{name}}」之後 {{count}} 格",
+        "expand": "展「{{name}}」之後 {{count}} 格",
+        "collapseAll": "盡收",
+        "expandAll": "盡展"
+      },
       "openRoute": "啟路「{{name}}」",
       "openProvider": "啟「{{name}}」之供應商設定",
       "balance": {
-        "average": "均餘 {{percent}}%",
         "left": "餘額",
         "payg": "按量",
         "paygNote": "按量計費，無訂閱之餘",
@@ -24334,6 +24339,16 @@
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
+    },
+    "balance": {
+      "current": "方用",
+      "sources": "諸源",
+      "expiringShort": "將屆期",
+      "expiringTitle_one": "{{count}} 份配額將屆期而未盡",
+      "expiringTitle_other": "{{count}} 份配額將屆期而未盡",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置則不存，宜及今用之。"
     }
   },
   "projectSettings": {

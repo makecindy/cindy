@@ -15294,6 +15294,7 @@
         "railFavorites": "お気に入り",
         "railRecent": "最近",
         "railAll": "すべて",
+        "brandTabs": "メーカーで絞り込む",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "そのパソコンのモデルを読み込み中…",
         "remoteFavoriteUnavailable": "{{source}} · そのパソコンのモデルを読み込めません",
@@ -24252,13 +24253,17 @@
       "mapTitle": "新しいタスクのモデルの決まり方",
       "mapDescription": "左から右へ：新しいタスクが通るルート、行き着くソース、そしてソースが複数のコンピューターやアカウントにまたがるときに割り当てられるコンピューターとアカウント。ルートをクリックすると変更できます。",
       "columnSources": "ソース",
-      "columnComputers": "コンピューター",
       "columnAccounts": "アカウント",
       "columnEmpty": "まだありません",
+      "fold": {
+        "collapse": "「{{name}}」の先の {{count}} 件を折りたたむ",
+        "expand": "「{{name}}」の先の {{count}} 件を展開",
+        "collapseAll": "すべて折りたたむ",
+        "expandAll": "すべて展開"
+      },
       "openRoute": "ルート「{{name}}」を開く",
       "openProvider": "{{name}} のプロバイダー設定を開く",
       "balance": {
-        "average": "平均で残り {{percent}}%",
         "left": "残りのクォータ",
         "payg": "従量課金",
         "paygNote": "従量課金のため、サブスクリプションのクォータはありません",
@@ -24334,6 +24339,16 @@
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
+    },
+    "balance": {
+      "current": "使用中",
+      "sources": "すべてのソース",
+      "expiringShort": "まもなく失効",
+      "expiringTitle_one": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringTitle_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringMore_one": "ほか {{count}} 件",
+      "expiringMore_other": "ほか {{count}} 件",
+      "expiringHint": "リセット後は残りません。今のうちに使いましょう。"
     }
   },
   "projectSettings": {

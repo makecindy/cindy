@@ -31,6 +31,7 @@ import { SlidersHorizontal, Star } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
 import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton } from './EffortQuickMenu';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { Tip } from '@/components/ui/tooltip';
@@ -688,6 +689,7 @@ function EngineBlock({
   const effortLabel = usePluginEngineEffortLabel();
   // An engine of another computer carries that computer's name, like a provider of another computer.
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const mixed = useMixedBalanceLookup()(engine.providerId);
   const { usage, now } = usePluginEngineUsage(engine, usageScope);
   // The configuration flyout of one row (reasoning level), placed like a built-in row's flyout.
   const [flyout, setFlyout] = useState<{ rowId: string; anchor: HTMLElement } | null>(null);
@@ -717,7 +719,9 @@ function EngineBlock({
       {/* Shared menu group label (DESIGN §4 Menu text): 12px / 500 meta, like the provider headings. */}
       <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta,var(--text-tertiary))]">
         <span title={engineLabel} className="truncate">{engineLabel}</span>
-        {selectable && engine.reportsUsage && <PluginEngineGroupQuota engine={engine} usage={usage} now={now} />}
+        {selectable && (mixed && !engine.deviceId
+          ? <MixedBalanceSummary balance={mixed} />
+          : engine.reportsUsage && <PluginEngineGroupQuota engine={engine} usage={usage} now={now} />)}
       </div>
       {hint && (
         <div

@@ -56,13 +56,16 @@ const autoUsageProfileStore = createAutoUsageProfileStore({
   readSamples: (sinceMs, nowMs) => readLocalAutoUsageSamples(sinceMs, nowMs),
 });
 
-async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean }) {
+async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }) {
   const overview = getQuotaOverviewService();
-  overview.lease(QUOTA_LEASE_MS);
+  if (!options?.passive) overview.lease(QUOTA_LEASE_MS);
   const existing = overview.latest();
   const age = existing ? Date.now() - existing.builtAtMs : Number.POSITIVE_INFINITY;
   let build = existing;
-  if (options?.cached) {
+  if (options?.passive) {
+    // A task's balance is supplemental. Its scoped account reads may update it,
+    // but this path must not wake the global collection for every visible task.
+  } else if (options?.cached) {
     if (!existing || existing.stale || age >= QUOTA_STALE_OK_MS) void overview.fresh(0);
   } else if (existing && !existing.stale && age < QUOTA_STALE_OK_MS && !options?.dryRun) {
     // 近期已有新鲜快照：0ms 直接用，后台异步刷新供下次使用，消灭选路卡顿。
