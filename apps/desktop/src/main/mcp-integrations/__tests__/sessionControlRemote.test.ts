@@ -287,6 +287,22 @@ describe('createRemoteSessionControl', () => {
     }
   });
 
+  // A known v1 peer can reject a read after capability discovery. The sender keeps
+  // the semantic code and presents its own message, even if the peer supplies English.
+  it.each([
+    ['NOT_FOUND', 'Session does not exist', '目标电脑上找不到该任务。'],
+    ['UNSUPPORTED_CAPABILITY', 'Partner sessions cannot be controlled here', '目标电脑不支持此查询。'],
+  ])('uses a local message for a v1 read rejected with %s', async (errorCode, peerMessage, message) => {
+    const remote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: async (_device, _channel, args) => (args[0] as { action: string }).action === 'task-action-capability'
+        ? { ok: true, result: { sessionControlVersion: 1 } }
+        : { ok: true, result: { ok: false, errorCode, message: peerMessage } },
+    });
+    expect(await remote.listSessionQueue('studio-1', 'studio-task')).toEqual({ ok: false, errorCode, message });
+  });
+
   it('refuses old peers without sessionControlVersion and reports unknown outcomes on in-flight failures without retrying', async () => {
     const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       if ((args[0] as { action?: string }).action === 'task-action-capability') {

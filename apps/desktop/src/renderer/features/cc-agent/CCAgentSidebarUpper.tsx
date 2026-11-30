@@ -111,6 +111,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tip, Tooltip } from '@/components/ui/tooltip';
+import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
@@ -3624,7 +3625,9 @@ function ExpandedView({
 
     const orderedSessionIdsBeforeDelete = getVisibleSidebarSessionIds(sidebarScrollRef.current);
     setBulkActionPending('delete');
-    const failed: string[] = [];
+    const failed = new Set<string>();
+    const unconfirmed = new Set<string>();
+    let localTaskDeleted = false;
     try {
       for (const session of candidates) {
         makerChatStore.closeSessionQuery(session.id);
@@ -3634,6 +3637,9 @@ function ExpandedView({
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
           await sessionService.setStatus(session.id, 'deleted', statusWriteTarget, undefined,
             session.sideChatPromoted ? 'task' : undefined);
+          if (statusWriteTarget.kind === 'device-link') {
+            remoteProjectsStore.applyPatch(statusWriteTarget.deviceId, session.id, { status: 'deleted' });
+          }
           makerChatStore.purgeSession(session.id);
           discardComposerDraft(session.id);
           // RSB 布局偏好(fraction / treeWidth / collapsed)走 localStorage 是
@@ -3641,21 +3647,22 @@ function ExpandedView({
           cleanupSessionLayoutPrefs(session.id);
           // 图片缓存清理是本机概念;远程会话的图在被控端,由被控端自己的删除流程处理。
           if (statusWriteTarget.kind === 'local') {
+            localTaskDeleted = true;
             void window.electronAPI.cleanupSessionImages(session.id).catch((err: unknown) => {
               log.warn('[bulk session delete] cleanup images failed', err);
             });
           }
         } catch (err) {
           log.error('[bulk session delete]', err);
-          failed.push(session.id);
+          if (isRemoteSessionDeletionUnknown(err)) unconfirmed.add(session.id);
+          failed.add(session.id);
         }
       }
 
-      const failedIds = new Set(failed);
       const succeededIds = new Set(
-        candidates.filter((session) => !failedIds.has(session.id)).map((session) => session.id),
+        candidates.filter((session) => !failed.has(session.id)).map((session) => session.id),
       );
-      await refreshSessions();
+      if (localTaskDeleted) await refreshSessions();
 
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         const redirectRoute = await resolveSessionRemovalRedirect(
@@ -3669,17 +3676,20 @@ function ExpandedView({
       setSelectedSessionIds((prev) => {
         const next = new Set(prev);
         for (const id of succeededIds) next.delete(id);
+        for (const id of unconfirmed) next.delete(id);
         return next;
       });
-      setSelectionAnchorSessionId((prev) => (prev && succeededIds.has(prev) ? null : prev));
+      setSelectionAnchorSessionId((prev) => (prev && (succeededIds.has(prev) || unconfirmed.has(prev)) ? null : prev));
 
-      if (failed.length === 0) {
+      if (unconfirmed.size > 0) {
+        toast.warning(t('ccAgent.sidebar.deleteUnconfirmed'));
+      } else if (failed.size === 0) {
         toast.success(t('ccAgent.sidebar.bulkSelection.deleted', { count: succeededIds.size }));
       } else {
         toast.error(
           t('ccAgent.sidebar.bulkSelection.partialDeleteFailure', {
             ok: succeededIds.size,
-            fail: failed.length,
+            fail: failed.size,
           }),
         );
       }

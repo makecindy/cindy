@@ -30,6 +30,15 @@ import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
 import type { ImOrchestratorConfig } from '../shared/types';
 import { setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror';
 
+import { bindImRuntimeFixture } from './bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: vi.fn(() => ({ getCapabilities: mocks.getCapabilities })) as never,
+  listProviders: mocks.listProviders,
+  readDefaults: mocks.readImDefaultSettings,
+  readRemoteProviderRoute: mocks.readRemoteRoute,
+});
+
 const config: ImOrchestratorConfig = {
   agentKind: 'claude-code',
   defaultModel: 'claude-opus-4-8',

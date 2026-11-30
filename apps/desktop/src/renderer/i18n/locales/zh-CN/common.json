@@ -1341,6 +1341,7 @@
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",
     "DEVICE_LINK_STANDBY": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -2455,7 +2456,8 @@
         "loading": "正在读取系统设置…",
         "loadFailed": "无法读取启动设置，请重新打开此设置页重试",
         "saveFailed": "无法保存启动设置，请重试或检查系统启动项",
-        "notApplied": "系统未应用此设置，请检查系统启动项后重试"
+        "notApplied": "系统未应用此设置，请检查系统启动项后重试",
+        "installation": "当前安装方式不支持自动启动，请使用 .deb 安装包或用户目录方式安装"
       },
       "title": "应用行为",
       "closeBehavior": {
@@ -9299,6 +9301,7 @@
         "fileInvalid": "不是合法的 .cindy 插件文件",
         "hostUnsupported": "当前 Cindy 无法识别此插件的清单格式。",
         "reinstallCleanupPending": "上次插件卸载未完成，请稍后重试安装",
+        "reinstallStartupCleanupPending": "上次卸载尚未完成。Cindy 会在下次启动时继续清理，清理完成后可重新安装",
         "alreadyInstalled": "这个插件已经安装",
         "commandConflict": "它的指令与已安装的插件冲突。请先卸载另一个插件，或让作者重命名该指令",
         "idReserved": "{{reservedGhostIdPrefixes}} 是官方插件保留前缀，不能通过拖入、选择文件或自定义插件市场装入；请从 Cindy 插件市场安装对应的官方插件",
@@ -10168,11 +10171,13 @@
       },
       "reason": {
         "in-use": "仍在使用",
+        "pi-subagent-reference": "仍被 Pi Subagent 记录引用，已保留",
         "changed": "文件内容已变化",
         "kept": "已要求保留",
         "integrity": "备份校验失败",
         "storage": "请检查磁盘空间和权限",
         "identity": "目录身份需要检查",
+        "conflict": "存在未解决的合并冲突",
         "failed": "回收未能完成",
         "pending": "已排队"
       },
@@ -10787,6 +10792,9 @@
       },
       "partial": "部分电脑暂时读不到最新用量，合计可能偏少。可在设备列表中查看各台状态。"
     },
+    "referenceValue": "参考估值",
+    "partialEstimate": "部分用量暂无估值",
+    "estimateUnavailable": "暂无估值",
     "cacheHitTooltip": "缓存读取 ÷（输入 + 缓存读取 + 缓存写入），与消息卡片同口径。",
     "summary": {
       "title": "概览"
@@ -13271,12 +13279,12 @@
       "resumeToMove": "先恢复 {{name}}，再换到另一台电脑",
       "transferBusy": "{{name}} 还在回复，等这一轮结束再换电脑",
       "targetUnavailable": "「{{device}}」现在不可用，它需要在线并开启远程控制",
-      "targetOutdated": "「{{device}}」上的 Cindy 版本较旧，还不能运行「{{name}}」，请先在那台电脑上更新 Cindy",
-      "skillTargetOutdated": "「{{name}}」有技能正文超过 64 KB，「{{device}}」上的旧版 Cindy 无法接收。请先更新那台电脑上的 Cindy，再更换主力电脑。伙伴仍留在原电脑",
-      "skillTargetOutdated_skill": "「{{device}}」上的旧版 Cindy 无法接收技能「{{slug}}」（正文 {{bodyBytes, number}} 字节，超过 64 KB）。「{{name}}」仍在原电脑上运行。请在目标电脑上更新 Cindy，再更换主力电脑。",
-      "targetOutdatedItem": "换到「{{device}}」· 旧版 Cindy",
-      "targetOutdatedMeta": "旧版 Cindy",
-      "olderTargetNote": "「{{device}}」上是旧版 Cindy，{{name}} 在那里按旧方式运行：对话记录照常同步，项目规则和自动化在那里不生效。",
+      "projectMoveRefused": "「{{device}}」暂不支持接收「{{name}}」。请选择另一台设备。",
+      "skillTargetOutdated": "「{{device}}」无法接收正文超过 64 KB 的技能。「{{name}}」仍在原电脑上运行。请选择另一台设备。",
+      "skillTargetOutdated_skill": "「{{device}}」无法接收技能「{{slug}}」，正文为 {{bodyBytes, number}} 字节，超过 64 KB。「{{name}}」仍在原电脑上运行。请选择另一台设备。",
+      "projectUnavailableItem": "换到「{{device}}」· 项目功能受限",
+      "projectUnavailableMeta": "项目功能受限",
+      "projectUnavailableNote": "对话记录照常同步。项目规则和自动化暂时不会在「{{device}}」上生效。",
       "shadowTitle": "这个伙伴已在「{{device}}」上运行",
       "shadowHint": "这里的对话只能查看。",
       "openOnHome": "打开「{{device}}」上的伙伴",
@@ -15242,6 +15250,7 @@
         "removeFavorite": "取消收藏",
         "favoriteConfig": "收藏配置",
         "recommended": "推荐",
+        "deviceCatalog": "这里列的是「{{device}}」上的模型",
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
@@ -15256,7 +15265,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "当前在 {{device}} 上运行",
         "providerGroupRunningHere": "当前在这台电脑上运行",
-        "providerGroupUnassigned": "开始后由电脑组选一台电脑，用量按那台显示"
+        "providerGroupUnassigned": "开始后由电脑组选一台电脑，用量按那台显示",
+        "routeTaskEffort": "推理强度只对这个任务生效（路由「{{name}}」本身不变）"
       },
       "speed": {
         "label": "速度",
@@ -18038,6 +18048,7 @@
       "pinFailed": "操作失败",
       "muteNotificationsFailed": "更新通知设置失败",
       "deleteFailed": "删除失败，请重试",
+      "deleteUnconfirmed": "暂未确认删除，请稍后刷新任务列表查看",
       "archiveFailed": "归档失败，请重试",
       "unarchiveFailed": "恢复失败，请重试",
       "archiveBlocked": {
@@ -18055,6 +18066,7 @@
         "title": "归档任务",
         "description": "确定要归档这个任务吗？归档后将从列表中移除。",
         "dirtyWorktreeWarning": "当前任务有尚未提交的文件更改。归档时默认保存这些更改，以后可以在任务中恢复。",
+        "unmergedWorktreeWarning": "当前任务存在未解决的 Git 合并冲突。归档时会保留该 worktree 目录以便后续处理，也可以勾选下方选项丢弃未提交更改。",
         "discardChanges": "丢弃未提交的更改",
         "discardWarning": "未提交的更改和新文件将无法恢复。",
         "discardAndArchive": "丢弃并归档",
@@ -18381,6 +18393,14 @@
           "automationFailedDesc": "最近一次运行失败，请检查配置与日志。",
           "automationMultiTitle_other": "{{count}} 项自动化运行异常",
           "automationMultiDesc": "涉及：{{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暂停",
+          "worktreeRecycleConflictDesc": "存在未解决的 Git 合并冲突，已暂停自动回收。请解决冲突或选择保留目录。",
+          "worktreeRecycleIdentityDesc": "目录身份需要确认，已暂停自动回收。",
+          "worktreeRecycleStorageDesc": "磁盘空间或权限不足，已暂停自动回收。",
+          "worktreeRecycleIntegrityDesc": "备份校验失败，已保留原目录等待处理。",
+          "worktreeRecycleFailedDesc": "自动回收未能完成，请在存储设置中重试或保留目录。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 个 worktree 回收已暂停",
+          "worktreeRecycleMultiDesc": "涉及：{{names}}。请前往存储设置处理。",
           "actions": {
             "reconnect": "重新连接",
             "openProviders": "前往供应商设置",
@@ -18389,7 +18409,8 @@
             "inspectAutomation": "查看",
             "viewAutomations": "查看自动化",
             "connectGithub": "连接 GitHub",
-            "openGithubPlugin": "打开 GitHub 插件"
+            "openGithubPlugin": "打开 GitHub 插件",
+            "openWorktreeCleanup": "前往处理"
           }
         }
       },
@@ -21058,7 +21079,9 @@
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "远程电脑没有可用的引擎。请在那台电脑上安装引擎并重启 Cindy 后重试。",
       "remoteCapabilityUnavailable": "当前服务器或电脑暂不支持此操作。",
+      "scheduleRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
       "scheduleDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
+      "scheduleBoundModelSelectionUnsupported": "这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "hostProfileInUseByDesktopAtStart": "这份数据正被单独运行的 Cindy 电脑端使用，Cindy 后台服务没有启动。请先退出它，重新启动 Cindy 后台服务，然后重新打开当前这个 Cindy 窗口。",
       "hostProfileInUseByDesktopRetry": "这份数据正被单独运行的 Cindy 电脑端使用，暂时不能修改。请先退出它，再试一次。",
@@ -23206,7 +23229,40 @@
     "playVideo": "播放视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",
-    "incomplete": "部分内容未能显示。"
+    "incomplete": "部分内容未能显示。",
+    "run": "执行",
+    "callDone": "已提交",
+    "callUnavailable": "这个按钮的操作无法使用，请让助手检查。",
+    "callFailed": "没有成功，填写内容已保留，可以重试。",
+    "callNeedsDesktopUpdate": "请先更新运行这个任务的电脑上的 Cindy，再使用这个按钮。",
+    "resultTooLarge": "已执行，但结果太大，这里显示不下。",
+    "addRow": "添加一行",
+    "removeRow": "删除这一行",
+    "step": {
+      "done": "已完成",
+      "current": "进行中",
+      "pending": "未开始",
+      "failed": "未通过"
+    },
+    "expand": "全屏查看",
+    "close": "关闭",
+    "showMore": "展开全部",
+    "showLess": "收起",
+    "annotate": {
+      "select": "选择",
+      "pan": "移动画面",
+      "point": "打点",
+      "box": "框选",
+      "brush": "画笔",
+      "arrow": "箭头",
+      "undo": "撤销",
+      "redo": "重做",
+      "remove": "删除标注",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "适应窗口",
+      "imageUnavailable": "这张图片无法显示。"
+    }
   },
   "setupMigration": {
     "title": "迁移助理",
@@ -23938,7 +23994,7 @@
     "title": "智能路由",
     "description": "把模型供应商里已有的几个来源合成一个可选项。选模型时在「智能路由」里选它，由 Cindy 决定这次用哪个来源。",
     "routes": "路由",
-    "routesDescription": "把几个来源合成一个选项。来源可以是整个供应商（照常选模型，由路由决定用哪个），也可以是某个指定的模型。同一家的几个供应商会自动合好。",
+    "routesDescription": "把几个来源合成一个选项。自定义路由把几个指定的模型放在一起，由路由挑一个用；合并的供应商把同一家的几个账号、几台电脑合成一个，模型照常自己选，由路由决定用哪个。同一家的会自动合好。",
     "sourceCount_other": "{{count}} 个来源",
     "strategy": {
       "expiring": {
@@ -24033,14 +24089,15 @@
       "name": "名字",
       "nameHint": "选模型时显示这个名字。",
       "routeType": "路由类型",
-      "routeTypeModel": "模型路由",
-      "routeTypeProvider": "供应商路由",
+      "routeTypeModel": "自定义路由",
+      "routeTypeProvider": "合并的供应商",
       "switchTypeConfirmTitle": "切换路由类型？",
       "switchTypeConfirmDescription": "已经添加的来源会被移除。名字、选法和例外会保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向这条路由的时段例外也会被移除。",
       "switchTypeConfirmAction": "切换",
       "pick": "这次用哪个",
       "moreStrategies": "更多选法",
+      "retiredStrategies": "不再提供",
       "effort": "推理强度",
       "effortUnset": "不指定",
       "effortHint": "选中的模型不支持这一档时，按它的默认档运行。",
@@ -24051,13 +24108,11 @@
       "sourcesEmpty": "可以放不同的模型 · 实际调用了哪个会显示在任务里 · 从下面添加已经连接的模型",
       "sourcesEmptyMerged": "还没有来源。从下面添加已经连接的供应商。",
       "sourcesFull": "一个路由最多 {{count}} 个来源。",
-      "addSource": "添加模型路由",
+      "addSource": "添加模型",
       "chooseModel": "选一个模型",
       "editSource": "编辑来源",
       "duplicateSource": "这条路由已包含该来源、模型和引擎。",
       "notConnected": "没有连接",
-      "moveUp": "上移",
-      "moveDown": "下移",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
       "try": {
@@ -24100,14 +24155,28 @@
         "sameHour": "开始和结束不能是同一个时刻。",
         "full": "最多 {{count}} 条例外。",
         "needOtherRoute": "再建一个路由，才能按时段改走它。"
-      }
+      },
+      "sourceEffortFollow": "跟随路由",
+      "sourceEffort": "这个来源的推理强度"
     },
     "overview": {
       "mapTitle": "现在怎么走",
-      "mapDescription": "从左到右：走哪个路由，最后落到哪个来源。点路由可以修改。",
+      "mapDescription": "从左到右：走哪个路由，落到哪个来源；来源背后有几台电脑或几个账号时，再分到哪台电脑、哪个账号。点路由可以修改。",
       "columnSources": "来源",
+      "columnComputers": "电脑",
+      "columnAccounts": "账号",
       "columnEmpty": "还没有",
       "openRoute": "打开路由「{{name}}」",
+      "openProvider": "打开「{{name}}」的供应商设置",
+      "balance": {
+        "average": "平均剩余 {{percent}}%",
+        "left": "剩余配额",
+        "payg": "按量",
+        "paygNote": "按量计费，没有订阅余额",
+        "unreadable": "读不到余额",
+        "off": "没在用",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",
       "keptOriginal": "里面没有现在能用的模型，沿用了原来选的模型。",
@@ -24115,16 +24184,16 @@
       "latest": "最近一次任务走的路"
     },
     "switchOffer": {
-      "action": "换到 {{model}} 继续"
+      "action": "换到 {{model}} 继续",
+      "failed": "没能换到 {{model}}，任务还在原来的模型上。"
     },
     "auto": {
       "accounts_other": "{{count}} 个账号",
       "computers_other": "{{count}} 台电脑",
-      "pickFor": "{{name}} 的选法",
       "hiddenTag": "已隐藏",
       "show": "选模型时显示",
-      "assignedBy": "新任务按「{{strategy}}」分配",
-      "adjust": "在智能路由里调整"
+      "routedAccounts": "这几个账号在智能路由「{{route}}」里各算一个来源：这次用哪个、谁先谁后都在那里调。",
+      "viewInRouting": "在智能路由里查看"
     },
     "sources": {
       "models_other": "{{count}} 个模型",
@@ -24132,14 +24201,22 @@
       "chooseProvider": "选择供应商",
       "removeAria": "把 {{name}} 从这条路由里去掉",
       "note": "自动合成的路由跟着供应商的连接增减：不能添加或移出成员，但可以调先后、填权重、停用某个成员，也可以改选法或隐藏。",
-      "providers_other": "{{count}} 个供应商",
-      "addWhole": "添加供应商路由",
-      "addWholeHint": "它的全部模型都进这条路由：选模型时这条路由像一个供应商，照常选模型，由路由决定这次用哪个成员。",
-      "addModelHint": "只加某个供应商的某个模型：选这条路由时按选法在这些来源里挑一个。"
+      "addWhole": "添加供应商",
+      "addWholeHint": "把几个供应商、账号或电脑合成一个：模型照常自己选，由路由决定这次用哪个。",
+      "addModelHint": "把几个指定的模型放在一起，由路由挑一个用。",
+      "shownModels": "显示的模型",
+      "shownModelsNote": "这里的开关只管模型选择器里列不列这个模型。默认跟着成员：有一个成员显示它，这里就显示。在这里改的只对这条路由生效，成员自己的设置不变；不显示的模型，已经在用它的任务照常运行。",
+      "showModel": "在这条路由下显示 {{name}}",
+      "memberHidden": "供应商里没有显示",
+      "stoppedModels": "已停用的模型",
+      "stoppedModelsNote": "这些模型在成员的供应商页里停用了，这条路由用不了。要恢复，到那个供应商页里启用。",
+      "stoppedTag": "已停用",
+      "sameModelsNamed": "只用它的 {{models}}",
+      "sameModelsCount_other": "只用它的 {{count}} 个同名模型"
     },
     "kinds": {
-      "byModel": "按模型",
-      "byProvider": "按供应商"
+      "byModel": "自定义路由",
+      "byProvider": "合并的供应商"
     },
     "buddies": {
       "title": "伙伴的模型",

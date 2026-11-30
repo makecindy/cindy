@@ -23,6 +23,7 @@ import { readModelGroupsConfigForSelected, setModelGroupSourceCatalog } from './
 import {
   computeModelGroupSwitchOffer,
   type ModelGroupRecoveryRequest,
+  type ModelGroupSwitchOfferHint,
   type ModelGroupSwitchOfferSessionRow,
 } from './switchOffer.js';
 import {
@@ -273,9 +274,9 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     now,
   };
 
-  async function readModelGroupRecoveryOffer(sessionId: string, recovery?: ModelGroupRecoveryRequest) {
+  async function readModelGroupRecoveryOffer(sessionId: string, recovery?: ModelGroupRecoveryRequest, hint?: ModelGroupSwitchOfferHint) {
     await refreshAutoModelGroupRoutes({ waitRemote: true });
-    return computeModelGroupSwitchOffer(switchOfferDeps, sessionId, recovery);
+    return computeModelGroupSwitchOffer(switchOfferDeps, sessionId, recovery, hint);
   }
 
   async function evaluateTurnRouting(

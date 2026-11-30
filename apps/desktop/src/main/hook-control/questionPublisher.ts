@@ -3,7 +3,7 @@ import { makeInteractionRequest, makeInteractionCancel, type HookMessage } from 
 import type { InteractionDecision } from '@cindy/maker-core';
 import type { QuestionControls } from '../maker-ipc/interactionRouter';
 import { createQuestionCard, type QuestionCardLook, type QuestionRequest } from '../im/shared/questionCard';
-import { imText } from '../im/shared/imText.desktop';
+import { imText } from '../im/shared/imText';
 
 type Question = QuestionRequest['questions'][number];
 

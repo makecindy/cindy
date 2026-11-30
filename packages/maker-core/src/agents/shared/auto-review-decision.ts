@@ -78,7 +78,7 @@ const AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT =
  *
  * IM 渠道（Slack / Telegram / 飞书）**不**读它 —— 渠道文案硬编码中文、不进 renderer
  * 的 locale（见 docs/dev-rules/engineering-conventions.md §5），映射在
- * apps/desktop/src/main/im/shared/turnRetryNotice.desktop.ts。
+ * apps/desktop/src/main/im/shared/turnRetryNotice.ts。
  */
 const AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT =
   'Auto-review could not reach a decision, so actions that need review now need your '
@@ -339,10 +339,19 @@ export interface AutoReviewRequest {
   precedingBlockedActions?: readonly ReviewableAction[];
   /** The agent's own public words (no thinking, no tool output); untrusted, never consent. */
   agentContext?: AutoReviewAgentContext;
+  /** The parent runtime is reviewing a child's operation, outside its own lookup scope. */
+  subagentCall?: true;
   /** Host-verified requester authority, separate from model-visible/quoted text. */
   authorizationContext?: {
     requesterAuthority: 'owner' | 'guest' | 'unknown';
     source: 'group' | 'direct';
+  };
+  /** Facts from the current input's exact Orca catalog lookups, never consent. */
+  verifiedOrcaWorkerRoute?: {
+    executionDeviceConfirmed: true;
+    modelSourceConfirmed: true;
+    /** Part of the withAutoReviewContext fingerprint rechecked after the model returns. */
+    revision: string;
   };
   /** Host-resolved plugin delegation, distinct from user-authored intent. */
   delegatedTask?: {

@@ -27,3 +27,42 @@ export {
   type AgentNetMembershipPorts,
 } from './membership.js';
 export type { SessionConfig, SessionHandle, SessionHandlers } from './session/peer.js';
+export {
+  AGENT_NET_WEBRTC_CAPABILITY,
+  AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
+  AGENT_NET_WEBRTC_CHANNEL_LABEL,
+  AGENT_NET_WEBRTC_CONTROL_MAX_BYTES,
+  AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES,
+  AGENT_NET_WEBRTC_MAX_SDP_BYTES,
+  DEFAULT_CLOUDFLARE_STUN_SERVERS,
+  RTC_FRAME_ACTIVE,
+  RTC_FRAME_DATAGRAM,
+  RTC_FRAME_PING,
+  RTC_FRAME_PONG,
+  AgentNetWebRtcOverlay,
+  encodeRtcActive,
+  encodeRtcFrame,
+  encodeRtcPing,
+  encodeRtcPong,
+  parseAgentNetRtcSignal,
+  validateAgentNetIceServers,
+  type AgentNetIceServer,
+  type AgentNetRtcOpenInfo,
+  type AgentNetRtcPeerPort,
+  type AgentNetRtcRoute,
+  type AgentNetRtcRuntime,
+  type AgentNetRtcSession,
+  type AgentNetRtcSessionEvents,
+  type AgentNetRtcSignal,
+  type AgentNetWebRtcOverlayOptions,
+} from './webrtcOverlay.js';
+export {
+  createDomAgentNetRtcRuntime,
+  type DomAgentNetRtcRuntimeOptions,
+} from './webrtcDomRuntime.js';
+export {
+  createAgentNetRtcBridge,
+  createAgentNetRtcHost,
+  type AgentNetRtcBridgeCommand,
+  type AgentNetRtcBridgeEvent,
+} from './webrtcBridge.js';
