@@ -54,6 +54,11 @@ export function usePersonalChannelProject(channel: Channel) {
     return () => { cancelled = true; off?.(); };
   }, [channel]);
 
+  // 项目在「项目与模型」里换了模型时重读一次, 拿到它此刻解析出的模型。
+  const refresh = useCallback(() => {
+    void channelApi()?.getPersonalChannel?.({ channel }).then(setState).catch(() => {});
+  }, [channel]);
+
   const change = useCallback(async (projectDir: string | null): Promise<boolean> => {
     const api = channelApi();
     if (!api || pending) return false;
@@ -69,7 +74,7 @@ export function usePersonalChannelProject(channel: Channel) {
   }, [channel, pending]);
 
   const project = state?.projectDir ? state.projects.find((item) => item.dir === state.projectDir) ?? null : null;
-  return { supported, state, project, pending, change };
+  return { supported, state, project, pending, change, refresh };
 }
 
 /** 选了项目时「模型」「权限」两格：显示跟随的项目与它此刻的值，点开去「项目与模型」改。 */
@@ -104,7 +109,7 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
   const { t, i18n } = useTranslation();
   const nav = useImBotNav();
   const { confirm } = useConfirmDialog();
-  const { supported, state, project, pending, change } = usePersonalChannelProject(channel);
+  const { supported, state, project, pending, change, refresh } = usePersonalChannelProject(channel);
   const [projectPref, setProjectPref] = useState<HookWorkspacePrefs | null>(null);
   const { providers } = useProviders();
 
@@ -126,10 +131,12 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
     };
     load();
     const off = api.onSharedProjectPrefsChanged?.((prefs) => {
-      if (!cancelled) setProjectPref(prefs.prefs.find((row) => row.workspace === project.name) ?? null);
+      if (cancelled) return;
+      setProjectPref(prefs.prefs.find((row) => row.workspace === project.name) ?? null);
+      refresh();
     });
     return () => { cancelled = true; off?.(); };
-  }, [project]);
+  }, [project, refresh]);
 
   const label = t('settings.imBot.rows.project');
   const options = state
@@ -175,9 +182,11 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
   // 模型显示名字(与旁边的模型选择器一致), 目录里找不到时退回模型 ID。
   const modelName = (id: string) =>
     providers.flatMap((provider) => Object.values(provider.models ?? {}).flat()).find((model) => model?.id === id)?.name ?? id;
-  const projectModel = !projectPref?.model
+  // 优先用主进程按「项目与模型」(含智能路由)此刻解析出的模型; 解析不出时退回那一行存的模型。
+  const followedModel = state?.projectModel ?? projectPref?.model ?? null;
+  const projectModel = !followedModel
     ? t('settings.imBot.rows.projectDefaultModel')
-    : projectPref.model === PLUGIN_ENGINE_DEFAULT_MODEL ? t('newChat.pluginEngines.defaultModel') : modelName(projectPref.model);
+    : followedModel === PLUGIN_ENGINE_DEFAULT_MODEL ? t('newChat.pluginEngines.defaultModel') : modelName(followedModel);
   // 「项目与模型」那一行没填权限时按完全访问跑(同插件与官方机器人), 如实显示。
   const projectPermission = permissionLabel(projectPref?.permissionMode || 'bypassPermissions');
 

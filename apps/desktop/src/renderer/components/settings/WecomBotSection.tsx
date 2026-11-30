@@ -1,7 +1,7 @@
 import { imBotSettings } from './ImBotSection.settings-search';
 import { Button } from '@/components/ui/button';
 import { ImConnectionError, ImReconnectButton } from './ImConnectionRecovery';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Eye, EyeOff, Send, Trash2 } from 'lucide-react';
 
@@ -473,6 +473,12 @@ export function WecomBotSettings() {
     });
     if (approved) await disconnect();
   }, [confirm, disconnect, t]);
+
+  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
+  const connected = status.kind === 'connected';
+  useEffect(() => {
+    if (connected && nav.page === 'setup') nav.open('personal');
+  }, [connected, nav]);
 
   if (nav.page === 'groupNotify') {
     return (

@@ -136,10 +136,12 @@ export function withImChatOverrides(
     const own = ownPermission?.(userId, projectPermissionMode, botId) ?? null;
     if (isCompanion() || !botId) return own;
     const chatId = imChatIdOfLane(channel, userId);
+    // 只改了模型时 sessionRepo 不再走项目解析, 所以这里要接住项目的权限档, 否则会退回渠道默认(可能更宽)。
+    const project = projectPermissionMode ?? null;
     // 私聊: 渠道给访客定的档位(Telegram 访客只读)优先, 私聊设置只在渠道不管时生效, 不能把访客放宽。
-    if (!chatId) return own ?? readImChatSettings(channel, botId, IM_CHAT_DM_KEY)?.permissionMode ?? null;
-    // 群单独设置的权限盖过渠道钩子; 没设就照旧(项目档由 sessionRepo 的项目默认套用)。
-    return readImChatSettings(channel, botId, chatId)?.permissionMode ?? own;
+    if (!chatId) return own ?? readImChatSettings(channel, botId, IM_CHAT_DM_KEY)?.permissionMode ?? project;
+    // 群单独设置的权限盖过渠道钩子; 没设就照旧, 再退到任务所在项目的档位。
+    return readImChatSettings(channel, botId, chatId)?.permissionMode ?? own ?? project;
   };
   return wrapped;
 }

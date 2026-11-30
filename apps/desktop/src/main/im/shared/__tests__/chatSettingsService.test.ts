@@ -371,4 +371,30 @@ describe('im chat settings service', () => {
     expect(ns(null).permissionModeFor!('ou_owner', null, 'cli_bot')).toBe('plan');
     expect(ns('ask').permissionModeFor!('ou_guest', null, 'cli_bot')).toBe('ask');
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果: withImChatOverrides().permissionModeFor 是 sessionRepo.prepareNewSession
+  //   给新任务定的权限档; 私聊或群只改了模型时 sessionRepo 跳过项目解析, 档位全靠这里。
+  // - 依据: PR #14237 review(P1): 只改模型不能把项目的只读档放宽成渠道默认的完全访问。
+  // - 缺口: 上一条只覆盖了私聊自己存了权限档的情况。
+  // - 最小失败输入: 私聊只存模型、项目档 plan, 修复前返回 null(落回渠道默认)。
+  // - tier: unit。
+  it('私聊或群只改模型时, 新任务仍用项目的权限档', async () => {
+    fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
+    await listImChatSettingsForUi('feishu');
+    const route = {
+      agentKind: 'claude-code' as const,
+      model: 'claude-opus-5-5',
+      providerId: null,
+      agentDeviceId: null,
+      effort: 'high' as const,
+    };
+    await saveImChatSettings('feishu', '@dm', { route }, null);
+    await saveImChatSettings('feishu', 'oc_g1', { route }, null);
+    const ns = withImChatOverrides('feishu', { permissionModeFor: () => null } as never, () => false);
+    expect(ns.permissionModeFor!('ou_owner', 'plan', 'cli_bot')).toBe('plan');
+    expect(ns.permissionModeFor!(encodeFeishuLaneUserId('oc_g1'), 'plan', 'cli_bot')).toBe('plan');
+    // 没有项目时不凭空给档位, 交回渠道默认。
+    expect(ns.permissionModeFor!('ou_owner', null, 'cli_bot')).toBeNull();
+  });
 });

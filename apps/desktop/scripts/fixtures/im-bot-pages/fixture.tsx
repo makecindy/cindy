@@ -36,7 +36,8 @@ void mountPage({
     });
     const settings = {
       ...resolveAutomaticImSettings(IM_DEFAULT_SETTINGS, [provider])!,
-      automaticModel: true,
+      // data.fixedModel: 机器人默认固定了模型(不是自动选择), 模型格下出现「使用自动选择」。
+      automaticModel: !ctx.data.fixedModel,
       isCustomized: false,
       customizedKeys: [],
       defaults: IM_DEFAULT_SETTINGS,

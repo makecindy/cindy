@@ -237,6 +237,7 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
   const shown = [...(dm && !searching ? [dm] : []), ...(searching ? matched : matched.slice(0, LIST_LIMIT))];
   const title = t(channels ? 'settings.imBot.rows.channels' : 'settings.imBot.rows.chats');
   const remoteList = channel === 'feishu' || channels;
+  const showSearch = groups.length > LIST_LIMIT / 2;
 
   if (loadFailed) {
     return (
@@ -268,16 +269,19 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
           {t(list.listError === 'permission' && channel === 'feishu' ? `${K}.listPermission` : `${K}.listUnavailable`)}
         </SettingsNotice>
       )}
-      {groups.length > LIST_LIMIT / 2 && (
+      {/* 名单短时不放搜索框; 要连平台拉取的名单始终留着刷新, 拉取失败后能就地重试。 */}
+      {(showSearch || remoteList) && (
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
-            <SearchInput
-              data-settings-search-action="Filter groups in the current list"
-              value={query}
-              onChange={setQuery}
-              ariaLabel={t(`${K}.searchLabel`)}
-              placeholder={t(channels ? `${K}.searchPlaceholderChannels` : `${K}.searchPlaceholder`)}
-            />
+            {showSearch && (
+              <SearchInput
+                data-settings-search-action="Filter groups in the current list"
+                value={query}
+                onChange={setQuery}
+                ariaLabel={t(`${K}.searchLabel`)}
+                placeholder={t(channels ? `${K}.searchPlaceholderChannels` : `${K}.searchPlaceholder`)}
+              />
+            )}
           </div>
           <Button data-settings-search-action="Refresh the group list" size="sm" variant="secondary" disabled={loading}
             onClick={() => load(true)}>

@@ -284,7 +284,7 @@ export function ImDefaultSettingsSection({
     return (
       <>
         <ImBotDefaultsField label={t('settings.imBot.rows.model')}>
-          <span className="text-13 leading-8 text-[var(--text-tertiary)]">{t('settings.imBot.defaults.loading')}</span>
+          <span className="flex min-h-8 items-center text-13 text-[var(--text-tertiary)]">{t('settings.imBot.defaults.loading')}</span>
         </ImBotDefaultsField>
         <ImBotDefaultsField label={t('settings.imBot.rows.permission')}>{null}</ImBotDefaultsField>
       </>
@@ -541,10 +541,33 @@ export function ImDefaultSettingsSection({
     );
   }
 
+  const applyAutomatic = () =>
+    persist({
+      agentKind: IM_DEFAULT_SETTINGS.agentKind,
+      ...(settings.modelGroup ? { modelGroup: null } : {}),
+      agents:
+        settings.agentKind === 'acp' || settings.agents.acp
+          ? {
+              ...IM_DEFAULT_SETTINGS.agents,
+              acp: IM_DEFAULT_PLUGIN_ENGINE_SETTINGS,
+            }
+          : IM_DEFAULT_SETTINGS.agents,
+    });
+
   if (variant === 'fields') {
+    const fixed = !(automaticModel && !settings.modelGroup);
     return (
       <>
-        <ImBotDefaultsField label={t('settings.imBot.rows.model')}>{modelPicker}</ImBotDefaultsField>
+        <ImBotDefaultsField label={t('settings.imBot.rows.model')}>
+          {modelPicker}
+          {/* 选定过模型或智能路由后, 留一个回到自动选择的入口。 */}
+          {fixed && (
+            <Button data-settings-search-action="Return the default IM model to automatic selection"
+              className="justify-self-start" size="sm" tone="quiet" disabled={pending} onClick={() => void applyAutomatic()}>
+              {t('settings.imBot.defaults.useAutomatic')}
+            </Button>
+          )}
+        </ImBotDefaultsField>
         <ImBotDefaultsField label={t('settings.imBot.rows.permission')}>
           <PermissionSelector
             permissionMode={settings.permissionMode}
@@ -573,19 +596,7 @@ export function ImDefaultSettingsSection({
       activeModel={activeSettings.model}
       turnPolicyWarning={turnPolicyWarning}
       modeUnsupportedAfterSwitch={modeUnsupportedAfterSwitch}
-      useAutomatic={() =>
-        persist({
-          agentKind: IM_DEFAULT_SETTINGS.agentKind,
-          ...(settings.modelGroup ? { modelGroup: null } : {}),
-          agents:
-            settings.agentKind === 'acp' || settings.agents.acp
-              ? {
-                  ...IM_DEFAULT_SETTINGS.agents,
-                  acp: IM_DEFAULT_PLUGIN_ENGINE_SETTINGS,
-                }
-              : IM_DEFAULT_SETTINGS.agents,
-        })
-      }
+      useAutomatic={applyAutomatic}
       onGroupPermissionChange={(groupPermissionMode) => persist({ groupPermissionMode })}
       modelPicker={modelPicker}
     />

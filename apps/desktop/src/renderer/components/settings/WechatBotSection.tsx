@@ -1,7 +1,7 @@
 import { imBotSettings } from './ImBotSection.settings-search';
 import { Button } from '@/components/ui/button';
 import { Check, FolderOpen, Loader2, RotateCw, Trash2, Unplug } from 'lucide-react';
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -19,6 +19,7 @@ import {
   ImBotPersonalWay,
   ImBotStatusText,
   ImPersonalBotLayout,
+  useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
 import { ImBotDefaultsCard, usePersonalChannelProject } from './ImChannelProjectRows';
@@ -534,6 +535,11 @@ export function WechatBotSettings() {
   const inProject = !!usePersonalChannelProject('wechat').state?.projectDir;
   const authorizationPending = state.phase === 'authorizing' || state.phase === 'waiting_confirmation';
   const disabledByPolicy = state.phase === 'disabled_by_policy';
+  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
+  const nav = useImBotNav();
+  useEffect(() => {
+    if (state.bound && nav.page === 'setup') nav.open('personal');
+  }, [state.bound, nav]);
 
   if (authorizationPending) {
     return (

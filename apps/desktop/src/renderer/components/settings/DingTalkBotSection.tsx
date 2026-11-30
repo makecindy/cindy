@@ -1,7 +1,7 @@
 import { imBotSettings } from './ImBotSection.settings-search';
 import { Button } from '@/components/ui/button';
 import { ImConnectionError, ImReconnectButton } from './ImConnectionRecovery';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Loader2, Trash2 } from 'lucide-react';
 
@@ -21,6 +21,7 @@ import {
   ImBotSetupGuide,
   ImBotStatusText,
   ImPersonalBotLayout,
+  useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
 import { ImChatSettingsCard } from './ImChatSettingsSection';
@@ -406,7 +407,14 @@ export function DingTalkBotSettings() {
     if (confirmed) await bot.clear();
   }, [bot, confirm, t]);
 
-  if (bot.status.kind !== 'connected') {
+  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
+  const nav = useImBotNav();
+  const connected = bot.status.kind === 'connected';
+  useEffect(() => {
+    if (connected && nav.page === 'setup') nav.open('personal');
+  }, [connected, nav]);
+
+  if (!connected) {
     return (
       <ImBotPersonalWay id={imBotSettings.dingtalk.targetId}>
         <ImBotBlockCard><DingTalkSetupForm bot={bot} onClear={clear} /></ImBotBlockCard>
