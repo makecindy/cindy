@@ -1,6 +1,7 @@
 import { Alert, Linking, type AlertButton } from 'react-native';
 import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
-import { i18n } from '@/i18n';
+// App bootstrap initializes this instance; importing '@/i18n' pulls in react-i18next at module load.
+import i18n from 'i18next';
 import {
   addMobileAllowedCustomUrlScheme,
   isMobileCustomUrlSchemeAllowed,
