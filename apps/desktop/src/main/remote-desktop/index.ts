@@ -117,6 +117,7 @@ import {
 } from './awayGuardService';
 import { ControlledOverlay } from './controlledOverlay';
 import {
+  LinuxAwayCoverController,
   LinuxPrivacyScreen,
   prepareLinuxPrivacy,
   readLinuxPhysicalIdleMs,
@@ -1949,42 +1950,31 @@ function desktopErrorCode(error: unknown): string {
 
 /**
  * Hyprland's automatic privacy screen (docs/product-rules/privacy-screen.md): with
- * 「用隐私屏代替锁屏」 on and work needing the screen, keep it awake and, once nobody has
- * touched this computer for its away time (the compositor's idle time), adopt the same
- * persistent compositor cover a remote exit uses. Touching it locks through the
- * compositor. Stays awake while 「用隐私屏代替锁屏」 is enabled, even with no running task.
- * Not verified on a real Hyprland session yet.
+ * 「用隐私屏代替锁屏」 on and the session unlocked, keep the display awake (even with no
+ * running task) and, once nobody has touched this computer for its away time (the
+ * compositor's idle time), adopt the same persistent compositor cover a remote exit uses.
+ * Touching it locks through the compositor. Any lock/prepare/idle failure releases the
+ * display so the OS can lock by itself. Not verified on a real Hyprland session yet.
  */
 export function startLinuxAwayCover(): void {
   if (process.platform !== 'linux' || !nativeWayland()) return;
-  let loaded = false;
-  let busy = false;
-  const tick = async () => {
-    // A live session owns the compositor masks; its end decides the protection.
-    if (busy || linuxPrivacy.active || remoteDesktop.state) return;
-    const enabled = privacyScreenEnabled();
-    setLinuxAwayAwake(enabled);
-    if (!enabled) return;
-    busy = true;
-    try {
-      if (!loaded) {
-        await prepareLinuxPrivacy(() => true, true);
-        loaded = true;
-      }
-      const idle = await readLinuxPhysicalIdleMs();
-      if (idle === null || idle < (hostAwayAfterMs() ?? 10 * 60_000)) return;
-      await linuxPrivacy.coverOnExit(() => true);
-    } catch (error) {
-      log.warn('Hyprland away cover unavailable', error);
-      loaded = false;
-    } finally {
-      busy = false;
-    }
-  };
+  const awayCover = new LinuxAwayCoverController({
+    enabled: privacyScreenEnabled,
+    coverActive: () => linuxPrivacy.active,
+    remoteSessionActive: () => Boolean(remoteDesktop.state),
+    isUnlocked: isLinuxDesktopUnlocked,
+    prepare: () => prepareLinuxPrivacy(() => true, true),
+    readIdleMs: readLinuxPhysicalIdleMs,
+    awayAfterMs: () => hostAwayAfterMs() ?? 10 * 60_000,
+    cover: () => linuxPrivacy.coverOnExit(() => true),
+    keepAwake: setLinuxAwayAwake,
+    now: Date.now,
+    onError: (error) => log.warn('Hyprland away cover unavailable', error),
+  });
   void supportsLinuxPrivacy().then((available) => {
     setLinuxPrivacyAvailable(available);
     if (!available) return;
-    const timer = setInterval(() => void tick(), 2000);
+    const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();
     onQuit('linux-away-cover', () => clearInterval(timer));
   });
