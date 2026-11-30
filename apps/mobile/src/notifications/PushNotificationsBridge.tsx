@@ -95,6 +95,9 @@ export function PushNotificationsBridge() {
         const enabled = await readPushEnabled();
         if (cancelled) return;
         if (enabled) {
+          // When encrypted Agent-Net push is selected, wait for the Agent-Net trust scope
+          // to finish booting instead of firing a doomed AGENT_NET_NOT_READY registration at launch.
+          if (mobileAgentNetPushSelected() && !mobileAgentNetPushScope()) return;
           const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, skipConfirmed });
           if (result === 'registered') profileRetryAvailable = true;
         } else if (unregistered) {
@@ -112,6 +115,10 @@ export function PushNotificationsBridge() {
       profileRetryAvailable = false;
       void reconcile(true);
     };
+    const unsubscribeScope = subscribeMobileAgentNetPushScope(() => {
+      if (cancelled || !mobileAgentNetPushScope()) return;
+      void reconcile(true);
+    });
     const foreground = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
       profileRetryAvailable = true;
@@ -121,6 +128,7 @@ export function PushNotificationsBridge() {
     return () => {
       cancelled = true;
       onProfileRefresh.current = null;
+      unsubscribeScope();
       foreground.remove();
     };
   }, [auth.accountGeneration, auth.initialized, auth.isAuthenticated, pushAccountId, selfHostedRelay, agentNetPreferences.generation]);

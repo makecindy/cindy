@@ -118,6 +118,7 @@ const SESSION_SOURCES = [
   'side-chat',
   'shared',
   'plugin',
+  'plugin-page',
   'bot',
   'cindy-make',
   'cindy-make-merge',
@@ -1970,6 +1971,7 @@ export const auxiliaryUsageReceipts = sqliteTable('auxiliary_usage_receipts', {
   providerId: text('provider_id').notNull(),
   model: text('model').notNull(),
   source: text('source').notNull(),
+  harness: text('harness').notNull().default('unknown'),
   sessionId: text('session_id'),
   transport: text('transport').notNull(),
   day: text('day').notNull(),
@@ -2028,6 +2030,7 @@ export const dailyModelUsage = sqliteTable(
       .notNull()
       .default('USD'),
     costIsApproximate: integer('cost_is_approximate', { mode: 'boolean' }).notNull().default(false),
+    acpMissingPrice: integer('acp_missing_price', { mode: 'boolean' }),
     inputTokens: integer('input_tokens').notNull().default(0),
     outputTokens: integer('output_tokens').notNull().default(0),
     cacheReadTokens: integer('cache_read_tokens').notNull().default(0),
@@ -2047,11 +2050,12 @@ export const dailyTokenAttribution = sqliteTable('daily_token_attribution', {
   provider: text('provider').notNull(),
   billingSource: text('billing_source').notNull(),
   model: text('model').notNull(),
+  harness: text('harness').notNull().default('unknown'),
   inputTokens: integer('input_tokens').notNull(),
   outputTokens: integer('output_tokens').notNull(),
   cacheReadTokens: integer('cache_read_tokens').notNull(),
   cacheCreateTokens: integer('cache_create_tokens').notNull(),
-}, t => ({ pk: primaryKey({ columns: [t.day, t.provider, t.billingSource, t.model] }) }));
+}, t => ({ pk: primaryKey({ columns: [t.day, t.provider, t.billingSource, t.model, t.harness] }) }));
 
 // Only the first, partial UTC day needs an exact enrollment timestamp. All later days
 // reuse dailyTokenAttribution. A fresh generation isolates same-day opt-out/re-enrollment.
@@ -2066,12 +2070,13 @@ export const tokenReportingFirstDay = sqliteTable('token_reporting_first_day', {
   provider: text('provider').notNull(),
   billing: text('billing').notNull(),
   model: text('model').notNull(),
+  harness: text('harness').notNull().default('unknown'),
   generation: text('generation').notNull(),
   input: integer('input').notNull(),
   output: integer('output').notNull(),
   cacheRead: integer('cache_read').notNull(),
   cacheWrite: integer('cache_write').notNull(),
-}, t => ({ pk: primaryKey({ columns: [t.provider, t.billing, t.model] }) }));
+}, t => ({ pk: primaryKey({ columns: [t.provider, t.billing, t.model, t.harness] }) }));
 
 /**
  * 每日按任务 token 用量 (daily_session_usage) — 支撑用量历史「最耗 token 的任务」按所选
@@ -2599,7 +2604,7 @@ export const pluginTaskRequests = sqliteTable('plugin_task_requests', {
   pluginId: text('plugin_id').notNull(),
   // imPermission: a looser IM-project permission the user allowed in Cindy (TypeScript-only enum).
   // followUp: a task a plugin run's turn opened, whose word back becomes a follow-up run (targetId = that task).
-  operation: text('operation', { enum: ['create', 'send', 'target', 'imPermission', 'followUp'] }).notNull(),
+  operation: text('operation', { enum: ['create', 'createPage', 'send', 'target', 'imPermission', 'followUp'] }).notNull(),
   targetId: text('target_id').notNull(),
   requestKey: text('request_key').notNull(),
   fingerprint: text('fingerprint').notNull(),

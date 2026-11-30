@@ -20,13 +20,14 @@
  * 副作用全部经注入的 deps，因此可以在没有 electron / DB 的环境里整体驱动。
  */
 
+import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from '../turnStallDiagnostics.js';
 import type { ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
 
 export type AutoResumeOutcome = 'succeeded' | 'failed';
 
 /** 被压住的那条 terminal error 的可落库详情（已 redact，与 error 行的 content 同形）。 */
-export interface SuppressedTurnError {
+export interface SuppressedTurnError extends TurnStallDiagnostics {
   message?: string;
   reason?: string;
   sdkError?: string;
@@ -202,6 +203,7 @@ export class AutoResumeBookkeeping {
       attemptToken,
       deferredOwner,
       detail: {
+        ...snapshotTurnStallDiagnostics(d),
         ...(typeof d.message === 'string' ? { message: d.message } : {}),
         ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),
         ...(typeof d.sdkError === 'string' ? { sdkError: d.sdkError } : {}),

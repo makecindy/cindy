@@ -46,7 +46,11 @@ export async function listPluginTargetCandidates(
           isNull(botProfiles.hiddenAt),
           eq(sessions.status, 'active'),
           isNull(sessions.remoteHostId),
-          isNull(sessions.agentDeviceId),
+          // A companion whose model runs on a shared provider or another computer
+          // (agentDeviceId) still keeps its session, history and files on this
+          // computer, so read-only resolve/list must not exclude it (#13989):
+          // the same boundary the task branch already applies. SSH-hosted sessions
+          // are still excluded via remoteHostId.
         ),
       )
       .orderBy(desc(sessions.userSendAt), desc(sessions.updatedAt));

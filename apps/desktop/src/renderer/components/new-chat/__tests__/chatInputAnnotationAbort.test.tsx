@@ -980,10 +980,19 @@ it('returns focus to the editor after choosing a model from the real selector', 
   await act(async () => {
     fireEvent.pointerDown(nextModel);
     nextModel.focus();
-    fireEvent.click(nextModel);
+    fireEvent.click(nextModel, { detail: 1 });
+  });
+  // 单击只选中:面板留着,底栏的快速配置接着调这一行。
+  await waitFor(() => expect(onModelDidChange).toHaveBeenCalledExactlyOnceWith('remote-new'));
+  expect(screen.getByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeTruthy();
+  // 双击收起:不再重复选中,焦点回到编辑器。
+  const picked = screen.getByRole('option', { name: /remote-new/ });
+  await act(async () => {
+    fireEvent.click(picked, { detail: 2 });
+    fireEvent.doubleClick(picked, { detail: 2 });
   });
   await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
-  await waitFor(() => expect(onModelDidChange).toHaveBeenCalledExactlyOnceWith('remote-new'));
+  expect(onModelDidChange).toHaveBeenCalledOnce();
   await waitFor(() => expect(document.activeElement).toBe(h.editor!.view.dom));
 });
 

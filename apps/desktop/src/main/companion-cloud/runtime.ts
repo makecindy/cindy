@@ -6,7 +6,11 @@
 import type { DeliverToCanonical } from './directRoom.js';
 import { isMissingBotModelError } from '../../shared/ipc-errors.js';
 import { randomUUID } from 'node:crypto';
-import { COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_SKILL_SOURCE_VERSION, type CompanionOversizedSkill } from '@cindy/device-link';
+import {
+  COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_SKILL_SOURCE_VERSION,
+  COMPANION_CLOUD_STORE_READ_VERSION, COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, type CompanionOversizedSkill,
+  isCloudDeviceId,
+} from '@cindy/device-link';
 import { parseBotSkillFile } from '../maker-ipc/botSkillStore.js';
 import { correctedProfile, profileRepairFields, profileRepairVersion, CompanionProfileRepairError, type ProfileCorrection } from './profileRepair.js';
 import type {
@@ -39,13 +43,15 @@ import { chatRejection, errorCode, isUnreachable, type CompanionApi, type Compan
 import { createCompanionStore, readCompanionRestoreValue, readPreference, type CompanionStoreTransfer } from './store.js';
 import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
 
-/** Electron/database side of the feature, wired in register.ts. */
+/** Local platform and database ports of the cloud companion runtime. */
 export interface CompanionCloudHost {
   /** Archive only a confirmed retired copy while retaining local history. */
   retireLocalCopy?: (botId: string, current: () => boolean) => Promise<void>;
   homes: CompanionHomeRegistry;
   openState: (endpoint: string, humanActorId: string, current: () => boolean) => CompanionCloudState;
   readValues: (botId: string, scope?: 'skills') => Promise<CompanionPreferenceValue[]>;
+  /** A read-only existence check used when displaying Cloud Cindy as a destination. */
+  hasProjectAutomations?: (botId: string) => Promise<boolean>;
   /** Read-only merge preflight: profiles (any status), task links and home files count as data.
    * Only an explicit false proves absence; missing capability/errors must never allow retirement. */
   hasLocalData?: (botId: string) => Promise<boolean>;
@@ -72,13 +78,15 @@ export interface CompanionCloudHost {
   listDevices?: () => Promise<DeviceLinkDeviceView[]>;
   /** Does that computer's Cindy support cloud companions (`maker:companion-cloud:caps`)? */
   probeCompanionCloud?: (deviceId: string) => Promise<boolean>;
+  receiveCompanionVersion?: (deviceId: string) => Promise<number>;
   /**
    * Ask a companion's home on another computer (device-link): its cloud-companion version (0 when
    * it cannot be reached), the computers it can hand the companion to, and the hand-over itself.
    */
   homeLink?: {
     version: (deviceId: string) => Promise<number>;
-    targets: (deviceId: string) => Promise<CompanionTransferTarget[]>;
+    receiveVersion?: (deviceId: string) => Promise<number>;
+    targets: (deviceId: string, botId?: string) => Promise<CompanionTransferTarget[]>;
     handOver: (deviceId: string, botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
     /** Ask the kept Cindy's home to merge the other copies into it. */
     merge?: (deviceId: string, keepBotId: string, fromBotIds: string[]) => Promise<CompanionMergeResult>;
@@ -98,7 +106,7 @@ export interface CompanionCloudHost {
 export interface CompanionCloudBot { botId: string; actorId: string; name: string }
 /** Live actor record owned by chatServer.ts; home changes are written back in place. */
 export interface CompanionRuntimeActor {
-  id: string; kind: string; externalId: string; name: string; avatar?: string | null; homeDeviceId?: string | null;
+  id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null;
   /** Retired in the cloud (deleted on its home); ignored everywhere. */
   disabled?: boolean;
 }
@@ -121,9 +129,9 @@ export interface CompanionCloudRuntime {
   ) => Promise<CompanionCloudActionResult>;
   repairProfile: (botId: string, request: CompanionProfileRepairRequest) => Promise<CompanionProfileRepairResult>;
   transfer: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
-  transferTargets: () => Promise<CompanionTransferTarget[]>;
+  transferTargets: (botId?: string) => Promise<CompanionTransferTarget[]>;
   /** Where the companion can move, seen from this computer (any computer, not only its home). */
-  homeChoices: (botId: string) => Promise<CompanionHomeChoices>;
+  homeChoices: (botId: string, includeProjectNotice?: boolean) => Promise<CompanionHomeChoices>;
   /** Move the companion to `targetDeviceId` from any computer: hand over here, ask its home, or take over. */
   switchHome: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
   transcript: (botId: string, before?: string) => Promise<CompanionTranscriptPage>;
@@ -207,19 +215,6 @@ const TRANSCRIPT_CACHE_MS = 5 * 60_000;
 /** How long a companion's profile snapshot answers "is this a copy of Cindy". */
 const PROFILE_CACHE_MS = 5 * 60_000;
 
-/** Home versions that accept a hand-over request from another computer (device-link caps). */
-const REMOTE_HAND_OVER_VERSION = 2;
-/**
- * Targets that also read the companion store when taking over (device-link caps). Older targets
- * still refuse values only the store holds; a computer taking over itself reads the store directly.
- */
-const COMPANION_CLOUD_STORE_READ_VERSION = 3;
-/**
- * Targets that run a V2 teammate (a project with rules, automations and project memory). An older
- * computer is listed as outdated but can still take one (2026-11-10 owner): it runs there as before,
- * with the chat history; the project rules and automations apply again back on a newer computer.
- */
-const COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION = 4;
 /** How long a move waits for the companion to finish its turn (the device-link budget is larger). */
 export const COMPANION_BUSY_WAIT_MS = 4 * 60_000;
 /** After asking the turn to stop, how long it may take to settle. */
@@ -828,9 +823,11 @@ export function startCompanionCloud(input: {
     publish();
   }
 
+  class MissingRunnableCopy extends Error {}
+
   async function flush(botId: string, options: { preferencesOnly?: boolean; validateValues?: (values: CompanionPreferenceValue[]) => void } = {}) {
     const bot = pick(null).find(candidate => candidate.botId === botId);
-    if (!bot) throw new Error('NOT_HOME');
+    if (!bot) throw new MissingRunnableCopy('NOT_HOME');
     // Reject a known-incompatible target before cloud I/O. The upload checks again for edits during the drain.
     options.validateValues?.(await input.host.readValues(botId, 'skills'));
     // The whole conversation backlog first: the old copy stops mirroring once demoted, and a long
@@ -903,7 +900,7 @@ export function startCompanionCloud(input: {
     const link = input.host.homeLink;
     if (!link?.flush) return { ok: true };
     const version = await link.version(home).catch(() => 0);
-    if (version < REMOTE_HAND_OVER_VERSION) return { ok: true };
+    if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: true };
     try { return await link.flush(home, actor.externalId); }
     catch (error) { return actionFailure(error, 'OFFLINE'); }
   }
@@ -927,7 +924,8 @@ export function startCompanionCloud(input: {
 
   // Legacy hosts assume v4 when the probe is absent or succeeds, and 0 when it fails.
   async function targetVersion(deviceId: string): Promise<number> {
-    if (input.host.homeLink) return input.host.homeLink.version(deviceId).catch(() => 0);
+    if (input.host.receiveCompanionVersion) return input.host.receiveCompanionVersion(deviceId).catch(() => 0);
+    if (input.host.homeLink) return (input.host.homeLink.receiveVersion ?? input.host.homeLink.version)(deviceId).catch(() => 0);
     const probe = input.host.probeCompanionCloud;
     if (!probe) return COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION;
     return (await probe(deviceId).catch(() => false)) ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : 0;
@@ -949,6 +947,9 @@ export function startCompanionCloud(input: {
     }
     catch (error) {
       input.log?.warn('Companion hand-over stopped: sync did not finish', { actorId: actor.id, code: errorCode(error) });
+      if (error instanceof MissingRunnableCopy && actorOf(actor.externalId)?.homeDeviceId === input.selfDeviceId) {
+        return { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' };
+      }
       if (error instanceof SkillTargetOutdated) return { ok: false, code: 'SKILL_TARGET_OUTDATED', oversizedSkill: error.skill };
       return error instanceof BotProfileSourceTooLong ? actionFailure(error) : syncFailure(error);
     }
@@ -958,7 +959,8 @@ export function startCompanionCloud(input: {
       await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {
       const failure = homeActionFailure('transfer', actor.externalId, error);
-      if (!failure.ok && failure.code === 'HOME_CONFLICT') await refreshForeground?.().catch(() => undefined);
+      // The compare-and-set might have committed even when no reply was received.
+      await refreshForeground?.().catch(() => undefined);
       return failure;
     }
     actor.homeDeviceId = targetDeviceId;
@@ -1187,13 +1189,21 @@ export function startCompanionCloud(input: {
       return { ok: true };
     },
 
-    async transferTargets() {
+    async transferTargets(botId) {
       const devices = (await input.host.listDevices?.().catch(() => []) ?? []).filter(isCompanionTransferTarget);
       // Older Cindy versions cannot take a companion over: never strand one there. One that takes
       // companions but not V2 teammates is listed as outdated, so the owner knows what moving there means.
       const versions = await Promise.all(devices.map(device => targetVersion(device.deviceId)));
+      const homeHere = () => !!input.selfDeviceId && live() && botId !== undefined && actorOf(botId)?.homeDeviceId === input.selfDeviceId;
+      const cloudCanRunPlans = (deviceId: string, index: number) => isCloudDeviceId(deviceId)
+        && versions[index]! >= COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION;
+      const hasProjectAutomations = botId !== undefined && homeHere()
+        && devices.some((device, index) => cloudCanRunPlans(device.deviceId, index))
+        && await input.host.hasProjectAutomations?.(botId).catch(() => false);
+      const showNotice = hasProjectAutomations && homeHere();
       return devices.flatMap((device, index) => versions[index]! < 1 ? [] : [{ deviceId: device.deviceId, name: device.name, online: device.online,
-        ...(versions[index]! < COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION ? { outdated: true } : {}) }]);
+        ...(versions[index]! < COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION ? { outdated: true } : {}),
+        ...(showNotice && cloudCanRunPlans(device.deviceId, index) ? { projectAutomationNotice: true as const } : {}) }]);
     },
 
     async transfer(botId, targetDeviceId, options) {
@@ -1215,7 +1225,7 @@ export function startCompanionCloud(input: {
       return mirrors.exclusive(() => uploads.exclusive(() => handOver(actor, targetDeviceId, targetVersionNow)));
     },
 
-    async homeChoices(botId) {
+    async homeChoices(botId, includeProjectNotice = true) {
       const self = input.selfDeviceId;
       const actor = actorOf(botId);
       const home = actor?.homeDeviceId ?? null;
@@ -1223,7 +1233,8 @@ export function startCompanionCloud(input: {
       if (!actor) return { homeDeviceId: null, mode: 'unavailable', reason: 'NOT_FOUND', targets: [] };
       const devices = await input.host.listDevices?.().catch(() => []) ?? [];
       const homeName = (home && devices.find(device => device.deviceId === home)?.name) || '';
-      if (home === self) return { homeDeviceId: home, homeName, mode: 'local', targets: await runtime.transferTargets() };
+      const noticeBotId = includeProjectNotice ? botId : undefined;
+      if (home === self) return { homeDeviceId: home, homeName, mode: 'local', targets: await runtime.transferTargets(noticeBotId) };
       const selfDevice = devices.find(device => device.deviceId === self);
       const here: CompanionTransferTarget = { deviceId: self, name: selfDevice?.name ?? '', online: true, isSelf: true };
       const homeDevice = home ? devices.find(device => device.deviceId === home) : undefined;
@@ -1231,9 +1242,9 @@ export function startCompanionCloud(input: {
       const version = home && homeDevice?.online && input.host.homeLink
         ? await input.host.homeLink.version(home).catch(() => 0) : 0;
       if (!home || version === 0) return { homeDeviceId: home, homeName, mode: 'takeOver', targets: [here] };
-      if (version < REMOTE_HAND_OVER_VERSION) return { homeDeviceId: home, homeName, mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] };
+      if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { homeDeviceId: home, homeName, mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] };
       // The home's own view: it decides which computers can receive the companion (this one included).
-      const targets = await input.host.homeLink!.targets(home);
+      const targets = await input.host.homeLink!.targets(home, noticeBotId);
       return { homeDeviceId: home, homeName, mode: 'remote',
         targets: targets.filter(target => target.deviceId !== home).map(target => target.deviceId === self
           ? { ...target, name: target.name || here.name, isSelf: true } : { ...target, isSelf: false }),
@@ -1245,7 +1256,7 @@ export function startCompanionCloud(input: {
     async switchHome(botId, targetDeviceId, options) {
       const self = input.selfDeviceId;
       if (!self || !live()) return { ok: false, code: 'NOT_ENABLED' };
-      const choices = await runtime.homeChoices(botId);
+      const choices = await runtime.homeChoices(botId, false);
       if (choices.homeDeviceId === targetDeviceId) return { ok: true };
       if (choices.mode === 'unavailable') return { ok: false, code: choices.reason === 'HOME_OUTDATED' ? 'HOME_OUTDATED' : 'FAILED' };
       const chosen = choices.targets.find(target => target.deviceId === targetDeviceId);
@@ -1329,7 +1340,7 @@ export function startCompanionCloud(input: {
       if (!link?.merge) return { ok: false, code: 'HOME_OUTDATED' };
       const version = await link.version(keep.homeDeviceId).catch(() => 0);
       if (version === 0) return { ok: false, code: 'OFFLINE' };
-      if (version < REMOTE_HAND_OVER_VERSION) return { ok: false, code: 'HOME_OUTDATED' };
+      if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: false, code: 'HOME_OUTDATED' };
       try {
         const result = await link.merge(keep.homeDeviceId, keepBotId, fromBotIds);
         await refreshForeground?.().catch(() => undefined);
@@ -1351,7 +1362,7 @@ export function startCompanionCloud(input: {
       if (!input.selfDeviceId || !live()) return { ok: false, code: 'NOT_ENABLED' };
       // Asked by another computer merging Cindy: it may be an older version that reads only the
       // preferences (the request does not say), so a value only the store holds still refuses.
-      return flushOwn(botId, { preferencesOnly: true });
+      return mirrors.exclusive(() => uploads.exclusive(() => flushOwn(botId, { preferencesOnly: true })));
     },
 
     arrivalNotices: botId => state.bot(botId)?.arrivalNotices ?? [],

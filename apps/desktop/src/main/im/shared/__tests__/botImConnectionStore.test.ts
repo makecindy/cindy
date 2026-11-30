@@ -13,7 +13,11 @@ vi.mock('../../../maker-host/logger-adapter.js', () => ({
 vi.mock('../../ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', h.owner, ...parts),
 }));
-vi.mock('../../../appSessionState.js', () => ({ activeOwnerScopeKey: () => h.owner, isAppSessionBoundaryPending: () => false }));
+vi.mock('../../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', h.owner, ...parts),
+  activeOwnerScopeKey: () => h.owner,
+  isAppSessionBoundaryPending: () => false,
+}));
 
 import {
   addBotImConnectionRecord,
