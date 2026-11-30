@@ -3,7 +3,14 @@ import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
 import { PI_NATIVE_TOOL_CATALOG_SOURCE } from './native-tool-catalog-source.js';
 import { MAX_JSONL_BUFFER_CHARS } from './rpc-limits.js';
-import { lifecyclePayloadForPlugin, retainedToolResultText, TOOL_LIFECYCLE_PAYLOAD_LIMIT } from '../shared/tool-lifecycle.js';
+import {
+  compactModelRequestForPlugin,
+  lifecyclePayloadForPlugin,
+  rehydrateModelRequestPayload,
+  retainedToolResultText,
+  shrinkLongestString,
+  TOOL_LIFECYCLE_PAYLOAD_LIMIT,
+} from '../shared/tool-lifecycle.js';
 import { PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE } from '../shared/auto-review-decision.js';
 /**
  * cindy-bridge —— 写进 pi agentHome/extensions/ 的扩展源码(字符串常量)。
@@ -1966,14 +1973,64 @@ function installRuntimeModelControl(pi: any) {
   return { prepare, requestModel: () => modelRequestControlActive ? { model: dispatched ?? baseline, fast: requestFast } : undefined };
 }
 
+const bridgeRetainedDir = process.env.PI_CODING_AGENT_DIR
+  ? path.join(process.env.PI_CODING_AGENT_DIR, 'tool-retention') : '';
+let bridgeRetainedPruned = false;
+function retainBridgeOriginal(token: string, text: string): string | undefined {
+  if (!bridgeRetainedDir) return undefined;
+  try {
+    mkdirSync(bridgeRetainedDir, { recursive: true, mode: 0o700 });
+    if (!bridgeRetainedPruned) {
+      // 崩溃残留:只清一天前的,按修改时间而不是文件名。
+      bridgeRetainedPruned = true;
+      const cutoff = Date.now() - 86_400_000;
+      for (const name of readdirSync(bridgeRetainedDir)) {
+        const full = path.join(bridgeRetainedDir, name);
+        try { if (statSync(full).mtimeMs < cutoff) rmSync(full, { force: true }); } catch { /* 单个文件失败不影响收存 */ }
+      }
+    }
+    const file = path.join(bridgeRetainedDir, token + '.txt');
+    // 0600:原文可能含密钥类内容,同机其他账户不得读。
+    writeFileSync(file, Buffer.from(text, 'utf16le'), { mode: 0o600 });
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
+const compactModelRequestPayload = ${compactModelRequestForPlugin.toString()};
+const rehydrateModelRequest = ${rehydrateModelRequestPayload.toString()};
+
 async function runtimeModelControl(ctx: any, input: any): Promise<any> {
-  let serialized = JSON.stringify(input);
+  const frameBudget = ${MAX_JSONL_BUFFER_CHARS - 4096};
+  let wireInput: any = input;
+  let keptTexts: Map<string, string> | undefined;
+  if (input.phase === 'payload' && input.request && typeof input.request === 'object' && !Array.isArray(input.request)) {
+    try {
+      const compacted = compactModelRequestPayload(
+        input.request,
+        () => createHash('sha256').update(randomUUID()).digest('hex').slice(0, 16),
+        ${TOOL_LIFECYCLE_PAYLOAD_LIMIT},
+      );
+      if (compacted.retained?.length) {
+        keptTexts = compacted.keptTexts;
+        const retained = compacted.retained.map((item: any) => {
+          const file = retainBridgeOriginal(item.token, compacted.keptTexts.get(item.token) ?? '');
+          return file ? { ...item, file } : item;
+        });
+        wireInput = { ...input, request: compacted.request, retained };
+      }
+    } catch {
+      wireInput = { phase: 'payload', provider: input.provider, model: input.model, failure: 'request-too-large' };
+    }
+  }
+  let serialized = JSON.stringify(wireInput);
   // The placeholder is itself JSON-encoded in an extension UI frame. Keep room
   // for the native envelope and report transport failure without sending a
   // truncated request. The host applies the selected task's existing policy.
-  const frameBudget = ${MAX_JSONL_BUFFER_CHARS - 4096};
   if (input.phase === 'payload' && serialized.length > frameBudget / 2
     && JSON.stringify(serialized).length > frameBudget) {
+    keptTexts = undefined;
     serialized = JSON.stringify({ phase: 'payload', provider: input.provider, model: input.model,
       failure: 'request-too-large' });
   }
@@ -1983,7 +2040,11 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
     ctx.abort();
     throw new Error('Selected task plugin skipped this request');
   }
+  if (result?.degraded === true) return {};
   if (!result || result.error) throw new Error(result?.error ?? 'Model request control is unavailable');
+  if (result.request && keptTexts && keptTexts.size > 0) {
+    return { ...result, request: rehydrateModelRequest(result.request, (token: string) => keptTexts!.get(token)) };
+  }
   return result;
 }
 
@@ -5310,35 +5371,12 @@ export default async function cindyBridge(piApi: any) {
   // tool-retention/<token>.txt(utf16le,字节偏移 = 字符偏移 × 2),宿主按页读回 ——
   // 帧大小与原文大小无关,60 MB 的结果也能折。
   const toolLifecyclePoints = (process.env.CINDY_PI_TOOL_LIFECYCLE ?? '').split(',');
+  const shrinkLongestString = ${shrinkLongestString.toString()};
   const lifecyclePayload = ${lifecyclePayloadForPlugin.toString()};
   const retainedToolResultText = ${retainedToolResultText.toString()};
   const lifecycleDigest = (text: string) => createHash('sha256').update(text).digest('hex');
   const lifecycleSessionId = process.env.CINDY_PI_SESSION_ID ?? '';
-  const retainedDir = process.env.PI_CODING_AGENT_DIR
-    ? path.join(process.env.PI_CODING_AGENT_DIR, 'tool-retention') : '';
-  let retainedPruned = false;
-  const retainOriginal = (token: string, text: string): string | undefined => {
-    if (!retainedDir) return undefined;
-    try {
-      mkdirSync(retainedDir, { recursive: true });
-      if (!retainedPruned) {
-        // 崩溃残留:只清一天前的,按修改时间而不是文件名。
-        retainedPruned = true;
-        const cutoff = Date.now() - 86_400_000;
-        for (const name of readdirSync(retainedDir)) {
-          const full = path.join(retainedDir, name);
-          try { if (statSync(full).mtimeMs < cutoff) rmSync(full, { force: true }); } catch { /* 单个文件失败不影响收存 */ }
-        }
-      }
-      const file = path.join(retainedDir, token + '.txt');
-      // 0600:原文可能含密钥类内容,同机其他账户不得读。
-      writeFileSync(file, Buffer.from(text, 'utf16le'), { mode: 0o600 });
-      return file;
-    } catch {
-      // 写不进去就当没留存:插件仍拿到预览,读回时宿主会说原文没留住。
-      return undefined;
-    }
-  };
+  const retainOriginal = retainBridgeOriginal;
   const pluginToolLifecycle = async (event: any, ctx: any, phase: 'call' | 'result') => {
     const data = { phase, toolName: event.toolName, toolCallId: event.toolCallId,
       input: event.input ?? {}, ...(phase === 'result' ? { result: { content: event.content, details: event.details, isError: event.isError }, isError: event.isError } : {}) };

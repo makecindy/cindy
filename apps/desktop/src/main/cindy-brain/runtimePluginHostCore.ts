@@ -20,7 +20,7 @@ import { createStaticPromptProvider } from './staticPrompt.js';
 import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwitchEligibleRow,
   type GhostScreenResult, type GhostSubscriptionGatewayDeps } from './subscriptionGateway.js';
 import { createPluginToolLifecycle } from './toolLifecycleControl.js';
-import { withRetainedToolResults } from './toolResultRetention.js';
+import { getToolResultRetention, withRetainedToolResults } from './toolResultRetention.js';
 import { findStartupGhostToolTarget, startupGhostToolName } from './startupGhostTool.js';
 
 export const GHOST_HOOK_FUSED_CHANNEL = 'ghosts:hook-fused';
@@ -208,14 +208,24 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
    * 流程自己也会因 owner 失效而中止；网关本身异常同样按 onFailure 处理，不静默放行。
    */
   function getGhostRuntimePluginControl(): ReturnType<typeof createRuntimePluginControl> {
-    return ghostRuntimeControl ??= createRuntimePluginControl({
-      readSettings: readRuntimePluginSettings,
-      captureOwner: () => {
-        const owner = getGhostOwnerPushStamp();
-        return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();
-      },
-      screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
-    });
+    if (!ghostRuntimeControl) {
+      const base = createRuntimePluginControl({
+        readSettings: readRuntimePluginSettings,
+        captureOwner: () => {
+          const owner = getGhostOwnerPushStamp();
+          return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();
+        },
+        screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
+      });
+      ghostRuntimeControl = {
+        ...base,
+        forgetSession: (sessionId: string) => {
+          base.forgetSession(sessionId);
+          getToolResultRetention().dropSession(sessionId);
+        },
+      };
+    }
+    return ghostRuntimeControl;
   }
   let ghostRuntimeControl: ReturnType<typeof createRuntimePluginControl> | undefined;
   const ghostToolLifecycleControl = withRetainedToolResults(

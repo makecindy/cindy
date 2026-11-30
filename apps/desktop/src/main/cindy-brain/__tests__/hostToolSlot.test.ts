@@ -698,19 +698,71 @@ describe('retained tool result readback', () => {
     writeFileSync(file, Buffer.from(text, 'utf16le'));
     return file;
   };
-  const lifecycleCall = (f: ReturnType<typeof fixture>, store: ReturnType<typeof createToolResultRetention>,
-    args: Record<string, unknown> = { token: TOKEN }, tool = 'original') => handlePluginHostToolRequest('dashboard', {
+  const lifecycleCall = (
+    f: ReturnType<typeof fixture>,
+    store: ReturnType<typeof createToolResultRetention>,
+    args: Record<string, unknown> = { token: TOKEN },
+    tool = 'original',
+    selected = true,
+  ) => handlePluginHostToolRequest('dashboard', {
     type: 'host-tool-request', server: 'lifecycle', tool, args,
-  }, () => true, { ...f.ports, retainedToolResults: () => store });
+  }, () => true, {
+    ...f.ports,
+    retainedToolResults: () => store,
+    isControlPointSelected: () => selected,
+  });
   const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
     JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
 
-  it('denies a plugin that never declared the result hook', async () => {
+  it('denies a plugin that never declared the result hook or is not selected on the task', async () => {
     const f = fixture();
     const store = createToolResultRetention();
     store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('original'), chars: 8 });
     f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
     expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
+
+    // Declaring `did-tool-result` alone does not grant access to another task's retained output.
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'original', false))).toBe('PERMISSION_DENIED');
+  });
+
+  it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, {
+      sessionId: 'session-1',
+      toolUseId: '',
+      file: keepFile('context-payload'),
+      chars: 15,
+      point: 'will-model-request',
+    });
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
+
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
+    expect(body(await lifecycleCall(f, store))).toEqual({
+      ok: true,
+      text: 'context-payload',
+      nextOffset: null,
+      chars: 15,
+    });
+
+    // Cross-owner entry returns an empty page without leaking handle existence.
+    const OTHER = 'cccccccccccccccc';
+    store.put(OTHER, {
+      sessionId: 'session-2',
+      toolUseId: '',
+      file: keepFile('other-owner-secret'),
+      chars: 18,
+      ownerId: 'different-owner-scope',
+      point: 'will-model-request',
+    });
+    expect(body(await lifecycleCall(f, store, { token: OTHER }))).toEqual({
+      ok: true,
+      text: '',
+      nextOffset: null,
+      chars: 0,
+    });
   });
 
   it('serves pages to the approved plugin and answers past the end with an empty page', async () => {

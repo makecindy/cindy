@@ -5,6 +5,11 @@ import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } f
 import { parseRuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { MODEL_REQUEST_CONTROL } from '@cindy/maker-core';
 import { createTaskRuntimePlugins } from '../../maker-ipc/runtimePlugins.js';
+import { createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
+import { createToolResultRetention } from '../toolResultRetention.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRuntimeContextProviders } from '../runtimeContext.js';
 import { createStaticPromptProvider } from '../staticPrompt.js';
 import { createPluginToolLifecycle } from '../toolLifecycleControl.js';
@@ -189,11 +194,13 @@ describe('task runtime plugin control', () => {
 
   // Task settings are persisted through this guard, so a policy the dialog offers must survive it
   // — and must not leak to the points whose failures still decide the work itself.
-  it('accepts skip-optimization only for did-tool-result', () => {
+  it('accepts skip-optimization only for optimizing control points (did-tool-result and will-model-request)', () => {
     expect(parseRuntimePluginSettings({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] }))
       .toEqual({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] });
+    expect(parseRuntimePluginSettings({ 'will-model-request': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] }))
+      .toEqual({ 'will-model-request': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] });
     expect(parseRuntimePluginSettings({ 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip' }] })).toBeNull();
-    for (const point of ['will-tool-call', 'will-start-turn', 'will-model-request', 'will-compose-context'] as const) {
+    for (const point of ['will-tool-call', 'will-start-turn', 'will-compose-context', 'will-search-memory'] as const) {
       expect(parseRuntimePluginSettings({ [point]: [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] })).toBeNull();
     }
   });
@@ -647,5 +654,93 @@ describe('task runtime plugin control', () => {
     expect(providers.compose('task', 'private')).toBeUndefined();
     expect(providers.search({ sessionId: 'task', query: 'private', limit: 10 })).toBeUndefined();
     expect(f.screen).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit: cross-Harness `will-model-request` proxy policy for Claude Code and Codex.
+  // Verifies: (1) local cc/codex pass `prepare()` without `unsupported-engine`;
+  // (2) >1 MiB requests compact into `__cindy_retained__:<token>` placeholders backed by Host retention,
+  //     folded messages stay folded while untouched messages rehydrate byte-for-byte;
+  // (3) `onFailure: 'skip-optimization'` forwards original bytes on plugin failure/timeout.
+  it.each(['cc', 'codex'] as const)('transforms oversized %s proxy requests and rehydrates untouched payloads byte-for-byte', async agentKind => {
+    const settings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' as const }] };
+    const f = fixture(settings);
+    const rootDir = mkdtempSync(join(tmpdir(), 'cindy-model-req-test-'));
+    const retention = createToolResultRetention();
+    try {
+      // 1. Task send preparation admits local cc/codex without throwing unsupported-engine.
+      const taskService = createTaskRuntimePlugins({
+        control: f.control,
+        readSettings: () => settings,
+        readRoute: async () => ({ agentKind, providerId: 'p', model: 'm1' }),
+        routeAvailable: async () => true,
+        applyRoute: vi.fn(),
+        changed: vi.fn(),
+      });
+      await expect(taskService.prepare('task-x', 'hello')).resolves.toEqual({});
+
+      // 2. Proxy policy compacts >1 MiB body, lets plugin fold old entry and keep recent entry, then rehydrates.
+      const oldText = 'O'.repeat(700_000);
+      const recentText = 'R'.repeat(700_000);
+      f.screen.mockImplementation(async (_point, data) => {
+        const req = ('request' in data ? data.request : undefined) as Record<string, unknown>;
+        const retained = ('retained' in data ? data.retained : undefined) as Array<{ token: string; chars: number }> | undefined;
+        expect(retained).toHaveLength(2);
+        expect(retention.read(retained![0].token, 0, 10, 'owner-1').text).toBe('O'.repeat(10));
+        if (agentKind === 'cc') {
+          const msgs = req.messages as Array<{ role: string; content: string }>;
+          return {
+            action: 'transform',
+            ghostId: 'folder',
+            ghostName: 'Folder',
+            request: { ...req, messages: [{ role: 'user', content: '[folded]' }, msgs[1]] },
+          };
+        }
+        const items = req.input as Array<{ role: string; content: string }>;
+        return {
+          action: 'transform',
+          ghostId: 'folder',
+          ghostName: 'Folder',
+          request: { ...req, input: [{ role: 'user', content: '[folded]' }, items[1]] },
+        };
+      });
+
+      const policy = createRuntimeModelRequestProxyPolicy({
+        control: () => f.control,
+        readSettings: () => settings,
+        retention,
+        rootDir,
+        readOwnerId: () => 'owner-1',
+      });
+      const wrapped = policy.withRuntimeModelRequestPolicy(
+        null,
+        { sessionId: 'task-x', agentKind, providerId: 'p' },
+        { reqId: 1, method: 'POST', url: agentKind === 'cc' ? '/v1/messages' : '/v1/responses', headers: {} },
+      );
+      expect(wrapped?.transformRequestBody).toBeTypeOf('function');
+
+      const originalBody = agentKind === 'cc'
+        ? { model: 'claude-sonnet', messages: [{ role: 'user', content: oldText }, { role: 'user', content: recentText }] }
+        : { model: 'gpt-5', input: [{ role: 'user', content: oldText }, { role: 'user', content: recentText }] };
+      const out = await wrapped!.transformRequestBody!(
+        Buffer.from(JSON.stringify(originalBody)),
+        { reqId: 1, method: 'POST', url: agentKind === 'cc' ? '/v1/messages' : '/v1/responses', headers: {} },
+      );
+      const parsedOut = JSON.parse(out.body.toString('utf8')) as Record<string, Array<{ content: string }>>;
+      const list = agentKind === 'cc' ? parsedOut.messages : parsedOut.input;
+      expect(list[0].content).toBe('[folded]');
+      expect(list[1].content).toBe(recentText);
+
+      // 3. `skip-optimization` degrades cleanly and forwards original request untouched on plugin failure.
+      f.screen.mockRejectedValueOnce(new Error('plugin timeout'));
+      const rawSmall = Buffer.from(JSON.stringify({ model: 'm1', messages: [{ role: 'user', content: 'keep' }] }));
+      const degraded = await wrapped!.transformRequestBody!(
+        rawSmall,
+        { reqId: 2, method: 'POST', url: '/v1/messages', headers: {} },
+      );
+      expect(degraded.body.toString('utf8')).toBe(rawSmall.toString('utf8'));
+    } finally {
+      retention.dropSession('task-x');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 });

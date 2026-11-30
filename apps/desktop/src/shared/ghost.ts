@@ -881,7 +881,7 @@ export const GHOST_CONTROL_POINTS = {
   },
   'will-model-request': {
     actions: ['allow', 'route', 'transform', 'skip', 'block'],
-    failureActions: ['allow', 'skip', 'block'],
+    failureActions: ['allow', 'skip', 'block', 'skip-optimization'],
     defaultOnFailure: 'block',
     timeoutMs: 1_000,
     permissionKey: 'subscribe:hooks:model-request',
@@ -9661,9 +9661,11 @@ export interface GhostRuntimePointData {
   route: GhostModelRoute;
   text?: string;
   attachmentCount?: number;
-  /** Pi selects the native model before serialization, then processes its payload. */
+  /** Pi selects the native model before serialization; Pi/Claude/Codex all expose `payload`. */
   phase?: 'select' | 'payload';
   request?: Record<string, unknown>;
+  /** Present when oversized string fields in `request` were replaced by `__cindy_retained__:<token>` placeholders. */
+  retained?: Array<{ token: string; chars: number; preview: string }>;
 }
 
 export const GHOST_MODEL_REQUEST_MAX_CHARS = 1_048_576;

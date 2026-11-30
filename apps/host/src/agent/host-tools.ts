@@ -230,9 +230,6 @@ export function createHostToolService(options: Options) {
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
         owner: options.owner, getGhost: options.getGhost,
-        // The Host never runs tool-lifecycle hooks, so it never keeps an original: any handle
-        // presented here is refused rather than read by a plugin the task never selected.
-        pluginSelected: () => false,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'

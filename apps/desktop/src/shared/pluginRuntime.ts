@@ -5,7 +5,7 @@ export const RUNTIME_PLUGIN_POINTS = ['will-start-turn', 'will-model-request', '
 export type RuntimePluginPoint = (typeof RUNTIME_PLUGIN_POINTS)[number];
 export interface RuntimePluginTarget {
   pluginId: string;
-  /** 纯优化节点(`did-tool-result`)额外允许 `skip-optimization`,逐点校验见下。 */
+  /** 优化节点(`did-tool-result` / `will-model-request`)额外允许 `skip-optimization`,逐点校验见下。 */
   onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction;
 }
 export type RuntimePluginSettings = Partial<Record<RuntimePluginPoint, RuntimePluginTarget[]>>;

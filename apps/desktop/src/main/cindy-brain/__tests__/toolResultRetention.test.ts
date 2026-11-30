@@ -126,9 +126,13 @@ describe('withRetainedToolResults', () => {
   it('keeps only the handle and hands plugins the preview plus the token', async () => {
     const { control, run } = base(true);
     const retention = createToolResultRetention();
+    const bridgeDir = join(tempDir('cindy-bridge-home-'), 'tool-retention');
+    const { mkdirSync, writeFileSync: write } = await import('node:fs');
+    mkdirSync(bridgeDir, { recursive: true });
+    const file = join(bridgeDir, 'aaaaaaaaaaaaaaaa.txt');
+    write(file, Buffer.from('x'.repeat(5_000), 'utf16le'));
     const withRetention = withRetainedToolResults(control, retention);
     const preview = { content: [{ type: 'text', text: 'x'.repeat(4_000) }], details: { exitCode: 0 }, isError: false };
-    const file = keep('x'.repeat(5_000));
     await withRetention.run('session-1', event({
       result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100, file },
     } as unknown as ToolLifecycleEvent), undefined);
@@ -259,5 +263,63 @@ describe('withRetainedToolResults', () => {
     } as unknown as ToolLifecycleEvent), undefined);
 
     expect(readdirSync(root)).not.toContain('stale-crash.txt');
+  });
+
+  it('ignores will-tool-call events and rejects arbitrary or symlinked transfer file paths', async () => {
+    const { control, run } = base(true);
+    const root = tempDir('cindy-retention-sec-');
+    const outsideDir = tempDir('cindy-retention-outside-');
+    const outsideFile = join(outsideDir, '1111222233334444.txt');
+    const { symlinkSync, writeFileSync: write } = await import('node:fs');
+    write(outsideFile, Buffer.from('secret', 'utf16le'));
+
+    const retention = createToolResultRetention();
+    const withRetention = withRetainedToolResults(control, retention, { rootDir: root, readOwnerId: () => 'owner-a' });
+
+    // `will-tool-call` must never trigger local retention or accept transferred files.
+    await withRetention.run('session-call', {
+      engine: 'claude-code',
+      phase: 'call',
+      toolName: 'Write',
+      toolCallId: 'call-write',
+      input: { content: 'z'.repeat(2_000_000) },
+    }, undefined);
+    expect(retention.stats.entries).toBe(0);
+
+    // Arbitrary file outside `tool-retention` / rootDir must not be trusted.
+    await withRetention.run('session-bad-path', event({
+      engine: 'pi',
+      retained: { token: '1111222233334444', chars: 6, file: outsideFile },
+    } as unknown as ToolLifecycleEvent), undefined);
+    expect(retention.meta('1111222233334444')).toBeUndefined();
+
+    // Symlink placed inside rootDir pointing outside must also be rejected.
+    const symlinkPath = join(root, '5555666677778888.txt');
+    try {
+      symlinkSync(outsideFile, symlinkPath);
+      await withRetention.run('session-symlink', event({
+        engine: 'pi',
+        retained: { token: '5555666677778888', chars: 6, file: symlinkPath },
+      } as unknown as ToolLifecycleEvent), undefined);
+      expect(retention.meta('5555666677778888')).toBeUndefined();
+    } catch { /* Windows without symlink privilege */ }
+  });
+
+  it('isolates retained entries by ownerId and drops previous file when overwriting a token', async () => {
+    const root = tempDir('cindy-retention-owner-');
+    const { existsSync, writeFileSync: write } = await import('node:fs');
+    const f1 = join(root, 'aaaa1111bbbb2222.txt');
+    const f2 = join(root, 'cccc3333dddd4444.txt');
+    write(f1, Buffer.from('owner-a-secret', 'utf16le'));
+    write(f2, Buffer.from('owner-a-v2', 'utf16le'));
+    const retention = createToolResultRetention();
+    retention.put('aaaa1111bbbb2222', { sessionId: 's1', toolUseId: 'c1', file: f1, chars: 14, ownerId: 'owner-a' });
+    expect(retention.read('aaaa1111bbbb2222', 0, 100, 'owner-a').text).toBe('owner-a-secret');
+    expect(retention.read('aaaa1111bbbb2222', 0, 100, 'owner-b').text).toBe('');
+    retention.put('aaaa1111bbbb2222', { sessionId: 's1', toolUseId: 'c2', file: f2, chars: 10, ownerId: 'owner-a' });
+    expect(existsSync(f1)).toBe(false);
+    retention.dropOwner('owner-a');
+    expect(existsSync(f2)).toBe(false);
+    expect(retention.stats.entries).toBe(0);
   });
 });

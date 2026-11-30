@@ -4,8 +4,10 @@ import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghos
 import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
-import { getToolResultRetention, type ToolResultRetention } from './toolResultRetention.js';
+import { getToolResultRetention, type RetainedPayloadPoint, type ToolResultRetention } from './toolResultRetention.js';
 import { runPluginHostToolCall } from '../mcp-integrations/hostToolCaller.js';
+import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { activeOwnerScopeKey } from '../appSessionState.js';
 
 export interface PluginHostToolPorts {
   getGhost(id: string): InstalledGhost | null;
@@ -14,8 +16,10 @@ export interface PluginHostToolPorts {
   /** A headless host may lack the service entirely rather than be starting it. */
   unavailableRuntimeError?: { errorCode: string; message: string };
   recordCall?(pluginId: string, server: string, tool: string): void;
-  /** Oversized tool results in Host memory; defaults to the process-local store. */
+  /** Oversized payloads in Host custody; defaults to the process-local store. */
   retainedToolResults?(): ToolResultRetention;
+  /** Check whether `pluginId` is still selected for `point` on `sessionId`; defaults to task runtime settings. */
+  isControlPointSelected?(sessionId: string, point: RetainedPayloadPoint, pluginId: string): boolean;
 }
 
 const fail = (errorCode: string, message?: string) => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode, ...(message ? { message } : {}) }) }] });
@@ -26,21 +30,51 @@ const LIFECYCLE_SERVER = 'lifecycle';
 const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
 
 /**
- * Paged readback of an oversized tool result the Host kept in memory.
+ * Paged readback of an oversized control-point payload (`did-tool-result` or
+ * `will-model-request`) held in Host custody.
  *
- * Only a plugin that declared `subscribe.hooks: ['did-tool-result']` and holds a
- * valid install approval may read it; the hook is what made the oversized result
- * reach the plugin at all. Out of range, evicted and unknown handles answer with
- * an empty page and `nextOffset: null` instead of failing, so the plugin can tell
- * the model what it already saw rather than retrying forever.
+ * Authorization requires all three:
+ * 1. The plugin holds an active install approval for the producing control point;
+ * 2. The retained entry belongs to the current account owner scope;
+ * 3. The task currently has this plugin selected for that control point.
+ *
+ * Unknown, evicted, cross-owner, or out-of-range handles return an empty page with
+ * `nextOffset: null` without leaking handle existence across accounts.
  */
-function readRetainedOriginal(ghost: InstalledGhost, tool: string, args: Record<string, unknown>, ports: PluginHostToolPorts) {
+function readRetainedOriginal(
+  pluginId: string,
+  ghost: InstalledGhost,
+  tool: string,
+  args: Record<string, unknown>,
+  ports: PluginHostToolPorts,
+) {
   if (tool !== 'original') return fail('UNKNOWN_TOOL');
-  if (!ghostControlPointActive(ghost, 'did-tool-result')) return fail('PERMISSION_DENIED');
+  const canReadToolResult = ghostControlPointActive(ghost, 'did-tool-result');
+  const canReadModelRequest = ghostControlPointActive(ghost, 'will-model-request');
+  if (!canReadToolResult && !canReadModelRequest) return fail('PERMISSION_DENIED');
   const { token, offset, limit } = args;
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
-  const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token,
-    typeof offset === 'number' ? offset : undefined, typeof limit === 'number' ? limit : undefined);
+  const store = ports.retainedToolResults?.() ?? getToolResultRetention();
+  const meta = store.meta(token);
+  const currentOwnerId = activeOwnerScopeKey();
+  if (meta) {
+    if (meta.ownerId !== undefined && meta.ownerId !== currentOwnerId) {
+      return { isError: false, content: [{ type: 'text' as const,
+        text: JSON.stringify({ ok: true, text: '', nextOffset: null, chars: 0 }) }] };
+    }
+    const point: RetainedPayloadPoint = meta.point ?? 'did-tool-result';
+    if (!ghostControlPointActive(ghost, point)) return fail('PERMISSION_DENIED');
+    const isSelected = ports.isControlPointSelected
+      ?? ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
+        (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
+    if (!isSelected(meta.sessionId, point, pluginId)) return fail('PERMISSION_DENIED');
+  }
+  const page = store.read(
+    token,
+    typeof offset === 'number' ? offset : undefined,
+    typeof limit === 'number' ? limit : undefined,
+    meta?.ownerId !== undefined ? currentOwnerId : undefined,
+  );
   return { isError: false, content: [{ type: 'text' as const,
     text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
 }
@@ -72,7 +106,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   };
   const current = () => pageCurrent() && installationCurrent();
   if (!ghost || !current()) return fail('PERMISSION_DENIED');
-  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(ghost, tool, args, ports);
+  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports);
   const serviceGroup = SERVICE_GROUPS[server];
   if (serviceGroup && !declaredGhostHostToolGroups(ghost.manifest).includes(serviceGroup)) return fail('PERMISSION_DENIED');
   const caller = { kind: 'plugin' as const, pluginId: id, ...owner };

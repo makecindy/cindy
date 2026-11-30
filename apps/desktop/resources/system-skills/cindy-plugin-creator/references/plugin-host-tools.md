@@ -84,7 +84,7 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 
 底层管子消息为 `{type:'host-tool-request',server,tool,args}`。身份由宿主从逻辑页或 Node 私有通道核验，不接受参数中的 `pluginId`、`sessionId` 或账号作为调用方身份。旧宿主和未提供此能力的执行宿主应按不支持处理。
 
-大工具结果的原文用独立服务名读回，不占上面任何能力组：
+大工具结果或大上下文请求的原文用独立服务名读回，不占上面任何能力组：
 
 ```js
 const page = await cindy.host.call('lifecycle', 'original', {
@@ -93,9 +93,9 @@ const page = await cindy.host.call('lifecycle', 'original', {
 // content[0].text 是 { ok, text, nextOffset, chars }；nextOffset 为 null 表示读完。
 ```
 
-只有声明 `subscribe.hooks: ['did-tool-result']`、启用且安装批准有效的插件可调用；每页最多
-20 000 字符，越界或已淘汰的句柄返回空串 + `nextOffset: null`（不是错误）。原文由 Pi 侧桥接
-写在 agent home 的 `tool-retention/<token>.txt`，任务关闭、条数淘汰或宿主重启后失效。
+只有声明对应控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、且当前任务
+仍选中该插件时可调用；每页最多 20 000 字符，越界、跨账号或已淘汰的句柄返回空串 + `nextOffset: null`
+（不是错误）。原文由宿主私有受控目录保存，不暴露宿主机路径，任务关闭、切号、条数淘汰或宿主重启后失效。
 完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
 
 ## 查询执行宿主的能力

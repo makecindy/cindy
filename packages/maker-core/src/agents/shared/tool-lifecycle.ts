@@ -231,6 +231,137 @@ export function shrinkLongestString(value: unknown, keep: number): Record<string
 }
 
 /**
+ * Sentinel prefix for large string values externalized from an oversized `will-model-request`
+ * payload so the request fits inside the plugin pipe frame budget while keeping untouched
+ * messages byte-for-byte restorable before dispatch.
+ */
+export const MODEL_REQUEST_RETAINED_PREFIX = '__cindy_retained__:';
+
+export interface ModelRequestRetainedItem {
+  token: string;
+  chars: number;
+  preview: string;
+}
+
+export interface CompactedModelRequest {
+  request: Record<string, unknown>;
+  retained?: ModelRequestRetainedItem[];
+  keptTexts: Map<string, string>;
+}
+
+/**
+ * Compact an oversized model request payload so it fits within `limit` without dropping
+ * message structure. Strings above threshold are replaced with `__cindy_retained__:<token>`
+ * placeholders and recorded in `keptTexts` + `retained`. Untouched placeholders are
+ * rehydrated byte-for-byte by `rehydrateModelRequestPayload` after plugins finish.
+ *
+ * Kept free of module-scope imports so its source can be embedded in `cindy-bridge-source.ts`.
+ */
+export function compactModelRequestForPlugin(
+  request: Record<string, unknown>,
+  makeToken: () => string,
+  limit = 1_048_576,
+): CompactedModelRequest {
+  const initialChars = JSON.stringify(request)?.length ?? 0;
+  if (initialChars <= limit) return { request, keptTexts: new Map() };
+
+  const prefix = '__cindy_retained__:';
+  const passes = [
+    { threshold: 4_000, previewChars: 2_000, totalPreviewBudget: 196_608 },
+    { threshold: 512, previewChars: 256, totalPreviewBudget: 65_536 },
+  ];
+
+  for (const pass of passes) {
+    const keptTexts = new Map<string, string>();
+    const retained: ModelRequestRetainedItem[] = [];
+    let previewRemaining = pass.totalPreviewBudget;
+
+    const visit = (node: unknown): unknown => {
+      if (typeof node === 'string') {
+        if (node.length <= pass.threshold) return node;
+        const token = makeToken();
+        keptTexts.set(token, node);
+        const take = Math.min(pass.previewChars, previewRemaining);
+        const preview = take > 0 ? node.slice(0, take) : '';
+        previewRemaining = Math.max(0, previewRemaining - preview.length);
+        retained.push({ token, chars: node.length, preview });
+        return prefix + token;
+      }
+      if (Array.isArray(node)) {
+        const out = new Array(node.length);
+        for (let i = 0; i < node.length; i++) out[i] = visit(node[i]);
+        return out;
+      }
+      if (node && typeof node === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+          out[k] = visit(v);
+        }
+        return out;
+      }
+      return node;
+    };
+
+    const compacted = visit(request) as Record<string, unknown>;
+    const frameChars = JSON.stringify({ request: compacted, retained })?.length ?? 0;
+    if (frameChars <= limit) {
+      return { request: compacted, ...(retained.length ? { retained } : {}), keptTexts };
+    }
+  }
+
+  throw new Error('Model request exceeds the transport budget');
+}
+
+/**
+ * Restore `__cindy_retained__:<token>` string placeholders that survived plugin transforms
+ * back to the exact original strings minted for THIS request. Unknown tokens are left as
+ * literal strings so plugins can never resolve tokens belonging to another request/session.
+ *
+ * Kept free of module-scope imports so its source can be embedded in `cindy-bridge-source.ts`.
+ */
+export function rehydrateModelRequestPayload(
+  value: unknown,
+  resolveToken: (token: string) => string | undefined,
+): unknown {
+  const prefix = '__cindy_retained__:';
+  const visit = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      if (node.length === prefix.length + 16 && node.startsWith(prefix)) {
+        const token = node.slice(prefix.length);
+        if (/^[0-9a-f]{16}$/.test(token)) {
+          const original = resolveToken(token);
+          if (original !== undefined) return original;
+        }
+      }
+      return node;
+    }
+    if (Array.isArray(node)) {
+      let changed = false;
+      const out = new Array(node.length);
+      for (let i = 0; i < node.length; i++) {
+        const next = visit(node[i]);
+        if (next !== node[i]) changed = true;
+        out[i] = next;
+      }
+      return changed ? out : node;
+    }
+    if (node && typeof node === 'object') {
+      let changed = false;
+      const entries = Object.entries(node as Record<string, unknown>);
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of entries) {
+        const next = visit(v);
+        if (next !== v) changed = true;
+        out[k] = next;
+      }
+      return changed ? out : node;
+    }
+    return node;
+  };
+  return visit(value);
+}
+
+/**
  * Original text the host keeps for paginated readback: the result's text blocks
  * in order (string content as-is, anything else as JSON). Same reading order the
  * preview shows, so offsets line up with what the plugin already saw.

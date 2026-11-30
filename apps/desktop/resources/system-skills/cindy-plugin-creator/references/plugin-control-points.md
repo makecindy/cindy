@@ -217,15 +217,17 @@ cindy.send({
   使用 Pi 原生虚拟模型路由，实际响应记实际模型，不永久改任务的模型选择。
 - `phase: "payload"`：额外带 `request`（供应商请求 JSON 正文，无连接密钥和认证头）。可回
   `{ type: "event-verdict", hookId, action: "transform", request: { ...msg.data.request, max_tokens: 2048 } }`。
-  可以处理参数和正文，包括模型字段；宿主只校验请求结构仍合法及序列化后最多 1048576 字符，不按字段设业务白名单。
+  可以处理参数和正文（如成批折叠历史工具调用／结果，不改落库历史），包括模型字段；宿主校验请求结构仍合法及序列化后最多 1048576 字符，不按字段设业务白名单。
   后选插件读取前一个插件处理后的正文。日志只记任务、来源插件和处理阶段，不记录正文。
+  - **大载荷上下文（超过 1 MiB）**：请求正文超帧预算时，宿主把超长字符串字段替换为占位符 `__cindy_retained__:<token>`（16 位随机十六进制），并在 `msg.data.retained` 附 `[{ token, chars, preview }]`。插件删除或改写旧消息即可完成折叠，未改动的占位符在返回 `transform` 后由宿主按本次请求的原文**逐字节还原**（保住前缀缓存）；需要原文时可用 `cindy.host.call('lifecycle', 'original', { token, offset, limit })` 分页读回。
+  - **优化失败放行**：支持 `onFailure: "skip-optimization"`，超时、报错、超出预算或遇到未支持引擎／直连路径时原请求照常发给模型，不中断对话。
 
-| 引擎 | 每轮开始前路由 | 每次模型请求前路由／正文处理 |
-| --- | --- | --- |
-| Claude Code | 支持 | 不支持：无对应请求入口 |
-| Codex | 支持 | 不支持：无对应请求入口 |
-| 本机 Pi | 支持 | 支持：原生虚拟模型＋`before_provider_request` |
-| SSH／设备托管 Pi | 支持每轮开始前路由 | 不支持逐请求处理 |
+| 引擎 | 每轮开始前路由 | 每次模型请求前路由（`select`） | 每次模型请求正文处理（`payload`） |
+| --- | --- | --- | --- |
+| 本机 Claude Code | 支持 | 不支持 | 支持：本地代理层（不改落库历史；CLI 直连订阅不经代理时按任务策略放行） |
+| 本机 Codex | 支持 | 不支持 | 支持：本地代理层（HTTP 与 WebSocket Responses，不改落库历史） |
+| 本机 Pi | 支持 | 支持：原生虚拟模型 | 支持：原生 `before_provider_request`（大载荷由桥接就地外置与还原） |
+| SSH／设备托管／ACP | 视引擎支持 | 不支持 | 不支持（`skip-optimization` / `allow` 放行） |
 
 超时、整包安装批准失效、被停用、非法结果或不可用路由都走该任务为该插件设置的出错策略。`skip` 跳过
 本次回复，`block` 停止并报错；插件不能更改出错策略。逐请求阶段发生时，Pi 已接受本次输入，
@@ -332,13 +334,12 @@ MCP 输出按原生语义透传；Cindy 不把字符串自动转成 Bash 结果�
 
 超过 1 MiB 的**工具结果**不会让钩子失败，也不会被截断后当作完整数据交给你：
 
-- `msg.data.result.content` 是预览：正文（各文本块按序拼接）保留前 4 000 字符，作为**一个**
-  文本块；文本块边界不保留。其余非文本块、`isError` 与 `details` 原样，块数组仍是数组。
+- `msg.data.result` 为预览：Pi 为文本块数组（合并文本前 4 000 字符 + 其余非文本块与 `isError`/`details` 原样），Claude Code 为原生结果对象中将最长字符串字段原地缩为前 4 000 字符（保持字段名与对象形态）。
 - 同一份数据额外带 `retained: { token, chars }`。`chars` 是保留正文的字符数（不是整个载荷的
-  JSON 长度），`token` 是读回原文的句柄。没有 `retained` 时你拿到的就是完整结果。
+  JSON 长度），`token` 是不可预测的 16 位十六进制读回句柄。没有 `retained` 时你拿到的就是完整结果。
 
 ```js
-// token 来自 did-tool-result 的 msg.data.retained
+// token 来自 did-tool-result 的 msg.data.retained 或 will-model-request 的 msg.data.retained[]
 let offset = 0;
 const parts = [];
 for (;;) {
@@ -352,14 +353,14 @@ for (;;) {
 ```
 
 - 每页最多 20 000 字符，`limit` 只能更小；`nextOffset` 读尽为 `null`。
-- 越界、已被淘汰或不存在的句柄返回空串 + `nextOffset: null`，不是错误，不要再重试。
+- 越界、跨账号、已被淘汰或不存在的句柄返回空串 + `nextOffset: null`，不是错误，不要再重试。
   `chars` 是宿主实际保存的长度（句柄不存在或已淘汰时为 0），可能小于 `retained.chars`
   （单条过大时只保留前缀）。
-- 只有声明 `subscribe.hooks: ['did-tool-result']`、启用且安装批准有效的插件可读：畸形 token 或
-  其它操作是 `INVALID_PARAMS`，未声明钩子或批准失效是 `PERMISSION_DENIED`。
-- 原文由 Pi 侧桥接写入本机 agent home 的 `tool-retention/<token>.txt`（UTF-16LE）：最多 256 条，
-  FIFO 淘汰时连同文件删除，崩溃残留一天后清理；不上传、不进日志，任务关闭即删除，宿主重启后
-  句柄失效。
+- 只有声明了产生该句柄的控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、
+  且**当前任务仍选中该插件**时可读：畸形 token 或其它操作是 `INVALID_PARAMS`，未声明／未选中／批准失效是 `PERMISSION_DENIED`。
+- 原文由宿主私有目录（`0o700` / `0o600`）或本机 Pi agent home 的 `tool-retention/<token>.txt`（UTF-16LE）保存：
+  最多 256 条，FIFO 淘汰时连同文件删除，崩溃残留一天后清理；不上传、不进日志，任务关闭、切号或宿主重启后失效。
+  不向插件暴露任何宿主机文件路径。
 - 预算按**实际发出的帧**（即预览）计，不按原文：60 M 字符的结果只要预览装得下就照常交给插件；
   只有预览自己超出帧上限时才按错误处理。调用节点的巨型参数照旧失败，收存只针对结果。
 

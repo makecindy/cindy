@@ -1,22 +1,22 @@
-import { closeSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
+import { activeOwnerScopeKey } from '../appSessionState.js';
 
 /**
- * Host-side custody of oversized tool results (plugin rules「工具结果大载荷」).
+ * Host-side custody of oversized control-point payloads (`did-tool-result` and
+ * `will-model-request`).
  *
- * A plugin hook frame cannot carry a 10 MB tool result, but dropping it makes the
- * plugin blind. So the Pi bridge sends a preview plus a `retained` handle, the
- * bridge keeps the original text in `tool-retention/<token>.txt` beside its agent
- * home (utf16le, so one char is two bytes), and the plugin pages it back with
- * `cindy.host.call('lifecycle', 'original', { token, offset, limit })`.
+ * A plugin hook frame cannot carry a 10 MB tool result or multi-MB conversation context,
+ * but dropping it makes optimization plugins blind. The host keeps the original UTF-16LE
+ * text in a private 0o700 directory (or validates a Pi bridge file inside its local
+ * `tool-retention` folder), sends only a preview + unpredictable 16-hex token, and serves
+ * paginated readback through `cindy.host.call('lifecycle', 'original', { token, offset, limit })`.
  *
- * The store here holds only the handle: the file is the original, so nothing is
- * copied into Host memory and a 60 MB result costs one page at a time. Both limits
- * are hard: the oldest handles are evicted first, and closing the task deletes the
- * files that belong to it.
+ * Access is gated by owner scope, active control point, and current task selection —
+ * a handle alone never grants cross-account or cross-task read authority.
  */
 export const TOOL_RESULT_RETENTION_MAX_ENTRIES = 256;
 /** One read page; a plugin loops on `nextOffset` instead of asking for everything. */
@@ -26,12 +26,18 @@ const NATIVE_PREVIEW_CHARS = 4_000;
 /** Leftover originals older than this are a crashed run, not a live turn. */
 const STALE_RETENTION_MS = 24 * 60 * 60 * 1000;
 
+export type RetainedPayloadPoint = 'did-tool-result' | 'will-model-request';
+
 export interface RetainedToolResult {
   sessionId: string;
   toolUseId: string;
-  /** Absolute path of the utf16le original the Pi bridge wrote. */
+  /** Absolute path of the utf16le original inside a trusted local retention dir. */
   file: string;
   chars: number;
+  /** Owner scope key captured at retention time; readback refuses mismatches. */
+  ownerId?: string;
+  /** Control point that produced this handle; defaults to `did-tool-result`. */
+  point?: RetainedPayloadPoint;
 }
 
 export interface RetainedToolResultPage {
@@ -45,8 +51,11 @@ export interface RetainedToolResultPage {
 
 export interface ToolResultRetention {
   put(token: string, entry: RetainedToolResult): void;
-  read(token: string, offset?: number, limit?: number): RetainedToolResultPage;
+  meta(token: string): RetainedToolResult | undefined;
+  read(token: string, offset?: number, limit?: number, ownerId?: string): RetainedToolResultPage;
+  readFull(token: string, ownerId?: string): string | undefined;
   dropSession(sessionId: string): void;
+  dropOwner(ownerId: string): void;
   readonly stats: { chars: number; entries: number };
 }
 
@@ -93,6 +102,9 @@ export function createToolResultRetention(
   // Insertion order is the FIFO order; re-putting a token makes it newest.
   const entries = new Map<string, RetainedToolResult>();
   let chars = 0;
+  const unlinkSafe = (file: string): void => {
+    try { rmSync(file, { force: true }); } catch { /* best effort: the dir is swept on exit/restart */ }
+  };
   const evictOldest = (): boolean => {
     const oldest = entries.keys().next();
     if (oldest.done) return false;
@@ -100,8 +112,12 @@ export function createToolResultRetention(
     chars -= entry.chars;
     entries.delete(oldest.value);
     // The file is the original; a handle table bound that leaves the bytes behind is not a bound.
-    try { rmSync(entry.file, { force: true }); } catch { /* best effort: the agent home is swept too */ }
+    unlinkSafe(entry.file);
     return true;
+  };
+  const ownerMatches = (entry: RetainedToolResult, ownerId?: string): boolean => {
+    if (entry.ownerId === undefined || ownerId === undefined) return true;
+    return entry.ownerId === ownerId;
   };
   return {
     put(token, entry) {
@@ -109,36 +125,87 @@ export function createToolResultRetention(
       if (existing) {
         entries.delete(token);
         chars -= existing.chars;
+        if (existing.file !== entry.file) unlinkSafe(existing.file);
       }
       while (entries.size >= maxEntries && evictOldest()) { /* bounded handle table */ }
       if (entry.chars === 0) return;
       entries.set(token, entry);
       chars += entry.chars;
     },
-    read(token, offset, limit) {
+    meta(token) {
+      return entries.get(token);
+    },
+    read(token, offset, limit, ownerId) {
       const entry = entries.get(token);
-      if (!entry) return EMPTY;
+      if (!entry || !ownerMatches(entry, ownerId)) return EMPTY;
       const start = Math.max(0, Math.floor(offset ?? 0) || 0);
       const requested = Math.floor(limit ?? pageChars) || pageChars;
       return readPage(entry, start, requested, pageChars);
+    },
+    readFull(token, ownerId) {
+      const entry = entries.get(token);
+      if (!entry || !ownerMatches(entry, ownerId)) return undefined;
+      try {
+        return readFileSync(entry.file).toString('utf16le');
+      } catch {
+        return undefined;
+      }
     },
     dropSession(sessionId) {
       for (const [token, entry] of entries) {
         if (entry.sessionId !== sessionId) continue;
         chars -= entry.chars;
         entries.delete(token);
-        try { rmSync(entry.file, { force: true }); } catch { /* best effort: the agent home is swept too */ }
+        unlinkSafe(entry.file);
+      }
+    },
+    dropOwner(ownerId) {
+      for (const [token, entry] of entries) {
+        if (entry.ownerId !== ownerId) continue;
+        chars -= entry.chars;
+        entries.delete(token);
+        unlinkSafe(entry.file);
       }
     },
     get stats() { return { chars, entries: entries.size }; },
   };
 }
 
-/** Process-local store shared by the Pi hook path and `host.call('lifecycle')`. */
+/** Process-local store shared by tool/model-request hook paths and `host.call('lifecycle')`. */
 const shared = createToolResultRetention();
 
 export function getToolResultRetention(): ToolResultRetention {
   return shared;
+}
+
+/**
+ * Verify a retained file path transferred from a child process (e.g. Pi bridge).
+ * Never trust arbitrary paths: the target must exist locally as a regular non-symlink
+ * file named `<token>.txt`, residing either inside our process `rootDir` or inside a
+ * local `tool-retention` directory. Remote SSH paths fail `lstatSync` and are rejected.
+ */
+export function isTrustedRetentionFile(file: string, token: string, rootDir: string): boolean {
+  if (!isAbsolute(file) || !/^[0-9a-f]{16}$/.test(token)) return false;
+  if (basename(file) !== `${token}.txt`) return false;
+  try {
+    const lst = lstatSync(file);
+    if (!lst.isFile() || lst.isSymbolicLink()) return false;
+    const realFile = realpathSync(file);
+    const parent = dirname(realFile);
+    if (basename(realFile) !== `${token}.txt`) return false;
+    // Accept files inside our managed retention root...
+    try {
+      const realRoot = realpathSync(rootDir);
+      const rel = relative(realRoot, realFile);
+      if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return true;
+    } catch { /* rootDir may not exist yet */ }
+    // ...or inside a local Pi agentHome `tool-retention` directory (non-symlink parent).
+    const parentLst = lstatSync(dirname(file));
+    if (parentLst.isSymbolicLink() || !parentLst.isDirectory()) return false;
+    return basename(parent) === 'tool-retention';
+  } catch {
+    return false;
+  }
 }
 
 interface RetainedTransfer {
@@ -147,13 +214,17 @@ interface RetainedTransfer {
 }
 
 /** The bridge attaches `retained.file`; a plugin never sees that path. */
-function readRetainedTransfer(event: ToolLifecycleEvent & { retained?: unknown }): RetainedTransfer | undefined {
+function readRetainedTransfer(
+  event: ToolLifecycleEvent & { retained?: unknown },
+  rootDir: string,
+): RetainedTransfer | undefined {
   const retained = event.retained;
   if (!retained || typeof retained !== 'object') return;
   const { token, chars, file } = retained as { token?: unknown; chars?: unknown; file?: unknown };
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return;
   if (typeof chars !== 'number' || !Number.isFinite(chars) || chars < 0) return;
   if (typeof file !== 'string' || file.length === 0) return;
+  if (!isTrustedRetentionFile(file, token, rootDir)) return;
   return { retained: { token, chars }, file };
 }
 
@@ -167,12 +238,13 @@ function retainLocally(
   event: ToolLifecycleEvent,
   retention: ToolResultRetention,
   rootDir: string,
+  ownerId: string,
 ): ToolLifecycleEvent {
   // Only engines that can actually hand a replacement back to the model keep an original:
   // writing a file for a verdict that will be rejected would promise a readback nobody needs.
   if (!canRewriteToolResult(event.engine)) return event;
   try {
-    return keepLocally(sessionId, event, retention, rootDir);
+    return keepLocally(sessionId, event, retention, rootDir, ownerId);
   } catch {
     // Optimisation only: a shape we cannot preview, or a directory we cannot write, must
     // leave the hook with its old behaviour instead of failing past the callback.
@@ -186,31 +258,41 @@ function keepLocally(
   event: ToolLifecycleEvent,
   retention: ToolResultRetention,
   rootDir: string,
+  ownerId: string,
 ): ToolLifecycleEvent {
   const ready = nativePreview(event.result, NATIVE_PREVIEW_CHARS);
   if (!ready) {
     const payload = lifecyclePayloadForPlugin(
-      event as unknown, TOOL_LIFECYCLE_PAYLOAD_LIMIT, sessionId, undefined, TOOL_LIFECYCLE_FRAME_LIMIT,
+      event as unknown,
+      TOOL_LIFECYCLE_PAYLOAD_LIMIT,
+      sessionId,
+      undefined,
+      TOOL_LIFECYCLE_FRAME_LIMIT,
+      randomBytes(8).toString('hex'),
     );
     if (!payload.retained || payload.keptText === undefined) return event;
-    const file = writeOriginal(rootDir, payload.retained.token, payload.keptText);
+    const file = writeRetainedPayloadFile(rootDir, payload.retained.token, payload.keptText);
     if (!file) return event;
     retention.put(payload.retained.token, {
       sessionId,
       toolUseId: event.toolCallId,
       file,
       chars: payload.keptText.length,
+      ownerId,
+      point: 'did-tool-result',
     });
     return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
   }
   const token = randomBytes(8).toString('hex');
-  const file = writeOriginal(rootDir, token, ready.keptText);
+  const file = writeRetainedPayloadFile(rootDir, token, ready.keptText);
   if (!file) return event;
   retention.put(token, {
     sessionId,
     toolUseId: event.toolCallId,
     file,
     chars: ready.keptText.length,
+    ownerId,
+    point: 'did-tool-result',
   });
   // The path stays in the table: plugins get a token, never a host path they could read around.
   return { ...event, result: ready.data, retained: { token, chars: ready.keptText.length } } as ToolLifecycleEvent;
@@ -240,18 +322,32 @@ function nativePreview(
   return { data: { ...(result as Record<string, unknown>), [key]: text.slice(0, keep) }, keptText: text };
 }
 
-/** Where originals live; one directory per process, injectable so tests never touch it. */
+let processRetentionRoot: string | undefined;
+const sweptRoots = new Set<string>();
+
+/** Private per-process retention directory (0o700); injectable so tests stay isolated. */
 export function defaultRetentionRoot(): string {
-  return join(tmpdir(), 'cindy-tool-retention');
+  if (!processRetentionRoot) {
+    processRetentionRoot = mkdtempSync(join(tmpdir(), 'cindy-payload-retention-'));
+    const dir = processRetentionRoot;
+    process.once('exit', () => {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    });
+  }
+  return processRetentionRoot;
 }
 
-/** Write the original the plugin pages back; `null` when there is no place to keep it. */
-function writeOriginal(rootDir: string, token: string, text: string): string | null {
+/** Write the UTF-16LE original the plugin pages back; `null` when disk write fails. */
+export function writeRetainedPayloadFile(rootDir: string, token: string, text: string): string | null {
+  if (!/^[0-9a-f]{16}$/.test(token)) return null;
   const file = join(rootDir, token + '.txt');
   try {
     mkdirSync(rootDir, { recursive: true, mode: 0o700 });
-    pruneStaleLatest(rootDir);
-    // 0o600: raw tool output can hold secrets; only this user's sessions may read it.
+    if (!sweptRoots.has(rootDir)) {
+      sweptRoots.add(rootDir);
+      pruneStaleLatest(rootDir);
+    }
+    // 0o600: raw tool/context output can hold secrets; only this user's sessions may read it.
     writeFileSync(file, Buffer.from(text, 'utf16le'), { mode: 0o600 });
     return file;
   } catch {
@@ -280,18 +376,22 @@ function pruneStaleLatest(dir: string): void {
 export function withRetainedToolResults(
   base: ToolLifecycleControl,
   retention: ToolResultRetention = getToolResultRetention(),
-  options: { rootDir?: string } = {},
+  options: { rootDir?: string; readOwnerId?: () => string } = {},
 ): ToolLifecycleControl {
-  const rootDir = options.rootDir ?? defaultRetentionRoot();
+  const resolveRoot = () => options.rootDir ?? defaultRetentionRoot();
+  const readOwnerId = options.readOwnerId ?? activeOwnerScopeKey;
   return {
     enabled: (sessionId, phase) => base.enabled(sessionId, phase),
     run: async (sessionId, event, signal) => {
-      const transfer = readRetainedTransfer(event as ToolLifecycleEvent & { retained?: unknown });
-      if (!transfer) {
-        if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
-        return base.run(sessionId, retainLocally(sessionId, event, retention, rootDir), signal);
-      }
+      // Only result events carry large tool outputs; never touch `will-tool-call`.
+      if (event.phase !== 'result') return base.run(sessionId, event, signal);
       if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
+      const rootDir = resolveRoot();
+      const ownerId = readOwnerId();
+      const transfer = readRetainedTransfer(event as ToolLifecycleEvent & { retained?: unknown }, rootDir);
+      if (!transfer) {
+        return base.run(sessionId, retainLocally(sessionId, event, retention, rootDir, ownerId), signal);
+      }
       let chars = transfer.retained.chars;
       try { chars = statSync(transfer.file).size / 2; } catch { /* keep the declared length */ }
       retention.put(transfer.retained.token, {
@@ -299,6 +399,8 @@ export function withRetainedToolResults(
         toolUseId: event.toolCallId,
         file: transfer.file,
         chars,
+        ownerId,
+        point: 'did-tool-result',
       });
       return base.run(sessionId, { ...event, retained: transfer.retained } as ToolLifecycleEvent, signal);
     },

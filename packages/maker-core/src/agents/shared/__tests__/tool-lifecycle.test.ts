@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  compactModelRequestForPlugin,
   lifecyclePayloadForPlugin,
+  MODEL_REQUEST_RETAINED_PREFIX,
+  rehydrateModelRequestPayload,
   retainedToolResultText,
   TOOL_LIFECYCLE_FRAME_LIMIT,
   TOOL_LIFECYCLE_PAYLOAD_LIMIT,
@@ -89,5 +92,54 @@ describe('retainedToolResultText', () => {
     expect(retainedToolResultText({ content: [{ type: 'text', text: 'first' }, { type: 'image' }, { type: 'text', text: 'second' }] }))
       .toBe('first\nsecond');
     expect(retainedToolResultText({ content: 'plain' })).toBe('plain');
+  });
+});
+
+describe('compactModelRequestForPlugin & rehydrateModelRequestPayload', () => {
+  let seq = 0;
+  const nextToken = () => (++seq).toString(16).padStart(16, '0');
+
+  it('passes requests inside budget through untouched', () => {
+    const req = { model: 'claude-sonnet', messages: [{ role: 'user', content: 'hi' }] };
+    const compacted = compactModelRequestForPlugin(req, nextToken, 1_048_576);
+    expect(compacted.request).toBe(req);
+    expect(compacted.retained).toBeUndefined();
+    expect(compacted.keptTexts.size).toBe(0);
+  });
+
+  it('externalizes oversized message strings and rehydrates only kept placeholders byte-for-byte', () => {
+    const oldOutput = 'A'.repeat(700_000);
+    const recentOutput = 'B'.repeat(700_000);
+    const req = {
+      model: 'claude-sonnet',
+      messages: [
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old', content: oldOutput }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'recent', content: recentOutput }] },
+      ],
+    };
+    const compacted = compactModelRequestForPlugin(req, nextToken, 1_048_576);
+    expect(compacted.retained).toHaveLength(2);
+    expect(JSON.stringify(compacted.request).length).toBeLessThan(1_048_576);
+
+    const msgs = compacted.request.messages as Array<{ role: string; content: Array<{ tool_use_id: string; content: string }> }>;
+    expect(msgs[0].content[0].content).toBe(`${MODEL_REQUEST_RETAINED_PREFIX}${compacted.retained![0].token}`);
+    expect(msgs[1].content[0].content).toBe(`${MODEL_REQUEST_RETAINED_PREFIX}${compacted.retained![1].token}`);
+
+    // Simulate a folding plugin: fold old message, keep recent message untouched, inject a foreign token.
+    const folded = {
+      ...compacted.request,
+      messages: [
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old', content: '[folded] 1 round-trip' }] },
+        msgs[1],
+        { role: 'user', content: `${MODEL_REQUEST_RETAINED_PREFIX}ffffffffffffffff` },
+      ],
+    };
+    const rehydrated = rehydrateModelRequestPayload(folded, (t) => compacted.keptTexts.get(t)) as {
+      messages: Array<{ content: unknown }>;
+    };
+    expect((rehydrated.messages[0].content as Array<{ content: string }>)[0].content).toBe('[folded] 1 round-trip');
+    expect((rehydrated.messages[1].content as Array<{ content: string }>)[0].content).toBe(recentOutput);
+    // Foreign token is never resolved and stays literal.
+    expect(rehydrated.messages[2].content).toBe(`${MODEL_REQUEST_RETAINED_PREFIX}ffffffffffffffff`);
   });
 });
