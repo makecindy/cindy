@@ -12,6 +12,7 @@
 > `apps/desktop/scripts/fixtures/{model-selector-performance,model-selector-remote-repro,plugin-engines,model-selector-entries}/**`、
 > 各入口文件(见 §1.2「入口表」)：`apps/desktop/src/renderer/cindy-brain/{OneshotModelPinPicker,PluginTaskPrefs,PluginModelPickerHost}.tsx`、
 > `apps/desktop/src/renderer/components/chat/GhostCardModelSelect.tsx`、
+> `apps/desktop/src/renderer/components/chat/ForkTargetPicker.tsx`、
 > `apps/desktop/src/renderer/components/settings/{HookWorkspacePrefsEditor,ImChatSettingsSection,ImDefaultSettingsSection,ModelGroupsSection,SubagentModelSection}.tsx`、
 > `apps/desktop/src/renderer/features/{bots/BotModelChainEditor,cc-agent/CreateWorkerPopover,cloud-settings/CloudImSettings,scheduler/components/ScheduleChips}.tsx`
 > **来源**:2026-08-12 交互设计稿(Chris 逐轮裁决)+ 三路代码侦察(选择器结构/目录平面/偏好持久化)
@@ -109,7 +110,7 @@ Mobile `useMobileModelQuotas`、`unifiedMobilePicker`；共享模型准入 `unif
 
   | 用途 | 入口 | 行尾强度标 | 能存什么 |
   | --- | --- | --- | --- |
-  | `chat` | 输入框新任务草稿、已有任务（`ChatInput`，传 `quickConfig`：固定上限宽度、远程控制时底栏写电脑名） | 可点 | 完整配置，记「最近」 |
+  | `chat` | 输入框新任务草稿、已有任务（`ChatInput`，传 `quickConfig`：固定上限宽度、远程控制时底栏写电脑名）；分叉恢复子任务选择（`ForkTargetPicker`） | 可点 | 完整配置，记「最近」 |
   | `task-config` | 定时任务、Worker、伙伴 / Bot、能建任务的插件「模型与任务」 | 可点 | 完整配置；Worker 与定时任务只对 Codex / Pi 存速度 |
   | `im-config` | IM 新对话默认、群聊模型、IM 项目与模型、云端 IM | 可点（无速度） | 引擎、模型、推理强度；不存速度 |
   | `one-shot` | 插件发起的单次选模（卡片下拉、`cindy.pickModel`） | 可点 | 只对这一次请求有效 |
