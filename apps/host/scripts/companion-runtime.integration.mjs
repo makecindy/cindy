@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
-import { lstat, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
@@ -40,6 +40,10 @@ import { createEventHub } from '../src/events.mjs';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.ts';
 import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { directRoomClientId } from '../../desktop/src/main/companion-cloud/directRoom.ts';
+import { createCompanionHomeRegistry } from '../../desktop/src/main/companion-cloud/homes.ts';
+import { startCompanionCloud } from '../../desktop/src/main/companion-cloud/runtime.ts';
+import { createCompanionCloudState } from '../../desktop/src/main/companion-cloud/state.ts';
+import { mergeCompanionsInto } from '../../desktop/src/main/companion-cloud/merge.ts';
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
@@ -125,6 +129,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const profile = { name: actor.name, description: '', soul: 'Fixture companion identity', systemPrompt: '', user: '' };
   const preferences = new Map([['companion.profile.v1', { key: 'companion.profile.v1', value: profile, revision: 1 }],
     ['companion.install.v1', { key: 'companion.install.v1', value: { installationId: 'old-install', deviceId: 'desktop-fixture' }, revision: 1 }]]);
+  const accountPreferences = new Map();
+  const accountPreferenceReads = [];
   const roomId = 'fixture-room', sent = [], settlements = [], failures = [], imported = new Map();
   const mirrorWrites = [];
   const automation = { id: 'fixture-daily', name: 'Fixture [daily](https://example.invalid)', cronExpr: '0 9 * * *',
@@ -173,11 +179,11 @@ test('starts a handed-over companion with its canonical task and fences a move o
       return [{ ...actor }];
     }
     if (route === `/actors/${actor.id}` && method === 'PATCH') {
-      assert.equal(body.expectedHomeDeviceId, actor.homeDeviceId);
-      const changed = actor.homeDeviceId !== body.homeDeviceId;
-      actor.homeDeviceId = body.homeDeviceId;
+      if (Object.hasOwn(body, 'expectedHomeDeviceId')) assert.equal(body.expectedHomeDeviceId, actor.homeDeviceId);
+      const moved = Object.hasOwn(body, 'homeDeviceId') && actor.homeDeviceId !== body.homeDeviceId;
+      if (moved) actor.homeDeviceId = body.homeDeviceId;
       if (body.disabled === true) actor.disabled = true;
-      if (changed) {
+      if (moved) {
         patchCount++;
         if (dropMove) throw transientRead();
       }
@@ -189,11 +195,16 @@ test('starts a handed-over companion with its canonical task and fences a move o
       actor.avatar = body.avatar;
       return {};
     }
-    if (route.startsWith('/preferences') && method === 'GET') return [...preferences.values()];
+    const preferenceStore = actorId === undefined ? accountPreferences : preferences;
+    if (route.startsWith('/preferences') && method === 'GET') {
+      if (actorId === undefined) accountPreferenceReads.push(route);
+      else assert.equal(actorId, actor.id);
+      return [...preferenceStore.values()];
+    }
     if (route === '/preferences' && method === 'POST') {
-      assert.equal(actorId, actor.id);
-      const value = { key: body.key, value: body.value, revision: (preferences.get(body.key)?.revision ?? 0) + 1 };
-      preferences.set(body.key, value);
+      if (actorId !== undefined) assert.equal(actorId, actor.id);
+      const value = { key: body.key, value: body.value, revision: (preferenceStore.get(body.key)?.revision ?? 0) + 1 };
+      preferenceStore.set(body.key, value);
       return value;
     }
     if (route === '/conversations') return { id: roomId };
@@ -880,8 +891,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
     'hand-back leaves desktop notifications enabled on the portable definition');
 
   // Deletion uses the normal same-account settings action or the actor stream/startup refresh.
-  // The retired marker must clear the DB tasks and schedule plus the actual project files.
+  // A permanent deletion archives the tasks and removes the schedule and project files.
   const profileRow = id => opened.db.prepare('SELECT status, canonical_session_id FROM bot_profiles WHERE id=?').get(id);
+  const taskHistory = id => opened.db.prepare('SELECT id, role, content FROM messages WHERE session_id=? ORDER BY id').all(id);
   const deleteFixture = async (id = actor.externalId) => {
     const { canonical_session_id: taskId } = profileRow(id) ?? {};
     const task = opened.db.prepare('SELECT status, source FROM sessions WHERE id=?');
@@ -892,10 +904,10 @@ test('starts a handed-over companion with its canonical task and fences a move o
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const assertClean = async (id, fixture, status) => {
+  const assertClean = async (id, fixture) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
-    assert.deepEqual(fixture.task.get(fixture.taskId), { status, source: 'desktop' });
+    assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'archived', source: 'desktop' });
     assert.equal((await loadAgentInputQueueSnapshotState(fixture.taskId)).items.length, 0);
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM schedules WHERE id=?').get(fixture.scheduleId).count, 0);
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM schedule_runs WHERE schedule_id=?').get(fixture.scheduleId).count, 0);
@@ -915,13 +927,31 @@ test('starts a handed-over companion with its canonical task and fences a move o
     await until(() => runtime.canRun(id), 'Host did not install the deletion fixture');
     return deleteFixture(id);
   };
-  const retireAtDesktop = () => request(`/actors/${actor.id}`, undefined, 'PATCH', {
-    disabled: true, homeDeviceId: 'next-device', expectedHomeDeviceId: 'next-device',
-  });
+  const retireAtDesktop = async () => {
+    const desktopActor = { ...actor };
+    const desktopRuntime = startCompanionCloud({
+      api: (route, method, body, actorId) => request(route, undefined, method, body, actorId),
+      endpoint, humanActorId: 'fixture-owner', selfDeviceId: 'next-device',
+      current: () => current, actors: () => [desktopActor], bots: () => [], initialKick: false,
+      host: {
+        homes: createCompanionHomeRegistry(),
+        openState: () => createCompanionCloudState({ filePath: path.join(home, 'desktop-cloud-state.json') }),
+        async readValues() { return []; },
+        async canonicalSession() { return null; },
+        async rowsAfter() { return []; },
+        async latestRows() { return []; },
+        async deliverToCanonical() { throw new Error('Unexpected delivery to the desktop fixture'); },
+      },
+    });
+    try { await desktopRuntime.retire(desktopActor.externalId); }
+    finally { desktopRuntime.dispose(); }
+  };
 
   await t.test('deletes the old Host copy after an online hand-back', async () => {
     const id = actor.externalId;
     const fixture = await deleteFixture();
+    const history = taskHistory(fixture.taskId);
+    assert.ok(history.length > 0);
     const projectTaskId = 'fixture-project-task';
     const workingDir = path.join(fixture.dir, 'nested');
     await mkdir(workingDir);
@@ -940,15 +970,17 @@ test('starts a handed-over companion with its canonical task and fences a move o
     };
     setSessionRouteLockImplementation(withSendToSessionLock);
     try {
+      dropMove = false;
       await retireAtDesktop();
       changed(actorChanged);
-      await assertClean(id, fixture, 'deleted');
+      await assertClean(id, fixture);
+      assert.deepEqual(taskHistory(fixture.taskId), history);
       assert.equal(lateInput?.ok, false, JSON.stringify(lateInput));
       assert.equal(remoteInputRefusal(lateInput.error?.message ?? ''), 'taskInactive');
       assert.ok(!(await loadAgentInputQueueSnapshotState(projectTaskId)).items.some(item => item.clientId === 'late-project-input'));
       assert.ok(!sent.some(item => item.id === projectTaskId));
       assert.equal(maker.getSession(projectTaskId), null);
-      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'deleted', source: 'desktop' });
+      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'archived', source: 'desktop' });
     } finally {
       afterRuntimeClosed = undefined;
       setSessionRouteLockImplementation(null);
@@ -983,7 +1015,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...await readAction(), input: { confirmName: id } }]);
     assert.ok(receipt.effects.some(effect => effect.kind === 'refresh-collection'));
     assert.equal(actor.disabled, true);
-    await assertClean(id, fixture, 'archived'); // The Delete Buddy confirmation keeps task history.
+    await assertClean(id, fixture);
   });
 
   await t.test('cleans an already archived copy on startup after offline retirement', async () => {
@@ -993,7 +1025,11 @@ test('starts a handed-over companion with its canonical task and fences a move o
     // Stock Host builds already archived some of these profiles before the cleanup existed.
     await db.tx('bots.retireCloudCopy', { botId: id, at: Date.now() });
     assembly.stop();
-    await retireAtDesktop();
+    dropMove = true;
+    await assert.rejects(retireAtDesktop(), { status: 503 });
+    dropMove = false;
+    assert.equal(actor.disabled, true, 'Chat Server committed before the reply was lost');
+    assert.equal(actor.homeDeviceId, null);
     assert.equal(profileRow(id).status, 'archived');
     assert.equal(fixture.task.get(fixture.taskId).status, 'active');
     await lstat(fixture.definitionPath);
@@ -1001,6 +1037,68 @@ test('starts a handed-over companion with its canonical task and fences a move o
     entry.invalidate();
     assembly.refresh();
     runtime = assembly.runtime();
-    await assertClean(id, fixture, 'deleted');
+    await assertClean(id, fixture);
+  });
+
+  // #14116, cloud-companions §3, integration: the real merge disables its
+  // source without moving it. Delete-only cases cannot detect loss of that
+  // source's Host profile, conversation or project plan after the same push.
+  await t.test('a merged Cindy source on Host keeps its profile, task and project files', async () => {
+    const id = 'merge-source';
+    const fixture = await installDeletionFixture(id);
+    // A previous explicit delete posted its mark but did not commit the home CAS.
+    const key = `companion.deleted.v1:${actor.id}`;
+    accountPreferences.set(key, { key, value: actor.id, revision: 1 });
+    const markerReads = accountPreferenceReads.length;
+    const originalDefinition = await readFile(fixture.definitionPath, 'utf8');
+    const originalTask = fixture.task.get(fixture.taskId);
+    const memory = path.join(fixture.dir, '.cindy', 'memory', 'merge-source.md');
+    await mkdir(path.dirname(memory), { recursive: true });
+    await writeFile(memory, 'Original source memory');
+    const { merged } = await mergeCompanionsInto({
+      api: (route, method, body, actorId) => request(route, undefined, method, body, actorId),
+      host: {
+        async readMemory() { return null; },
+        async restoreMemory() {},
+        async readSkill() { return null; },
+        async saveSkill() {},
+        async applyAutomations() {},
+        async mergeProjectRules() {},
+      },
+      keep: { id: 'kept-actor', externalId: 'kept-cindy', name: 'Kept Cindy' },
+      from: [{ ...actor }],
+      humanActorId: 'fixture-owner',
+      roomOf: async () => roomId,
+      importHistory: async () => {},
+      fence: { assertCurrent: () => assert.ok(current) },
+    });
+    assert.equal(merged, 1);
+    assert.equal(actor.homeDeviceId, 'node-fixture');
+    assert.equal(actor.disabled, true);
+    changed(actorChanged);
+    await until(() => !runtime.canRun(id) && profileRow(id)?.status !== 'active', 'Host did not demote the merged source');
+    assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId), 'merge must retain the source schedule');
+    assert.equal(await readFile(fixture.definitionPath, 'utf8'), originalDefinition);
+    assert.equal(await readFile(memory, 'utf8'), 'Original source memory');
+    assert.equal(profileRow(id)?.status, 'archived');
+    assert.deepEqual(fixture.task.get(fixture.taskId), originalTask);
+    assert.equal(accountPreferenceReads.length, markerReads, 'merging does not even need a deletion-marker lookup');
+  });
+
+  // A matching key is insufficient when its value belongs to a different actor.
+  await t.test('a mismatched deletion marker leaves the disabled Host copy archived', async () => {
+    const id = 'mismatched-deletion';
+    const fixture = await installDeletionFixture(id);
+    const key = `companion.deleted.v1:${actor.id}`;
+    accountPreferences.set(key, { key, value: 'other-actor', revision: 1 });
+    await request(`/actors/${actor.id}`, undefined, 'PATCH', {
+      disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'node-fixture',
+    });
+    changed(actorChanged);
+    await until(() => accountPreferenceReads.includes(`/preferences?key=${encodeURIComponent(key)}`), 'Host did not verify the marker');
+    assert.equal(profileRow(id)?.status, 'archived');
+    assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'active', source: 'bot' });
+    assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
+    await lstat(fixture.definitionPath);
   });
 });

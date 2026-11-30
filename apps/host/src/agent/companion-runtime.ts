@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
-import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import {
   companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
 } from '../../../desktop/src/main/companion-cloud/types.js';
@@ -19,6 +19,7 @@ type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompa
 type RoomMedia = ReturnType<typeof createChatMediaCore>;
 
 const REGISTRY_REFRESH_MS = 45_000;
+const RETIREMENT_RETRY_MS = 60_000;
 const SOCKET_PING_MS = 30_000;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
@@ -43,7 +44,7 @@ export function startHostCompanionRuntime(ports: {
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   changed(): void;
   wakeQueued?(): void;
-  removeRetired?(botId: string, keepTaskHistory: boolean, assertRetired: () => void): Promise<void>;
+  removeRetired?(botId: string, assertRetired: () => void): Promise<void>;
   log: CompanionLog;
 }) {
   const shutdown = new AbortController();
@@ -65,7 +66,8 @@ export function startHostCompanionRuntime(ports: {
   let roomsSeen = new Set<string>();
   let lastProjection = '';
   const removing = new Set<string>();
-  const retirements = new Map<string, Promise<void>>();
+  const retirements = new Map<string, Promise<boolean>>();
+  const retirementRetryAt = new Map<string, number>();
   const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; active: boolean }>();
   const current = () => !shutdown.signal.aborted && ports.current();
   const check = () => { if (!current() || identityBlocked) throw new Error('OWNER_CHANGED'); };
@@ -205,42 +207,52 @@ export function startHostCompanionRuntime(ports: {
     ports.entry.invalidate();
   }
 
-  function removeRetiredCopy(actor: CompanionRuntimeActor): Promise<void> {
-    const { externalId: botId, id: actorId, homeDeviceId } = actor;
+  function removeRetiredCopy(actor: CompanionRuntimeActor): Promise<boolean> {
+    const { externalId: botId, id: actorId } = actor;
     const pending = retirements.get(actorId);
     if (pending) return pending;
     const remove = ports.removeRetired;
     if (!remove) return Promise.reject(new Error('COMPANION_CLEANUP_UNAVAILABLE'));
     const assertRetired = () => {
       check();
-      const matching = registry?.registeredActors.filter(candidate => candidate.kind === 'bot' && candidate.externalId === botId);
+      const snapshot = registry;
+      const matching = snapshot?.registeredActors.filter(candidate => candidate.kind === 'bot' && candidate.externalId === botId);
       const verified = matching?.[0];
-      if (!registryFresh() || matching?.length !== 1 || verified?.id !== actorId || verified.disabled !== true
-        || verified.homeDeviceId !== homeDeviceId || runtime?.state.bot(botId)?.actorId !== actorId) {
+      if (!snapshot?.isFresh() || matching?.length !== 1 || verified?.id !== actorId || verified.disabled !== true
+        || verified.homeDeviceId !== null || runtime?.state.bot(botId)?.actorId !== actorId) {
         throw new Error('COMPANION_RETIREMENT_CHANGED');
       }
+      snapshot.assertCurrent();
     };
     // Run outside foreground controller access and do not block registry refresh. Schedule shutdown
     // can wait for a run that is itself finishing an ownership check through that refresh.
     const cleanup = actionAccess.exit(() => Promise.resolve().then(async () => {
       assertRetired();
-      // The existing delete confirmation keeps history on the primary. On old Hosts it is a copy.
-      await remove(botId, homeDeviceId === ports.selfDeviceId, assertRetired);
+      if (!await hasCompanionDeletionMarker(api, actorId)) {
+        retirementRetryAt.set(actorId, Date.now() + RETIREMENT_RETRY_MS);
+        return false;
+      }
+      assertRetired();
+      await remove(botId, assertRetired);
+      retirementRetryAt.delete(actorId);
       if (current()) {
         profiles = profiles.filter(profile => profile.id !== botId);
         publish();
       }
+      return true;
+    }).catch(error => {
+      const now = Date.now();
+      if (current() && now >= (retirementRetryAt.get(actorId) ?? 0)) {
+        retirementRetryAt.set(actorId, now + RETIREMENT_RETRY_MS);
+        const reason = error instanceof Error ? error.message : '';
+        ports.log.warn('Retired Host companion cleanup will retry', {
+          code: reason === 'OWNER_CHANGED' || reason === 'COMPANION_RETIREMENT_CHANGED' ? reason : 'CLEANUP_FAILED',
+        });
+      }
+      throw error;
     })).finally(() => retirements.delete(actorId));
     retirements.set(actorId, cleanup);
     return cleanup;
-  }
-
-  function logRetirementFailure(error: unknown) {
-    if (!current()) return;
-    const reason = error instanceof Error ? error.message : '';
-    ports.log.warn('Retired Host companion cleanup will retry', {
-      code: reason === 'OWNER_CHANGED' || reason === 'COMPANION_RETIREMENT_CHANGED' ? reason : 'CLEANUP_FAILED',
-    });
   }
 
   async function refresh(maxAgeMs?: number): Promise<void> {
@@ -276,7 +288,9 @@ export function startHostCompanionRuntime(ports: {
         api, backgroundIdentity: { api, isDeferred: error => error instanceof WorkRequestDeferred },
         host: ports.host, endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
         onRetiredCopy: ports.removeRetired && (actor => {
-          if (!retirements.has(actor.id)) void removeRetiredCopy(actor).catch(logRetirementFailure);
+          if (!retirements.has(actor.id) && Date.now() >= (retirementRetryAt.get(actor.id) ?? 0)) {
+            void removeRetiredCopy(actor).catch(() => undefined);
+          }
         }),
         current, actors: () => registry?.isFresh() ? registry.registeredActors : [],
         bots: () => profiles.flatMap(profile => {
@@ -521,12 +535,7 @@ export function startHostCompanionRuntime(ports: {
           });
           if (!retired) throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
           work.retireChangedHomes(room => room.actorId !== actor.id);
-          try { await removeRetiredCopy(actor); }
-          catch (error) {
-            logRetirementFailure(error);
-            return { cleanupPending: true };
-          }
-          return { cleanupPending: false };
+          return { cleanupPending: !await removeRetiredCopy(actor).catch(() => false) };
         } finally {
           removing.delete(botId);
         }

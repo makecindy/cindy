@@ -24,7 +24,7 @@ export function createHostCompanionRemoval(ports: {
   tasksChanged(sessionIds: string[], status: 'archived' | 'deleted'): void;
   onProjectChanged(): void;
 }) {
-  return (botId: string, keepTaskHistory: boolean, assertRetired: () => void) => withBotProfileLocks([botId], async () => {
+  return (botId: string, assertRetired: () => void) => withBotProfileLocks([botId], async () => {
     const owner = ports.captureOwner();
     const assertCurrent = () => {
       owner.assertCurrent();
@@ -69,7 +69,7 @@ export function createHostCompanionRemoval(ports: {
             if (parent && !parent.isDirectory()) throw new Error('INVALID_TEAMMATE_HOME');
             assertCurrent();
             await removeBotProfileFolder(owner.userDataDir, botId);
-            const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory, assertCurrent });
+            const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent });
             owner.assertCurrent();
             for (const id of result.sessionIds) cleanupSessionRuntimeForTerminalStatus(id, result.status);
             ports.tasksChanged(result.sessionIds, result.status);

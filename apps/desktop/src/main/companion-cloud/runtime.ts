@@ -107,7 +107,7 @@ export interface CompanionCloudBot { botId: string; actorId: string; name: strin
 /** Live actor record owned by chatServer.ts; home changes are written back in place. */
 export interface CompanionRuntimeActor {
   id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null;
-  /** Retired in the cloud (deleted on its home); ignored everywhere. */
+  /** Disabled in the cloud after deletion or merge. */
   disabled?: boolean;
 }
 
@@ -172,6 +172,13 @@ export interface CompanionCloudRuntime {
  */
 export const COMPANION_INSTALL_KEY = 'companion.install.v1';
 const INSTALL_RECHECK_MS = 2 * 60_000;
+
+const companionDeletionKey = (actorId: string) => `companion.deleted.v1:${actorId}`;
+
+export async function hasCompanionDeletionMarker(api: CompanionApi, actorId: string): Promise<boolean> {
+  // Read as the account owner. The server no longer accepts a disabled actor as the caller.
+  return (await readPreference(api, undefined, companionDeletionKey(actorId)))?.value === actorId;
+}
 
 type TakeOverFailureStage = 'actor-lookup' | 'profile-check' | 'home-cas' | 'local-demotion' | 'install-claim' | 'local-restore';
 
@@ -269,7 +276,7 @@ export function startCompanionCloud(input: {
   store?: { enabled: () => boolean; transfer?: CompanionStoreTransfer };
   log?: CompanionLog;
   uploadIntervalMs?: number;
-  /** Cloud hosts clean managed copies after retirement. Desktop retains its archived local history. */
+  /** A Host can verify permanent deletion and clean its archived copy. */
   onRetiredCopy?: (actor: CompanionRuntimeActor) => void;
   mirrorIntervalMs?: number;
   /** Run a first pass shortly after start (default). Harnesses drive passes explicitly. */
@@ -809,10 +816,18 @@ export function startCompanionCloud(input: {
 
   async function retireActor(actor: CompanionRuntimeActor, mode: 'foreground' | 'background', demoteLocal = false) {
     const api = mode === 'background' ? backgroundIdentityApi : input.api;
+    const key = companionDeletionKey(actor.id);
+    // Write the owner-scoped intent before the home CAS. It is safe to repeat the
+    // same operation after a lost response. An intent alone never authorizes cleanup.
+    await api('/preferences', 'POST', { operationId: key, key, expectedRevision: 0, value: actor.id }).catch(async error => {
+      if (!chatRejection(error, 409, 'REVISION_CONFLICT') || !await hasCompanionDeletionMarker(api, actor.id)) throw error;
+    });
+    fence.assertCurrent();
     // Compare-and-set on the home: if another computer took the companion over meanwhile, this
-    // was only a copy, and deleting it never retires the companion itself.
+    // was only a copy. Clear the home in the same write that disables the actor so a later
+    // merge (which leaves the home intact) cannot complete an abandoned deletion intent.
     try {
-      await api(`/actors/${actor.id}`, 'PATCH', { disabled: true, homeDeviceId: input.selfDeviceId, expectedHomeDeviceId: input.selfDeviceId });
+      await api(`/actors/${actor.id}`, 'PATCH', { disabled: true, homeDeviceId: null, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {
       const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
       if (!conflict) throw error;
@@ -823,6 +838,7 @@ export function startCompanionCloud(input: {
       return false;
     }
     actor.disabled = true;
+    actor.homeDeviceId = null;
     state.update(actor.externalId, actor.id, entry => {
       delete entry.retirePending;
       if (demoteLocal) entry.demoted = true;
@@ -1003,17 +1019,10 @@ export function startCompanionCloud(input: {
         }
         const local = localProfiles.find(profile => profile.id === botId);
         let entry = state.bot(botId);
-        if (actor.disabled === true && input.onRetiredCopy) {
-          // A disabled actor cannot claim an unrelated local profile, including one that reused its id.
-          if (local && local.status !== 'deleting' && entry?.actorId === actor.id && !actorOf(botId)
-            && !autoPending.has(botId) && !materializing.has(botId) && !repairing.has(botId)) {
-            if (!entry.demoted || entry.retirePending) {
-              state.update(botId, actor.id, next => { next.demoted = true; delete next.retirePending; });
-            }
-            input.onRetiredCopy(actor);
-          }
-          continue;
-        }
+        // On Host a disabled actor may only claim its known local copy. Never
+        // rebind that profile to a disabled actor that reused its external ID.
+        if (actor.disabled && input.onRetiredCopy && (entry?.actorId !== actor.id || actorOf(botId)
+          || autoPending.has(botId) || materializing.has(botId) || repairing.has(botId))) continue;
         // A local id may now refer to a different cloud actor. In particular, an old
         // retirement must never disable that replacement (state.update uses the same boundary).
         if (entry && entry.actorId !== actor.id) entry = state.update(botId, actor.id, () => undefined);
@@ -1023,19 +1032,29 @@ export function startCompanionCloud(input: {
         if (actor.disabled) {
           identityConflicts.delete(botId);
           if (entry?.retirePending) state.update(botId, actor.id, next => { delete next.retirePending; });
-          // Deleted on its main computer (perhaps while this one was offline): a copy here is no
-          // longer the companion, so it is hidden and stopped like any other old copy.
+          // A deleted or merged companion is hidden and stopped here, and the
+          // local profile is archived even when there is no proof of deletion.
           if (local && local.status !== 'deleting' && !entry?.demoted) {
             state.update(botId, actor.id, next => { next.demoted = true; });
-            input.log?.info?.('Companion was deleted on its main computer; local copy demoted', { actorId: actor.id });
+            input.log?.info?.('Companion was disabled in the cloud; local copy demoted', { actorId: actor.id });
           }
           // Also handle already-demoted copies from older clients. A live remote home alone
           // is never evidence of deletion. Failed writes are retried on the next reconcile.
           if (local && local.status !== 'deleting' && local.status !== 'archived' && input.host.retireLocalCopy) {
-            try { await input.host.retireLocalCopy(botId, live); }
-            catch (error) { input.log?.warn('Retired companion copy will retry', { code: errorCode(error) }); }
+            const warning = `archive:${actor.id}`;
+            try {
+              await input.host.retireLocalCopy(botId, live);
+              autoRetryAt.delete(warning);
+            } catch (error) {
+              const now = Date.now();
+              if (live() && now >= (autoRetryAt.get(warning) ?? 0)) {
+                autoRetryAt.set(warning, now + AUTO_RETRY_MS);
+                input.log?.warn('Retired companion copy will retry', { code: errorCode(error) });
+              }
+            }
             if (!live()) return;
           }
+          if (actor.homeDeviceId === null && local && local.status !== 'deleting') input.onRetiredCopy?.(actor);
           continue;
         }
         if (entry?.retirePending && actor.homeDeviceId !== self) {

@@ -168,8 +168,8 @@ export function createHostCompanionAssembly(ports: {
         media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
-        async removeRetired(botId, keepTaskHistory, assertRetired) {
-          await local.removeRetired(botId, keepTaskHistory, assertRetired);
+        async removeRetired(botId, assertRetired) {
+          await local.removeRetired(botId, assertRetired);
           if (!current()) return;
           for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
         },
