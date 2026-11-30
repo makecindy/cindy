@@ -188,3 +188,48 @@ it('rereads the guest directory on join, reconnect and return instead of a fixed
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
   expect(lists()).toBe(4);
 });
+
+// Regression for B5: a joined shared-task peer returning DEVICE_LINK_REMOTE_DISABLED
+// cools down across 30s polls without affecting healthy peers, and recovers
+// immediately on explicit membership refresh or host presence re-enable.
+it('cools down REMOTE_DISABLED joined peers across 30s polls and recovers on presence re-enable', async () => {
+  let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+  Object.assign(window.electronAPI.deviceLink, {
+    onPresenceChanged: (listener: typeof presenceListener) => {
+      presenceListener = listener;
+      return () => { presenceListener = undefined; };
+    },
+  });
+  const healthy = { ...task, sharedTaskId: 'healthy-share', sessionId: 'healthy-task', hostDeviceId: 'healthy-host', title: 'Healthy shared task' };
+  const healthyPeer = sharedTaskHostPeer(healthy.sharedTaskId, healthy.hostDeviceId);
+  state.account.mockImplementation(async command => command.action === 'list' ? [task, healthy] : {});
+  let disabled = true;
+  state.invoke.mockImplementation(async (targetPeer: string, _channel: string, [sessionId]: [string]) => {
+    if (targetPeer === peer && disabled) {
+      throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target');
+    }
+    return { id: sessionId, source: 'desktop' };
+  });
+
+  await render();
+  const disabledCalls = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === peer).length;
+  const healthyCalls = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === healthyPeer).length;
+  expect(disabledCalls()).toBe(1);
+  expect(healthyCalls()).toBe(1);
+  expect(state.disconnected).toHaveBeenCalledWith(peer);
+  expect(state.setSessions).toHaveBeenCalledWith(healthyPeer, healthy.title, [{ id: healthy.sessionId, source: 'desktop' }]);
+
+  // 30s timed polls skip the cooled-down peer while continuing to poll the healthy peer.
+  await act(async () => vi.advanceTimersByTimeAsync(90_000));
+  expect(disabledCalls()).toBe(1);
+  expect(healthyCalls()).toBeGreaterThan(1);
+
+  // Presence reporting remoteControlEnabled=true on the host device clears cooldown and recovers immediately.
+  disabled = false;
+  await act(async () => {
+    presenceListener?.({ deviceId: task.hostDeviceId, online: true, remoteControlEnabled: true });
+    await Promise.resolve();
+  });
+  expect(disabledCalls()).toBe(2);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});

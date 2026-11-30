@@ -1,4 +1,9 @@
-import { sharedTaskHostPeer, type SharedTaskListItem } from '@cindy/device-link';
+import {
+  isRemoteDisabledError,
+  sharedTaskHostPeer,
+  type RemoteDisabledPeerCooldown,
+  type SharedTaskListItem,
+} from '@cindy/device-link';
 import { filterCindyMakeSharedTasks } from '@cindy/maker-shared/cindy-make-feature';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -27,6 +32,7 @@ export function filterVisibleSharedTasks(
   link: Pick<ReturnType<typeof useDeviceLink>, 'openLink' | 'invoke' | 'closeLink'>,
   isCurrent: () => boolean,
   leave: (sharedTaskId: string) => Promise<unknown>,
+  options?: { cooldown?: RemoteDisabledPeerCooldown; bypassRemoteDisabledCooldown?: boolean },
 ) {
   const deviceId = (task: SharedTaskListItem) => task.ownerAccountId === ownerAccountId
     ? task.hostDeviceId : sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId);
@@ -39,11 +45,23 @@ export function filterVisibleSharedTasks(
       session.id === task.sessionId && session.deviceLinkDeviceId === deviceId(task)),
     readSession: async task => {
       const peer = deviceId(task);
-      if (task.ownerAccountId !== ownerAccountId) {
-        await link.openLink(peer);
-        if (!isCurrent()) return null;
+      if (!options?.bypassRemoteDisabledCooldown && options?.cooldown?.shouldSkip(peer)) {
+        return null;
       }
-      return link.invoke<RemoteSession | null>(peer, 'local-db:sessions:get', [task.sessionId]);
+      try {
+        if (task.ownerAccountId !== ownerAccountId) {
+          await link.openLink(peer);
+          if (!isCurrent()) return null;
+        }
+        const session = await link.invoke<RemoteSession | null>(peer, 'local-db:sessions:get', [task.sessionId]);
+        if (isCurrent()) options?.cooldown?.recordReachable(peer);
+        return session;
+      } catch (error) {
+        if (isCurrent() && isRemoteDisabledError(error)) {
+          options?.cooldown?.recordDisabled(peer);
+        }
+        throw error;
+      }
     },
   });
 }

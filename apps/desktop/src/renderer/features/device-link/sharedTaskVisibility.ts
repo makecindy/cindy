@@ -1,4 +1,9 @@
-import { sharedTaskHostPeer, type SharedTaskListItem } from '@cindy/device-link';
+import {
+  isRemoteDisabledError,
+  RemoteDisabledPeerCooldown,
+  sharedTaskHostPeer,
+  type SharedTaskListItem,
+} from '@cindy/device-link';
 import { filterCindyMakeSharedTasks } from '@cindy/maker-shared/cindy-make-feature';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
@@ -9,6 +14,43 @@ import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import { remoteProjectsStore } from './remoteProjectsStore';
 
 const log = createLogger('SharedTaskVisibility');
+
+const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
+let cooldownOwnerScopeKey: string | null = null;
+
+function ensureCooldownOwnerScope(): RemoteDisabledPeerCooldown {
+  const owner = getDataOwnerGeneration();
+  const key = `${owner.dataOwnerId ?? ''}\u0000${owner.generation}`;
+  if (cooldownOwnerScopeKey !== key) {
+    cooldownOwnerScopeKey = key;
+    remoteDisabledCooldown.clear();
+  }
+  return remoteDisabledCooldown;
+}
+
+export function isSharedTaskPeerRemoteDisabledCoolingDown(peer: string): boolean {
+  return ensureCooldownOwnerScope().shouldSkip(peer);
+}
+
+export function recordSharedTaskPeerRemoteDisabled(peer: string): void {
+  ensureCooldownOwnerScope().recordDisabled(peer);
+}
+
+export function noteSharedTaskPeerPresenceDisabled(peer: string): void {
+  ensureCooldownOwnerScope().notePresenceDisabled(peer);
+}
+
+export function clearSharedTaskPeerRemoteDisabled(peer: string): boolean {
+  return ensureCooldownOwnerScope().recordReachable(peer);
+}
+
+export function clearSharedTaskHostRemoteDisabled(hostDeviceId: string): boolean {
+  return ensureCooldownOwnerScope().clearHostDevice(hostDeviceId);
+}
+
+export function clearAllSharedTaskRemoteDisabled(): void {
+  ensureCooldownOwnerScope().clear();
+}
 
 export async function leaveHiddenSharedTask(task: SharedTaskListItem, isCurrent: () => boolean) {
   if (!isCurrent()) return;
@@ -23,6 +65,7 @@ export async function leaveHiddenSharedTask(task: SharedTaskListItem, isCurrent:
 export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { local?: boolean }>(
   tasks: readonly Task[],
   isCurrent: () => boolean,
+  options?: { bypassRemoteDisabledCooldown?: boolean },
 ) {
   const owner = getDataOwnerGeneration();
   const deviceId = (task: Task) => task.ownerAccountId === owner.dataOwnerId
@@ -38,11 +81,23 @@ export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { loc
     readSession: async task => {
       if (task.local) return sessionService.get(task.sessionId);
       const peer = deviceId(task);
-      if (task.ownerAccountId !== owner.dataOwnerId) {
-        await window.electronAPI.deviceLink.openLink(peer);
-        if (!isCurrent()) return null;
+      if (!options?.bypassRemoteDisabledCooldown && isSharedTaskPeerRemoteDisabledCoolingDown(peer)) {
+        return null;
       }
-      return window.electronAPI.deviceLink.invoke(peer, 'local-db:sessions:get', [task.sessionId]) as Promise<Session>;
+      try {
+        if (task.ownerAccountId !== owner.dataOwnerId) {
+          await window.electronAPI.deviceLink.openLink(peer);
+          if (!isCurrent()) return null;
+        }
+        const session = await window.electronAPI.deviceLink.invoke(peer, 'local-db:sessions:get', [task.sessionId]) as Session;
+        if (isCurrent()) clearSharedTaskPeerRemoteDisabled(peer);
+        return session;
+      } catch (error) {
+        if (isCurrent() && isRemoteDisabledError(error)) {
+          recordSharedTaskPeerRemoteDisabled(peer);
+        }
+        throw error;
+      }
     },
   });
 }

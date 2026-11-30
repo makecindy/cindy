@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { isSharedTaskPeer, type SharedTaskOwnedItem } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer, type SharedTaskOwnedItem } from '@cindy/device-link';
 import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
 import { SessionItem, type SessionClickHandler } from '@/features/cc-agent/sidebar/SessionItem';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
@@ -22,7 +22,12 @@ import { cn } from '@/lib/utils';
 import { useRemoteProjectSessions, remoteProjectsStore } from './remoteProjectsStore';
 import { JoinSharedTaskDialog } from './JoinSharedTaskDialog';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
-import { filterVisibleSharedTasks } from './sharedTaskVisibility';
+import {
+  clearAllSharedTaskRemoteDisabled,
+  clearSharedTaskHostRemoteDisabled,
+  filterVisibleSharedTasks,
+  noteSharedTaskPeerPresenceDisabled,
+} from './sharedTaskVisibility';
 
 /** Uses the existing session mirror; choosing a task must not reconnect or fetch it again. */
 const EMPTY_IDS: ReadonlySet<string> = new Set();
@@ -76,27 +81,67 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
     setOwned([]); setOpening(null); setJoinOpen(false); pending.current = false;
     if (!isAuthenticated) return;
     let loading = false;
-    const refresh = async () => {
-      if (loading) return;
+    let pendingRefresh = false;
+    let pendingBypass = false;
+    const refresh = async (bypassRemoteDisabledCooldown = false) => {
+      if (loading) {
+        pendingRefresh = true;
+        pendingBypass ||= bypassRemoteDisabledCooldown;
+        return;
+      }
       loading = true;
+      const current = () => captured === epoch.current && isDataOwnerGenerationCurrent(owner);
       try {
         const items = await window.electronAPI.sharedTask.account({ action: 'owned' }) as SharedTaskOwnedItem[];
-        const current = () => captured === epoch.current && isDataOwnerGenerationCurrent(owner);
-        const visible = await filterVisibleSharedTasks(items, current);
+        const visible = await filterVisibleSharedTasks(items, current, { bypassRemoteDisabledCooldown });
         if (current()) setOwned(visible);
       } catch { /* Retain the last confirmed list during transient network failures. */ }
-      finally { loading = false; }
+      finally {
+        loading = false;
+        if (pendingRefresh && current()) {
+          const nextBypass = pendingBypass;
+          pendingRefresh = false;
+          pendingBypass = false;
+          void refresh(nextBypass);
+        }
+      }
     };
-    void refresh();
-    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void refresh(); }, 30_000);
-    window.addEventListener('cindy:shared-task-owned-changed', refresh);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    const refreshPeriodic = () => { if (document.visibilityState !== 'hidden') void refresh(false); };
+    const refreshOwnedChanged = () => {
+      clearAllSharedTaskRemoteDisabled();
+      void refresh(true);
+    };
+    const refreshOnFocus = () => { void refresh(false); };
+    void refresh(false);
+    const timer = setInterval(refreshPeriodic, 30_000);
+    window.addEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
+    window.addEventListener('focus', refreshOnFocus);
+    document.addEventListener('visibilitychange', refreshPeriodic);
+    const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
+      if (isScopedPeer(snap.deviceId) || snap.online !== true) return;
+      if (snap.remoteControlEnabled === false) {
+        noteSharedTaskPeerPresenceDisabled(snap.deviceId);
+      } else if (clearSharedTaskHostRemoteDisabled(snap.deviceId)) {
+        void refresh(false);
+      }
+    });
+    const offStatus = window.electronAPI.deviceLink.onStatusChanged?.((state) => {
+      if (state.status === 'online') {
+        clearAllSharedTaskRemoteDisabled();
+        void refresh(false);
+      }
+    });
+    const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
+      if (clearSharedTaskHostRemoteDisabled(deviceId)) void refresh(false);
+    });
     return () => {
       epoch.current++; clearInterval(timer);
-      window.removeEventListener('cindy:shared-task-owned-changed', refresh);
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
+      window.removeEventListener('focus', refreshOnFocus);
+      document.removeEventListener('visibilitychange', refreshPeriodic);
+      offPresence?.();
+      offStatus?.();
+      offPeerReopened?.();
     };
   }, [isAuthenticated, dataOwnerId, generation]);
   const rows = useMemo(() => {

@@ -285,3 +285,66 @@ it('opens joined and owned shared tasks in a new window on primary-mod click', a
   expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, 'host-task', undefined, undefined);
   expect(select).not.toHaveBeenCalled();
 });
+// Regression for B5: a peer returning DEVICE_LINK_REMOTE_DISABLED must not be
+// polled every 30s / on focus while healthy peers keep syncing, and must recover
+// immediately on presence re-enable or explicit ownership change.
+it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then recovers immediately on presence re-enable', async () => {
+  vi.useFakeTimers();
+  try {
+    let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+    Object.assign(window, {
+      electronAPI: {
+        sharedTask: { account: state.account },
+        deviceLink: {
+          openLink: state.openLink,
+          invoke: state.invoke,
+          onPresenceChanged: (listener: typeof presenceListener) => {
+            presenceListener = listener;
+            return () => { presenceListener = undefined; };
+          },
+        },
+      },
+    });
+    const disabledItem = { sharedTaskId: 'disabled-share', sessionId: 'disabled-task', ownerAccountId: 'guest', hostDeviceId: 'disabled-host', local: false, title: 'Disabled host share' };
+    const healthyItem = { sharedTaskId: 'healthy-share', sessionId: 'healthy-task', ownerAccountId: 'guest', hostDeviceId: 'healthy-host', local: false, title: 'Healthy host share' };
+    state.sessions = [];
+    state.account.mockResolvedValue([disabledItem, healthyItem]);
+    let remoteDisabled = true;
+    state.invoke.mockImplementation(async (peer: string, _channel: string, [sessionId]: [string]) => {
+      if (peer === disabledItem.hostDeviceId && remoteDisabled) {
+        throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target');
+      }
+      return { id: sessionId, source: 'desktop' };
+    });
+
+    render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    const disabledCalls = () => state.invoke.mock.calls.filter(([peer]) => peer === disabledItem.hostDeviceId).length;
+    const healthyCalls = () => state.invoke.mock.calls.filter(([peer]) => peer === healthyItem.hostDeviceId).length;
+
+    expect(disabledCalls()).toBe(1);
+    expect(healthyCalls()).toBe(1);
+    expect(screen.queryByText(disabledItem.title)).toBeNull();
+    expect(screen.getByText(healthyItem.title)).toBeTruthy();
+
+    // Multiple 30s polls and window focus events must not re-invoke the REMOTE_DISABLED peer.
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    await act(async () => { fireEvent(window, new Event('focus')); await Promise.resolve(); await Promise.resolve(); });
+    expect(disabledCalls()).toBe(1);
+    expect(healthyCalls()).toBeGreaterThan(1);
+    expect(screen.queryByText(disabledItem.title)).toBeNull();
+
+    // Re-enabling remote control via presence immediately clears cooldown and recovers the share.
+    remoteDisabled = false;
+    await act(async () => {
+      presenceListener?.({ deviceId: disabledItem.hostDeviceId, online: true, remoteControlEnabled: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(disabledCalls()).toBe(2);
+    expect(screen.getByText(disabledItem.title)).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});

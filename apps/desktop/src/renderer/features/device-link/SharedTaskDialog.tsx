@@ -82,7 +82,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const confirmationOrigin = useRef<Origin>(null);
   const detailOrigin = useRef<Origin>(null);
 
-  const loadList = useCallback(async (kind: 'owned' | 'joined') => {
+  const loadList = useCallback(async (kind: 'owned' | 'joined', bypassRemoteDisabledCooldown = false) => {
     const slot = lists.current[kind];
     if (slot.loading) return;
     slot.loading = true;
@@ -94,7 +94,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       const items = await window.electronAPI.sharedTask.account({ action: kind === 'owned' ? 'owned' : 'list' });
       if (!Array.isArray(items)) throw new Error('Invalid shared task list');
       if (!current()) return;
-      const visible = await filterVisibleSharedTasks(items as SharedTaskOwnedItem[], current);
+      const visible = await filterVisibleSharedTasks(items as SharedTaskOwnedItem[], current, {
+        bypassRemoteDisabledCooldown,
+      });
       if (!current()) return;
       if (kind === 'owned') setOwned(visible);
       else setJoined(visible);
@@ -141,7 +143,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     setInvitation(isDataOwnerGenerationCurrent(invitationOwner.current) ? initialInvitation ?? '' : '');
     setErrors({}); setSuccess(null); setConfirm(null);
     pending.current = false; setBusy(false);
-    if (open && isAuthenticated) { void loadList('owned'); void loadList('joined'); }
+    if (open && isAuthenticated) { void loadList('owned', true); void loadList('joined', true); }
     return () => { epoch.current++; targetEpoch.current++; invalidateLists(); };
   }, [open, dataOwnerId, ownerGeneration, isAuthenticated, initialTarget, initialInvitation, loadList, embedded]);
   useEffect(() => {
@@ -177,7 +179,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     if (embedded && next === 'join') { setManualOpen(true); setInvitation(''); setErrors({}); return; }
     setManualOpen(false);
     setTarget(null); setSuccess(null); setTab(next);
-    if (next !== 'join') void loadList(next);
+    if (next !== 'join') void loadList(next, true);
   };
   const ask = (next: Confirmation) => {
     confirmationOrigin.current = { element: document.activeElement as HTMLElement, scroll: panel.current?.scrollTop ?? 0 };
@@ -196,7 +198,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const back = () => {
     if (pending.current) return;
     setTarget(null); setTab(target?.guestId ? 'joined' : 'owned');
-    void loadList(target?.guestId ? 'joined' : 'owned');
+    void loadList(target?.guestId ? 'joined' : 'owned', true);
     restore(detailOrigin.current);
   };
   const manage = (item: SharedTaskOwnedItem) => {
@@ -258,7 +260,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
         if (!current()) return;
         const joinedDetail = await window.electronAPI.sharedTask.account({ action: 'get', sharedTaskId: result.sharedTaskId }) as SharedTaskDetail;
         if (!current()) return;
-        const visible = await filterVisibleSharedTasks([joinedDetail], current);
+        const visible = await filterVisibleSharedTasks([joinedDetail], current, {
+          bypassRemoteDisabledCooldown: true,
+        });
         if (!current()) return;
         if (!visible.length) { toast.error(t('sharedTask.invitationUnavailable')); return; }
         setInvitation(''); setSuccess({ sharedTaskId: result.sharedTaskId, title: joinedDetail.title });
