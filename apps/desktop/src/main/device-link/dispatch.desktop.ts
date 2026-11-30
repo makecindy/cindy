@@ -42,6 +42,7 @@ import {
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
 import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
 import { createInboundDispatch } from "./dispatch.js";
 export type * from "./dispatch.js";
 
@@ -58,6 +59,7 @@ export const {
   setRemoteReviewInputGuard,
   setProviderShareAccess,
   notifyProviderShareCatalogChanged,
+  invalidateSharedProviderCatalogCache,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
   setProviderGroupRemoteHandler,
@@ -177,4 +179,5 @@ export const {
   remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
   // Created by the device-link service once it starts; read per request.
   sshAccessTarget: () => currentSshAccessTarget(),
+  remoteVoiceCall: () => getRemoteVoiceCallBridge(),
 });

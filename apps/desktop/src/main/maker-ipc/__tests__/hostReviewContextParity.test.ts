@@ -134,6 +134,7 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
 
   let catalogReads = 0;
   const modelResult = { ok: true as const, agentDeviceId: null, modelCatalogInvalidations: true as const,
+    backgroundCatalogInvalidations: true as const,
     codex: [{ id: workerArgs.model, label: 'Fixture model',
     providers: [{ id: workerArgs.provider_id, name: 'Fixture source' }] }] };
   const deps = {
@@ -181,6 +182,7 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
         const modelBody = JSON.stringify(models.content);
         expect(modelBody).toContain(workerArgs.provider_id);
         expect(modelBody).not.toContain('modelCatalogInvalidations');
+        expect(modelBody).not.toContain('backgroundCatalogInvalidations');
       } finally {
         await mcp.close();
         await server.close();
@@ -289,14 +291,29 @@ it('keeps the directory visible when it cannot prove current membership', async 
   expect((await f.prepareRequest(workerReview)).verifiedOrcaWorkerRoute).toBeUndefined();
 });
 
-it('keeps model discovery available without proof from a peer that does not report catalog changes', async () => {
+it('keeps model discovery available when an older peer only reports some catalog changes', async () => {
   const f = catalogFixture('host');
   await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
   const lookup = f.approval.catalogLookups({
     ...f.deps,
-    listAvailableModels: async () => ({ ...f.modelResult, modelCatalogInvalidations: undefined }),
+    listAvailableModels: async () => ({ ...f.modelResult, backgroundCatalogInvalidations: undefined }),
   });
   expect(await lookup.listAvailableModels(modelQuery)).toMatchObject({ ok: true, codex: f.modelResult.codex });
+  expect((await f.prepareRequest(workerReview)).verifiedOrcaWorkerRoute).toBeUndefined();
+});
+
+it('discards an in-flight models reply after the target catalog changed', async () => {
+  const f = catalogFixture('host');
+  await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
+  const models = Promise.withResolvers<typeof f.modelResult>();
+  const lookup = f.approval.catalogLookups({ ...f.deps, listAvailableModels: () => models.promise });
+  const inFlight = lookup.listAvailableModels(modelQuery);
+  f.frame('push', { channel: 'provider-group:changed' });
+  // Refresh the directory independently so the stale models reply alone must
+  // prevent proof. The old catalog still returns its choices to the caller.
+  await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
+  models.resolve(f.modelResult);
+  await expect(inFlight).resolves.toMatchObject({ ok: true, codex: f.modelResult.codex });
   expect((await f.prepareRequest(workerReview)).verifiedOrcaWorkerRoute).toBeUndefined();
 });
 

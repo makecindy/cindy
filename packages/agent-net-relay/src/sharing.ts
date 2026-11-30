@@ -328,8 +328,11 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
         rootPublicKey: grant.rootPublicKey, certificate: grant.certificate, ...(grant.delegation ? { delegation: grant.delegation } : {}) };
     } else if (path === '/shared-tasks' && method === 'GET') result = { sharedTasks: (await ordinary.tasks.list(actor)).filter(row => inNetwork('shared-task', row.sharedTaskId)) };
     else if (path === '/shared-tasks' && method === 'POST') {
-      body(['sessionId', 'title']); const { tasks } = await certified();
-      const row = await tasks.create(actor, text(input.sessionId), text(input.title));
+      body(['sessionId', 'title', 'sessionSource']); const { tasks } = await certified();
+      const sessionSource = input.sessionSource === undefined || input.sessionSource === null
+        ? input.sessionSource
+        : text(input.sessionSource);
+      const row = await tasks.create(actor, text(input.sessionId), text(input.title), sessionSource);
       result = { sharedTaskId: row.sharedTaskId, revision: row.revision };
     } else if (path === '/shared-tasks/join' && method === 'POST') {
       body(['invitation', 'displayName']);

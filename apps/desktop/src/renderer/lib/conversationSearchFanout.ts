@@ -1,3 +1,4 @@
+import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 /**
  * conversationSearchFanout —— 侧栏任务搜索的本机 / device-link fan-out。
  *
@@ -331,23 +332,27 @@ export function searchCachedSessionsByTitle(
     // The mirror includes companion chat metadata; ordinary search must not expose it.
     if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || isOrcaWorkerSession(session)) return;
     if (allowed && !allowed.has(session.id)) return;
+    if (!matchesPluginSessionSource(session, filters.pluginSource)) return;
     if (!matchesWorkingDirSet(sessionTaskProjectDirectory(session), workingDirs)) return;
     if (!matchesStatus(session.status, filters.status ?? 'all')) return;
     if (
       filters.agentKind &&
       filters.agentKind !== 'all' &&
-      session.agentKind !== filters.agentKind
+      (session.source === 'plugin-page' || session.agentKind !== filters.agentKind)
     ) {
       return;
     }
     if (activityCutoff !== null && sessionActivityMs(session) < activityCutoff) return;
-    const title = conversationSearchTitle(session.title, request.unnamedLabel);
+    const title = session.source === 'plugin-page' ? session.title : conversationSearchTitle(session.title, request.unnamedLabel);
     const match = parsed.explicit ? matchExplicitConversationSearchText(title, parsed) : fuzzyMatch(title, query);
-    if (!match) return;
+    const source = session.pluginSession?.name;
+    const sourceMatch = !match && source && (parsed.explicit
+      ? matchExplicitConversationSearchText(source, parsed) : fuzzyMatch(source, query));
+    if (!match && !sourceMatch) return;
     titleMatches.push({
       session: sessionToSearchSummary(session),
-      score: match.score,
-      indices: match.indices,
+      score: match?.score ?? (sourceMatch ? sourceMatch.score : 0),
+      indices: match?.indices ?? [],
       index,
     });
   });
@@ -427,6 +432,7 @@ export function filterResultsByRequestFilters(
     ...response,
     results: response.results.filter((item) => {
       if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
+      if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
       if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;
       if (isOrcaWorkerSession(item.session)) return false;
       if (!matchesStatus(item.session.status, status)) return false;
@@ -494,6 +500,7 @@ export const LEGACY_REMOTE_SESSION_LIST_LIMIT = LEGACY_REMOTE_LIST_LIMIT;
 export function sessionToSearchSummary(session: Session): ConversationSearchSessionSummary {
   return {
     id: session.id,
+    ...(session.pluginSession ? { pluginSession: session.pluginSession } : {}),
     title: session.title,
     tags: session.tags,
     workingDir: session.workingDir,

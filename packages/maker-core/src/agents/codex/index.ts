@@ -990,7 +990,11 @@ function isExactUnloadedThreadReadError(error: unknown, threadId: string): boole
 /** A native refusal proves no writer was loaded, and the selected route is active. */
 function isSavedModelProviderMismatch(error: unknown, selectedProvider: string | undefined): boolean {
   if (!selectedProvider || typeof error !== 'object' || error === null) return false;
-  const { code, data } = error as { code?: unknown; data?: Record<string, unknown> };
+  const { code, data, message } = error as { code?: unknown; data?: Record<string, unknown>; message?: unknown };
+  if (data === undefined && typeof message === 'string') {
+    const match = /^codex app-server thread\/resume error -32600: failed to load configuration: Cannot change this thread's model provider from `([\w.-]+)` to `([\w.-]+)` on resume\.$/.exec(message);
+    return code === -32600 && match?.[2] === selectedProvider && match[1] !== selectedProvider;
+  }
   return code === -32600 && data?.type === 'modelProviderMismatch'
     && data.currentModelProvider === selectedProvider
     && typeof data.modelProvider === 'string' && data.modelProvider.length > 0
@@ -4655,6 +4659,16 @@ assertRouteCurrent();
       if ((item as { type?: unknown } | undefined)?.type !== 'contextCompaction') normalModelWorkTurnIds.add(turnId);
     };
     const SUMMARY_RECOVERY = 'remote-compaction-summary';
+    const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY = 'unsupported_persisted_item_context';
+    const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
+      /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
+    const isUnsupportedPersistedItemContextError = (
+      error: { message?: string; additionalDetails?: unknown } | null | undefined,
+    ): boolean => {
+      const message = typeof error?.message === 'string' ? error.message : '';
+      const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails : '';
+      return UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE.test(details ? `${message}\n${details}` : message);
+    };
     /**
      * 服务过载退避重投状态。`retry` 由 send() 每轮登记，闭包持有该 turn 的
      * turnParams 与响应处理逻辑，因此重投投递的是同一条用户消息、同一套策略，
@@ -11585,9 +11599,10 @@ assertRouteCurrent();
     };
 
     /**
-     * Continue one logical send after its authoritative failed terminal. HTTP body
-     * recovery may replay only zero-output turns. Summary recovery preserves the
-     * native history and uses empty input after model/tool output, avoiding replay.
+     * Continue one logical send after its authoritative failed terminal. Ordinary HTTP
+     * body recovery may replay only zero-output turns. Summary recovery and Rustponses
+     * `unsupported_persisted_item_context` (`previous_response_id`) recovery preserve
+     * the native history and use empty input after model/tool output, avoiding replay.
      */
     const retryTurnAfterAutomaticRecovery = (deadTurnId: string, reason: string): boolean => {
       const state = overloadRetry;
@@ -11595,9 +11610,24 @@ assertRouteCurrent();
       const origin = turnOriginByTurnId.get(deadTurnId);
       if (origin?.sendGen !== state.sendGen) return false;
       const summaryRecovery = reason === SUMMARY_RECOVERY;
-      const continueHistory = summaryRecovery && normalModelWorkTurnIds.has(deadTurnId);
-      if (!summaryRecovery && producedOutputTurnIds.has(deadTurnId)) {
+      const persistedContextRecovery = reason === UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY;
+      const hasProducedOutput = producedOutputTurnIds.has(deadTurnId);
+      const continueHistory = (summaryRecovery && normalModelWorkTurnIds.has(deadTurnId))
+        || (persistedContextRecovery && (hasProducedOutput || state.inputAcceptedInNativeHistory));
+      if (!summaryRecovery && !persistedContextRecovery && hasProducedOutput) {
         log.info('codex WS body recovery error after partial output — not auto-retrying', {
+          threadId,
+          deadTurnId,
+          reason,
+        });
+        return false;
+      }
+      if (
+        persistedContextRecovery
+        && hasProducedOutput
+        && (activeYieldContinuationClaim() !== null || cellsForCompletedTurn(deadTurnId).length > 0)
+      ) {
+        log.info('codex persisted-context continuation skipped while yield continuation is pending', {
           threadId,
           deadTurnId,
           reason,
@@ -11827,6 +11857,11 @@ assertRouteCurrent();
       if (isCodexAccessRejectedError(error, downshiftRejection)) return false;
       const state = overloadRetry;
       const summaryRecovery = canRecoverRemoteCompaction(deadTurnId, error);
+      const hasProducedOutput = producedOutputTurnIds.has(deadTurnId);
+      const persistedContextRecovery = !summaryRecovery
+        && isUnsupportedPersistedItemContextError(error)
+        && (!hasProducedOutput
+          || (activeYieldContinuationClaim() === null && cellsForCompletedTurn(deadTurnId).length === 0));
       if (
         !deadTurnId
         || !state
@@ -11835,7 +11870,7 @@ assertRouteCurrent();
         || state.isCancelled()
         || state.timer !== null
         || state.deferredCapacityFailure !== null
-        || (!summaryRecovery && producedOutputTurnIds.has(deadTurnId))
+        || (!summaryRecovery && !persistedContextRecovery && hasProducedOutput)
       ) {
         return false;
       }
@@ -11862,6 +11897,9 @@ assertRouteCurrent();
 
       const reason = summaryRecovery ? SUMMARY_RECOVERY : armHttpRecoveryForError(error);
       if (!reason) return false;
+      if (hasProducedOutput && !summaryRecovery && reason !== UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY) {
+        return false;
+      }
       state.pendingAutomaticRecovery = {
         deadTurnId,
         reason,
@@ -16413,6 +16451,9 @@ assertRouteCurrent();
             releaseForkLease = leased.release;
             forkHost = host;
             stage = 'host-start';
+            const customProvider = guestCodexHome || forkAccountId || nativeSubscriptionAccount || opts.remoteHostId
+              ? null : host.getCustomProviderModelProviderId?.(opts.providerId, opts.model);
+            if (customProvider) await host.selectModelProvider(customProvider);
             const initResp = await host.ensureStarted();
             // Child rollout discovery scans this.codexHome. The fork host may be
             // the first host started by this process, so hydrate it here.
@@ -16468,6 +16509,7 @@ assertRouteCurrent();
             }
             const params: ThreadForkParams = {
               threadId: opts.sourceSdkSessionId,
+              ...(customProvider ? { modelProvider: customProvider } : {}),
               ...(preparedSourcePath ? { path: preparedSourcePath } : {}),
               ...(!usedNativeForkAnchor ? { persistExtendedHistory: true } : {}),
               ...(usedNativeForkAnchor ? { lastTurnId } : {}),

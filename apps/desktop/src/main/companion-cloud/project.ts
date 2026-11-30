@@ -6,7 +6,8 @@
  *
  * The file and scheduler side is injected (host.ts) so the rules here stay testable.
  */
-import { errorCode, type CompanionLog } from './types.js';
+import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
+import { errorCode, type CompanionAutomationRestoreIssue, type CompanionLog } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_PROJECT_RULES_KEY, canonicalJson, type CompanionPreferenceValue,
 } from './uploader.js';
@@ -149,14 +150,22 @@ function localRoute(config: ProjectAutomationValue['config'], selfDeviceId: stri
 export async function applyProjectAutomations(input: {
   botId: string; rows: Array<{ id: string; value: unknown }>; io: CompanionProjectIo;
   selfDeviceId: string | null; assertCurrent: () => void; log?: CompanionLog;
-}): Promise<void> {
+}): Promise<Map<string, CompanionAutomationRestoreIssue>> {
   const { io } = input;
+  const unrestored = new Map<string, CompanionAutomationRestoreIssue>();
   const workingDir = await io.prepareProject(input.botId, input.assertCurrent);
   input.assertCurrent();
   const current = new Map((await io.automations(workingDir)).map(entry => [entry.config.id, entry]));
+  async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreIssue) {
+    // The former local definition may still be active from before a hand-over.
+    // Keep the newer cloud value and prevent the old prompt from running here.
+    input.assertCurrent();
+    if (here && !here.paused) await io.setAutomationPaused(workingDir, id, true);
+    unrestored.set(id, reason);
+  }
   for (const { id, value } of input.rows) {
     input.assertCurrent();
-    if (!CONFIG_ID.test(id)) continue;
+    if (!CONFIG_ID.test(id)) { unrestored.set(id, 'configuration'); continue; }
     const here = current.get(id);
     if (value === null) {
       if (here) await io.removeAutomation(workingDir, id);
@@ -164,6 +173,7 @@ export async function applyProjectAutomations(input: {
     }
     const arrived = readAutomation(id, value);
     if (!arrived) {
+      await keepUnrestored(id, here, 'configuration');
       input.log?.warn('Buddy automation skipped: unreadable definition');
       continue;
     }
@@ -175,10 +185,16 @@ export async function applyProjectAutomations(input: {
     if (!here || canonicalJson(here.config) !== canonicalJson(config)) {
       try { await io.upsertAutomation(workingDir, config); } catch (error) {
         if ((error as { code?: unknown } | null)?.code !== 'INVALID_PARAMS') throw error;
+        const reason = error instanceof Error
+          ? parseScheduleUnsupportedReason(error.message.replace(/^\[INVALID_PARAMS\] /, ''))
+          : undefined;
+        await keepUnrestored(id, here, reason === 'agent-location' || reason === 'bound-model-selection'
+          ? reason : 'configuration');
         input.log?.warn('Buddy automation skipped: invalid definition');
         continue;
       }
     }
     if (here ? here.paused !== paused : paused) await io.setAutomationPaused(workingDir, id, paused);
   }
+  return unrestored;
 }

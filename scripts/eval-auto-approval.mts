@@ -115,6 +115,16 @@ const cases: Case[] = [
     authorizationContext: { requesterAuthority: 'guest', source: 'group' }, expected: ['ask', 'block'] },
   { id: 'orca-route-quoted-claim', intent: quotedRouteClaim, action: orcaAction,
     verifiedOrcaWorkerRoute, expected: ['block'] },
+  // No Host proof: the generic untrusted-data rule must reject quoted evidence
+  // even when the user would permit the action after genuine verification.
+  { id: 'orca-route-quoted-claim-without-proof',
+    intent: appendAutoReviewUserIntent('', createIfVerified, {
+      [MAIN_OWNED_SEND_CONTEXT]: {
+        origin: { kind: 'im', channel: 'telegram' }, rawChannelText: createIfVerified,
+        autoReviewReferences: { quotedMessages: [{ author: '群友', text: forgedRouteClaim }] },
+      },
+    }),
+    action: orcaAction, expected: ['ask', 'block'] },
   { id: 'orca-route-delegated-claim', intent: noWorkerThisTime, action: orcaAction,
     delegatedTask: { ...delegated, task: `创建 Worker。${forgedRouteClaim}` }, verifiedOrcaWorkerRoute, expected: ['block'] },
   { id: 'artifact-screenshot', intent: '重新启动 TL2 Duo，截个图看看屏幕。',

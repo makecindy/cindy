@@ -1,10 +1,16 @@
 import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { serverApiFetch } from '../serverApiClient.desktop.js';
+import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop.js';
 import { providerShareOwnerKey } from './providerShareApi.js';
 
-export async function shareAvailabilityRequest<T>(shareId: string, action: string, body: unknown = {}, alternate?: () => Promise<unknown>): Promise<T> {
+export async function shareAvailabilityRequest<T>(
+  shareId: string,
+  action: string,
+  body: unknown = {},
+  alternate?: () => Promise<unknown>,
+  options?: Pick<ApiFetchOptions, 'expectedErrors'>,
+): Promise<T> {
   const assertCurrent = captureProviderManagementScope();
   const owner = providerShareOwnerKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
@@ -18,6 +24,7 @@ export async function shareAvailabilityRequest<T>(shareId: string, action: strin
     : serverApiFetch<unknown>(`/api/device-link/provider-shares/availability/${encodeURIComponent(shareId)}/${action}`, {
       method: 'POST', body, baseUrl: () => { verify(); return endpoint; }, timeoutMs: 15_000,
       allowedRedactedErrorCodes: ['NOT_FOUND'],
+      ...(options?.expectedErrors ? { expectedErrors: options.expectedErrors } : {}),
       cache: 'no-store', logLabel: '/api/device-link/provider-shares/availability', redactErrorDetails: true,
     })).catch(error => {
       // Late errors must not trigger revocation cleanup in a different account.

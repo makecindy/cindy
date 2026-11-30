@@ -1,3 +1,4 @@
+import { randomUUID } from 'expo-crypto';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
@@ -19,7 +20,7 @@ import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createMobileChatHistoryStore, mobileChatHistoryStoreEpoch } from './chatHistoryStore';
-import { cacheChatMessages, flushChatMessageCache, forgetChatMessages, peekChatMessages, readChatMessages, subscribeChatInvalidation } from './chatMessageCache';
+import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, forgetChatMessages, forgetChatThreadIndex, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex, subscribeChatInvalidation } from './chatMessageCache';
 import { clearChatServerMediaCache, forgetChatServerMediaRoom } from './chatServerMediaCache';
 import { useJsonSnapshotState } from '@/utils/useStableValue';
 import { createChatServerUpload } from './chatServerUpload';
@@ -519,15 +520,20 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     setState({ identity, value: { kind: 'missing' }, online: false, verified: false, loadingOlder: false });
   }, [valid, api, groupId, identity]);
   const [threadsSyncing, setThreadsSyncing] = useState(false);
-  const index = useRef<{ identity: string; generation: number; revision?: string; result: ThreadBackfill; mentionVersion: string } | null>(null);
+  const index = useRef<{ identity: string; generation: number; cursor: string; revision?: string; result: ThreadBackfill; mentionVersion: string } | null>(null);
   const backfillInFlight = useRef<AbortController | null>(null);
   const retryAtRef = useRef(0);
+  if (enabled && api.enabled && !threadRootId && index.current?.identity !== identity) {
+    const cached = peekChatThreadIndex(groupId);
+    index.current = cached
+      ? { identity, generation: accessGeneration.current, cursor: cached.cursor, revision: cached.revision, result: cached.result, mentionVersion: cached.mentionVersion }
+      : null;
+  }
   useEffect(() => {
     setThreadsSyncing(false);
     return () => {
       backfillInFlight.current?.abort();
       backfillInFlight.current = null;
-      index.current = null;
       retryAtRef.current = 0;
     };
   }, [identity]);
@@ -561,6 +567,17 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const generation = accessGeneration.current;
     const before = page.current;
     // Disk hydration never waits for endpoint discovery, authentication or HTTP.
+    if (!threadRootId && !peekChatThreadIndex(groupId)) {
+      void readChatThreadIndex(groupId).then(cachedIndex => {
+        if (cancelled || !cachedIndex || !valid() || generation !== accessGeneration.current) return;
+        if (index.current?.identity === identity) return;
+        index.current = { identity, generation, cursor: cachedIndex.cursor, revision: cachedIndex.revision, result: cachedIndex.result, mentionVersion: cachedIndex.mentionVersion };
+        const latest = page.current;
+        if (latest?.identity === identity && latest.page.historyRevision === cachedIndex.revision) {
+          setState(old => old.identity === identity ? { ...old, value: { kind: 'ready', group: view(latest.page, latest.self, latest.actors) } } : old);
+        }
+      });
+    }
     void readChatMessages(groupId, threadRootId).then(saved => {
       if (cancelled || !saved || !valid() || generation !== accessGeneration.current
         || page.current !== before) return;
@@ -711,20 +728,36 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     recoveryControl.current = control;
     const invalidateThreadIndex = (change: ChatChangesFrame['changes'][number]) => {
       if (change.type !== 'message.updated' && change.type !== 'message.deleted' && change.type !== 'membership.changed') return;
-      // A targeted edit or an access change can invalidate rows outside the current page.
-      backfillInFlight.current?.abort();
       if (change.type === 'membership.changed') {
+        backfillInFlight.current?.abort();
         index.current = null;
+        forgetChatThreadIndex(groupId);
         return;
       }
+      const data = change.data as { threadRootId?: unknown; message?: { id?: unknown; threadRootId?: unknown } } | null;
+      const id = change.entityId ?? data?.message?.id;
       const saved = index.current?.result;
-      const id = change.entityId ?? (change.data as { message?: { id?: unknown } } | null)?.message?.id;
+      const retained = saved && typeof id === 'string' ? saved.messages.findIndex(message => message.id === id) : -1;
+      const affectsCached = !!saved && typeof id === 'string' && (retained >= 0 || Object.hasOwn(saved.roots, id));
+      const isThreadMessage = typeof data?.threadRootId === 'string' || typeof data?.message?.threadRootId === 'string';
+      // Only abort an in-flight backfill when the edit touches a thread or a cached entry;
+      // bots streaming main-chat process cards must not cancel historical thread indexing.
+      if (affectsCached || isThreadMessage) backfillInFlight.current?.abort();
       if (!saved || typeof id !== 'string') return;
-      const retained = saved.messages.findIndex(message => message.id === id);
       if (change.type === 'message.deleted') saved.pendingEdits.delete(id);
       else if (retained >= 0 || saved.roots[id]) saved.pendingEdits.add(id);
       if (retained >= 0) saved.messages.splice(retained, 1);
       delete saved.roots[id];
+      if (affectsCached && index.current) {
+        cacheChatThreadIndex(groupId, {
+          version: 1,
+          roomId: groupId,
+          cursor: index.current.cursor,
+          revision: index.current.revision,
+          mentionVersion: index.current.mentionVersion,
+          result: saved,
+        });
+      }
     };
     const start = (opened = false) => {
       stop?.(); subscribed = false; clearInterval(recovery); control.reset();
@@ -1107,28 +1140,49 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [valid, enabled, identity, view, groupId]);
   const react = useCallback(async (messageId: string, emoji: string, present: boolean) => {
     if (!valid() || !enabled) throw new Error('OWNER_CHANGED');
-    const operationId = (await import('expo-crypto')).randomUUID();
+    const operationId = randomUUID();
     await api.client.react(groupId, messageId, emoji, present, operationId);
     if (valid()) reload();
   }, [valid, enabled, api, groupId, reload]);
+  const reactors = useCallback(async (messageId: string, emoji: string, signal?: AbortSignal) => {
+    if (!valid() || !enabled) throw new Error('OWNER_CHANGED');
+    return api.client.reactors(groupId, messageId, emoji, signal);
+  }, [valid, enabled, api, groupId]);
   const backfillThreads = useCallback((mentions: readonly ChatMessage[] = []) => {
     const current = page.current;
     if (!valid() || !enabled || threadRootId || !current || current.identity !== identity
       || current.page.snapshot.room.kind === 'direct' || backfillInFlight.current) return;
     const previous = currentIndex(current.page.historyRevision);
     const mentionVersion = mentions.map(m => m.id + ':' + (m.revision ?? 0)).join(',');
-    if (previous && !previous.result.retryRoots.length && !previous.result.pendingEdits.size && previous.mentionVersion === mentionVersion) return;
+    const snapshotMinSeq = current.page.snapshot.messages.length < 100
+      ? null
+      : current.page.snapshot.messages.reduce<bigint | null>((min, m) => {
+        const seq = BigInt(chatCursor(m.seq));
+        return min === null || seq < min ? seq : min;
+      }, null);
+    const hasGap = !!previous && snapshotMinSeq !== null && snapshotMinSeq > 1n && snapshotMinSeq > BigInt(chatCursor(previous.cursor));
+    if (previous && !hasGap && !previous.result.retryRoots.length && !previous.result.pendingEdits.size && previous.mentionVersion === mentionVersion) return;
     if (Date.now() < retryAtRef.current) return;
     const controller = new AbortController();
     const generation = accessGeneration.current;
     backfillInFlight.current = controller;
     setThreadsSyncing(true);
-    void api.client.backfillThreads(groupId, current.page.snapshot, current.page.messages, controller.signal, mentions, previous?.result)
+    const scannedCursor = chatCursor(current.page.snapshot.cursor);
+    void api.client.backfillThreads(groupId, current.page.snapshot, current.page.messages, controller.signal, mentions, previous?.result, previous?.cursor)
       .then(result => {
         const latest = page.current;
         if (controller.signal.aborted || !valid() || generation !== accessGeneration.current || latest?.identity !== identity
           || current.page.historyRevision !== latest.page.historyRevision) return;
-        index.current = { identity, generation, revision: latest.page.historyRevision, result, mentionVersion };
+        const coveredCursor = previous && BigInt(chatCursor(previous.cursor)) > BigInt(scannedCursor) ? previous.cursor : scannedCursor;
+        index.current = { identity, generation, cursor: coveredCursor, revision: latest.page.historyRevision, result, mentionVersion };
+        cacheChatThreadIndex(groupId, {
+          version: 1,
+          roomId: groupId,
+          cursor: coveredCursor,
+          revision: latest.page.historyRevision,
+          mentionVersion,
+          result,
+        });
         retryAtRef.current = result.retryRoots.length || result.pendingEdits.size ? Date.now() + 60_000 : 0;
         setState(old => old.identity === identity ? { ...old, value: { kind: 'ready', group: view(latest.page, latest.self, latest.actors) } } : old);
       })
@@ -1150,7 +1204,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const threadMeta = useMemo(() => enabled && latest ? chatThreadMetadata(latest.page, latest.self) : undefined, [enabled, latest]);
   return { state: state.identity === identity ? state.value : { kind: 'loading' } as BotGroupChatState,
     listHidden: api.current() && api.client.personalList.hidden(groupId),
-    online: state.identity === identity && state.online, verified: state.identity === identity && state.verified, reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react,
+    online: state.identity === identity && state.online, verified: state.identity === identity && state.verified, reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
     backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
     canQueue: enabled && api.enabled && state.identity === identity && state.value.kind === 'ready' && !api.client.personalList.hidden(groupId),
     acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment };

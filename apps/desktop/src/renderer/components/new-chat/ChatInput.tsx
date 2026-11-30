@@ -608,6 +608,8 @@ interface ChatInputProps {
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host offers a baseline restoration attempt for this companion, not a connected source. */
   allowBaselineRecovery?: boolean;
+  /** Agent offered by the Cindy AI catalog for the next send of the saved task selection. */
+  silentSwitchTarget?: AgentKind;
   /**
    * 会话的 Orca 角色(lead / worker;null = 已确认非协同;undefined = 元数据未加载)。
    * Orca Lead/Worker 复用统一的延迟交接切换事务；该字段仍用于协同面板与身份展示。
@@ -1235,6 +1237,7 @@ export function ChatInput({
   runtimeEffective,
   runtimePending,
   allowBaselineRecovery = false,
+  silentSwitchTarget,
   sessionOrcaRole,
   sessionOrcaRemoteWorker,
   initialWorkingDir,
@@ -10283,10 +10286,11 @@ export function ChatInput({
                     effort={activeEffort}
                     onModelChange={handleModelChange}
                     onEffortChange={handleEffortChange}
-                    showEffortShortcut={
-                      !!sessionId && deviceLinkDeviceId === null && !catalogDeviceId && !remoteHostId &&
-                      !noConnectedSource && !agentSwitchIntent
-                    }
+                    // 胶囊右侧的强度按钮:新任务草稿与已有任务都给,包括远程控制的任务、Agent 在另一台电脑上的
+                    // 任务,以及「下条消息」才生效的切换待定期间(那时调的是待切换目标的强度与速度,
+                    // handleEffortChange / handleFastModeChange 会重登记意图)。写入与面板里那一行同一条链路。
+                    // 任务归属尚未解析(冷启动)或没有任何已连接来源时不给。
+                    showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
                     fastMode={composerSelection.display.fastMode}
                     currentSelection={sessionId && runtimeAgentKind ? composerSelection.current : undefined}
                     onFastModeChange={handleFastModeChange}
@@ -10472,6 +10476,9 @@ export function ChatInput({
                     // 无意图才回到会话 runtime 的 selectedProviderId。
                     currentProviderId={activeProviderId}
                     sourceDisconnected={selectedSourceDisconnected}
+                    // Only the untouched saved selection follows the host's silent switch; a new
+                    // pick goes through the ordinary source checks.
+                    silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
                     preserveDraftModel={preserveDraftModel}
                     // 与上面 providers 同一份任务视图：账号被拆出后原来源在这个任务里按账号所在的供应商显示。
                     {...(taskSourceProvider ? { taskSourceProvider } : {})}

@@ -597,6 +597,27 @@ describe('hook-control transport handshake recovery', () => {
     expect(statuses).toContain('error');
     expect(statuses).not.toContain('standby');
   });
+
+  it('upgrade 403 preserves the terminal device identity result', async () => {
+    let upgrades = 0;
+    const { url } = await startUpgradeServer((_req, socket) => {
+      upgrades += 1;
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    });
+    const onIdentityRejected = vi.fn();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    cleanups.push(() => timers.mockRestore());
+    const transport = createHookTransport(transportOpts(url, {
+      timing: { backoffBaseMs: 13, backoffMaxMs: 91 },
+      random: () => 0.999999,
+      onIdentityRejected,
+    }));
+    cleanups.push(() => transport.dispose());
+
+    await expect.poll(() => onIdentityRejected.mock.calls).toEqual([[{ stage: 'upgrade', code: 403 }]]);
+    expect(upgrades).toBe(1);
+    expect(timers.mock.calls.some(([, delay]) => delay === 13)).toBe(false);
+  });
 });
 
 describe('hook-control transport backoff jitter', () => {
@@ -637,6 +658,62 @@ describe('hook-control transport backoff jitter', () => {
     );
     expect(spread.size).toBeGreaterThan(1);
   });
+
+  // Integration through the real transport. A welcome and its initial state
+  // can arrive together on a socket that immediately dies. Only a stable
+  // socket or a business frame should erase the previous retry delay.
+  it.each(['business frame', '30 seconds'] as const)(
+    'keeps increasing retry after brief welcomes until %s proves recovery',
+    async recovery => {
+      const { wss, url } = await startServer();
+      const timers = vi.spyOn(globalThis, 'setTimeout');
+      let now = 0;
+      const time = vi.spyOn(performance, 'now').mockImplementation(() => now);
+      cleanups.push(() => { timers.mockRestore(); time.mockRestore(); });
+      let connections = 0;
+      let stableTimeAdvanced = false;
+      const onMessage = vi.fn();
+      wss.on('connection', socket => {
+        const attempt = ++connections;
+        if (attempt > 3) return;
+        socket.once('message', () => {
+          const welcome = serializeHookMessage(makeWelcome({ serverName: 'fixture', features: [] }));
+          socket.send(welcome);
+          socket.send(serializeHookMessage(makePing()));
+          socket.send(serializeHookMessage(makeBindState({ bindings: [] })));
+          if (attempt === 3) {
+            if (recovery === 'business frame') {
+              socket.send(serializeHookMessage(makeTaskDispatch({
+                requestId: 'recovered', externalKey: 'T1:C1:1.1', workspace: 'chat', prompt: 'fixture',
+              })));
+            } else {
+              // Capability refresh can deliver another welcome on this socket.
+              socket.send(welcome);
+            }
+          }
+          socket.close(1011);
+        });
+      });
+      const transport = createHookTransport(transportOpts(url, {
+        timing: { backoffBaseMs: 13, backoffMaxMs: 91 },
+        random: () => 0.999999,
+        onMessage,
+        onStatus(status) {
+          if (status === 'connected' && connections === 3 && recovery === '30 seconds' && !stableTimeAdvanced) {
+            now += 30_000;
+            stableTimeAdvanced = true;
+          }
+        },
+      }));
+      cleanups.push(() => transport.dispose());
+
+      await expect.poll(() => connections).toBe(4);
+      const delays = timers.mock.calls.map(([, delay]) => delay).filter(delay => [13, 26, 52, 91].includes(delay ?? -1));
+      expect(delays).toEqual([13, 26, 13]);
+      expect(onMessage.mock.calls.filter(([message]) => message.type === 'task.dispatch'))
+        .toHaveLength(recovery === 'business frame' ? 1 : 0);
+    },
+  );
 
   it('生产缺省不注入 random 时也能建连（Math.random 兜底）', async () => {
     const { wss, url } = await startServer();
