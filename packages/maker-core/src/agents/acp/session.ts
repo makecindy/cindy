@@ -25,7 +25,7 @@ import {
   type TurnChangeCaptureHooks,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
-import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
@@ -174,7 +174,36 @@ const STATE_UPDATES: ReadonlySet<unknown> = new Set([
   'session_info_update',
   'available_commands_update',
   'current_mode_update',
+  'context_compacted',
 ]);
+
+/** Heuristic thresholds for detecting context compaction from `usage_update` token drops. */
+const ACP_COMPACT_MIN_PEAK_TOKENS = 40_000;
+const ACP_COMPACT_PEAK_WINDOW_RATIO = 0.25;
+const ACP_COMPACT_DROP_RATIO = 0.55;
+const ACP_COMPACT_MIN_DROP_TOKENS = 25_000;
+
+/** Persisted per-native-session usage watermark so cold resume preserves compaction awareness. */
+export interface AcpContextWatermarkState {
+  /** Highest context token usage seen since the last durable briefing delivery. */
+  peakContextTokens: number;
+  /** Context window size associated with `peakContextTokens` (0 if unknown). */
+  contextWindow: number;
+  /** True when compaction was observed and durable briefing has not yet been re-sent. */
+  briefingRefreshPending: boolean;
+}
+
+/** Optional host persistence port for ACP compaction watermarks across idle release / restarts. */
+export interface AcpContextWatermarkStore {
+  read(nativeSessionId: string): AcpContextWatermarkState | undefined;
+  write(nativeSessionId: string, state: AcpContextWatermarkState): void;
+  delete?(nativeSessionId: string): void;
+}
+
+export interface AcpDurableBriefingRefreshResult {
+  text: string;
+  skillCommandNames?: readonly string[];
+}
 
 export interface AcpClientInfo {
   name: string;
@@ -241,11 +270,24 @@ export interface OpenAcpSessionOptions {
    * the names of the MCP servers the agent accepted, so the text only names tools it really has.
    */
   briefing?: string | ((acceptedMcpServers: readonly string[]) => string);
+  /**
+   * Lazy builder invoked only after context compaction (or when a resumed session restores a
+   * pending compaction refresh) to re-inject durable Cindy memory, plugin roster, and Skills.
+   */
+  refreshDurableBriefing?: (
+    acceptedMcpServers: readonly string[],
+  ) => Promise<AcpDurableBriefingRefreshResult | string>;
+  /** Restored compaction watermark for a resumed/loaded native session (host-persisted). */
+  initialContextWatermark?: AcpContextWatermarkState;
+  /** Called when the session's compaction watermark or pending-refresh state changes. */
+  onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
   bindOrcaDiscoveryBriefing?: StartSessionOptions['bindPluginEngineOrcaDiscoveryBriefing'];
   /** Current companion settings for the first prompt after restoring the native conversation. */
   resumedCompanionBriefing?: string;
   /** Host-owned one-shot role briefing, including when resuming after promotion. */
   readRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
+  /** Initial Orca role contract, read at send time so a revoked role cannot survive a queued refresh. */
+  getPersistentRoleBriefing?: () => string | undefined;
   /** Lowercase Skill names discovered for this session, so host briefings defuse `/skill` mentions. */
   skillCommandNames?: readonly string[];
   /**
@@ -297,7 +339,7 @@ export class AcpProtocolVersionError extends Error {
 
 export class AcpAuthRequiredError extends Error {
   constructor(readonly authMethods: readonly AcpAuthMethod[]) {
-    super('The agent needs you to sign in before it can start a session');
+    super(ACP_SIGN_IN_REQUIRED_MESSAGE);
     this.name = 'AcpAuthRequiredError';
   }
 }
@@ -768,6 +810,7 @@ export class AcpSession {
   private readonly translator: AcpUpdateTranslator;
   private readonly acceptedMcpServers: readonly string[];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
+  private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
   private readonly inFlightCaptures = new Map<string, Promise<void>>();
   // ACP updates replace content and locations, but a tool can report files in separate batches.
@@ -778,8 +821,19 @@ export class AcpSession {
   private readonly rejectedTools = new Set<string>();
   /** Sent once, ahead of the first prompt of a new session. */
   private pendingBriefing: string | null;
+  private initialBriefingDelivered: boolean;
+  private readonly refreshDurableBriefing?: OpenAcpSessionOptions['refreshDurableBriefing'];
+  private readonly onContextWatermarkChange?: OpenAcpSessionOptions['onContextWatermarkChange'];
+  private peakContextTokens = 0;
+  private watermarkWindow = 0;
+  private durableBriefingRefreshPending = false;
+  private durableBriefingRefreshResolvedEmpty = false;
+  private pendingDurableBriefingRefresh: string | null = null;
+  private durableBriefingRefreshPromise: Promise<void> | null = null;
+  private pumpRefreshWaiting = false;
   private readOrcaDiscoveryBriefing: OpenAcpSessionOptions['readRoleBriefing'];
   private pendingLegacyRoleBriefing: string | undefined;
+  private lastDeliveredRoleBriefing: string | undefined;
   private readRoleBriefing: OpenAcpSessionOptions['readRoleBriefing'];
   /** Slash-command names advertised by Skills or `available_commands_update`. */
   private readonly commandNames = new Set<string>();
@@ -864,6 +918,7 @@ export class AcpSession {
     this.droppedMcpServers = init.droppedMcpServers;
     this.acceptedMcpServers = init.acceptedMcpServers;
     this.getOrcaRole = init.options.getOrcaRole;
+    this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
     this.rememberNonPlanMode();
     this.requireSelectedModel = init.options.requireSelectedModel === true;
@@ -888,6 +943,25 @@ export class AcpSession {
       ? ''
       : init.resumeOutcome === 'new' ? init.briefing : init.options.resumedCompanionBriefing;
     this.pendingBriefing = briefing?.trim() ? briefing : null;
+    this.initialBriefingDelivered = init.resumeOutcome !== 'new' || !this.pendingBriefing;
+    this.refreshDurableBriefing = this.reviewMode ? undefined : init.options.refreshDurableBriefing;
+    this.onContextWatermarkChange = this.reviewMode ? undefined : init.options.onContextWatermarkChange;
+    if (!this.reviewMode && init.resumeOutcome !== 'new' && init.options.initialContextWatermark) {
+      const restored = init.options.initialContextWatermark;
+      if (Number.isFinite(restored.peakContextTokens) && restored.peakContextTokens > 0) {
+        this.peakContextTokens = Math.floor(restored.peakContextTokens);
+      }
+      if (Number.isFinite(restored.contextWindow) && restored.contextWindow > 0) {
+        this.watermarkWindow = Math.floor(restored.contextWindow);
+      }
+      if (restored.briefingRefreshPending && this.refreshDurableBriefing) {
+        this.durableBriefingRefreshPending = true;
+        if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
+          this.initialDirectoryBriefingPending = true;
+        }
+        void this.prefetchDurableBriefingRefresh();
+      }
+    }
     if (!this.getOrcaRole?.()) this.readOrcaDiscoveryBriefing = init.options.bindOrcaDiscoveryBriefing?.({
       nativeId: init.sessionId,
       fresh: init.resumeOutcome === 'new',
@@ -1079,6 +1153,10 @@ export class AcpSession {
       if (this.ended || this.closing) throw new Error('ACP session is closed');
       // Stop also discards messages that were still being prepared, like queued ones.
       if (generation !== this.stopGeneration) return;
+      if (this.durableBriefingRefreshPending && !this.pendingDurableBriefingRefresh && this.refreshDurableBriefing) {
+        await this.prefetchDurableBriefingRefresh();
+        if (this.ended || this.closing || generation !== this.stopGeneration) return;
+      }
       this.assertOrcaTools();
       const queued: QueuedPrompt = {
         blocks: prompt,
@@ -1370,6 +1448,7 @@ export class AcpSession {
     if (patch.orcaRole === null) {
       this.readRoleBriefing = undefined;
       this.pendingLegacyRoleBriefing = undefined;
+      this.lastDeliveredRoleBriefing = undefined;
       return;
     }
     const roleBriefing = patch.pluginEngineRoleBriefing;
@@ -1541,6 +1620,7 @@ export class AcpSession {
       ? reportedUsed
       : undefined;
     if (tokensAfter !== undefined) this.usage = { ...this.usage, contextTokens: tokensAfter };
+    this.markCompacted(tokensAfter ?? 0, this.usage.contextWindow > 0 ? this.usage.contextWindow : undefined);
     this.pushCompactionEvent({
       type: 'compact_boundary',
       turnScope: 'background',
@@ -1665,6 +1745,9 @@ export class AcpSession {
         if (Array.isArray(update.availableCommands)) this.applyAgentCommands(names);
         return;
       }
+      case 'context_compacted':
+        if (!this.turn?.compaction) this.markCompacted(0);
+        return;
       default:
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
         if (this.turn?.compaction) {
@@ -1732,8 +1815,22 @@ export class AcpSession {
     }
   }
 
-  private pump(): void {
+  private pump(refreshAttempted = false): void {
     if (this.turn || this.ended || this.closing) return;
+    if (this.pumpRefreshWaiting) return;
+    const queued = this.pendingPrompts[0];
+    const queuedText = queued?.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
+    if (!refreshAttempted && queued && !isLeadingSlashCommand(queuedText)
+      && this.durableBriefingRefreshPending && !this.pendingDurableBriefingRefresh
+      && !this.durableBriefingRefreshResolvedEmpty && this.refreshDurableBriefing) {
+      const generation = this.stopGeneration;
+      this.pumpRefreshWaiting = true;
+      void this.prefetchDurableBriefingRefresh().then(() => {
+        this.pumpRefreshWaiting = false;
+        if (!this.ended && !this.closing && generation === this.stopGeneration) this.pump(true);
+      });
+      return;
+    }
     let next: QueuedPrompt | undefined;
     while ((next = this.pendingPrompts.shift())) {
       try {
@@ -1765,9 +1862,26 @@ export class AcpSession {
     const ordinary = !isLeadingSlashCommand(firstText);
     const roleBriefing = ordinary ? this.readRoleBriefing?.() : undefined;
     const discovery = ordinary ? this.readOrcaDiscoveryBriefing?.() : undefined;
+    const consumedInitialBriefing = ordinary && Boolean(this.pendingBriefing);
+    const refreshText = ordinary && this.durableBriefingRefreshPending ? this.pendingDurableBriefingRefresh : null;
+    const consumedDurableRefresh = ordinary && this.durableBriefingRefreshPending
+      && (Boolean(refreshText) || this.durableBriefingRefreshResolvedEmpty);
+    const deliveredRoleText = [this.pendingLegacyRoleBriefing, roleBriefing?.text]
+      .filter((part): part is string => Boolean(part?.trim()))
+      .map((part) => part.trim())
+      .join('\n\n');
     if (ordinary) {
+      const baseBriefing = refreshText ?? this.pendingBriefing;
       const discoveryText = roleBriefing || this.pendingLegacyRoleBriefing || this.getOrcaRole?.() ? undefined : discovery?.text;
-      const hostParts = [this.pendingBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text];
+      const currentRoleText = this.lastDeliveredRoleBriefing ?? this.getPersistentRoleBriefing?.();
+      const restoredRoleText = consumedDurableRefresh
+        && !deliveredRoleText
+        && this.getOrcaRole?.()
+        && currentRoleText
+        && !baseBriefing?.includes(currentRoleText)
+        ? currentRoleText
+        : undefined;
+      const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
       if (!this.reviewMode) {
         if (this.initialDirectoryBriefingPending) {
           hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot));
@@ -1826,7 +1940,16 @@ export class AcpSession {
     );
     this.runPrompt(turn, params, true, ordinary ? () => {
       this.pendingBriefing = null;
+      if (consumedInitialBriefing) this.initialBriefingDelivered = true;
+      if (consumedDurableRefresh) {
+        this.durableBriefingRefreshPending = false;
+        this.durableBriefingRefreshResolvedEmpty = false;
+        this.pendingDurableBriefingRefresh = null;
+        this.durableBriefingRefreshPromise = null;
+        this.publishContextWatermark();
+      }
       this.readOrcaDiscoveryBriefing = undefined;
+      if (deliveredRoleText) this.lastDeliveredRoleBriefing = deliveredRoleText;
       this.pendingLegacyRoleBriefing = undefined;
       this.initialDirectoryBriefingPending = false;
       this.directoryGrantsDirty = false;
@@ -1999,13 +2122,74 @@ export class AcpSession {
     this.armOpenToolCap();
   }
 
+  private publishContextWatermark(): void {
+    if (this.reviewMode || !this.onContextWatermarkChange) return;
+    try {
+      this.onContextWatermarkChange(this.id, {
+        peakContextTokens: this.peakContextTokens,
+        contextWindow: this.watermarkWindow,
+        briefingRefreshPending: this.durableBriefingRefreshPending,
+      });
+    } catch (error) {
+      this.logger?.warn('acp: context watermark observer failed', { error: String(error) });
+    }
+  }
+
+  private markCompacted(nextUsed: number, nextWindow?: number): void {
+    this.peakContextTokens = nextUsed > 0 ? Math.floor(nextUsed) : 0;
+    if (nextWindow !== undefined && nextWindow > 0) this.watermarkWindow = nextWindow;
+    if (!this.reviewMode && this.refreshDurableBriefing && this.initialBriefingDelivered) {
+      this.durableBriefingRefreshPending = true;
+      this.durableBriefingRefreshResolvedEmpty = false;
+      this.pendingDurableBriefingRefresh = null;
+      this.durableBriefingRefreshPromise = null;
+      if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
+        this.initialDirectoryBriefingPending = true;
+      }
+      void this.prefetchDurableBriefingRefresh();
+    }
+    this.publishContextWatermark();
+  }
+
+  private prefetchDurableBriefingRefresh(): Promise<void> {
+    if (!this.durableBriefingRefreshPending || !this.refreshDurableBriefing || this.reviewMode || this.ended) {
+      return Promise.resolve();
+    }
+    if (this.durableBriefingRefreshPromise) return this.durableBriefingRefreshPromise;
+    const promise = Promise.resolve()
+      .then(() => this.refreshDurableBriefing!(this.acceptedMcpServers))
+      .then((result) => {
+        if (!this.durableBriefingRefreshPending || this.ended) return;
+        const text = typeof result === 'string' ? result : result.text;
+        const skillNames = typeof result === 'string' ? [] : (result.skillCommandNames ?? []);
+        for (const name of skillNames) {
+          const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
+          if (trimmed) this.commandNames.add(trimmed);
+        }
+        const trimmedText = text.trim();
+        this.pendingDurableBriefingRefresh = trimmedText ? text : null;
+        this.durableBriefingRefreshResolvedEmpty = !trimmedText;
+      })
+      .catch((error) => {
+        this.logger?.warn('acp: durable briefing refresh failed (continuing without refresh)', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (this.durableBriefingRefreshPromise === promise) {
+          this.durableBriefingRefreshPromise = null;
+        }
+      });
+    this.durableBriefingRefreshPromise = promise;
+    return promise;
+  }
+
   private applyUsage(update: AcpRecord): void {
     const used = typeof update.used === 'number' && update.used >= 0 ? update.used : null;
     const size = typeof update.size === 'number' && update.size >= 0 ? update.size : null;
     if (used === null || size === null) return;
     const window = Number.isSafeInteger(size) && size > 0 ? size : undefined;
-    if (this.contextSelectionPending === 0
-      && (!this.turn || this.turn.contextSelection === this.reportedSelection)) {
+    const selectionStable = this.contextSelectionPending === 0
+      && (!this.turn || this.turn.contextSelection === this.reportedSelection);
+    if (selectionStable) {
       if (window !== undefined && this.observeContextWindow && !this.ended) {
         const modelId = this.model;
         if (modelId) {
@@ -2019,6 +2203,43 @@ export class AcpSession {
       if (this.reportedContextWindow !== window) {
         this.reportedContextWindow = window;
         this.publishReportedModelDetails();
+      }
+      if (!this.reviewMode && !this.ended && !this.turn?.compaction) {
+        const explicitCompacted = asRecord(asRecord(update._meta).cindy).compacted === true;
+        if (explicitCompacted) {
+          this.markCompacted(used, window);
+        } else if (used > 0) {
+          const effectiveWindow = window ?? (this.watermarkWindow > 0 ? this.watermarkWindow : 0);
+          const minPeak = effectiveWindow > 0
+            ? Math.min(ACP_COMPACT_MIN_PEAK_TOKENS, Math.floor(effectiveWindow * ACP_COMPACT_PEAK_WINDOW_RATIO))
+            : ACP_COMPACT_MIN_PEAK_TOKENS;
+          if (
+            this.initialBriefingDelivered
+            && this.peakContextTokens >= minPeak
+            && used <= this.peakContextTokens * ACP_COMPACT_DROP_RATIO
+            && this.peakContextTokens - used >= ACP_COMPACT_MIN_DROP_TOKENS
+          ) {
+            this.logger?.info('acp: detected context compaction from usage drop; scheduling durable briefing refresh', {
+              sessionId: this.id,
+              previousPeak: this.peakContextTokens,
+              nextUsed: used,
+              contextWindow: effectiveWindow,
+            });
+            this.markCompacted(used, window);
+          } else {
+            let changed = false;
+            const flooredUsed = Math.floor(used);
+            if (flooredUsed > this.peakContextTokens) {
+              this.peakContextTokens = flooredUsed;
+              changed = true;
+            }
+            if (window !== undefined && window !== this.watermarkWindow) {
+              this.watermarkWindow = window;
+              changed = true;
+            }
+            if (changed) this.publishContextWatermark();
+          }
+        }
       }
     }
     const cost = asRecord(update.cost);
