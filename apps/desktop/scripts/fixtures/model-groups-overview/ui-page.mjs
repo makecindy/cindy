@@ -35,10 +35,56 @@ export default {
     default: { about: 'One route by model and two that combine whole providers' },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
     empty: { about: 'No task has used a route yet: the row under the map still opens, onto one plain sentence', data: { empty: true } },
+    'merged-source': { about: 'A route by model takes a model of a combined provider as one source: the map, the source row and the picker', data: { mergedSource: true }, viewport: { width: 1100, height: 860 } },
+    'merged-source-busy': { about: 'Three routes by model with five sources that refer to combined providers: how crowded the map gets', data: { mergedSource: true, busy: true }, viewport: { width: 1100, height: 980 } },
     mixed: { about: 'The picker rail and the task usage indicator state the same mixed balance as the map, and point out only quota about to reset unused', data: { mixed: true } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'merged-source-busy') {
+      await page.locator('[data-model-group-node="route:code"]').waitFor();
+      await ui.capture('map');
+      await page.locator('[data-model-group-node="route:code"]').hover();
+      await ui.capture('hover-route');
+      await page.locator('[data-model-group-node="route:auto:anthropic"]').hover();
+      await ui.capture('hover-merged');
+      await page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Sonnet' }).first().hover();
+      await ui.capture('hover-reference');
+      return;
+    }
+    if (ui.case === 'merged-source') {
+      // 2026-12-01 user decision: a model of a combined provider is one source of a route by model. Demo stage: the map,
+      // the source row and the picker; choosing a member at dispatch is not built yet.
+      const reference = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Anthropic' }).first();
+      await reference.waitFor();
+      // The cell that refers to the combined provider states that provider's number, and so does the source row below.
+      const leftOf = async (locator) => Number((await locator.textContent()).replace(/\D/g, ''));
+      const mapLeft = await leftOf(page.locator('[data-model-group-node="route:auto:anthropic"] [data-model-group-node-left]'));
+      assert.equal(await leftOf(reference.locator('[data-model-group-node-left]')), mapLeft);
+      await ui.capture('map');
+      await reference.hover();
+      await ui.capture('map-hover');
+      await page.locator('[data-model-group-node="route:mine"]').click();
+      await page.locator('[data-model-group-candidate-merged]').first().waitFor();
+      const rowBalance = page.locator('[data-model-group-candidate-merged]').first().locator('[data-model-group-candidate-balance]');
+      await rowBalance.waitFor();
+      assert.equal(await leftOf(rowBalance), mapLeft, 'the source row states the same mixed balance as the map');
+      await ui.capture('route-detail');
+      const detail = page.getByTestId('model-group-route-detail');
+      await detail.getByRole('button', { name: new RegExp(await ui.t('modelGroups.settings.addSource')) }).click();
+      await page.getByRole('listbox').waitFor();
+      await ui.capture('picker');
+      console.log('RAIL', JSON.stringify(await page.locator('[data-rail-item]').evaluateAll((items) => items.map((item) => item.getAttribute('data-rail-item')))));
+      await page.locator('[data-rail-item="provider:sroute:auto:openai"]').click();
+      await ui.capture('picker-merged');
+      await page.getByRole('option').filter({ hasText: 'GPT-6-Astra' }).first().getByText('GPT-6-Astra', { exact: true }).click();
+      await detail.locator('[data-model-group-candidate-merged]').nth(1).waitFor();
+      assert.equal(await detail.locator('[data-model-group-candidate-merged]').count(), 2);
+      // The plain OpenAI-Codex source is a member of the combined OpenAI provider just added: its row says it is counted once.
+      await detail.locator('[data-model-group-candidate="1"]').getByText(await ui.t('modelGroups.settings.coveredByMerged', { name: 'OpenAI' })).waitFor();
+      await ui.capture('added');
+      return;
+    }
     if (ui.case === 'mixed') {
       // 2026-11-30 user decision: wherever the choice is a route (or a provider with several accounts) the number is the
       // mix of its members, the same one the map states; a member running low is the route's business and gets no mark.

@@ -162,7 +162,11 @@ export function withSourceRouteProviders(
    * - 直接指着某个成员、而合并后的条目里没有这个模型时，那个成员照旧单列，不让当前选择消失；
    * - `keepMember: true` 用于已解除托管 / 未绑定智能路由的进行中任务：保留当前运行的具体成员单列，不强行并回 `sroute:`。
    */
-  current?: { providerId?: string | null; modelId: string; agentDeviceId?: string | null; keepMember?: boolean },
+  current?: {
+    providerId?: string | null; modelId: string; agentDeviceId?: string | null; keepMember?: boolean;
+    /** 合并的条目和它的成员都列出来(路由编辑器里选来源：既能选整个合并的供应商，也能钉死某一个成员)。 */
+    keepMembers?: boolean;
+  },
   /** 其他电脑与分享来的位置上的供应商(成员可以在那里)；没读到的位置不在里面，那里的成员这次不算。 */
   remote?: ReadonlyMap<string, readonly ProviderView[]>,
   /**
@@ -273,7 +277,7 @@ export function withSourceRouteProviders(
         ...({ group: undefined, runLocation: undefined } as object),
       },
     });
-    for (const member of members) {
+    for (const member of current?.keepMembers ? [] : members) {
       const isCurrent = member.provider.id === current?.providerId && (member.agentDeviceId ?? null) === (current.agentDeviceId ?? null);
       if (isCurrent) {
         if (current?.keepMember) continue;

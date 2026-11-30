@@ -24162,6 +24162,8 @@
       "chooseModel": "모델 선택",
       "editSource": "소스 편집",
       "duplicateSource": "이 소스, 모델, 실행 엔진 조합이 이미 이 경로에 있습니다.",
+      "mergedUnavailable": "합친 공급자를 지금 사용할 수 없음",
+      "coveredByMerged": "합친 {{name}}에 이미 포함되어 한 번만 계산됩니다",
       "notConnected": "연결되지 않음",
       "remove": "이 라우트에서 제외",
       "useSource": "이 라우트에서 {{name}} 사용",

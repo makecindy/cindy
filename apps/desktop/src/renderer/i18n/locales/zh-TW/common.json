@@ -24161,6 +24161,8 @@
       "chooseModel": "選一個模型",
       "editSource": "編輯來源",
       "duplicateSource": "這條路由已包含該來源、模型和引擎。",
+      "mergedUnavailable": "合併的供應商暫時無法使用",
+      "coveredByMerged": "已包含在合併的 {{name}} 裡，只算一次",
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",

@@ -24508,6 +24508,8 @@
       "chooseModel": "Elegir un modelo",
       "editSource": "Editar origen",
       "duplicateSource": "Esta ruta ya contiene esta combinación de origen, modelo y motor.",
+      "mergedUnavailable": "Proveedor combinado no disponible",
+      "coveredByMerged": "Ya forma parte de {{name}} combinado; cuenta una sola vez",
       "notConnected": "Sin conexión",
       "remove": "Quitar de esta ruta",
       "useSource": "Permitir que esta ruta use {{name}}",

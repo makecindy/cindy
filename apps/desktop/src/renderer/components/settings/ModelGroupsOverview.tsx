@@ -361,6 +361,8 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
     /** 这一格后面真正的格子(看穿空位)有几个：收起后写在钮上。 */
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
+        // 引用合并的供应商的那一格接过去的线不算「后面的格子」：那一格在下面自己那一段里，收不收起由它自己定。
+        if (edge.back) continue;
         if (kindOf.get(edge.to) === 'via') behind(edge.to, seen);
         else seen.add(edge.to);
       }
@@ -434,14 +436,19 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   }, [hovered, edges, groups, accounts]);
   const paths = edges
     .map((edge) => {
-      const a = points.get(edge.from);
-      const b = points.get(edge.to);
+      // 接回左边那一列的线(edge.back)：从那一格的右边缘画到引用它的那一格的左边缘。
+      const a = points.get(edge.back ? edge.to : edge.from);
+      const b = points.get(edge.back ? edge.from : edge.to);
       if (!a || !b) return null;
       const dx = (b.l - a.r) / 2;
+      const on = !!related && related.has(edge.from) && related.has(edge.to);
+      // 接到合并的供应商那一格的线平时不画，悬停到这条路上才画(2026-12-01 用户裁决)：它和路由到来源的线走同一条空当，
+      // 引用多了挤成一股，分不出哪一格接到哪。平时那一格靠第二行「合并的供应商 · N 个来源」说明去向。
+      if (edge.back && !on) return null;
       return {
         key: `${edge.from}>${edge.to}`,
         d: `M${a.r} ${a.y} C${a.r + dx} ${a.y}, ${b.l - dx} ${b.y}, ${b.l} ${b.y}`,
-        on: !!related && related.has(edge.from) && related.has(edge.to),
+        on,
         off: edge.off,
       };
     })

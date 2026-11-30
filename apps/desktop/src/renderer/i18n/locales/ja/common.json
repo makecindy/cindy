@@ -24162,6 +24162,8 @@
       "chooseModel": "モデルを選択",
       "editSource": "ソースを編集",
       "duplicateSource": "このソース、モデル、実行エンジンの組み合わせはすでにこのルートにあります。",
+      "mergedUnavailable": "まとめたプロバイダーは現在利用できません",
+      "coveredByMerged": "まとめた {{name}} に含まれています。1 回だけ数えます",
       "notConnected": "未接続",
       "remove": "このルートから外す",
       "useSource": "このルートで {{name}} を使う",

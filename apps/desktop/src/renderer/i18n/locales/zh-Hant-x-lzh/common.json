@@ -24162,6 +24162,8 @@
       "chooseModel": "擇一模型",
       "editSource": "編輯所出",
       "duplicateSource": "此路已有此源、模型與引擎。",
+      "mergedUnavailable": "合併之供應商暫不可用",
+      "coveredByMerged": "已在合併之 {{name}} 中，僅計一次",
       "notConnected": "未連線",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",

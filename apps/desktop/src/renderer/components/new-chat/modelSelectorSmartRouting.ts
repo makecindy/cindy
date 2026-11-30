@@ -422,6 +422,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   } = options;
 
   const remoteAgentDeviceId = remoteAgent?.selectedDeviceId ?? null;
+  const listMembers = !!modelGroupsProp?.listMembers;
 
   const {
     mergedSourceRoutesEnabled,
@@ -482,8 +483,9 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       modelId,
       agentDeviceId: remoteAgentDeviceId,
       keepMember: keepCurrentMember,
+      keepMembers: listMembers,
     }),
-    [currentProviderIdProp, modelId, remoteAgentDeviceId, keepCurrentMember],
+    [currentProviderIdProp, modelId, remoteAgentDeviceId, keepCurrentMember, listMembers],
   );
 
   const sourceRoutePluginCurrent = useMemo(

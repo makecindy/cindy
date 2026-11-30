@@ -240,6 +240,18 @@ export interface ModelGroupCandidate {
    * 生效顺序见 modelGroupEffortChain：任务自己选的 → 来源的 → 路由的；选中的模型不支持某一档就看下一档，都不支持时按模型默认档。
    */
   effort?: string;
+  /**
+   * 这一行引用的是合并的供应商在一个模型上的那一条(2026-12-01 用户裁决：自定义路由里能把合并的供应商的模型整体当一个来源)。
+   * id = 那条合并的供应商(ModelGroupSourceRoute.id)，model = 它展开时用的模型身份(ModelGroupRoute.parent.model)。
+   * 存的是引用，不是展开后的账号：成员增减自动跟着变。上面的 agentKind / providerId / model 记一个真实成员，
+   * 不认识这个字段的旧版本照那个成员用。
+   */
+  merged?: { id: string; model: string };
+  /**
+   * 只在选路时带、不存盘、不发给别的设备：这一条是引用合并的供应商的那一行展开出来的一个真实成员(expandMergedSources)。
+   * key = 它属于哪一行；strategy = 那条合并的供应商自己的选法(同一行的几个成员之间按它挑)；weight = 那一行在外层「按权重」时的权重。
+   */
+  via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number };
 }
 
 /**
@@ -617,10 +629,14 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
   }
   const weight = modelGroupWeight(value.weight);
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
+  const mergedRaw = value.merged && typeof value.merged === 'object' ? value.merged as Record<string, unknown> : null;
+  const mergedId = mergedRaw ? text(mergedRaw.id, MODEL_GROUP_LIMITS.id) : '';
+  const mergedModel = mergedRaw ? text(mergedRaw.model, MODEL_GROUP_LIMITS.field) : '';
   return {
     agentKind: kind, providerId, model,
     ...(agentDeviceId ? { agentDeviceId } : {}),
     ...(accountId ? { accountId } : {}),
+    ...(mergedId && mergedModel ? { merged: { id: mergedId, model: mergedModel } } : {}),
     ...(value.off === true ? { off: true } : {}),
     ...(weight !== 1 ? { weight } : {}),
     ...(effort ? { effort } : {}),
@@ -679,14 +695,19 @@ export function modelGroupAccountId(value: unknown): string | null {
 }
 
 const CANDIDATE_ACCOUNT_MARKER = '\u0000\u0000acct:';
+const CANDIDATE_MERGED_MARKER = '\u0000\u0000merged:';
 
 /**
  * 候选的身份：引擎 + 供应商连接 + 模型，在另一台电脑或分享来的再加上运行位置——同一个模型在两台电脑上是两个来源；
  * 本机多账号池拆平后的单个账号再附账号后缀。本机未拆账号的键与旧版存下的轮流位置和任务记录一致。
  */
 export function modelGroupCandidateKey(
-  value: Pick<ModelGroupCandidate, 'providerId' | 'model'> & { agentKind: ModelGroupAgentKind | 'claude-code'; agentDeviceId?: string | null; accountId?: string | null },
+  value: Pick<ModelGroupCandidate, 'providerId' | 'model'> & {
+    agentKind: ModelGroupAgentKind | 'claude-code'; agentDeviceId?: string | null; accountId?: string | null; merged?: { id: string; model: string } | null;
+  },
 ): string {
+  // 引用合并的供应商的那一行：身份是「哪条合并的供应商的哪个模型」，记着的真实成员换了也还是同一行。
+  if (value.merged) return `${CANDIDATE_MERGED_MARKER}${value.merged.id}\u0000${value.merged.model}`;
   const base = `${value.agentKind}\u0000${value.providerId}\u0000${value.model}`;
   const located = value.agentDeviceId ? `${base}\u0000${value.agentDeviceId}` : base;
   return value.accountId ? `${located}${CANDIDATE_ACCOUNT_MARKER}${value.accountId}` : located;
@@ -935,6 +956,53 @@ export function findModelGroupRoute(
 ): ModelGroupRoute | null {
   if (selection?.type !== 'route') return null;
   return config.routes.find((item) => item.id === selection.id) ?? null;
+}
+
+/**
+ * 选路用的那一份：把自定义路由里引用合并的供应商的那几行(candidate.merged)换成那条合并的供应商在这个模型上此刻的真实成员
+ * (2026-12-01 用户裁决)。成员带上 via 标记：选路时先在同一行的成员之间按合并的供应商自己的选法挑一个，再由这条路由的选法
+ * 在各行之间挑(pick.ts)，任务最后落在一个真实的成员上，撞配额换来源、任务中途重评都按真实成员走已有的那一套。
+ * - 那一行关掉了，它的成员全部按关掉算；成员在合并的供应商里关掉的照旧关着。
+ * - 同一个真实来源既单独列着、又在合并的那一行里(或两行里都有)：只算先出现的那一次。
+ * - 那条合并的供应商已经不在、或这个模型上已经没有成员：这一行按关掉算，不退回去用存着的那一个成员
+ *   (用户选的是「整个合并的供应商」，不是那一个连接)。
+ * 没有这种行的路由原样返回。设置页、关系图读的仍是存着的那一份，不经过这里。
+ */
+export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGroupsConfig, 'routes' | 'sourceRoutes'>): ModelGroupRoute {
+  if (route.parent || !route.candidates.some((candidate) => candidate.merged)) return route;
+  const seen = new Set<string>();
+  const out: ModelGroupCandidate[] = [];
+  const push = (candidate: ModelGroupCandidate) => {
+    const key = modelGroupCandidateKey(candidate);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(candidate);
+  };
+  for (const candidate of route.candidates) {
+    const { merged, ...row } = candidate;
+    if (!merged) {
+      push(candidate);
+      continue;
+    }
+    const owner = (config.sourceRoutes ?? []).find((item) => item.id === merged.id);
+    const child = config.routes.find((item) => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model);
+    if (!owner || !child || child.candidates.length === 0) {
+      push({ ...row, off: true });
+      continue;
+    }
+    const via = {
+      key: modelGroupCandidateKey(candidate), strategy: child.strategy, name: owner.name,
+      ...(row.weight !== undefined ? { weight: row.weight } : {}),
+    };
+    for (const member of child.candidates) {
+      const { merged: _nested, via: _via, ...plain } = member;
+      void _nested;
+      void _via;
+      const effort = row.effort ?? member.effort;
+      push({ ...plain, ...(row.off || member.off ? { off: true } : {}), ...(effort ? { effort } : {}), via });
+    }
+  }
+  return { ...route, candidates: out };
 }
 
 /** 草稿、任务记录与 IPC 里的选择；旧版的模式(type: 'mode')按没有选处理。 */

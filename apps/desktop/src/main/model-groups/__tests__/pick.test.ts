@@ -1003,3 +1003,70 @@ it('skips held standalone and account-qualified Keys before preview or dispatch'
   held = false;
   expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ outcome: 'routed', route: { providerId: 'key' } });
 });
+
+// 2026-12-01 用户裁决(model-groups.md §合并的供应商当来源)：自定义路由里的一行可以引用合并的供应商的一个模型。
+// 生产入口：createModelGroupResolver().resolve(经 modelGroupRouteFor 展开)；可观察结果：任务落在哪个真实成员上、说明里各成员的状态。
+// 现有覆盖缺口：此前路由的每一行就是一个来源，没有「一行背后是几个成员、分两层挑」的分支。
+// 最小失败输入：一行引用合并了 a、b 的供应商(自动)，后面跟一个普通来源，路由按顺序——修复前这一行只当成存着的那个成员 a，
+// b 的额度明天作废也不会用。tier：unit，真实 resolver 与注入依赖。
+describe('a source that refers to a combined provider', () => {
+  const view = (id: string) => ({
+    id, name: id.toUpperCase(), source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
+    models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
+  }) as unknown as ProviderView;
+  const plain = (providerId: string) => ({ agentKind: 'codex' as const, providerId, model: 'gpt' });
+  const merged = { ...plain('a'), merged: { id: 'auto:openai', model: 'gpt' } };
+  const groups = (strategy: ModelGroupRoute['strategy'], candidates: ModelGroupRoute['candidates'], members = [plain('a'), plain('b')]): ModelGroupsConfig => ({
+    sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: 'a' }, { providerId: 'b' }] }],
+    routes: [
+      { id: 'r1', name: 'Mine', strategy, candidates },
+      ...(members.length > 0 ? [{ id: 'src:gpt', name: 'GPT', strategy: 'expiring' as const, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt' }, candidates: members }] : []),
+    ],
+  });
+  const make = (config: ModelGroupsConfig) => createModelGroupResolver({
+    config: () => config, views: async () => [view('a'), view('b'), view('api')], agents: () => ['codex'], harnessInstalled: async () => true,
+    // a 的周额度周日才重置，b 的明天重置：合并的供应商自己(自动)会先用 b。
+    quotaWindows: async () => new Map([['a', [week(26, 100)]], ['b', [week(39, 20)]]]), scope: () => 'owner', now: () => NOW,
+  });
+  const selection = { type: 'route', id: 'r1' } as const;
+  const states = (result: ModelGroupResolveResult) => result.trace.map((entry) => `${entry.providerId}:${entry.state}`);
+
+  it('lets the combined provider choose the member and the route choose the row', async () => {
+    const result = await make(groups('order', [merged, plain('api')])).resolve({ selection, dryRun: true });
+    expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'b' }, why: 'order' });
+    expect(result.outcome === 'routed' && 'via' in result.route).toBe(false);
+    expect(states(result)).toEqual(['a:standby', 'b:picked', 'api:standby']);
+    // 这条路由里只有这一行时，原因写它在行里是怎么挑出来的，不写「只有这一个」。
+    const alone = await make(groups('order', [merged])).resolve({ selection, dryRun: true });
+    expect(alone).toMatchObject({ route: { providerId: 'b' }, why: 'expiring' });
+  });
+
+  it('rotates between rows, not between the members of one row', async () => {
+    const resolver = make(groups('rotate', [merged, plain('api')]));
+    const picks: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const adopted = await resolver.resolve({ selection });
+      resolver.commit(adopted.decisionId!);
+      if (adopted.outcome === 'routed') picks.push(adopted.route.providerId);
+    }
+    expect(picks).toEqual(['b', 'api', 'b', 'api']);
+  });
+
+  it('counts a source once, follows the row switch, and skips a row whose combined provider is gone', async () => {
+    // a 既单独列在前面、又在合并的那一行里：只算前面那一次，按顺序就是它。
+    const twice = await make(groups('order', [plain('a'), merged, plain('api')])).resolve({ selection, dryRun: true });
+    expect(states(twice)).toEqual(['a:picked', 'b:standby', 'api:standby']);
+    const off = await make(groups('order', [{ ...merged, off: true }, plain('api')])).resolve({ selection, dryRun: true });
+    expect(states(off)).toEqual(['a:skipped', 'b:skipped', 'api:picked']);
+    // 这个模型上已经没有成员：这一行按关掉算，不退回去用存着的那个成员 a。
+    const gone = await make(groups('order', [merged, plain('api')], [])).resolve({ selection, dryRun: true });
+    expect(states(gone)).toEqual(['a:skipped', 'api:picked']);
+  });
+
+  it('keeps the reference when the configuration is saved and never stores the expansion', () => {
+    const saved = normalizeModelGroupsConfig({ routes: [{ id: 'r1', name: 'Mine', strategy: 'order',
+      candidates: [{ ...merged, via: { key: 'k', strategy: 'order', name: 'OpenAI' } }] }] });
+    expect(saved.routes[0].candidates).toEqual([merged]);
+    expect(modelGroupCandidateKey(merged)).not.toBe(modelGroupCandidateKey(plain('a')));
+  });
+});
