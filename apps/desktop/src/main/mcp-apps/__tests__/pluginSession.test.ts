@@ -20,7 +20,7 @@ import { PluginMarketLedger, type PluginMarketInstallationRecord } from '../../p
 import { createMarketSourceIdOf } from '../../plugin-market/sources/sourceId';
 import { ghostInstallApprovalToken, GHOST_INSTALL_MANIFEST_MAX_BYTES, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../shared/pluginIdentity';
-import { pluginMarketFetchAddress } from '../../../shared/pluginMarket';
+import { marketSourceKey, pluginMarketFetchAddress } from '../../../shared/pluginMarket';
 import { bindPluginSessionPage, requirePluginSessionView } from '../pluginSession';
 import { pagePermissionSessionChanged } from '../pagePermissions';
 
@@ -206,7 +206,12 @@ async function setupCustomGitPageHarness() {
   });
 
   const pluginId = 'custom:team:alpha';
-  const configSourceKey = 'git:https://origin.example.test/team/market.git#main';
+  const configSourceKey = marketSourceKey({
+    type: 'git',
+    url: 'https://origin.example.test/team/market.git',
+    ref: 'main',
+    sparsePaths: [],
+  });
   const installFromRepo = async (opts: {
     version: string;
     actualUrl: string | null;
@@ -348,9 +353,9 @@ it('never re-grants access to a legacy custom Git page receipt lacking actual-so
     await expect(h.service.updatePage(installed.instanceId, { taskId: legacyTaskId, title: 'Hijacked' }))
       .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
 
-    // Case 2: current install ALSO lacks valid sourceIdBinding (missing, malformed, or manifest mismatch) ->
-    // config sourceKey equality must never re-grant access to the legacy page or allow creating an unbound Git page.
-    const unverifiedCases: Array<() => void> = [
+    // Case 2: current install lacks valid sourceIdBinding (missing or malformed) while manifest still matches ->
+    // binds to the per-install revision key, so legacy config-only receipts still fail open/update.
+    const unverifiedBindingCases: Array<() => void> = [
       () => {
         const noBinding = { ...installed.record };
         delete noBinding.sourceIdBinding;
@@ -368,18 +373,143 @@ it('never re-grants access to a legacy custom Git page receipt lacking actual-so
           sourceIdBinding: { ...installed.record.sourceIdBinding!, keyId: 'bad' },
         });
       },
-      () => {
-        h.ledger.upsertInstallation({ ...installed.record, rawManifestSha256: 'e'.repeat(64) });
-      },
     ];
-    for (const mutate of unverifiedCases) {
+    for (const mutate of unverifiedBindingCases) {
       mutate();
       await expect(h.openPage(legacyTaskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
       await expect(h.service.updatePage(installed.instanceId, { taskId: legacyTaskId, title: 'Hijacked' }))
-        .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
-      await expect(h.service.createPage(installed.instanceId, { requestKey: `new-${Math.random()}`, viewId: 'page', title: 'New' }))
-        .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+        .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
     }
+
+    // Case 3: ledger rawManifestSha256 mismatches installed disk manifest -> fail closed completely.
+    h.ledger.upsertInstallation({ ...installed.record, rawManifestSha256: 'e'.repeat(64) });
+    await expect(h.openPage(legacyTaskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.service.updatePage(installed.instanceId, { taskId: legacyTaskId, title: 'Hijacked' }))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    await expect(h.service.createPage(installed.instanceId, { requestKey: 'mismatch-new', viewId: 'page', title: 'New' }))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+  } finally {
+    clearCurrentDbClient();
+    await h.db.dispose();
+  }
+});
+
+/*
+ * 测试价值（PR #12731 复审 6113305839 第 1、2 条：无来源证明 Git 安装仍可新建/维护本安装页且重装不继承；旧回执停用/卸载清活动态）
+ * - 生产入口与可观察结果：resolvePluginSessionInstallationKey + requirePluginSessionView + bindPluginSessionPage +
+ *   createPluginTaskService(createPage / updatePage / clearPageActivity / withUninstall) + clearPluginPageActivity。
+ * - Bug／规则依据：PR #12731 复审 6113305839（1. 合法 Git 安装因 includeIf.onbranch 等原因缺省 sourceIdBinding 时此前
+ *   createPage 报 MCP_APP_SOURCE_UNAVAILABLE；2. 升级前残留 running/needs-interaction 的旧回执在停用/卸载时按新键清不到）。
+ * - 现有覆盖缺口：上方用例未覆盖无 sourceIdBinding 时的建页／重开／更新／重装轮换，以及旧回执在停用与卸载时的清活动态。
+ * - 最小失败输入：omitBinding: true 的 Git 安装调 createPage；以及 phase 为 running/needs-interaction 的旧 4 元组回执经
+ *   clearPageActivity / withUninstall 清理。
+ * - tier：unit（内存 SQLite inline worker + 临时目录 GhostManager／账本，无外网或子进程）。
+ */
+it('allows an unverified custom Git install to create, reopen and update its own pages, while rotating identity on reinstall', async () => {
+  const h = await setupCustomGitPageHarness();
+  try {
+    // 1. Legitimate Git install whose sourceIdBinding was omitted (e.g. unrelated includeIf.onbranch in git config).
+    const a = await h.installFromRepo({ version: '1.0.0', actualUrl: null, omitBinding: true });
+    expect(a.record.sourceIdBinding).toBeUndefined();
+    const created = await h.service.createPage(a.instanceId, { requestKey: 'unverified-1', viewId: 'page', title: 'First Install Page' });
+    const opened = await h.openPage(created.taskId);
+    expect(opened.projectContext?.({})).toMatchObject({
+      context: { sessionId: created.taskId, task: { title: 'First Install Page', status: 'active' } },
+    });
+    await h.service.updatePage(a.instanceId, { taskId: created.taskId, title: 'Edited In Same Install', phase: 'running' });
+
+    // Disable + re-enable preserves the persisted approval revision, so the same installation still owns its page.
+    await h.manager.setEnabled(installedGhostPhysicalRelId(a.ghost), false);
+    await expect(h.openPage(created.taskId)).rejects.toThrow('MCP_APP_PLUGIN_DISABLED');
+    await h.manager.setEnabled(installedGhostPhysicalRelId(a.ghost), true);
+    const reopened = await h.openPage(created.taskId);
+    expect(reopened.projectContext?.({})).toMatchObject({
+      context: { sessionId: created.taskId, task: { title: 'Edited In Same Install', status: 'active' } },
+    });
+
+    // 2. Uninstall and reinstall (still without sourceIdBinding) -> new install gets a fresh revision and must not inherit old pages.
+    const aKey = registry.getKey!(h.manager.findInstalledInstance(a.instanceId)!);
+    expect(aKey).toBeTruthy();
+    await h.service.withUninstall(a.instanceId, async () => {
+      const removed = await h.manager.uninstall(installedGhostPhysicalRelId(a.ghost), { cleanupPrivateState: true });
+      if ('rejection' in removed) throw new Error(removed.rejection.reason);
+    }, aKey);
+    h.ledger.markRemovedRecord(a.record, null);
+
+    const b = await h.installFromRepo({ version: '1.0.0', actualUrl: null, omitBinding: true });
+    expect(b.instanceId).toBe(a.instanceId);
+    await expect(h.openPage(created.taskId)).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.service.updatePage(b.instanceId, { taskId: created.taskId, title: 'Hijacked After Reinstall' }))
+      .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    await expect(h.service.createPage(b.instanceId, { requestKey: 'unverified-1', viewId: 'page', title: 'First Install Page' }))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+
+    // The reinstalled plugin can still create and manage its own brand-new page.
+    const ownNew = await h.service.createPage(b.instanceId, { requestKey: 'unverified-2', viewId: 'page', title: 'Fresh Page B' });
+    expect((await h.openPage(ownNew.taskId)).projectContext?.({})).toMatchObject({
+      context: { sessionId: ownNew.taskId, task: { title: 'Fresh Page B', status: 'active' } },
+    });
+  } finally {
+    clearCurrentDbClient();
+    await h.db.dispose();
+  }
+});
+
+it('clears stale activity on pre-upgrade custom Git page receipts during disable and uninstall without re-granting access', async () => {
+  const h = await setupCustomGitPageHarness();
+  try {
+    const installed = await h.installFromRepo({ version: '1.0.0', actualUrl: 'https://repo-a.example.test/team/market.git' });
+    const legacyKey = JSON.stringify(['market', null, h.pluginId, h.configSourceKey]);
+    const otherConfigKey = JSON.stringify([
+      'market',
+      null,
+      h.pluginId,
+      marketSourceKey({ type: 'git', url: 'https://other.example.test/team/market.git', ref: 'main', sparsePaths: [] }),
+    ]);
+    const seedLegacy = async (id: string, phase: 'running' | 'needs-interaction', sourceKey: string) => {
+      await h.db.exec("INSERT INTO sessions (id, title, status, source) VALUES (?, ?, 'active', 'plugin-page')", [id, id]);
+      await h.db.exec(
+        "INSERT INTO plugin_task_requests (id, plugin_id, operation, target_id, request_key, fingerprint, payload, revision, created_at) VALUES (?, ?, 'createPage', '', ?, ?, ?, 0, 1)",
+        [id, installed.instanceId, `req-${id}`, `fp-${id}`, JSON.stringify({ viewId: 'page', name: 'Alpha', sourceKey, phase })],
+      );
+    };
+    const readPhase = async (id: string) => {
+      const row = await h.db.queryOne<{ payload: string }>(
+        "SELECT payload FROM plugin_task_requests WHERE id = ? AND operation = 'createPage'", [id],
+      );
+      return JSON.parse(row!.payload).phase as string;
+    };
+
+    await seedLegacy('legacy-running', 'running', legacyKey);
+    await seedLegacy('legacy-waiting', 'needs-interaction', legacyKey);
+    await seedLegacy('other-config', 'running', otherConfigKey);
+
+    // 1. Disable path (clearPageActivity with the current post-upgrade key) clears legacy receipts to idle.
+    const currentKey = registry.getKey!(installed.ghost)!;
+    expect(currentKey).not.toBe(legacyKey);
+    await h.service.clearPageActivity(installed.instanceId, currentKey);
+    expect(await readPhase('legacy-running')).toBe('idle');
+    expect(await readPhase('legacy-waiting')).toBe('idle');
+    expect(await readPhase('other-config')).toBe('running');
+    // Access restrictions remain enforced on the legacy receipts.
+    await expect(h.openPage('legacy-running')).rejects.toThrow('MCP_APP_PLUGIN_UNINSTALLED');
+    await expect(h.service.updatePage(installed.instanceId, { taskId: 'legacy-running', title: 'Hijacked' }))
+      .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+
+    // 2. Uninstall path (also tested with an unverified Git install lacking sourceIdBinding) clears legacy receipts to idle.
+    await h.db.exec("UPDATE plugin_task_requests SET payload = json_set(payload, '$.phase', 'needs-interaction') WHERE id = 'legacy-waiting'");
+    const noBinding = { ...installed.record };
+    delete noBinding.sourceIdBinding;
+    h.ledger.upsertInstallation(noBinding);
+    const unverifiedKey = registry.getKey!(installed.ghost)!;
+    expect(unverifiedKey).toBeTruthy();
+    expect(unverifiedKey).not.toBe(legacyKey);
+    await h.service.withUninstall(installed.instanceId, async () => {
+      const removed = await h.manager.uninstall(installedGhostPhysicalRelId(installed.ghost), { cleanupPrivateState: true });
+      if ('rejection' in removed) throw new Error(removed.rejection.reason);
+    }, unverifiedKey);
+    expect(await readPhase('legacy-waiting')).toBe('idle');
+    expect(await readPhase('other-config')).toBe('running');
   } finally {
     clearCurrentDbClient();
     await h.db.dispose();

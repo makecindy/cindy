@@ -30,7 +30,11 @@ export function verifiedGitMarketSourceBinding(
 /**
  * Private binding identity for a plugin task page.
  * Custom Git market installs bind to the verified actual fetch source (`sourceIdBinding`)
- * so reinstalling another repository behind the same config cannot inherit old task pages.
+ * so same-source updates preserve pages while reinstalling another repository behind the
+ * same config cannot inherit them. When a legitimate Git install lacks `sourceIdBinding`
+ * (e.g. an unrelated `includeIf.onbranch` in git config), bind to the Host-persisted
+ * approval revision so this installation can still manage its own new pages while
+ * rotating on reinstall and never re-granting access to legacy config-only receipts.
  */
 export function resolvePluginSessionInstallationKey(
   ghost: InstalledGhost,
@@ -49,14 +53,52 @@ export function resolvePluginSessionInstallationKey(
     if (lookup.kind !== 'found' || !lookup.record.installed) return undefined;
     const record = lookup.record;
     if (record.source === 'git-market') {
-      const verified = verifiedGitMarketSourceBinding(record, readRawManifestSha256(ghost.dir));
-      if (!verified) return undefined;
+      const installedRaw = readRawManifestSha256(ghost.dir);
+      const verified = verifiedGitMarketSourceBinding(record, installedRaw);
+      if (verified) {
+        return JSON.stringify([
+          'market', record.namespace ?? null, record.pluginId, verified.sourceKey, verified.keyId, verified.sourceId,
+        ]);
+      }
+      if (typeof record.sourceKey !== 'string' || !record.sourceKey) return undefined;
+      if (typeof record.rawManifestSha256 === 'string' && record.rawManifestSha256 && installedRaw !== record.rawManifestSha256) {
+        return undefined;
+      }
+      const revision = ghost.approval?.state === 'approved' ? ghost.approval.revision : undefined;
+      if (typeof revision !== 'string' || !revision) return undefined;
       return JSON.stringify([
-        'market', record.namespace ?? null, record.pluginId, verified.sourceKey, verified.keyId, verified.sourceId,
+        'market-installation', record.namespace ?? null, record.pluginId, record.sourceKey, revision,
       ]);
     }
     return JSON.stringify(['market', record.namespace ?? null, record.pluginId, record.sourceKey ?? null]);
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Activity-cleanup keys for disable/uninstall only (never used for page open/update access).
+ * For custom Git market keys, also include the pre-upgrade config-only 4-tuple so stale
+ * `running`/`needs-interaction` receipts left from before the upgrade are cleared to `idle`.
+ */
+export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
+  const keys = [sourceKey];
+  try {
+    const parsed: unknown = JSON.parse(sourceKey);
+    if (
+      Array.isArray(parsed) &&
+      ((parsed[0] === 'market' && parsed.length === 6) ||
+        (parsed[0] === 'market-installation' && parsed.length === 5)) &&
+      (parsed[1] === null || typeof parsed[1] === 'string') &&
+      typeof parsed[2] === 'string' &&
+      typeof parsed[3] === 'string' &&
+      parsed[3].length > 0
+    ) {
+      const legacy = JSON.stringify(['market', parsed[1], parsed[2], parsed[3]]);
+      if (!keys.includes(legacy)) keys.push(legacy);
+    }
+  } catch {
+    // Opaque or non-JSON test keys stay single-key.
+  }
+  return keys;
 }
