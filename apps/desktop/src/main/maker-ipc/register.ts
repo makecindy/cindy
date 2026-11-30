@@ -900,6 +900,7 @@ import {
   prepareCodexForCustomProviderHostChange,
   restartCodexAfterAuthModeChange,
   setBeforeLocalCodexSessionStartHook,
+  setRemoteExecBackgroundContinuation,
   setBotCapabilityAgentKindResolver,
   setModelContextRuntimeRefreshListener,
   setModelGroupRuntimeRefreshListener,
@@ -14557,6 +14558,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     if (!result.ok) throw new Error(`Input handoff continuation not accepted: ${result.errorCode}`);
   };
+
+  // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：走统一排队通道（空闲时立刻拉起，
+  // 忙时排队并支持模型已用 BashOutput 读到完成态时撤回），保留目标会话原 planMode 与权限档。
+  setRemoteExecBackgroundContinuation({
+    dispatch: async ({ sessionId, clientId, message, assertDispatchCurrent }) => {
+      await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+      const result = await sendToSessionInternal({
+        targetSessionId: sessionId,
+        message,
+        persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
+        clientId,
+        forceQueue: true,
+        inheritTargetPlanMode: true,
+        resumeWithStoredPermissionMode: true,
+        assertDispatchCurrent,
+      }, 'bot');
+      return result.ok
+        ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
+        : { ok: false };
+    },
+    cancelQueued: (sessionId, clientId) => {
+      if (!inputCoordinator.hasPendingQueueItem(sessionId, clientId)) return false;
+      inputCoordinator.remove(sessionId, clientId);
+      return true;
+    },
+  });
 
   let handoffSessionControl: SessionHandoffControlDeps | null = null;
   const notReadyControl = {
