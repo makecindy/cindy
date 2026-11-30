@@ -5002,7 +5002,7 @@
       "clearAria": "Desvincular bot de mensajería instantánea",
       "clearConfirm": {
         "title": "¿Desvincular el bot de mensajería instantánea?",
-        "description": "La desvinculación cerrará la conexión WebSocket y eliminará el ID de aplicación/secreto de aplicación/openId del propietario almacenado localmente. Para volver a habilitarlo, deberá volver a crear o volver a ingresar las credenciales.",
+        "description": "Al desvincular se desconecta el bot y se eliminan sus credenciales locales y la asociación del propietario. Puedes volver a autorizarlo con un código QR o un enlace.",
         "confirm": "Desvincular",
         "cancel": "Cancelar"
       },
@@ -5017,7 +5017,19 @@
         "hint": "Envía un mensaje privado a través del bot Feishu o Lark vinculado; sólo cuando la ventana está desenfocada.",
         "disabledHint": "Primero configure el bot y envíele un mensaje directo una vez para completar la vinculación."
       },
-      "bind": "Vincular"
+      "bind": "Vincular",
+      "qr": {
+        "description": "Escanea el código con Feishu o Lark, o abre el enlace de autorización. Confirma para conectar tu bot automáticamente.",
+        "qrAlt": "Código QR de autorización de Feishu / Lark",
+        "expiresIn": "El código QR caduca en {{seconds}} segundos",
+        "openLink": "Abrir enlace de autorización",
+        "cancel": "Cancelar autorización",
+        "begin": "Autorizar bot",
+        "retry": "Autorizar de nuevo",
+        "connecting": "Conectando el bot…",
+        "cardActionHint": "Un bot creado con un código QR solo se suscribe a eventos de mensaje. Añade el evento de acción de tarjeta en la plataforma abierta para usar los botones.",
+        "cardActionHintAction": "Abrir la plataforma abierta ↗"
+      }
     },
     "wechatBot": {
       "title": "Personal WeChat",
@@ -13447,6 +13459,14 @@
       "projectUnavailableItem": "Mover a “{{device}}” · funciones de proyecto limitadas",
       "projectUnavailableMeta": "Funciones de proyecto limitadas",
       "projectUnavailableNote": "El historial del chat se sigue sincronizando. Las reglas y automatizaciones del proyecto no se aplican en “{{device}}”.",
+      "projectDesktopNotificationUnavailable": "Las automatizaciones del proyecto se ejecutan con normalidad. La nube no envía notificaciones de escritorio. Al volver a un equipo de escritorio se aplicarán los ajustes originales.",
+      "projectSchedules": {
+        "title": "Automatizaciones del proyecto",
+        "skipped": "Programaciones no disponibles en este dispositivo ({{count}})",
+        "configuration": "No se pudieron leer los ajustes o incluyen funciones que no están disponibles en este dispositivo.",
+        "empty": "No hay programaciones del proyecto disponibles en este dispositivo.",
+        "more": "Se muestran las primeras 20 programaciones."
+      },
       "targetOutdatedItem": "Mover a “{{device}}” · versión anterior de Cindy",
       "targetOutdatedMeta": "Versión anterior de Cindy",
       "olderTargetNote": "El historial del chat se sigue sincronizando. Las reglas y automatizaciones del proyecto se aplicarán cuando actualices Cindy en “{{device}}”.",
@@ -13708,7 +13728,8 @@
           "label": "Cómo conectar",
           "existing": "Usar el bot ya configurado en Cindy",
           "manual": "Ingresar nuevas credenciales",
-          "moveNote": "El bot se retira de Configuración → Bots de mensajería instantánea, que quedará vacío. Sus chats continúan con {{name}}."
+          "moveNote": "El bot se retira de Configuración → Bots de mensajería instantánea, que quedará vacío. Sus chats continúan con {{name}}.",
+          "manualFeishu": "Crear un bot nuevo con código QR"
         },
         "imessage": {
           "serverUrlLabel": "Servidor BlueBubbles",
@@ -13767,7 +13788,11 @@
         "resetReadAloud": "Restablecer los ajustes de lectura",
         "title": "Audio en tiempo real",
         "add": "Añadir modelos de audio en tiempo real",
-        "off": "Usar síntesis de voz"
+        "off": "Usar síntesis de voz",
+        "proTitle": "Voz en tiempo real Pro",
+        "proCostHint": "El nivel Pro ofrece mejor comprensión hablada y seguimiento de instrucciones con una tarifa de uso más alta a cargo de tu cuenta.",
+        "byokHint": "También puedes usar tu propia clave API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM o proxies compatibles).",
+        "manageByok": "Usar clave propia"
       },
       "openConversation": "Abrir conversación",
       "inCallWith": "En llamada con {{name}}",
@@ -13831,6 +13856,7 @@
       "catalogError": "No se pudo cargar o guardar la configuración de síntesis de voz. Vuelve a intentarlo.",
       "start": "Empieza a hablar",
       "resume": "Reanudar",
+      "reconnect": "Reconectar",
       "retrySend": "Reconectar y enviar",
       "mute": "Silenciar",
       "interrupt": "Detener lectura",
@@ -13842,11 +13868,12 @@
         "questionElsewhere": "Hay una pregunta esperando en la tarea · la llamada continúa",
         "idle": "Todo listo cuando quieras",
         "connecting": "Conectando al reconocimiento de voz…",
+        "reconnecting": "Conexión perdida · reconectando automáticamente ({{attempt}}/{{maxAttempts}})…",
         "listening": "Escuchando",
         "thinking": "Pensando…",
         "speaking": "Hablando…",
         "paused": "En pausa · micrófono desactivado",
-        "error": "En pausa · micrófono desactivado",
+        "error": "Conexión de voz perdida · micrófono desactivado",
         "question": "Elige una opción · di su número o nombre",
         "confirmation": "Esperando tu confirmación · micrófono desactivado",
         "preparing": "Preparando voz…",
@@ -16427,6 +16454,7 @@
     "imageMissing": {
       "title": "Falta la imagen",
       "unavailable": "Imagen no disponible",
+      "remote": "Esta imagen está en otro dispositivo y no se puede mostrar aquí",
       "loading": "Cargando imagen…"
     },
     "newMessageIndicator": {
@@ -16834,7 +16862,7 @@
       "fetching": "Obteniendo archivo remoto…",
       "fetchFailed": "No se pudo obtener el archivo remoto",
       "notFound": "No se encontró el archivo remoto",
-      "outsideWorkdir": "Este archivo está fuera del directorio de trabajo de la sesión y aún no se puede acceder a él en sesiones remotas",
+      "outsideWorkdir": "Este archivo está fuera del directorio de trabajo de la sesión y aún no se puede acceder a él en sesiones remotas; copia una copia al directorio de trabajo de la sesión para abrirlo",
       "staleCopy": "Conexión remota no disponible: se muestra una copia local en caché (puede estar desactualizada)",
       "staleBadge": "Copia en caché",
       "downloadToLocal": "Descargar en esta computadora",
@@ -21392,8 +21420,8 @@
       "piStartupCloudFile": "Un archivo de instrucciones que solo está en la nube podría estar retrasando el inicio de Pi: {{path}}. Descarga este archivo en Finder, espera a que esté disponible localmente y vuelve a intentarlo. El tiempo de espera agotado podría tener otra causa.",
       "remoteEngineMissing": "El ordenador remoto no tiene ningún motor disponible. Instala un motor en ese ordenador, reinicia Cindy y vuelve a intentarlo.",
       "remoteEngineMissingOnDevice": "No hay ningún motor disponible en {{deviceName}}. Instala un motor en ese ordenador, reinicia {{appName}} y vuelve a intentarlo.",
-      "remotePiSelectionInvalid": "La versión de Pi seleccionada no está disponible en el ordenador remoto. Restaura una versión de Pi que funcione en ese ordenador, reinicia {{appName}} y vuelve a intentarlo.",
-      "remotePiSelectionInvalidOnDevice": "La versión de Pi seleccionada no está disponible en {{deviceName}}. Restaura una versión de Pi que funcione en ese ordenador, reinicia {{appName}} y vuelve a intentarlo.",
+      "remotePiSelectionInvalid": "La versión de Pi seleccionada no está disponible en el ordenador remoto. Restaura una versión de Pi que funcione en ese ordenador. En la aplicación de escritorio, usa Configuración → Acerca de → Administrar la versión Pi. Reinicia {{appName}} y vuelve a intentarlo.",
+      "remotePiSelectionInvalidOnDevice": "La versión de Pi seleccionada no está disponible en {{deviceName}}. Restaura una versión de Pi que funcione en ese ordenador. En la aplicación de escritorio, usa Configuración → Acerca de → Administrar la versión Pi. Reinicia {{appName}} y vuelve a intentarlo.",
       "remoteCapabilityUnavailable": "El servidor o computadora actual aún no admite esta acción.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo todavía no puede ejecutar el agente de una tarea programada en otro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo aún no admite notificaciones de escritorio",
@@ -21404,6 +21432,8 @@
       "openFileFailed": "No se puede abrir el archivo en el sistema",
       "emptyResponse": "El modelo no devolvió contenido. Inténtalo de nuevo. Si el contexto es muy largo, cambia de modelo.",
       "turnFailed": "La tarea falló (el modelo no devolvió detalles del error); inténtalo de nuevo.",
+      "sessionInterrupted": "La sesión se interrumpió de forma inesperada antes de que terminara este turno, así que no se puede confirmar que se haya completado. Revisa lo que ya se haya hecho.",
+      "sessionClosedMidTurn": "La sesión se cerró antes de que terminara este turno, así que no se puede confirmar que se haya completado. Revisa lo que ya se haya hecho.",
       "sendFailed": "Error al enviar: {{message}}",
       "steerNoActiveTurn": "No hay ninguna tarea en ejecución, por lo que este mensaje no se puede usar para redirigirla",
       "steerRequiresRestart": "Debes reiniciar la aplicación de escritorio para que la redirección surta efecto; este mensaje no se borró",
@@ -21433,7 +21463,8 @@
       "toolUseLoopDetectedWithCount": "El modelo repitió llamadas no válidas a herramientas. Tras {{count}} fallos, Cindy detuvo este turno para evitar un bucle infinito. Envía un mensaje nuevo para continuar.",
       "toolUseLoopDetectedConsecutiveWithCount": "El modelo repitió la misma llamada a una herramienta {{count}} veces. Cindy detuvo este turno para evitar un bucle infinito. Envía un mensaje nuevo para continuar.",
       "toolUseLoopDetectedPingPongWithCount": "El modelo alternaba repetidamente entre llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno. Envía un mensaje nuevo para continuar.",
-      "toolUseLoopDetectedRotationWithCount": "El modelo recorría repetidamente las mismas llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno para evitar que fuera infinito. Envía un mensaje nuevo para continuar."
+      "toolUseLoopDetectedRotationWithCount": "El modelo recorría repetidamente las mismas llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno para evitar que fuera infinito. Envía un mensaje nuevo para continuar.",
+      "credentialSaveFailed": "No se pudieron guardar las credenciales del bot. Vuelve a intentarlo."
     },
     "validation": {
       "feishuFieldsRequired": "App ID y App Secret son obligatorios",
@@ -21522,6 +21553,10 @@
       "customRolePredefinedError": "El nombre de rol personalizado no puede usar un nombre de rol predefinido",
       "agentLabel": "Agent",
       "permissionLabel": "Modo de permisos",
+      "permissionRestoreDefault": "Restaurar permiso predeterminado ({{mode}})",
+      "permissionFollowingDefault": "Permiso predeterminado ({{mode}})",
+      "permissionRestoreFailed": "No se pudo restaurar el permiso predeterminado del Worker. Vuelve a abrir el formulario del Worker e inténtalo de nuevo",
+      "permissionRestoreWindowUnavailable": "No se pudo restaurar el permiso predeterminado del Worker. Abre la ventana principal de Cindy en el equipo donde está la tarea e inténtalo de nuevo",
       "noAvailableModels": "No hay ningún modelo de {{agent}} disponible. Revisa la conexión del proveedor y las credenciales en Configuración.",
       "savedModelUnavailable": "El modelo guardado o su fuente no están disponibles.",
       "pluginEngineNoWorktree": "Los Workers con motor de complemento no pueden usar un worktree. Desactiva la opción de worktree para crear este Worker.",
@@ -23521,6 +23556,14 @@
     "actionFailed": "No se pudo completar la acción del complemento. Vuelve a intentarlo."
   },
   "mcpApps": {
+    "sessionDisabled": "El complemento de esta tarea está desactivado.",
+    "sessionUninstalled": "El complemento de esta tarea se ha desinstalado.",
+    "sessionPluginDetails": "Gestionar complemento",
+    "sessionSource": "Origen de la tarea",
+    "sessionSource_all": "Todas las tareas",
+    "sessionSource_ordinary": "Tareas normales",
+    "sessionSource_plugins": "Tareas de complementos",
+    "sessionOffline": "El ordenador que proporciona esta página está desconectado.",
     "composerDragFailed": "No se pudo añadir el archivo adjunto. Arrástralo de nuevo o selecciona «Añadir al cuadro de texto».",
     "composerAttachmentFormat": "Usa una imagen, un PDF o un archivo de texto sin formato de hasta 64 MiB.",
     "composerAttachmentBusy": "Espera un momento antes de añadir otro archivo adjunto.",

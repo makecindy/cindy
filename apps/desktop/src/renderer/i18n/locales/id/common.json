@@ -4922,6 +4922,18 @@
         "permission": {},
         "fullAccessConfirm": {},
         "widerConfirm": {}
+      },
+      "qr": {
+        "begin": "Otorisasi Bot",
+        "cancel": "Batalkan otorisasi",
+        "cardActionHint": "Bot yang dibuat lewat pemindaian hanya berlangganan event pesan. Tambahkan event tindakan kartu di platform terbuka untuk memakai tombol kartu.",
+        "cardActionHintAction": "Buka platform terbuka ↗",
+        "connecting": "Menghubungkan Bot-mu…",
+        "description": "Pindai dengan Feishu atau Lark, atau buka tautan otorisasi. Konfirmasi untuk menghubungkan Bot-mu secara otomatis.",
+        "expiresIn": "Kode QR kedaluwarsa dalam {{seconds}} detik",
+        "openLink": "Buka tautan otorisasi",
+        "qrAlt": "Kode QR otorisasi Feishu / Lark",
+        "retry": "Otorisasi lagi"
       }
     },
     "wechatBot": {
@@ -13357,7 +13369,15 @@
       "projectUnavailableMeta": "Dukungan proyek terbatas",
       "projectUnavailableNote": "Riwayat obrolan tetap tersinkron. Aturan proyek dan otomasi tidak berlaku di “{{device}}”.",
       "desktopSkillTargetOutdated": "“{{device}}” belum bisa menerima Skill berisi lebih dari 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer itu atau ",
-      "desktopSkillTargetOutdated_skill": "“{{device}}” belum bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal"
+      "desktopSkillTargetOutdated_skill": "“{{device}}” belum bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal",
+      "projectDesktopNotificationUnavailable": "Otomatisasi proyek berjalan seperti biasa. Cloud tidak dapat mengirim notifikasi desktop. Pengaturan notifikasimu berlaku lagi saat kamu kembali ke desktop.",
+      "projectSchedules": {
+        "configuration": "Pengaturan jadwal tidak dapat dibaca atau memakai fitur yang tidak tersedia di perangkat ini.",
+        "empty": "Belum ada jadwal proyek yang tersedia di perangkat ini.",
+        "more": "Hanya menampilkan 20 jadwal pertama.",
+        "skipped": "Jadwal yang tidak tersedia di perangkat ini ({{count}})",
+        "title": "Otomatisasi proyek"
+      }
     },
     "market": {
       "heading": "Temukan Rekan",
@@ -13535,7 +13555,8 @@
           "label": "Cara koneksi",
           "existing": "Pakai bot yang sudah diatur di Cindy",
           "manual": "Isi kredensial baru",
-          "moveNote": "Bot ini akan dipindahkan dari Pengaturan → Bot IM, dan bagian itu akan kosong; obrolan pribadi dan grupnya dialihkan ke {{name}}."
+          "moveNote": "Bot ini akan dipindahkan dari Pengaturan → Bot IM, dan bagian itu akan kosong; obrolan pribadi dan grupnya dialihkan ke {{name}}.",
+          "manualFeishu": "Buat Bot baru dengan kode QR"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles server",
@@ -13603,7 +13624,11 @@
         "resetReadAloud": "Atur ulang pengaturan pembacaan",
         "title": "Audio Real-time",
         "add": "Tambah model audio real-time",
-        "off": "Pakai sintesis suara"
+        "off": "Pakai sintesis suara",
+        "byokHint": "Kamu juga bisa memakai API key sendiri (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, atau Proxy yang kompatibel).",
+        "manageByok": "Bawa API key sendiri",
+        "proCostHint": "Tingkat Pro menawarkan pemahaman ucapan dan kepatuhan instruksi yang lebih kuat dengan tarif penggunaan lebih tinggi yang ditagihkan ke akunmu.",
+        "proTitle": "Suara real-time Pro"
       },
       "openConversation": "Buka obrolan",
       "inCallWith": "Dalam panggilan dengan {{name}}",
@@ -13688,7 +13713,8 @@
         "preparing": "Menyiapkan suara…",
         "loading": "Memuat pengaturan suara…",
         "microphone": "Menyalakan mikrofon…",
-        "muted": "Mikrofon nonaktif · kamu tetap bisa mendengarkan"
+        "muted": "Mikrofon nonaktif · kamu tetap bisa mendengarkan",
+        "reconnecting": "Koneksi terputus · menghubungkan ulang ({{attempt}}/{{maxAttempts}})…"
       },
       "errors": {
         "busy": "Suara sedang dipakai panggilan, pembacaan, pratinjau, atau dikte lain. Akhiri dulu lalu coba lagi.",
@@ -13731,7 +13757,8 @@
       "taskFromCall": "Pekerjaan dari panggilan ini",
       "viewTaskProgress": "Lihat kemajuan",
       "liveDraft": "Sedang mengenali",
-      "questionDraft": "Menunggu konfirmasi"
+      "questionDraft": "Menunggu konfirmasi",
+      "reconnect": "Hubungkan ulang"
     },
     "dmThread": {
       "newReply": "Ada balasan baru",
@@ -16253,7 +16280,8 @@
     "imageMissing": {
       "title": "Gambar hilang",
       "unavailable": "Gambar sementara tidak dapat ditampilkan",
-      "loading": "Memuat gambar…"
+      "loading": "Memuat gambar…",
+      "remote": "Gambar ini ada di perangkat lain dan tidak dapat ditampilkan di sini"
     },
     "newMessageIndicator": {
       "aria": "Kembali ke bawah, lihat {{count}} pesan baru",
@@ -21121,7 +21149,10 @@
       "remotePiSelectionInvalidOnDevice": "Versi Pi yang dipilih tidak tersedia di {{deviceName}}. Pulihkan versi Pi yang berfungsi di komputer itu, mulai ulang {{appName}}, lalu coba lagi.",
       "scheduleRemoteAgentLocationUnsupported": "Perangkat ini belum bisa menjalankan Agent tugas terjadwal di perangkat lain.",
       "scheduleDesktopNotificationUnsupported": "Perangkat ini belum mendukung notifikasi desktop",
-      "scheduleBoundModelSelectionUnsupported": "Perangkat ini belum bisa menimpa model, penyedia, atau pengaturan penalaran tugas terjadwal yang tertaut ke tugas yang ada."
+      "scheduleBoundModelSelectionUnsupported": "Perangkat ini belum bisa menimpa model, penyedia, atau pengaturan penalaran tugas terjadwal yang tertaut ke tugas yang ada.",
+      "credentialSaveFailed": "Kredensial Bot tidak dapat disimpan. Coba lagi.",
+      "sessionClosedMidTurn": "Sesi ditutup sebelum giliran ini selesai, jadi hasilnya belum terkonfirmasi. Periksa apa yang sudah dikerjakan.",
+      "sessionInterrupted": "Sesi berhenti tak terduga sebelum giliran ini selesai, jadi hasilnya belum terkonfirmasi. Periksa apa yang sudah dikerjakan."
     },
     "validation": {
       "feishuFieldsRequired": "App ID dan App Secret wajib diisi",
@@ -21260,7 +21291,11 @@
         "deviceOutdated": "Cindy di {{device}} sudah usang. Perbarui untuk menjalankan Worker di sana.",
         "dirRejected": "Direktori tidak ditemukan di {{device}} atau tidak boleh dipakai. Worker tidak dibuat.",
         "dirUnavailable": "Direktori di {{device}} sementara tidak bisa diakses. Periksa koneksi atau drive jaringan, lalu coba lagi. Worker tidak dibuat."
-      }
+      },
+      "permissionFollowingDefault": "Mengikuti default ({{mode}})",
+      "permissionRestoreDefault": "Kembalikan ke default ({{mode}})",
+      "permissionRestoreFailed": "Izin default Worker tidak dapat dikembalikan. Buka lagi formulir Worker lalu coba lagi",
+      "permissionRestoreWindowUnavailable": "Izin default Worker tidak dapat dikembalikan. Buka jendela utama Cindy di komputer tugas tersebut lalu coba lagi"
     },
     "rolePill": {
       "unread": "Pembaruan belum dibaca",
@@ -23217,7 +23252,15 @@
     "customMcp": "MCP kustom",
     "sourceLabel": "Sumber",
     "signatureLabel": "Tanda tangan",
-    "fullscreen": "Layar penuh"
+    "fullscreen": "Layar penuh",
+    "sessionDisabled": "Plugin untuk tugas ini dinonaktifkan.",
+    "sessionOffline": "Komputer yang menyediakan halaman ini sedang offline.",
+    "sessionPluginDetails": "Kelola Plugin",
+    "sessionSource": "Sumber tugas",
+    "sessionSource_all": "Semua tugas",
+    "sessionSource_ordinary": "Tugas biasa",
+    "sessionSource_plugins": "Tugas Plugin",
+    "sessionUninstalled": "Plugin untuk tugas ini sudah dicopot."
   },
   "richAnswer": {
     "invalidImageReference": "Referensi gambar tidak valid, jadi tidak bisa ditampilkan.",

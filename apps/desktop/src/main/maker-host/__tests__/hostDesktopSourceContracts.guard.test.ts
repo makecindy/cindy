@@ -1053,7 +1053,7 @@ it('loads official hook logic without its desktop assembly', async () => {
 }, 60_000);
 
 /**
- * Feishu and Telegram share the Host's IM boundary. If profile release moves
+ * Personal IM transports share the Host's IM boundary. If profile release moves
  * worktree reconciliation back into releaseDesktopHold, a write failure skips
  * IM resume (and other release callbacks). The smallest failure is that single
  * moved call; this guard complements the profile release integration test.
@@ -1071,7 +1071,8 @@ it('keeps Host IM pause and resume wired outside worktree reconciliation', async
   expect(main).toContain('await attempt(() => telegram?.close());');
   const graph = await hostImportGraph();
   expect(graph).toContain('apps/desktop/src/main/im/feishu/adapterCore.ts');
-  expect(graph.filter(file => /\/im\/feishu\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+  expect(graph).toContain('apps/desktop/src/main/im/discord/adapterCore.ts');
+  expect(graph.filter(file => /\/im\/(?:feishu|discord)\/.*\.desktop\.ts$/.test(file))).toEqual([]);
 }, 60_000);
 
 /**

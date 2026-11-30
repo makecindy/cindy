@@ -4903,7 +4903,7 @@
       "clearAria": "IM ボットの連携を解除",
       "clearConfirm": {
         "title": "IM ボットの連携を解除しますか？",
-        "description": "連携を解除すると WebSocket 接続が切れ、ローカルに保存された App ID / App Secret / オーナー openId が削除されます。再度使うには、再作成または再入力が必要です。",
+        "description": "連携を解除すると接続が切断され、この端末の認証情報とオーナーの紐付けが削除されます。QR コードまたはリンクから再度認証できます。",
         "confirm": "連携解除",
         "cancel": "キャンセル"
       },
@@ -4918,7 +4918,19 @@
         "hint": "連携済みの Feishu または Lark ボットを通じて DM を送信します。ウィンドウが非アクティブなときのみ送信されます。",
         "disabledHint": "先に Bot を設定し、DM を 1 回送信して連携を完了してください。"
       },
-      "bind": "連携"
+      "bind": "連携",
+      "qr": {
+        "description": "Feishu または Lark で QR コードをスキャンするか、認証リンクを開いてください。承認するとボットが自動で接続されます。",
+        "qrAlt": "Feishu / Lark 認証用 QR コード",
+        "expiresIn": "QR コードはあと {{seconds}} 秒で期限切れになります",
+        "openLink": "認証リンクを開く",
+        "cancel": "認証をキャンセル",
+        "begin": "認証を開始",
+        "retry": "再度認証する",
+        "connecting": "ボットに接続中…",
+        "cardActionHint": "QRコードで作成したボットはメッセージイベントのみ購読します。カードボタンを使うには、オープンプラットフォームでカードアクションのイベントを追加してください。",
+        "cardActionHintAction": "オープンプラットフォームを開く ↗"
+      }
     },
     "wechatBot": {
       "title": "個人 WeChat",
@@ -13287,6 +13299,14 @@
       "projectUnavailableItem": "「{{device}}」に移す · プロジェクト機能に制限あり",
       "projectUnavailableMeta": "プロジェクト機能に制限あり",
       "projectUnavailableNote": "チャット履歴は引き続き同期されます。「{{device}}」ではプロジェクトのルールと自動化は適用されません。",
+      "projectDesktopNotificationUnavailable": "プロジェクトの自動化は通常どおり実行されます。クラウドからデスクトップ通知は送信されません。デスクトップに戻すと元の通知設定が適用されます。",
+      "projectSchedules": {
+        "title": "プロジェクトの自動化",
+        "skipped": "このデバイスでは {{count}} 件のスケジュールを利用できません。",
+        "configuration": "設定を読み取れないか、このデバイスで利用できない機能が含まれています。",
+        "empty": "このデバイスで利用できるプロジェクトのスケジュールはありません。",
+        "more": "最初の20件を表示しています。"
+      },
       "targetOutdatedItem": "「{{device}}」に移す · 旧バージョンの Cindy",
       "targetOutdatedMeta": "旧バージョンの Cindy",
       "olderTargetNote": "チャット履歴は引き続き同期されます。「{{device}}」の Cindy を更新すると、プロジェクトのルールと自動化が適用されます。",
@@ -13546,7 +13566,8 @@
           "label": "接続方法",
           "existing": "Cindy で設定済みのボットを使う",
           "manual": "新しい認証情報を入力",
-          "moveNote": "このボットは 設定 → IM ボット から移され、そちらは空になります。これまでの個人チャットとグループチャットは {{name}} が引き継いで返信します。"
+          "moveNote": "このボットは 設定 → IM ボット から移され、そちらは空になります。これまでの個人チャットとグループチャットは {{name}} が引き継いで返信します。",
+          "manualFeishu": "QR コードで新しいボットを作成"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles サーバー",
@@ -13605,7 +13626,11 @@
         "resetReadAloud": "読み上げ設定を既定値に戻す",
         "title": "リアルタイム音声",
         "add": "リアルタイム音声モデルを追加",
-        "off": "音声合成を使用"
+        "off": "音声合成を使用",
+        "proTitle": "リアルタイム音声 Pro",
+        "proCostHint": "Pro プランは音声理解と指示追従に優れていますが、標準プランより単価が高く、実際の使用量に応じて課金されます。",
+        "byokHint": "OpenAI、Alibaba Cloud Model Studio、Zhipu GLM、または互換プロキシの独自 API キーも利用できます。",
+        "manageByok": "独自 API キー"
       },
       "openConversation": "会話を開く",
       "inCallWith": "{{name}} と通話中",
@@ -13669,6 +13694,7 @@
       "catalogError": "音声設定の読み込み、または保存に失敗しました。もう一度お試しください。",
       "start": "会話を始める",
       "resume": "再開",
+      "reconnect": "再接続",
       "retrySend": "再接続して送信",
       "mute": "ミュート",
       "interrupt": "読み上げを停止",
@@ -13680,11 +13706,12 @@
         "questionElsewhere": "タスクに回答待ちの質問があります · 通話は継続中",
         "idle": "準備ができたら開始",
         "connecting": "音声認識に接続中…",
+        "reconnecting": "接続が切れました · 自動再接続中（{{attempt}}/{{maxAttempts}}）…",
         "listening": "聞いています",
         "thinking": "考え中…",
         "speaking": "読み上げ中…",
         "paused": "一時停止 · マイクはオフ",
-        "error": "一時停止 · マイクはオフ",
+        "error": "音声接続が切れました · マイクはオフ",
         "question": "選択待ち · 選択肢の番号または名前を話せます",
         "confirmation": "確認待ち · マイクはオフ",
         "preparing": "音声を準備中…",
@@ -16255,6 +16282,7 @@
     "imageMissing": {
       "title": "画像が失われました",
       "unavailable": "画像を表示できません",
+      "remote": "この画像は別のデバイスにあるため、ここでは表示できません",
       "loading": "画像を読み込み中…"
     },
     "newMessageIndicator": {
@@ -16643,7 +16671,7 @@
       "fetching": "リモートからファイルを取得しています…",
       "fetchFailed": "リモートからのファイル取得に失敗しました",
       "notFound": "リモートにファイルが見つかりません",
-      "outsideWorkdir": "このファイルはセッションの作業ディレクトリ外にあるため、リモートセッションではまだアクセスできません",
+      "outsideWorkdir": "このファイルはセッションの作業ディレクトリ外にあるため、リモートセッションではまだアクセスできません。セッションの作業ディレクトリにコピーを置いて開いてください",
       "staleCopy": "リモート接続が利用できないため、ローカルのキャッシュ済みコピーを表示しています(最新ではない可能性があります)",
       "staleBadge": "キャッシュ済み",
       "downloadToLocal": "このコンピュータにダウンロード",
@@ -21091,8 +21119,8 @@
       "piStartupCloudFile": "クラウド上にのみある指示ファイルが Pi の起動を遅らせている可能性があります：{{path}}。Finder でこのファイルをダウンロードし、ローカルで利用できることを確認してから再試行してください。タイムアウトには別の原因がある可能性もあります。",
       "remoteEngineMissing": "リモートのコンピューターに利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、Cindy を再起動してから再試行してください。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」に利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、{{appName}} を再起動してから再試行してください。",
-      "remotePiSelectionInvalid": "リモートのコンピューターで選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻し、{{appName}} を再起動してから再試行してください。",
-      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」で選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻し、{{appName}} を再起動してから再試行してください。",
+      "remotePiSelectionInvalid": "リモートのコンピューターで選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」で選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。",
       "remoteCapabilityUnavailable": "現在のサーバーまたはコンピューターは、この操作にまだ対応していません。",
       "scheduleRemoteAgentLocationUnsupported": "このデバイスでは、スケジュールされたタスクの Agent を別のデバイスで実行できません。",
       "scheduleDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません",
@@ -21103,6 +21131,8 @@
       "openFileFailed": "システムでファイルを開けません",
       "emptyResponse": "モデルから内容が返りませんでした。再試行してください。文脈が長い場合は、モデルを変えてみてください。",
       "turnFailed": "タスクの実行に失敗しました（モデルからエラーの詳細が返されませんでした）。再試行してください。",
+      "sessionInterrupted": "このセッションはターンが完了する前に予期せず中断されました。完了を確認できないので、すでに行った内容を確認してください。",
+      "sessionClosedMidTurn": "このセッションはターンが完了する前に閉じられました。完了を確認できないので、すでに行った内容を確認してください。",
       "sendFailed": "送信に失敗：{{message}}",
       "steerNoActiveTurn": "実行中のタスクがないため、割り込み送信できません",
       "steerRequiresRestart": "割り込み送信を有効にするにはデスクトップアプリの再起動が必要です。このメッセージは消去されていません",
@@ -21132,7 +21162,8 @@
       "toolUseLoopDetectedWithCount": "モデルが無効なツール呼び出しを繰り返したため、無限ループを防ぐために {{count}} 回の失敗後にこのターンを停止しました。新しいメッセージを送信して続行できます。",
       "toolUseLoopDetectedConsecutiveWithCount": "モデルが同じツール呼び出しを {{count}} 回繰り返したため、無限ループを防ぐためこのターンを停止しました。新しいメッセージを送信して続行できます。",
       "toolUseLoopDetectedPingPongWithCount": "モデルがツール呼び出しの間を行き来するループを続けたため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。",
-      "toolUseLoopDetectedRotationWithCount": "モデルが複数のツール呼び出しを順番に繰り返したため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。"
+      "toolUseLoopDetectedRotationWithCount": "モデルが複数のツール呼び出しを順番に繰り返したため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。",
+      "credentialSaveFailed": "ボットの認証情報を保存できませんでした。もう一度お試しください。"
     },
     "validation": {
       "feishuFieldsRequired": "App ID と App Secret の両方を入力してください",
@@ -21221,6 +21252,10 @@
       "customRolePredefinedError": "カスタムロール名には既定ロール名を使用できません",
       "agentLabel": "Agent",
       "permissionLabel": "権限モード",
+      "permissionRestoreDefault": "既定の権限に戻す（{{mode}}）",
+      "permissionFollowingDefault": "既定の権限を使用（{{mode}}）",
+      "permissionRestoreFailed": "Worker の権限を既定に戻せませんでした。Worker フォームを開き直して、もう一度お試しください",
+      "permissionRestoreWindowUnavailable": "Worker の権限を既定に戻せませんでした。タスクがあるコンピューターで Cindy のメインウィンドウを開き、もう一度お試しください",
       "noAvailableModels": "利用可能な {{agent}} モデルがありません。設定でプロバイダーの接続と認証情報を確認してください。",
       "savedModelUnavailable": "前回選択したモデルまたはその接続元を利用できません。",
       "pluginEngineNoWorktree": "プラグインエンジンの Worker は worktree を使えません。worktree のオプションをオフにしてから作成してください。",
@@ -23193,6 +23228,14 @@
     "actionFailed": "プラグインの操作を完了できませんでした。もう一度お試しください。"
   },
   "mcpApps": {
+    "sessionDisabled": "このタスクのプラグインは無効です。",
+    "sessionUninstalled": "このタスクのプラグインはアンインストールされています。",
+    "sessionPluginDetails": "プラグインを管理",
+    "sessionSource": "タスクの種別",
+    "sessionSource_all": "すべてのタスク",
+    "sessionSource_ordinary": "通常のタスク",
+    "sessionSource_plugins": "プラグインのタスク",
+    "sessionOffline": "このページを提供するコンピューターはオフラインです。",
     "composerDragFailed": "添付できませんでした。もう一度ドラッグするか、「入力欄に追加」を選んでください。",
     "composerAttachmentFormat": "画像、PDF、プレーンテキストに対応しています。1 件あたり最大 64 MiB です。",
     "composerAttachmentBusy": "しばらく待ってから添付してください。",

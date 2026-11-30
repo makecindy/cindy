@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { ActivityIndicator, Alert, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { Brain, Camera, FileText, Hand, History, Info, Link2, MessageCircle, Monitor, Settings2, Sparkles } from 'lucide-react-native';
+import { AudioLines, Brain, Camera, FileText, Hand, History, Info, Link2, MessageCircle, Monitor, Settings2, Sparkles } from 'lucide-react-native';
 import { resolveRemoteText, type RemoteResource, type RemoteResourceRef, type RemoteText } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { Text, TextInput } from '@/components/AppText';
@@ -30,6 +30,7 @@ import { CompanionMemoryPage } from './CompanionMemoryPage';
 import { useCompanionMemory } from './useCompanionMemory';
 import { useCompanionAutomations } from './useCompanionAutomations';
 import { saveCompanionReplyTargetPreference, useCompanionReplyTargetPreference } from './companionReplyTargetPreference';
+import { MobileVoiceSettingsSheet } from '@/voice-call/MobileVoiceSettingsSheet';
 
 // Same identity block as iOS: a 48pt avatar and the name, not a navigation target.
 const AVATAR_SIZE = 48;
@@ -74,7 +75,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const showReplyTargets = useCompanionReplyTargetPreference();
   const [data, setData] = useState<CompanionProfileData | null>(null);
   const [page, setPage] = useState('home');
-  const [modelStage, setModelStage] = useState<'profile' | 'closing-profile' | 'picker' | 'closing-picker'>('profile');
+  const [modelStage, setModelStage] = useState<'profile' | 'closing-profile' | 'picker' | 'closing-picker' | 'closing-profile-voice' | 'voice' | 'closing-voice'>('profile');
   const [modelIndex, setModelIndex] = useState(0);
   const [editor, setEditor] = useState<CompanionProfileData | null>(null);
   const [editorPanel, setEditorPanel] = useState<string | null>(null);
@@ -336,12 +337,26 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   </View>;
   const afterClosed = () => {
     if (modelStage === 'closing-profile') { setModelStage('picker'); return; }
+    if (modelStage === 'closing-profile-voice') { setModelStage('voice'); return; }
     const taskId = pendingTask.current; pendingTask.current = null;
     const didDelete = pendingDeleted.current; pendingDeleted.current = false;
     props.onClosed?.();
     if (didDelete) { props.onDeleted?.(); return; }
     if (taskId) router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId } });
   };
+  const openVoiceSettings = resource?.ref.kind === 'bot' ? () => setModelStage('closing-profile-voice') : undefined;
+  const voiceSettingsSheet = resource?.ref.kind === 'bot' ? (
+    <MobileVoiceSettingsSheet
+      visible={visible && modelStage === 'voice'}
+      deviceId={deviceId}
+      deviceName={deviceName}
+      botId={resource.ref.id}
+      botName={name}
+      online={online}
+      onClose={() => setModelStage('closing-voice')}
+      onClosed={() => setModelStage('profile')}
+    />
+  ) : null;
   const openArtifactTask = (taskId: string) => { pendingTask.current = taskId; onClose(); };
   // Home management confirmations (restart / resume / delete) start from empty fields so a
   // leftover form value with the same id is never submitted with them.
@@ -357,7 +372,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         && (item.modelGroup ?? null) === (route.modelGroup ?? null))) return false;
       chain[modelIndex] = route; setModelSelection(true); changeValues({ ...modelValues, modelChain: serializeModelRoutes(chain), followsDefault: false }); return true; }} />;
 
-  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionProfileNativeView models={models}
+  if (Platform.OS === 'ios') return <>{modelPicker}{voiceSettingsSheet}<CompanionProfileNativeView models={models}
     visible={visible && modelStage === 'profile'} title={confirmation?.action?.confirmation ? label(confirmation.action.confirmation.title) : page === 'editor' && editor ? label(editor.resource.display.title) : t(`devices.companionProfile.${titleKey}`)}
     name={name} page={page} deviceId={deviceId} deviceName={deviceName} resource={resource} data={data} editor={editor} panel={panel}
     values={editing ? values : panel?.values ?? values} busy={busy || memory.busy} online={online} dirty={dirty || memory.dirty} loading={editorLoading}
@@ -367,6 +382,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     memoryPage={memoryPage} hasMemoryEntries={!!memoryList} automations={automations}
     onClose={dismiss} onClosed={afterClosed} onBack={page !== 'home' || confirmation ? () => void leave(false) : undefined}
     onOpen={open}
+    onOpenVoice={openVoiceSettings}
     onChange={changeValues}
     onSubmit={(target, confirmed) => { void submit(target, confirmed); }}
     onConfirm={confirm}
@@ -391,7 +407,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       <RemoteCompanionAvatar avatar={data?.resource.display.avatar ?? resource?.display.avatar} deviceId={deviceId} name={name} online={online} size={AVATAR_SIZE} />
       <Text accessibilityRole="header" numberOfLines={2} style={styles.name}>{name}</Text>
     </View>
-    <View style={styles.group}>{row('profile', Info)}{row('memory', Brain)}{row('models', Sparkles)}{row('skills', Settings2)}</View>
+    <View style={styles.group}>{row('profile', Info)}{row('memory', Brain)}{row('models', Sparkles)}{openVoiceSettings ? row('voice', AudioLines, openVoiceSettings) : null}{row('skills', Settings2)}</View>
     {/* Device preference for every teammate's chat, not part of this teammate's host profile. */}
     <View style={styles.field}>
       <Text accessibilityRole="header" style={styles.groupLabel}>{t('devices.companionProfile.chat')}</Text>
@@ -436,7 +452,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     </View> : group;
   })}</> : null;
 
-  return <>{modelPicker}<CompanionSheet visible={visible && modelStage === 'profile'} onClosed={afterClosed} onClose={dismiss}
+  return <>{modelPicker}{voiceSettingsSheet}<CompanionSheet visible={visible && modelStage === 'profile'} onClosed={afterClosed} onClose={dismiss}
       preventDismiss={dirty || busy || !!confirmation || memory.dirty || memory.busy}
       trailingAction={page === 'models' && panel?.action && !editorLoading && !deleted && !confirmation ? {
         label: t('devices.common.save'), busy, testID: 'companionProfile.models.save',

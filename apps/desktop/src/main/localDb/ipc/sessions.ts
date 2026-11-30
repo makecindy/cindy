@@ -1338,7 +1338,7 @@ export function registerSessionIpc(
         status === 'active' || status === 'archived' ? status : null;
       const loadRows = async () => {
         if (ids?.length === 0) return [];
-        const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids });
+        const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
         scheduleSessionListProjectionBackfill(rows);
         return rows.map((row) =>
           projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
@@ -1552,7 +1552,7 @@ export function registerSessionIpc(
     if (!ids.length) return [];
     const db = getDbClient().drizzle;
     const [rows, attachedIds] = await Promise.all([
-      selectSessionsByIds(db, ids),
+      selectSessionsByIds(db, ids, true),
       selectImAttachedSessionIds(db, ids),
     ]);
     return rows.map((row) => {
@@ -1573,7 +1573,7 @@ export function registerSessionIpc(
     const sid = requireString(id, 'id');
     const dbClient = getDbClient();
     const [row, imAttached] = await Promise.all([
-      selectSessionWithCount(dbClient.drizzle, sid),
+      selectSessionWithCount(dbClient.drizzle, sid, true),
       isSessionImAttachedInDb(dbClient.drizzle, sid),
     ]);
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');

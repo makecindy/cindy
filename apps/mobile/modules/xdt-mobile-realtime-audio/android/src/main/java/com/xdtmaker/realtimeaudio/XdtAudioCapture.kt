@@ -6,6 +6,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTimestamp
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Process
 import android.util.Base64
@@ -45,6 +47,8 @@ internal class XdtAudioCapture {
   private val running = AtomicBoolean(false)
 
   private var audioRecord: AudioRecord? = null
+  private var echoCanceler: AcousticEchoCanceler? = null
+  private var noiseSuppressor: NoiseSuppressor? = null
   private var prewarmedRecord: AudioRecord? = null
   private var prewarmedSampleRate: Int = 0
   private var prewarmedReadFrames: Int = 0
@@ -54,6 +58,9 @@ internal class XdtAudioCapture {
     private set
   @Volatile var ioBufferDurationMs: Double = 10.0
     private set
+  @Volatile var voiceProcessingActive: Boolean = false
+    private set
+  @Volatile var captureMuted: Boolean = false
 
   private var targetRate: Double = 16_000.0
   private var monoAnchorNs: Long = 0L
@@ -98,21 +105,45 @@ internal class XdtAudioCapture {
   }
 
   @SuppressLint("MissingPermission")
-  fun start(requestedSampleRate: Double, onReadError: (String) -> Unit) {
+  fun start(requestedSampleRate: Double, voiceProcessing: Boolean = false, onReadError: (String) -> Unit) {
     stop()
     if (!requestedSampleRate.isFinite() || requestedSampleRate < 8_000.0 || requestedSampleRate > 192_000.0) {
       throw IllegalArgumentException("Unsupported microphone sample rate.")
     }
 
     val desiredRate = requestedSampleRate.roundToInt()
-    val prepared = takePrewarmedOrCreate(desiredRate)
-      ?: throw IllegalStateException("Microphone did not provide a supported PCM format.")
+    val prepared = if (voiceProcessing) {
+      releasePrewarmed()
+      createAudioRecord(desiredRate, voiceProcessing = true)
+    } else {
+      takePrewarmedOrCreate(desiredRate)
+    } ?: throw IllegalStateException("Microphone did not provide a supported PCM format.")
 
     val record = prepared.record
     audioRecord = record
     inputSampleRate = prepared.actualSampleRate.toDouble()
     ioBufferDurationMs = prepared.readFrames.toDouble() / inputSampleRate * 1_000.0
     targetRate = requestedSampleRate
+    captureMuted = false
+    voiceProcessingActive = false
+
+    if (voiceProcessing) {
+      runCatching {
+        if (AcousticEchoCanceler.isAvailable()) {
+          echoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply {
+            enabled = true
+          }
+          voiceProcessingActive = echoCanceler?.enabled == true
+        }
+      }
+      runCatching {
+        if (NoiseSuppressor.isAvailable()) {
+          noiseSuppressor = NoiseSuppressor.create(record.audioSessionId)?.apply {
+            enabled = true
+          }
+        }
+      }
+    }
 
     written.set(0)
     read.set(0)
@@ -150,6 +181,11 @@ internal class XdtAudioCapture {
 
   fun stop() {
     running.set(false)
+    voiceProcessingActive = false
+    runCatching { echoCanceler?.release() }
+    echoCanceler = null
+    runCatching { noiseSuppressor?.release() }
+    noiseSuppressor = null
     val record = audioRecord
     if (record != null) {
       runCatching {
@@ -180,6 +216,7 @@ internal class XdtAudioCapture {
     val currentWritten = written.get()
     val inRate = inputSampleRate
     val outRate = targetRate
+    val muted = captureMuted
     while (currentRead != currentWritten) {
       val slot = slots[Math.floorMod(currentRead, SLOT_COUNT)]
       val frames = slot.frames
@@ -192,14 +229,16 @@ internal class XdtAudioCapture {
           val deltaMs = (slot.monoTimeNs - monoAnchorNs) / 1_000_000.0
           pendingCapturedAtMs = wallAnchorMs + deltaMs + (offset.toDouble() / inRate) * 1_000.0
         }
-        val sample = if (frames > 0) slot.samples[offset].toInt() else 0
-        pending.write(sample and 0xff)
-        pending.write((sample ushr 8) and 0xff)
+        if (!muted) {
+          val sample = if (frames > 0) slot.samples[offset].toInt() else 0
+          pending.write(sample and 0xff)
+          pending.write((sample ushr 8) and 0xff)
 
-        // First packet 10ms, subsequent packets 40ms (matching iOS XdtAudioCapture.m).
-        val framesPerPacket = (outRate * if (chunkIndex == 0) 0.010 else 0.040).roundToLong().coerceAtLeast(1L)
-        if (pending.size() / 2L >= framesPerPacket) {
-          packets.add(takePending())
+          // First packet 10ms, subsequent packets 40ms (matching iOS XdtAudioCapture.m).
+          val framesPerPacket = (outRate * if (chunkIndex == 0) 0.010 else 0.040).roundToLong().coerceAtLeast(1L)
+          if (pending.size() / 2L >= framesPerPacket) {
+            packets.add(takePending())
+          }
         }
         outputFrames += 1L
       }
@@ -207,7 +246,10 @@ internal class XdtAudioCapture {
       currentRead += 1
       read.set(currentRead)
     }
-    if (!running.get() && pending.size() > 0) {
+    if (muted && pending.size() > 0) {
+      pending.reset()
+    }
+    if (!running.get() && !muted && pending.size() > 0) {
       packets.add(takePending())
     }
     return packets
@@ -312,12 +354,20 @@ internal class XdtAudioCapture {
   }
 
   @SuppressLint("MissingPermission")
-  private fun createAudioRecord(desiredRate: Int): PreparedRecord? {
+  private fun createAudioRecord(desiredRate: Int, voiceProcessing: Boolean = false): PreparedRecord? {
     val candidateRates = listOf(desiredRate, 16_000, 48_000, 44_100).distinct()
-    val candidateSources = listOf(
-      MediaRecorder.AudioSource.VOICE_RECOGNITION,
-      MediaRecorder.AudioSource.MIC,
-    )
+    val candidateSources = if (voiceProcessing) {
+      listOf(
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        MediaRecorder.AudioSource.MIC,
+      )
+    } else {
+      listOf(
+        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        MediaRecorder.AudioSource.MIC,
+      )
+    }
     for (rate in candidateRates) {
       val minBufferBytes = AudioRecord.getMinBufferSize(
         rate,
