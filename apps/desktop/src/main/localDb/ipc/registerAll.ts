@@ -228,6 +228,7 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
     }));
 
   registerSessionIpc(getCurrentDbClientUserId, {
+    isBusyForArchive: isTaskBusyForArchive,
     isBusyForProjectArchive: isTaskBusyForArchive,
     readSessionStatuses: ids => listPluginSessionStatuses(ids, isDeviceLinkInvoke() ? 'device-link' : 'local'),
     resolveContextWindow: opts.resolveContextWindow,

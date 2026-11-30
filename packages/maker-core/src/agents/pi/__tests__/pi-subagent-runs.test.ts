@@ -3370,4 +3370,33 @@ describe('PI durable subagent run store', () => {
     await expect(controlPiSubagentRuns(root, runId, 'stop')).rejects.toThrow(/control directory is unavailable/);
     await expect(readdir(outside)).resolves.toEqual([]);
   });
+
+  it('parses valid usageSegments on status.json while dropping malformed entries', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174019';
+    const rawStatus = {
+      ...status(runId),
+      usageSegments: [
+        { id: 'c1:1', model: 'claude-haiku-4-5', input: 100, output: 40, cacheRead: 200, cacheWrite: 10, cost: 0.01 },
+        { id: '', input: 50 },
+        'bad-entry',
+      ],
+      tasks: [{
+        ...status(runId).tasks[0]!,
+        usageSegments: [
+          { id: 'c1:1', model: 'claude-haiku-4-5', input: 100, output: 40, cacheRead: 200, cacheWrite: 10, cost: 0.01 },
+        ],
+      }],
+    };
+    await writeStatus(root, rawStatus as unknown as ReturnType<typeof status>);
+    const scanned = [];
+    for await (const entry of scanPiSubagentRuns(root)) scanned.push(entry);
+    expect(scanned).toHaveLength(1);
+    expect(scanned[0]?.usageSegments).toEqual([
+      { id: 'c1:1', model: 'claude-haiku-4-5', input: 100, output: 40, cacheRead: 200, cacheWrite: 10, cost: 0.01 },
+    ]);
+    expect(scanned[0]?.tasks[0]?.usageSegments).toEqual([
+      { id: 'c1:1', model: 'claude-haiku-4-5', input: 100, output: 40, cacheRead: 200, cacheWrite: 10, cost: 0.01 },
+    ]);
+  });
 });

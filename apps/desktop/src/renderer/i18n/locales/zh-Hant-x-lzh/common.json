@@ -7651,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "切換 Agent 後遣 /new；若仍有權柄之疑，遣 /permission",
         "permissionModeUnsupportedOnChannelHint": "當前 Agent 不支援以此權柄模式於該渠道執行，訊將無從處理。請遣 /permission 調整權柄模式。",
         "modelLabel": "模型之配",
-        "automatic": "自擇 · 用當前可用之推薦模型",
-        "fixed": "模型已定",
-        "useAutomatic": "復自擇",
         "automaticUnavailable": "暫無可用模型，請先於模型設定中連接或啟用模型。",
         "loading": "方讀新言談配置…",
         "loadFailed": "讀新言談配置未成",
@@ -7809,7 +7806,8 @@
           "hintFollowProject": "從專案「{{project}}」於「案與模型」之設。於此換模型或思之深淺，則唯及此群。",
           "hintProjectUnavailable": "專案「{{project}}」於「案與模型」所定之模型今不可用。可往彼處重擇，或於此為此群另擇之。",
           "hintFixed": "此群另定模型。群中未另改模型之差事，得下一言時即換之；新差事徑用之。",
-          "reset": "模型復從"
+          "followDefault": "從「新言談配置」",
+          "followProject": "從項目「{{project}}」"
         },
         "permission": {
           "label": "權柄",
@@ -9388,8 +9386,7 @@
           "workdirClear": "復預設目錄",
           "followAuxiliary": "從系統輔助模型 · {{model}}",
           "followAuxiliaryUnset": "從系統輔助模型",
-          "remoteQuickAnswerHint": "此模型不行於本機。速問速答唯自本機發，故從系統輔助模型。",
-          "restoreModel": "復預設模型"
+          "remoteQuickAnswerHint": "此模型不行於本機。速問速答唯自本機發，故從系統輔助模型。"
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}} 個",
@@ -15349,6 +15346,13 @@
         "preparing": "正備…",
         "failed": "切換未成",
         "usingPrevious": "此則用 {{actual}}，{{target}} 尚未備"
+      },
+      "follow": {
+        "current": "今為 {{model}}",
+        "automatic": "自擇",
+        "badgeDefault": "常例",
+        "badgeAuto": "自擇",
+        "badgeFollow": "從"
       }
     },
     "permissionSelector": {
@@ -17551,6 +17555,21 @@
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
     },
+    "forkRecovery": {
+      "choose": "擇他供方以續",
+      "continue": "據言談錄另開差事",
+      "handoffDescription": "新差事據所選處以前之言談錄，交所擇供方。差事與檔案仍存差事電腦。交接篇幅有限，舊文或有所略，原生推理與工具狀態不能盡存。",
+      "selectModel": "請選擇模型與供方",
+      "pendingTitle": "正核新差事",
+      "pendingDescription": "建立結果未明。查同次請求可尋回差事，免於重建。若擇他供方，原請求仍或完成。",
+      "check": "查建立結果",
+      "retry": "重試分叉",
+      "update": "請更新差事電腦之 Cindy",
+      "unavailableTitle": "此段歷史暫不可用",
+      "unavailableDescription": "存此原生歷史之電腦不可用，或不能分叉。言談錄仍存差事電腦。可重試，或擇他供方據言談錄續行。",
+      "nativeSuccess": "已據原生歷史另建差事",
+      "handoffSuccess": "已據言談錄交接另建差事"
+    },
     "errorExplain": {
       "providerSafetyRefusal": {
         "title": "此覆何以見阻",
@@ -18958,6 +18977,8 @@
         "label": "尋之條件",
         "active": "篩 {{count}}",
         "reset": "重設",
+        "pinnedOnly": "只觀置頂",
+        "removePinned": "除置頂之篩",
         "allProjects": "諸案"
       },
       "match": {
@@ -24215,6 +24236,8 @@
       "chooseModel": "擇一模型",
       "editSource": "編輯所出",
       "duplicateSource": "此路已有此源、模型與引擎。",
+      "mergedUnavailable": "合併之供應商暫不可用",
+      "coveredByMerged": "已在合併之 {{name}} 中，僅計一次",
       "notConnected": "未連線",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
@@ -24287,8 +24310,7 @@
       "recentTitle": "近日所擇",
       "recentEmpty": "尚無差事用過路。",
       "keptOriginal": "路中今無可用者，仍用原擇之模型。",
-      "keptOriginalShort": "仍用原模型",
-      "latest": "近一差事所行之路"
+      "keptOriginalShort": "仍用原模型"
     },
     "switchOffer": {
       "action": "易用 {{model}} 續之",

@@ -7694,9 +7694,6 @@
         "agentUnsupportedOnChannelModeHint": "After switching Agent, send /new; if permission issues persist, send /permission.",
         "permissionModeUnsupportedOnChannelHint": "The current Agent cannot run on this channel in this permission mode, so messages cannot be processed. Send /permission to choose a supported mode.",
         "modelLabel": "Model Configuration",
-        "automatic": "Automatic · Uses an available recommended model",
-        "fixed": "Model pinned",
-        "useAutomatic": "Use automatic selection",
         "automaticUnavailable": "No model is available. Connect or enable a model in model settings.",
         "loading": "Loading new conversation configuration…",
         "loadFailed": "Failed to load new conversation configuration",
@@ -7852,7 +7849,8 @@
           "hintFollowProject": "Follows the project “{{project}}” in Projects and models. Changing the model or reasoning effort here applies to this group only.",
           "hintProjectUnavailable": "The model set for “{{project}}” in Projects and models isn’t available right now. Choose another one there, or pick one for this group here.",
           "hintFixed": "This group has its own model. Tasks in this group whose model hasn’t been changed switch on their next message; new tasks use this model.",
-          "reset": "Follow the default model again"
+          "followDefault": "Follow “New conversation” settings",
+          "followProject": "Follow project “{{project}}”"
         },
         "permission": {
           "label": "Permissions",
@@ -9445,8 +9443,7 @@
           "workdirClear": "Reset to default folder",
           "followAuxiliary": "Follow system auxiliary model · {{model}}",
           "followAuxiliaryUnset": "Follow system auxiliary model",
-          "remoteQuickAnswerHint": "This model doesn’t run on this computer. Quick answers are sent from this computer, so they use the system auxiliary model.",
-          "restoreModel": "Reset model"
+          "remoteQuickAnswerHint": "This model doesn’t run on this computer. Quick answers are sent from this computer, so they use the system auxiliary model."
         },
         "toolsTitle": "Tools",
         "toolCount_one": "{{count}} tool",
@@ -15408,6 +15405,13 @@
         "preparing": "Preparing…",
         "failed": "Switch failed",
         "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
+      },
+      "follow": {
+        "current": "Currently {{model}}",
+        "automatic": "Automatic",
+        "badgeDefault": "Default",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Following"
       }
     },
     "permissionSelector": {
@@ -17633,6 +17637,21 @@
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
     },
+    "forkRecovery": {
+      "choose": "Choose another provider to continue",
+      "continue": "Start from chat history",
+      "handoffDescription": "A new task will use chat history up to this point and the provider you select. The task and files stay on the task computer. The handoff has a size limit and may omit older content; native reasoning and tool state are not preserved.",
+      "selectModel": "Select a model and provider",
+      "pendingTitle": "Checking the new task",
+      "pendingDescription": "The creation result is not confirmed. Check the same request to find the task without creating another copy. If you choose another provider, the original request may still complete.",
+      "check": "Check result",
+      "retry": "Retry fork",
+      "update": "Update Cindy on the task computer",
+      "unavailableTitle": "This history is unavailable",
+      "unavailableDescription": "The computer holding this native history is unavailable or cannot fork it. Chat records remain on the task computer. Retry, or choose another provider to continue from those records.",
+      "nativeSuccess": "New task created from native history",
+      "handoffSuccess": "New task created with a chat-history handoff"
+    },
     "errorExplain": {
       "providerSafetyRefusal": {
         "title": "Why this reply was blocked",
@@ -19046,6 +19065,8 @@
         "label": "Search criteria",
         "active": "{{count}} filters",
         "reset": "Reset",
+        "pinnedOnly": "Pinned only",
+        "removePinned": "Remove pinned filter",
         "allProjects": "All projects"
       },
       "match": {
@@ -24318,6 +24339,8 @@
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
+      "mergedUnavailable": "Combined provider unavailable",
+      "coveredByMerged": "Already part of combined {{name}}; counted once",
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
@@ -24390,8 +24413,7 @@
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
-      "keptOriginalShort": "Kept your model",
-      "latest": "The path the latest task took"
+      "keptOriginalShort": "Kept your model"
     },
     "switchOffer": {
       "action": "Continue with {{model}}",

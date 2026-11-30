@@ -282,7 +282,7 @@ export function createStagePendingUserRuntimeAxis(ports: {
       }
       return agentSwitchDeps.selectSameAgentModel!(sessionId, updated, false);
     }
-    agentSwitchPending.set(sessionId, updated);
+    await agentSwitchPending.set(sessionId, updated);
     agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(updated));
     wakeSessionInputAfterCredentialSwitch(sessionId);
     return { deferred: true, pendingUntilSend: true };

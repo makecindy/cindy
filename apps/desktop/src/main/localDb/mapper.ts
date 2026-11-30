@@ -115,6 +115,7 @@ type ScheduleRunInsert = typeof scheduleRuns.$inferInsert;
 
 type SessionRuntimeFields = Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'model' | 'providerId' | 'effort' | 'fastMode'> & {
   scheduledModelBaseline?: string | null;
+  pendingModelChoice?: string | null;
 };
 export type SessionRuntimeProjector = (session: SessionRuntimeFields) => Partial<Session>;
 let sessionRuntimeProjector: SessionRuntimeProjector | null = null;
@@ -362,7 +363,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // another query; a normal read acknowledgement must not revoke this evidence.
   base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base);
   if (row.source === 'plugin-page') return base;
-  return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline }) };
+  return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline, pendingModelChoice: row.pendingModelChoice }) };
 }
 
 function importedReplyText(content: unknown): unknown {

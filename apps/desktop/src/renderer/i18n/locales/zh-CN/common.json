@@ -7651,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "切换 Agent 后发送 /new；仍有权限问题则发送 /permission。",
         "permissionModeUnsupportedOnChannelHint": "当前 Agent 不支持以此权限模式在该渠道运行，消息将无法处理。请发送 /permission 调整权限模式。",
         "modelLabel": "模型配置",
-        "automatic": "自动选择 · 使用当前可用的推荐模型",
-        "fixed": "已固定模型",
-        "useAutomatic": "恢复自动选择",
         "automaticUnavailable": "暂无可用模型，请先在模型设置中连接或启用模型。",
         "loading": "正在读取新对话配置…",
         "loadFailed": "读取新对话配置失败",
@@ -7809,7 +7806,8 @@
           "hintFollowProject": "跟随项目「{{project}}」在「项目与模型」里的设置。在这里换模型或推理强度，就只对这个群生效。",
           "hintProjectUnavailable": "项目「{{project}}」在「项目与模型」里设置的模型现在不可用。可以到那里重新选，或在这里给这个群单独选一个。",
           "hintFixed": "这个群单独设置了模型。群里没单独改过模型的任务，收到下一条消息时会换过去；新任务直接用它。",
-          "reset": "模型改回跟随"
+          "followDefault": "跟随「新对话配置」",
+          "followProject": "跟随项目「{{project}}」"
         },
         "permission": {
           "label": "权限",
@@ -9402,8 +9400,7 @@
           "workdirClear": "恢复默认目录",
           "followAuxiliary": "跟随系统辅助模型 · {{model}}",
           "followAuxiliaryUnset": "跟随系统辅助模型",
-          "remoteQuickAnswerHint": "这个模型不在本机运行。快问快答只能从本机发出，会改用系统辅助模型。",
-          "restoreModel": "恢复默认模型"
+          "remoteQuickAnswerHint": "这个模型不在本机运行。快问快答只能从本机发出，会改用系统辅助模型。"
         },
         "toolsTitle": "工具",
         "toolCount_other": "{{count}} 个",
@@ -15349,6 +15346,13 @@
         "preparing": "准备中…",
         "failed": "切换失败",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"
+      },
+      "follow": {
+        "current": "现在是 {{model}}",
+        "automatic": "自动选择",
+        "badgeDefault": "默认",
+        "badgeAuto": "自动",
+        "badgeFollow": "跟随"
       }
     },
     "permissionSelector": {
@@ -17551,6 +17555,21 @@
       "unavailable": "此任务绑定的订阅账号无法用于本次请求。请在执行任务的电脑上检查模型供应商中的账号设置，或选择其他模型来源。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
     },
+    "forkRecovery": {
+      "choose": "选择其他供应商继续",
+      "continue": "从对话记录开新任务",
+      "handoffDescription": "新任务将使用所选位置之前的对话记录和你选择的供应商，任务与文件仍在任务电脑上。交接有长度限制，可能省略较早内容，无法保留完整的原生推理和工具状态。",
+      "selectModel": "请选择模型和供应商",
+      "pendingTitle": "正在确认新任务",
+      "pendingDescription": "创建结果尚未确认。查询同一次请求可找回任务，不会重复创建。若选择其他供应商，原请求仍可能完成。",
+      "check": "查询创建结果",
+      "retry": "重试分叉",
+      "update": "请更新任务电脑上的 Cindy",
+      "unavailableTitle": "这段历史暂不可用",
+      "unavailableDescription": "保存这段原生历史的电脑不可用，或无法分叉。对话记录仍保留在任务电脑，可以重试，或选择其他供应商从对话记录继续。",
+      "nativeSuccess": "已从原生历史创建新任务",
+      "handoffSuccess": "已通过对话记录交接创建新任务"
+    },
     "errorExplain": {
       "providerSafetyRefusal": {
         "title": "为什么回复被拦截",
@@ -18958,6 +18977,8 @@
         "label": "搜索条件",
         "active": "筛选 {{count}}",
         "reset": "重置",
+        "pinnedOnly": "只看置顶",
+        "removePinned": "移除置顶筛选",
         "allProjects": "所有项目"
       },
       "match": {
@@ -24214,6 +24235,8 @@
       "chooseModel": "选一个模型",
       "editSource": "编辑来源",
       "duplicateSource": "这条路由已包含该来源、模型和引擎。",
+      "mergedUnavailable": "合并的供应商暂不可用",
+      "coveredByMerged": "已包含在合并的 {{name}} 里，只算一次",
       "notConnected": "没有连接",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
@@ -24286,8 +24309,7 @@
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",
       "keptOriginal": "里面没有现在能用的模型，沿用了原来选的模型。",
-      "keptOriginalShort": "沿用原来的模型",
-      "latest": "最近一次任务走的路"
+      "keptOriginalShort": "沿用原来的模型"
     },
     "switchOffer": {
       "action": "换到 {{model}} 继续",

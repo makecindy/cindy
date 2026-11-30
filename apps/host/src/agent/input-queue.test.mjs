@@ -7615,6 +7615,7 @@ for (const held of [true, false]) {
 const taskListUpdate = r => {
   const taskRestore = createHostTaskRestore({ getOwner: () => getDbClient(), publish: event => r.h.events.push(event) });
   return lockSessionRoute(createHostSessionUpdate({
+    isBusyForArchive: () => false,
     restoreTaskToActive: taskRestore.restoreTaskToActive,
     persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
     publish: event => r.h.events.push(event),

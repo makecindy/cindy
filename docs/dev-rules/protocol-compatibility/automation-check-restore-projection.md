@@ -8,10 +8,18 @@
 正常标红。检查受阻与实际执行失败分别显示；原有运行历史页面及其已读状态保持不变。
 轻量侧栏协议新增可选 `failureKind` / `failureRecovered`，旧端忽略，新端缺省按普通失败处理。
 
-任务页另按对话进展决定是否展示自动续跑失败横幅。轻量索引在失败行携带可选的
-`finishedAt`（Unix 毫秒）。同一任务的 `userSendAt` 严格晚于该次失败结束时，
-桌面和手机收起这条横幅。旧宿主缺少结束时间时继续展示，旧控制端忽略该字段。
-列表红点、运行结果和已读回执继续沿用上述调度规则。
+任务页与桌面收件箱环境健康条另按对话进展决定是否展示自动续跑失败提示。轻量索引在失败行携带可选的
+`finishedAt`（Unix 毫秒）。当同一任务的 `userSendAt` 严格晚于该次失败结束，或该会话在失败结束后
+又启动并正常收尾了新一轮（`activeTurnStartedAt > finishedAt && lastTurnEndedAt >= activeTurnStartedAt`
+且无未处置错误尾行）时，桌面与手机收起该条 `scheduled task auto-resume failed` 提示（授权失效
+`TASK_ACTION_AUTHORIZATION_EXPIRED` 与未确认模型目录 `MODEL_CATALOG_UNCONFIRMED` 除外）；
+收件箱环境健康条同时排除上游模型满载（`at capacity` / `currently overloaded` / `overloaded_error` /
+HTTP 529）等瞬时执行期过载，不新增调度索引字段。旧宿主缺少结束时间或 turn 时间戳时继续按原逻辑展示，
+旧控制端忽略无关字段。列表红点、运行结果和已读回执继续沿用上述调度规则（实现见
+`packages/maker-shared/src/scheduleModel.ts` 与 `apps/desktop/src/renderer/features/cc-agent/sidebar/environmentHealth.ts`）。
+
+会话收尾落库后，已有的 `local-db:sessions:patched` 在同一条通知中携带生效的开始与结束时间。
+在静默续跑前加载的侧栏快照直接应用该增量并重新判断提示，无需重拉会话或自动化列表。
 
 前置检查仍遵守 exit 0 放行、exit 2 跳过、其他值阻止执行。脚本可在 stdout 单独输出一行
 `CINDY_PRECHECK_OK`，表示检查完整完成（包括正常无事可做的跳过）。只有 exit 0/2 且输出未

@@ -19,6 +19,8 @@ vi.mock('../chatHistorySearch.js', () => ({
 }));
 
 import { searchConversations } from '../conversationSearch.js';
+import { executeConversationSearch } from '../ipc/search.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { cjkSeg } from '../cjkSeg.js';
 
 const conversationSearchSource = readFileSync(
@@ -184,6 +186,50 @@ afterEach(() => {
   clearCurrentDbClient();
   vi.useRealTimers();
   mocks.searchChatHistoryHybrid.mockReset();
+});
+
+// Unit: searchConversations must apply the pin union before the page limit. A
+// newer unpinned exact hit and an SSH project at the same path must not displace either pin.
+it('searches task pins and pinned project history before limiting the page', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, working_dir, remote_host_id, pinned_at, created_at, updated_at) VALUES
+        ('older', 'needle', '/repo', NULL, NULL, 1, 1),
+        ('pinned', 'needle', '/another', NULL, 2, 2, 2),
+        ('ssh', 'needle', '/repo', 'another-host', NULL, 3, 3),
+        ('unrelated', 'needle', '/another', NULL, NULL, 4, 4);
+    `);
+    const request = { query: 'needle', limit: 2, filters: { pinnedProjectKeys: ['local:/repo'] } };
+    expect((await searchConversations(request)).results.map(item => item.session.id)).toEqual(['pinned', 'older']);
+    const individualPins = await searchConversations({ ...request, filters: { pinnedProjectKeys: [] } });
+    expect(individualPins.results.map(item => item.session.id)).toEqual(['pinned']);
+  } finally { db.close(); }
+});
+
+// Unit: remote pinned project search goes through IPC. A newer standalone dialogue
+// using the project's cwd must not consume the only result on the peer.
+it('applies remote project membership before cutting the directory result page', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, working_dir, workspace_kind, created_at, updated_at) VALUES
+        ('task', 'needle', '/repo', 'project', 1, 1),
+        ('dialogue', 'needle', '/repo', 'dialogue', 2, 2);
+    `);
+    const rows = await runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'fixture', channel: 'local-db:conversations:search' },
+      () => executeConversationSearch({
+        query: 'needle', sortBy: 'activityDesc', limit: 1,
+        filters: { workingDirs: ['/repo'], projectTasksOnly: true },
+      }),
+    );
+    expect(rows.results.map(item => item.session.id)).toEqual(['task']);
+  } finally { db.close(); }
 });
 
 // Tier: unit. The public search path can find a page with no AI history by
