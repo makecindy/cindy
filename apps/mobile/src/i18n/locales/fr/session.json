@@ -365,6 +365,7 @@
     "resetResultTitle": "Réinitialisation",
     "resetFailedTitle": "Échec de la réinitialisation",
     "operationFailed": "Échec de l'opération",
+    "deleteUnconfirmed": "La suppression n’a pas encore été confirmée. Actualisez la liste des tâches un peu plus tard pour vérifier.",
     "sessionDeviceNotFound": "Impossible de trouver l'appareil auquel appartient cette session ; assurez-vous que l'appareil est connecté et réessayez.",
     "deleteMessageTitle": "Supprimer ce message ?",
     "deleteMessageBody": "Supprimer un message utilisateur ne supprime que ce message ; supprimer un message de l'IA supprime tout le tour généré après la saisie précédente de l'utilisateur. Les messages suivants sont conservés. Lors de votre prochain envoi, le contexte de l'IA est reconstruit à partir des éléments restants.",
@@ -505,7 +506,8 @@
     "worktreeUnsupported": "Cindy sur votre ordinateur ne peut pas créer de worktrees en toute sécurité. Désactivez le worktree pour continuer, ou mettez à jour Cindy sur votre ordinateur.",
     "worktreeCreateFailed": "Échec de la création du worktree : {{message}}",
     "worktreeRecoveryStateFailed": "Impossible d'enregistrer l'état de récupération du worktree. Réessayez.",
-    "worktreeCleanupPending": "Le worktree précédent est toujours en attente de nettoyage. Reconnectez l'appareil et réessayez."
+    "worktreeCleanupPending": "Le worktree précédent est toujours en attente de nettoyage. Reconnectez l'appareil et réessayez.",
+    "createRejectedResend": "Votre contenu a été restauré. Modifiez-le si besoin, puis renvoyez-le."
   },
   "menu": {
     "moveToProject": "Déplacer la tâche",
@@ -837,6 +839,9 @@
     "modelDefault": "Par défaut",
     "modelDefaultHint": "Utilise le modèle Worker par défaut de l'ordinateur",
     "permissionAuto": "Revue automatique",
+    "permissionRestoreDefault": "Rétablir la permission par défaut ({{mode}})",
+    "permissionFollowingDefault": "Permission par défaut ({{mode}})",
+    "permissionRestoreFailed": "Impossible de rétablir la permission par défaut du Worker",
     "permissionFull": "Accès complet",
     "initialTaskLabel": "Tâche initiale (facultatif)",
     "initialTaskPlaceholder": "Indiquez la première chose à lui confier, ou laissez vide pour que le Lead répartisse le travail",

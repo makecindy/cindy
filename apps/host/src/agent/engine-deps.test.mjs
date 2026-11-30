@@ -398,9 +398,11 @@ test('once the engines are chosen, an invalid Pi selection is not reported ready
   const unavailable = [];
   const binaries = createHostHarnessBinaries({ userDataDir: () => profile, harnessRoot: () => path.join(profile, 'no-bundled'),
     onUnavailable: (kind, error) => unavailable.push([kind, error]) });
+  assert.equal(binaries.isPiSelectionInvalid(), false);
   // Before an owner runtime chooses, the synchronous scan answers (and sees the leftover Pi install).
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: false, pi: true });
   assert.deepEqual(await binaries.resolve(), { 'claude-code': claude, codex: null, pi: null });
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: false, pi: false });
   assert.deepEqual(unavailable, [['pi', 'pi_selection_invalid']]);
+  assert.equal(binaries.isPiSelectionInvalid(), true);
 });

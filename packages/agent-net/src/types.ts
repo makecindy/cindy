@@ -1,6 +1,8 @@
 import type { KeyObject } from 'node:crypto';
 import type { AgentNetUplink } from '@cindy/agent-net-relay/client';
+import type { AgentNetRtcRuntime } from './webrtcOverlay.js';
 export type PathPreference = 'auto' | 'direct' | 'relay';
+export type PeerRelayVia = RelayRoute['via'] | 'webrtc';
 
 export interface PeerPathMetrics {
   directRttMs: number | null;
@@ -8,9 +10,12 @@ export interface PeerPathMetrics {
   preference: PathPreference;
   /**
    * How the peer's own datagrams reach the relay now, as it last said on the control stream (`{"relayVia":…}`, pathRouter.ts):
-   * the other leg of a relayed path. Null until it says (older peers never do).
+   * the other leg of a relayed path (`'udp' | 'websocket'`), or `'webrtc'` when carried over TURN-relayed WebRTC.
+   * Null until known (older peers never advertise it).
    */
-  peerRelayVia?: RelayRoute['via'] | null;
+  peerRelayVia?: PeerRelayVia | null;
+  /** Underlying direct transport (`'webrtc'` when direct P2P uses WebRTC DataChannel instead of native UDP). */
+  directTransport?: 'udp' | 'webrtc';
 }
 
 export interface RosterEntry { id: string; dial: unknown; }
@@ -49,6 +54,10 @@ export interface PeerChannel {
   directAddress?(): { address: string; port: number } | null;
   /** Fires when `path()` or `directAddress()` changes after the channel was adopted (for instance after hole punching). */
   onPathChange?(handler: (path: 'direct' | 'relay' | null) => void): void;
+  /** Called by `AgentNetSocket.adopt()` once this channel wins simultaneous-dial resolution. */
+  onAdopted?(): void;
+  /** Whether this channel currently sends over the shared Agent-Net relay (false when on direct UDP or WebRTC/TURN). */
+  usesSharedRelay?(): boolean;
   stats?(): Record<string, number> | null;
   addressKind?(): 'relay' | 'loopback' | 'private' | 'public' | null;
 }
@@ -248,6 +257,10 @@ export interface TransportOptions {
   portMapping?: boolean;
   /** Optional custom port-mapping controller factory (used by `socket.ts` for NativeTransport and unit tests). */
   createPortMap?(onMapped: (mapping: PortMappingEntry | null) => void): PortMapController;
+  /** Optional WebRTC DataChannel datagram overlay runtime (`webrtc-datagram-v1`). */
+  webrtcRuntime?: AgentNetRtcRuntime;
+  /** Role for WebRTC overlay negotiation: browsers initiate, desktop responds. Default `'responder'`. */
+  webrtcRole?: 'initiator' | 'responder';
 }
 /** Early stream events are bounded by the core's receive credit; do not lose them during admission. */
 export class ChannelEvents {

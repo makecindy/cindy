@@ -38,6 +38,7 @@ import {
   DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL,
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   MOBILE_REMOTE_INVOKE_CHANNELS,
+  formatRemoteError,
 } from "@cindy/maker-shared/device-link-contract";
 import {
   providerPickerListArgs,
@@ -45,6 +46,7 @@ import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
+  ORCA_WORKER_PERMISSION_PREFERENCE,
   isSharedTaskPeer,
   readDeviceFile,
   FILE_PEER_MAX_BYTES,
@@ -836,6 +838,7 @@ export interface MobileMakerTransport {
      */
     getWorkerRoles(): Promise<unknown>;
     applyWorkerRoles(mutation: OrcaWorkerRolesMutation): Promise<unknown>;
+    workerPermissionPreference(request?: { kind: 'reset'; confirmedFullAccess: boolean }): Promise<unknown>;
   };
   /**
    * 会话未读已读回执:手机端真实展示会话内容后,清掉被控端该会话的未读态
@@ -1027,7 +1030,7 @@ export interface MobileOrcaEnableOptions {
   delegateTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
   /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 被控电脑。只发给声明 supportsOrcaWorkerAgentDevice 的被控端。 */
   agentDeviceId?: string | null;
 }
@@ -1050,7 +1053,7 @@ export interface MobileOrcaCreateWorkerInput {
   effort?: string;
   fast?: boolean | 'ultrafast';
   providerId?: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
   initialTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
@@ -1290,7 +1293,11 @@ export function createMobileMakerTransport({
     listModelGroups: () =>
       call<unknown>("model-groups:get", [{ includeSourceRoutes: true }])
         .catch((error: unknown) => {
-          if (isPluginCatalogUnsupportedError(error)) return null;
+          const reason = formatRemoteError(error).replace(/^\[IPC_ERROR\]\s*/, '').trim();
+          // A local transport or shared-scope refusal doesn't prove the computer lacks model groups.
+          if (/^\[UNSUPPORTED_CAPABILITY\](?:\s|$)/.test(reason)
+            || /^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\] channel 'model-groups:get' not allowed remotely$/.test(reason)
+            || reason === "[NOT_FOUND] no local IPC handler for channel 'model-groups:get'") return null;
           throw error;
         }),
     resolveModelGroup: (request) => call<unknown>("model-groups:resolve", [request]),
@@ -1588,6 +1595,7 @@ export function createMobileMakerTransport({
       getCollaborationSettings: () => call("maker:collaboration-settings:get"),
       getWorkerRoles: () => call(ORCA_WORKER_ROLES_GET),
       applyWorkerRoles: (mutation) => call(ORCA_WORKER_ROLES_APPLY, [mutation]),
+      workerPermissionPreference: (request) => call(ORCA_WORKER_PERMISSION_PREFERENCE, request ? [request] : []),
     },
     clearSessionAttention: (sessionId, intent) =>
       call("notification:clear-session-attention", [sessionId, intent]),
@@ -1644,7 +1652,11 @@ export function createMobileMakerTransport({
         if (!isCurrent()) throw new Error('Message steer superseded');
         return call("maker:input:steer", [sessionId, expanded, opts]);
       },
-      stop: (sessionId, opts) => call("maker:input:stop", [sessionId, opts]),
+      stop: (sessionId, opts) => {
+        const stopRequestId = Math.floor(Math.random() * 0x1_0000_0000).toString(16).padStart(8, '0');
+        mobileDebugLog("info", "device-link", "explicit stop sent", { request: stopRequestId });
+        return call("maker:input:stop", [sessionId, { ...opts, stopRequestId }]);
+      },
       resume: (sessionId) => call("maker:input:resume", [sessionId]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
       retryLastError: (sessionId) =>

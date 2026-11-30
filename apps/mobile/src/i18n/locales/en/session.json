@@ -365,6 +365,7 @@
     "resetResultTitle": "Reset Result",
     "resetFailedTitle": "Reset Failed",
     "operationFailed": "Operation Failed",
+    "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the task list later to check.",
     "sessionDeviceNotFound": "Couldn't find the device this session belongs to; make sure the device is connected and try again.",
     "deleteMessageTitle": "Delete this message?",
     "deleteMessageBody": "Deleting a user message removes only that message; deleting an AI message removes the entire turn generated after the previous user input. Later messages are kept. On your next send, the AI context is rebuilt from the remaining records.",
@@ -504,7 +505,8 @@
     "worktreeUnsupported": "Cindy on your computer can't safely create worktrees. Turn worktree off to continue, or update Cindy on your computer.",
     "worktreeCreateFailed": "Failed to create worktree: {{message}}",
     "worktreeRecoveryStateFailed": "Could not save the worktree recovery state. Try again.",
-    "worktreeCleanupPending": "The previous worktree is still awaiting cleanup. Reconnect the device and try again."
+    "worktreeCleanupPending": "The previous worktree is still awaiting cleanup. Reconnect the device and try again.",
+    "createRejectedResend": "Your content is back. Adjust it if needed and send again."
   },
   "menu": {
     "moveToProject": "Move task",
@@ -834,6 +836,9 @@
     "modelDefault": "Default",
     "modelDefaultHint": "Uses the computer's default Worker model",
     "permissionAuto": "Auto-review",
+    "permissionRestoreDefault": "Restore default ({{mode}})",
+    "permissionFollowingDefault": "Following default ({{mode}})",
+    "permissionRestoreFailed": "Could not restore the default Worker permission",
     "permissionFull": "Full access",
     "initialTaskLabel": "Initial task (optional)",
     "initialTaskPlaceholder": "Write the first thing to hand it, or leave blank and let the Lead assign work",

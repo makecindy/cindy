@@ -2,9 +2,10 @@ import { RealtimeProtocolAdapter, type RealtimeToolRequest } from './realtimePro
 import { nativeVoiceCallInstructions } from '@cindy/maker-core';
 import WebSocket from 'ws';
 import type { AudioGate, AudioTrace } from '@cindy/voice-input-core';
-import type {
-  RealtimeVoiceSelection,
-  RealtimePlaybackPosition,
+import {
+  CINDY_TRANSCRIPTION_MODEL_ID,
+  type RealtimeVoiceSelection,
+  type RealtimePlaybackPosition,
 } from '../../shared/realtimeVoice.js';
 import type { VoiceConversationEvent } from '../../shared/voiceConversation.js';
 import type { RealtimeConnection } from './realtimeModels.js';
@@ -119,6 +120,9 @@ export class RealtimeVoiceSession {
           this.send(this.adapter.start({
             kind: 'call', model: this.deps.selection.modelId, voice: this.deps.selection.voice,
             instructions: nativeVoiceCallInstructions(this.deps.reference),
+            ...(this.deps.selection.providerId === 'xd'
+              ? { transcriptionModel: CINDY_TRANSCRIPTION_MODEL_ID }
+              : {}),
           }));
         } catch {
           this.fail();
@@ -300,12 +304,19 @@ export class RealtimeVoiceSession {
       for (const tool of this.tools.values()) if (tool.inputId === id) void this.executeTool(tool);
     } else if (type === 'conversation.item.input_audio_transcription.failed' && id) {
       const input = this.inputs.get(id);
-      // Transcription is required for the call record and exact-original handoff.
-      if (input && !input.suppressed) throw new Error('realtime_transcription_failed');
-      if (input) {
-        input.suppressed = true;
-        input.text = '';
-      }
+      if (!input || input.text !== undefined) return;
+      // Auxiliary input transcription failure degrades to a missing user bubble
+      // rather than dropping the audio-to-audio call; exact-original handoff
+      // still refuses to dispatch because input.text is empty.
+      input.text = '';
+      if (input.suppressed) this.send({ type: 'conversation.item.delete', item_id: id });
+      if (!this.muted && (!input.suppressed || input.question))
+        this.deps.emit({
+          type: 'realtime-utterance',
+          itemId: id,
+          text: '',
+          question: input.question,
+        });
       for (const tool of this.tools.values()) if (tool.inputId === id) void this.executeTool(tool);
     } else if (type === 'response.created' && typeof e.response?.id === 'string') {
       if (this.responseSequences.has(e.response.id)) return;

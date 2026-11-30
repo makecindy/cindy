@@ -46,9 +46,6 @@
     "apps/desktop/src/main/__tests__/dialogueWorkspace.test.ts": {
       "resetModules": 3
     },
-    "apps/desktop/src/main/__tests__/disableOrcaStrandedLead.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/__tests__/ghostAccountBoundaryOrdering.test.ts": {
       "sourceReads": 2
     },
@@ -654,7 +651,7 @@
       "resetModules": 1
     },
     "apps/desktop/src/renderer/__tests__/reducedMotionEscape.test.ts": {
-      "sourceReads": 2
+      "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/releaseNotesNormalize.test.ts": {
       "resetModules": 2

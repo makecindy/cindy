@@ -1,5 +1,5 @@
 import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { captureUsagePricing, clearUsagePricing, createUsagePricingObserver, registerUsagePricing } from '../model-usage-pricing.js';
 
 afterEach(() => clearUsagePricing('session'));
@@ -121,16 +121,17 @@ it.each([
   expect(resolve({ ...usage, threadId: 'thread-json' })).toEqual({ model: 'gpt-5.4-codex' });
 
   const ssePayload = `data: ${JSON.stringify({ type: 'response.completed', response: { ...response, model: 'gpt-5.4-sse' } })}\n\n`;
+  const onSseReceipt = vi.fn(captureUsagePricing('compressed', undefined, 'thread-sse'));
   const sseSink = createUsagePricingObserver(
     'text/event-stream',
-    captureUsagePricing('compressed', undefined, 'thread-sse'),
+    onSseReceipt,
     encoding,
   );
   const compressedSse = compress(Buffer.from(ssePayload));
   sseSink.onData?.(compressedSse.subarray(0, Math.floor(compressedSse.length / 2)));
   sseSink.onData?.(compressedSse.subarray(Math.floor(compressedSse.length / 2)));
   sseSink.onEnd?.();
-  await new Promise(resolveWait => setTimeout(resolveWait, 30));
+  await vi.waitFor(() => expect(onSseReceipt).toHaveBeenCalled());
   expect(resolve({ ...usage, threadId: 'thread-sse' })).toEqual({ model: 'gpt-5.4-sse' });
 
   const corruptSink = createUsagePricingObserver(

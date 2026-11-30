@@ -4,6 +4,8 @@ import { useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
+import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -21,6 +23,9 @@ import { snapshotRichAnswerValues } from '@/session/RichAnswer';
 import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { SessionQuickSendProvider } from '@/session/SessionQuickSendContext';
+import { SessionPluginCallProvider } from '@/session/SessionPluginCallContext';
+import { SessionGestureLockProvider } from '@/session/SessionGestureLockContext';
+import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCaller, type RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
@@ -146,6 +151,7 @@ import { usePromptRecommendation } from '@/session/usePromptRecommendation';
 import { PromptRecommendation } from '@/session/PromptRecommendation';
 import { usePromptRecommendationVisibility } from '@/session/usePromptRecommendationVisibility';
 import { useGuardedBack } from '@/utils/useGuardedBack';
+import { useSessionSendNavigation } from '@/session/useSessionSendNavigation';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
 import { sameArrayIdentity } from '@/utils/valueEquality';
@@ -315,7 +321,7 @@ import {
   applyHostModelGroupResult,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
-  useHostModelGroupsPayload,
+  useHostModelGroupsState,
   useHostModelGroupSwitchOffer,
   type HostModelGroupSwitchOffer,
 } from '@/session/hostModelGroups';
@@ -775,19 +781,19 @@ import type {
   MobileSessionAgentSwitchIntent,
 } from '@cindy/maker-shared/device-link-contract';
 import {
-  REMOTE_MEDIA_NEVER_EXPIRES,
-  cacheInlineRemoteMedia,
-  localCopyResolvedMedia,
-  resolveMobileRemoteMedia,
   type MobileRemoteMediaPresignResult,
   type MobileResolvedRemoteMedia,
 } from '@/session/remoteMedia';
 import {
-  createRemoteMediaResolveQueue,
   type RemoteMediaRequest,
   type RemoteMediaRequestOptions,
-  type RemoteMediaResolveHooks,
 } from '@/session/remoteMediaResolveQueue';
+import {
+  createCachedRemoteMediaQueue,
+  remoteMediaDiskSource,
+  sharedRemoteMediaDiskCache,
+  type CachedRemoteMediaQueue,
+} from '@/session/cachedRemoteMediaQueue';
 import { ChatFilePathContext, type ChatFilePathContextValue, type ChatFilePathTarget } from '@/session/chatFilePathContext';
 import { pathDisplayName } from '@/session/chatPathCandidate';
 import { fetchRemoteAbsFileToUrl } from '@/session/remoteAbsFileFetch';
@@ -804,10 +810,8 @@ import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/file
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowserGrid';
 import * as Clipboard from 'expo-clipboard';
-import { createRemoteMediaDiskCache, imageMimeFromUrl, type RemoteMediaDiskCache } from '@/session/remoteMediaDiskCache';
-import { createExpoRemoteMediaDiskCacheIO, downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
-import { Paths } from 'expo-file-system';
-import { PEER_FILE_DISK_RESERVE_BYTES } from '@/device-link/peerFileRegistry';
+import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
+import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
 import {
   buildRewindPreviewState,
   isCommitReadyRewindState,
@@ -1134,7 +1138,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const renderMessageScroll = useCallback(
@@ -1150,6 +1154,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     sessionEntry?: string;
     notificationResponse?: string;
     resourceKind?: string;
+    resourceHistorySessionId?: string;
     resourceCollectionId?: string;
     resourceId?: string;
     deviceId?: string;
@@ -2135,16 +2140,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   useLayoutEffect(() => {
     remoteMediaDepsRef.current = { auth, maker };
   }, [auth, maker]);
-  // 图片磁盘缓存(跨会话屏 / 跨启动):命中直接回本地 file://,零取件零桌面上传;
-  // 未命中取件成功后后台落盘。forceRefresh(skipCache)时绕过并覆盖写自愈。
-  const remoteMediaDiskCacheRef = useRef<RemoteMediaDiskCache | null>(null);
-  remoteMediaDiskCacheRef.current ??= createRemoteMediaDiskCache(createExpoRemoteMediaDiskCacheIO(), {
-    availableBytes: () => Paths.availableDiskSpace,
-    reserveBytes: PEER_FILE_DISK_RESERVE_BYTES,
-    // Preserve manual image retention; only the new regenerable video copies
-    // join pressure cleanup, with mounted players holding a protection lease.
-    canEvict: (mimeType) => mimeType.startsWith('video/'),
-  });
+  // 图片磁盘缓存(跨会话屏 / 跨启动,全 App 共用一份,见 cachedRemoteMediaQueue):命中直接回
+  // 本地 file://,零取件零桌面上传;未命中取件成功后后台落盘。forceRefresh(skipCache)时绕过并覆盖写自愈。
   // 磁盘缓存源键加设备命名空间:缓存跨账号/设备存续,不同被控端可能产生相同的
   // xdt-image:// url 字符串,裸 url 作键会把上一账号/设备的缓存文件当命中返回
   // (隐私 + 内容错乱)。经 ref 读当前 deviceId,队列工厂闭包不依赖它重建。
@@ -2154,135 +2151,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   useLayoutEffect(() => {
     deviceIdRef.current = deviceId;
   }, [deviceId]);
-  // 命名空间同时含账号与设备:桌面 deviceId 是跨登录存续的机器 id,登出也不清
-  // remote-media 缓存目录——同一台手机 + 同一台桌面换账号,仅设备命名空间仍会
-  // 命中上一账号的缓存文件。账号 id 经 deps ref 读(layout effect 已同步刷新)。
+  // 账号 id 经 deps ref 读(layout effect 已同步刷新)。
   const diskCacheSourceOf = useCallback(
-    (url: string) => {
-      const userId = remoteMediaDepsRef.current.auth.user?.id || 'unknown-user';
-      return `${userId}\u0000${deviceIdRef.current || 'unknown-device'}\u0000${url}`;
-    },
+    (url: string) => remoteMediaDiskSource(remoteMediaDepsRef.current.auth.user?.id, deviceIdRef.current, url),
     [],
   );
-  // 后台落盘中的 ossKey → store promise:DELETE 该 key 前先等对应落盘结束,
-  // 避免「离开前最后取件成功的图」store 下载撞上 DELETE 404、白丢缓存下次又要桌面端重传。
-  const pendingDiskStoresRef = useRef(new Map<string, Promise<unknown>>());
-  // DELETE 一个已取件的 OSS 对象;若其字节仍在后台落盘,等落盘结束(成败皆可)再删。
-  const deleteRemoteMediaObject = useCallback((media: MobileResolvedRemoteMedia) => {
-    if (!media.ossKey) return; // 磁盘缓存命中的条目没有在世 OSS 对象
-    const doDelete = (): void => {
-      void remoteMediaDepsRef.current.auth.apiFetch('/api/device-link/media', {
-        baseUrl: deviceLinkMediaApiBaseUrl(media.ossKey),
-        method: 'DELETE',
-        body: { key: media.ossKey },
-      }).catch(() => undefined);
-    };
-    const pending = pendingDiskStoresRef.current.get(media.ossKey);
-    if (pending) void pending.then(doDelete, doDelete);
-    else doDelete();
-  }, []);
-  const remoteMediaQueueRef = useRef<ReturnType<typeof createRemoteMediaResolveQueue> | null>(null);
+  const remoteMediaQueueRef = useRef<CachedRemoteMediaQueue | null>(null);
   // 队列工厂:本屏切 sessionId 不重挂载,换会话时旧队列 releaseAll 后必须换全新
   // 实例(released 标志一次性,释放过的队列不再回填缓存)。
-  const createRemoteMediaQueue = useCallback(() => createRemoteMediaResolveQueue({
-      resolve: async (
-        media: RemoteMediaRequest,
-        opts?: { skipCache?: boolean },
-        hooks?: RemoteMediaResolveHooks,
-      ) => {
-        const deps = remoteMediaDepsRef.current;
-        const diskCache = remoteMediaDiskCacheRef.current;
-        // 命名空间键与 deps 同一时刻捕获(首个 await 之前):切设备/账号时在飞的
-        // 取件按旧 deps 取到的字节必须落进旧命名空间,await 之后再算键会把上一
-        // 设备/账号的图写进新命名空间、之后被当命中返回。
-        // 缩略图与原图是同 url 的不同产物,磁盘键同样分离(与取件队列的分键一致);
-        // 但「回落原图」(gif/svg/老被控端缩不了图)一律落裸键(见下),因此缩略图
-        // 查找带裸键兜底——原图字节既已在盘上,缩略图直接用它,不再二次下载。
-        const bareDiskSource = diskCacheSourceOf(media.url);
-        const diskSource = (media.thumbnail ? 'thumb\u0000' : '') + bareDiskSource;
-        if (media.kind === 'image' && !opts?.skipCache && diskCache) {
-          const hit =
-                (await diskCache.lookup(diskSource).catch(() => null))
-            ?? (media.thumbnail ? await diskCache.lookup(bareDiskSource).catch(() => null) : null);
-          if (hit) {
-            return {
-              url: hit.uri,
-              // 本地缓存命中没有对应的在世 OSS 对象;空 ossKey 让退屏清理跳过 DELETE。
-              ossKey: '',
-              mimeType: hit.mimeType,
-              size: hit.size,
-              // 本地文件不过期;若被 LRU/OS 清掉,Image onError → forceRefresh 重取自愈。
-              expiresAt: REMOTE_MEDIA_NEVER_EXPIRES,
-              previewable: hit.mimeType.startsWith('image/'),
-            };
-          }
-        }
-        let retainedImage = false;
-        const resolved = await resolveMobileRemoteMedia(media, {
-          fetchRemoteMedia: deps.maker.fetchRemoteMedia,
-          ...(diskCache ? { retainLocalImage: async (image: MobileResolvedRemoteMedia) => {
-            const stored = await diskCache.store(bareDiskSource, image.url, image.mimeType, image.size);
-            const copy = stored ? await diskCache.lookup(bareDiskSource) : null;
-            if (!copy) throw new Error('IMAGE_CACHE_FAILED');
-            retainedImage = true;
-            return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
-          } } : {}),
-          ...(diskCache ? { retainLocalVideo: async (video: MobileResolvedRemoteMedia) => {
-            const stored = await diskCache.store(bareDiskSource, video.url, video.mimeType, video.size);
-            const copy = stored ? await diskCache.lookup(bareDiskSource) : null;
-            if (!copy) throw new Error('VIDEO_CACHE_FAILED');
-            return { ...video, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES,
-              protectLocalFile: () => diskCache.protect(bareDiskSource) };
-          } } : {}),
-          presignGet: (ossKey) => deps.auth.apiFetch<MobileRemoteMediaPresignResult>(
-            '/api/device-link/media/presign-get',
-            { baseUrl: deviceLinkMediaApiBaseUrl(ossKey), method: 'POST', body: { key: ossKey } },
-          ),
-        }, { ...opts, ...(media.thumbnail ? { thumbnail: true } : {}) });
-        if (resolved.inlineBase64 && diskCache) {
-          return cacheInlineRemoteMedia(media.kind, resolved, diskCache, diskSource);
-        }
-        if (media.kind === 'image' && resolved.previewable && diskCache && !retainedImage) {
-          // 登记落盘 promise(按 ossKey):退屏 DELETE 会先等它结束再删对象。
-          // 传 size:超出缓存预算的对象直接跳过落盘,不白下载整个对象。
-          // 走到这里的都是完整原图字节(inline 缩略图已在上面 return):即便请求方
-          // 要的是缩略图(被控端缩不了回落原图),也落**裸键**——lightbox 后续按裸键
-          // 取原图直接磁盘命中,不再对同一张原图二次下载、双份落盘。
-          const store = diskCache.store(bareDiskSource, resolved.url, resolved.mimeType, resolved.size)
-            .catch(() => false);
-          if (resolved.ossKey) {
-            const key = resolved.ossKey;
-            pendingDiskStoresRef.current.set(key, store.finally(() => {
-              pendingDiskStoresRef.current.delete(key);
-            }));
-          }
-          // 落盘成功后把队列缓存条目升级成本地 file://:presign 地址会被队列当 fresh
-          // 结果缓存,在有效期内同键请求一律直接命中它、再也不会重进磁盘 lookup,
-          // 于是「已经打开过的原图,关掉再打开又从 OSS 重下一整张」,盘上那份副本
-          // 永远轮不到用(用户实测 + PR #1125 review)。
-          // 这里刻意**不同步等待**落盘:调用方立即拿到可渲染的 presign 地址。取件队列
-          // maxConcurrent=2 且看不到 front,同步等待会让 lightbox 的相邻页预取同样
-          // 占住槽位,把用户正在看的那张排到已翻过去的图的后台下载之后。
-          // store 的返回值是「本次是否真的写入了新字节」:超预算跳过 / 下载失败(现存
-          // 同名旧文件被刻意保留)/ 落成 0 字节都为 false,此时绝不能改用本地文件——
-          // 否则会把**已被 onError 证伪的旧文件**当本次结果并标成永不过期。
-          void store
-            .then(async (stored) => {
-              if (!stored) return;
-              const hit = await diskCache.lookup(bareDiskSource).catch(() => null);
-              const local = localCopyResolvedMedia(resolved, hit);
-              if (local) hooks?.onLocalCopy(local);
-            })
-            .catch(() => undefined);
-        }
-        return resolved;
-      },
-      // 退屏后才完成的 in-flight 取件:缓存已被 releaseAll 清空接管不到,这里直接
-      // 补 DELETE,避免「退出时正在取件」的对象漏出退屏统一清理悬到生命周期兜底。
-      onOrphanResolved: (media) => deleteRemoteMediaObject(media),
-    }, {
-      maxCacheBytes: 16 * 1024 * 1024,
-    }), [deleteRemoteMediaObject]);
+  const createRemoteMediaQueue = useCallback(() => createCachedRemoteMediaQueue(() => {
+    const deps = remoteMediaDepsRef.current;
+    return {
+      apiFetch: deps.auth.apiFetch,
+      fetchRemoteMedia: deps.maker.fetchRemoteMedia,
+      diskSource: diskCacheSourceOf,
+    };
+  }, {
+    maxCacheBytes: 16 * 1024 * 1024,
+  }), [diskCacheSourceOf]);
   remoteMediaQueueRef.current ??= createRemoteMediaQueue();
   const voiceRecordingActiveRef = useRef(false);
   const voicePermissionRequestInFlightRef = useRef(false);
@@ -2385,6 +2271,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     (targetDeviceId: string) => createMobileMakerTransport({ deviceId: targetDeviceId, invoke }),
     [invoke],
   );
+  const collabAvailable = !isSharedTaskPeer(deviceId) && readRouteParam(params.resourceHistorySessionId) !== sessionId;
   const collab = useSessionOrcaCollab({
     maker,
     executionMakerForDevice,
@@ -2396,7 +2283,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     connectionEpoch,
     getProviders: () => collabProvidersRef.current,
     // 插件引擎任务同样可以作为协同 Lead（对齐 Desktop PR #13001；旧被控端报错由 describeOrcaError 兜底）。
-    enabled: !isSharedTaskPeer(deviceId) && !sessionManagedByHost,
+    enabled: collabAvailable && !sessionManagedByHost,
+    browseCompanionTeam: collabAvailable && sessionManagedByHost,
     sheetView: contextSheetView === 'collab' || contextSheetView === 'collab-create' ? contextSheetView : null,
     sheetOpen: contextSheetOpen,
     setSheetView: setContextSheetView,
@@ -2839,6 +2727,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   // keeps the normal composer; stop further edits only during this handoff.
   const canUseComposer = sessionOperationLayout.canUseComposer && !sessionResourceCards.blocked && companionEntry.canCompose
     && creationTask?.status !== 'create-failed';
+  // Answer-component buttons run plugin tools on the computer that runs this task.
+  const callAnswerPlugin = useCallback<RichPluginCaller>(async (request) => {
+    try {
+      return await invoke(deviceId, RICH_ANSWER_CALL_CHANNEL, [sessionId, request], { noResultCache: true }) as RichPluginCallResult;
+    } catch (error) {
+      // An older desktop does not know this channel yet.
+      if (/CHANNEL_NOT_ALLOWED/.test(error instanceof Error ? error.message : String(error)))
+        return { ok: false, message: t('message.richAnswer.callNeedsDesktopUpdate') };
+      throw error;
+    }
+  }, [deviceId, invoke, sessionId, t]);
   const canUseRemoteSessionControls = canUseComposer
     && !sessionSettingsLocked
     && !remoteRealtimeControlsUnavailable;
@@ -3432,12 +3331,34 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   // 自愈返回:canGoBack 与真实栈不一致时(reload 恢复深路由 / 重复压栈残留),
   // GO_BACK 会被静默吞掉,生产表现为"点返回永远没反应"——校验兜底见 useGuardedBack。
   const goBackOneLevel = useGuardedBack();
+  const { beginSendHandoff, deferSendNavigation } = useSessionSendNavigation(
+    JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
+  );
+  useLayoutEffect(() => {
+    deferSendNavigationRef.current = deferSendNavigation;
+    return () => {
+      if (deferSendNavigationRef.current === deferSendNavigation) deferSendNavigationRef.current = null;
+    };
+  }, [deferSendNavigation, deferSendNavigationRef]);
+  // Android may deliver Back in the same JS turn as the press, before the
+  // navigator has committed usePreventRemove. The handoff ref is synchronous.
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => deferSendNavigation(goBackOneLevel));
+    return () => sub.remove();
+  }, [goBackOneLevel, deferSendNavigation]));
+  const deferredGoBackOneLevel = useCallback(() => {
+    if (!deferSendNavigation(goBackOneLevel)) goBackOneLevel();
+  }, [deferSendNavigation, goBackOneLevel]);
   // 退出宽屏后 layout.drawerWidth 会变 0;退场期间继续用最后一个有效宽度,避免面板几何跳变。
-  const { sessionListDrawerOpen, sessionListDrawerOverlayMounted, sessionListDrawerWidthRef, sessionListDrawerClosingRef, pendingDrawerNavigationRef, openSessionListDrawer, closeSessionListDrawer, stackGestureEnabled, sessionListDrawerFloating, sessionListDrawerMotion, sessionListDrawerPullGesture, queueDrawerNavigation, handleSessionListDrawerClosed } = useConversationTaskDrawer({
+  const { sessionListDrawerOpen, sessionListDrawerOverlayMounted, sessionListDrawerWidthRef, sessionListDrawerClosingRef, pendingDrawerNavigationRef, openSessionListDrawer, closeSessionListDrawer, stackGestureEnabled: drawerAllowsStackGesture, sessionListDrawerFloating, sessionListDrawerMotion, sessionListDrawerPullGesture, queueDrawerNavigation, handleSessionListDrawerClosed } = useConversationTaskDrawer({
     enabled: wideSessionNav.enabled, persistent: paneLayout.persistent, width: wideSessionNav.drawerWidth,
     onSwipeBack: windowDimensions.height > windowDimensions.width && swipeReturnsToSource
-      && router.canGoBack() ? goBackOneLevel : undefined,
+      && router.canGoBack() ? deferredGoBackOneLevel : undefined,
   });
+  // An annotation canvas in an answer holds the finger; the screen's swipe-back waits meanwhile.
+  const [answerGestureLock, setAnswerGestureLock] = useState(false);
+  const stackGestureEnabled = drawerAllowsStackGesture && !answerGestureLock;
   const handleDrawerSelectSession = useCallback((item: RemoteSessionListItem) => {
     const targetSession = item.session as RemoteSession;
     const focusClientId = 'searchFocusClientId' in item
@@ -3460,14 +3381,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     // 上次仅延后到抽屉卸载后仍未消除 crash / 白屏。当前 SessionScreen 已完整支持
     // sessionId 原地换代，replaceParams 保持栈与 native Screen 不动，并整包替换 params
     // 以清掉旧任务的 draft / goal / focus 等一次性参数。
-    queueDrawerNavigation(() => {
+    const switchSession = () => queueDrawerNavigation(() => {
       // 必须早于 replaceParams：同一同步段先清 A 的附件与在途上传，再让页面看到 B。
       // 否则上传完成回调会经 optionsRef 的最新闭包把 A 的产物追加进 B 的 composer。
       discardAllPendingUploadsForScopeChange();
       discardSessionComposerAttachmentStateRef.current();
       switchDrawerSessionInPlace(navigation, destination);
     });
-  }, [closeSessionListDrawer, navigation, queueDrawerNavigation, sessionId, t]);
+    if (!deferSendNavigation(switchSession)) switchSession();
+  }, [closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
   // 前进导航防连点:快速双击「新建」会把 /sessions/new 压栈两层(返回要退两次),
   // 与首页各入口同一把 guardedPush 锁。
   const guardedPush = useGuardedPush();
@@ -3488,11 +3410,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   };
   const homeNewSessionActionRef = newSessionActionRef;
   const handleDrawerNewSession = useCallback(() => {
-    if (homeNewSessionActionRef.current) { homeNewSessionActionRef.current(); return; }
-    queueDrawerNavigation(() => {
-      guardedPush({ pathname: '/sessions/new', params: { deviceId, deviceName } });
-    });
-  }, [deviceId, deviceName, guardedPush, queueDrawerNavigation]);
+    const openNew = () => {
+      if (homeNewSessionActionRef.current) { homeNewSessionActionRef.current(); return; }
+      queueDrawerNavigation(() => {
+        guardedPush({ pathname: '/sessions/new', params: { deviceId, deviceName } });
+      });
+    };
+    if (!deferSendNavigation(openNew)) openNew();
+  }, [deferSendNavigation, deviceId, deviceName, guardedPush, queueDrawerNavigation]);
   // 诊断任务建在出错任务所在的电脑上，链接不带 device；共享任务的访客读不到原任务，不提供。
   const canDiagnoseError = !!deviceId && !!sessionId && !isSharedTaskPeer(deviceId);
   const handleDiagnoseError = useCallback((source: ErrorDiagnosisSource) => {
@@ -3613,11 +3538,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
 
-  useIncomingShareComposer({
-    destination: [incomingShareDestination(deviceId, sessionId), incomingShareDestination(deviceId, sessionId, {
+  const incomingShareDestinations = useMemo(() => [
+    incomingShareDestination(deviceId, sessionId),
+    incomingShareDestination(deviceId, sessionId, {
       collectionId: readRouteParam(params.resourceCollectionId) ?? '',
-      kind: readRouteParam(params.resourceKind) ?? '', id: readRouteParam(params.resourceId) ?? '',
-    })],
+      kind: readRouteParam(params.resourceKind) ?? '',
+      id: readRouteParam(params.resourceId) ?? '',
+    }),
+  ], [deviceId, sessionId, params.resourceCollectionId, params.resourceKind, params.resourceId]);
+
+  useIncomingShareComposer({
+    destination: incomingShareDestinations,
     ready: composerDraftHydrated && canUseComposer && companionEntry.ready && !queueEditingRef.current && !messageEditingRef.current,
     appendText: (text) =>
       setComposerDraft((current) => [current, text].filter(Boolean).join('\n\n')),
@@ -3827,11 +3758,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   useEffect(() => {
     if (!sessionManagedByHost) return;
     setSettingsOpen(false);
-    if (contextSheetView !== 'main') {
+    if (contextSheetView !== 'main' && !(contextSheetView === 'collab' && collab.isLead)) {
       setContextSheetView('main');
       setContextSheetOpen(false);
     }
-  }, [contextSheetView, sessionManagedByHost]);
+  }, [collab.isLead, contextSheetView, sessionManagedByHost]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -5489,7 +5420,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   // 换会话会换队列实例,消费方一律从 ref 实时取,避免闭包捏着已 release 的旧队列。
   const resolveRemoteMedia = useCallback(
     (media: RemoteMediaRequest, opts?: RemoteMediaRequestOptions) =>
-      (remoteMediaQueueRef.current ??= createRemoteMediaQueue()).request(media, opts),
+      (remoteMediaQueueRef.current ??= createRemoteMediaQueue()).queue.request(media, opts),
     [createRemoteMediaQueue],
   );
 
@@ -5499,7 +5430,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     sourceUrl: string,
     _media: MobileResolvedRemoteMedia,
   ) => {
-    remoteMediaQueueRef.current?.evict(sourceUrl);
+    remoteMediaQueueRef.current?.queue.evict(sourceUrl);
   }, []);
 
   // 全屏查看器的分享:确保拿到本地 file://(磁盘缓存命中或先落盘)再唤起系统分享单。
@@ -5516,7 +5447,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       // 避免一律按 .jpg 落地导致分享目标按扩展名误判 PNG/WebP/GIF。
       const effectiveMime = mimeType ?? imageMimeFromUrl(displayUri) ?? undefined;
       let localUri = displayUri.startsWith('file://') ? displayUri : null;
-      const diskCache = remoteMediaDiskCacheRef.current;
+      const diskCache = localUri ? null : await sharedRemoteMediaDiskCache().catch(() => null);
       if (!localUri && diskCache) {
         // 与取件落盘共用设备命名空间键:裸 url 键会命中不了既有缓存(白下载),
         // 更会重新引入跨账号/设备串味(裸键写入被下一账号同名 url 命中)。
@@ -5558,14 +5489,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   // cleanup 的情况由 OSS 生命周期规则兜底)。队列实例带一次性 released 标志,
   // 下个会话首次取件时由 resolveRemoteMedia 懒创建新实例。
   const releaseRemoteMediaQueue = useCallback(() => {
-    const released = remoteMediaQueueRef.current?.releaseAll() ?? [];
-    for (const media of released) {
-      // 仍在后台落盘的对象等落盘结束再删,避免 DELETE 抢先把落盘下载打成 404;
-      // 磁盘缓存命中的空 ossKey 条目在 deleteRemoteMediaObject 内跳过。
-      deleteRemoteMediaObject(media);
-    }
+    // 仍在后台落盘的对象等落盘结束再删,避免 DELETE 抢先把落盘下载打成 404;
+    // 磁盘缓存命中的空 ossKey 条目跳过。
+    remoteMediaQueueRef.current?.releaseAll();
     remoteMediaQueueRef.current = null;
-  }, [deleteRemoteMediaObject]);
+  }, []);
 
   useEffect(() => () => {
     releaseRemoteMediaQueue();
@@ -7059,22 +6987,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     sendInFlightRef.current = true;
     setSending(true);
     const messageWorkLease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
+    const ownerAtSend = getMobileAuthOwner();
+    let finishHandoff = !independent && !options.messageEditResend ? beginSendHandoff() : undefined;
+    let keepScreenForFeedback = false;
     try {
     let visibleDocument: ComposerDocument | undefined;
     const inputAtSend = composerInputRef.current;
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && !inputAtSend) {
+      keepScreenForFeedback = true;
       Alert.alert(t('session.screen.operationFailed'), t('session.screen.inputSyncFailed'));
       return;
     }
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && inputAtSend?.flushDocument) {
-      const ownerAtFlush = getMobileAuthOwner();
       const queueEditAtFlush = queueEditingRef.current;
-      const flushScopeAlive = () => isMobileAuthOwnerCurrent(ownerAtFlush)
+      const flushScopeAlive = () => isMobileAuthOwnerCurrent(ownerAtSend)
         && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
         && composerInputRef.current === inputAtSend && queueEditingRef.current === queueEditAtFlush;
       try {
         visibleDocument = await inputAtSend.flushDocument(flushScopeAlive);
       } catch {
+        keepScreenForFeedback = true;
         if (flushScopeAlive()) Alert.alert(t('session.screen.operationFailed'), t('session.screen.inputSyncFailed'));
         return;
       }
@@ -7112,6 +7044,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       return;
     }
     if (!currentSession) {
+      keepScreenForFeedback = true;
       setError(t('session.screen.sessionNotFoundResync'));
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       return;
@@ -7140,6 +7073,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       && pendingSkillAtSend.name === eligibleDesktopCommand.name
         ? null
         : eligibleDesktopCommand;
+    // Commands, queue edits and attachment preparation keep their own
+    // cancellation semantics once the editor has supplied its authoritative text.
+    if (finishHandoff && (!outboxEligible || earlyDesktopCommand || earlyLocalCommand || willHaveAttachments || hasPastePlaceholders())) {
+      if (finishHandoff()) return;
+      finishHandoff = undefined;
+    }
     if (outboxEligible && earlyDesktopCommand?.name === 'side') {
       if (!canUseSideChats) { setError(t('session.sideChat.unavailable')); return; }
       if (willHaveAttachments || hasAttachmentInput()) { setError(t('session.sideChat.commandAttachments')); return; }
@@ -7200,6 +7139,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       && blockedSessionModelAtSend(sessionAtSend, deviceId, composerDeviceProviders.retainedCatalog, composerDeviceProviders.pendingCatalog,
         remoteRetainedCatalog, remotePendingCatalog);
     if (blockedModel) {
+      keepScreenForFeedback = true;
       setError(blockedModel.reason === 'hidden'
         ? t('session.common.modelHiddenReselect', { model: blockedModel.modelId }) : t('models.picker.loadingDefault'));
       // 与手动打开入口一致：面板按「待切换目标 / 当前任务引擎」浏览，才能把已关闭的
@@ -7249,6 +7189,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       return;
     }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
+    if (!useDurableOutbox && finishHandoff) {
+      if (finishHandoff()) return;
+      finishHandoff = undefined;
+    }
     const outboxClientId = useDurableOutbox ? createOutboxClientId() : undefined;
     const planModeAtSend = runtimeOptions?.planModeSupported === true
       ? (readSessionRowNow() ?? currentSession).planModeEnabled === true
@@ -7264,9 +7208,33 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       && !currentTurnStreaming
       && !isRemoteSessionMissing(readSessionRowNow())
     ) {
-      await offerMobileSessionRebalance({ invoke, hostDeviceId: deviceId, sessionId, clientId: outboxClientId!, ask: askMobileSessionRebalance });
-      // 弹窗期间离开了这个任务：草稿还没清空，留在原处，不发。
-      if (outboxSessionAliveRef.current !== sessionId) return;
+      let leftBeforeRebalance = false;
+      let rearmAfterRebalance = false;
+      await offerMobileSessionRebalance({
+        invoke,
+        hostDeviceId: deviceId,
+        sessionId,
+        clientId: outboxClientId!,
+        beforeWait: () => {
+          // Both interactive prompts and auto-switch decisions wait on user input
+          // or a remote host RPC. Release any active plain-text handoff hold before
+          // waiting, without re-arming sends already released for attachments/placeholders.
+          if (!finishHandoff) return true;
+          rearmAfterRebalance = true;
+          if (finishHandoff()) {
+            leftBeforeRebalance = true;
+            return false;
+          }
+          finishHandoff = undefined;
+          return true;
+        },
+        ask: askMobileSessionRebalance,
+      });
+      // 弹窗或远端换号请求期间离开了这个任务：草稿还没清空，留在原处，不发。
+      if (leftBeforeRebalance || outboxSessionAliveRef.current !== sessionId || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
+      if (rearmAfterRebalance && !willHaveAttachments && !hasPastePlaceholders()) {
+        finishHandoff = beginSendHandoff();
+      }
     }
     if (!independent) {
       pendingSkillSelectionRef.current = null;
@@ -7375,15 +7343,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     // The optimistic clear above preserves the existing "tap sends this
     // snapshot" boundary; await the body on that captured document so a fast
     // send still carries semantic content without consuming later typing.
+    const needsRemoteReferenceHydration = documentAtSend.nodes.some(
+      (node) => node.type === 'session-link' && !!node.messageClientId && !node.agentText,
+    );
+    let rearmAfterReferenceHydration = false;
+    if (needsRemoteReferenceHydration && finishHandoff) {
+      rearmAfterReferenceHydration = true;
+      if (finishHandoff()) return;
+      finishHandoff = undefined;
+    }
     const hydratedDocumentAtSend = await hydrateComposerMessageReferenceBodies(
       documentAtSend,
       resolvePastedSessionLinkLabel,
     );
+    if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
     if (!sendScopeStillAlive()) {
       recoverCapturedDraftForScopeExit();
       sendInFlightRef.current = false;
       setSending(false);
       return;
+    }
+    if (rearmAfterReferenceHydration && !willHaveAttachments && !hasPastePlaceholders()) {
+      finishHandoff = beginSendHandoff();
     }
     if (!composerDocumentsEqual(hydratedDocumentAtSend, documentAtSend)) {
       agentReferencesAtSend = queueEditAtSendStart
@@ -7404,6 +7385,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
         // 被控端在创建时分配,合成行此刻本就为空,而 dispatchOutboxItem 会在真正派发
         // 时重读 store 拿权威值并自行校验。
         if (!dispatchBlockedAtSend && !currentSession.workingDir) {
+          keepScreenForFeedback = true;
           setError(t('session.screen.missingWorkingDir'));
           restoreDraftAfterFailure();
           return;
@@ -7419,7 +7401,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
             return;
           }
         }
-        const ownerAtSend = getMobileAuthOwner();
+        if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
         const handoff = independent ? null : await beginOutboxAttachmentHandoff();
         let record: DurableOutboxRecord | undefined;
         let committed = false;
@@ -7478,8 +7460,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
           handoff?.release(true);
-          // Durable ownership precedes clearing the composer or deleting annotation sources.
-          if (!isMobileAuthOwnerCurrent(ownerAtSend) || !sendScopeStillAlive()) {
+          // A completed old-account write belongs to its ledger. Draft and quote
+          // stores now refer to the active account, even for the same session ID.
+          if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
+          if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
             if (!independent && stored && composerDocumentsEqual(stored, documentBeforeSend)) {
               saveComposerDraft(sessionId, '');
@@ -7531,6 +7515,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
           if (!committed && record) await removeOutboxFiles(record).catch(() => undefined);
         }
       } catch (err) {
+        keepScreenForFeedback = true;
         setError(formatRemoteError(err));
       } finally {
         sendInFlightRef.current = false;
@@ -7954,6 +7939,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       sendInFlightRef.current = false;
       setSending(false);
       messageWorkLease.release();
+      finishHandoff?.(!keepScreenForFeedback);
     }
     return messageAccepted;
   }
@@ -8047,7 +8033,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       return;
     }
     setStopPending(true);
-    void runQueueAction(() => maker.input.stop(sessionId, stopOptionsForProjection(inputProjection)))
+    void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
   };
 
@@ -8169,6 +8155,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
         disabledStyle={voiceProcessingIndicator.stopping && !sending ? null : undefined}
         delayLongPress={320}
         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+        // Android retains the original touch target across the recording pill transition.
+        pointerEvents={Platform.OS === 'android' ? 'box-only' : undefined}
         onPressIn={handleVoiceButtonPressIn}
         onLongPress={() => {
           voiceLongPressActiveRef.current = true;
@@ -9950,7 +9938,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   const activeSessionModelGroupBinding = sessionModelGroupsEligible
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
-  const sessionHostModelGroupsPayload = useHostModelGroupsPayload(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
+  const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
+    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -10019,10 +10008,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       : null,
     onDetach: activeSessionModelGroupBinding ? detachSessionModelGroup : undefined,
     sourceRoutesPayload: sessionHostModelGroupsPayload,
+    unsupported: sessionHostModelGroupsUnsupported,
     activeRouteId: activeSessionModelGroupBinding?.selection.id ?? null,
     onPickMerged: (routeId: string, config: MobileModelConfiguration) =>
       switchSessionByModelGroup(routeId, { effort: config.effort, fast: config.fast }),
-  }), [activeSessionModelGroupBinding, detachSessionModelGroup, sessionHostModelGroupsPayload, switchSessionByModelGroup]);
+  }), [activeSessionModelGroupBinding, detachSessionModelGroup, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup]);
   const composerModelGroupOptions = useHostModelGroupPickerOptions(
     sessionModelGroupsEligible ? sessionHostModelGroups : null,
     activeSessionModelGroupBinding?.isSourceRoute ? null : (activeSessionModelGroupBinding?.selection.id ?? null),
@@ -10319,6 +10309,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
 
   const backToTaskList = useTaskListBack();
   const goBackToHome = companionChat && !companionEntry.threadRootSessionId ? backToTaskList : goBackOneLevel;
+  const deferredGoBackToHome = useCallback(() => {
+    if (!deferSendNavigation(goBackToHome)) goBackToHome();
+  }, [deferSendNavigation, goBackToHome]);
   // Dragging the floating list on to full screen is a way back: the list
   // becomes Home where it is, so this pop skips the slide.
   const [sessionListDrawerDismissingToHome, setSessionListDrawerDismissingToHome] = useState(false);
@@ -10586,6 +10579,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
     const leavesDetailScreen = patch.status === 'deleted';
+    const deletionCurrent = leavesDetailScreen ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
+    if (!deletionCurrent()) return;
     const deleteTarget = leavesDetailScreen
       ? session.sideChatPromoted ? 'task' : session.source === 'side-chat' ? 'side-chat' : undefined
       : undefined;
@@ -10605,7 +10600,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       try {
         const updated = await withNewSessionCreationRemoval(sessionId, rpcDeviceId, patch.status,
           () => sessionMetaWriteQueue.enqueue(sessionId, fields, () => retryPatchWhileLatest(
-          write.isLatest,
+          () => write.isLatest() && deletionCurrent(),
           // preSend:重连等待(最长 1.5s)之后、真正出网之前再查一次让位——本页同
           // 字段连续两次操作时,前笔在等待中被取代不得再发出(review P2)。
           (assertStillLatest) => patchSessionWithDeleteTarget(patch, deleteTarget, body => invoke<RemoteSession>(
@@ -10614,9 +10609,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
             [sessionId, body],
             { preSend: assertStillLatest },
           )),
-          deleteTarget ? 1 : undefined,
-        )), write.isLatest);
-        if (updated && write.isLatest()) {
+          patch.status === 'deleted' ? 1 : undefined,
+        )), () => write.isLatest() && deletionCurrent());
+        if (updated && write.isLatest() && deletionCurrent()) {
           // 字段级对账 + updatedAt 单调下限(同首页):整对象覆盖会冲掉其它字段
           // 上并发写的乐观值。
           const currentUpdatedAt = remoteSessionStore.getSessions()
@@ -10628,13 +10623,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
           );
           // 与首页成功分支同口径(review P1):在途期间被遮的同字段外部更新可能晚于
           // 本机写落库——回包是旧值,命中遮蔽留痕即 reseed 收敛。
-          if (sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
+          if (sessionPendingWrites.consumeMaskedPush(sessionId, fields) && patch.status !== 'deleted') {
             remoteSessionStore.requestReseed(shardId);
           }
         }
       } catch (err) {
+        if (!deletionCurrent()) return;
         if (write.isLatest()) {
-          if (fields.includes('status') && isExplicitRemoteNotFoundError(err)) {
+          if (fields.includes('status') && patch.status !== 'deleted' && isExplicitRemoteNotFoundError(err)) {
             // A cached mobile row can outlive its desktop session. An exact
             // NOT_FOUND proves that the remote row is gone, so retire the
             // local mirror instead of restoring a row that can never sync.
@@ -10666,9 +10662,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
         }
         // 无论是否最新写都 reseed:回滚可能吞并行结果 / 被遮的外部值 / 被让位前笔
         // 污染的快照值(与首页失败分支同口径);离线时 reseed 失败无害。
-        remoteSessionStore.requestReseed(shardId);
-        // 与首页同款人话文案(review P2):不把 [NOT_CONNECTED] 原始错误码怼给用户。
-        Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
+        if (patch.status === 'deleted' && isRemoteSessionDeletionUnknown(err)) {
+          Alert.alert(t('session.screen.deleteUnconfirmed'));
+        } else {
+          remoteSessionStore.requestReseed(shardId);
+          Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
+        }
       } finally {
         releasePending();
       }
@@ -11102,7 +11101,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       {companionEntry.threadRootSessionId ? (
             <ChatIdentityHeader nativeHeader={horizontalSystemHeader}
         testIDPrefix="companion.thread" mark={companionPortrait(32)} title={t('groupChat.thread.title')}
-        subtitle={companionName} identityLabel={t('groupChat.thread.title')} onBack={goBackToHome} />
+        subtitle={companionName} identityLabel={t('groupChat.thread.title')} onBack={deferredGoBackToHome} />
           ) : (
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}
@@ -11111,7 +11110,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
         working={!!companionWorkingLabel}
         sessionId={sessionId ?? ''}
         onSearch={() => setSearchOpen(true)}
-        onBack={goBackToHome} />
+        onBack={deferredGoBackToHome} />
           )}
     </>
       ) : (
@@ -11133,7 +11132,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
               syncingImmediately={showSyncingImmediately}
               messageCount={Math.max(messages.length, currentSession?._count?.messages ?? 0)}
               messageOnly={sessionManagedByHost}
-              onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : goBackToHome}
+              onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : deferredGoBackToHome}
               noticeOverride={currentSession?.source === 'side-chat'
                 ? t('session.sideChat.fromMain', { title: sideChatParent?.title || t('session.sideChat.mainTask') }) : undefined}
               onOpenSessionList={!paneLayout.persistent && wideSessionNav.enabled ? openSessionListDrawer : undefined}
@@ -11534,6 +11533,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
             </>
           ) : contextSheetView === 'collab' && collab.isLead ? (
             <OrcaTeamPanelView
+              readOnly={!collab.eligible}
               busy={collab.busy}
               deviceId={deviceId}
               error={collab.error ?? collab.team.error}
@@ -11561,6 +11561,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
               onAgentChange={collab.workerForm.changeAgent}
               onChange={collab.workerForm.patch}
               onPermissionChange={(mode) => void collab.workerForm.changePermission(mode)}
+              permissionPreference={collab.workerForm.permissionPreference}
+              onRestoreDefaultPermission={() => void collab.workerForm.restoreDefaultPermission()}
               onRemoveRole={collab.workerForm.removeRole}
               onSelectRole={collab.workerForm.selectRole}
               roles={collab.workerForm.roles}
@@ -11805,9 +11807,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
                   bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}
                   interactive={!sessionListDrawerOverlayMounted}>
 
+                <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
+                <SessionGestureLockProvider value={setAnswerGestureLock}>
                 <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
-                  <SessionMessageHistory companion={companionChat} companionQuote={companionQuoteOptions}
+                  <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
+                    companion={companionChat} companionQuote={companionQuoteOptions}
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings} onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined} companionWorkingLabel={companionWorkGroupLabel}
                     companionAttentionLabel={activePendingKind ? (companionWorkGroupLabel ?? undefined)
@@ -11961,6 +11966,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
                   />
                 </ChatFilePathContext.Provider>
                 </SessionQuickSendProvider>
+                </SessionGestureLockProvider>
+                </SessionPluginCallProvider>
                 </RecentMessageHistories>
               ) : null}
 
@@ -12321,7 +12328,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
                 </Pressable>
               ) : null}
               {/* 协同状态条:Lead 显示 Worker 概况并打开协同面板;Worker 回到所属 Lead。 */}
-              {!companionChat && !shareSelectionActive
+              {!shareSelectionActive
                 && (collab.isLead || (collab.isWorker && collab.workerLeadSessionId)) ? (
                 <Pressable
                   accessibilityRole="button"
@@ -14275,6 +14282,7 @@ interface RouteActionButtonProps {
   pressInFallback?: boolean;
   /** responder 被系统/滚动终止时的回调(正常松手不触发);语音按钮用它撤销按下即录。 */
   onTouchCancel?: PressableProps['onTouchCancel'];
+  pointerEvents?: PressableProps['pointerEvents'];
   pressedStyle?: StyleProp<ViewStyle>;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -14298,6 +14306,7 @@ const RouteActionButton = forwardRef<ViewInstance, RouteActionButtonProps>(funct
   onPressOut,
   onResponderMove,
   onTouchCancel,
+  pointerEvents,
   pressInFallback = false,
   pressedStyle,
   style,
@@ -14351,6 +14360,7 @@ const RouteActionButton = forwardRef<ViewInstance, RouteActionButtonProps>(funct
       onPressOut={interactionDisabled ? undefined : onPressOut}
       onResponderMove={interactionDisabled ? undefined : onResponderMove}
       onTouchCancel={interactionDisabled ? undefined : onTouchCancel}
+      pointerEvents={pointerEvents}
       style={({ pressed }) => [
         style,
         pressed && resolvedPressedStyle,
