@@ -4246,6 +4246,7 @@
         "disableModel": "このモデルを無効にする",
         "paymentRequired": "有料",
         "paymentUnlock": "有料で解放",
+        "upstreamApplicationRequired": "要申請",
         "enableModel": "このモデルを有効にする",
         "capabilityGroupHint": "モデル選択には表示されません。スイッチで、各機能がこのモデルを使えるかどうかを切り替えます。",
         "accessWriteFailed": "変更を保存できませんでした。もう一度お試しください。",
@@ -15165,6 +15166,15 @@
         "title": "有料でこのモデルを解放",
         "description": "有料プランを購読するか、残高をチャージすると、このモデルを利用できます。",
         "action": "支払い方法を見る"
+      },
+      "upstreamApplication": {
+        "badge": "要申請",
+        "unlock": "申請する",
+        "title": "先に申請が必要です",
+        "description": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。承認されると利用できます。",
+        "descriptionNoLink": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。申請方法は管理者に確認してください。承認されると利用できます。",
+        "action": "利用を申請",
+        "dismiss": "閉じる"
       },
       "hidden": "非表示",
       "modelListAria": "モデル一覧",

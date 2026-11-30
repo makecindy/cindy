@@ -4288,6 +4288,7 @@
         "disableModel": "Dieses Modell deaktivieren",
         "paymentRequired": "Kostenpflichtig",
         "paymentUnlock": "Kostenpflichtig freischalten",
+        "upstreamApplicationRequired": "Antrag nötig",
         "enableModel": "Dieses Modell aktivieren",
         "capabilityGroupHint": "Wird in der Modellauswahl nicht angezeigt. Der Schalter legt fest, ob die entsprechende Funktion das Modell verwenden kann.",
         "accessWriteFailed": "Änderung konnte nicht gespeichert werden. Bitte versuche es erneut.",
@@ -15224,6 +15225,15 @@
         "title": "Dieses Modell kostenpflichtig freischalten",
         "description": "Schließe ein kostenpflichtiges Abo ab oder lade dein Guthaben auf, um dieses Modell zu nutzen.",
         "action": "Abrechnungsoptionen ansehen"
+      },
+      "upstreamApplication": {
+        "badge": "Antrag nötig",
+        "unlock": "Zugriff anfragen",
+        "title": "Zuerst Zugriff anfragen",
+        "description": "Dieser Anbieter verlangt, dass du den Zugriff selbst beantragst. Dein Admin kann das nicht für dich übernehmen. Sobald dein Antrag genehmigt ist, kannst du dieses Modell nutzen.",
+        "descriptionNoLink": "Dieser Anbieter verlangt, dass du den Zugriff selbst beantragst. Dein Admin kann das nicht für dich übernehmen. Frag deinen Admin, wie du ihn beantragst. Sobald dein Antrag genehmigt ist, kannst du dieses Modell nutzen.",
+        "action": "Zugriff beantragen",
+        "dismiss": "Verstanden"
       },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",

@@ -291,6 +291,13 @@ export interface UnifiedModelPanelProps {
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
   onPaymentRequired?: () => void;
+  /**
+   * 同一锁定行里组织供应商要求本人申请(entry.upstreamAccess)的那一类：换成申请文案，
+   * 点击交给调用方的申请提示。缺省时这类行只锁定、不显示文案也不响应点击。
+   */
+  upstreamApplicationLabel?: string;
+  upstreamApplicationUnlockLabel?: string;
+  onUpstreamApplicationRequired?: (access: NonNullable<UnifiedModelEntry['upstreamAccess']>) => void;
   /** Settings can pick a Harness without editing model preferences. */
   configurationEnabled?: boolean | 'harness';
   /**
@@ -587,6 +594,9 @@ function UnifiedModelPanelContent({
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
   onPaymentRequired,
+  upstreamApplicationLabel,
+  upstreamApplicationUnlockLabel,
+  onUpstreamApplicationRequired,
   configurationEnabled = true,
   recordRecentUsage = false,
   selectionPolicy = 'personalized',
@@ -1608,6 +1618,25 @@ function UnifiedModelPanelContent({
     if (waitingForWindow && !listRef.current?.contains(document.activeElement)) setWindowed(true);
   }, [waitingForWindow]);
   const windowEnabled = windowed && hasRows && !remoteListPending && !catalogNotice && effectiveRail.kind !== 'model-groups' && effectiveRail.kind !== 'plugin-engine';
+  // Locked rows share one shape; only the copy and the click target depend on why they are locked.
+  const lockedRowLabels = (entry: UnifiedModelEntry) =>
+    entry.upstreamAccess
+      ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
+      : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
+  const lockedRowProps = (entry: UnifiedModelEntry, interactive: boolean) => {
+    const paymentRequired = entry.availability === 'requires_payment';
+    const { label, unlockLabel } = lockedRowLabels(entry);
+    const access = entry.upstreamAccess;
+    const onLocked = access
+      ? onUpstreamApplicationRequired && (() => onUpstreamApplicationRequired(access))
+      : onPaymentRequired;
+    return {
+      paymentRequired,
+      ...(label ? { paymentRequiredLabel: label } : {}),
+      ...(unlockLabel ? { paymentRequiredUnlockLabel: unlockLabel } : {}),
+      ...(interactive && onLocked ? { onPaymentRequired: onLocked } : {}),
+    };
+  };
   const rowIsDisabled = (row: UnifiedListRow, knownConfig?: UnifiedRowConfig) => {
     if (interactionDisabled || actionPending || row.unavailable) return true;
     if (!isRouteDisabled || row.agentDeviceId || row.pluginEngine) return false;
@@ -1873,10 +1902,7 @@ function UnifiedModelPanelContent({
         configurationEnabled={configurationEnabled}
         customizable={false}
         interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable}
-        paymentRequired={row.entry.availability === 'requires_payment'}
-        {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-        {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
-        {...(!sizer && onPaymentRequired ? { onPaymentRequired } : {})}
+        {...lockedRowProps(row.entry, !sizer)}
         effortLabelOf={effortLabelOf}
         providers={rowProviders}
         onReveal={noop}
@@ -2010,9 +2036,12 @@ function UnifiedModelPanelContent({
             ? 8 + widthMeasure((price.symbol ?? '$').repeat(price.tier), 11, 600) + 0.5 * price.tier
               + (price.discountPct !== undefined ? 20 + widthMeasure(`↓${price.discountPct}%`, 10, 500) : 0)
             : 0;
+        const locked = entry.upstreamAccess
+          ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
+          : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
         const payment = entry.availability === 'requires_payment'
-          ? (paymentRequiredLabel ? 38 + widthMeasure(paymentRequiredLabel, 10, 400) : 0)
-            + (paymentRequiredUnlockLabel ? 8 + widthMeasure(paymentRequiredUnlockLabel, 11, 500) : 0)
+          ? (locked.label ? 38 + widthMeasure(locked.label, 10, 400) : 0)
+            + (locked.unlockLabel ? 8 + widthMeasure(locked.unlockLabel, 11, 500) : 0)
           : 0;
         // Rank by the first line's flex slots. The winning row still uses the
         // real CSS to size the panel, including the native scrollbar gutter.
@@ -2031,7 +2060,8 @@ function UnifiedModelPanelContent({
     }
     return { label: widestLabel, row: widestRow };
   }, [widthMeasure, widthSizerSections, sectionLabel, configOf, priceDisplayOf, configurationEnabled,
-    effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel, ownCatalog, providerHeading, t]);
+    effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel,
+    upstreamApplicationLabel, upstreamApplicationUnlockLabel, ownCatalog, providerHeading, t]);
 
   const renderSectionLabel = (section: (typeof sections)[number]) => {
     const label = sectionLabel(section);
@@ -2264,10 +2294,7 @@ function UnifiedModelPanelContent({
         // 按钮、← 快捷键与右键浮层都由这一个闸门收掉，不宣告存在却无响应。
         customizable={!!configurationEnabled && !recentRow}
         interactionDisabled={rowIsDisabled(row, config)}
-        paymentRequired={row.entry.availability === 'requires_payment'}
-        {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-        {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
-        {...(onPaymentRequired ? { onPaymentRequired } : {})}
+        {...lockedRowProps(row.entry, true)}
         effortLabelOf={effortLabelOf}
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
@@ -2647,9 +2674,7 @@ function UnifiedModelPanelContent({
                       configurationEnabled={configurationEnabled}
                       customizable={!!configurationEnabled && !row.recent}
                       interactionDisabled
-                      paymentRequired={row.entry.availability === 'requires_payment'}
-                      {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-                      {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
+                      {...lockedRowProps(row.entry, false)}
                       effortLabelOf={effortLabelOf}
                       providers={providers}
                       onReveal={noop}

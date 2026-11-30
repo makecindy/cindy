@@ -4342,6 +4342,7 @@
         "disableModel": "Désactiver ce modèle",
         "paymentRequired": "Payant",
         "paymentUnlock": "Payer pour débloquer",
+        "upstreamApplicationRequired": "Demande requise",
         "enableModel": "Activer ce modèle",
         "capabilityGroupHint": "Non affiché dans le sélecteur de modèles. L'interrupteur détermine si la fonctionnalité concernée peut utiliser le modèle.",
         "accessWriteFailed": "Impossible d'enregistrer la modification. Veuillez réessayer.",
@@ -15350,6 +15351,15 @@
         "title": "Payer pour débloquer ce modèle",
         "description": "Souscrivez une offre payante ou rechargez votre solde pour utiliser ce modèle.",
         "action": "Voir les options de facturation"
+      },
+      "upstreamApplication": {
+        "badge": "Demande requise",
+        "unlock": "Demander l’accès",
+        "title": "Demandez d’abord l’accès",
+        "description": "Ce fournisseur exige que vous demandiez l’accès vous-même ; votre administrateur ne peut pas le faire à votre place. Vous pourrez utiliser ce modèle une fois votre demande approuvée.",
+        "descriptionNoLink": "Ce fournisseur exige que vous demandiez l’accès vous-même ; votre administrateur ne peut pas le faire à votre place. Demandez à votre administrateur comment faire la demande ; vous pourrez utiliser ce modèle une fois votre demande approuvée.",
+        "action": "Demander l’accès",
+        "dismiss": "Compris"
       },
       "hidden": "Masqué",
       "modelListAria": "Liste des modèles",

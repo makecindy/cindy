@@ -4288,6 +4288,7 @@
         "disableModel": "Disable This Model",
         "paymentRequired": "Paid",
         "paymentUnlock": "Pay to unlock",
+        "upstreamApplicationRequired": "Access needed",
         "enableModel": "Enable This Model",
         "capabilityGroupHint": "Not shown in the model picker. The switch decides whether the relevant feature can use the model.",
         "accessWriteFailed": "Couldn’t save the change. Try again.",
@@ -15224,6 +15225,15 @@
         "title": "Pay to Unlock This Model",
         "description": "Subscribe to a paid plan or top up your balance to use this model.",
         "action": "View Billing Options"
+      },
+      "upstreamApplication": {
+        "badge": "Access needed",
+        "unlock": "Request access",
+        "title": "Request access first",
+        "description": "This provider requires you to request access yourself. Your admin can’t do it for you. You can use this model once your request is approved.",
+        "descriptionNoLink": "This provider requires you to request access yourself. Your admin can’t do it for you. Ask your admin how to apply; you can use this model once your request is approved.",
+        "action": "Request access",
+        "dismiss": "Got it"
       },
       "hidden": "Hidden",
       "modelListAria": "Model list",
