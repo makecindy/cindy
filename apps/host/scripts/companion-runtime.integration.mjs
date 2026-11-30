@@ -7,7 +7,8 @@ import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
   COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
-  PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
+  PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL,
+  remoteInputRefusal } from '@cindy/device-link';
 import { createHostDeviceLink } from '../src/device-link.ts';
 import { createHostService } from '../src/service.mjs';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
@@ -17,7 +18,9 @@ import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
+import { setSessionRouteLockImplementation } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { botProfileDir } from '../../desktop/src/main/maker-ipc/botProfileFolder.ts';
+import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
 import { hostRuntimeLayout } from '../src/runtime-layout.mjs';
@@ -383,11 +386,19 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const delivery = (sessionId, ...deliveryClientIds) => invoke('maker:input:get-projection',
     [sessionId, { deliveryClientIds }], phone);
   const cancel = (sessionId, clientId) => invoke('maker:input:remove', [sessionId, clientId, { durableDelivery: true }], phone);
+  let afterRuntimeClosed;
   const createAssembly = () => createHostCompanionAssembly({
     facts: () => ({ owner: activeOwnerScopeKey(), device: 'node-fixture', endpoint, realm: 'cn',
       snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: true, authenticated: current,
       authClosed: false, graphReady: true, runtimeReady: true, boundaryPending: isAppSessionBoundaryPending() }),
-    input, entry, request: (_scope, ...args) => request(...args),
+    input: {
+      ...input,
+      async closeRuntime(id) {
+        await input.closeRuntime(id);
+        await afterRuntimeClosed?.(id);
+      },
+    },
+    entry, request: (_scope, ...args) => request(...args),
     token: () => 'synthetic-fixture-token', refreshToken: async () => {},
     openSocket: async url => openSocket(url),
     local: () => ({
@@ -911,15 +922,37 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await t.test('deletes the old Host copy after an online hand-back', async () => {
     const id = actor.externalId;
     const fixture = await deleteFixture();
+    const projectTaskId = 'fixture-project-task';
+    const workingDir = path.join(fixture.dir, 'nested');
+    await mkdir(workingDir);
     assert.equal((await engine.listRuns(fixture.scheduleId, 5)).length, 1);
     await db.drizzle.insert(sessions).values({
-      id: 'fixture-project-task', title: 'Project task', source: 'desktop',
-      workingDir: path.join(fixture.dir, 'nested'), createdAt: 1, updatedAt: 1,
+      id: projectTaskId, title: 'Project task', source: 'desktop', agentKind: 'pi',
+      model: 'fixture-model', providerId: 'fixture-provider', workingDir, createdAt: 1, updatedAt: 1,
     });
-    await retireAtDesktop();
-    changed(actorChanged);
-    await assertClean(id, fixture, 'deleted');
-    assert.deepEqual(fixture.task.get('fixture-project-task'), { status: 'deleted', source: 'desktop' });
+    let lateInput;
+    // Regression for #14116: this ordinary task has no companion authority check.
+    // Send through the phone's production input channel after Stop and before folder deletion.
+    afterRuntimeClosed = async taskId => {
+      if (taskId !== projectTaskId) return;
+      lateInput = await phone.invoke('node-fixture', { channel: 'maker:input:enqueue',
+        args: [projectTaskId, { clientId: 'late-project-input', text: 'Must be refused during deletion' }] }, 5_000);
+    };
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    try {
+      await retireAtDesktop();
+      changed(actorChanged);
+      await assertClean(id, fixture, 'deleted');
+      assert.equal(lateInput?.ok, false, JSON.stringify(lateInput));
+      assert.equal(remoteInputRefusal(lateInput.error?.message ?? ''), 'taskInactive');
+      assert.ok(!(await loadAgentInputQueueSnapshotState(projectTaskId)).items.some(item => item.clientId === 'late-project-input'));
+      assert.ok(!sent.some(item => item.id === projectTaskId));
+      assert.equal(maker.getSession(projectTaskId), null);
+      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'deleted', source: 'desktop' });
+    } finally {
+      afterRuntimeClosed = undefined;
+      setSessionRouteLockImplementation(null);
+    }
   });
 
   await t.test('deletes through the existing remote settings when Host is primary', async () => {

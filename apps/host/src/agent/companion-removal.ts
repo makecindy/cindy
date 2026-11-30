@@ -18,7 +18,9 @@ type Owner = { client: DbClient; userDataDir: string; assertCurrent(): void };
 export function createHostCompanionRemoval(ports: {
   captureOwner(): Owner;
   deleteProjectSchedules: ProjectAutomationLoader['deleteProjectSchedules'];
-  closeTask(id: string, assertCurrent: () => void): Promise<void>;
+  stopTask(id: string, assertCurrent: () => void): Promise<unknown>;
+  closeTask(id: string): Promise<unknown>;
+  withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
   tasksChanged(sessionIds: string[], status: 'archived' | 'deleted'): void;
   onProjectChanged(): void;
 }) {
@@ -47,27 +49,31 @@ export function createHostCompanionRemoval(ports: {
         // Scheduler deletion has settled any in-flight run that could add a task to this project.
         const { sessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
         const taskIds = [...sessionIds, ...projectSessionIds];
-        for (const id of taskIds) {
-          assertCurrent();
-          await ports.closeTask(id, assertCurrent);
-        }
-        assertCurrent();
-        await removeRecentWorkdir(projectDir);
-        // Removing a workspace symlink unlinks it. Refuse a redirected parent before entering
-        // the managed teammate tree, since rm would otherwise traverse that parent.
-        const parent = await lstat(path.dirname(botProfileDir(owner.userDataDir, botId))).catch(error => {
-          if (error.code !== 'ENOENT') throw error;
-          return null;
-        });
-        if (parent && !parent.isDirectory()) throw new Error('INVALID_TEAMMATE_HOME');
-        assertCurrent();
-        await removeBotProfileFolder(owner.userDataDir, botId);
-        await withSessionRouteLocks(taskIds, async () => {
-          assertCurrent();
-          const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory, assertCurrent });
-          owner.assertCurrent();
-          for (const id of result.sessionIds) cleanupSessionRuntimeForTerminalStatus(id, result.status);
-          ports.tasksChanged(result.sessionIds, result.status);
+        // Ordinary project tasks can still accept input after the companion has lost authority.
+        // Hold their queues through the terminal write, and drain before waiting for route locks.
+        await ports.withTaskInputSuspended(taskIds, async () => {
+          for (const id of taskIds) await ports.stopTask(id, assertCurrent);
+          await withSessionRouteLocks(taskIds, async () => {
+            for (const id of taskIds) {
+              assertCurrent();
+              await ports.closeTask(id);
+            }
+            assertCurrent();
+            await removeRecentWorkdir(projectDir);
+            // Removing a workspace symlink unlinks it. Refuse a redirected parent before entering
+            // the managed teammate tree, since rm would otherwise traverse that parent.
+            const parent = await lstat(path.dirname(botProfileDir(owner.userDataDir, botId))).catch(error => {
+              if (error.code !== 'ENOENT') throw error;
+              return null;
+            });
+            if (parent && !parent.isDirectory()) throw new Error('INVALID_TEAMMATE_HOME');
+            assertCurrent();
+            await removeBotProfileFolder(owner.userDataDir, botId);
+            const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory, assertCurrent });
+            owner.assertCurrent();
+            for (const id of result.sessionIds) cleanupSessionRuntimeForTerminalStatus(id, result.status);
+            ports.tasksChanged(result.sessionIds, result.status);
+          });
         });
         ports.onProjectChanged();
       },

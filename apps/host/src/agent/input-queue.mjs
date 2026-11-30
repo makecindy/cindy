@@ -256,8 +256,12 @@ export function createInputQueue(deps) {
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
-        admission: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
+        admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
       return states.get(id);
+    }
+    function assertTaskNotBeingRemoved(id) {
+      // Use the existing pre-acceptance refusal so clients can discard an optimistic send.
+      if (states.get(id)?.removalHolds) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
     }
     function project(value) {
       const error = states.get(value.sessionId)?.persistenceError;
@@ -431,7 +435,8 @@ export function createInputQueue(deps) {
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
     const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
-      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold && deps.mayStartCompanionDispatch?.(id) !== false,
+      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold
+        && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
@@ -494,7 +499,8 @@ export function createInputQueue(deps) {
         }
       },
     });
-    function command(id, fn, { restoreQueue = true } = {}) {
+    async function command(id, fn, { restoreQueue = true } = {}) {
+      assertTaskNotBeingRemoved(id);
       const state = stateFor(id);
       const admission = state.admission;
       const result = state.commands.catch(() => {}).then(async () => {
@@ -504,6 +510,7 @@ export function createInputQueue(deps) {
         if (restoreQueue) await coordinator.ensureQueueRestored(id);
         assertCurrent();
         holdIfHeld(id);
+        assertTaskNotBeingRemoved(id);
         if (state.admission !== admission) throw new Error('input cancelled before acceptance');
         return fn(state, admission);
       });
@@ -583,6 +590,7 @@ export function createInputQueue(deps) {
       async beginImTurnUnderSendLock(id) {
         refuseWhileHeld();
         assertCurrent();
+        assertTaskNotBeingRemoved(id);
         if (closing || stateFor(id).closed) throw new Error('session is closed');
         return executor.beginHostTurn(id);
       },
@@ -619,6 +627,17 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      /** No input can enter while companion removal stops the task and commits its final status. */
+      async withTaskInputSuspended(ids, work) {
+        assertCurrent();
+        const targets = ids.map(stateFor);
+        for (const state of targets) {
+          state.removalHolds += 1;
+          state.admission += 1;
+        }
+        try { return await work(); }
+        finally { for (const state of targets) state.removalHolds -= 1; }
+      },
       /** This runtime's context recovery rollover (null when recovery is not assembled). */
       contextRecoveryRollover: () => rollover,
       rebuildCompanionContext: (id, assertHome) => commandWithRouteLock(id, async (_state, _admission, signal) => {
@@ -789,6 +808,7 @@ export function createInputQueue(deps) {
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        assertTaskNotBeingRemoved(id);
         const continuationNotQueued = () => throwIpcError(
           'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
         );

@@ -61,7 +61,8 @@ export function createHostCompanionLocal(ports: {
   listMcpServers: CompanionCloudHostPorts['listMcpServers'];
   projectIo: CompanionCloudHostPorts['projectIo'];
   deleteProjectSchedules: Parameters<typeof createHostCompanionRemoval>[0]['deleteProjectSchedules'];
-  closeRetiredTask: Parameters<typeof createHostCompanionRemoval>[0]['closeTask'];
+  stopRetiredTask: Parameters<typeof createHostCompanionRemoval>[0]['stopTask'];
+  withTaskInputSuspended: Parameters<typeof createHostCompanionRemoval>[0]['withTaskInputSuspended'];
   onRetiredTasksChanged: Parameters<typeof createHostCompanionRemoval>[0]['tasksChanged'];
   memory(): ReturnType<typeof createHostMemoryManager> | null;
   remoteControlEnabled(): boolean;
@@ -255,7 +256,8 @@ export function createHostCompanionLocal(ports: {
     host,
     removeRetired: createHostCompanionRemoval({
       captureOwner, deleteProjectSchedules: ports.deleteProjectSchedules,
-      closeTask: ports.closeRetiredTask, tasksChanged: ports.onRetiredTasksChanged,
+      stopTask: ports.stopRetiredTask, closeTask: ports.closeSession, withTaskInputSuspended: ports.withTaskInputSuspended,
+      tasksChanged: ports.onRetiredTasksChanged,
       onProjectChanged: ports.onProjectAliasesChanged,
     }),
     async readEffectiveBotModelChain(config: Record<string, unknown>) {
