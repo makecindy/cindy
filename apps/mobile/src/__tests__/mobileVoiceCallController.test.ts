@@ -247,6 +247,19 @@ describe('MobileVoiceCallController', () => {
     expect(h.invokes.at(-1)?.args?.[0]).toEqual({ op: 'end', callId: 'call-1' });
   });
 
+  it('reports the played position when the desktop announces a realtime interruption', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.7, playedMs: 320 });
+    h.emitPush({ callId: 'call-1', event: { type: 'realtime-interrupt', throughResponse: 2 } });
+    await vi.waitFor(() => expect(h.invokes.some((entry) => (entry.args?.[0] as { op?: string })?.op === 'interrupt')).toBe(true));
+    expect(h.invokes.at(-1)?.args?.[0]).toEqual({
+      op: 'interrupt', callId: 'call-1', throughResponse: 2,
+      position: { itemId: 'item-1', playedMs: 640 },
+    });
+    await h.controller.end();
+  });
+
   it('plays reconnect cues, suppresses uplink while reconnecting, and recovers on reconnected', async () => {
     const h = makeHarness();
     await h.controller.start();

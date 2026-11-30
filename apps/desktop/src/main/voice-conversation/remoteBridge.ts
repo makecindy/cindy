@@ -114,6 +114,7 @@ export function resolveRemoteRealtimeSelection(
         modelName: matched.name,
       };
     }
+    return null;
   }
   const gatewayDefault = models.find(
     (m) => m.providerId === 'xd' && m.id === CINDY_REALTIME_MODEL_ID,

@@ -637,9 +637,26 @@ export class MobileVoiceCallController {
         return;
       case 'realtime-interrupt':
         this.pendingThinking = false;
+        {
+          const callId = this.callId;
+          const itemId = this.activePlaybackItemId;
+          const playedMs = this.activePlaybackPlayedMs;
+          void Promise.resolve(this.audio?.stopPlayback())
+            .then((stopped) => {
+              if (!callId || this.callId !== callId || this.epoch !== epoch) return;
+              const positionItemId = stopped?.itemId ?? itemId;
+              return this.deps.invoke(this.deps.deviceId, DL_VOICE_CALL_CHANNEL, [{
+                op: 'interrupt', callId, throughResponse: ev.throughResponse,
+                ...(positionItemId ? { position: {
+                  itemId: positionItemId,
+                  playedMs: stopped?.playedMs ?? playedMs,
+                } } : {}),
+              }], { noResultCache: true });
+            })
+            .catch(() => undefined);
+        }
         this.activePlaybackItemId = null;
         this.activePlaybackPlayedMs = 0;
-        void this.audio?.stopPlayback().catch(() => undefined);
         this.patch({ phase: 'listening', level: 0 });
         return;
       case 'realtime-audio-chunk': {

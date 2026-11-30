@@ -14,7 +14,7 @@
      - `start`: `{ op: 'start', callId, botId, sessionId, locale? }`
      - `audio`: `{ op: 'audio', callId, inputGeneration, pcmBase64 }` (base64 PCM16 mono 16 kHz, bounded to `REMOTE_VOICE_CALL_AUDIO_MAX_BYTES = 32_000`)
      - `set-muted`: `{ op: 'set-muted', callId, muted }`
-     - `interrupt`: `{ op: 'interrupt', callId, position?: { itemId, playedMs } }`
+     - `interrupt`: `{ op: 'interrupt', callId, position?: { itemId, playedMs }, throughResponse?: number }` (mobile returns the native playback position and the interrupted response boundary)
      - `set-question`: `{ op: 'set-question', callId, pending }`
      - `ping`: `{ op: 'ping', callId }`
      - `end`: `{ op: 'end', callId }`

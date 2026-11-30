@@ -129,13 +129,6 @@ export function MobileVoiceCallHost() {
           mobileVoiceCallStore.isQuestionPending(target.deviceId, target.sessionId),
         getQuestionTarget: () =>
           mobileVoiceCallStore.getQuestionTarget(target.deviceId, target.sessionId),
-        onAutoEnd: () => {
-          if (controllerRef.current !== controller) return;
-          activeTargetRef.current = null;
-          controllerRef.current = null;
-          unsubSnapshotRef.current?.();
-          unsubSnapshotRef.current = null;
-        },
       });
       controllerRef.current = controller;
       unsubSnapshotRef.current = controller.subscribe(() => {

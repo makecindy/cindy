@@ -113,6 +113,15 @@ describe('RemoteVoiceCallBridge', () => {
       models,
     );
     expect(saved?.selection.voice).toBe('coral');
+    expect(resolveRemoteRealtimeSelection({
+      selection: null,
+      customized: true,
+      realtimeSelection: {
+        mode: 'realtime', providerId: 'removed-byok', modelId: 'realtime',
+        protocol: 'openai-realtime', voice: 'alloy',
+      },
+      sentencePlayback: true,
+    }, models)).toBeNull();
     expect(resolveRemoteRealtimeSelection({ selection: null, sentencePlayback: true, customized: false }, [])).toBeNull();
   });
 

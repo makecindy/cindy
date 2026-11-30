@@ -232,10 +232,10 @@ export function CompanionVoiceToolbar(props: Props) {
                 <p
                   className={
                     disconnected
-                      ? 'text-11 leading-4 font-medium text-[var(--error-fg)]'
+                      ? 'text-11 leading-[1.455] font-medium text-[var(--error-fg)]'
                       : reconnecting
-                        ? 'text-11 leading-4 font-medium text-[var(--warning-fg)]'
-                        : 'text-11 leading-4 text-[var(--text-secondary)]'
+                        ? 'text-11 leading-[1.455] font-medium text-[var(--warning-fg)]'
+                        : 'text-11 leading-[1.455] text-[var(--text-secondary)]'
                   }
                   role="status"
                   aria-live="polite"

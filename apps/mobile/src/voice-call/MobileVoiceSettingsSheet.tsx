@@ -123,6 +123,7 @@ function MobileVoiceSettingsSheetContent({
     if (visible) {
       setManualOpen(false);
       setManualVoice('');
+      setSaving(savingRef.current);
       if (online) void load();
     } else if (wasVisibleRef.current) {
       epochRef.current += 1;
@@ -159,7 +160,7 @@ function MobileVoiceSettingsSheetContent({
         else setSaveError(true);
       } finally {
         savingRef.current = false;
-        if (epochRef.current === epoch) setSaving(false);
+        setSaving(false);
       }
     },
     [botId, deviceId, invoke, online, openLink],

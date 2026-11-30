@@ -215,7 +215,7 @@ export function sanitizeVoiceCallResultForSpeech(
   maxChars = 16_000,
 ): string {
   const cleaned = (raw ?? '')
-    .replace(/\[([^\]\n]+)\]\((?:cindy|https?):\/\/[^)\s]+\)/gi, '$1')
+    .replace(/\[([^\[\]\n]{1,200})\]\((?:cindy|https?):\/\/[^()\s]{1,2000}\)/gi, '$1')
     .replace(/cindy:\/\/\S+/gi, '')
     .replace(/\*\*([^*\n]+)\*\*/g, '$1')
     .replace(/[ \t]+\n/g, '\n')

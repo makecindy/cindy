@@ -218,13 +218,16 @@ export const mobileVoiceCallStore = {
     deviceId: string,
     sessionId: string,
     pending: boolean,
-    target: MobileVoiceCallQuestionTarget | null = null,
+    target?: MobileVoiceCallQuestionTarget | null,
   ): void {
     const key = sessionKey(deviceId, sessionId);
     if (!pending && !target) {
       questionStateBySession.delete(key);
     } else {
-      questionStateBySession.set(key, { pending, target });
+      questionStateBySession.set(key, {
+        pending,
+        target: target === undefined ? questionStateBySession.get(key)?.target ?? null : target,
+      });
     }
     if (
       state.target?.deviceId === deviceId &&
