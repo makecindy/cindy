@@ -19,8 +19,11 @@ describe('useNewMakerPrefsOwnerResync (#4469)', () => {
 
   it('re-pushes when the same owner advances its generation, and only then', () => {
     const sync = vi.fn();
-    const { rerender } = renderHook(() => useNewMakerPrefsOwnerResync(sync));
+    const syncWorker = vi.fn();
+    const { rerender } = renderHook(() => useNewMakerPrefsOwnerResync(sync, syncWorker));
     expect(sync).toHaveBeenCalledTimes(1);
+    // MakerBootstrap only mounts after the maker IPC listener can receive this snapshot.
+    expect(syncWorker).toHaveBeenCalledTimes(1);
 
     // Unrelated re-render: same owner, same epoch, same generation → no push.
     rerender();
@@ -40,12 +43,14 @@ describe('useNewMakerPrefsOwnerResync (#4469)', () => {
     auth.current = { dataOwnerId: 'owner-b', dataOwnerRecoveryEpoch: 1, dataOwnerGeneration: 5 };
     rerender();
     expect(sync).toHaveBeenCalledTimes(4);
+    expect(syncWorker).toHaveBeenCalledTimes(4);
   });
 
   it('follows the latest sync callback identity without duplicating pushes', () => {
     const first = vi.fn();
     const second = vi.fn();
-    const { rerender } = renderHook(({ sync }) => useNewMakerPrefsOwnerResync(sync), {
+    const syncWorker = vi.fn();
+    const { rerender } = renderHook(({ sync }) => useNewMakerPrefsOwnerResync(sync, syncWorker), {
       initialProps: { sync: first },
     });
     expect(first).toHaveBeenCalledTimes(1);

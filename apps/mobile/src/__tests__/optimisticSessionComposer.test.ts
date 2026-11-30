@@ -417,15 +417,24 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(screen).toContain('const [locallyRemovedQueueClientIds, setLocallyRemovedQueueClientIds]');
     expect(screen).not.toContain('prevPendingQueueRef');
     expect(screen).not.toContain('locallyRemovedQueueClientIdsRef');
+    const excludedStart = screen.indexOf('const inputsThatDidNotDispatch = useMemo(');
+    const excluded = screen.slice(excludedStart, screen.indexOf('\n  //', excludedStart));
+    const excludedDeps = excluded.slice(excluded.indexOf(']), [') + 3);
+    expect(excluded).toContain('...locallyRemovedQueueClientIds,');
+    expect(excluded).toContain('...(inputProjection.withdrawnQueueClientIds ?? []),');
+    expect(excluded).toContain('...(inputProjection.unsentInputs ?? []).map(({ item }) => item.clientId),');
+    for (const dep of ['locallyRemovedQueueClientIds', 'inputProjection.withdrawnQueueClientIds', 'inputProjection.unsentInputs']) {
+      expect(excludedDeps).toContain(dep);
+    }
     const memoStart = screen.indexOf('const derivedSettlingItems = useMemo(');
     const memoEnd = screen.indexOf('\n  );', memoStart);
     const memo = screen.slice(memoStart, memoEnd);
     expect(memo).toContain('previous: settlingBaseline.queue,');
-    expect(memo).toContain('locallyRemovedClientIds: locallyRemovedQueueClientIds,');
+    expect(memo).toContain('locallyRemovedClientIds: inputsThatDidNotDispatch,');
     // 依赖 ⊇ 输入。
     const deps = memo.slice(memo.indexOf('}),') + 3);
     expect(memo).toContain('hiddenClientIds: confirmedUserClientIds,');
-    for (const dep of ['settlingBaseline', 'locallyRemovedQueueClientIds', 'confirmedUserClientIds']) {
+    for (const dep of ['settlingBaseline', 'inputsThatDidNotDispatch', 'confirmedUserClientIds']) {
       expect(deps).toContain(dep);
     }
     // 自激防护:基线已是本帧 projection 时 layout effect 直接返回,否则 setState 会让

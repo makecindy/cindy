@@ -101,5 +101,6 @@ export * from "./agentNetSwitch.js";
 export * from "./sshAccess.js";
 export * from "./peerAppUpdate.js";
 export * from "./pluginPages.js";
+export * from "./voiceCall.js";
 
 export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef } from './stallDiagnostics.js';

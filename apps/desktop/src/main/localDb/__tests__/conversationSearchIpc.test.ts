@@ -43,6 +43,15 @@ beforeEach(() => {
   });
 });
 
+// Review P1, unit: an omitted filter keeps the legacy IPC request valid.
+it.each([undefined, 'ordinary', 'plugins', ['editor', 'board']].map(pluginSource => ({ pluginSource })))(
+  'preserves optional source scope $pluginSource', async ({ pluginSource }) => {
+  await handler()(null, { query: 'needle', filters: { pluginSource } });
+  expect(h.searchConversations).toHaveBeenCalledWith(expect.objectContaining({
+    filters: pluginSource === undefined ? {} : { pluginSource },
+  }));
+});
+
 describe('local-db:conversations:search — agentKind=pi & acp', () => {
   it.each(['pi', 'acp'] as const)('accepts filters.agentKind %s so remote %s search is not rejected', async (agentKind) => {
     await handler()(null, {

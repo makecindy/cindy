@@ -26,6 +26,8 @@ export function compareSessionListStrings(left: string, right: string): number {
 }
 
 export interface RemoteSessionListSessionLike extends SessionInterruptionState {
+  pluginSession?: import('./mcpApps.js').PluginSessionSource;
+  pluginPageActivityPhase?: RemoteSessionLiveActivityPhase | 'idle';
   snoozedUntil?: string | null;
   snoozedAt?: string | null;
   archivedAt?: string | null;
@@ -111,6 +113,23 @@ export interface RemoteSessionLiveActivity {
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+}
+
+/** Use the providing Session's reported phase, with unread still owned by the ordinary activity ledger. */
+export function resolvePluginPageListActivity<T extends Pick<RemoteSessionLiveActivity, 'phase' | 'attention'> | null | undefined>(
+  session: Pick<RemoteSessionListSessionLike, 'id' | 'source' | 'preview' | 'pluginPageActivityPhase'>,
+  live: T,
+): T | RemoteSessionLiveActivity {
+  const phase = session.pluginPageActivityPhase;
+  if (session.source !== 'plugin-page' || !phase || phase === 'idle' ||
+      (live?.phase === 'error' && live.attention === true)) return live;
+  return {
+    sessionId: session.id,
+    phase,
+    compactDetail: session.preview ?? '',
+    // A reported error by itself must not turn an earlier completion receipt into a new alert.
+    attention: phase !== 'error' && live?.attention === true,
+  };
 }
 
 type RemoteSession = RemoteSessionListSessionLike;
@@ -500,6 +519,7 @@ function buildProjectSections(
  * 空标题(非哨兵)保持既有兜底链 workingDir → 「未命名任务」不变。
  */
 export function remoteSessionDisplayTitle(session: RemoteSession, unnamedLabel?: string): string {
+  if (session.source === 'plugin-page' && session.title.trim()) return session.title;
   if (isDefaultDraftSessionTitle(session.title)) {
     // 调用方给了**已解析的 i18n 文案**就用它;没给则按「无标题」走既有兜底链
     // (workingDir → '未命名任务'),即本 PR 之前的行为 —— 但无论如何都不把英文哨兵
@@ -530,7 +550,7 @@ export function toRemoteSessionListItem(
     subtitle: [
       sessionCollaborationLabel(session),
       worktreeLabel,
-      agentLabel(session.agentKind, localizer),
+      session.source === 'plugin-page' ? session.pluginSession?.name : agentLabel(session.agentKind, localizer),
       session.model,
       isDialogueSession(session) ? 'dialogue' : null,
     ].filter(Boolean).join(' · '),
@@ -543,7 +563,7 @@ export function toRemoteSessionListItem(
       messageCountLabel(session._count?.messages),
     ].filter(Boolean).join(' · '),
     messagePreview,
-    liveActivity,
+    liveActivity: resolvePluginPageListActivity(session, liveActivity),
     lastActivityAt,
     pendingInteractionCount,
     scheduleInfo,
@@ -833,6 +853,7 @@ export function matchesSearchQuery(
     // 不显示这个词的行(PR #1031 review P1)。副作用:`[Schedule] ` 这个**不显示**的
     // 内部前缀不再可搜,自动化任务名另有 scheduleInfo.scheduleName 那条覆盖。
     remoteSessionDisplayTitle(session, options.unnamedLabel),
+    session.pluginSession?.name,
     session.workingDir,
     session.model,
     session.agentKind,

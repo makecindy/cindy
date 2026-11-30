@@ -22,11 +22,14 @@ import { setSilencedRunProbe } from './silent-output';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
 import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
+import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
 
 export interface SchedulerHostStartDeps {
   /** Reconcile a timed PR check through this host’s status observer. */
-  refreshSchedulePr?(url: string, schedule?: Schedule): Promise<void>;
+  refreshSchedulePr?(url: string, schedule?: Schedule): Promise<number | null>;
+  /** Merge time of a followed PR/MR from the shared status cache; null while open or unknown. */
+  readPrMergedAt?(url: string): Promise<number | null>;
   maker: Maker;
   getDb: () => SchedulerDrizzleDb;
   logger: Logger;
@@ -131,15 +134,37 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         withScheduleLock(schedule.id, ctx.signal, async () => {
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
-          // A timed reconciliation samples the same observer as App and foreground updates.
-          // GitHub follow scripts already do their own polling. MR timers sample status
-          // even with a pre-run hook; the hook runs when the observer dispatches work.
+          // Reconciliation and the merge decision share the same fresh response.
+          // GitHub follow scripts with an 'any' trigger still run their own gate.
           const trigger = schedule.prTrigger;
-          if (ctx.timed && trigger && (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook)) {
+          const reconciliation = ctx.timed && trigger &&
+            (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook);
+          let refreshedMergedAt: number | null = null;
+          if (reconciliation) {
             if (!deps.refreshSchedulePr) throw new Error('PR status lookup is unavailable on this host');
-            await deps.refreshSchedulePr(trigger.url, schedule);
-            return { sessionId: '', skipped: true };
+            refreshedMergedAt = await deps.refreshSchedulePr(trigger.url, schedule);
           }
+          const readPrMergedAt = deps.readPrMergedAt;
+          if (ctx.timed && (reconciliation || readPrMergedAt)) {
+            const ended = await endMergedPrFollow(schedule, {
+              readPrMergedAt: (url) => reconciliation && url === trigger.url
+                ? Promise.resolve(refreshedMergedAt)
+                : readPrMergedAt?.(url).catch(() => null) ?? Promise.resolve(null),
+              hasSuccessfulRunSince: (id, since) => storage.hasSuccessfulRunSince(id, since),
+              get: (id) => storage.get(id),
+              expire: (id, expireAt, expected) => {
+                ctx.signal.throwIfAborted();
+                ctx.assertFireContext?.();
+                return storage.update(id, { expireAt }, expected, 'pr-follow-expiry');
+              },
+            });
+            if (ended) {
+              deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
+              return { sessionId: '', skipped: true, resultText: ended };
+            }
+            ctx.assertFireContext?.();
+          }
+          if (reconciliation) return { sessionId: '', skipped: true };
           // 所有定时任务(Agent / 脚本)的唯一入口：插件前置检查放在检查脚本、建任务之前。
           const stopped = deps.screenControlPoint
             ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx, (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg))

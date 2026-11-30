@@ -28,7 +28,20 @@ import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
  *    fs watch、最后一个订阅者退订/断链即停,没有常驻监听成本;不触发被控横幅
  *    (纯只读观察,活跃控制语义仍由 `session:<id>` 承担)。
  */
-export type Topic = 'sessions' | `session:${string}` | `fs-watch:${string}`;
+export type Topic = 'sessions' | `session:${string}` | `fs-watch:${string}` | BotGroupViewTopic;
+
+type BotGroupViewTopic = 'bot-groups:view' | `bot-groups:view:${string}`;
+const BOT_GROUP_VIEW_TOPIC = 'bot-groups:view';
+
+/** A read-only viewing hold. Group changes still travel over the existing sessions topic. */
+export function botGroupViewTopic(groupId?: string): BotGroupViewTopic {
+  return groupId ? `${BOT_GROUP_VIEW_TOPIC}:${groupId}` : BOT_GROUP_VIEW_TOPIC;
+}
+
+export function isBotGroupViewTopic(value: string): value is BotGroupViewTopic {
+  return value === BOT_GROUP_VIEW_TOPIC
+    || /^bot-groups:view:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
 
 /** 被控端文件树变更事件的 push channel(与 desktop FILE_BROWSER_PUSH.EVENT 同名约定)。 */
 export const FILE_BROWSER_EVENT_CHANNEL = 'maker:file-browser:event';

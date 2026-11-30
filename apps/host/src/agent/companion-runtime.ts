@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
-import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime } from '../../../desktop/src/main/companion-cloud/runtime.js';
-import type { CompanionApi, CompanionLog } from '../../../desktop/src/main/companion-cloud/types.js';
+import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import {
+  companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
+} from '../../../desktop/src/main/companion-cloud/types.js';
 import type { createChatMediaCore } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import { createHostCompanionWork, type CompanionRoom } from './companion-work.js';
@@ -17,6 +19,7 @@ type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompa
 type RoomMedia = ReturnType<typeof createChatMediaCore>;
 
 const REGISTRY_REFRESH_MS = 45_000;
+const RETIREMENT_RETRY_MS = 60_000;
 const SOCKET_PING_MS = 30_000;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
@@ -41,6 +44,7 @@ export function startHostCompanionRuntime(ports: {
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   changed(): void;
   wakeQueued?(): void;
+  removeRetired?(botId: string, assertRetired: () => void): Promise<void>;
   log: CompanionLog;
 }) {
   const shutdown = new AbortController();
@@ -61,6 +65,9 @@ export function startHostCompanionRuntime(ports: {
   let catchUp = false;
   let roomsSeen = new Set<string>();
   let lastProjection = '';
+  const removing = new Set<string>();
+  const retirements = new Map<string, Promise<boolean>>();
+  const retirementRetryAt = new Map<string, number>();
   const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; active: boolean }>();
   const current = () => !shutdown.signal.aborted && ports.current();
   const check = () => { if (!current() || identityBlocked) throw new Error('OWNER_CHANGED'); };
@@ -98,7 +105,7 @@ export function startHostCompanionRuntime(ports: {
 
   function canRun(botId: string) {
     const actor = registry?.actors.get(botId);
-    return current() && !identityBlocked && registryFresh()
+    return current() && !identityBlocked && registryFresh() && !removing.has(botId)
       && !!actor && !!runtime?.installConfirmed(botId) && !runtime.isShadowed(botId);
   }
 
@@ -200,6 +207,54 @@ export function startHostCompanionRuntime(ports: {
     ports.entry.invalidate();
   }
 
+  function removeRetiredCopy(actor: CompanionRuntimeActor): Promise<boolean> {
+    const { externalId: botId, id: actorId } = actor;
+    const pending = retirements.get(actorId);
+    if (pending) return pending;
+    const remove = ports.removeRetired;
+    if (!remove) return Promise.reject(new Error('COMPANION_CLEANUP_UNAVAILABLE'));
+    const assertRetired = () => {
+      check();
+      const snapshot = registry;
+      const matching = snapshot?.registeredActors.filter(candidate => candidate.kind === 'bot' && candidate.externalId === botId);
+      const verified = matching?.[0];
+      if (!snapshot?.isFresh() || matching?.length !== 1 || verified?.id !== actorId || verified.disabled !== true
+        || verified.homeDeviceId !== null || runtime?.state.bot(botId)?.actorId !== actorId) {
+        throw new Error('COMPANION_RETIREMENT_CHANGED');
+      }
+      snapshot.assertCurrent();
+    };
+    // Run outside foreground controller access and do not block registry refresh. Schedule shutdown
+    // can wait for a run that is itself finishing an ownership check through that refresh.
+    const cleanup = actionAccess.exit(() => Promise.resolve().then(async () => {
+      assertRetired();
+      if (!await hasCompanionDeletionMarker(api, actorId)) {
+        retirementRetryAt.set(actorId, Date.now() + RETIREMENT_RETRY_MS);
+        return false;
+      }
+      assertRetired();
+      await remove(botId, assertRetired);
+      retirementRetryAt.delete(actorId);
+      if (current()) {
+        profiles = profiles.filter(profile => profile.id !== botId);
+        publish();
+      }
+      return true;
+    }).catch(error => {
+      const now = Date.now();
+      if (current() && now >= (retirementRetryAt.get(actorId) ?? 0)) {
+        retirementRetryAt.set(actorId, now + RETIREMENT_RETRY_MS);
+        const reason = error instanceof Error ? error.message : '';
+        ports.log.warn('Retired Host companion cleanup will retry', {
+          code: reason === 'OWNER_CHANGED' || reason === 'COMPANION_RETIREMENT_CHANGED' ? reason : 'CLEANUP_FAILED',
+        });
+      }
+      throw error;
+    })).finally(() => retirements.delete(actorId));
+    retirements.set(actorId, cleanup);
+    return cleanup;
+  }
+
   async function refresh(maxAgeMs?: number): Promise<void> {
     if (!current() || identityBlocked) return;
     if (refreshFlight) return refreshFlight;
@@ -232,6 +287,11 @@ export function startHostCompanionRuntime(ports: {
       runtime ??= startCompanionCloud({
         api, backgroundIdentity: { api, isDeferred: error => error instanceof WorkRequestDeferred },
         host: ports.host, endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
+        onRetiredCopy: ports.removeRetired && (actor => {
+          if (!retirements.has(actor.id) && Date.now() >= (retirementRetryAt.get(actor.id) ?? 0)) {
+            void removeRetiredCopy(actor).catch(() => undefined);
+          }
+        }),
         current, actors: () => registry?.isFresh() ? registry.registeredActors : [],
         bots: () => profiles.flatMap(profile => {
           const actor = registry?.actors.get(profile.id);
@@ -455,19 +515,49 @@ export function startHostCompanionRuntime(ports: {
 
   return {
     captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    async deleteHere(botId: string, expectedActorId: string, confirmName: string, assertAccess: () => void) {
+      return withAccess(assertAccess, async () => {
+        const active = runtime;
+        const home = await captureHome(botId);
+        const actor = registry?.registeredActors.find(candidate => candidate.id === expectedActorId && candidate.externalId === botId);
+        if (!ports.removeRetired || !active || !home || !actor || home.actorId !== actor.id || removing.has(botId)) {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
+        }
+        if (confirmName !== actor.name) throwIpcError('PRECONDITION_FAILED', 'Buddy name changed; refresh before retrying');
+        home.assertCurrent();
+        removing.add(botId);
+        try {
+          const retired = await active.retireHere(botId, actor.id).catch(error => {
+            // The compare-and-set may have committed despite a lost response. The
+            // ordinary registry refresh observes it without replaying the write.
+            actionAccess.exit(() => { invalidate(); void refreshAndConnect(); });
+            throw error;
+          });
+          if (!retired) throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
+          work.retireChangedHomes(room => room.actorId !== actor.id);
+          return { cleanupPending: !await removeRetiredCopy(actor).catch(() => false) };
+        } finally {
+          removing.delete(botId);
+        }
+      });
+    },
     projectAutomationRestoreIssues(botId: string) {
       const actor = registry?.actors.get(botId);
       const state = runtime?.state.bot(botId);
       if (!actor || !current() || identityBlocked || !registryFresh() ||
           !runtime?.installConfirmed(botId) || runtime.isShadowed(botId)) return;
-      return state?.actorId === actor.id ? state.automationRestoreIssues ?? {} : {};
+      if (state?.actorId !== actor.id) return {};
+      return Object.fromEntries(Object.entries(state.automationRestoreIssues ?? {}).filter(
+        (entry): entry is [string, CompanionAutomationRestoreIssue] =>
+          companionAutomationRestoreIssues.some(reason => reason === entry[1]),
+      ));
     },
     assertActionAccess,
     control(assertAccess: () => void): CompanionCloudControl | null {
       const active = runtime;
       if (!active || !coordinationReady()) return null;
       return {
-        transferTargets: () => withAccess(assertAccess, () => active.transferTargets()),
+        transferTargets: botId => withAccess(assertAccess, () => active.transferTargets(botId)),
         transfer: (botId, target, options) => withAccess(assertAccess, async () => {
           if (!await captureHome(botId)) return { ok: false, code: 'HOME_CONFLICT' };
           return active.transfer(botId, target, options);
