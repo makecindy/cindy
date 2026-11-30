@@ -91,6 +91,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   let lastLocal: { scope: string; views: ProviderView[]; pluginEngines: readonly PluginEngineView[] } | null = null;
   let refreshing: Promise<void> | null = null;
   let refreshedAt = 0;
+  let localCatalogInvalidated = false;
 
   function publishCatalog(): void {
     const scope = ports.scope();
@@ -134,6 +135,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
    * same model snapshot that was just broadcast to renderers.
    */
   function invalidateLocalCatalog(): void {
+    localCatalogInvalidated = true;
     refreshedAt = 0;
   }
 
@@ -218,6 +220,17 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return views;
   }
 
+  async function refreshLocalCatalog(): Promise<void> {
+    while (true) {
+      localCatalogInvalidated = false;
+      await readLocalViews().catch(() => undefined);
+      if (!localCatalogInvalidated) {
+        refreshedAt = now();
+        return;
+      }
+    }
+  }
+
   function localProviderView(providerId: string): ProviderView | undefined {
     return lastLocal?.scope === ports.scope() ? lastLocal.views.find((item) => item.id === providerId) : undefined;
   }
@@ -225,8 +238,8 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean } = {}): Promise<void> {
     const hasRemoteReader = Boolean(ports.locations && (ports.remoteViews || ports.remotePluginEngines));
     const remoteMissing = Boolean(options.waitRemote && hasRemoteReader && (remoteCatalogs?.scope !== ports.scope() || remoteCatalogs.provisional));
-    if (!refreshing && now() - refreshedAt < LOCAL_CATALOG_TTL_MS) return remoteMissing ? readRemoteCatalogs(true) : Promise.resolve();
-    refreshing ??= readLocalViews().then(() => undefined, () => undefined).finally(() => { refreshedAt = now(); refreshing = null; });
+    if (!refreshing && !localCatalogInvalidated && now() - refreshedAt < LOCAL_CATALOG_TTL_MS) return remoteMissing ? readRemoteCatalogs(true) : Promise.resolve();
+    refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; });
     return remoteMissing ? refreshing.then(() => readRemoteCatalogs(true)) : refreshing;
   }
 
@@ -348,6 +361,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     lastLocal = null;
     refreshing = null;
     refreshedAt = 0;
+    localCatalogInvalidated = false;
     resolver.dispose();
     ports.onDispose?.();
   }

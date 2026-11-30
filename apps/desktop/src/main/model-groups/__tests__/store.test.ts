@@ -94,6 +94,55 @@ describe('model groups store', () => {
     expect(localViews).toHaveBeenCalledTimes(2);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：createModelGroupRuntime().refreshAutoModelGroupRoutes；账号预热期间收到模型发现通知后，返回配置必须已经读取新型号。
+  // - Bug 依据：旧刷新正在等待 warmLocalAccounts 时，失效只清零 refreshedAt，旧刷新结束会重新写入 TTL，后续读取仍看到旧目录。
+  // - 现有覆盖缺口：已有测试只覆盖空闲期间的失效，没有覆盖本地目录刷新进行中的失效。
+  // - 最小失败输入：本地目录先返回 gpt-old，账号预热挂起期间切换到 gpt-new 并触发失效。
+  // - tier：unit（可控 Promise 与临时配置文件）。
+  it('refreshes again when invalidated while local accounts are warming', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    let modelId = 'gpt-old';
+    let warmCall = 0;
+    let releaseWarm: (() => void) | undefined;
+    let markWarmStarted: (() => void) | undefined;
+    const warmStarted = new Promise<void>((resolve) => { markWarmStarted = resolve; });
+    const localViews = vi.fn(async () => [
+      providerView('openai', modelId),
+      providerView('byok-openai', modelId, { source: 'organization', logoKind: 'openai-spectrum' }),
+    ]);
+    const warmLocalAccounts = vi.fn(async () => {
+      if (warmCall++ > 0) return;
+      markWarmStarted?.();
+      await new Promise<void>((resolve) => { releaseWarm = resolve; });
+    });
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews,
+      warmLocalAccounts,
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => 100_000,
+    });
+
+    const firstRefresh = runtime.refreshAutoModelGroupRoutes();
+    await warmStarted;
+    expect(localViews).toHaveBeenCalledTimes(1);
+
+    modelId = 'gpt-new';
+    runtime.invalidateLocalCatalog();
+    releaseWarm?.();
+    await firstRefresh;
+
+    expect(localViews).toHaveBeenCalledTimes(2);
+    expect(readModelGroupsConfig().routes.some((route) => route.parent?.id === 'auto:openai' && route.parent.model === 'gpt-new')).toBe(true);
+  });
+
   it('keeps one mode\'s auto switch off once the user turns it off, and clears it when turned back on', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     const save = (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => writeModelGroupsConfig(change(readModelGroupsConfig()));
