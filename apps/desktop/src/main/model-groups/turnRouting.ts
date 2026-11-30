@@ -4,13 +4,18 @@
  * 每一轮发消息前在发送锁内调用：
  * 1. 发前预检(model-groups.md §4.4)：当前来源已停用、断开、不可用、SSH 不支持或已知配额用满 → 立刻换到可用来源；
  * 2. 带图自动换(model-groups.md §7.3)：当前消息带图片、当前来源不能看图且路由内有可用视觉来源 → 换到视觉来源并留在该来源上；
- * 3. 缓存过期重选(model-groups.md §7.1)：上一轮已结束且超过供应商提示缓存有效期(默认 5 分钟)、非故障重试轮 →
- *    按当下生效的路由(含时段例外)与策略重新评估，若最佳可用来源不同则交接切换；缓存仍热则留在原来源保缓存。
+ * 3. 久置重选(model-groups.md §4.4)：非故障重试轮，原来源还能用时默认一直留着。只有任务放了很久(MODEL_GROUP_REVISIT_IDLE_MS)
+ *    且上下文已占到当前模型窗口的 MODEL_GROUP_REVISIT_CONTEXT_SHARE 才按路由重看(此时才允许跨引擎、跨电脑)，正在用的和最好的
+ *    不相上下仍留下；时段例外把路由改走时，过了提示缓存有效期只在同引擎、同电脑的来源里换。
  * 支持本机、分享来源(`share:<id>`)与另一台电脑之间无缝交接；SSH 任务自动限制在本机直传/SSH 原生来源。
  */
 import {
   DEFAULT_PROMPT_CACHE_TTL_MS,
+  MODEL_GROUP_REVISIT_CONTEXT_SHARE,
+  MODEL_GROUP_REVISIT_IDLE_MS,
   modelGroupAutoSwitchFor,
+  modelGroupCandidateAccountId,
+  modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
   promptCacheTtlMsForProvider,
   type ModelGroupAgentKind,
@@ -20,7 +25,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
-import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from './pick.js';
+import { pickModelGroupCandidate, type ModelGroupCandidateFacts, type ModelGroupCandidateFactsOptions } from './pick.js';
 import { modelGroupRouteFor } from './routeFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
@@ -39,6 +44,8 @@ export interface ModelGroupTurnCurrentRoute {
   effort?: string | null;
   fastMode?: boolean | 'ultrafast' | null;
   remoteHostId?: string | null;
+  /** 原生线程 ID；单有预热创建的 ID 不能证明这个来源已跑过。 */
+  sdkSessionId?: string | null;
   /** 上一轮结束时间(Unix ms)；首轮尚未跑完时为 null/undefined，不触发缓存过期重选。 */
   lastTurnEndedAt?: number | null;
   /** 当前已知上下文 token 数；用于尽量避免切到装不下的小窗口模型。 */
@@ -48,6 +55,8 @@ export interface ModelGroupTurnCurrentRoute {
 export interface ModelGroupTurnContext {
   hasImages?: boolean;
   autoResume?: boolean;
+  /** Restrict same-account remote sends to sources open for remote invocation. */
+  remoteInvocableOnly?: boolean;
   /** 如伙伴 profile 里配了 modelGroup，可作为会话无显式绑定时的托管来源。 */
   overrideSelection?: ModelGroupSelection | null;
 }
@@ -69,11 +78,14 @@ export interface ModelGroupTurnDecisionSwitch {
     providerId: string;
     model: string;
     agentDeviceId: string | null;
+    accountId?: string;
     effort?: string;
     fastMode?: true | 'ultrafast';
   };
   crossEngine: boolean;
   crossLocation: boolean;
+  /** 本机多账号拆平后在同供应商内切换到另一个账号槽位（需先绑定新账号再交接）。 */
+  crossAccount?: boolean;
   /** 目标窗口装不下已知上下文时标记，提示执行方优先走有界交接而非阻塞确认弹窗。 */
   requiresHandoffForWindow?: boolean;
 }
@@ -82,11 +94,13 @@ export type ModelGroupTurnDecision = ModelGroupTurnDecisionKeep | ModelGroupTurn
 
 export interface ModelGroupTurnRoutingDeps {
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
+  /** 任务在这个供应商账号池里实际绑定的账号；与选路记下的账号不一致(改绑被拒)时以它为准。 */
+  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   config(): ModelGroupsConfig;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; cachedQuota?: boolean },
+    options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]>;
   now(): number;
 }
@@ -110,7 +124,7 @@ export async function evaluateModelGroupBeforeSend(
     return { action: 'keep', reason: 'excluded-source' };
   }
   const currentLocation = current.agentDeviceId || undefined;
-  const currentKey = modelGroupCandidateKey({
+  const currentBaseKey = modelGroupCandidateKey({
     agentKind: current.agentKind,
     providerId: current.providerId,
     model: current.model,
@@ -118,7 +132,20 @@ export async function evaluateModelGroupBeforeSend(
   });
 
   const storedBinding = await deps.readBinding(sessionId);
-  const bindingActive = !!storedBinding && storedBinding.pickedKey === currentKey;
+  const bindingActive = !!storedBinding && modelGroupCandidateBaseKey(storedBinding.pickedKey) === currentBaseKey;
+  const recordedAccountId = bindingActive ? modelGroupCandidateAccountId(storedBinding.pickedKey) : undefined;
+  const currentAccountId = recordedAccountId && !currentLocation
+    ? deps.readTaskAccount?.(sessionId, current.providerId) ?? recordedAccountId
+    : recordedAccountId;
+  const currentKey = bindingActive
+    ? modelGroupCandidateKey({
+      agentKind: current.agentKind,
+      providerId: current.providerId,
+      model: current.model,
+      agentDeviceId: currentLocation,
+      accountId: currentAccountId,
+    })
+    : currentBaseKey;
   const selection = bindingActive ? storedBinding.selection : (turn.overrideSelection ?? null);
   if (!selection) {
     return { action: 'keep', reason: 'unbound' };
@@ -140,14 +167,20 @@ export async function evaluateModelGroupBeforeSend(
       }
     : target.route;
 
+  // 新任务也有选路记录，预热还可能已分配 SDK ID；只有实际跑过的当前线程才能保留旧入口。
+  const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
+    && (current.lastTurnEndedAt ?? 0) > 0;
+  const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
   const facts = await deps.candidateFacts(
     route,
     {
       ...(turn.hasImages ? { hasImages: true } : {}),
       ...(current.effort ? { effort: current.effort } : {}),
       ...(current.fastMode ? { fastMode: current.fastMode } : {}),
+      // 任务记着「按自己的推理强度」(新建时在底栏调过)：换来源也沿用任务此刻的档位，不退回来源 / 路由的。
+      ...(bindingActive && storedBinding.taskEffort && current.effort ? { taskEffort: true as const } : {}),
     },
-    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true },
+    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey, ...(turn.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}) },
   );
 
   // 用全量候选先跑一次只读 trace，精确判定当前来源是否不可用或已满额。
@@ -184,17 +217,30 @@ export async function evaluateModelGroupBeforeSend(
     && currentFact?.acceptsImage === false
     && hasUsableVision;
 
-  // 3) 缓存过期后按策略重选(非故障重试轮，且上一轮已结束超过供应商缓存有效期)
+  // 3) 久置后按策略重选(非故障重试轮)：原来源还能用就一直留着，除非放了很久且上下文已经很长；
+  //    时段例外把路由改走时，过了缓存有效期在同引擎、同电脑里换。
   const cacheTtlMs = promptCacheTtlMsForProvider({
     type: currentFact?.providerType ?? null,
     id: current.providerId,
     model: current.model,
   }) || DEFAULT_PROMPT_CACHE_TTL_MS;
-  const cacheExpired = !turn.autoResume
+  const leftByHours = hoursRedirected && !currentInRoute;
+  const idleMs = !turn.autoResume
     && typeof current.lastTurnEndedAt === 'number'
     && Number.isFinite(current.lastTurnEndedAt)
     && current.lastTurnEndedAt > 0
-    && (now - current.lastTurnEndedAt) >= cacheTtlMs;
+    ? now - current.lastTurnEndedAt
+    : null;
+  const knownContextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens)
+    ? current.contextTokens
+    : 0;
+  const currentWindow = currentFact?.contextWindow ?? null;
+  // 上下文或窗口读不到时按不长处理：宁可不换。
+  const staleAndHeavy = idleMs !== null
+    && idleMs >= Math.max(cacheTtlMs, MODEL_GROUP_REVISIT_IDLE_MS)
+    && !!currentWindow && currentWindow > 0
+    && knownContextTokens >= currentWindow * MODEL_GROUP_REVISIT_CONTEXT_SHARE;
+  const cacheExpired = staleAndHeavy || (leftByHours && idleMs !== null && idleMs >= cacheTtlMs);
 
   if (!triggerUnavailable && !triggerImage && !cacheExpired) {
     return { action: 'keep', reason: !autoSwitchOn && currentUnavailable ? 'auto-switch-off' : 'cache-warm' };
@@ -233,7 +279,9 @@ export async function evaluateModelGroupBeforeSend(
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause === 'preflight-unavailable') {
     const sameExhaustedSource = isLimitedInTrace(currentTrace)
-      ? (c: ModelGroupCandidate) => c.providerId === current.providerId && (c.agentDeviceId || undefined) === currentLocation
+      ? (c: ModelGroupCandidate) => c.providerId === current.providerId
+        && (c.agentDeviceId || undefined) === currentLocation
+        && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
       : () => false;
     const eligible = (c: ModelGroupCandidate) =>
       modelGroupCandidateKey(c) !== currentKey && !sameExhaustedSource(c);
@@ -268,16 +316,16 @@ export async function evaluateModelGroupBeforeSend(
       ?? tryBucket((_c, i) => fitsContext(i))
       ?? tryBucket(() => true);
   } else {
-    // 缓存已过期：在所有可用(且装得下已知上下文)的候选中按路由策略重新挑；
-    // 若策略结果就是当前来源，保持不动。
-    const fitting = makeFilteredRoute((_c, i) => fitsContext(i));
-    const pool = fitting.candidates.some((c) => !c.off) ? fitting : route;
-    // 缓存过期重选时，对于 `rotate` / `drain` 这类记忆型策略，保留当前来源不无故跳来跳去，
-    // 除非有明确更优(如 expiring/headroom/cheapest/order/weighted 或 hours 时段切走)；
-    // 对 `drain` 而言当前仍可用就不换；对 `expiring`/`headroom`/`cheapest`/`order`/`weighted`/`rotate` 按策略算。
+    // 久置重选：放了很久且上下文很长时在整条路由里重看(此时缓存早已失效、对话本来也快要压缩，跨引擎交接的代价最小)，
+    // 正在用的和最好的不相上下就留下；只是时段例外把路由改走时，只换到同引擎、同电脑的来源，没有就留在原来源。
+    const sameSeat = (c: ModelGroupCandidate) => isSameEngine(c, current)
+      && (c.agentDeviceId || undefined) === currentLocation;
+    // 预留窗口余量是给接手方的准入条件，当前来源继续原线程无需通过这项检查。
+    const pool = makeFilteredRoute((c, i) => i === currentIdx || (fitsContext(i) && (staleAndHeavy || sameSeat(c))));
+    if (!pool.candidates.some((c) => !c.off)) return { action: 'keep', reason: 'current-optimal' };
     picked = usablePick(pickModelGroupCandidate(pool, facts, {
       now,
-      lastPickedKey: currentKey,
+      keepKey: currentInRoute ? currentKey : null,
       needsImage: turn.hasImages === true && hasUsableVision,
     }));
   }
@@ -299,6 +347,9 @@ export async function evaluateModelGroupBeforeSend(
   const toLabel = `${chosenTrace.modelName} · ${chosenTrace.sourceName}`;
   const crossEngine = !isSameEngine(chosen, current);
   const crossLocation = (chosen.agentDeviceId || undefined) !== currentLocation;
+  const crossAccount = !crossLocation && chosen.providerId === current.providerId
+    && (chosen.accountId ?? null) !== (currentAccountId ?? null)
+    && Boolean(chosen.accountId || currentAccountId);
   const requiresHandoffForWindow = !fitsContext(picked.index);
 
   return {
@@ -313,11 +364,13 @@ export async function evaluateModelGroupBeforeSend(
       providerId: chosen.providerId,
       model: chosen.model,
       agentDeviceId: chosen.agentDeviceId ?? null,
+      ...(chosen.accountId ? { accountId: chosen.accountId } : {}),
       ...(chosenFact?.effort ? { effort: chosenFact.effort } : {}),
       ...(chosenFact?.fastMode ? { fastMode: chosenFact.fastMode } : {}),
     },
     crossEngine,
     crossLocation,
+    ...(crossAccount ? { crossAccount: true } : {}),
     ...(requiresHandoffForWindow ? { requiresHandoffForWindow: true } : {}),
   };
 }

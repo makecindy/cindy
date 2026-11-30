@@ -1,7 +1,7 @@
 import { extractIpcError } from '../../shared/ipcError.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isSharedTaskPeer, isProviderSharePeer, type RemoteActionInvokeRequest, type RemoteActionInvokeResponse } from '@cindy/device-link';
-import { parseLocalPluginShareSnapshot, type LocalPluginShareSnapshot } from '@cindy/plugin-protocol';
+import { parseLocalPluginShareSnapshot, type LocalPluginShareSnapshot, type PluginRecommendationPublishers } from '@cindy/plugin-protocol';
 import {
   isGhostInstallApprovalToken,
   ghostInstallApprovalToken,
@@ -60,6 +60,9 @@ function publicationStatus(transfer: ContributionTransferView): RemotePluginPubl
 }
 export interface RemotePluginManagementDeps {
   list(): InstalledGhost[];
+  listForRead?(): Promise<InstalledGhost[]>;
+  find?(id: string): InstalledGhost | undefined;
+  exposeLocation?: false;
   /**
    * 契约 V2.10：按实例键读当前实例（不重扫全部安装）。只用于目录、推荐、详情对本控制端 `'self'` 候选的复核；
    * 读不到（含实例注册表答不了）返回 undefined，调用方按未证实处理，不回退到整份列表。
@@ -91,10 +94,10 @@ export interface RemotePluginManagementDeps {
   };
   capture(peer: string): () => boolean;
   captureReceipt(peer: string): () => boolean;
-  market: {
+  market?: {
     snapshot(legacyCatalog?: boolean): Promise<PluginMarketSnapshot>;
     query?(input: PluginMarketQuery): Promise<PluginMarketPage>;
-    recommendations?(): Promise<PluginMarketItem[]>;
+    recommendations?(publishers: PluginRecommendationPublishers): Promise<PluginMarketItem[]>;
     detail(id: string): Promise<PluginMarketDetail>;
     install(
       id: string,
@@ -127,6 +130,8 @@ export interface RemotePluginManagementDeps {
     assertCurrent: () => void,
   ): Promise<void>;
   uninstall(id: string, approval: string, assertCurrent: () => void): Promise<void>;
+  /** Advertise an explicit false when this target cannot receive package files. */
+  advertiseFileInstall?: boolean;
   installShare?(
     snapshot: LocalPluginShareSnapshot,
     prompt: GhostInstallConsentPrompt,
@@ -155,12 +160,18 @@ const str = (v: unknown, max = 256): string =>
   typeof v === 'string' && v.length > 0 && v.length <= max ? v : invalid();
 const approval = (v: unknown): string =>
   isGhostInstallApprovalToken(v) ? (v as string) : invalid();
+const unavailableMarket: PluginMarketSnapshot = {
+  items: [],
+  unavailableReason: 'UNSUPPORTED_CAPABILITY',
+  customSourceNames: [],
+  unavailableCustomSourceNames: [],
+};
 
 /** Project display metadata; mutations use Host-owned instance identity, never the displayed path. */
-export function projectManagedGhost(g: InstalledGhost): InstalledGhost {
+export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): InstalledGhost {
   return {
     manifest: g.manifest,
-    dir: g.dir,
+    dir: exposeLocation ? g.dir : '',
     instanceKey: installedGhostStoragePart(g),
     namespace: g.namespace,
     namespaceState: g.namespaceState,
@@ -189,9 +200,18 @@ export class RemotePluginManagement {
   private readonly publicationPreviews = new Map<string, PublicationPreview>();
   // A browsed directory is a transient scope, like the local picker. Do not add a task or recent project.
   private readonly browsedProjects = new Map<string, { project: RemotePluginProject; current(): boolean }>();
+  private readonly inFlight = new Set<Promise<void>>();
   constructor(private readonly deps: RemotePluginManagementDeps) {}
+  private listForRead() {
+    return this.deps.listForRead?.() ?? this.deps.list();
+  }
+  async drain(): Promise<void> {
+    await Promise.allSettled(this.inFlight);
+  }
   private find(id: string): InstalledGhost {
-    return this.deps.list().find((g) => installedGhostStoragePart(g) === id) ?? unavailable();
+    const ghost = this.deps.find ? this.deps.find(id)
+      : this.deps.list().find((g) => installedGhostStoragePart(g) === id);
+    return ghost ?? unavailable();
   }
   private operation(peer: string, id: string): Operation {
     const op = this.operations.get(id);
@@ -338,8 +358,9 @@ export class RemotePluginManagement {
     let ghosts: InstalledGhost[] | undefined;
     let changed = false;
     const onChanged = () => { changed = true; };
-    const projected = this.deps.market.installedOperations
-      ? await this.deps.market.installedOperations(items, peer, withGhosts
+    const market = this.deps.market;
+    const projected = market?.installedOperations
+      ? await market.installedOperations(items, peer, withGhosts
         ? { ghosts: () => (ghosts = this.deps.list()), onChanged }
         : { instance: (instanceKey) => this.deps.instance?.(instanceKey), onChanged })
       : items.map((item) => projectInstalledOperationAttribution(item, null));
@@ -348,8 +369,8 @@ export class RemotePluginManagement {
         item,
         item.installedOperationAttribution === 'self' ? item.installedOperationId : null,
       )),
-      // 快照出口要返回整份列表：服务层已在复核时读过就用那一份，否则（没有条目）在这里读一次。
-      ghosts: withGhosts ? ghosts ?? this.deps.list() : undefined,
+      // 快照出口要返回整份列表：服务层已在复核时读过就用那一份（同步读，紧接复核）；否则交给出口按 listForRead 读。
+      ghosts: withGhosts ? ghosts : undefined,
       changed,
     };
   }
@@ -397,13 +418,17 @@ export class RemotePluginManagement {
       if (read !== undefined && !['capabilities', 'installed', 'catalog', 'recommendations'].includes(String(read))) return invalid();
       const current = this.deps.capture(peer);
       if (!current()) return unavailable();
-      if (read === 'capabilities') return result({ catalogPaging: !!this.deps.market.query && !!this.deps.market.recommendations });
+      const marketService = this.deps.market;
+      if (read === 'capabilities') return result({
+        catalogPaging: !!marketService?.query && !!marketService.recommendations,
+      });
       if (read === 'catalog' || read === 'recommendations') {
+        const publishers = (input.query as { publishers?: unknown } | undefined)?.publishers;
         const read$ = async (): Promise<PluginMarketPage | PluginMarketItem[] | null> =>
-          read === 'catalog' && this.deps.market.query
-            ? await this.deps.market.query(input.query as PluginMarketQuery ?? {})
-            : read === 'recommendations' && this.deps.market.recommendations
-              ? await this.deps.market.recommendations() : null;
+          read === 'catalog' && marketService?.query
+            ? await marketService.query(input.query as PluginMarketQuery ?? {})
+            : read === 'recommendations' && marketService?.recommendations
+              ? await marketService.recommendations(publishers === 'public' ? 'public' : 'official') : null;
         const attributed = await this.readAttributed(peer, current, read$,
           (value) => !value ? [] : Array.isArray(value) ? value : value.items);
         if (!attributed) return unavailable();
@@ -411,11 +436,13 @@ export class RemotePluginManagement {
         return result(!value ? value : Array.isArray(value) ? items : { ...value, items });
       }
       const attributed = await this.readAttributed(peer, current,
-        () => Promise.all([this.deps.market.snapshot(read === undefined), this.deps.projects?.list()]),
+        () => Promise.all([marketService?.snapshot(read === undefined) ?? unavailableMarket, this.deps.projects?.list()]),
         ([snapshot]) => snapshot.items, true);
       if (!attributed) return unavailable();
       const { value: [snapshot, projects] } = attributed;
-      const ghosts = attributed.ghosts ?? this.deps.list();
+      // 归属复核读过整份列表就用那一份（同一响应内一致）；没有市场归属时（如 Node Host 无市场）按 listForRead 读。
+      const ghosts = attributed.ghosts ?? await this.listForRead();
+      if (!current()) return unavailable();
       const market = { ...snapshot, items: attributed.items };
       const browsed = this.browsedProjects.get(peer)?.project;
       const scopeProjects = browsed && projects
@@ -424,7 +451,7 @@ export class RemotePluginManagement {
       return result({
         version: 1,
         // 与上面归属复核时是同一份实例列表（契约 V2.10：带 'self' 的条目与这里的对应实例出自同一次安装）。
-        ghosts: ghosts.map(ghost => ({ ...projectManagedGhost(ghost),
+        ghosts: ghosts.map(ghost => ({ ...projectManagedGhost(ghost, this.deps.exposeLocation),
           ...(this.deps.publication && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
           ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
         })),
@@ -432,6 +459,7 @@ export class RemotePluginManagement {
         market,
         ...(this.deps.preferences ? { hostPreferences: true } : {}),
         ...(this.deps.settingsPage ? { settingsPage: true } : {}),
+        ...(this.deps.advertiseFileInstall ? { installFile: !!this.deps.installFile } : {}),
         ...(this.deps.installShare ? { localShares: true } : {}),
         ...(this.deps.publication ? { communityPublication: true } : {}),
         ...(scopeProjects ? { projects: scopeProjects.map(({ id, name, path }) => ({ id, name, ...(path ? { path } : {}) })) } : {}),
@@ -494,11 +522,13 @@ export class RemotePluginManagement {
       return result(this.projectState(project.id, project.workdir));
     }
     if (request.actionId === 'management:market-detail') {
+      const market = this.deps.market;
+      if (!market) return unavailable();
       if (Object.keys(input).some((k) => k !== 'pluginId')) return invalid();
       const current = this.deps.capture(peer);
       if (!current()) return unavailable();
       const pluginId = str(input.pluginId, 1024);
-      const attributed = await this.readAttributed(peer, current, () => this.deps.market.detail(pluginId), (detail) => [detail]);
+      const attributed = await this.readAttributed(peer, current, () => market.detail(pluginId), (detail) => [detail]);
       if (!attributed) return unavailable();
       return result(attributed.items[0]);
     }
@@ -554,8 +584,10 @@ export class RemotePluginManagement {
       return invalid();
     const id = str(input.operationId, 128);
     const kind = str(input.kind, 32);
+    const market = this.deps.market;
     if (!['install', 'enable', 'disable', 'uninstall', 'install-file', 'install-share', 'approve-ui', 'defer-ui'].includes(kind))
       return invalid();
+    if (kind === 'install' && !market) return unavailable();
     if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1) return invalid();
     if (['approve-ui', 'defer-ui'].includes(kind) && (!this.deps.ui || input.uiConsentVersion !== 1)) return invalid();
     const projectId = input.projectId === undefined ? undefined : str(input.projectId);
@@ -643,7 +675,7 @@ export class RemotePluginManagement {
       });
     };
     prompt.uiCapabilityApproval = input.uiConsentVersion === 1;
-    void (async () => {
+    const work = (async () => {
       try {
         assertCurrent();
         switch (kind) {
@@ -661,7 +693,7 @@ export class RemotePluginManagement {
             this.deps.ui!.defer(target!, assertCurrent);
             break;
           case 'install':
-            await this.deps.market.install(
+            await market!.install(
               pluginId!,
               {
                 expectedReleaseId: releaseId!,
@@ -744,6 +776,9 @@ export class RemotePluginManagement {
         delete op.answer;
       }
     })();
+    this.inFlight.add(work);
+    const forget = () => this.inFlight.delete(work);
+    void work.then(forget, forget);
     return result(op.receipt);
   }
 }

@@ -487,6 +487,22 @@ it("shows a failed computer lookup as an error, suppressing misleading sort noti
     loading: false,
   });
 });
+// Regression: a legacy computer's missing collection hid an empty, healthy US Host.
+// Unit: real PluginsScreen entry; three targets, one failed old peer and one empty healthy peer.
+it("shows the selected computer's empty plugin list despite another computer's unsupported channel", async () => {
+  fixture.extraDevices = [
+    { deviceId: "cloud", name: "Cloud", platform: "linux", remoteControlEnabled: true },
+    { deviceId: "old", name: "Old", platform: "linux", remoteControlEnabled: true },
+  ];
+  fixture.listHasRows = false;
+  fixture.listError = "CHANNEL_NOT_ALLOWED";
+  fixture.listFailedDeviceIds = ["old"];
+  await act(async () => root.render(createElement(PluginsScreen)));
+  await act(async () => fixture.props.get("directory").onDeviceChange("cloud"));
+  expect(fixture.props.get("directory")).toMatchObject({ deviceId: "cloud", items: [], error: false });
+  await act(async () => fixture.props.get("directory").onDeviceChange("old"));
+  expect(fixture.props.get("directory").error).toBe(true);
+});
 it("keeps the shared no-host message as an empty state when the computer lookup succeeds", async () => {
   fixture.devicesAbsent = true;
   await act(async () => root.render(createElement(PluginsScreen)));
@@ -1424,10 +1440,16 @@ it("silently reads uncertain configuration once without clearing the detail or r
 });
 
 
-it("reports a failed management operation once without a permanent refresh card", async () => {
-  fixture.management = { state: { outcome: "failed", operationId: "failed-once", busy: false, capability: "supported", online: true, snapshot: null }, controller: null };
+// A failed managed install arrives as a receipt. Keep the existing one-time alert
+// and give only the two recognized uninstall states the matching recovery copy.
+it.each([
+  [null, []],
+  ["GHOST_REINSTALL_CLEANUP_PENDING", ["plugins.reinstallCleanupPending"]],
+  ["GHOST_REINSTALL_STARTUP_CLEANUP_PENDING", ["plugins.reinstallStartupCleanupPending"]],
+] as const)("reports a failed operation with %s once", async (errorCode, details) => {
+  fixture.management = { state: { outcome: "failed", operationId: "failed-once", busy: false, capability: "supported", online: true, snapshot: null, errorCode }, controller: null };
   await openDetail();
-  expect(fixture.alert).toHaveBeenCalledWith("plugins.notice.title.managementFailed", undefined, [{ text: "plugins.gotIt", onPress: expect.any(Function) }]);
+  expect(fixture.alert).toHaveBeenCalledWith("plugins.notice.title.managementFailed", details[0], [{ text: "plugins.gotIt", onPress: expect.any(Function) }]);
   await act(async () => root.render(createElement(PluginsScreen)));
   expect(fixture.alert).toHaveBeenCalledTimes(1);
   expect(fixture.invoke).not.toHaveBeenCalled();

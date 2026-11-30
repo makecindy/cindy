@@ -51,6 +51,8 @@ const fixture = vi.hoisted(() => ({
   devicesFailed: false,
   devicesAbsent: false,
   listHasRows: true,
+  listError: null as string | null,
+  listFailedDeviceIds: null as string[] | null,
   platform: "ios",
   width: 390,
   storage: new Map<string, string>(),
@@ -264,7 +266,9 @@ vi.mock("@/session/useRemoteResourceList", () => ({
       fixture.devicesFailed || fixture.devicesAbsent || !fixture.listHasRows
         ? []
         : [...fixture.extraRows, row()],
-    error: fixture.devicesFailed || fixture.devicesAbsent ? "noHosts" : null,
+    error: fixture.listError ?? (fixture.devicesFailed || fixture.devicesAbsent ? "noHosts" : null),
+    errorForDevice: (id: string) => fixture.listError && (fixture.listFailedDeviceIds === null || fixture.listFailedDeviceIds.includes(id))
+      ? fixture.listError : null,
     loading: false,
     isOnline: (host: any) => fixture.online && !fixture.offlineDevices.has(host?.deviceId),
     refresh: fixture.refresh,
@@ -381,6 +385,8 @@ beforeEach(() => {
   fixture.devicesFailed = false;
   fixture.devicesAbsent = false;
   fixture.listHasRows = true;
+  fixture.listError = null;
+  fixture.listFailedDeviceIds = null;
   fixture.push.mockClear();
   fixture.enabled = true;
   fixture.online = true;

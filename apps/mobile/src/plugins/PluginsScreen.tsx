@@ -138,11 +138,11 @@ function PluginDirectory() {
     [devices.devices],
   );
   const list = useRemoteResourceList("plugins", targets);
+  const [deviceId, setDeviceId] = useState("");
   const listFailed = Boolean(
-    devices.error || (targets.length > 0 && list.error),
+    devices.error || (targets.length > 0 && (deviceId ? list.errorForDevice(deviceId) : list.error)),
   );
   const directoryLoading = Boolean(devices.loading || list.loading);
-  const [deviceId, setDeviceId] = useState("");
   const [query, setQuery] = useState("");
   const [segment, setSegment] = useState<PluginDirectorySegment>("installed");
   // DEV visual mock only: cindy://plugins?market=<scenario> opens a market demo state.
@@ -1152,8 +1152,13 @@ function PluginDirectory() {
     const key = JSON.stringify([selected.row.key, auth.accountGeneration, connectionEpoch, state.operationId]);
     if (failedOperationNotice.current === key) return;
     failedOperationNotice.current = key;
-    tell("plugins.notice.title.managementFailed");
-  }, [management.state?.outcome, management.state?.operationId, selected?.row.key, focused, auth.accountGeneration, connectionEpoch]);
+    const detailKey = state.errorCode === "GHOST_REINSTALL_CLEANUP_PENDING"
+      ? "plugins.reinstallCleanupPending"
+      : state.errorCode === "GHOST_REINSTALL_STARTUP_CLEANUP_PENDING"
+        ? "plugins.reinstallStartupCleanupPending"
+        : undefined;
+    tell("plugins.notice.title.managementFailed", detailKey);
+  }, [management.state?.outcome, management.state?.operationId, management.state?.errorCode, selected?.row.key, focused, auth.accountGeneration, connectionEpoch]);
   /**
    * "Go to Installed" (a record whose plugin may still be there; maintainer review 16:53): back to the directory the way its
    * back step goes (the readme, settings, the installed detail and the market detail close; an installed detail's late

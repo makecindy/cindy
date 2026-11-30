@@ -62,6 +62,7 @@ import type { createHostCodexRuntime } from './codex-runtime.js';
 import type { createHostClaudeProxyRuntime } from './claude-proxy-runtime.js';
 import { createHostModelContext } from './model-context.js';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.js';
+import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
@@ -107,6 +108,8 @@ export interface HostAgentGraphOptions {
   piBinaryPath?: string;
   makerMemory?: MakerMemoryManager;
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
+  companion?: ReturnType<typeof createHostCompanionStart>;
+  orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
   isSessionInTurn?: (id: string) => boolean;
   /** The window's MCP duplicate choices for Claude (mcp-duplicate-choices.ts), as the desktop constructor. */
@@ -610,6 +613,40 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
   return adapter;
 }
 
+export function createHostMakerLifecycleHooks(
+  startOptions: ReturnType<typeof createHostStartOptions>,
+  options: Pick<HostAgentGraphOptions, 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose'>,
+) {
+  return explicitPorts<MakerDeps['lifecycleHooks']>({
+    beforeTurn: applyProjectDirectoriesForTurn,
+    prepareStartOptions: async (id, opts) => {
+      await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+      await startOptions.prepareStartOptions(id, opts);
+    },
+    onBeforeStart: startOptions.onBeforeStart,
+    onStartFailed: startOptions.onStartFailed,
+    onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
+    // Codex product prompt delivery, persisted on the task row as on the desktop.
+    getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
+    onCodexProductPromptDelivery: async ({ sessionId, historyHasProductPrompt }) => {
+      await writeCodexHistoryHasProductPrompt(sessionId, historyHasProductPrompt);
+    },
+    onClose: async (id, startOptionsSnapshot, close) => {
+      await startOptions.onClose(id, startOptionsSnapshot);
+      options.claudeProxy?.closeSession(id);
+      try { await options.codexRuntime?.closeSession(id); }
+      finally { await options.onSessionClose?.(id, close); }
+    },
+    onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
+      await options.companion?.started(id);
+      await options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+    } : undefined,
+    // Lets onClose skip what a transient rebuild must keep (temporary attachments, the worktree pool);
+    // the Host's onClose has none of those (it clears pricing and releases the lease, which the desktop
+    // also does on every close), and those rebuilds still close with the reason runtime-refresh.
+    isTransientCloseRequest: undefined,
+  });
+}
 
 export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const mcpProviders = options.mcpProviders ?? [];
@@ -658,7 +695,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   });
   // The desktop start hook's steps that apply to a task the Host runs (start-options.ts).
   const startOptions = createHostStartOptions({
-    modelContext, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
+    modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,
     // Engines read these lists at start; refresh them against the catalog just applied.
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
@@ -1011,31 +1048,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     storage: options.storage,
     // Starting the agent on another computer of the account (B5): the Host refuses device tasks at entry.
     startDeviceAgentSession: undefined,
-    lifecycleHooks: explicitPorts<MakerDeps['lifecycleHooks']>({
-      beforeTurn: applyProjectDirectoriesForTurn,
-      prepareStartOptions: startOptions.prepareStartOptions,
-      onBeforeStart: startOptions.onBeforeStart,
-      onStartFailed: startOptions.onStartFailed,
-      onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
-      // Codex product prompt delivery, persisted on the task row as on the desktop.
-      getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
-      onCodexProductPromptDelivery: async ({ sessionId, historyHasProductPrompt }) => {
-        await writeCodexHistoryHasProductPrompt(sessionId, historyHasProductPrompt);
-      },
-      onClose: async (id, startOptionsSnapshot, close) => {
-        await startOptions.onClose(id, startOptionsSnapshot);
-        options.claudeProxy?.closeSession(id);
-        try { await options.codexRuntime?.closeSession(id); }
-        finally { await options.onSessionClose?.(id, close); }
-      },
-      // The desktop marks Orca MCP hydration and Orca workers and settles a teammate's runtime snapshot
-      // here; the Host runs neither (send-preflight).
-      onStartSucceeded: undefined,
-      // Lets onClose skip what a transient rebuild must keep (temporary attachments, the worktree pool);
-      // the Host's onClose has none of those (it clears pricing and releases the lease, which the desktop
-      // also does on every close), and those rebuilds still close with the reason runtime-refresh.
-      isTransientCloseRequest: undefined,
-    }),
+    lifecycleHooks: createHostMakerLifecycleHooks(startOptions, options),
     logger: LOGGER,
     // Pi and Codex sessions read the tool-loop reviewer from Maker, as on the desktop.
     toolLoopReviewer: autoReview.toolLoopReviewer,
@@ -1064,7 +1077,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getGhostRosterPrompt: options.getGhostRosterPrompt,
     listSessionSkills: listPluginEngineSkills,
     preparePiExtraSpawnConfig: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
+    reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
     getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
+    getMcpToolApprovalEvidence: undefined,
   });
   // As the desktop (register.ts): when the loopback proxy sees Claude's native Auto classifier
   // fail, the task stays on Auto and its later approvals go to the Cindy reviewer above.
