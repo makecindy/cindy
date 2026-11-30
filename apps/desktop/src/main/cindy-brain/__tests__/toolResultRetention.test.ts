@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { ToolLifecycleControl, ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
 import {
   createToolResultRetention,
+  pruneStaleRetentionDirs,
   TOOL_RESULT_READ_PAGE_CHARS,
   withRetainedToolResults,
 } from '../toolResultRetention.js';
@@ -321,5 +322,69 @@ describe('withRetainedToolResults', () => {
     retention.dropOwner('owner-a');
     expect(existsSync(f2)).toBe(false);
     expect(retention.stats.entries).toBe(0);
+  });
+
+  // Unit, production directory sweeper: crashed processes skip `exit` callbacks, so a fresh launch
+  // must reclaim stale `cindy-payload-retention-*` sibling dirs while never deleting live processes,
+  // recently active dirs, non-matching dirs, or symlinks.
+  it('reclaims stale crashed retention directories without deleting live or fresh directories', async () => {
+    const sandbox = tempDir('cindy-retention-sweep-');
+    const { existsSync, mkdirSync, symlinkSync, utimesSync, writeFileSync: write } = await import('node:fs');
+    const now = Date.now();
+    const staleDate = new Date(now - 24 * 60 * 60 * 1000 - 60_000);
+    const freshDate = new Date(now - 60_000);
+    const setStale = (target: string) => utimesSync(target, staleDate, staleDate);
+
+    const legacyStale = join(sandbox, 'cindy-payload-retention-legacy1');
+    const deadPidStale = join(sandbox, 'cindy-payload-retention-999999-dead');
+    const livePidStale = join(sandbox, 'cindy-payload-retention-424242-live');
+    const freshChildDir = join(sandbox, 'cindy-payload-retention-999998-activefile');
+    const currentDir = join(sandbox, `cindy-payload-retention-${process.pid}-current`);
+    const unrelatedDir = join(sandbox, 'other-dir');
+    const symlinkTarget = join(sandbox, 'outside-target');
+    const symlinkDir = join(sandbox, 'cindy-payload-retention-symlink');
+
+    for (const d of [legacyStale, deadPidStale, livePidStale, freshChildDir, currentDir, unrelatedDir, symlinkTarget]) {
+      mkdirSync(d, { recursive: true });
+    }
+    write(join(legacyStale, 'aaaa1111bbbb2222.txt'), Buffer.from('old', 'utf16le'));
+    setStale(join(legacyStale, 'aaaa1111bbbb2222.txt'));
+    setStale(legacyStale);
+
+    write(join(deadPidStale, 'cccc3333dddd4444.txt'), Buffer.from('dead', 'utf16le'));
+    setStale(join(deadPidStale, 'cccc3333dddd4444.txt'));
+    setStale(deadPidStale);
+
+    write(join(livePidStale, 'eeee5555ffff6666.txt'), Buffer.from('live', 'utf16le'));
+    setStale(join(livePidStale, 'eeee5555ffff6666.txt'));
+    setStale(livePidStale);
+
+    // Dir mtime is stale, but a recent file inside means it is still active.
+    const recentFile = join(freshChildDir, '1111222233334444.txt');
+    write(recentFile, Buffer.from('active', 'utf16le'));
+    utimesSync(recentFile, freshDate, freshDate);
+    setStale(freshChildDir);
+
+    setStale(currentDir);
+    setStale(unrelatedDir);
+    setStale(symlinkTarget);
+    let hasSymlink = false;
+    try {
+      symlinkSync(symlinkTarget, symlinkDir);
+      hasSymlink = true;
+    } catch { /* Windows without symlink privilege */ }
+
+    pruneStaleRetentionDirs(sandbox, currentDir, now, pid => pid === 424242);
+
+    expect(existsSync(legacyStale)).toBe(false);
+    expect(existsSync(deadPidStale)).toBe(false);
+    expect(existsSync(livePidStale)).toBe(true);
+    expect(existsSync(freshChildDir)).toBe(true);
+    expect(existsSync(currentDir)).toBe(true);
+    expect(existsSync(unrelatedDir)).toBe(true);
+    if (hasSymlink) {
+      expect(existsSync(symlinkDir)).toBe(true);
+      expect(existsSync(symlinkTarget)).toBe(true);
+    }
   });
 });

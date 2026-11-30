@@ -19456,7 +19456,8 @@
         "onFailure": {
           "allow": "Run as usual",
           "skip": "Skip this run",
-          "block": "Stop and mark as failed"
+          "block": "Stop and mark as failed",
+          "skip-optimization": "Skip optimization and continue"
         }
       },
       "validation": {

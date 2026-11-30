@@ -19651,7 +19651,8 @@
         "onFailure": {
           "allow": "Exécuter normalement",
           "skip": "Ignorer cette exécution",
-          "block": "Arrêter et marquer comme échouée"
+          "block": "Arrêter et marquer comme échouée",
+          "skip-optimization": "Ignorer l’optimisation et continuer"
         }
       },
       "validation": {

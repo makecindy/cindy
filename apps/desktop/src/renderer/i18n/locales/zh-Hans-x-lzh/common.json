@@ -9277,7 +9277,7 @@
         "subscribeStartTurn": "可于所选差事每次回复前择模型",
         "subscribeStartTurnDetail": "仅在差事选用此法器时，彼可阅本条消息，择已连之模型、思之深浅及 Fast。出错依差事所设处理，不得代君批准操作。",
         "subscribeModelRequest": "可处理所选差事之每次模型请求",
-        "subscribeModelRequestDetail": "仅在你为任务选择此插件时，读取并改写发送给模型的完整对话上下文、工具输出与参数（含大载荷），支持本机 Pi、Claude Code 与 Codex；出错按任务设置处理，不包含连接凭证。",
+        "subscribeModelRequestDetail": "唯于差事选此法器时，方可阅改发予模型之完整对话上下文、工具输出与参数（含大载荷），适用于本机 Pi、Claude Code 与 Codex；有失则依差事之设处置，不含连接凭证。",
         "subscribeToolCall": "可处理所选任务的工具调用",
         "subscribeToolCallDetail": "可读取、修改或拒绝工具参数，实际支持随引擎而异；不能替你批准操作。",
         "subscribeToolResult": "可处理所选任务的工具结果",
@@ -19376,7 +19376,8 @@
         "onFailure": {
           "allow": "照常运行",
           "block": "止之并录为未成",
-          "skip": "略此番"
+          "skip": "略此番",
+          "skip-optimization": "略优化而续行"
         },
         "onFailureLabel": "法器有失时",
         "source": {

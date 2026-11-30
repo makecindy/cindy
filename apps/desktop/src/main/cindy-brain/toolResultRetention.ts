@@ -322,14 +322,87 @@ function nativePreview(
   return { data: { ...(result as Record<string, unknown>), [key]: text.slice(0, keep) }, keptText: text };
 }
 
+const RETENTION_DIR_PREFIX = 'cindy-payload-retention-';
+const RETENTION_DIR_PID_RE = /^cindy-payload-retention-(\d+)-/;
+
 let processRetentionRoot: string | undefined;
 const sweptRoots = new Set<string>();
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code === 'EPERM';
+  }
+}
+
+/**
+ * Safely reclaim stale `cindy-payload-retention-*` directories left behind by crashed processes.
+ * Skips the active process directory, symlinks, other users' directories, any directory whose
+ * owning PID is still alive, and any directory with activity newer than `STALE_RETENTION_MS`.
+ */
+export function pruneStaleRetentionDirs(
+  baseDir: string,
+  currentDir?: string,
+  now: number = Date.now(),
+  isPidAlive: (pid: number) => boolean = isProcessAlive,
+): void {
+  const currentName = currentDir ? basename(currentDir) : undefined;
+  const selfUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  let entries: string[];
+  try {
+    entries = readdirSync(baseDir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (!name.startsWith(RETENTION_DIR_PREFIX) || name === currentName) continue;
+    const candidate = join(baseDir, name);
+    try {
+      const lst = lstatSync(candidate);
+      if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
+      if (selfUid !== undefined && lst.uid !== selfUid) continue;
+      const pidMatch = RETENTION_DIR_PID_RE.exec(name);
+      if (pidMatch) {
+        const pid = Number(pidMatch[1]);
+        if (pid === process.pid || isPidAlive(pid)) continue;
+      }
+      let latestMtimeMs = lst.mtimeMs;
+      let children: string[];
+      try {
+        children = readdirSync(candidate);
+      } catch {
+        continue;
+      }
+      let inspectFailed = false;
+      for (const child of children) {
+        try {
+          const childStat = lstatSync(join(candidate, child));
+          if (childStat.mtimeMs > latestMtimeMs) latestMtimeMs = childStat.mtimeMs;
+        } catch {
+          inspectFailed = true;
+          break;
+        }
+      }
+      if (inspectFailed) continue;
+      if (now - latestMtimeMs > STALE_RETENTION_MS) {
+        rmSync(candidate, { recursive: true, force: true });
+      }
+    } catch {
+      // Another process removed or modified it concurrently.
+    }
+  }
+}
 
 /** Private per-process retention directory (0o700); injectable so tests stay isolated. */
 export function defaultRetentionRoot(): string {
   if (!processRetentionRoot) {
-    processRetentionRoot = mkdtempSync(join(tmpdir(), 'cindy-payload-retention-'));
+    const baseDir = tmpdir();
+    processRetentionRoot = mkdtempSync(join(baseDir, `${RETENTION_DIR_PREFIX}${process.pid}-`));
     const dir = processRetentionRoot;
+    pruneStaleRetentionDirs(baseDir, dir);
     process.once('exit', () => {
       try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
     });

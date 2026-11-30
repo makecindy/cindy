@@ -19456,7 +19456,8 @@
         "onFailure": {
           "allow": "Normal ausführen",
           "skip": "Diese Ausführung überspringen",
-          "block": "Stoppen und als fehlgeschlagen markieren"
+          "block": "Stoppen und als fehlgeschlagen markieren",
+          "skip-optimization": "Optimierung überspringen und fortfahren"
         }
       },
       "validation": {

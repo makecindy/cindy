@@ -1250,6 +1250,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return agentGraph.maker;
     },
     pluginHost: taskPlugins, selection: runtimeSelection, log: hostLog,
+    readClaudeApiKey: () => currentGateway()?.credential ?? null,
     publish: event => {
       if (plugins?.taskPlugins === taskPlugins && toolOwnerCurrent()) eventHub.publish(event);
     },

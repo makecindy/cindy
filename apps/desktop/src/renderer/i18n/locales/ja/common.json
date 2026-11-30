@@ -19368,7 +19368,8 @@
         "onFailure": {
           "allow": "通常どおり実行",
           "skip": "今回はスキップ",
-          "block": "停止して失敗として記録"
+          "block": "停止して失敗として記録",
+          "skip-optimization": "最適化をスキップして続行"
         }
       },
       "validation": {

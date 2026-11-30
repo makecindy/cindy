@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import enCommon from '@/i18n/locales/en/common.json';
+import { GHOST_CONTROL_POINTS } from '../../../../../shared/ghost';
 import { TaskRuntimePluginsDialog } from '../TaskRuntimePluginsDialog';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -59,4 +61,17 @@ it('enables request control on local codex, disables it on remote or acp tasks, 
   fireEvent.click(screen.getByRole('button', { name: 'runtimePlugins.save' }));
   expect(runtimePlugins).toHaveBeenCalledTimes(1);
   expect(dismiss).not.toHaveBeenCalled();
+});
+
+// Unit, production control-point spec vs real English locale: every failureAction rendered by
+// TaskRuntimePluginsDialog (including `skip-optimization` on optimizing points) must have a
+// translated label so the dropdown never leaks an internal i18n key.
+it('provides localized labels for every control point failureAction', () => {
+  const labels = enCommon.scheduler.editor.preRunPlugin.onFailure as Record<string, string>;
+  for (const spec of Object.values(GHOST_CONTROL_POINTS)) {
+    for (const action of spec.failureActions) {
+      expect(typeof labels[action]).toBe('string');
+      expect(labels[action].trim().length).toBeGreaterThan(0);
+    }
+  }
 });

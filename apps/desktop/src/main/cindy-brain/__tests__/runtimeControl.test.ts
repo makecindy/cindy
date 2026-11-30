@@ -743,4 +743,55 @@ describe('task runtime plugin control', () => {
       rmSync(rootDir, { recursive: true, force: true });
     }
   });
+
+  // Unit, production `createTaskRuntimePlugins` prepare boundary:
+  // Local Claude Code subscription sessions (`nativeCliAuth`, explicit `anthropic` or implicit
+  // native OAuth reported via `requestSupported`) bypass the loopback proxy, so `will-model-request`
+  // must enforce `block`/`skip` with `unsupported-engine` and only admit `allow`/`skip-optimization`.
+  it.each(['allow', 'skip-optimization', 'skip', 'block'] as const)(
+    'enforces will-model-request policy on direct Claude Code subscription routes: %s',
+    async onFailure => {
+      const settings = { 'will-model-request': [{ pluginId: 'guard', onFailure }] };
+      const f = fixture(settings);
+      const directService = createTaskRuntimePlugins({
+        control: f.control,
+        readSettings: () => settings,
+        readRoute: async () => ({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' }),
+        routeAvailable: async () => true,
+        applyRoute: vi.fn(),
+        changed: vi.fn(),
+      });
+      const directResult = directService.prepare('task-cc-sub', 'hello');
+      if (onFailure === 'allow' || onFailure === 'skip-optimization') {
+        await expect(directResult).resolves.toEqual({});
+      } else {
+        await expect(directResult).rejects.toMatchObject({
+          action: onFailure,
+          failure: true,
+          reason: 'unsupported-engine',
+        });
+      }
+
+      // Implicit direct route reported by async `requestSupported(sessionId, route)` obeys the same rule.
+      const implicitService = createTaskRuntimePlugins({
+        control: f.control,
+        readSettings: () => settings,
+        readRoute: async () => ({ agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6' }),
+        requestSupported: async () => false,
+        routeAvailable: async () => true,
+        applyRoute: vi.fn(),
+        changed: vi.fn(),
+      });
+      const implicitResult = implicitService.prepare('task-cc-implicit', 'hello');
+      if (onFailure === 'allow' || onFailure === 'skip-optimization') {
+        await expect(implicitResult).resolves.toEqual({});
+      } else {
+        await expect(implicitResult).rejects.toMatchObject({
+          action: onFailure,
+          failure: true,
+          reason: 'unsupported-engine',
+        });
+      }
+    },
+  );
 });

@@ -1,4 +1,4 @@
-import { MODEL_REQUEST_CONTROL, type ModelRequestControl, type SendOptions } from '@cindy/maker-core';
+import { MODEL_REQUEST_CONTROL, resolveAgentCredentialMode, type ModelRequestControl, type SendOptions } from '@cindy/maker-core';
 import type { GhostModelRoute, GhostRuntimePointData } from '../../shared/ghost.js';
 import type { RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { createRuntimePluginControl, RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
@@ -25,7 +25,7 @@ export function createTaskRuntimePlugins(deps: {
   readRoute(sessionId: string): Promise<GhostModelRoute>;
   routeAvailable(route: GhostModelRoute): Promise<boolean>;
   applyRoute(sessionId: string, route: GhostModelRoute, assertCurrent: () => void): Promise<void>;
-  requestSupported?(sessionId: string): boolean;
+  requestSupported?(sessionId: string, route: GhostModelRoute): boolean | Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
 }) {
   return {
@@ -51,7 +51,17 @@ export function createTaskRuntimePlugins(deps: {
         if (!settings['will-model-request']?.length) return {};
         const selected = await deps.readRoute(sessionId);
         const supportsPayloadHarness = selected.agentKind === 'pi' || selected.agentKind === 'cc' || selected.agentKind === 'codex';
-        if (!supportsPayloadHarness || selected.agentDeviceId || deps.requestSupported?.(sessionId) === false) {
+        // Local Claude Code subscription sessions (`nativeCliAuth`) strip `ANTHROPIC_BASE_URL`
+        // and talk directly to Anthropic without passing through the loopback proxy, so
+        // `will-model-request` cannot observe or rewrite them.
+        const directClaudeSubscription = selected.agentKind === 'cc'
+          && resolveAgentCredentialMode({
+            agentKind: 'claude-code',
+            providerId: selected.providerId,
+            model: selected.model,
+          }) === 'oauth-bearer';
+        if (!supportsPayloadHarness || selected.agentDeviceId || directClaudeSubscription
+          || (await deps.requestSupported?.(sessionId, selected)) === false) {
           for (const target of settings['will-model-request']) {
             if (target.onFailure !== 'allow' && target.onFailure !== 'skip-optimization') {
               throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, 'unsupported-engine');
