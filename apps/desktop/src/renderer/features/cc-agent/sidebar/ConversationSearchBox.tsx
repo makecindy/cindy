@@ -1293,7 +1293,7 @@ export function PinnedSearchChip({ onRemove }: { onRemove: () => void }) {
         type="button"
         aria-label={label}
         onClick={onRemove}
-        className="flex h-6 min-w-0 max-w-[35%] shrink items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+        className="flex h-6 min-w-0 max-w-[35%] shrink items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
         <span className="truncate">{t('ccAgent.sidebar.pinned')}</span>
         <X size={12} aria-hidden="true" className="shrink-0" />

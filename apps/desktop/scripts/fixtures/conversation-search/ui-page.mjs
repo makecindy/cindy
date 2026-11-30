@@ -83,7 +83,13 @@ export default {
       await row.press('ArrowLeft');
       await projects.press('Escape');
       const chip = page.getByRole('button', { name: await ui.t('ccAgent.search.filter.removePinned') });
-      await chip.click();
+      await input.focus();
+      const restingShadow = await chip.evaluate(el => getComputedStyle(el).boxShadow);
+      await input.press('Shift+Tab');
+      assert(await chip.evaluate(el => el === document.activeElement));
+      assert.notEqual(await chip.evaluate(el => getComputedStyle(el).boxShadow), restingShadow,
+        'keyboard focus draws a visible ring on the pinned filter');
+      await chip.press('Enter');
       assert.equal(await chip.count(), 0);
       assert(await page.getByRole('textbox').evaluate(el => el === document.activeElement));
       await page.locator('button[aria-haspopup="menu"]').click();
