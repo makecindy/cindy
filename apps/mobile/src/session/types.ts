@@ -34,6 +34,8 @@ export type RemoteMessageRole =
   | 'agent_switch';
 
 export interface RemoteSession {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageActivityPhase?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['pluginPageActivityPhase'];
   /** Explicit host project membership; older hosts fall back to workingDir. */
   projectDir?: string | null;
   tags?: import('@cindy/maker-shared').TaskTag[];

@@ -123,6 +123,11 @@ const state = vi.hoisted(() => ({
   invoke: vi.fn(),
   getUserCloseEpoch: vi.fn(() => 0),
   onUserClose: vi.fn(() => () => {}),
+  presence: () => true,
+  subscribeSession: vi.fn(async () => {}),
+  unsubscribeSession: vi.fn(async () => {}),
+  maker: { clearSessionAttention: vi.fn(async () => {}) },
+  pageActivity: { attention: true },
   mode: 'light',
   platform: 'android',
   prepare: vi.fn(),
@@ -204,7 +209,20 @@ vi.mock('@/components/AppText', () => ({
   Text: ({ children }: { children: React.ReactNode }) => createElement('span', null, children),
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
-  useDeviceLink: () => ({ invoke: state.invoke, getUserCloseEpoch: state.getUserCloseEpoch, onUserClose: state.onUserClose }),
+  useDeviceLink: () => ({
+    invoke: state.invoke, getUserCloseEpoch: state.getUserCloseEpoch, onUserClose: state.onUserClose,
+    status: 'online', connectionEpoch: 1, getPresenceAvailability: state.presence,
+    subscribe: state.subscribeSession, unsubscribe: state.unsubscribeSession,
+  }),
+}));
+vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
+vi.mock('@/device-link/useSharedTaskAccess', () => ({ useSharedTaskAccess: () => {} }));
+vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => state.maker }));
+vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => () => {} }));
+vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
+vi.mock('../session/remoteSessionStore', () => ({
+  remoteSessionStore: { subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity },
 }));
 vi.mock('@/theme', () => {
   const colors = {
@@ -225,6 +243,8 @@ vi.mock('@/theme', () => {
 });
 import { McpAppCard } from '../session/McpAppCard';
 import { McpAppViewsProvider } from '../session/McpAppViews';
+import { PluginSessionPage } from '../session/PluginSessionPage';
+import type { RemoteSession } from '../session/types';
 import { __testing as authOwnerTesting, getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const doc = {
   viewId: 'view',
@@ -262,6 +282,7 @@ beforeEach(() => {
   state.appStateListeners.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.invoke.mockReset();
+  state.maker.clearSessionAttention.mockClear();
   state.inject.mockReset();
   state.props = {};
   state.mode = 'light';
@@ -805,6 +826,114 @@ it('cancels an offscreen pending open and disposes its late View without mountin
     'cancel-open',
     'teardown',
   ]);
+});
+
+// Real card, controller and Device Link invocation shape. A task page has
+// no historical card id; readonly legacy cards are covered below. Tier: unit.
+it('opens a shared plugin task on its provider and exposes readiness only after initialization', async () => {
+  const deviceId = sharedTaskHostPeer('shared-page', 'provider');
+  const onPageReady = vi.fn();
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) =>
+    input.op === 'open-session' ? doc : input.op === 'poll' ? new Promise(() => {}) : {});
+  await act(async () => render(<McpAppCard pageSession deviceId={deviceId} sessionId="page-task"
+    clientId="session-page" title="Page" onPageReady={onPageReady} />));
+  expect(state.invoke.mock.calls[0].slice(0, 2)).toEqual([deviceId, 'maker:mcp-apps:v1']);
+  expect(state.invoke.mock.calls[0][2]).toEqual(['page-task', expect.objectContaining({ op: 'open-session' })]);
+  expect(onPageReady).not.toHaveBeenCalledWith(true);
+  await act(async () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/initialize', {}, 1);
+    pageMessage('ui/notifications/initialized');
+  });
+  expect(state.props.scrollEnabled).toBe(true);
+  expect(onPageReady).toHaveBeenLastCalledWith(true);
+  await act(async () => render(null));
+  expect(onPageReady).toHaveBeenLastCalledWith(false);
+});
+
+// Review P1, unit: the actual native bridge receives a document before a late SDK failure.
+it.each([undefined, 'document-load'] as const)('uses the bound native Session readiness mode %s', async (readyWhen) => {
+  const onPageReady = vi.fn();
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open-session') return { ...doc, readyWhen };
+    if (input.op === 'poll') return new Promise(() => {});
+    if (input.op === 'message' && input.message.method === 'ui/initialize') throw new Error('MCP_APP_INITIALIZATION_FAILED');
+    return {};
+  });
+  await act(async () => render(<McpAppCard pageSession deviceId="provider" sessionId="page-task"
+    clientId="session-page" title="Page" onPageReady={onPageReady} />));
+  await act(async () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/notifications/sandbox-resource-loaded');
+  });
+  if (readyWhen) {
+    expect(onPageReady).toHaveBeenLastCalledWith(true);
+    await act(() => vi.advanceTimersByTimeAsync(45_000));
+    expect(onPageReady).toHaveBeenLastCalledWith(true);
+  } else {
+    await act(() => vi.advanceTimersByTimeAsync(370));
+    await act(async () => pageMessage('ui/initialize', {}, 1));
+    expect(container.textContent).toContain('mcpApps.loadFailed');
+    expect(onPageReady).not.toHaveBeenCalledWith(true);
+  }
+});
+
+// Review P1, unit: the real mobile page issues the passive receipt, with
+// foreground and View identity changing between document load and that receipt.
+// A named provider must not add an identity row under the native task header.
+it('marks a loaded static Session only in the foreground and fences its released View', async () => {
+  state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
+    if (input.op === 'open-session') return id === 'static'
+      ? { ...doc, viewId: id, readyWhen: 'document-load' } : { ...doc, viewId: id };
+    if (input.op === 'poll') return new Promise(() => {});
+    if (input.op === 'message' && input.message.method === 'ui/initialize') throw new Error('MCP_APP_INITIALIZATION_FAILED');
+    return {};
+  });
+  const page = (id: string) => <PluginSessionPage key={id} deviceId="provider"
+    session={{ id, title: id, source: 'plugin-page',
+      pluginSession: { instanceId: 'provider-plugin', name: 'Provider identity' } } as RemoteSession} />;
+  const load = () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/notifications/sandbox-resource-loaded');
+  };
+  await act(async () => render(page('static')));
+  await act(async () => load());
+  await act(async () => changeAppState('background'));
+  await act(() => vi.advanceTimersByTimeAsync(1_200));
+  expect(state.maker.clearSessionAttention).not.toHaveBeenCalled();
+  await act(async () => changeAppState('active'));
+  await act(async () => load());
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
+  expect(container.textContent).not.toContain('Provider identity');
+
+  const oldMessage = state.props.onMessage;
+  const oldKey = state.prepare.mock.calls.at(-1)![1];
+  await act(async () => render(page('interactive')));
+  await act(async () => {
+    oldMessage({ nativeEvent: { data: JSON.stringify({ key: oldKey,
+      message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded' } }) } });
+    load();
+  });
+  await act(() => vi.advanceTimersByTimeAsync(370));
+  await act(async () => pageMessage('ui/initialize', {}, 1));
+  expect(container.textContent).toContain('mcpApps.loadFailed');
+  expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
+});
+
+it.each(['Disabled', 'Uninstalled'])('shows the specific provider status (%s) without marking the page ready', async stateName => {
+  const onPageReady = vi.fn();
+  const onManagePlugin = vi.fn();
+  state.invoke.mockRejectedValue(new Error(`MCP_APP_PLUGIN_${stateName.toUpperCase()}`));
+  await act(async () => render(<McpAppCard pageSession deviceId="provider" sessionId="page-task"
+    clientId="session-page" title="Page" onPageReady={onPageReady} onManagePlugin={onManagePlugin} />));
+  expect(container.textContent).toContain(`mcpApps.session${stateName}`);
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
+  expect(onPageReady).not.toHaveBeenCalledWith(true);
+  const manage = [...container.querySelectorAll('button')].find(button => button.textContent === 'mcpApps.sessionPluginDetails');
+  expect(manage).toBeDefined();
+  await act(async () => manage!.click());
+  expect(onManagePlugin).toHaveBeenCalledOnce();
 });
 
 it.each(['light', 'dark'])('renders read-only guest history without invoking the Host in %s mode', async (mode) => {

@@ -30,6 +30,7 @@ import {
   ListOrdered,
   MessageSquare,
   Monitor,
+  Puzzle,
   RotateCcw,
   SquareTerminal,
   Bot,
@@ -403,6 +404,9 @@ export function SidebarFilterPopover({
     projectsAsSet,
     creators,
     creatorOptions,
+    pluginSources = 'all',
+    pluginSourceOptions = [],
+    setPluginSources,
     toggleCreator,
     setCreatorsAll,
     setCreatorsNone,
@@ -412,6 +416,7 @@ export function SidebarFilterPopover({
     groupBy,
     groupDialogue,
     groupAutomation,
+    groupPlugin,
     groupDevice,
     sortBy,
     projectOrder,
@@ -425,6 +430,7 @@ export function SidebarFilterPopover({
     setGroupBy,
     setGroupDialogue,
     setGroupAutomation,
+    setGroupPlugin,
     setGroupDevice,
     setSortBy,
     setProjectOrder: setViewerProjectOrder,
@@ -444,6 +450,7 @@ export function SidebarFilterPopover({
       groupBy === 'project' ? t('ccAgent.sidebar.groupSummary.project') : null,
       groupDialogue ? t('ccAgent.sidebar.groupSummary.dialogue') : null,
       groupAutomation ? t('ccAgent.sidebar.groupSummary.automation') : null,
+      groupPlugin ? t('sidebar.tabs.plugins') : null,
       hasRemoteDevices && groupDevice ? t('ccAgent.sidebar.groupSummary.device') : null,
     ]
       .filter(Boolean)
@@ -673,6 +680,12 @@ export function SidebarFilterPopover({
                       onToggle={() => setGroupAutomation(!groupAutomation)}
                       Icon={Timer}
                     />
+                    <CheckMenuItem
+                      label={t('sidebar.tabs.plugins')}
+                      checked={groupPlugin}
+                      onToggle={() => setGroupPlugin(!groupPlugin)}
+                      Icon={Puzzle}
+                    />
                     {hasRemoteDevices && (
                       <CheckMenuItem
                         label={t('ccAgent.sidebar.filterGroupBy.device')}
@@ -743,6 +756,25 @@ export function SidebarFilterPopover({
                 Icon={Filter}
                 contentClassName="w-[280px]"
               >
+                {setPluginSources && (pluginSourceOptions.length > 0 || pluginSources !== 'all') && (
+                  <MenuSubRow label={t('mcpApps.sessionSource')} Icon={Filter}
+                    value={Array.isArray(pluginSources) ? pluginSources.map(item => item.name).join(' · ')
+                      : t(`mcpApps.sessionSource_${pluginSources}`)}>
+                    {(['all', 'ordinary', 'plugins'] as const).map(value => <SelectMenuItem
+                      key={value} label={t(`mcpApps.sessionSource_${value}`)}
+                      selected={pluginSources === value} onSelect={() => setPluginSources(value)} />)}
+                    {[...new Map([...(Array.isArray(pluginSources) ? pluginSources : []), ...pluginSourceOptions]
+                      .map(item => [item.instanceId, item])).values()].map(item => <CheckMenuItem
+                      key={item.instanceId} label={item.name}
+                      checked={Array.isArray(pluginSources) && pluginSources.some(source => source.instanceId === item.instanceId)}
+                      onToggle={() => {
+                        const current = Array.isArray(pluginSources) ? pluginSources : [];
+                        const next = current.some(source => source.instanceId === item.instanceId)
+                          ? current.filter(source => source.instanceId !== item.instanceId) : [...current, item];
+                        setPluginSources(next.length ? next : 'all');
+                      }} />)}
+                  </MenuSubRow>
+                )}
                 <MenuSubRow
                   label={t('ccAgent.sidebar.filterProjectsHeading')}
                   value={projectValue}

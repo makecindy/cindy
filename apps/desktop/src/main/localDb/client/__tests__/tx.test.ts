@@ -1936,6 +1936,22 @@ describe('db worker tx handlers', () => {
     },
   );
 
+  // DB tier: deletion clears per-task display text, while archiving retains it.
+  // The View-state cleanup tests do not cover text on a page registration.
+  it.each([false, true])('clears plugin page display metadata only on task deletion (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'page', { source: 'plugin-page' });
+      await client.exec('CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, operation TEXT, payload TEXT)');
+      const binding = { viewId: 'editor', sourceKey: 'local', name: 'Fixture' };
+      const presentation = { ...binding, phase: 'completed', hoverText: 'Private task text' };
+      await client.exec("INSERT INTO plugin_task_requests VALUES ('page', 'createPage', ?)", [JSON.stringify(presentation)]);
+      const read = async () => JSON.parse((await client.queryOne<{ payload: string }>("SELECT payload FROM plugin_task_requests WHERE id = 'page'"))!.payload);
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'page', status: 'archived' });
+      expect(await read()).toEqual(presentation);
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'page', status: 'deleted' });
+      expect(await read()).toEqual(binding);
+    }, { useInlineWorker });
+  });
   // DB tier, #6529: terminal-status writes must delete hidden children in the
   // same commit. Existing closure-fence coverage only seeded a single task.
   // A child UPDATE failure must preserve the parent and all child statuses.

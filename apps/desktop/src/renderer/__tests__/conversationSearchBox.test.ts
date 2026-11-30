@@ -12,6 +12,8 @@ import type { NavigateFunction } from 'react-router-dom';
 
 import { searchConversations } from '@/lib/conversationSearchService';
 import { ConversationSearchBox } from '@/features/cc-agent/sidebar/ConversationSearchBox';
+import { ConversationSearchProvider, useConversationSearchContext, useSidebarSearchSources } from '@/features/cc-agent/sidebar/conversationSearchContext';
+import { MemoryRouter } from 'react-router-dom';
 import type { ProjectNode as ProjectNodeData } from '@/features/cc-agent/lib/projectGrouping';
 
 vi.mock('react-i18next', () => ({
@@ -26,6 +28,29 @@ vi.mock('react-i18next', () => ({
       return key;
     },
   }),
+}));
+
+const scope = vi.hoisted(() => ({
+  sessions: [], keys: new Set<string>(), devices: [], aliases: new Map(),
+  owner: { dataOwnerId: 'search-fixture' },
+}));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: scope.sessions }) }));
+vi.mock('@/hooks/useRecentWorkdirs', () => ({ useRecentWorkdirs: () => ({ entries: scope.sessions }) }));
+vi.mock('@/features/device-link/useMachineSwitcher', () => ({
+  useEffectiveSelectedMachineId: () => 'all', useSwitcherDevices: () => scope.devices,
+}));
+vi.mock('@/features/device-link/remoteProjectsStore', async original => ({
+  ...await original<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessions: () => scope.sessions,
+}));
+vi.mock('@/features/cc-agent/hooks/useHiddenProjects', () => ({
+  useHiddenProjects: () => ({ hiddenProjectKeys: scope.keys, initialSnapshot: scope.owner }),
+}));
+vi.mock('@/features/cc-agent/hooks/useProjectGroups', () => ({
+  useProjectGroups: () => ({ projects: scope.sessions }),
+}));
+vi.mock('@/features/cc-agent/hooks/useProjectAliases', () => ({
+  useProjectAliases: () => ({ aliases: scope.aliases }),
 }));
 
 vi.mock('@/lib/conversationSearchService', () => ({
@@ -126,6 +151,34 @@ const projectNodeSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'sections', 'ProjectNode.tsx'),
   'utf8',
 );
+// Review P1, unit: the actual expanded provider and source control share filter state.
+it('carries a selected plugin instance into the expanded search', async () => {
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+  });
+  function Input() {
+    const controls = useSidebarSearchSources();
+    const { search } = useConversationSearchContext();
+    return createElement('button', { onClick: () => {
+      controls?.setPluginSources([{ instanceId: 'editor', name: 'Editor' }]);
+      search.setQuery('needle');
+    } }, 'Search Editor');
+  }
+  const view = render(createElement(MemoryRouter, undefined,
+    createElement(ConversationSearchProvider, { children: createElement(Input) }),
+  ));
+  try {
+    fireEvent.click(screen.getByText('Search Editor'));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledWith(
+      expect.objectContaining({ filters: expect.objectContaining({ pluginSource: ['editor'] }) }),
+      expect.anything(),
+    ), { timeout: SEARCH_WAIT_TIMEOUT_MS });
+  } finally {
+    view.unmount();
+    localStorage.removeItem(JSON.stringify(['cc-agent.sidebar.filter.pluginSources', 'search-fixture', 'tasks']));
+  }
+});
+
 const SEARCH_WAIT_TIMEOUT_MS = 1500;
 
 const projects: ProjectNodeData[] = [
@@ -162,6 +215,23 @@ const projects: ProjectNodeData[] = [
 
 const navigate = vi.fn() as unknown as NavigateFunction;
 const hiddenProjectKeys = new Set<string>();
+
+// Review P1, unit: the rail popover forwards the task source to the actual search entry.
+it('carries the sidebar task source into a collapsed search request', async () => {
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+  });
+  render(createElement(ConversationSearchBox, {
+    navigate, allKnownProjects: [], allowedSessionIds: [], hiddenProjectKeys,
+    projectFilterRequest: null, pluginSources: 'ordinary',
+  }));
+  fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'needle' } });
+  await waitFor(() => expect(searchConversations).toHaveBeenCalledWith(
+    expect.objectContaining({ filters: expect.objectContaining({ pluginSource: 'ordinary' }) }),
+    expect.anything(),
+  ), { timeout: SEARCH_WAIT_TIMEOUT_MS });
+});
 
 function renderSearchBox({
   requestId = null,

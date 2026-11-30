@@ -223,7 +223,7 @@ export function resolveRemoteInvokeTimeoutMs(
   const projectRequest = args?.[0] as { create?: unknown; repositoryUrl?: unknown } | undefined;
   if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return 6 * 60_000;
   const appRequest = args?.[1] as { op?: unknown } | undefined;
-  if (channel === 'maker:mcp-apps:v1' && appRequest?.op === 'open') return MCP_APP_OPEN_TIMEOUT_MS;
+  if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
   // A file connection's RPC on the invoke channel waits as long as it did on the data channel (up to 1 hour for a
   // large attachment's finish); the request names its own wait, bounded here.
   const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown } | undefined;

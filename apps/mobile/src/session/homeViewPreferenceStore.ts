@@ -1,3 +1,4 @@
+import { parsePluginSessionFilter, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { HomeListSortBy, HomeStatusFilter } from './homeListPriority';
@@ -45,6 +46,7 @@ export interface HomeViewPreferences {
   projectFilter: HomeProjectFilter;
   teammateFilter: HomeTeammateFilter;
   teammateFilterOwner: string;
+  pluginFilter?: PluginSessionFilter;
   /** 保存项目筛选时的账号身份(homeNavigationOwner);读取时与当前身份不符则视为不筛选。 */
   projectFilterOwner: string;
   vendorFilter: HomeVendorFilter;
@@ -76,6 +78,7 @@ export interface HomeViewPreferencePatch {
   /** 写项目筛选必须同时给 owner,否则无法判断它属于哪个账号。 */
   projectFilter?: { owner: string; value: HomeProjectFilter };
   teammateFilter?: { owner: string; value: HomeTeammateFilter };
+  pluginFilter?: { owner: string; value: PluginSessionFilter };
   vendorFilter?: HomeVendorFilter;
   lastActivityFilter?: HomeLastActivityFilter;
   hideAutomations?: boolean;
@@ -157,6 +160,15 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
       filters[`${field}Owner`] = filter.owner;
     }
   }
+  if (patch.pluginFilter) {
+    if (patch.pluginFilter.value === 'all') {
+      delete filters.pluginFilter;
+      delete filters.pluginFilterOwner;
+    } else {
+      filters.pluginFilter = patch.pluginFilter.value;
+      filters.pluginFilterOwner = patch.pluginFilter.owner;
+    }
+  }
   for (const field of ['vendorFilter', 'lastActivityFilter'] as const) {
     const value = patch[field];
     if (value === undefined) continue;
@@ -225,6 +237,8 @@ function readFilters(record: Record<string, unknown>, owner: string): HomeFilter
   return {
     projectFilter: sameProjectOwner ? normalizeProjectFilter(record.projectFilter) : 'all',
     teammateFilter: teammate === 'none' ? 'none' : normalizeProjectFilter(teammate),
+    ...(owner && readString(record.pluginFilterOwner) === owner
+      ? { pluginFilter: parsePluginSessionFilter(record.pluginFilter) } : {}),
     vendorFilter: normalizeVendorFilter(record.vendorFilter),
     lastActivityFilter: normalizeLastActivityFilter(record.lastActivityFilter),
     ...(record.hideAutomations === true ? { hideAutomations: true } : {}),

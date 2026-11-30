@@ -55,6 +55,7 @@ function makeFilter(overrides: Partial<UseSidebarFilterReturn> = {}): UseSidebar
     lastActivity: 'all',
     groupBy: 'project',
     groupDialogue: true,
+    groupPlugin: false,
     groupDevice: true,
     sortBy: 'priority',
     projectOrder: 'activity',
@@ -154,6 +155,21 @@ describe('sidebar display settings menu', () => {
     ).not.toBeNull();
   });
 
+  it('toggles the plugin-page grouping in the group submenu while leaving the other checks in place', async () => {
+    const setGroupPlugin = vi.fn();
+    const filter = makeFilter({ groupAutomation: true, groupPlugin: true, setGroupPlugin });
+    const { rerender } = render(<Preview filter={filter} remote={false} />);
+    const submenu = await openSubmenu(/^分组/);
+    const plugin = within(submenu).getByRole('menuitemcheckbox', { name: '插件' });
+    expect(plugin.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(plugin);
+    expect(setGroupPlugin).toHaveBeenCalledWith(false);
+    rerender(<Preview filter={{ ...filter, groupPlugin: false }} remote={false} />);
+    expect(within(submenu).getAllByRole('menuitemcheckbox').map(row => [
+      row.textContent, row.getAttribute('aria-checked'),
+    ])).toEqual([['项目', 'true'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
+  });
+
   it('keeps status independent from content filters and exposes a selectable Pi harness', async () => {
     const filter = makeFilter({ status: 'archived' });
     render(<Preview filter={filter} />);
@@ -198,7 +214,7 @@ describe('sidebar display settings menu', () => {
       within(group)
         .getAllByRole('menuitemcheckbox')
         .map((row) => row.textContent),
-    ).toEqual(['项目', '对话', '自动化']);
+    ).toEqual(['项目', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
   });
 });

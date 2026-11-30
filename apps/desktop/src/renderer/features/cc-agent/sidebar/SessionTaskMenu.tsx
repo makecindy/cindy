@@ -7,6 +7,7 @@ import {
   type SharedTaskHostState,
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { clearSessionAttention } from '@/lib/sessionAttentionStore';
 import { SharedTaskButton } from '@/features/device-link/SharedTaskButton';
 import {
   SharedTaskExitDialog,
@@ -215,16 +216,17 @@ function ActiveSessionTaskMenu({
   };
   const archived = session.status === 'archived';
   const empty = isEmptyDraftSession(session);
+  const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
   const canSnooze = snoozeAction && !archived && !ownerActionsBlocked;
   useEffect(() => {
     if (!canSnooze && dialog?.kind === 'custom-snooze') setDialog(null);
   }, [canSnooze, dialog, setDialog]);
-  const showRuntimePlugins = !session.deviceLinkDeviceId && (
+  const showRuntimePlugins = !pluginPage && !session.deviceLinkDeviceId && (
     session.runtimePluginsSelected === true || readInstalledGhostsSnapshot().some(ghost =>
       declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
   );
-  const pluginActions = !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
+  const pluginActions = !pluginPage && !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
   const item = (key: string, action: () => void, disabled = false) => (
     <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={disabled} onSelect={action}>
       {t(`ccAgent.sidebar.sessionMenu.${key}`)}
@@ -288,6 +290,12 @@ function ActiveSessionTaskMenu({
             {separator}
           </>
         )}
+        {pluginPage && (
+          <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={writeBlocked && !guest}
+            onSelect={() => { clearSessionAttention(session.id, { intent: 'explicit' }); }}>
+            {t('agentIsland.native.markRead')}
+          </DropdownMenuItem>
+        )}
         {copy}
         {session.status === 'active' &&
           (hosted && !guest ? (
@@ -338,7 +346,7 @@ function ActiveSessionTaskMenu({
           ))}
         {!guest && (
           <>
-            {!archived && !empty && !session.remoteHostId && (
+            {!pluginPage && !archived && !empty && !session.remoteHostId && (
               <TaskMoveSubmenu
                 session={session}
                 disabled={ownerActionsBlocked}
@@ -347,8 +355,8 @@ function ActiveSessionTaskMenu({
                 onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
               />
             )}
-            {exportShare}
-            {!archived && !empty && (
+            {!pluginPage && exportShare}
+            {(!archived || pluginPage) && !empty && (
               <>
                 {separator}
                 {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}

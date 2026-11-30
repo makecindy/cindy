@@ -22567,6 +22567,14 @@
     "actionFailed": "No se pudo completar la acción del complemento. Vuelve a intentarlo."
   },
   "mcpApps": {
+    "sessionDisabled": "El complemento de esta tarea está desactivado.",
+    "sessionUninstalled": "El complemento de esta tarea se ha desinstalado.",
+    "sessionPluginDetails": "Gestionar complemento",
+    "sessionSource": "Origen de la tarea",
+    "sessionSource_all": "Todas las tareas",
+    "sessionSource_ordinary": "Tareas normales",
+    "sessionSource_plugins": "Tareas de complementos",
+    "sessionOffline": "El ordenador que proporciona esta página está desconectado.",
     "composerDragFailed": "No se pudo añadir el archivo adjunto. Arrástralo de nuevo o selecciona «Añadir al cuadro de texto».",
     "composerAttachmentFormat": "Usa una imagen, un PDF o un archivo de texto sin formato de hasta 64 MiB.",
     "composerAttachmentBusy": "Espera un momento antes de añadir otro archivo adjunto.",

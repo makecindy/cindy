@@ -107,6 +107,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     getGhostAgentSlot: () => clear, harnessSlotSingleton: null,
     getGhostErrandSlot: () => clear, getGhostSubscriptionGateway: () => clear,
     ownerScopedUserDataPath: (...parts: string[]) => '/owner/' + parts.join('/'), activeOwnerScopeKey: () => 'owner',
+    getPluginSessionInstallationKey: () => undefined,
     pluginTaskUninstaller: async (_id: string, run: () => Promise<void>) => run(), currentPluginUsageService: () => null,
     pluginDownloads: { removePlugin: async () => {} }, removeGhostSecrets: noop,
     removeGhostKvBestEffort: noop, createGhostKvStore: () => ({}), publishedModelsStore: () => ({}), publishedHarnessesStore: () => ({}), log: { warn: noop, info: noop },

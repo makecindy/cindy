@@ -191,6 +191,8 @@ export interface McpAppModelContext {
 
 /** Main-owned authority for a declared resource opened independently of a tool. */
 export interface McpAppResourceBinding {
+  pluginSession?: true;
+  readyWhen?: McpAppDocument['readyWhen'];
   /** Main-owned plugin config; legacy tool-card servers remain in their registry. */
   config?: AppServerConfig;
   id: string;
@@ -366,7 +368,7 @@ export class McpAppsHost {
   private readonly cancelledOpens = new Map<string, { owner: object; until: number }>();
   private readonly connections = new Map<
     string,
-    { owner: object; connection: AppConnection; retired?: boolean }
+    { owner: object; connection: AppConnection; retired?: boolean; revoking?: Promise<void> }
   >();
   private readonly contexts = new Map<
     string,
@@ -471,8 +473,9 @@ export class McpAppsHost {
     binding: McpAppResourceBinding,
     hostContext: McpUiHostContext,
     openId?: string,
+    resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, binding.id, hostContext, openId, binding);
+    return this.openSource(caller, sessionId, binding.id, hostContext, openId, binding, resolveSdkRef);
   }
 
   private async openSource(
@@ -649,6 +652,8 @@ export class McpAppsHost {
         csp: policy.header,
         policy: policy.csp,
         prefersBorder: resource.meta.prefersBorder !== false,
+        ...(resourceBinding?.pluginSession && resourceBinding.readyWhen === 'document-load'
+          ? { readyWhen: resourceBinding.readyWhen } : {}),
       };
       // Use bytes already held by the viewer before optional SDK bytes compete
       // with the page budget. The resolver is local, never part of hostContext.
@@ -1028,6 +1033,7 @@ export class McpAppsHost {
           try {
             const result = await withPluginPageTicket({ instance: config.plugin.instance,
               revision: config.plugin.revision, sessionId, clientId, tool: target.name, assertCurrent,
+              ...(resourceBinding?.pluginSession ? { pluginSession: true } : {}),
               ...(typeof token === 'string' || typeof token === 'number' ? { onProgress: progress.update } : {}),
             }, invoke);
             const projected = view.files ? await view.files.project(result) : result;
@@ -1908,10 +1914,19 @@ export class McpAppsHost {
 
   async revokePluginServers(ids: ReadonlySet<string>): Promise<void> {
     pagePermissionGrants.clearServers(ids);
-    const closing: Promise<unknown>[] = [];
-    for (const [id, view] of this.views) if (ids.has(view.serverId)) closing.push(this.disposeView(id, view, 'MCP_PLUGIN_UNAVAILABLE'));
-    for (const [id, entry] of this.connections) if (ids.has(entry.connection.config.id)) {
-      closing.push(entry.connection.close().then(() => { this.connections.delete(id); }));
+    const closing: Promise<void>[] = [];
+    for (const [id, entry] of this.connections) {
+      if (!ids.has(entry.connection.config.id)) continue;
+      if (!entry.revoking) {
+        const views = [...this.views].filter(([, view]) => view.connection === entry.connection);
+        // Keep the registry and explicit stop on the same cleanup until both
+        // the connection and its Views are gone.
+        entry.revoking = Promise.all([
+          ...views.map(([viewId, view]) => this.disposeView(viewId, view, 'MCP_PLUGIN_UNAVAILABLE')),
+          entry.connection.close(),
+        ]).then(() => { this.connections.delete(id); }).finally(() => { delete entry.revoking; });
+      }
+      closing.push(entry.revoking);
     }
     // Package replacement must observe a failed stop; allSettled would let an
     // old process keep executing files while the installation is replaced.

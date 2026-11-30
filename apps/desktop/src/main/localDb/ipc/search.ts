@@ -94,6 +94,16 @@ function parseFilters(value: unknown): ConversationSearchFilters | undefined {
   if (status) filters.status = status;
   if (agentKind) filters.agentKind = agentKind;
   if (lastActivity) filters.lastActivity = lastActivity;
+  const pluginSource = body.pluginSource;
+  if (pluginSource === 'ordinary' || pluginSource === 'plugins') {
+    filters.pluginSource = pluginSource;
+  } else if (pluginSource !== undefined) {
+    if (!Array.isArray(pluginSource) || pluginSource.length > 100 ||
+        pluginSource.some(id => typeof id !== 'string' || id.length === 0 || id.length > 256)) {
+      throwIpcError('INVALID_PARAMS', 'filters.pluginSource must be ordinary, plugins, or a list of plugin instance IDs');
+    }
+    filters.pluginSource = pluginSource;
+  }
   if (body.sessionIds !== undefined && body.sessionIds !== null) {
     if (!Array.isArray(body.sessionIds)) {
       throwIpcError('INVALID_PARAMS', 'filters.sessionIds must be an array');

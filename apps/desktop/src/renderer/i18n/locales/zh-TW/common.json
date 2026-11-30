@@ -22278,6 +22278,14 @@
     "actionFailed": "此插件操作未完成。請重試。"
   },
   "mcpApps": {
+    "sessionDisabled": "此任務所屬的外掛已停用。",
+    "sessionUninstalled": "此任務所屬的外掛已解除安裝。",
+    "sessionPluginDetails": "管理外掛",
+    "sessionSource": "任務來源",
+    "sessionSource_all": "所有任務",
+    "sessionSource_ordinary": "一般任務",
+    "sessionSource_plugins": "外掛任務",
+    "sessionOffline": "提供此頁面的電腦目前離線。",
     "composerDragFailed": "未能加入附件，請重新拖曳或點選「加到輸入框」。",
     "composerAttachmentFormat": "支援圖片、PDF 與純文字，單件最多 64 MiB。",
     "composerAttachmentBusy": "請稍後再加入附件。",
