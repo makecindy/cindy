@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { getRemoteResource, invokeRemoteResourceAction, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
-import { Text } from '@/components/AppText';
+import { Text, TextInput } from '@/components/AppText';
 import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
+import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
 function first(value: string | string[] | undefined): string { return Array.isArray(value) ? value[0] ?? '' : value ?? ''; }
 
@@ -100,11 +100,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   safeArea: { backgroundColor: colors.surface, flex: 1 },
   content: { gap: spacing.lg, padding: spacing.xl },
   center: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xl },
-  card: { backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderRadius: 16, borderWidth: 1, gap: spacing.md, padding: spacing.lg },
+  card: { backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderRadius: radius.container, borderWidth: 1, gap: spacing.md, padding: spacing.lg },
   heading: { color: colors.textPrimary, fontSize: typeScale.title, fontWeight: fontWeight.semibold, lineHeight: lineHeight.title },
   status: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body },
   muted: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   label: { color: colors.textSecondary, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, lineHeight: lineHeight.caption },
-  input: { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: 10, borderWidth: 1, color: colors.textPrimary, fontSize: typeScale.body, minHeight: 44, paddingHorizontal: spacing.md },
+  input: { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.control, borderWidth: 1, color: colors.textPrimary, fontSize: typeScale.body, minHeight: 44, paddingHorizontal: spacing.md },
   sourceRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
 });
