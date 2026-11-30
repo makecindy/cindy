@@ -27,7 +27,7 @@ const bundled = await build({
           ? 'export default { getUptime:()=>performance.now(), TimeType:{ACTIVE:1} }'
           : args.path === '@ohos.util'
           ? 'export default {generateRandomUUID:()=>crypto.randomUUID(),TextEncoder:class { encodeInto(s){return Buffer.from(s)} },Base64Helper:class {encodeToStringSync(b){return b.toString("base64")} decodeSync(s){return Buffer.from(s,"base64url")}}, TextDecoder:{create:()=>({decodeWithStream:b=>b.toString()})}}'
-          : 'export const {accountUrl,directoryUrl,relayUrl,request,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
+          : 'export const {accountUrl,directoryUrl,relayUrl,request,patchSelfName,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
       }));
     }
   }]
@@ -63,6 +63,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   let avatarFetches = 0, publicFetches = 0, publicPhotoReady = false;
   const buddyResource = () => ({ ref, display: { title: 'Writer', preview: 'Hosted recent message', timestamp: Date.parse('2026-01-20T00:00:00Z'), avatar: { kind: 'media', value: blobAvatar, fallbackText: 'W' } }, links: [{ rel: 'conversation',
     target: { kind: 'session', sessionId: canonical } }] });
+  let phoneName = 'Cindy HarmonyOS';
   let socket, authorizeUrl, exchanges = 0, count = 0, subscriptions = 0, refreshes = 0;
   globalThis.harmonyPorts = {
     homeDisplayPreferences: () => ({ getSync: (_key, fallback) => fallback }),
@@ -73,6 +74,10 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
     },
     accountUrl: 'https://fixture.invalid', directoryUrl: '/devices', relayUrl: 'wss://fixture.invalid',
     deviceIdentity: async () => 'phone', saveSession: async (s,k='session') => { secrets.set(k,s); }, readSession: async (k='session') => secrets.get(k),
+    async patchSelfName(id, value, token) {
+      assert.equal(id, 'phone'); assert.equal(token, jwt);
+      phoneName = value ?? 'Cindy HarmonyOS'; return {deviceId:id, name:phoneName};
+    },
     async request(url, body, token) {
       if (url.endsWith('/v1/me')) return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true, conversationListStateVersion: 1 } };
       if (url.endsWith('/v1/conversation-list-state?limit=100')) return [{ conversationId: hiddenId, hidden: true, revision: 1 }];
@@ -125,7 +130,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
       if (url.endsWith('/verify-code')) return login;
       if (url.endsWith('/refresh')) { assert.equal(body.refreshToken, 'fixture'); refreshes++; return login; }
       assert.equal(url, '/devices'); assert.equal(token, jwt);
-      return { devices: [{deviceId:'host',name:'Desktop',online:true,remoteControlEnabled:true}] };
+      return { devices: [{deviceId:'phone',isSelf:true,name:phoneName}, {deviceId:'host',name:'Desktop',online:true,remoteControlEnabled:true}] };
     },
     createSocket(url, headers) {
       assert.equal(headers.authorization, 'Bearer ' + jwt);
@@ -218,9 +223,23 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   await assert.rejects(app.login('fixture', '12345'), /六位/);
   await app.login('fixture','123456');
   await until(() => state?.relay === 'online' && state?.devices.length);
+  assert.equal(state.selfName, 'Cindy HarmonyOS');
+  await app.renameSelf('  Test Harmony  '); assert.equal(state.selfName, 'Test Harmony');
+  await app.devices(); assert.equal(state.selfName, 'Test Harmony');
+  await assert.rejects(app.renameSelf('  '));
+  await app.renameSelf(null); assert.equal(state.selfName, 'Cindy HarmonyOS');
   await app.openDevice('host');
   await app.openTask('task');
   assert.equal(state.messages[0].title,'existing');
+  rows.push(
+    {id:'own-message',sessionId:'task',role:'user',content:'own'},
+    {id:'guest-message',sessionId:'task',role:'user',content:'guest',agentMeta:{sharedTaskAuthor:{accountId:'guest',displayName:'Guest'}}},
+  );
+  await app.history(app.version);
+  assert.equal(state.messages.find(m => m.id === 'own-message').ownBubble, true);
+  assert.equal(state.messages.find(m => m.id === 'guest-message').ownBubble, false);
+  rows.splice(-2);
+  await app.history(app.version);
   socket.push('maker:event',{sessionId:'task',event:{type:'text',data:{text:'partial'}}});
   assert.equal(state.live,'partial');
   await assert.rejects(app.send('one input'));

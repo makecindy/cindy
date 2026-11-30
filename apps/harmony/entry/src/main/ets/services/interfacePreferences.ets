@@ -2,6 +2,8 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { i18n } from '@kit.LocalizationKit';
 
+import { bubblePalette, parseUserBubblePreference } from './userBubble';
+
 export type DisplayMode = 'system' | 'light' | 'dark';
 export type TextSizeKey = 'interfaceTextSize' | 'messageTextSize';
 export type TextSizeChoice = 'system' | 'interface' | 'small' | 'standard' | 'large' | 'extraLarge';
@@ -67,12 +69,14 @@ export function followSystemLanguage(context: common.UIAbilityContext): void {
 export function restoreInterface(context: common.UIAbilityContext): void {
   let uiSize: TextSizeChoice = 'system';
   let messageSize: TextSizeChoice = 'interface';
+  let bubble: preferences.ValueType = 'default';
   let mode: preferences.ValueType = 'system';
   let language: preferences.ValueType = 'system';
   try {
     const prefs = store(context);
     uiSize = readTextSize('interfaceTextSize', prefs.getSync('interfaceTextSize', 'system'));
     messageSize = readTextSize('messageTextSize', prefs.getSync('messageTextSize', 'interface'));
+    bubble = prefs.getSync('userBubble', 'default');
     mode = prefs.getSync('displayMode', 'system');
     language = prefs.getSync('language', 'system');
   } catch { /* Start with system settings if local preferences are unavailable. */ }
@@ -83,6 +87,8 @@ export function restoreInterface(context: common.UIAbilityContext): void {
   AppStorage.setOrCreate('interfaceLanguage', selectedLanguage);
   context.getApplicationContext().setColorMode(colorMode(selectedMode));
   updateLocale(context, selectedLanguage);
+  AppStorage.setOrCreate('userBubble', parseUserBubblePreference(bubble));
+  refreshBubble(context);
 }
 
 async function save(context: common.UIAbilityContext, key: string, previous: string, next: string, apply: () => void): Promise<void> {
@@ -112,6 +118,24 @@ export async function changeInterfaceLanguage(context: common.UIAbilityContext, 
   await save(context, 'language', previous, next, () => {
     updateLocale(context, next);
     AppStorage.setOrCreate('interfaceLanguage', next);
+  });
+}
+
+export function refreshBubble(context: common.UIAbilityContext): void {
+  const preference = AppStorage.get<string>('userBubble') || 'default';
+  const color = (res: Resource): string => '#' + (context.resourceManager.getColorSync(res.id) >>> 0).toString(16).padStart(8, '0').slice(-6);
+  const dark = context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+  const palette = preference === 'default' ? null : bubblePalette(preference, dark, [
+    color($r('app.color.ink')), color($r('app.color.muted')), color($r('app.color.faint'))
+  ]);
+  AppStorage.setOrCreate('userBubbleFill', palette?.background || '');
+  AppStorage.setOrCreate('userBubbleBorder', palette?.border || '');
+}
+
+export async function changeBubble(context: common.UIAbilityContext, next: string): Promise<void> {
+  await save(context, 'userBubble', AppStorage.get<string>('userBubble') || 'default', next, () => {
+    AppStorage.setOrCreate('userBubble', next);
+    refreshBubble(context);
   });
 }
 

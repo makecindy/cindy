@@ -38,6 +38,9 @@ struct RoomAttachment {
 export struct RoomConversation {
   @StorageProp('messageTypeScale') private messageScale: number = 1;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @StorageProp('userBubbleFill') private bubbleFill: string = '';
+  @StorageProp('userBubbleBorder') private bubbleBorder: string = '';
+
   @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   workspace?: Workspace;
   @Prop buddy: Companion;
@@ -191,7 +194,8 @@ export struct RoomConversation {
       }, (f: MediaInfo) => f.id || f.path || f.name)
     }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
       .id('room-body-' + row.id).width(row.role === 'user' ? undefined : '100%').alignItems(HorizontalAlign.Start)
-      .padding(row.role === 'user' ? 10 : 0).backgroundColor(row.role === 'user' ? $r('app.color.panel') : $r('app.color.canvas')).borderRadius(12)
+      .padding(row.role === 'user' ? 10 : 0).backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : $r('app.color.canvas'))
+      .borderWidth(row.role === 'user' && this.bubbleBorder ? 0.5 : 0).borderColor(this.bubbleBorder || $r('app.color.line')).borderRadius(12)
   }
   @Builder
   message(row: Item) {

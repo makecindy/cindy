@@ -1,4 +1,5 @@
 import { feedbackError } from './interfaceFeedback';
+import rcp from '@hms.collaboration.rcp';
 import http from '@ohos.net.http';
 import webSocket from '@ohos.net.webSocket';
 import asset from '@ohos.security.asset';
@@ -75,6 +76,27 @@ export async function saveSession(value, key = 'cn.session') {
   query.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED);
   query.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
   await asset.add(query);
+}
+
+// The native HTTP module added PATCH in API 26. RCP also supports it on our API 12 minimum.
+export async function patchSelfName(deviceId, name, token) {
+  const session = rcp.createSession();
+  try {
+    const req = new rcp.Request(directoryUrl + '/' + encodeURIComponent(deviceId), 'PATCH',
+      { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, JSON.stringify({ name }));
+    req.configuration = { transfer: { autoRedirect: false, timeout: { connectMs: 12000, transferMs: 12000 } } };
+    const response = await session.fetch(req);
+    if (response.statusCode !== 200) {
+      const error = feedbackError('http_error', String(response.statusCode));
+      error.httpStatus = response.statusCode;
+      throw error;
+    }
+    return response.toJSON();
+  } finally { session.close(); }
+}
+
+export function notificationPreferences(context) {
+  return preferences.getPreferencesSync(context, { name: 'notification_display' });
 }
 
 export function homeDisplayPreferences(context) {

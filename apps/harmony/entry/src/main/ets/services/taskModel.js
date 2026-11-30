@@ -1,3 +1,4 @@
+import { isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName } from './protocol.generated';
 import { editSource } from './messageEdit';
 import { readChatReplyQuote, normalizeAskQuestions, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
   selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId } from './protocol.generated';
@@ -122,7 +123,7 @@ export function messageActionRows(history, running, forkAllowed, editAllowed = f
   });
 }
 
-export function taskPage(rows, task) {
+export function taskPage(rows, task, viewer = {}) {
   const page = [];
   const seen = new Set();
   for (const row of rows) {
@@ -167,7 +168,9 @@ export function taskPage(rows, task) {
     if (source && source.text === (media.length ? content?.text || '' : messageText)) delete source.text;
     const emptyText = !row.systemCardType && !row.toolName && !media.length &&
       ((row.role === 'assistant' && emptyTextContent(row.content)) || (row.role === 'thinking' && emptyTextContent(content)));
-    page.push({ ...(row.role === 'user' ? { realUser, editSource: source } : {}), ...messageMetadata(row, content, messageText, media.length > 0), ...(detail ? { detail } : {}), ...(media.length ? { media, messageText: content.text || '' } : {}), id: row.id, clientId: row.clientId || '', role: row.role || '',
+    page.push({ ...(row.role === 'user' ? { realUser, editSource: source, ownBubble: !row.systemCardType && isOwnUserBubble({
+      sharedAuthorName: sharedTaskAuthorName(row.agentMeta), sharedAuthorAccountId: sharedTaskAuthorAccountId(row.agentMeta)
+    }, viewer) } : {}), ...messageMetadata(row, content, messageText, media.length > 0), ...(detail ? { detail } : {}), ...(media.length ? { media, messageText: content.text || '' } : {}), id: row.id, clientId: row.clientId || '', role: row.role || '',
       title: emptyText ? '' : (typeof title === 'string' && title) || messageText || row.toolName || '暂不支持显示此消息' });
   }
   return page.reverse();

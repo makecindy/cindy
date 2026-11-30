@@ -158,6 +158,9 @@ struct VoiceCallHistory {
 export struct HistoryMessage {
   @StorageProp('messageTypeScale') private messageScale: number = 1;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @StorageProp('userBubbleFill') private bubbleFill: string = '';
+  @StorageProp('userBubbleBorder') private bubbleBorder: string = '';
+
   locateQuote: (clientId: string) => void = () => {};
   @Prop item: Item = { id: '', title: '' };
 
@@ -194,8 +197,9 @@ export struct HistoryMessage {
               .fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
           }
           this.media()
-        }.alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.panel')).borderWidth(0.5).borderColor($r('app.color.line'))
+        }.id('task-user-bubble-' + this.item.id).alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .backgroundColor(this.item.ownBubble && this.bubbleFill ? this.bubbleFill : $r('app.color.panel'))
+          .borderWidth(0.5).borderColor(this.item.ownBubble && this.bubbleBorder ? this.bubbleBorder : $r('app.color.line'))
           .borderRadius(12).constraintSize({ maxWidth: '86%' })
       }.width('100%').justifyContent(FlexAlign.End)
     } else if (this.item.role === 'assistant') {

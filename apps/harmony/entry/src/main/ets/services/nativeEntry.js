@@ -6,7 +6,7 @@ import { taskTarget } from './media';
 import { receiveWant } from './sso';
 import { cleanStaging, pickFile, uploadFile } from './nativeMedia';
 import { dictation } from './dictation';
-import { readSession, saveSession, request } from './platform';
+import { readSession, saveSession, request, notificationPreferences } from './platform';
 import { deviceLinkApiBaseUrl } from './protocol.generated';
 
 let ability, listener, queued, sequence = 0;
@@ -49,6 +49,14 @@ export function installInputs(workspace) {
       if (typeof notification.openNotificationSettings !== 'function') throw feedbackError('push_system');
       await notification.openNotificationSettings(context);
     },
+    readPushPreview(context) { return notificationPreferences(context).getSync('preview', true) === true; },
+    async savePushPreview(context, value) {
+      const prefs = notificationPreferences(context);
+      const previous = prefs.getSync('preview', true);
+      prefs.putSync('preview', value);
+      try { await prefs.flush(); }
+      catch (error) { prefs.putSync('preview', previous); throw error; }
+    },
     async restorePush(owner) { return !!await readSession(setting(owner)); },
     async enablePush(ws, owner, prompt, rotatedToken) {
       if (prompt) {
@@ -63,7 +71,7 @@ export function installInputs(workspace) {
       const access = await ws.token();
       if (ws.session?.id !== owner) return;
       await saveSession({ enabled: true, token: pushToken }, setting(owner));
-      const result = await request(pushUrl, { token: pushToken, platform: 'harmonyos', provider: 'huawei', appVariant: 'cn' }, access, 'PUT');
+      const result = await request(pushUrl, { token: pushToken, platform: 'harmonyos', provider: 'huawei', appVariant: 'cn', preview: this.readPushPreview(ws.context) }, access, 'PUT');
       if (!result.registered || !result.deliveryConfigured) throw feedbackError('push_server');
     },
     async disablePush(owner, access) {

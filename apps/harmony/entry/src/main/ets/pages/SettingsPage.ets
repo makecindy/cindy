@@ -1,6 +1,7 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { changeDisplayMode, changeInterfaceLanguage, changeTextSize, textSizeChoices, TextSizeChoice, DisplayMode, InterfaceLanguage } from '../services/interfacePreferences';
+import { BubblePicker, bubbleLabel } from './BubblePicker';
 import { ChoiceRow, OptionRow } from './Controls';
 
 @Component
@@ -11,6 +12,9 @@ export struct SettingsPage {
   @Prop email: string = '';
   @Prop avatar: string = '';
   @Prop relay: string = '';
+  @StorageProp('userBubble') private bubble: string = 'default';
+  @Prop selfName: string = '';
+  @Prop pushPreview: boolean = true;
   @Prop pushEnabled: boolean = false;
   @Prop pushStatus: string = '';
   @Prop pushDetail: string = '';
@@ -27,6 +31,8 @@ export struct SettingsPage {
   private modes: DisplayMode[] = ['system', 'light', 'dark'];
   private languages: InterfaceLanguage[] = ['system', 'zh-CN', 'en-US'];
 
+  editDeviceName: () => void = () => {};
+  changePreview: (enabled: boolean) => Promise<void> = async () => {};
   changePush: (enabled: boolean) => Promise<void> = async () => {};
   openNotifications: () => void = () => {};
   openPrivacy: () => void = () => {};
@@ -120,6 +126,20 @@ export struct SettingsPage {
           }, (rev: number) => rev.toString())
         }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12 })
       }
+      ListItem() {
+        Row({ space: 12 }) {
+          Text($r('app.string.settings_notification_preview')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+          ForEach([this.toggleRevision], (_rev: number) => {
+            Toggle({ type: ToggleType.Switch, isOn: this.pushPreview }).id('push-preview-switch')
+              .enabled(this.pushEnabled && !this.busy).selectedColor($r('app.color.action'))
+              .accessibilityText($r('app.string.settings_notification_preview')).onChange(async (enabled: boolean) => {
+                if (this.pushEnabled && !this.busy && enabled !== this.pushPreview) {
+                  try { await this.changePreview(enabled); } finally { this.toggleRevision++; }
+                }
+              })
+          }, (rev: number) => rev.toString())
+        }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12 })
+      }
       ListItem() { OptionRow({ label: $r('app.string.settings_notifications'), action: this.openNotifications, control: 'system-notifications' }) }
       if (this.pushStatus) {
         ListItem() {
@@ -189,6 +209,12 @@ export struct SettingsPage {
 
   @Builder
   choices() {
+    if (this.picker === 'bubble') { BubblePicker() }
+    else { this.interfaceChoices() }
+  }
+
+  @Builder
+  interfaceChoices() {
     Column({ space: 4 }) {
       Text(this.pickerTitle())
         .fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).margin({ bottom: 8 })
@@ -218,12 +244,16 @@ export struct SettingsPage {
           control: 'settings-font-size', action: () => { this.picker = 'interfaceTextSize'; } }) }
         ListItem() { OptionRow({ label: $r('app.string.settings_message_size'), value: this.choiceLabel(this.messageSize),
           control: 'settings-message-size', action: () => { this.picker = 'messageTextSize'; } }) }
+        ListItem() { OptionRow({ label: $r('app.string.settings_bubble'), value: bubbleLabel(this.bubble),
+          control: 'settings-bubble', action: () => { this.picker = 'bubble'; } }) }
       }
       ListItemGroup({ header: this.heading($r('app.string.settings_language')), style: ListItemGroupStyle.CARD }) {
         ListItem() { OptionRow({ label: $r('app.string.settings_app_language'), value: this.choiceLabel(this.language),
           control: 'settings-language', action: () => { this.picker = 'language'; } }) }
       }
       ListItemGroup({ header: this.heading($r('app.string.settings_about')), style: ListItemGroupStyle.CARD }) {
+        ListItem() { OptionRow({ label: $r('app.string.settings_device_name'), value: this.selfName,
+          control: 'settings-device-name', action: this.editDeviceName }) }
         if (deviceInfo.marketName || deviceInfo.productModel) {
           ListItem() { this.valueRow($r('app.string.settings_phone_model'), deviceInfo.marketName || deviceInfo.productModel, 'settings-phone') }
         }
@@ -239,7 +269,7 @@ export struct SettingsPage {
           .borderRadius(12).enabled(!this.busy).onClick(this.logout)
       }.padding({ left: 16, right: 16 })
     }.id('settings-scroll').width('100%').height('100%').scrollBar(BarState.Auto).contentStartOffset(4).contentEndOffset(12)
-      .bindSheet(!!this.picker, this.choices(), { height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false,
+      .bindSheet(!!this.picker, this.choices(), { height: this.picker === 'bubble' ? SheetSize.LARGE : SheetSize.FIT_CONTENT, dragBar: true, showClose: this.picker === 'bubble',
         backgroundColor: $r('app.color.panel'), onWillDismiss: (event: DismissSheetAction) => { this.picker = ''; event.dismiss(); } })
   }
 }

@@ -10,6 +10,9 @@ await build({
   stdin: {
     resolveDir: root,
     contents: `
+      export { USER_BUBBLE_PRESETS, bubbleHueColor, parseUserBubblePreference, resolveUserBubbleColors } from './packages/maker-shared/src/userBubbleAppearance.ts';
+      export { isOwnUserBubble } from './apps/mobile/src/session/userBubbleOwnership.ts';
+      export { sharedTaskAuthorName, sharedTaskAuthorAccountId } from './packages/maker-shared/src/sharedTask.ts';
       export { resolveRemoteInvokeTimeoutMs } from './packages/device-link/src/invokePolicy.ts';
       export { messageCostParts } from './packages/maker-shared/src/usageCostDetails.ts';
       export { formatCompactTokens } from './packages/maker-shared/src/usageFormat.ts';

@@ -1129,6 +1129,90 @@
       "value": "Couldn’t save this setting. Try again."
     },
     {
+      "name": "settings_bubble",
+      "value": "My message bubble color"
+    },
+    {
+      "name": "settings_notification_preview",
+      "value": "Show chat previews"
+    },
+    {
+      "name": "settings_device_name",
+      "value": "Device Name"
+    },
+    {
+      "name": "device_discard_prompt",
+      "value": "Your changes to the device name haven’t been saved."
+    },
+    {
+      "name": "device_keep_editing",
+      "value": "Keep Editing"
+    },
+    {
+      "name": "device_discard",
+      "value": "Discard Changes"
+    },
+    {
+      "name": "device_reset",
+      "value": "Restore Default Name"
+    },
+    {
+      "name": "device_reset_done",
+      "value": "Restored the default name."
+    },
+    {
+      "name": "device_save",
+      "value": "Save"
+    },
+    {
+      "name": "bubble_default",
+      "value": "Default"
+    },
+    {
+      "name": "bubble_peach",
+      "value": "First Draft"
+    },
+    {
+      "name": "bubble_yellow",
+      "value": "Daybreak"
+    },
+    {
+      "name": "bubble_sage",
+      "value": "Spark"
+    },
+    {
+      "name": "bubble_blue",
+      "value": "Dreamscape"
+    },
+    {
+      "name": "bubble_lavender",
+      "value": "Night Cat"
+    },
+    {
+      "name": "bubble_red",
+      "value": "Red Collar"
+    },
+    {
+      "name": "bubble_custom",
+      "value": "Custom color"
+    },
+    {
+      "name": "bubble_hex",
+      "value": "Color value"
+    },
+    {
+      "name": "bubble_apply",
+      "value": "Apply"
+    },
+    {
+      "name": "bubble_sample_user",
+      "value": "Help me organize today’s ideas."
+    },
+    {
+      "name": "bubble_sample_assistant",
+      "value": "Sure, let’s work through your ideas together."
+    },
+    {
       "name": "settings_font_size",
       "value": "Font size"
     },

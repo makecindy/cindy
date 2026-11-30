@@ -3,7 +3,7 @@ import { window, FrameCallback, LengthMetrics, KeyboardAvoidMode as WindowKeyboa
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { filePreview } from '@kit.PreviewKit';
 import { common } from '@kit.AbilityKit';
-import { followSystemLanguage } from '../services/interfacePreferences';
+import { followSystemLanguage, refreshBubble } from '../services/interfacePreferences';
 import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { GroupProfilePage } from './GroupProfilePage';
@@ -11,6 +11,7 @@ import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { RoomConversation } from './RoomConversation';
 import { MessageFooter } from './MessageFooter';
 import { LoginBrand } from './LoginBrand';
+import { DeviceNamePage } from './DeviceNamePage';
 import { SettingsPage } from './SettingsPage';
 import { groupHomeRows, HomeGroup, matchingCompanions } from '../services/homeList';
 import { HistorySource } from './HistorySource';
@@ -265,6 +266,7 @@ struct Index {
       }
       this.topInset = this.getUIContext().px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height);
       this.bottomInset = this.getUIContext().px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
+      refreshBubble(ctx);
       const colors = ctx.resourceManager;
       const bg = colors.getColorSync((this.view.account ? $r('app.color.canvas') : $r('app.color.login_bg')).id);
       const fg = colors.getColorSync($r('app.color.ink').id);
@@ -301,7 +303,8 @@ struct Index {
         }
         else if (this.creating) next.push('new');
         if (this.sharePicker()) next.push('share');
-        if (this.panel === 'settings') next.push('settings');
+        if (this.panel === 'settings' || this.panel === 'device-name') next.push('settings');
+        if (this.panel === 'device-name') next.push('device-name');
         if (this.selectedFile) next.push('preview');
       }
       const current = this.paths.getAllPathName();
@@ -1190,7 +1193,7 @@ struct Index {
     else this.panel = '';
   }
 
-  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings'; }
+  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name'; }
   private sharePicker(): boolean { return !!this.view.shareLabel && this.pickingShareTarget; }
 
   private openRename(): void {
@@ -2027,6 +2030,9 @@ struct Index {
       } else if (page === 'settings') {
         SettingsPage({ scroller: this.settingsScroller, account: this.view.account, email: this.view.accountEmail || '', avatar: this.view.accountAvatar || '',
             relay: this.view.relay, pushEnabled: this.view.pushEnabled, pushStatus: this.view.pushStatus, pushDetail: this.view.pushDetail || '', busy: this.busy,
+            selfName: this.view.selfName || 'Cindy HarmonyOS', pushPreview: this.view.pushPreview ?? true,
+            editDeviceName: () => { this.panel = 'device-name'; },
+            changePreview: (enabled: boolean) => this.run(() => this.workspace.changePushPreview(enabled)),
             changePush: (enabled: boolean) => this.run(() => this.workspace.changePush(enabled)),
             openNotifications: () => this.run(() => this.workspace.notificationSettings()),
             openPrivacy: () => this.run(() => this.openPolicy(PRIVACY_URL)), openTerms: () => this.run(() => this.openPolicy(TERMS_URL)),
@@ -2062,6 +2068,10 @@ struct Index {
       NavDestination() { this.screen(page) }
         .title(this.selectedFile?.name || '', titleTypography(this.uiScale)).menus(this.previewMenu()).hideTitleBar(!this.previewChrome)
         .onBackPressed(() => this.onBackPress())
+    } else if (page === 'device-name') {
+      DeviceNamePage({ currentName: this.view.selfName || 'Cindy HarmonyOS',
+        saveName: (value: string | null) => this.workspace.renameSelf(value),
+        close: () => { if (this.panel === 'device-name') this.panel = 'settings'; } })
     } else if (page === 'settings' && deviceInfo.sdkApiVersion >= 14) {
       NavDestination() { this.screen(page) }
         .title($r('app.string.settings'), titleTypography(this.uiScale, $r('app.color.canvas')))

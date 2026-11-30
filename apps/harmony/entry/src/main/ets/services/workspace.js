@@ -10,7 +10,7 @@ import { openCache } from './cache';
 import { approvalKey, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, parseAttachmentOssRef, isSharedTaskMediaKey, PROTOCOL_VERSION, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
-import { accountUrl, directoryUrl, relayUrl, request, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
+import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
@@ -36,6 +36,7 @@ export class Workspace {
     this.version = 0;
     this.voiceTake = 0;
     this.authEpoch = 0;
+    this.nameRevision = 0;
     this.sessionWrite = Promise.resolve();
     this.state = { ...hostView, ...companionDisplayDefaults, shareLabel: '', shareText: '', shareFiles: [], pushStatus: '', pushEnabled: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '', relay: '', devices: [], error: '' };
   }
@@ -110,6 +111,10 @@ export class Workspace {
     this.context = context;
     setFeedbackResources(context.resourceManager);
     this.locale = locale || context.config?.language || 'zh-CN';
+    if (this.native?.readPushPreview) {
+      try { this.show({ pushPreview: this.native.readPushPreview(context) }); }
+      catch (error) { this.show({ pushPreview: false }); this.report(error); }
+    }
     this.cache = await openCache(context);
     this.id = await deviceIdentity(context);
     const session = await readSession();
@@ -292,6 +297,10 @@ export class Workspace {
     });
     this.client = client;
     this.show({ account: this.session.name, error: '', ...this.readCompanionDisplay() });
+    const nameRevision = this.nameRevision;
+    this.cache.read(this.key('self-device-name', this.id, '')).then(name => {
+      if (name && this.client === client && this.nameRevision === nameRevision) this.show({ selfName: name });
+    }).catch(e => { if (this.client === client) this.report(e); });
     const directoryEpoch = this.directoryEpoch || 0;
     this.cache.read(this.key('devices', '', '')).then(rows => {
       if (client !== this.client || directoryEpoch !== (this.directoryEpoch || 0) || !rows) return;
@@ -376,6 +385,7 @@ export class Workspace {
     const client = this.client;
     const revoked = new Set();
     this.directoryRead = revoked;
+    const nameRevision = this.nameRevision;
     const current = () => client === this.client && this.directoryRead === revoked;
     let result;
     try {
@@ -407,6 +417,11 @@ export class Workspace {
     const key = this.key('devices', '', '');
     const known = await this.cache.read(key) || [];
     if (!current()) return false;
+    const self = result.devices.find(d => d.deviceId === this.id);
+    if (self?.name && this.nameRevision === nameRevision && !this.renamingSelf) {
+      await this.publishSelfName(self.name);
+      if (!current()) return false;
+    }
     const listed = result.devices.filter(d => !d.isSelf && d.remoteControlEnabled && (d.online || known.some(old => old.id === d.deviceId)))
       .map(d => ({ id: d.deviceId, title: d.name, platform: d.platform, offline: !d.online }));
     for (const d of known) {
@@ -981,7 +996,7 @@ export class Workspace {
     for (;;) {
       try {
         const rows = await this.invoke('local-db:messages:list', [task, before ? { limit, before } : { limit }], version);
-        return { page: taskPage(rows, task), more: rows.length >= limit };
+        return { page: taskPage(rows, task, { accountId: this.session?.id, remoteDeviceId: this.state.device }), more: rows.length >= limit };
       } catch (error) {
         if (error.code !== 'PAYLOAD_TOO_LARGE' || limit === 1) throw error;
         limit = Math.max(1, Math.floor(limit / 2));
@@ -1558,6 +1573,42 @@ export class Workspace {
     const v = this.version;
     this.foregroundRead = this.attachTask(v, false).catch(e => { if (v === this.version) this.report(e); }).finally(() => { this.foregroundRead = null; });
   }
+  async publishSelfName(name) {
+    this.nameRevision++;
+    if (this.state.selfName === name) return;
+    const key = this.key('self-device-name', this.id, '');
+    const client = this.client;
+    this.show({ selfName: name });
+    try { await this.cache.write(key, name); }
+    catch (error) { if (client === this.client) this.report(error); }
+  }
+  async renameSelf(name) {
+    const owner = this.session?.id, epoch = this.authEpoch, device = this.id;
+    if (!owner || !device || this.renamingSelf) throw feedbackError('device_not_ready');
+    const value = name === null ? null : name.trim();
+    if (value !== null && (!value || value.length > 64)) throw feedbackError('device_invalid_name');
+    const current = () => this.authEpoch === epoch && this.session?.id === owner && this.id === device;
+    const operation = {};
+    this.renamingSelf = operation;
+    this.nameRevision++;
+    try {
+      const token = await this.token();
+      if (!current()) throw feedbackError('login_signed_out');
+      const result = await patchSelfName(device, value, token);
+      if (!current()) throw feedbackError('login_signed_out');
+      if (result?.deviceId !== device || !result.name?.trim()) throw feedbackError('device_name_receipt');
+      await this.publishSelfName(result.name);
+    } finally {
+      if (this.renamingSelf === operation) this.renamingSelf = undefined;
+    }
+  }
+  async changePushPreview(enabled) {
+    const epoch = this.authEpoch;
+    if (!this.state.pushEnabled || !this.session) return;
+    await this.native.savePushPreview(this.context, enabled);
+    this.show({ pushPreview: enabled });
+    if (this.authEpoch === epoch && this.state.pushEnabled) await this.refreshPush();
+  }
   async notificationSettings() {
     await this.native.notificationSettings(this.context);
     if (this.state.pushEnabled) await this.refreshPush();
@@ -1578,6 +1629,7 @@ export class Workspace {
       } catch (e) {
         if (owner !== this.session?.id) return;
         const enabled = await this.native.restorePush(owner);
+        if (owner !== this.session?.id) return;
         const status = e.code === 1000900010 ? 'push_signature' :
           e.httpStatus === 400 || e.httpStatus === 503 ? 'push_unconfigured' :
           typeof e.code === 'number' ? 'push_code' : e.feedbackKey?.startsWith('push_') ? e.feedbackKey :
@@ -1916,6 +1968,7 @@ export class Workspace {
     this.share = null;
     this.notification = null;
     this.authEpoch++;
+    this.nameRevision++; this.renamingSelf = undefined;
     this.companions = null;
     this.version++;
     const client = this.client;
@@ -1927,7 +1980,7 @@ export class Workspace {
     this.cancelDraftTimer();
     this.resetTask();
     client?.stop();
-    this.show({ ...hostView, ...companionDisplayDefaults, companions: [], companionError: false, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false, shareLabel: '', shareText: '', shareFiles: [], pushEnabled: false, pushStatus: '', accounts: [], account: '', accountEmail: '', accountAvatar: '', relay: '', devices: [], error: '' });
+    this.show({ ...hostView, ...companionDisplayDefaults, companions: [], companionError: false, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false, shareLabel: '', shareText: '', shareFiles: [], pushEnabled: false, pushStatus: '', selfName: '', accounts: [], account: '', accountEmail: '', accountAvatar: '', relay: '', devices: [], error: '' });
     await Promise.all([this.storeSession(null), owner && this.cache.forget(owner)]);
     if (owner && this.native) {
       const disable = () => this.native.disablePush(owner, access);

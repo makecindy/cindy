@@ -11,7 +11,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',
     '@ohos.notificationManager': 'export default globalThis.nativeInputTest.notification;',
     '@hms.collaboration.systemShare': 'export default {getSharedData:async want=>({getRecords:()=>want.records})};',
-    './platform': 'export const { request, readSession, saveSession }=globalThis.nativeInputTest;',
+    './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
     './nativeMedia': 'export let cleanStaging,pickFile,uploadFile;',
     './dictation': 'export let dictation;',
     './sso': 'export function receiveWant(){}',
@@ -24,7 +24,9 @@ test('register, rotate and unbind one device and import only granted share URIs'
     }}]});
   const store=new Map(), calls=[], rotations=[], events=[];
   let rotate, permission=false, deleted=0;
+  const preferences = new Map();
   globalThis.nativeInputTest={
+    notificationPreferences: () => ({ getSync: (k,v) => preferences.get(k) ?? v, putSync: (k,v) => preferences.set(k,v), flush: async () => {} }),
     notification:{isNotificationEnabled:async()=>permission,requestEnableNotification:async()=>{}},
     push:{getToken:async()=>'one',deleteToken:async()=>{deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
     readSession:async key=>store.get(key),saveSession:async(value,key)=>store.set(key,value),
@@ -40,7 +42,10 @@ test('register, rotate and unbind one device and import only granted share URIs'
     launch({},ability);installInputs(ws);ws.native.listen(e=>events.push(e));
     await assert.rejects(ws.native.enablePush(ws,'owner',true),/未开启/);assert.deepEqual(calls,[]);
     permission=true;await ws.native.enablePush(ws,'owner',true);
+    assert.equal(calls[0].body.preview, true);
+    await ws.native.savePushPreview(ws.context, false);
     rotate('two');assert.deepEqual(rotations,['two']);await ws.native.enablePush(ws,'owner',false,rotations[0]);
+    assert.equal(calls[1].body.preview, false);
     assert.deepEqual(calls.map(c=>[c.method,c.body.platform,c.body.provider,c.body.token]),
       [['PUT','harmonyos','huawei','one'],['PUT','harmonyos','huawei','two']]);
     await ws.native.disablePush('owner','access');

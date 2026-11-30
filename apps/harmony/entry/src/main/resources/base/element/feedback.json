@@ -151,6 +151,18 @@
     {
       "name": "feedback_send_not_received",
       "value": "电脑尚未收到原消息"
+    },
+    {
+      "name": "feedback_device_not_ready",
+      "value": "设备暂不可用，请稍后重试"
+    },
+    {
+      "name": "feedback_device_invalid_name",
+      "value": "请输入 1 到 64 个字符的设备名称"
+    },
+    {
+      "name": "feedback_device_name_receipt",
+      "value": "无法确认本机的新名称"
     }
   ]
 }

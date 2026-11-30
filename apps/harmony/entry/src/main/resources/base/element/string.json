@@ -1129,6 +1129,90 @@
       "value": "设置未能保存，请重试"
     },
     {
+      "name": "settings_bubble",
+      "value": "我的消息气泡颜色"
+    },
+    {
+      "name": "settings_notification_preview",
+      "value": "显示消息内容预览"
+    },
+    {
+      "name": "settings_device_name",
+      "value": "设备名称"
+    },
+    {
+      "name": "device_discard_prompt",
+      "value": "设备名称的修改还没有保存。"
+    },
+    {
+      "name": "device_keep_editing",
+      "value": "继续编辑"
+    },
+    {
+      "name": "device_discard",
+      "value": "放弃修改"
+    },
+    {
+      "name": "device_reset",
+      "value": "恢复默认名称"
+    },
+    {
+      "name": "device_reset_done",
+      "value": "已恢复默认名称。"
+    },
+    {
+      "name": "device_save",
+      "value": "保存"
+    },
+    {
+      "name": "bubble_default",
+      "value": "默认"
+    },
+    {
+      "name": "bubble_peach",
+      "value": "初稿"
+    },
+    {
+      "name": "bubble_yellow",
+      "value": "晨光"
+    },
+    {
+      "name": "bubble_sage",
+      "value": "灵感"
+    },
+    {
+      "name": "bubble_blue",
+      "value": "梦境"
+    },
+    {
+      "name": "bubble_lavender",
+      "value": "夜猫"
+    },
+    {
+      "name": "bubble_red",
+      "value": "项圈"
+    },
+    {
+      "name": "bubble_custom",
+      "value": "自定义颜色"
+    },
+    {
+      "name": "bubble_hex",
+      "value": "颜色值"
+    },
+    {
+      "name": "bubble_apply",
+      "value": "应用"
+    },
+    {
+      "name": "bubble_sample_user",
+      "value": "帮我整理一下今天的灵感。"
+    },
+    {
+      "name": "bubble_sample_assistant",
+      "value": "好的，我们一起把想法梳理清楚。"
+    },
+    {
       "name": "settings_font_size",
       "value": "字体大小"
     },

@@ -151,6 +151,18 @@
     {
       "name": "feedback_send_not_received",
       "value": "The computer hasn’t received the original message"
+    },
+    {
+      "name": "feedback_device_not_ready",
+      "value": "This device is unavailable. Try again."
+    },
+    {
+      "name": "feedback_device_invalid_name",
+      "value": "Enter a device name of 1 to 64 characters."
+    },
+    {
+      "name": "feedback_device_name_receipt",
+      "value": "Couldn’t confirm the new name of this device."
     }
   ]
 }
