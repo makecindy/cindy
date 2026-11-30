@@ -66,6 +66,7 @@ import {
   type InstalledGhost,
   declaredAutoApproveTools,
   declaredFileApprovals,
+  declaredFileEntryPaths,
   declaredGhostControlPoints,
   mergeDeclaredFileApprovals,
   pickDeclaredFileApprovals,
@@ -2144,6 +2145,26 @@ export class GhostManager {
    * 会在任务里执行的代码，不能沿用上一次的确认。摘要同样取自包投影（published 之后 finalDir
    * 漂移由快照对账拒绝，不在这里钉批准基线）。缺失或越界的文件不获批，运行时也拒绝加载。
    */
+  private async sealPiExtensionApprovals<T extends { approvedPiExtensions?: string[] }>(
+    values: T,
+    read: (rel: string) => Promise<string | null>,
+    previous: readonly string[] | null,
+    confirmed: readonly string[] | null,
+  ): Promise<T> {
+    const declared = values.approvedPiExtensions;
+    if (!declared || declared.length === 0) return values;
+    // 入参可能已经是「路径@摘要」：读字节前必须归一到裸路径，否则已盖章条目取不到摘要会被清空。
+    const declaredPaths = declaredFileEntryPaths(declared);
+    const digests = new Map<string, string | null>();
+    for (const rel of declaredPaths) digests.set(rel, await read(rel));
+    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declaredPaths, (rel) => digests.get(rel) ?? null, previous, confirmed) };
+  }
+
+  /**
+   * `piExtensions` 的批准事实按「路径@内容摘要」记录：换掉同一路径的字节就是换了一份
+   * 会在任务里执行的代码，不能沿用上一次的确认。摘要取自包投影（published 之后 finalDir
+   * 漂移由快照对账拒绝，不在这里钉批准基线）。缺失或越界的文件不获批，运行时也拒绝加载。
+   */
   private async sealPiExtensionApprovalsFromPackage<T extends { approvedPiExtensions?: string[] }>(
     values: T,
     allEntries: JSZip.JSZipObject[],
@@ -2151,32 +2172,27 @@ export class GhostManager {
     previous: readonly string[] | null = null,
     confirmed: readonly string[] | null = null,
   ): Promise<T> {
-    const declared = values.approvedPiExtensions;
-    if (!declared || declared.length === 0) return values;
     const digestByPath = new Map<string, string>();
     for (const entry of allEntries) {
       if (entry.dir) continue;
-      const rel = entry.name.slice(prefix.length);
-      if (!declared.includes(rel)) continue;
-      digestByPath.set(rel, crypto.createHash('sha256').update(await entry.async('nodebuffer')).digest('hex'));
+      digestByPath.set(entry.name.slice(prefix.length), crypto.createHash('sha256').update(await entry.async('nodebuffer')).digest('hex'));
     }
-    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declared, (rel) => digestByPath.get(rel) ?? null, previous, confirmed) };
+    return this.sealPiExtensionApprovals(values, async (rel) => digestByPath.get(rel) ?? null, previous, confirmed);
   }
 
   private async sealPiExtensionApprovalsFromDir<T extends { approvedPiExtensions?: string[] }>(
     values: T,
     dir: string,
   ): Promise<T> {
-    const declared = values.approvedPiExtensions;
-    if (!declared || declared.length === 0) return values;
-    const digests = new Map<string, string | null>();
-    for (const entry of declared) {
-      digests.set(entry, await fs.promises
-        .readFile(path.join(dir, entry))
+    return this.sealPiExtensionApprovals(
+      values,
+      (rel) => fs.promises
+        .readFile(path.join(dir, rel))
         .then((bytes) => crypto.createHash('sha256').update(bytes).digest('hex'))
-        .catch(() => null));
-    }
-    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declared, (entry) => digests.get(entry) ?? null, null, declared) };
+        .catch(() => null),
+      null,
+      declaredFileEntryPaths(values.approvedPiExtensions),
+    );
   }
 
   /** Forge 等 Host 能力必须排除的受管根（内容根 + 批准状态根）。 */

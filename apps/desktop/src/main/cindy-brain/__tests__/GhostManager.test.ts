@@ -3450,6 +3450,32 @@ describe('GhostManager · update pre-rename recovery', () => {
 });
 
 describe('GhostManager · install', () => {
+  // 真实更新入口：扩展字节未变、确认单上也没有新增权限时，批准事实必须原样保留。
+  // 摘要是「路径@sha256」，盖章器若拿它去比包内裸路径，已盖章条目会全部落空并被清空，
+  // 症状是更新显示成功、之后新任务不再加载扩展。
+  it('keeps sealed pi extension approvals across an update with unchanged bytes', async () => {
+    const pkgFiles = { 'pi-ext/guard.ts': 'export default function () { return undefined; }' };
+    const manifest = {
+      ...goodManifest('guard'), schemaVersion: 3, slots: undefined,
+      minCindyVersion: '0.1.122-beta', piExtensions: ['pi-ext/guard.ts'],
+    };
+    const installed = await manager.install(
+      await makeCindy('guard-1.cindy', manifest, pkgFiles),
+      { approvedPiExtensions: manifest.piExtensions },
+    );
+    if (!('ghost' in installed)) throw new Error('install rejected');
+    const sealed = installed.ghost.approvedPiExtensions;
+    expect(sealed).toHaveLength(1);
+    expect(sealed?.[0]).toMatch(/^pi-ext\/guard\.ts@[0-9a-f]{64}$/);
+
+    const updated = await manager.update(
+      await makeCindy('guard-2.cindy', { ...manifest, version: '1.0.1' }, pkgFiles),
+      { namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(installed.ghost.approval) },
+    );
+    if (!('ghost' in updated)) throw new Error('update rejected');
+    expect(updated.ghost.approvedPiExtensions).toEqual(sealed);
+  });
+
   it('个人和企业 Forge 新装都写 agent-forge', async () => {
     const personalOrigin = forgeInstallOriginForMembership('personal');
     const personal = await manager.install(
