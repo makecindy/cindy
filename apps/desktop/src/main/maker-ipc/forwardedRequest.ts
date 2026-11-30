@@ -91,9 +91,9 @@ export async function captureAgentRequest(
     }) : { userText: null };
   }
   if (source.userText === null || !source.sessionId || !source.clientId) {
-    // When the Host already verified this turn speaks for the owner (e.g. an authorized
-    // plugin turn, IM owner turn, or attachment-only input), preserve delegation continuity
-    // via a plainBody provenance receipt instead of silently dropping ownerVerified.
+    // When the Host already verified this turn speaks for the owner (e.g. an IM owner turn
+    // or attachment-only owner input), preserve delegation continuity via a plainBody
+    // provenance receipt instead of silently dropping ownerVerified.
     if (ownerVerified && active?.clientId && !active.clientId.startsWith('teammate-bridge:')) {
       const fallbackProvenance: ForwardedRequestSource = {
         sessionId,

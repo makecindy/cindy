@@ -485,7 +485,7 @@ export function createAutoReviewIntentProjection() {
         receipt !== null && typeof receipt === "object" && "kind" in receipt
         && (receipt.kind === "agent-request" || receipt.kind === "delegated-continuation");
       const text = typeof receipt === "string" ? receipt
-        : !meta?.sharedTaskAuthor ? verifiedOwnerRequestText(receipt) : undefined;
+        : !meta?.sourcePlugin && !meta?.sharedTaskAuthor ? verifiedOwnerRequestText(receipt) : undefined;
       if (typeof text === "string" && text.startsWith("[UI_ACTION_TRIGGER]"))
         omitted = true;
       // An unverified inter-task/teammate message (`agent-request`) does not grant new

@@ -152,26 +152,39 @@ describe('host-owned forwarded request', () => {
     expect(missing.autoReviewUserText.request).toEqual({ userText: null });
 
     // Basis: message-source.md & teammate-authority.md (2026-11-30).
-    // Gap: an owner-verified non-desktop active turn (e.g. interactive plugin turn) previously dropped
-    // delegatedText, and an intervening unverified agent-request wiped earlier owner intent in restoreAutoReviewUserIntent.
-    // Minimal failing input: ownerVerified=true with non-desktop origin active input; prior owner row followed by unverified agent-request.
+    // Gap: a Host-verified owner turn without plain text (e.g. attachment-only owner turn) previously dropped
+    // delegatedText, unverified plugin turns must stay without delegatedText/ownerVerified, and an intervening
+    // unverified agent-request must not wipe earlier owner intent in restoreAutoReviewUserIntent.
+    // Minimal failing input: ownerVerified=true with attachment-only active input; ownerVerified=false for plugin turn;
+    // prior owner row followed by unverified agent-request.
     // Tier: unit.
-    const pluginTurn = await captureAgentRequest(
-      'plugin-session',
-      'Post the intro to the group',
-      { clientId: 'plugin-task:1', originKind: 'session' },
+    const verifiedAttachmentTurn = await captureAgentRequest(
+      'owner-session',
+      'Process the attached file',
+      { clientId: 'owner-attachment:1' },
       async () => [],
       true,
       true,
       'target-session',
     );
-    expect(pluginTurn.autoReviewUserText.request).toEqual({
-      sessionId: 'plugin-session',
-      clientId: 'plugin-task:1',
+    expect(verifiedAttachmentTurn.autoReviewUserText.request).toEqual({
+      sessionId: 'owner-session',
+      clientId: 'owner-attachment:1',
       plainBody: true,
-      delegatedText: 'Post the intro to the group',
+      delegatedText: 'Process the attached file',
     });
-    expect(verifiedOwnerRequestText(pluginTurn.autoReviewUserText)).toBe('Post the intro to the group');
+    expect(verifiedOwnerRequestText(verifiedAttachmentTurn.autoReviewUserText)).toBe('Process the attached file');
+    const unverifiedPluginTurn = await captureAgentRequest(
+      'plugin-session',
+      'Post the intro to the group',
+      { clientId: 'plugin-task:1' },
+      async () => [],
+      false,
+      false,
+      'target-session',
+    );
+    expect(unverifiedPluginTurn.autoReviewUserText).toEqual({ kind: 'agent-request' });
+    expect(verifiedOwnerRequestText(unverifiedPluginTurn.autoReviewUserText)).toBeUndefined();
     const restoredWithPriorOwner = restoreAutoReviewUserIntent([
       { clientId: 'owner-1', role: 'user', createdAt: 1, content: 'Fix and ship it', agentMeta: { delivery: 'turn', autoReviewUserText: 'Fix and ship it' } },
       { clientId: 'peer-1', role: 'user', createdAt: 2, content: 'status update', agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } } },
