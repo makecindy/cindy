@@ -204,21 +204,26 @@ export function TeamPluginDetail({
   }, [refreshSignal, reload]);
 
   // Like the public plugin detail: opening the detail while the window is shown reads its review
-  // result, and a dot beside 「当前提审」 marks it for the rest of this visit. A newer result
-  // arriving meanwhile reloads through `refreshSignal`.
+  // result, and a dot beside 「当前提审」 marks it for the rest of this visit — but only once the
+  // detail on screen carries that event (first review round R5; Greptile r4736885241 after the
+  // prototype rework dropped the check). The unread key is the server's latestReviewEvent.id
+  // (organizationReviewDecision), so a newer result arriving meanwhile stays unread while
+  // `refreshSignal` reloads, and stays unread if that reload fails.
   const reviews = usePluginReviewUpdates();
   const unreadReview = reviews.updates.find((item) =>
     item.unread && item.pluginId === `${ORGANIZATION_REVIEW_ID_PREFIX}${pluginId}`);
+  const shownReview = unreadReview && detail?.id === pluginId && detail.latestReviewEvent?.id === unreadReview.key
+    ? unreadReview : null;
   const { markRead } = reviews;
   // A minimized or hidden window can still report visibilityState 'visible' while background
   // throttling is off, so Main's window-hidden signal must also say the window is shown.
   const visible = useWindowShown();
   const [freshResult, setFreshResult] = useState<'done' | 'error' | null>(null);
   useEffect(() => {
-    if (!detail || !unreadReview || !visible) return;
-    setFreshResult(unreadReview.status === 'approved' || unreadReview.status === 'enabled' ? 'done' : 'error');
-    void markRead(unreadReview.pluginId, unreadReview.key);
-  }, [detail, unreadReview, visible, markRead]);
+    if (!shownReview || !visible) return;
+    setFreshResult(shownReview.status === 'approved' || shownReview.status === 'enabled' ? 'done' : 'error');
+    void markRead(shownReview.pluginId, shownReview.key);
+  }, [shownReview, visible, markRead]);
 
   const audienceDraft = useMemo(
     () => (detail ? draftOf(detail.visibilityAudience, detail.visibilityAudienceMembers ?? []) : null),

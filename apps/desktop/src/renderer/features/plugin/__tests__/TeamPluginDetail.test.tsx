@@ -559,11 +559,57 @@ describe('TeamPluginDetail', () => {
     await waitFor(() => expect(api.releases).toHaveBeenCalledTimes(2));
     expect(api.plugin).toHaveBeenCalledTimes(2);
     expect(api.maintainers).toHaveBeenCalledTimes(2);
-    // A review result without a change signal is only read, not reloaded.
+    // A review result without a change signal is not reloaded, and the detail on screen does not
+    // carry it, so it stays unread (Greptile r4736885241).
     reviews.updates = [{ pluginId: 'org:p1', key: 'e3', status: 'approved', unread: true }];
     view.rerender(page('s2'));
-    await waitFor(() => expect(reviews.markRead).toHaveBeenCalledWith('org:p1', 'e3'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reviews.markRead).not.toHaveBeenCalledWith('org:p1', 'e3');
     expect(api.plugin).toHaveBeenCalledTimes(2);
+  });
+
+  // Greptile review on #12495 (r4736885241), the first review round's R5 back again: a new result
+  // arriving while the detail is open was marked read from the old detail kept during the reload, so
+  // a failed reload left it never shown yet no longer unread. Minimal failing input: the change
+  // signal brings event e2 while the reload is pending — not read, no dot; the reload returns e2 —
+  // read and dot; a reload that fails — never read. Tier: jsdom.
+  it('marks a new review result read only once the detail on screen carries that event', async () => {
+    const at = '2026-11-18T00:00:00.000Z';
+    const newer = plugin({ latestReviewEvent: { id: 'e2', kind: 'rejected', at, releaseId: 'r1', actorType: 'organization' } });
+    const page = (signal: string) => <TeamPluginDetail pluginId="p1" memberId="m-li" orgName="Acme" localPlugins={[]}
+      onStartPublish={vi.fn(async () => true)} refreshSignal={signal} />;
+    const dot = () => within(screen.getByRole('region', { name: `${copy}.currentSubmission` }))
+      .queryByRole('img', { name: `${copy}.unreadReview` });
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    for (const outcome of ['succeeds', 'fails'] as const) {
+      cleanup();
+      reviews.markRead.mockClear();
+      reviews.updates = [];
+      let answer!: { resolve: (value: unknown) => void; reject: (error: Error) => void };
+      api.plugin.mockReset();
+      api.plugin.mockResolvedValueOnce(plugin())
+        .mockImplementationOnce(() => new Promise((resolve, reject) => { answer = { resolve, reject }; }));
+      const view = render(page('s1'));
+      await screen.findByRole('region', { name: `${copy}.currentSubmission` });
+      await settle();
+      reviews.updates = [{ pluginId: 'org:p1', key: 'e2', status: 'rejected', unread: true }];
+      view.rerender(page('s2'));
+      await waitFor(() => expect(api.plugin).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(reviews.markRead).not.toHaveBeenCalled();
+      expect(dot()).toBeNull();
+      if (outcome === 'succeeds') {
+        await act(async () => answer.resolve(newer));
+        await waitFor(() => expect(reviews.markRead).toHaveBeenCalledWith('org:p1', 'e2'));
+        expect(dot()).toBeTruthy();
+      } else {
+        await act(async () => answer.reject(new Error('[NETWORK_UNREACHABLE] offline')));
+        await settle();
+        expect(reviews.markRead).not.toHaveBeenCalled();
+        expect(dot()).toBeNull();
+      }
+    }
   });
 
   // Greptile review on #12208: when the first detail read fails there is no detail and so no
