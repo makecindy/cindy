@@ -9,21 +9,20 @@ import { useTranslation } from 'react-i18next';
 import { CHAT_BODY_CLASS } from '@/components/chat/chatChrome';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { toast } from '@/lib/toast';
-import type { CompanionTakeOverOptions, CompanionTranscriptMessage, CompanionTranscriptPage } from '../../../shared/companionCloud';
+import type { CompanionTranscriptMessage, CompanionTranscriptPage } from '../../../shared/companionCloud';
 import type { BotGroupAttachment } from '../../../shared/botGroupChat';
 import type { BotProfileSourceFailure } from '../../../shared/botProfileSources';
-import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
+import { CompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { BotSessionContentHeaderRegistration, type BotChatIdentity } from './BotSessionContentHeader';
-import { ensureBotProfilesLoaded } from './botStore';
-import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
+import { CompanionContinueHereDialogs, useCompanionContinueHere } from './BotHomeComputerSetting';
+import { companionCloudApi, useCompanionCloud } from './companionCloudStore';
 import { localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
@@ -43,10 +42,9 @@ export interface CloudCompanionOfflineViewProps {
 
 type TakeOverState =
   | { kind: 'idle' }
-  | { kind: 'running' }
   | { kind: 'conflict'; device: string }
   | { kind: 'profile'; failure: BotProfileSourceFailure }
-  | { kind: 'error'; key: string };
+  | { kind: 'error'; message: string };
 
 let transcriptOwner = getDataOwnerGeneration();
 const transcriptPages = new Map<string, CompanionTranscriptPage>();
@@ -58,9 +56,12 @@ export function CloudCompanionOfflineView(props: CloudCompanionOfflineViewProps)
 function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarColor, deviceName, controlOff = false, profileFailure }: CloudCompanionOfflineViewProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const conflict = useCompanionCindyConflictAction();
   const devices = useDeviceLinkDeviceList();
-  const recoveryHere = localCompanionNeedsRecovery(useCompanionCloud(), botId);
+  const cloud = useCompanionCloud();
+  const actor = cloud.enabled ? cloud.actors.find((candidate) => candidate.externalId === botId) : undefined;
+  const recoveryHere = localCompanionNeedsRecovery(cloud, botId);
+  const localRecovery = recoveryHere || (!!cloud.selfDeviceId && actor?.homeDeviceId === cloud.selfDeviceId && deviceId === cloud.selfDeviceId);
+  const checkingHomeName = deviceName.trim() || actor?.homeDevice?.name?.trim() || null;
   const device = deviceName.trim() || t('bots.cloud.unknownDevice');
   const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null }),
     [botId, deviceId, device, name, avatar, avatarColor]);
@@ -70,7 +71,6 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const [loadFailed, setLoadFailed] = useState(false);
   const [state, setState] = useState<TakeOverState>({ kind: 'idle' });
   const [repairOpen, setRepairOpen] = useState(false);
-  const [missingProfileOpen, setMissingProfileOpen] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const stickToBottom = useRef(true);
@@ -144,99 +144,76 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
     }
   }, [messages]);
 
-  const takeOver = async (options?: CompanionTakeOverOptions) => {
-    const api = companionCloudApi();
-    if (!api || state.kind === 'running') return;
-    setState({ kind: 'running' });
-    setMissingProfileOpen(false);
-    conflict.clear();
-    const owner = getDataOwnerGeneration();
-    try {
-      const result = options ? await api.takeOverCompanion(botId, options) : await api.takeOverCompanion(botId);
-      if (!isDataOwnerGenerationCurrent(owner)) return;
-      if (result.ok) {
-        await ensureBotProfilesLoaded(true).catch(() => undefined);
-        refreshCompanionCloud();
-        navigate(`/bots/${encodeURIComponent(botId)}`);
-        return;
-      }
-      refreshCompanionCloud();
-      conflict.report(result);
-      if (result.code === 'PROFILE_SNAPSHOT_MISSING' && !options?.allowMissingProfile) {
+  const continueHere = useCompanionContinueHere({
+    botId,
+    name,
+    localRecovery,
+    fallbackSelfDeviceId: devices?.find((candidate) => candidate.isSelf)?.deviceId ?? null,
+    checkingHomeName,
+    onStart: () => setState({ kind: 'idle' }),
+    onArrived: () => navigate(`/bots/${encodeURIComponent(botId)}`),
+    onConflict: (result) => {
+      const winner = result.homeName?.trim()
+        || devices?.find((candidate) => candidate.deviceId === result.homeDeviceId)?.name?.trim()
+        || t('bots.cloud.unknownDevice');
+      if (result.homeDeviceId && result.homeDeviceId !== deviceId) {
+        // Another computer already continued: show the companion where it runs now.
+        toast.info(t('bots.cloud.takeOverConflict', { name, device: winner }));
         setState({ kind: 'idle' });
-        setMissingProfileOpen(true);
-      } else if (result.code === 'HOME_CONFLICT') {
-        const winner = devices?.find((candidate) => candidate.deviceId === result.homeDeviceId)?.name?.trim() || t('bots.cloud.unknownDevice');
-        if (result.homeDeviceId && result.homeDeviceId !== deviceId) {
-          // Another computer already continued: show the companion where it runs now.
-          toast.info(t('bots.cloud.takeOverConflict', { name, device: winner }));
-          setState({ kind: 'idle' });
-          navigate(`/bots/remote/${encodeURIComponent(result.homeDeviceId)}/${encodeURIComponent(botId)}`);
-        } else setState({ kind: 'conflict', device: winner });
-      } else if (result.profileFailure) setState({ kind: 'profile', failure: result.profileFailure });
-      else setState({ kind: 'error', key: result.code === 'OFFLINE' ? 'bots.cloud.takeOverOffline'
-        : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
-        : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
-        : result.code === 'PROFILE_SNAPSHOT_MISSING' ? 'bots.cloud.missingProfileFailed'
-        : 'bots.cloud.takeOverFailed' });
-    } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setState({ kind: 'error', key: 'bots.cloud.takeOverFailed' });
-    }
-  };
+        navigate(`/bots/remote/${encodeURIComponent(result.homeDeviceId)}/${encodeURIComponent(botId)}`);
+      } else setState({ kind: 'conflict', device: winner });
+    },
+    onProfileFailure: (failure) => setState({ kind: 'profile', failure }),
+    onError: (message) => setState({ kind: 'error', message }),
+  });
 
+  const runningText = continueHere.phase === 'checking'
+    ? t('bots.cloud.checkingHome', continueHere.homeText(checkingHomeName))
+    : continueHere.phase === 'arriving' ? t('bots.cloud.takingOver', { name }) : null;
   const sourceFailure = state.kind === 'profile' ? state.failure : profileFailure;
   return (
     <main className="flex h-full min-h-0 flex-col bg-[var(--surface)]" data-testid="cloud-companion-offline">
       <BotSessionContentHeaderRegistration bot={identity} />
       <CompanionProfileRepairDialog botId={botId} open={repairOpen} onOpenChange={setRepairOpen} />
-      <ConfirmDialog
-        open={missingProfileOpen}
-        onOpenChange={(open) => { if (!open && state.kind !== 'running') setMissingProfileOpen(false); }}
-        title={t('bots.cloud.missingProfileTitle', { name })}
-        description={t('bots.cloud.missingProfileDescription', { name })}
-        confirmText={t('bots.cloud.missingProfileConfirm')}
-        cancelText={t('bots.cancel')}
-        loading={state.kind === 'running'}
-        onConfirm={() => void takeOver({ allowMissingProfile: true })}
-      />
+      <CompanionContinueHereDialogs name={name} state={continueHere} />
       {sourceFailure ? <ErrorNotice
         role="alert"
         className="mx-4 mt-3"
         message={t('bots.cloud.takeOverFailed', { name })}
-        description={state.kind === 'running' ? t('bots.cloud.takingOver', { name })
-          : state.kind === 'conflict' ? t('bots.cloud.takeOverConflict', { name, device: state.device })
-          : state.kind === 'error' ? t(state.key, { name })
-            : t(sourceFailure.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: sourceFailure.maxLength })}
+        description={runningText
+          ?? (state.kind === 'conflict' ? t('bots.cloud.takeOverConflict', { name, device: state.device })
+            : state.kind === 'error' ? state.message
+              : t(sourceFailure.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: sourceFailure.maxLength }))}
         details={`INVALID_PARAMS: ${sourceFailure.field} > ${sourceFailure.maxLength}`}
-        actions={<><CompanionCindyConflictAction action={conflict.action} />
-          {typeof companionCloudApi()?.repairCompanionProfile === 'function' && <Button variant="primary" size="md" disabled={state.kind === 'running'} onClick={() => setRepairOpen(true)}>{t('bots.cloud.repair.action')}</Button>}
-          <Button variant="secondary" size="md" loading={state.kind === 'running'} disabled={state.kind === 'running'} onClick={() => void takeOver()}>{t('bots.retry')}</Button></>}
+        actions={<><CompanionCindyConflictAction action={continueHere.conflictAction} />
+          {typeof companionCloudApi()?.repairCompanionProfile === 'function' && <Button variant="primary" size="md" disabled={continueHere.busy} onClick={() => setRepairOpen(true)}>{t('bots.cloud.repair.action')}</Button>}
+          <Button variant="secondary" size="md" loading={continueHere.busy} disabled={continueHere.busy} onClick={() => void continueHere.run()}>{t('bots.retry')}</Button></>}
       /> : recoveryHere ? <CompanionShadowBanner botId={botId} name={name} /> : <section
         role="status"
         className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
       >
-        <div className={`flex min-w-0 flex-1 items-center gap-3${conflict.action ? ' basis-full' : ''}`}>
+        <div className={`flex min-w-0 flex-1 items-center gap-3${continueHere.conflictAction ? ' basis-full' : ''}`}>
           <BotAvatar bot={identity} size="sm" />
           <div className="min-w-0 flex-1">
             <p className="text-14 font-medium text-[var(--text-primary)]">
               {t(controlOff ? 'bots.cloud.homeControlOff' : 'bots.cloud.homeOffline', { device })}
             </p>
             <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
-              {state.kind === 'running' ? t('bots.cloud.takingOver', { name })
-                : state.kind === 'conflict' ? t('bots.cloud.takeOverConflict', { name, device: state.device })
-                  : state.kind === 'error' ? t(state.key, { name })
-                    : t('bots.cloud.takeOverHint', { name })}
+              {runningText
+                ?? (state.kind === 'conflict' ? t('bots.cloud.takeOverConflict', { name, device: state.device })
+                  : state.kind === 'error' ? state.message
+                    : t('bots.cloud.takeOverHint', { name }))}
             </p>
           </div>
         </div>
-        <CompanionCindyConflictAction action={conflict.action} />
+        <CompanionCindyConflictAction action={continueHere.conflictAction} />
         <Button
           variant="primary"
           size="md"
           type="button"
-          loading={state.kind === 'running'}
-          disabled={state.kind === 'running'}
-          onClick={() => void takeOver()}
+          loading={continueHere.busy}
+          disabled={continueHere.busy}
+          onClick={() => void continueHere.run()}
         >
           {t('bots.cloud.continueHere')}
         </Button>

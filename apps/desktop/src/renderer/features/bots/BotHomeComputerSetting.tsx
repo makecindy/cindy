@@ -22,7 +22,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast, type ToastAction } from '@/lib/toast';
+import type { BotProfileSourceFailure } from '../../../shared/botProfileSources';
 import type {
+  CompanionCloudActionResult,
   CompanionCloudFailureCode,
   CompanionCloudSnapshot,
   CompanionHomeChoices,
@@ -434,5 +436,249 @@ export function BotHomeComputerSetting({ bot, className = 'mt-3' }: { bot: Compa
       {state.repairAvailable && state.error && <Button variant="secondary" size="md" className="mt-2" onClick={() => state.setRepairOpen(true)}>{t('bots.cloud.repair.action')}</Button>}
       <HomeSwitchConfirm bot={bot} state={state} />
     </div>
+  );
+}
+
+const CONTINUE_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
+  ...SWITCH_ERROR_KEYS,
+  OFFLINE: 'bots.cloud.takeOverOffline',
+  FAILED: 'bots.cloud.takeOverFailed',
+};
+
+export interface CompanionContinueHereOptions {
+  botId: string;
+  name: string;
+  /** True only when this computer is already the companion's home (local install shadow or rejected restore). */
+  localRecovery: boolean;
+  /** Fallback device id for this computer if the cloud snapshot has not hydrated `selfDeviceId` yet. */
+  fallbackSelfDeviceId?: string | null;
+  /** Home computer name shown while checking a remote home (empty/null uses the unnamed wording). */
+  checkingHomeName?: string | null;
+  onStart?: () => void;
+  onArrived?: () => void;
+  onConflict?: (result: Extract<CompanionCloudActionResult, { ok: false }>) => void;
+  onProfileFailure?: (failure: BotProfileSourceFailure) => void;
+  onError?: (message: string) => void;
+}
+
+/**
+ * Shared 「在这台电脑继续」 flow for the remote offline view and the shadowed-copy banner
+ * (cloud-companions.md §3.1): when the companion's home is another computer, reuse `switchHome`'s
+ * three-state check and bound force confirmation; keep direct `takeOverCompanion` only for local recovery.
+ */
+export function useCompanionContinueHere({
+  botId, name, localRecovery, fallbackSelfDeviceId, checkingHomeName,
+  onStart, onArrived, onConflict, onProfileFailure, onError,
+}: CompanionContinueHereOptions) {
+  const { t } = useTranslation();
+  const cloud = useCompanionCloud();
+  const conflict = useCompanionCindyConflictAction();
+  const [phase, setPhase] = useState<'idle' | 'checking' | 'arriving'>('idle');
+  const [forceHome, setForceHome] = useState<{ id: string; name: string | null } | null>(null);
+  const [busyDialogOpen, setBusyDialogOpen] = useState(false);
+  const [missingProfileOpen, setMissingProfileOpen] = useState(false);
+  const missingProfileForceHome = useRef<string | null>(null);
+  const inFlight = useRef(false);
+  const runSeq = useRef(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; runSeq.current += 1; };
+  }, []);
+  useEffect(() => {
+    runSeq.current += 1;
+    inFlight.current = false;
+    setPhase('idle');
+    setForceHome(null);
+    setBusyDialogOpen(false);
+    setMissingProfileOpen(false);
+    missingProfileForceHome.current = null;
+    conflict.clear();
+  }, [botId]);
+
+  const homeText = (deviceName: string | null | undefined) =>
+    (deviceName?.trim() ? { device: deviceName.trim() } : { context: 'unnamed' as const });
+
+  const run = async (options?: CompanionSwitchOptions) => {
+    const api = companionCloudApi();
+    if (!api || inFlight.current) return;
+    const selfId = getCompanionCloudSnapshot().selfDeviceId ?? cloud.selfDeviceId ?? fallbackSelfDeviceId ?? null;
+    const useSwitch = (!localRecovery || !!options?.force) && !!selfId;
+    if (options?.force && !selfId) {
+      onError?.(t('bots.cloud.takeOverFailed', { name }));
+      return;
+    }
+    inFlight.current = true;
+    setPhase(useSwitch ? 'checking' : 'arriving');
+    conflict.clear();
+    onStart?.();
+    const owner = getDataOwnerGeneration();
+    const seq = runSeq.current;
+    // Matches useCompanionHomeSwitch: a remote hand-over to this computer unmounts the remote view
+    // as soon as the home snapshot flips here, so arrival + navigation stay tied to the owner.
+    const ownerCurrent = () => isDataOwnerGenerationCurrent(owner);
+    const mounted = () => alive.current && ownerCurrent() && seq === runSeq.current;
+    try {
+      if (options?.whenBusy === 'wait') toast.info(t('bots.cloud.waitingForTurn', { name, device: t('bots.cloud.thisComputer') }));
+      const result = useSwitch
+        ? await api.switchCompanionHome(botId, selfId!, options)
+        : options?.allowMissingProfile
+          ? await api.takeOverCompanion(botId, { allowMissingProfile: true })
+          : await api.takeOverCompanion(botId);
+      if (!ownerCurrent()) return;
+      if (mounted()) {
+        setForceHome(null);
+        setBusyDialogOpen(false);
+        setMissingProfileOpen(false);
+      }
+      if (!result.ok) {
+        if (!mounted()) return;
+        // Unconfirmed home (stale/partial directory, timeout, transport failure): never take over without explicit force.
+        if (result.code === 'HOME_UNRESPONSIVE' && !options?.force && result.homeDeviceId) {
+          refreshCompanionCloud();
+          setForceHome({ id: result.homeDeviceId, name: result.homeName?.trim() || null });
+          return;
+        }
+        if (result.code === 'BUSY' && !options?.whenBusy) {
+          setBusyDialogOpen(true);
+          return;
+        }
+        if (result.code === 'PROFILE_SNAPSHOT_MISSING' && !options?.allowMissingProfile) {
+          missingProfileForceHome.current = options?.force ? options.forceHomeDeviceId ?? null : null;
+          setMissingProfileOpen(true);
+          return;
+        }
+        refreshCompanionCloud();
+        conflict.report(result);
+        if (result.code === 'HOME_CONFLICT') {
+          onConflict?.(result);
+          return;
+        }
+        if (result.profileFailure) {
+          onProfileFailure?.(result.profileFailure);
+          return;
+        }
+        const key = Object.hasOwn(CONTINUE_ERROR_KEYS, result.code) ? CONTINUE_ERROR_KEYS[result.code] : 'bots.cloud.takeOverFailed';
+        const needsDevice = result.code === 'HOME_OUTDATED' || result.code === 'TARGET_UNAVAILABLE'
+          || result.code === 'TARGET_OUTDATED' || result.code === 'SKILL_TARGET_OUTDATED';
+        const device = result.code === 'HOME_OUTDATED'
+          ? (checkingHomeName?.trim() || t('bots.cloud.unknownDevice'))
+          : t('bots.cloud.thisComputer');
+        onError?.(t(key, {
+          name,
+          ...(needsDevice ? { device } : {}),
+          ...(result.oversizedSkill ? { context: 'skill', ...result.oversizedSkill } : {}),
+        }));
+        return;
+      }
+      if (useSwitch) {
+        // Remote hand-over (or confirmed take-over): wait until this computer has built the runnable copy.
+        if (mounted()) setPhase('arriving');
+        const arrival = await waitForArrival(botId, ownerCurrent);
+        if (!ownerCurrent()) return;
+        if (typeof arrival === 'object') {
+          if (mounted()) onProfileFailure?.(arrival);
+          return;
+        }
+        if (!arrival) {
+          toast.info(t('bots.cloud.arrivingLater', { name }));
+          return;
+        }
+        refreshCompanionCloud();
+        onArrived?.();
+        return;
+      }
+      await ensureBotProfilesLoaded(true).catch(() => undefined);
+      if (!ownerCurrent()) return;
+      refreshCompanionCloud();
+      onArrived?.();
+    } catch {
+      if (!mounted()) return;
+      setForceHome(null);
+      setBusyDialogOpen(false);
+      setMissingProfileOpen(false);
+      onError?.(t('bots.cloud.takeOverFailed', { name }));
+    } finally {
+      if (seq === runSeq.current) {
+        inFlight.current = false;
+        if (alive.current) setPhase('idle');
+      }
+    }
+  };
+
+  return {
+    phase,
+    busy: phase !== 'idle',
+    forceHome,
+    setForceHome,
+    busyDialogOpen,
+    setBusyDialogOpen,
+    missingProfileOpen,
+    setMissingProfileOpen,
+    missingProfileForceHome,
+    inFlight,
+    conflictAction: conflict.action,
+    homeText,
+    run,
+  };
+}
+
+export type CompanionContinueHere = ReturnType<typeof useCompanionContinueHere>;
+
+export function CompanionContinueHereDialogs({ name, state }: { name: string; state: CompanionContinueHere }) {
+  const { t } = useTranslation();
+  const checkingNote = (forced: boolean) => state.phase === 'checking'
+    ? <p role="status" className="text-base text-[var(--confirm-desc)]">{t(forced ? 'bots.cloud.checkingHomeForced' : 'bots.cloud.checkingHomeWait')}</p>
+    : undefined;
+  return (
+    <>
+      <ConfirmDialog
+        open={state.busyDialogOpen}
+        onOpenChange={(open) => { if (!open && !state.inFlight.current) state.setBusyDialogOpen(false); }}
+        title={t('bots.cloud.busyTitle', { name })}
+        description={t('bots.cloud.busyDescription', { name, device: t('bots.cloud.thisComputer') })}
+        confirmText={t('bots.cloud.busyWait')}
+        tertiaryText={t('bots.cloud.busyStop')}
+        cancelText={t('bots.cancel')}
+        content={checkingNote(false)}
+        loading={state.busy}
+        onConfirm={() => void state.run({ whenBusy: 'wait' })}
+        onTertiary={() => void state.run({ whenBusy: 'stop' })}
+      />
+      <ConfirmDialog
+        open={state.forceHome !== null}
+        onOpenChange={(open) => { if (!open && !state.inFlight.current) state.setForceHome(null); }}
+        title={t('bots.cloud.forceTitle', state.homeText(state.forceHome?.name))}
+        description={t('bots.cloud.forceDescription', { name, ...state.homeText(state.forceHome?.name) })}
+        confirmText={t('bots.cloud.forceAction')}
+        confirmVariant="destructive"
+        cancelText={t('bots.cloud.forceLater')}
+        content={checkingNote(true)}
+        loading={state.busy}
+        onConfirm={() => {
+          const home = state.forceHome;
+          if (home) void state.run({ force: true, forceHomeDeviceId: home.id });
+        }}
+      />
+      <ConfirmDialog
+        open={state.missingProfileOpen}
+        onOpenChange={(open) => {
+          if (!open && !state.inFlight.current) {
+            state.missingProfileForceHome.current = null;
+            state.setMissingProfileOpen(false);
+          }
+        }}
+        title={t('bots.cloud.missingProfileTitle', { name })}
+        description={t('bots.cloud.missingProfileDescription', { name })}
+        confirmText={t('bots.cloud.missingProfileConfirm')}
+        cancelText={t('bots.cancel')}
+        content={checkingNote(!!state.missingProfileForceHome.current)}
+        loading={state.busy}
+        onConfirm={() => {
+          const forcedHome = state.missingProfileForceHome.current;
+          void state.run({ allowMissingProfile: true, ...(forcedHome ? { force: true, forceHomeDeviceId: forcedHome } : {}) });
+        }}
+      />
+    </>
   );
 }

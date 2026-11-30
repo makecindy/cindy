@@ -9,26 +9,54 @@ const h = vi.hoisted(() => ({
   toast: vi.fn(),
   ensureLoaded: vi.fn(async (): Promise<Array<{ id: string; status: string }>> => []),
   profiles: [] as Array<{ id: string; status: string }>,
-  devices: [{ deviceId: 'tablet', name: 'Tablet', isSelf: false }],
+  devices: [{ deviceId: 'tablet', name: 'Tablet', online: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }] as Array<{
+    deviceId: string; name: string; online?: boolean; remoteControlEnabled?: boolean; controlEnabled?: boolean; isSelf: boolean;
+  }>,
+  deviceListAuthoritative: true,
+  params: { deviceId: 'laptop', botId: 'mia', sessionId: undefined as string | undefined },
+  remoteBots: [] as Array<{ id: string; deviceId: string; deviceName: string; name: string; avatar: string; avatarColor: string; sessionId: string | null; online: boolean; connectionKnown?: boolean }>,
 }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => h.owner,
   isDataOwnerGenerationCurrent: (owner: unknown) => owner === h.owner,
   isDataOwnerPushCurrent: () => true,
 }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => h.navigate }));
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => h.navigate,
+  useParams: () => h.params,
+  useLocation: () => ({ search: '', state: null }),
+  Navigate: () => null,
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, opts?: Record<string, unknown>) => opts ? `${key}:${JSON.stringify(opts)}` : key }),
 }));
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div> }));
+vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({ CCAgentSessionView: () => <div>remote-conversation</div> }));
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  remoteProjectsStore: {
+    pinSessionOrigin: vi.fn(),
+    getSessionDeviceId: () => undefined,
+    mergeDeviceSessions: vi.fn(),
+    getDeviceSessions: () => [],
+    captureSessionRead: () => Object.assign(() => true, { mergeActivity: <T,>(detail: T) => detail }),
+  },
+}));
+vi.mock('../useBotPluginFocusedSession', () => ({ useBotPluginFocusedSession: () => undefined }));
+vi.mock('../useRemoteBots', () => ({ markRemoteBotRead: vi.fn(), retryRemoteBotRoster: vi.fn(), useRemoteBots: () => h.remoteBots }));
 vi.mock('../BotSessionContentHeader', () => ({ BotSessionContentHeaderRegistration: () => null }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span /> }));
 vi.mock('../BotGroupMessageAttachments', () => ({
   BotGroupMessageAttachments: ({ attachments }: { attachments: Array<{ name: string; state?: string; url?: string | null }> }) =>
     <ul>{attachments.map((file) => <li key={file.name}>{`${file.name}:${file.state ?? file.url}`}</li>)}</ul>,
 }));
-vi.mock('../botStore', () => ({ ensureBotProfilesLoaded: h.ensureLoaded, useBotProfiles: () => h.profiles }));
-vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => h.devices }));
+vi.mock('../botStore', () => ({ ensureBotProfilesLoaded: h.ensureLoaded, useBotProfiles: () => h.profiles, useBotProfilesLoadState: () => 'ready' }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  retryDeviceLinkDeviceList: vi.fn(),
+  useDeviceLinkDeviceList: () => h.devices,
+  useDeviceLinkDeviceListRequestState: () => ({ status: 'ready', error: null }),
+  useDeviceLinkDeviceListAuthoritative: () => h.deviceListAuthoritative,
+}));
+vi.mock('@/features/device-link/deviceLinkFirstConnection', () => ({ useDeviceLinkFirstConnectionPending: () => false }));
 vi.mock('@/lib/toast', () => ({ toast: { info: h.toast, error: h.toast } }));
 
 import { CLOUD_ATTACHMENT_LOADS, CloudCompanionOfflineView } from '../CloudCompanionOfflineView';
@@ -63,6 +91,10 @@ beforeEach(() => {
   h.navigate.mockReset();
   h.toast.mockReset();
   h.ensureLoaded.mockReset().mockResolvedValue([{ id: 'local-orphan', status: 'active' }]);
+  h.devices = [{ deviceId: 'tablet', name: 'Tablet', online: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }];
+  h.deviceListAuthoritative = true;
+  h.params = { deviceId: 'laptop', botId: 'mia', sessionId: undefined };
+  h.remoteBots = [];
   Object.defineProperty(window, 'electronAPI', { configurable: true, writable: true, value: { maker } });
 });
 afterEach(() => { cleanup(); });
@@ -230,6 +262,10 @@ describe('CloudCompanionOfflineView', () => {
   // stays visible, a corrected source returns to the local companion.
   it('shows the permanent source rejection and retries without losing the cloud conversation', async () => {
     const failure = { field: 'identitySource' as const, maxLength: 12000 };
+    const localCloud = snapshot('desk');
+    localCloud.actors[0]!.profileFailure = failure;
+    resetCompanionCloudStoreForTests(localCloud);
+    maker.getCompanionCloudState.mockResolvedValue(localCloud);
     maker.getCompanionTranscript.mockResolvedValue({ messages: [{ id: 'kept', seq: '1', role: 'user', text: 'Keep this conversation', createdAt: 1 }] });
     maker.takeOverCompanion.mockResolvedValueOnce({ ok: false, code: 'FAILED', profileFailure: failure }).mockResolvedValueOnce({ ok: true });
     render(<CloudCompanionOfflineView botId="mia" deviceId="desk" name="Mia" deviceName="Desk" profileFailure={failure} />);
@@ -247,7 +283,11 @@ describe('CloudCompanionOfflineView', () => {
     { id: 'm1', seq: '1', role: 'user', text: 'hello', createdAt: 1 },
     { id: 'm2', seq: '2', role: 'assistant', text: 'hi there', createdAt: 2 },
   ] };
-  const renderView = () => render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+  const renderView = () => {
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    return render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+  };
 
   it('shows the banner and the read-only cloud conversation, oldest first', async () => {
     maker.getCompanionTranscript.mockResolvedValue(page);
@@ -306,22 +346,27 @@ describe('CloudCompanionOfflineView', () => {
     expect([...document.querySelectorAll('article')].map((node) => node.textContent)).toEqual(['earlier', 'hello', 'hi there']);
   });
 
-  it('continues on this computer and opens the local companion', async () => {
+  it('continues on this computer via switchCompanionHome and opens the local companion', async () => {
     maker.getCompanionTranscript.mockResolvedValue(page);
     let finish!: (value: unknown) => void;
-    maker.takeOverCompanion.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    maker.switchCompanionHome.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    h.ensureLoaded.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(snapshot('desk'));
+      return [{ id: 'mia', status: 'active' }];
+    });
     renderView();
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
-    await waitFor(() => expect(screen.getByText('bots.cloud.takingOver:{"name":"Mia"}')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('bots.cloud.checkingHome:{"device":"Laptop"}')).toBeTruthy());
     await act(async () => { finish({ ok: true }); });
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
-    expect(maker.takeOverCompanion).toHaveBeenCalledWith('mia');
+    expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', 'desk', undefined);
+    expect(maker.takeOverCompanion).not.toHaveBeenCalled();
     expect(h.ensureLoaded).toHaveBeenCalledWith(true);
   });
 
   it('follows the companion when another computer already continued', async () => {
     maker.getCompanionTranscript.mockResolvedValue(page);
-    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'tablet' });
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'tablet' });
     renderView();
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/remote/tablet/mia'));
@@ -332,7 +377,7 @@ describe('CloudCompanionOfflineView', () => {
     resetCompanionCloudStoreForTests(snapshot('laptop'));
     maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
     maker.getCompanionTranscript.mockResolvedValue(page);
-    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId: 'desk' });
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId: 'desk' });
     render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop"
       profileFailure={recovering ? { field: 'identitySource', maxLength: 12000 } : undefined} />);
     fireEvent.click(screen.getByText(recovering ? 'bots.retry' : 'bots.cloud.continueHere'));
@@ -346,7 +391,7 @@ describe('CloudCompanionOfflineView', () => {
     resetCompanionCloudStoreForTests(snapshot('laptop'));
     maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
     maker.getCompanionTranscript.mockResolvedValue(page);
-    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId });
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId });
     renderView();
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     await screen.findByText('bots.cloud.localCindyConflict:{"name":"Mia"}');
@@ -362,10 +407,10 @@ describe('CloudCompanionOfflineView', () => {
     resetCompanionCloudStoreForTests(cloud);
     maker.getCompanionCloudState.mockResolvedValue(cloud);
     maker.getCompanionTranscript.mockResolvedValue(page);
-    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId: 'desk' });
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId: 'desk' });
     let finish!: (rows: Array<{ id: string; status: string }>) => void;
     h.ensureLoaded.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    renderView();
+    render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     await screen.findByText('bots.cloud.localCindyConflict:{"name":"Mia"}');
     if (boundary === 'already demoted') {
@@ -384,10 +429,10 @@ describe('CloudCompanionOfflineView', () => {
     resetCompanionCloudStoreForTests(snapshot('laptop'));
     maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
     maker.getCompanionTranscript.mockResolvedValue(page);
-    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId: 'desk' });
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId: 'desk' });
     let finish!: (rows: Array<{ id: string; status: string }>) => void;
     h.ensureLoaded.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const view = renderView();
+    const view = render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     fireEvent.click(await screen.findByRole('button', { name: 'bots.cloud.localCindyConflictAction' }));
     if (boundary === 'unmount') view.unmount();
@@ -398,7 +443,11 @@ describe('CloudCompanionOfflineView', () => {
 
   it('explains a failed take-over inline and lets the user try again', async () => {
     maker.getCompanionTranscript.mockResolvedValue(page);
-    maker.takeOverCompanion.mockResolvedValueOnce({ ok: false, code: 'OFFLINE' }).mockResolvedValueOnce({ ok: true });
+    maker.switchCompanionHome.mockResolvedValueOnce({ ok: false, code: 'OFFLINE' }).mockResolvedValueOnce({ ok: true });
+    h.ensureLoaded.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(snapshot('desk'));
+      return [{ id: 'mia', status: 'active' }];
+    });
     renderView();
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     await waitFor(() => expect(screen.getByText('bots.cloud.takeOverOffline:{"name":"Mia"}')).toBeTruthy());
@@ -764,27 +813,69 @@ describe('CompanionShadowBanner', () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     resetCompanionCloudStoreForTests(snapshot('laptop'));
     maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
-    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId: 'desk' });
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'local-orphan', conflictingDeviceId: 'desk' });
     render(<CompanionShadowBanner botId="mia" name="Mia" />);
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     expect(await screen.findByText('bots.cloud.localCindyConflict:{"name":"Mia"}')).toBeTruthy();
+    expect(maker.takeOverCompanion).not.toHaveBeenCalled();
     expect(h.navigate).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('button', { name: 'bots.cloud.localCindyConflictAction' }));
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/local-orphan?settings=1'));
   });
 
-  it('opens the companion on its main computer or takes it over here', async () => {
+  it('opens the companion on its main computer or switches it here via switchCompanionHome', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     resetCompanionCloudStoreForTests(snapshot('laptop'));
     maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
-    maker.takeOverCompanion.mockResolvedValue({ ok: true });
+    maker.switchCompanionHome.mockResolvedValue({ ok: true });
+    h.ensureLoaded.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(snapshot('desk'));
+      return [{ id: 'mia', status: 'active' }];
+    });
     render(<CompanionShadowBanner botId="mia" name="Mia" />);
     expect(screen.getByText('bots.cloud.shadowTitle:{"device":"Laptop"}')).toBeTruthy();
     fireEvent.click(screen.getByText('bots.cloud.openOnHome:{"device":"Laptop"}'));
     expect(h.navigate).toHaveBeenCalledWith('/bots/remote/laptop/mia');
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
-    await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenCalledWith('mia'));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', 'desk', undefined));
+    expect(maker.takeOverCompanion).not.toHaveBeenCalled();
     await waitFor(() => expect(h.ensureLoaded).toHaveBeenCalledWith(true));
+  });
+
+  // #11999 review (zqchris, P1): shadowed copy whose home is another computer reuses switchHome's
+  // bound force confirmation and keeps forceHomeDeviceId through missing-profile confirmation.
+  it('requires bound force confirmation on CompanionShadowBanner when another home is unresponsive', async () => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.switchCompanionHome
+      .mockResolvedValueOnce({ ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: 'carbon', homeName: 'Carbon' })
+      .mockResolvedValueOnce({ ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: 'carbon', homeName: 'Carbon' })
+      .mockResolvedValueOnce({ ok: false, code: 'PROFILE_SNAPSHOT_MISSING' })
+      .mockResolvedValueOnce({ ok: true });
+    h.ensureLoaded.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(snapshot('desk'));
+      return [{ id: 'mia', status: 'active' }];
+    });
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.forceTitle:{"device":"Carbon"}')).toBeTruthy();
+    expect(maker.takeOverCompanion).not.toHaveBeenCalled();
+    // Cancelling writes nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.forceLater' }));
+    await waitFor(() => expect(screen.queryByText('bots.cloud.forceTitle:{"device":"Carbon"}')).toBeNull());
+    expect(maker.switchCompanionHome).toHaveBeenCalledTimes(1);
+    // Confirming force binds forceHomeDeviceId and keeps it through missing-profile confirmation.
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.forceTitle:{"device":"Carbon"}')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.forceAction' }));
+    expect(await screen.findByText('bots.cloud.missingProfileTitle:{"name":"Mia"}')).toBeTruthy();
+    expect(maker.switchCompanionHome).toHaveBeenNthCalledWith(3, 'mia', 'desk', { force: true, forceHomeDeviceId: 'carbon' });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.missingProfileConfirm' }));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenLastCalledWith('mia', 'desk', {
+      allowMissingProfile: true, force: true, forceHomeDeviceId: 'carbon',
+    }));
+    expect(maker.takeOverCompanion).not.toHaveBeenCalled();
   });
 
   // 2026-11-25 missing profile snapshot confirmation: another computer asks once before continuing with default profile.
@@ -792,28 +883,143 @@ describe('CompanionShadowBanner', () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     resetCompanionCloudStoreForTests(snapshot('laptop'));
     maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
-    maker.takeOverCompanion
+    maker.switchCompanionHome
       .mockResolvedValueOnce({ ok: false, code: 'PROFILE_SNAPSHOT_MISSING' })
       .mockResolvedValueOnce({ ok: true });
+    h.ensureLoaded.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(snapshot('desk'));
+      return [{ id: 'mia', status: 'active' }];
+    });
     render(<CompanionShadowBanner botId="mia" name="Mia" />);
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     expect(await screen.findByText('bots.cloud.missingProfileTitle:{"name":"Mia"}')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.missingProfileConfirm' }));
-    await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia', { allowMissingProfile: true }));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenLastCalledWith('mia', 'desk', { allowMissingProfile: true }));
+    expect(maker.takeOverCompanion).not.toHaveBeenCalled();
     await waitFor(() => expect(h.ensureLoaded).toHaveBeenCalledWith(true));
   });
 
   it('asks for confirmation on PROFILE_SNAPSHOT_MISSING in CloudCompanionOfflineView and continues with allowMissingProfile', async () => {
     resetCompanionCloudStoreForTests(snapshot('laptop'));
     maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
-    maker.takeOverCompanion
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [] });
+    maker.switchCompanionHome
       .mockResolvedValueOnce({ ok: false, code: 'PROFILE_SNAPSHOT_MISSING' })
       .mockResolvedValueOnce({ ok: true });
+    h.ensureLoaded.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(snapshot('desk'));
+      return [{ id: 'mia', status: 'active' }];
+    });
     render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     expect(await screen.findByText('bots.cloud.missingProfileTitle:{"name":"Mia"}')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.missingProfileConfirm' }));
-    await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia', { allowMissingProfile: true }));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenLastCalledWith('mia', 'desk', { allowMissingProfile: true }));
+    expect(maker.takeOverCompanion).not.toHaveBeenCalled();
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
+  });
+
+  // #11999 review (zqchris, P1), integration tier: entering remote chat from a retained stale
+  // offline device row must not bypass switchHome or force confirmation; ordinary click and
+  // cancel write no ownership PATCH, and once home A answers again A syncs and hands over.
+  it('never silently takes over from retained offline remote chat; cancels cleanly and lets home A hand over once reachable', async () => {
+    const { RemoteBotSessionView } = await import('../RemoteBotSessionView');
+    const { startCompanionCloud } = await import('../../../../main/companion-cloud/runtime');
+    const { createCompanionHomeRegistry } = await import('../../../../main/companion-cloud/homes');
+    const { fakeApi, fakeLocal, memoryState } = await import('../../../../main/companion-cloud/__tests__/fakes');
+    const actor = { id: 'a-mia', kind: 'bot', externalId: 'mia', name: 'Mia', avatar: null, homeDeviceId: 'laptop' as string | null };
+    const { api, calls } = fakeApi((path, method, body) => {
+      if (method === 'PATCH') {
+        const next = (body as { homeDeviceId?: string | null })?.homeDeviceId;
+        if (next !== undefined) actor.homeDeviceId = next;
+        return { actor };
+      }
+      if (path.includes('/preferences')) {
+        return [{ key: 'companion.profile.v1', value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' }, revision: 1 }];
+      }
+      if (path === '/conversations') return { id: '10000000-0000-4000-8000-000000000001' };
+      return [];
+    });
+    const patches = () => calls.filter((call) => call.method === 'PATCH');
+    let homeReachable = false;
+    const handOverCalls: Array<{ home: string; botId: string; target: string }> = [];
+    const { state } = memoryState();
+    const local = fakeLocal();
+    const runtime = startCompanionCloud({
+      api,
+      endpoint: 'https://chat.example',
+      humanActorId: 'human',
+      selfDeviceId: 'desk',
+      current: () => true,
+      bots: () => [],
+      actors: () => [actor],
+      host: {
+        homes: createCompanionHomeRegistry(),
+        openState: () => state,
+        rowsAfter: async () => [],
+        latestRows: async () => [],
+        readValues: async () => [],
+        canonicalSession: async () => null,
+        deliverToCanonical: async () => ({ ok: true as const }),
+        readDeviceDirectory: async () => ({
+          stale: true,
+          devices: [
+            { deviceId: 'laptop', name: 'Laptop', online: false, busy: false, appVersion: '1', lastSeenAt: null, remoteControlEnabled: true, controlEnabled: true, isSelf: false, platform: 'darwin' },
+            { deviceId: 'desk', name: 'Desk', online: true, busy: false, appVersion: '1', lastSeenAt: null, remoteControlEnabled: true, controlEnabled: true, isSelf: true, platform: 'darwin' },
+          ],
+        }),
+        homeLink: {
+          version: async () => (homeReachable ? 2 : 0),
+          homeStatus: async () => (homeReachable ? { kind: 'answered', version: 2 } : { kind: 'unconfirmed' }),
+          targets: async () => (homeReachable ? [{ deviceId: 'desk', name: 'Desk', online: true }] : []),
+          handOver: async (home, botId, target) => {
+            handOverCalls.push({ home, botId, target });
+            actor.homeDeviceId = target;
+            resetCompanionCloudStoreForTests(snapshot('desk'));
+            h.ensureLoaded.mockResolvedValue([{ id: 'mia', status: 'active' }]);
+            return { ok: true };
+          },
+        },
+        materializer: local.host,
+      },
+      initialKick: false,
+    });
+    try {
+      const initialCloud = snapshot('laptop');
+      resetCompanionCloudStoreForTests(initialCloud);
+      maker.getCompanionCloudState.mockImplementation(async () => (actor.homeDeviceId === 'desk' ? snapshot('desk') : initialCloud));
+      maker.getCompanionTranscript.mockResolvedValue({ messages: [{ id: 'm1', seq: '1', role: 'user', text: 'From Laptop', createdAt: 1 }] });
+      maker.takeOverCompanion.mockImplementation((botId: string, opts?: unknown) => runtime.recoverHere(botId, opts as never));
+      maker.switchCompanionHome.mockImplementation((botId: string, target: string, opts?: unknown) => runtime.switchHome(botId, target, opts as never));
+      h.devices = [{ deviceId: 'laptop', name: 'Laptop', online: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }];
+      h.deviceListAuthoritative = false;
+      h.remoteBots = [{ id: 'mia', deviceId: 'laptop', deviceName: 'Laptop', name: 'Mia', avatar: '', avatarColor: '', sessionId: 'sess-a', online: false, connectionKnown: true }];
+
+      render(<RemoteBotSessionView />);
+      expect(await screen.findByTestId('cloud-companion-offline')).toBeTruthy();
+
+      // Ordinary click while directory is stale and Laptop does not answer: no ownership write, opens bound force dialog.
+      fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+      expect(await screen.findByText('bots.cloud.forceTitle:{"device":"Laptop"}')).toBeTruthy();
+      expect(maker.takeOverCompanion).not.toHaveBeenCalled();
+      expect(patches()).toEqual([]);
+      expect(actor.homeDeviceId).toBe('laptop');
+
+      // Cancelling the force dialog leaves ownership unchanged and writes nothing.
+      fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.forceLater' }));
+      await waitFor(() => expect(screen.queryByText('bots.cloud.forceTitle:{"device":"Laptop"}')).toBeNull());
+      expect(patches()).toEqual([]);
+      expect(actor.homeDeviceId).toBe('laptop');
+
+      // Once Laptop answers again, clicking Continue Here asks Laptop to sync and hand over (no direct takeOver PATCH).
+      homeReachable = true;
+      fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+      await waitFor(() => expect(handOverCalls).toEqual([{ home: 'laptop', botId: 'mia', target: 'desk' }]));
+      await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
+      expect(maker.takeOverCompanion).not.toHaveBeenCalled();
+      expect(patches()).toEqual([]);
+    } finally {
+      runtime.dispose();
+    }
   });
 });

@@ -138,6 +138,12 @@ export interface CompanionCloudRuntime {
     botId: string,
     options?: CompanionTakeOverInternalOptions | (ProfileCorrection & { actorId: string; home: string | null }),
   ) => Promise<CompanionCloudActionResult>;
+  /**
+   * Renderer IPC entry for 「在这台电脑继续」: recovers directly when this computer is already the home
+   * (same-device install shadow or rejected local restore), and otherwise delegates to `switchHome` so no
+   * caller can bypass the three-state home check or the owner's bound force confirmation.
+   */
+  recoverHere: (botId: string, options?: CompanionTakeOverOptions) => Promise<CompanionCloudActionResult>;
   repairProfile: (botId: string, request: CompanionProfileRepairRequest) => Promise<CompanionProfileRepairResult>;
   transfer: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
   transferTargets: () => Promise<CompanionTransferTarget[]>;
@@ -1491,6 +1497,25 @@ export function startCompanionCloud(input: {
 
     async homeChoices(botId) {
       return (await decideHome(botId)).choices;
+    },
+
+    async recoverHere(botId, options) {
+      const self = input.selfDeviceId;
+      if (!self || !live()) return { ok: false, code: 'NOT_ENABLED' };
+      let actor = actorOf(botId);
+      if (!actor) {
+        try { await refreshForeground?.(); } catch (error) {
+          return homeActionFailure('takeOver', botId, error, { stage: 'actor-lookup' });
+        }
+        actor = actorOf(botId);
+      }
+      if (!actor) return homeActionFailure('takeOver', botId, new Error('COMPANION_NOT_FOUND'), { stage: 'actor-lookup' });
+      // Same-device recovery (install shadow or rejected local restore) runs directly, bound to this device.
+      // Any other home goes through switchHome so no entry can bypass the three-state check or force gate.
+      if (actor.homeDeviceId === self) {
+        return runtime.takeOver(botId, { ...(options?.allowMissingProfile ? { allowMissingProfile: true } : {}), expectedHomeDeviceId: self });
+      }
+      return runtime.switchHome(botId, self, options);
     },
 
     async switchHome(botId, targetDeviceId, options) {

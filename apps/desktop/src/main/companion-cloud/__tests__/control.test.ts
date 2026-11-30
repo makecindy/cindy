@@ -2286,3 +2286,42 @@ it('lists a single remaining Cindy by profile identity, without running a merge'
   expect(await t.runtime.cindyCopies()).toEqual([{ botId: 'bot_mia', name: 'Mia', homeDeviceId: 'laptop' }]);
   expect(t.calls.every(call => call.method === 'GET')).toBe(true);
 });
+
+// #11999 review (zqchris, P1), unit tier: COMPANION_CLOUD_TAKE_OVER IPC calls recoverHere, which
+// must route remote homes through switchHome (never bypassing the three-state check or force gate)
+// while preserving direct same-device recovery bound to self.
+describe('recoverHere', () => {
+  it('routes a remote home through switchHome so a stale directory cannot silently take over, and hands over once reachable', async () => {
+    let reachable = false;
+    const handOver = vi.fn(async (): Promise<CompanionCloudActionResult> => ({ ok: true }));
+    const t = setup({
+      home: 'laptop',
+      directory: async () => ({
+        stale: true,
+        devices: [device('laptop', { online: false }), device('desk', { isSelf: true })],
+      }),
+      homeLink: {
+        version: async () => (reachable ? 2 : 0),
+        homeStatus: async () => (reachable ? { kind: 'answered', version: 2 } : { kind: 'unconfirmed' }),
+        targets: async () => (reachable ? [{ deviceId: 'desk', name: 'Desk', online: true }] : []),
+        handOver,
+      },
+    });
+    expect(await t.runtime.recoverHere('bot_mia')).toEqual({ ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: 'laptop', homeName: 'laptop' });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([]);
+    expect(handOver).not.toHaveBeenCalled();
+
+    reachable = true;
+    expect(await t.runtime.recoverHere('bot_mia')).toEqual({ ok: true });
+    expect(handOver).toHaveBeenCalledWith('laptop', 'bot_mia', 'desk', undefined);
+    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([]);
+  });
+
+  it('preserves direct recovery bound to self when this computer is already the home', async () => {
+    const t = setup({ home: 'desk', devices: [device('desk', { isSelf: true })] });
+    expect(await t.runtime.recoverHere('bot_mia')).toEqual({ ok: true });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([
+      { route: '/actors/actor-1', method: 'PATCH', data: { homeDeviceId: 'desk', expectedHomeDeviceId: 'desk' } },
+    ]);
+  });
+});
