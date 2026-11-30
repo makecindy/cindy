@@ -1,4 +1,4 @@
-import type { createPendingRemoteModelChoiceStore } from './pendingRemoteModelChoice.js';
+import type { createPendingModelChoicePersistence } from '../model-groups/sessionBindings.js';
 /**
  * session-agent-switch:同一会话的引擎／模型选择与发送时应用。
  *
@@ -338,6 +338,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     agent: 'claude-code' | 'codex' | 'pi',
     model: string,
     providerId: string | null,
+    options?: { live: true },
   ): Promise<number | null | void>;
   /** 分隔条展示用的电脑名(null = 任务所在电脑)。缺省 = 不记名称。 */
   describeAgentDevice?(deviceId: string | null): string | null;
@@ -653,10 +654,10 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
 }
 
 export function createPendingAgentSwitchRegistry(
-  persistence?: ReturnType<typeof createPendingRemoteModelChoiceStore>,
-  onChoiceChanged?: (sessionId: string, intent: PendingAgentSwitchIntent | undefined) => void,
+  persistence?: ReturnType<typeof createPendingModelChoicePersistence>,
 ): PendingAgentSwitchRegistry & {
   markModelGroupPick(sessionId: string, pickedKey: string): void;
+  forget(sessionId: string): void;
 } {
   function state(scope: string | null) {
     return {
@@ -706,13 +707,12 @@ export function createPendingAgentSwitchRegistry(
       await restore();
       assertCurrent();
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
-      if (intent?.rememberRemoteSelection || snapshot.pending.get(sessionId)?.rememberRemoteSelection) {
-        await persistence.write(sessionId, intent?.rememberRemoteSelection ? intent : undefined, assertCurrent);
-        assertCurrent();
+      const replaceRoute = isUserPendingAgentSwitchIntent(intent) && !intent.resumeFallbackRecovery &&
+        !intent.preserveModelGroupBinding && !intent.modelGroupPickedKey;
+      if (replaceRoute || intent?.rememberRemoteSelection || snapshot.pending.get(sessionId)?.rememberRemoteSelection) {
+        persistence.write(sessionId, intent?.rememberRemoteSelection ? intent : undefined, assertCurrent, replaceRoute);
       }
-      const revision = apply();
-      onChoiceChanged?.(sessionId, intent);
-      return revision;
+      return apply();
     });
     const settled = write.then(() => {}, () => {});
     snapshot.writes.set(sessionId, settled);
@@ -726,6 +726,11 @@ export function createPendingAgentSwitchRegistry(
     canRememberRemoteSelection: persistence ? () => !!current().scope : undefined,
     set: (sessionId, intent) => { const result = change(sessionId, intent); if (result instanceof Promise) return result.then(() => undefined); },
     get: (sessionId) => current().pending.get(sessionId),
+    forget: (sessionId) => {
+      const snapshot = current();
+      snapshot.pending.delete(sessionId);
+      snapshot.revisions.set(sessionId, (snapshot.revisions.get(sessionId) ?? 0) + 1);
+    },
     markModelGroupPick: (sessionId, pickedKey) => {
       const intent = current().pending.get(sessionId);
       if (intent) intent.modelGroupPickedKey = pickedKey;
@@ -1047,6 +1052,7 @@ export async function performSessionAgentSwitch(
     /** Recheck caller CAS after asynchronous validation, before staging any intent. */
     assertSelectionCurrent?: () => void;
     localWindowRequest?: boolean;
+    requireLiveRemoteAdmission?: true;
     beforeMutation?: () => Promise<void>;
     /** Internal forced group relocation: admit before an actual close or route commit, never during preparation. */
     onRelocationMutationStart?: () => void;
@@ -1286,6 +1292,7 @@ export async function performSessionAgentSwitch(
       builtinTarget,
       model,
       typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
+      ...(params.requireLiveRemoteAdmission ? [{ live: true as const }] as const : []),
     ), signal);
     if (params.beforeMutation) await params.beforeMutation();
     throwIfAgentSwitchAborted(signal);
@@ -2134,7 +2141,7 @@ export function applyPendingAgentSwitchIfIdle(
           }
           if (row.agentDeviceId && intent.targetAgentKind !== 'acp') {
             await readBeforeAgentSwitch(deps.assertAgentDeviceRouteUsable?.(
-              row.agentDeviceId, intent.targetAgentKind, intent.model, intent.providerId ?? null,
+              row.agentDeviceId, intent.targetAgentKind, intent.model, intent.providerId ?? null, { live: true },
             ), signal);
           }
           assertSelectionCurrent();
@@ -2205,6 +2212,7 @@ export function applyPendingAgentSwitchIfIdle(
         // PR #5155)。
         configStaged: intent.configStaged,
         localWindowRequest: intent.localAutomationSwitch,
+        ...(intent.rememberRemoteSelection ? { requireLiveRemoteAdmission: true as const } : {}),
         model: intent.model,
         providerId: intent.providerId,
         effort: intent.effort,

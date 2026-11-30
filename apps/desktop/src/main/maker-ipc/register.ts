@@ -1,4 +1,3 @@
-import { createPendingRemoteModelChoiceStore } from './pendingRemoteModelChoice.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import { assertSessionTreeOwner, navigateAndRehydrateSessionTree } from './sessionTreeNavigation.js';
@@ -1546,7 +1545,6 @@ import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute
 import {
   evaluateDesktopModelGroupBeforeSend,
   desktopModelGroupRuntime,
-  isDesktopRemoteModelSourceAllowed,
   pickModelGroupRoute,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
@@ -1557,11 +1555,11 @@ import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
 import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
   bindModelGroupSession,
+  createPendingModelChoicePersistence,
   isModelGroupSessionDetachedForDispatch,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
-  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
@@ -7257,6 +7255,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setSessionActivityProvisioningLookup((sessionId) => handoffProvisioningHolder?.getSnapshot(sessionId) ?? null);
   setSessionRuntimeCleanup(createSessionRuntimeCleanup({
+    forgetPendingModelSelection: (sessionId) => agentSwitchPending.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchHolder?.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart,
     cancelWorktreeProvisioning: (sessionId) => handoffProvisioningHolder?.cancelProvisioning(sessionId),
@@ -9168,8 +9167,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agent: AgentKind,
     model: string,
     providerId: string | null,
+    options?: { live: true },
   ): Promise<number | null> {
-    const catalog = await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId);
+    const catalog = await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId, undefined, options);
     return resolveDeviceHandoffWindow(catalog, deviceId, agent, model, providerId);
   }
 
@@ -9210,11 +9210,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     model: string,
     providerId: string | null,
     unavailableCode?: 'MODEL_SELECTION_UNAVAILABLE',
+    options?: { live: true },
   ): Promise<DeviceProviderCatalogRead> {
     let catalog: DeviceProviderCatalogRead = { views: [], stale: true };
     const checked = await checkDeviceRoute(
       async () => {
-        catalog = await readDeviceProviderCatalog(remoteBackgroundInvoke, deviceId);
+        catalog = await readDeviceProviderCatalog(remoteBackgroundInvoke, deviceId, options);
+        if (options?.live && catalog.stale) throw new Error('Live model permissions are unavailable');
         return catalog.views;
       },
       agent,
@@ -12025,19 +12027,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   // turn 运行中登记的切换意图(下一条消息发送时刻由 send 事务 apply)。
-  const agentSwitchPending = createPendingAgentSwitchRegistry(
-    createPendingRemoteModelChoiceStore({
-      filePath: () => ownerScopedUserDataPath('pending-remote-model-choices.json'),
-      scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
-    }),
-    (sessionId, intent) => {
-      if (isUserPendingAgentSwitchIntent(intent) && !intent.resumeFallbackRecovery &&
-          !intent.preserveModelGroupBinding && !intent.modelGroupPickedKey &&
-          peekModelGroupSessionBinding(sessionId)?.pendingSelection) {
-        unbindModelGroupSession(sessionId);
-      }
-    },
-  );
+  const agentSwitchPending = createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
+    legacyPath: () => ownerScopedUserDataPath('pending-remote-model-choices.json'),
+    canImport: async (sessionId) => (await getSessionRowSnapshotStrict(sessionId))?.status === 'active',
+    scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
+  }));
   readPendingModelGroupTarget = (sessionId) => peekModelGroupSessionBinding(sessionId)?.pendingSelection
     ? null : projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
   registerModelGroupPendingSelection({
@@ -20099,23 +20093,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       enqueueDurableWrite(`pi-entry-link:${sessionId}:${clientId}`, () =>
         patchMessageAgentMeta(sessionId, clientId, { piEntryId }),
       ),
-    prepareRemoteDispatchGuard: async (session) => {
-      // Do not infer authorization from a route's selected key, the old native
-      // thread, or the original preview. Check the source that will run now.
-      if (!await readModelGroupBindingForDispatch(session.id)) return undefined;
-      return () => {
-        if (maker.getSession(session.id) !== session) {
-          throwIpcError('PRECONDITION_FAILED', 'The task route changed before dispatch');
-        }
-        // Another execution device checks its live grant in the remote agent
-        // service. SSH providers use their own catalog, not this computer's.
-        if (session.agentDeviceId || session.remoteHostId) return;
-        const providerId = getSessionProvider(session.id);
-        if (!providerId || !session.model || !isDesktopRemoteModelSourceAllowed(providerId, session.model)) {
-          throwIpcError('PERMISSION_DENIED', 'The model source is not available for remote use');
-        }
-      };
-    },
     beforeDispatchDirectUserTurn: async (sessionId, signal) => {
       await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
@@ -20269,7 +20246,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await runDesktopModelGroupBeforeSend(sessionId, {
           hasImages: options?.hasImages === true,
           autoResume: options?.autoResume === true,
-          ownerRemoteInput: options?.ownerRemoteInput,
           bootstrapAfterSwitch: false,
           signal: options?.signal,
         });

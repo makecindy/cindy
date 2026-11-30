@@ -159,12 +159,13 @@ export async function resolveModelGroup(
   context?: ModelGroupResolveRequest['context'],
   /** 显式指定位置过滤；省略则按路由自身候选(含跨位置)。 */
   location?: ModelGroupResolveRequest['location'],
-  options?: { sshHostId?: string },
+  options?: { sshHostId?: string; existingSession?: true },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     return await window.electronAPI.modelGroups.resolve({
       selection,
       ...(context ? { context } : {}),
+      ...(options?.existingSession ? { existingSession: true as const } : {}),
       ...(location ? { location } : {}),
       ...(options?.sshHostId ? { sshHostId: options.sshHostId } : {}),
     });
@@ -215,6 +216,21 @@ export async function bindModelGroupSession(
     },
   }).catch((err: unknown) => log.warn('model group session binding failed', err));
   if (!binding?.deferred && result && 'outcome' in result) commitModelGroupDecision(result);
+}
+
+export async function stageSessionModelGroup(
+  sessionId: string,
+  selection: ModelGroupSelection,
+  deferSelection: ModelGroupDeferredChoice,
+): Promise<boolean> {
+  try {
+    const response = await window.electronAPI.modelGroups.bindSession({
+      sessionId, selection, deferSelection,
+    });
+    return response?.deferred === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function unbindModelGroupSession(sessionId: string): Promise<boolean> {

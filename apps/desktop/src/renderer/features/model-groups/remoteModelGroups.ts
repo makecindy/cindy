@@ -320,12 +320,13 @@ export async function resolveDeviceModelGroup(
   selection: ModelGroupSelection,
   context?: ModelGroupResolveRequest['context'],
   location?: ModelGroupResolveRequest['location'],
-  options?: { remoteInvocableOnly?: boolean; sshHostId?: string },
+  options?: { remoteInvocableOnly?: boolean; sshHostId?: string; existingSession?: true },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     const request: ModelGroupResolveRequest = {
       selection: modelGroupSelectionForOwner(selection),
       ...(context ? { context } : {}),
+      ...(options?.existingSession ? { existingSession: true as const } : {}),
       ...(location ? { location } : {}),
       ...(options?.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}),
       ...(options?.sshHostId ? { sshHostId: options.sshHostId } : {}),
@@ -364,6 +365,19 @@ export async function bindDeviceModelGroupSession(
     },
   }]).catch((err: unknown) => log.warn('device model group binding failed', err));
   if (!binding?.deferred && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
+}
+
+export async function stageDeviceSessionModelGroup(
+  deviceId: string, sessionId: string,
+  selection: ModelGroupSelection,
+  deferSelection: ModelGroupDeferredChoice,
+): Promise<boolean> {
+  try {
+    const response = await invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{ sessionId, selection: modelGroupSelectionForOwner(selection), deferSelection }]);
+    return response?.deferred === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function unbindDeviceModelGroupSession(deviceId: string, sessionId: string): Promise<boolean> {

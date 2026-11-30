@@ -1,5 +1,4 @@
 import { createLogger } from '../logger.js';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import type { PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 
@@ -12,7 +11,7 @@ type Choices = { choices: Record<string, PendingAgentSwitchIntent> };
 
 // Persist the picker inputs only. Internal recovery, authorization and execution state
 // must go through the same live checks after restart as an ordinary pending switch.
-function choice(raw: unknown): PendingAgentSwitchIntent | undefined {
+export function sanitizePendingRemoteModelChoice(raw: unknown): PendingAgentSwitchIntent | undefined {
   if (!raw || typeof raw !== 'object') return;
   const value = raw as Record<string, unknown>;
   const { targetAgentKind, targetAgentDeviceId, model, providerId, effort, fastMode, thinking, confirmedContextWindow } = value;
@@ -36,21 +35,13 @@ function normalize(raw: unknown): Choices {
   const input = (raw as Partial<Choices> | null)?.choices;
   const choices: Choices['choices'] = Object.create(null);
   for (const [sessionId, value] of Object.entries(input ?? {})) {
-    const parsed = choice(value);
+    const parsed = sanitizePendingRemoteModelChoice(value);
     if (id(sessionId) && parsed) choices[sessionId] = parsed;
   }
   return { choices };
 }
 
-export function createPendingRemoteModelChoiceStore(options: {
-  scopeKey(): string | null;
-  filePath(): string;
-}) {
-  const file = createOverrideSettingsFile<Choices>({
-    filePath: options.filePath, scopeKey: () => options.scopeKey() ?? '',
-    defaults: { choices: {} }, normalize, log, label: 'pending remote model choice',
-    maxBytes, preserveUnreadableFile: true, logLoadedValue: false, logReadErrorDetails: false,
-  });
+export async function readLegacyPendingRemoteModelChoices(path: string): Promise<Choices['choices']> {
   const readIfPresent = async (path: string): Promise<Buffer | null> => {
     try {
       const bytes = await readBoundedFileNoFollow(path, maxBytes);
@@ -61,27 +52,11 @@ export function createPendingRemoteModelChoiceStore(options: {
       throw error;
     }
   };
-  return {
-    scopeKey: options.scopeKey,
-    async read(): Promise<Choices['choices']> {
-      const path = options.filePath();
-      try {
-        const bytes = await readIfPresent(path) ?? await readIfPresent(path + '.bak');
-        return normalize(bytes ? JSON.parse(bytes.toString('utf8')) : null).choices;
-      } catch (error) {
-        log.warn('pending remote model choices could not be read', { error: error instanceof Error ? error.name : 'unknown' });
-        return {};
-      }
-    },
-    async write(sessionId: string, intent: PendingAgentSwitchIntent | undefined, assertCurrent: () => void): Promise<void> {
-      const saved = choice(intent);
-      if (!id(sessionId) || (intent && !saved)) throw new Error('Invalid pending remote model choice');
-      await file.commitAtomic(({ value }) => {
-        const choices: Choices['choices'] = Object.assign(Object.create(null), value.choices);
-        if (saved) choices[sessionId] = saved;
-        else delete choices[sessionId];
-        return { set: { choices } };
-      }, { assertCurrent });
-    },
-  };
+  try {
+    const bytes = await readIfPresent(path) ?? await readIfPresent(path + '.bak');
+    return normalize(bytes ? JSON.parse(bytes.toString('utf8')) : null).choices;
+  } catch (error) {
+    log.warn('legacy remote model choices could not be read', { error: error instanceof Error ? error.name : 'unknown' });
+    return {};
+  }
 }

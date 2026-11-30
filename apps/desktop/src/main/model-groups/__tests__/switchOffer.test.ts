@@ -41,6 +41,7 @@ vi.mock('../../ownerContext.js', () => ({
 import {
   bindModelGroupSession,
   clearModelGroupSessionState,
+  createPendingModelChoicePersistence,
   isModelGroupSessionDetached,
   isModelGroupSessionDetachedForDispatch,
   MODEL_GROUP_SESSION_BINDINGS_MAX,
@@ -53,7 +54,7 @@ import {
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
-import { createPendingRemoteModelChoiceStore } from '../../maker-ipc/pendingRemoteModelChoice.js';
+import * as modelGroupStore from '../store.js';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
@@ -397,7 +398,7 @@ describe('model group session bindings', () => {
   // #13787, unit: the actual resolve handler for a remote new draft need not
   // receive a renderer flag. Preview and resolve preserve the selected alias
   // only while its exact remote model grant is open.
-  it('resolves the remote new draft with the live model grant, without a caller option', async () => {
+  it('applies the model grant when borrowing a source for work on another computer', async () => {
     const old = { agentKind: 'codex', providerId: 'old-b', model: 'gpt' } as const;
     const fallback = { ...old, providerId: 'a' };
     const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const, candidates: [old, fallback] }] });
@@ -413,10 +414,10 @@ describe('model group session bindings', () => {
       scope: () => 'owner', now: () => NOW,
     });
     const handlers = createModelGroupHandlers({
-      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner', restrictDeviceLinkModelSources: true,
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
       runtime: () => ({ resolver }),
     } as Parameters<typeof createModelGroupHandlers>[0]);
-    const send = (dryRun: boolean) => handlers.resolve({ selection: { type: 'route', id: 'r' }, dryRun });
+    const send = (dryRun: boolean) => handlers.resolve({ selection: { type: 'route', id: 'r' }, dryRun, remoteInvocableOnly: true });
     expect(await send(true)).toMatchObject({ outcome: 'routed', route: old });
     expect(await send(false)).toMatchObject({ outcome: 'routed', route: old });
     modelAllowed = false;
@@ -444,29 +445,32 @@ describe('model group session bindings', () => {
       locations: async () => ({ status: 'ready', locations: [{ agentDeviceId: 'computer-b' }] }),
       remoteViews: async () => ({ views: [view('b', b.model)], stale: false }),
       harnessInstalled: async () => true, quotaWindows: async () => new Map(),
-      scope: () => 'owner-1', now: () => NOW,
+      remoteInvocable: () => false, scope: () => 'owner-1', now: () => NOW,
     });
-    const newRegistry = () => createPendingAgentSwitchRegistry(
-      createPendingRemoteModelChoiceStore({ scopeKey: () => 'owner-1', filePath: () => path.join(dir, 'pending.json') }),
-      (id, intent) => {
-        if (intent && readModelGroupSessionBinding(id)?.pendingSelection) unbindModelGroupSession(id);
-      },
-    );
+    const newRegistry = () => createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
+      scopeKey: () => 'owner-1',
+      legacyPath: () => path.join(dir, 'pending.json'),
+    }));
     const first = newRegistry();
     const pickB = () => first.set(sessionId, {
       targetAgentKind: 'pi', providerId: b.providerId, model: b.model, targetAgentDeviceId: b.agentDeviceId,
       rememberRemoteSelection: true,
     });
     const handlers = createModelGroupHandlers({
-      isDeviceLink: () => false, deviceLinkOrigin: () => undefined, runtime: () => ({ resolver }),
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner', runtime: () => ({ resolver }),
       readSessionTarget: async () => currentRow,
       readPendingSessionTarget: (id: string) => projectPendingModelGroupTarget(first.get(id)),
       finishDeferredRouteChoice: async (id: string) => first.clear(id),
     } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
     await pickB();
-    const selected = await handlers.resolve({ selection });
-    expect(selected).toMatchObject({ outcome: 'routed', route: b });
-    await expect(handlers.bindSession({ sessionId, selection, route: b, deferSelection: {} })).resolves.toEqual({ deferred: true });
+    const selected = await handlers.resolve({ selection, existingSession: true });
+    expect(selected).toMatchObject({ outcome: 'routed', route: b, supportsDeferredSessionSelection: true });
+    const readConfig = vi.spyOn(modelGroupStore, 'readModelGroupsConfigForSelected').mockImplementation(config);
+    try {
+      await expect(handlers.bindSession({ sessionId, selection, deferSelection: {} })).resolves.toEqual({ deferred: true });
+    } finally {
+      readConfig.mockRestore();
+    }
     if (last === 'manual-last') await pickB();
     bExcluded = true;
 
@@ -513,7 +517,7 @@ describe('model group session bindings', () => {
       commitDeferredSelection: resolver.commit,
       evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
       performCrossSwitch, applySameEngineRoute,
-    }, sessionId);
+    }, sessionId, { ownerRemoteInput: true });
     const bound = await readActiveModelGroupBindingForDispatch(sessionId, currentRow);
     expect(bound).toMatchObject({ selection, pickedKey: modelGroupCandidateKey(a) });
     expect(bound?.pendingSelection).toBeUndefined();
@@ -530,6 +534,31 @@ describe('model group session bindings', () => {
     expect(Object.keys(saved.bindings)).toHaveLength(MODEL_GROUP_SESSION_BINDINGS_MAX);
     expect(readModelGroupSessionBinding('s0')).toBeNull();
     expect(readModelGroupSessionBinding('new')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 10_000 });
+  });
+
+  it('imports only live legacy choices and does not resurrect a canceled choice or replace a pending route', async () => {
+    const legacyPath = path.join(dir, 'pending-remote-model-choices.json');
+    const choice = { targetAgentKind: 'pi', targetAgentDeviceId: 'computer-b', providerId: 'b', model: 'model-b' };
+    fs.writeFileSync(legacyPath, JSON.stringify({ choices: { canceled: choice, archived: choice, routed: choice } }));
+    const selection = { type: 'route' as const, id: 'r1' };
+    expect(bindModelGroupSession('routed', selection, '', NOW, {})).toBe(true);
+    const registry = () => createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
+      scopeKey: () => 'owner-1',
+      legacyPath: () => legacyPath,
+      canImport: async (id) => id !== 'archived',
+    }));
+    const restored = registry();
+    await restored.restore?.();
+    expect(restored.get('canceled')).toMatchObject(choice);
+    expect(restored.get('archived')).toBeUndefined();
+    expect(restored.get('routed')).toBeUndefined();
+    expect(readModelGroupSessionBinding('routed')).toMatchObject({ selection, pendingSelection: {} });
+
+    await restored.clear('canceled');
+    const restarted = registry();
+    await restarted.restore?.();
+    expect(restarted.get('canceled')).toBeUndefined();
+    expect(fs.existsSync(legacyPath)).toBe(true);
   });
 
   it('reads a damaged file or a record left by an old mode as no record, and overwrites it on the next write', () => {
@@ -866,30 +895,19 @@ describe('model group session bindings', () => {
     expect(await evaluateModelGroupBeforeSend(historyDeps, 'old', {
       ...oldB, sdkSessionId: 'bootstrap-without-turn',
     })).toMatchObject({ action: 'switch', target: a });
-    // #13787 P1, unit: unlike the raw evaluator, the real before-send runner drops
-    // invoke context. An allowed old connection must stay selected on the first
-    // dispatch, but a queued input loses that exception when access is revoked.
-    const firstTurn = { ...oldB, sdkSessionId: 'bootstrap-without-turn' };
-    await runDeviceLinkInvokeContext({ controllerDeviceId: 'owner-phone', channel: 'maker:send' }, async () => {
-      expect(await run('old', firstTurn, true)).toEqual({ switched: false });
-    });
-    expect(await run('old', firstTurn, true)).toEqual({ switched: false });
-    expect(pinLocalSource).not.toHaveBeenCalled();
-    expect(applySameEngineRoute).not.toHaveBeenCalled();
-    expect(performCrossSwitch).not.toHaveBeenCalled();
-    expect(readLiveRemoteAccess).toHaveBeenCalled();
-    expect(readLiveRemoteAccess.mock.results.every(result => result.value.invoke === null)).toBe(true);
-
+    // Same-account control sends use local admission even when sharing is off.
     remoteAllowed = false;
-    const historical = { ...firstTurn, lastTurnEndedAt: NOW - 1 };
     allowA = false;
-    expect(await run('old', historical, true)).toEqual({ switched: false });
-    expect(applySameEngineRoute).not.toHaveBeenCalled();
-    expect(await resolver.resolve({ selection, remoteInvocableOnly: true })).toMatchObject({ outcome: 'unavailable' });
-    allowA = true;
-    expect(await run('old', historical, true)).toMatchObject({ switched: true, decision: { target: a } });
+    const firstTurn = { ...oldB, sdkSessionId: 'bootstrap-without-turn' };
+    const selectionAfterRemoteSend = await runDeviceLinkInvokeContext({
+      controllerDeviceId: 'owner-phone', channel: 'maker:send',
+    }, () => run('old', firstTurn, true));
+    expect(selectionAfterRemoteSend).toMatchObject({ switched: true, decision: { target: a } });
     expect(pinLocalSource).toHaveBeenCalledWith('old', { providerId: 'openai', accountId: 'a' });
-    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai' }));
+    expect(await readModelGroupRoutedAccount('old', 'openai')).toBe('a');
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(readLiveRemoteAccess).not.toHaveBeenCalled();
+    expect(await resolver.resolve({ selection, remoteInvocableOnly: true })).toMatchObject({ outcome: 'unavailable' });
   });
 
   it('persists detached state for companion sessions so bot profile modelGroup does not re-manage them', async () => {

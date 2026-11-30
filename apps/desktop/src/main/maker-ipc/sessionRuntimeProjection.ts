@@ -212,6 +212,7 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
 }
 
 export interface SessionRuntimeCleanupPorts {
+  forgetPendingModelSelection?: (sessionId: string) => void;
   /** A start of the task still in progress on another computer (remote-agent startRemote.ts). */
   cancelPendingRemoteStart(sessionId: string): void;
   /** Cancel any in-flight asynchronous worktree provisioning and clear its lock/state. */
@@ -239,6 +240,7 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
     ports.clearDeferredCredentialSelection(sessionId);
     clearSessionRuntimeControlState(sessionId);
     clearModelGroupSessionState(sessionId);
+    ports.forgetPendingModelSelection?.(sessionId);
     clearSessionProvider(sessionId);
     setSessionEffort(sessionId, null);
     setSessionFastMode(sessionId, false);

@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createPendingRemoteModelChoiceStore } from '../pendingRemoteModelChoice';
+import { createPendingModelChoicePersistence } from '../../model-groups/sessionBindings';
+import * as ownerContext from '../../ownerContext';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -102,12 +103,18 @@ it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
   async (change) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-model-choice-'));
     let owner = 'owner-1';
-    const registry = () => createPendingAgentSwitchRegistry(createPendingRemoteModelChoiceStore({
+    const getOwner = vi.spyOn(ownerContext, 'activeDataOwnerId').mockImplementation(() => owner);
+    const getPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((name) => path.join(root, owner, name!));
+    const registry = () => createPendingAgentSwitchRegistry(createPendingModelChoicePersistence({
       scopeKey: () => owner,
-      filePath: () => path.join(root, owner, 'choices.json'),
+      legacyPath: () => path.join(root, owner, 'old-choices.json'),
     }));
     const row = makeRow({ agentKind: 'pi', model: 'model-a', providerId: 'a', agentDeviceId: 'computer-b', sdkSessionId: null });
-    const probe = vi.fn(async () => undefined);
+    let remoteGrant = true;
+    // An old directory still lists B while the authoritative host grant is revoked.
+    const probe = vi.fn(async (_device: string, _agent: string, _model: string, _provider: string | null, options?: { live: true }) => {
+      if (options?.live && !remoteGrant) throw new Error('remote access revoked');
+    });
     const current = () => {
       const pendingSwitches = registry();
       const { deps } = makeDeps({
@@ -149,11 +156,15 @@ it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
         return;
       }
       expect(await read(restarted.ipc)).toMatchObject({ model: 'model-b2', providerId: 'b', agentDeviceId: deviceId });
-      probe.mockRejectedValueOnce(new Error('remote access revoked'));
+      remoteGrant = false;
       await expect(applyPendingAgentSwitchIfIdle(restarted.deps, row.id)).rejects.toThrow('remote access revoked');
       expect(row.model).toBe('model-a');
+      expect(restarted.deps.closeSession).not.toHaveBeenCalled();
+      expect(restarted.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+      expect(restarted.deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+      remoteGrant = true;
       await applyPendingAgentSwitchIfIdle(restarted.deps, row.id);
-      expect(probe).toHaveBeenLastCalledWith(deviceId, 'pi', 'model-b2', 'b');
+      expect(probe).toHaveBeenLastCalledWith(deviceId, 'pi', 'model-b2', 'b', { live: true });
       if (change === 'another-computer') {
         expect(restarted.deps.applyAgentSwitchToDb).toHaveBeenCalledOnce();
       } else {
@@ -161,6 +172,8 @@ it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
       }
       expect(await read(current().ipc)).toBeNull();
     } finally {
+      getOwner.mockRestore();
+      getPath.mockRestore();
       await fs.rm(root, { recursive: true, force: true });
     }
   },

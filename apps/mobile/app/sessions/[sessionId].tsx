@@ -313,6 +313,7 @@ import { resolveAgentCapability } from '@cindy/model-providers';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  stageHostSessionModelGroup,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
@@ -9854,11 +9855,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       id,
       overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fast } : undefined,
       location,
+      true,
     );
     if (deviceIdRef.current !== deviceAtStart) return false;
     if (!result || result.outcome !== 'routed') {
       showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result?.groupName || group?.name || '' }));
       return false;
+    }
+    if (result.supportsDeferredSessionSelection) {
+      const saved = await stageHostSessionModelGroup(maker, sessionId, id, {
+        effort: overrides?.effort,
+        fastMode: overrides?.fast,
+        location,
+      });
+      if (!saved) showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
+      else showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+      return saved;
     }
     const { route } = result;
     const applied = route.agentKind === 'acp'

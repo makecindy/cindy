@@ -181,8 +181,12 @@ export async function runModelGroupBeforeSend(
       const resolved = await ports.resolveDeferredSelection({
         selection: binding.selection,
         ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
-        ...(options.ownerRemoteInput ? { remoteInvocableOnly: true } : {}),
-        context: { ...binding.pendingSelection, ...(options.hasImages ? { hasImages: true } : {}) },
+        ...(binding.pendingSelection.location ? { location: binding.pendingSelection.location } : {}),
+        context: {
+          effort: binding.pendingSelection.effort,
+          fastMode: binding.pendingSelection.fastMode,
+          ...(options.hasImages ? { hasImages: true } : {}),
+        },
       });
       options.signal?.throwIfAborted();
       if (resolved.outcome !== 'routed') {
@@ -213,7 +217,6 @@ export async function runModelGroupBeforeSend(
       };
     } else {
       decision = await ports.evaluateTurnRouting(sessionId, current, {
-        ...(options.ownerRemoteInput === true ? { remoteInvocableOnly: true } : {}),
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
         overrideSelection,

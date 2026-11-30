@@ -86,7 +86,6 @@ const routeNotePorts: ModelGroupRouteNotePorts = {
 export const desktopModelGroupHandlers = createModelGroupHandlers({
   runtime: () => desktopModelGroupRuntime,
   isDeviceLink: () => isDeviceLinkInvoke(),
-  restrictDeviceLinkModelSources: true,
   deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
   readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
