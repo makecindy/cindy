@@ -24578,6 +24578,8 @@
       "chooseModel": "Choisir un modèle",
       "editSource": "Modifier la source",
       "duplicateSource": "Cette combinaison de source, de modèle et de moteur existe déjà dans cet itinéraire.",
+      "mergedUnavailable": "Fournisseur regroupé indisponible",
+      "coveredByMerged": "Fait déjà partie de {{name}} regroupé ; compté une seule fois",
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
       "useSource": "Autoriser cette route à utiliser {{name}}",
@@ -24650,8 +24652,7 @@
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",
       "keptOriginal": "Rien n'y était disponible : la tâche a gardé le modèle que vous aviez choisi.",
-      "keptOriginalShort": "Votre modèle a été conservé",
-      "latest": "Le chemin suivi par la dernière tâche"
+      "keptOriginalShort": "Votre modèle a été conservé"
     },
     "switchOffer": {
       "action": "Continuer avec {{model}}",

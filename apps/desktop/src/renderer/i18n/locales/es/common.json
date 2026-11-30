@@ -24578,6 +24578,8 @@
       "chooseModel": "Elegir un modelo",
       "editSource": "Editar origen",
       "duplicateSource": "Esta ruta ya contiene esta combinación de origen, modelo y motor.",
+      "mergedUnavailable": "Proveedor combinado no disponible",
+      "coveredByMerged": "Ya forma parte de {{name}} combinado; cuenta una sola vez",
       "notConnected": "Sin conexión",
       "remove": "Quitar de esta ruta",
       "useSource": "Permitir que esta ruta use {{name}}",
@@ -24650,8 +24652,7 @@
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",
       "keptOriginal": "No había nada disponible en ella, así que la tarea mantuvo el modelo que habías elegido.",
-      "keptOriginalShort": "Se mantuvo tu modelo",
-      "latest": "El camino que siguió la última tarea"
+      "keptOriginalShort": "Se mantuvo tu modelo"
     },
     "switchOffer": {
       "action": "Continuar con {{model}}",

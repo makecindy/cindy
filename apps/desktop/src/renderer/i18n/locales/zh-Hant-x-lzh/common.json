@@ -24232,6 +24232,8 @@
       "chooseModel": "擇一模型",
       "editSource": "編輯所出",
       "duplicateSource": "此路已有此源、模型與引擎。",
+      "mergedUnavailable": "合併之供應商暫不可用",
+      "coveredByMerged": "已在合併之 {{name}} 中，僅計一次",
       "notConnected": "未連線",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
@@ -24304,8 +24306,7 @@
       "recentTitle": "近日所擇",
       "recentEmpty": "尚無差事用過路。",
       "keptOriginal": "路中今無可用者，仍用原擇之模型。",
-      "keptOriginalShort": "仍用原模型",
-      "latest": "近一差事所行之路"
+      "keptOriginalShort": "仍用原模型"
     },
     "switchOffer": {
       "action": "易用 {{model}} 續之",

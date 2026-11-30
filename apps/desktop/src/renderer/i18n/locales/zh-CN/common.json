@@ -24231,6 +24231,8 @@
       "chooseModel": "选一个模型",
       "editSource": "编辑来源",
       "duplicateSource": "这条路由已包含该来源、模型和引擎。",
+      "mergedUnavailable": "合并的供应商暂不可用",
+      "coveredByMerged": "已包含在合并的 {{name}} 里，只算一次",
       "notConnected": "没有连接",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
@@ -24303,8 +24305,7 @@
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",
       "keptOriginal": "里面没有现在能用的模型，沿用了原来选的模型。",
-      "keptOriginalShort": "沿用原来的模型",
-      "latest": "最近一次任务走的路"
+      "keptOriginalShort": "沿用原来的模型"
     },
     "switchOffer": {
       "action": "换到 {{model}} 继续",

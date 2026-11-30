@@ -24232,6 +24232,8 @@
       "chooseModel": "モデルを選択",
       "editSource": "ソースを編集",
       "duplicateSource": "このソース、モデル、実行エンジンの組み合わせはすでにこのルートにあります。",
+      "mergedUnavailable": "まとめたプロバイダーは現在利用できません",
+      "coveredByMerged": "まとめた {{name}} に含まれています。1 回だけ数えます",
       "notConnected": "未接続",
       "remove": "このルートから外す",
       "useSource": "このルートで {{name}} を使う",
@@ -24304,8 +24306,7 @@
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",
       "keptOriginal": "ルート内に今使えるものがなかったため、タスクは選んでいたモデルのままにしました。",
-      "keptOriginalShort": "元のモデルを使用",
-      "latest": "直近のタスクが通った経路"
+      "keptOriginalShort": "元のモデルを使用"
     },
     "switchOffer": {
       "action": "{{model}} に切り替えて続行",
