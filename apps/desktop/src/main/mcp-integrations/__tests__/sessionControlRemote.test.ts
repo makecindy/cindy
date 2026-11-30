@@ -135,6 +135,8 @@ function createRoundTripFixture() {
       return queue.length !== before;
     },
     steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
+    holdQueuedMessage: vi.fn(),
+    releaseQueueHold: vi.fn(),
     moveQueuedMessage: (_sessionId, clientId, position) => {
       const idx = queue.findIndex((item) => item.clientId === clientId);
       if (idx < 0) return null;
