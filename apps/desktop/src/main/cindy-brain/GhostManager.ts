@@ -2149,6 +2149,7 @@ export class GhostManager {
     allEntries: JSZip.JSZipObject[],
     prefix: string,
     previous: readonly string[] | null = null,
+    confirmed: readonly string[] | null = null,
   ): Promise<T> {
     const declared = values.approvedPiExtensions;
     if (!declared || declared.length === 0) return values;
@@ -2159,7 +2160,7 @@ export class GhostManager {
       if (!declared.includes(rel)) continue;
       digestByPath.set(rel, crypto.createHash('sha256').update(await entry.async('nodebuffer')).digest('hex'));
     }
-    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declared, (rel) => digestByPath.get(rel) ?? null, previous) };
+    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declared, (rel) => digestByPath.get(rel) ?? null, previous, confirmed) };
   }
 
   private async sealPiExtensionApprovalsFromDir<T extends { approvedPiExtensions?: string[] }>(
@@ -2175,7 +2176,7 @@ export class GhostManager {
         .then((bytes) => crypto.createHash('sha256').update(bytes).digest('hex'))
         .catch(() => null));
     }
-    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declared, (entry) => digests.get(entry) ?? null, null) };
+    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declared, (entry) => digests.get(entry) ?? null, null, declared) };
   }
 
   /** Forge 等 Host 能力必须排除的受管根（内容根 + 批准状态根）。 */
@@ -4496,7 +4497,8 @@ export class GhostManager {
           ...(opts?.delegationCapabilityApproved === true && approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true && approvedManifest.agent.delegation === true ? {delegationCapabilityApproved:true as const} : {}),
           ...(opts?.approvedControlPoints?.length ? { approvedControlPoints: opts.approvedControlPoints } : {}),
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
-          ...(await this.sealPiExtensionApprovalsFromPackage(pickDeclaredFileApprovals(opts ?? {}), allEntries, prefix)),
+          ...(await this.sealPiExtensionApprovalsFromPackage(pickDeclaredFileApprovals(opts ?? {}), allEntries, prefix, null,
+            pickDeclaredFileApprovals(opts ?? {}).approvedPiExtensions ?? null)),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
@@ -5035,6 +5037,8 @@ export class GhostManager {
           archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedPiExtensions ?? null
             : null,
+          // 本次确认卡上新显示的路径:用户刚批的代码按当前字节盖章,不受旧摘要否决。
+          pickDeclaredFileApprovals(opts ?? {}).approvedPiExtensions ?? null,
         )),
         ...((opts.observeCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.observeCapabilityApproved === true)) &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),

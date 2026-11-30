@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -37,6 +38,9 @@ vi.mock('../logger-adapter.js', () => ({
 import { collectPluginPiExtensionPaths } from '../pluginPiExtensions.js';
 import type { GhostManifest, InstalledGhost } from '../../../shared/ghost.js';
 
+// 批准单位是 `路径@内容摘要`：新增、替换同一路径下的内容、删除都算变更。
+const sealed = (rel: string, text: string) => `${rel}@${createHash('sha256').update(text).digest('hex')}`;
+
 function installedGhost(dir: string, manifest: GhostManifest, receipt: Partial<InstalledGhost>): InstalledGhost {
   return {
     manifest,
@@ -65,11 +69,15 @@ describe('packaged plugin Pi extensions', () => {
     const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: 'pi-plugin', name: 'Pi plugin',
       version: '1.0.0', entry: 'main.js', piExtensions: ['extensions/guard.ts', 'extensions/scan.js'] } as GhostManifest;
     state.ghosts = [
-      installedGhost(dir, manifest, { approvedPiExtensions: ['extensions/guard.ts'] }),
-      installedGhost(path.join(state.root, 'other'), manifest, { approvedPiExtensions: ['extensions/scan.js'], enabled: false }),
+      installedGhost(dir, manifest, { approvedPiExtensions: [sealed('extensions/guard.ts', 'export {};')] }),
+      installedGhost(path.join(state.root, 'other'), manifest, { approvedPiExtensions: [sealed('extensions/scan.js', 'export {};')], enabled: false }),
     ];
     expect(await collectPluginPiExtensionPaths())
       .toEqual([path.join(dir, 'extensions', 'guard.ts')]);
+    // 同一路径换了字节：不再算已批准，必须重新确认。
+    await fs.writeFile(path.join(dir, 'extensions', 'guard.ts'), 'export const changed = true;');
+    expect(await collectPluginPiExtensionPaths()).toEqual([]);
+    await fs.writeFile(path.join(dir, 'extensions', 'guard.ts'), 'export {};');
     state.pending = true;
     expect(await collectPluginPiExtensionPaths()).toEqual([]);
   });
@@ -83,7 +91,7 @@ describe('packaged plugin Pi extensions', () => {
     await fs.symlink(outside, path.join(dir, 'extensions', 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
     const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: 'plugin', name: 'Plugin',
       version: '1.0.0', entry: 'main.js', piExtensions: ['extensions/linked/evil.ts', 'extensions/absent.ts'] } as GhostManifest;
-    state.ghosts = [installedGhost(dir, manifest, { approvedPiExtensions: ['extensions/linked/evil.ts', 'extensions/absent.ts'] })];
+    state.ghosts = [installedGhost(dir, manifest, { approvedPiExtensions: [sealed('extensions/linked/evil.ts', 'export {};'), sealed('extensions/absent.ts', 'export {};')] })];
     expect(await collectPluginPiExtensionPaths()).toEqual([]);
     // The receipt fact is the gate: the same declaration without approval never resolves.
     state.ghosts = [installedGhost(dir, manifest, {})];

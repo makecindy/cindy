@@ -2493,25 +2493,40 @@ export function declaredFileEntryDigest(entry: string): string | null {
 }
 
 /**
+ * 批准事实的路径集合。清单里声明的永远是裸路径,所以任何“清单 vs 批准”的比较都必须
+ * 先经过这里——批准事实存成 `路径@摘要` 之后,直接比字符串会让没变过的扩展也像新增权限。
+ */
+export function declaredFileEntryPaths(entries: readonly string[] | null | undefined): string[] {
+  return (entries ?? []).map(declaredFileEntryPath);
+}
+
+/**
  * 批准只对「确认时的那份字节」有效:同一路径的摘要变了就退回未批准,由下一次确认卡重新授权。
  * 不在这里把新字节盖成已批准——否则插件更新换掉同名文件就等于绕过用户确认。
+ *
+ * `confirmed` 是本次用户明确批准的路径(安装/更新时确认过的),按当前字节直接盖章;
+ * 其余声明只能沿用 `previous` 里摘要相同的那条。两者分开,否则「用户刚批准的新代码」
+ * 会被旧摘要否掉,更新后扩展反而消失。
  */
 export function sealDeclaredFileEntries(
   entries: readonly string[],
   digestOf: (path: string) => string | null,
   previous: readonly string[] | null,
+  confirmed: readonly string[] | null,
 ): string[] {
   const approvedBefore = new Map<string, string>();
   for (const entry of previous ?? []) {
     const digest = declaredFileEntryDigest(entry);
     if (digest) approvedBefore.set(declaredFileEntryPath(entry), digest);
   }
+  const justConfirmed = new Set(declaredFileEntryPaths(confirmed));
   const sealed: string[] = [];
-  for (const entry of entries) {
+  // 入参可能混着旧批准事实(`路径@旧摘要`)与本次确认的裸路径:先归一到裸路径再判定。
+  for (const entry of new Set(declaredFileEntryPaths(entries))) {
     const digest = digestOf(entry);
     if (!digest) continue;
     const before = approvedBefore.get(entry);
-    if (before !== undefined && before !== digest) continue;
+    if (!justConfirmed.has(entry) && before !== digest) continue;
     sealed.push(`${entry}@${digest}`);
   }
   return sealed;
@@ -3457,8 +3472,8 @@ function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['h
  * 之前写下的声明,下一次更新按新增权限复核,确认后才写入 `approvedPiExtensions`。
  */
 function withoutUnapprovedPiExtensions(installed: InstalledGhost): GhostManifest['piExtensions'] {
-  const extensions = installed.manifest.piExtensions?.filter((entry) =>
-    approvedEntries(installed.approvedPiExtensions).includes(entry));
+  const approved = new Set(declaredFileEntryPaths(approvedEntries(installed.approvedPiExtensions)));
+  const extensions = installed.manifest.piExtensions?.filter((entry) => approved.has(entry));
   return extensions?.length ? extensions : undefined;
 }
 

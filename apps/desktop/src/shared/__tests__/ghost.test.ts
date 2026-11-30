@@ -5547,17 +5547,28 @@ describe('piExtensions declaration', () => {
     const update = diffInstalledGhostPermissionItems(installed({ approvedPiExtensions: ['extensions/guard.ts'] }), {
       ...manifest.manifest, piExtensions: ['extensions/guard.ts', 'extensions/scan.js'] });
     expect(update.added.map(item => item.key)).toEqual(['pi-extensions']);
+    // 批准事实存成 `路径@摘要` 后，未变的文件不能被当成新增权限（否则后台自动更新永远被拒）。
+    const sealed = installed({ approvedPiExtensions: ['extensions/guard.ts@f00d'] });
+    expect(diffInstalledGhostPermissionItems(sealed, { ...manifest.manifest, piExtensions: ['extensions/guard.ts'] }).added)
+      .toEqual([]);
+    expect(approvedGhostPiExtensions({ ...sealed, manifest: { ...manifest.manifest, piExtensions: ['extensions/guard.ts'] } }))
+      .toEqual(['extensions/guard.ts@f00d']);
   });
 
   it('never re-seals bytes that changed after the approval', () => {
     // 批准只能封住「确认时的那份字节」：插件更新把同名文件换成新代码，不能沿用上一次确认。
-    expect(sealDeclaredFileEntries(['extensions/scan.js'], () => 'new-bytes', ['extensions/scan.js@old-bytes']))
+    expect(sealDeclaredFileEntries(['extensions/scan.js'], () => 'new-bytes', ['extensions/scan.js@old-bytes'], null))
       .toEqual([]);
-    expect(sealDeclaredFileEntries(['extensions/scan.js'], () => 'same', ['extensions/scan.js@same']))
+    expect(sealDeclaredFileEntries(['extensions/scan.js'], () => 'same', ['extensions/scan.js@same'], null))
       .toEqual(['extensions/scan.js@same']);
-    // 首次安装/新增文件没有上一次批准，按本次字节封存。
-    expect(sealDeclaredFileEntries(['extensions/new.ts'], () => 'fresh', null)).toEqual(['extensions/new.ts@fresh']);
-    expect(sealDeclaredFileEntries(['extensions/missing.ts'], () => null, null)).toEqual([]);
+    // 本次用户明确批准的路径按当前字节盖章，不受旧摘要否决——否则确认过了也不生效。
+    expect(sealDeclaredFileEntries(['extensions/scan.js'], () => 'new-bytes', ['extensions/scan.js@old-bytes'], ['extensions/scan.js']))
+      .toEqual(['extensions/scan.js@new-bytes']);
+    // 首次安装/新增文件：确认过的按本次字节封存，没确认过的（静默更新带进来的声明）保持未批准。
+    expect(sealDeclaredFileEntries(['extensions/new.ts'], () => 'fresh', null, ['extensions/new.ts']))
+      .toEqual(['extensions/new.ts@fresh']);
+    expect(sealDeclaredFileEntries(['extensions/new.ts'], () => 'fresh', null, null)).toEqual([]);
+    expect(sealDeclaredFileEntries(['extensions/missing.ts'], () => null, null, ['extensions/missing.ts'])).toEqual([]);
   });
 });
 
