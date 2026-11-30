@@ -3331,9 +3331,12 @@ describe('AcpSession turnChangeCapture', () => {
     await ended;
   });
 
-  it('records structured diff preimages under bypassPermissions and defers opaque marking until tool settles', async () => {
+  it.each([
+    { firstOldText: null, fullyCaptured: true },
+    { firstOldText: 'line 100\n', fullyCaptured: false },
+  ])('retains both ACP target batches under bypassPermissions (fully captured: $fullyCaptured)', async ({ firstOldText, fullyCaptured }) => {
     const beforeKnownFileWrite = vi.fn(async () => {});
-    const recordKnownFilePreimage = vi.fn(async () => {});
+    const recordKnownFilePreimage = vi.fn(async (_input: { targetPath: string }) => {});
     const noteOpaqueWrite = vi.fn();
 
     const agent = createFakeAgent();
@@ -3356,13 +3359,23 @@ describe('AcpSession turnChangeCapture', () => {
     });
     expect(noteOpaqueWrite).not.toHaveBeenCalled();
 
+    // #14136: an existing file reported with a one-line oldText and a full newText
+    // has no proven preimage, even if a later update only reports a known creation.
+    const afterText = Array.from({ length: 200 }, (_, i) => i === 99 ? 'changed\n' : `line ${i + 1}\n`).join('');
     // Some providers replace the preview with a plain-text result on completion.
     agent.update({
       sessionUpdate: 'tool_call_update',
       toolCallId: 'tc-diff',
       status: 'in_progress',
       content: [
-        { type: 'diff', path: 'src/app.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n' },
+        { type: 'diff', path: 'src/app.ts', oldText: firstOldText, newText: afterText },
+      ],
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-diff',
+      status: 'in_progress',
+      content: [
         { type: 'diff', path: 'src/new.ts', oldText: null, newText: 'export const x = 1;\n' },
       ],
     });
@@ -3377,21 +3390,14 @@ describe('AcpSession turnChangeCapture', () => {
       sessionId: 'biz-session-2',
       provider: 'acp',
       cwd: '/work/project',
-      targetPath: 'src/app.ts',
-      beforeExists: true,
-      beforeText: 'const a = 1;\n',
-      afterText: 'const a = 2;\n',
-    });
-    expect(recordKnownFilePreimage).toHaveBeenCalledWith({
-      sessionId: 'biz-session-2',
-      provider: 'acp',
-      cwd: '/work/project',
       targetPath: 'src/new.ts',
       beforeExists: false,
       beforeText: '',
-      afterText: 'export const x = 1;\n',
     });
-    expect(noteOpaqueWrite).not.toHaveBeenCalled();
+    const capturedPaths = recordKnownFilePreimage.mock.calls.map(([input]) => input.targetPath);
+    expect(capturedPaths).toEqual(fullyCaptured ? ['src/app.ts', 'src/new.ts'] : ['src/new.ts']);
+    expect(noteOpaqueWrite).toHaveBeenCalledTimes(fullyCaptured ? 0 : 1);
+    noteOpaqueWrite.mockClear();
 
     // Edit that completes with neither paths nor structured diffs marks opaque.
     agent.update({

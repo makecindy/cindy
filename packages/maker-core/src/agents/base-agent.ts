@@ -588,7 +588,7 @@ export interface TurnChangeCaptureHooks {
     targetPath: string;
     remote?: boolean;
   }): Promise<void>;
-  /** Recover a preimage from a completed structured edit and the on-disk postimage. */
+  /** Record a proven baseline, such as an explicit creation with no prior file. */
   recordKnownFilePreimage?(input: {
     sessionId: string;
     provider: 'claude-code' | 'pi' | 'acp';
@@ -596,7 +596,6 @@ export interface TurnChangeCaptureHooks {
     targetPath: string;
     beforeExists: boolean;
     beforeText: string;
-    afterText: string;
     remote?: boolean;
   }): Promise<void>;
   /** Record a tool whose filesystem effects cannot be known before execution. */
