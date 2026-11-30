@@ -1,0 +1,14 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+  "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<!-- Merged into the Xfce applications menu. The panel's Chrome (com.cindy.cloud-chrome.desktop)
+     is the menu's only Chrome; the package's own entry opens the default profile. That entry stays
+     installed for file and link types, and Cindy's authorization browser does not use the menu. -->
+<Menu>
+  <Name>Xfce</Name>
+  <Menu>
+    <Name>Network</Name>
+    <Exclude>
+      <Filename>google-chrome.desktop</Filename>
+    </Exclude>
+  </Menu>
+</Menu>

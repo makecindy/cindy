@@ -4,10 +4,10 @@ adduser	3.134	all	auto
 adwaita-icon-theme	43-1	all	manual
 apt	2.6.1	amd64	auto
 at-spi2-common	2.46.0-5	all	auto
+at-spi2-core	2.46.0-5	amd64	manual
 autoconf	2.71-3	all	manual
 automake	1:1.16.5-1.3	all	manual
 autotools-dev	20220109.1	all	auto
-bamfdaemon	0.5.6+repack-1	amd64	auto
 base-files	12.4+deb12u15	amd64	auto
 base-passwd	3.6.1	amd64	auto
 bash	5.2.15-2+b13	amd64	auto
@@ -37,11 +37,13 @@ debian-archive-keyring	2023.3+deb12u2	all	auto
 debianutils	5.7-0.5~deb12u1	amd64	auto
 default-libmysqlclient-dev	1.1.0	amd64	manual
 desktop-file-utils	0.26-1	amd64	auto
+dictionaries-common	1.29.5	all	auto
 diffutils	1:3.8-4	amd64	auto
 dirmngr	2.2.40-1.1+deb12u2	amd64	auto
 dpkg	1.21.23	amd64	auto
 dpkg-dev	1.21.23	all	manual
 e2fsprogs	1.47.0-2+b2	amd64	auto
+emacsen-common	3.0.5	all	auto
 exo-utils	4.18.0-1	amd64	auto
 file	1:5.44-3	amd64	manual
 findutils	4.9.0-4	amd64	auto
@@ -76,10 +78,12 @@ gpgconf	2.2.40-1.1+deb12u2	amd64	auto
 gpgsm	2.2.40-1.1+deb12u2	amd64	auto
 gpgv	2.2.40-1.1+deb12u2	amd64	auto
 grep	3.8-5	amd64	auto
+gsettings-desktop-schemas	43.0-1	all	auto
 gtk-update-icon-cache	3.24.38-2~deb12u3	amd64	auto
 gzip	1.12-1	amd64	auto
 hicolor-icon-theme	0.17-2	all	auto
 hostname	3.23+nmu1	amd64	auto
+hunspell-en-us	1:2020.12.07-2	all	auto
 icu-devtools	72.1-3+deb12u1	amd64	auto
 imagemagick	8:6.9.11.60+dfsg-1.6+deb12u13	amd64	manual
 imagemagick-6-common	8:6.9.11.60+dfsg-1.6+deb12u13	all	auto
@@ -95,6 +99,7 @@ libapt-pkg6.0	2.6.1	amd64	auto
 libasan8	12.2.0-14+deb12u1	amd64	auto
 libasound2	1.2.8-1+b1	amd64	manual
 libasound2-data	1.2.8-1	all	auto
+libaspell15	0.60.8-4+b1	amd64	auto
 libassuan0	2.5.5-5	amd64	auto
 libasyncns0	0.8-6+b3	amd64	auto
 libatk-bridge2.0-0	2.46.0-5	amd64	manual
@@ -107,7 +112,6 @@ libaudit1	1:3.0.9-1	amd64	auto
 libavahi-client3	0.8-10+deb12u1	amd64	auto
 libavahi-common-data	0.8-10+deb12u1	amd64	auto
 libavahi-common3	0.8-10+deb12u1	amd64	auto
-libbamf3-2	0.5.6+repack-1	amd64	auto
 libbinutils	2.40-2	amd64	auto
 libblkid-dev	2.38.1-5+deb12u3	amd64	auto
 libblkid1	2.38.1-5+deb12u3	amd64	auto
@@ -164,6 +168,7 @@ libdrm-radeon1	2.4.114-1+b1	amd64	auto
 libdrm2	2.4.114-1+b1	amd64	manual
 libedit2	3.1-20221030-2	amd64	auto
 libelf1	0.188-2.1	amd64	auto
+libenchant-2-2	2.3.3-2	amd64	auto
 libepoxy0	1.5.10-1	amd64	auto
 liberror-perl	0.17029-2	all	auto
 libevent-2.1-7	2.1.12-stable-8	amd64	auto
@@ -208,7 +213,6 @@ libgdk-pixbuf-2.0-0	2.42.10+dfsg-1+deb12u4	amd64	auto
 libgdk-pixbuf-2.0-dev	2.42.10+dfsg-1+deb12u4	amd64	auto
 libgdk-pixbuf2.0-bin	2.42.10+dfsg-1+deb12u4	amd64	auto
 libgdk-pixbuf2.0-common	2.42.10+dfsg-1+deb12u4	all	auto
-libgee-0.8-2	0.20.6-1	amd64	auto
 libgif7	5.2.1-2.5+deb12u1	amd64	auto
 libgirepository-1.0-1	1.74.0-3	amd64	auto
 libgl1	1.6.0-1	amd64	auto
@@ -225,7 +229,6 @@ libglx0	1.6.0-1	amd64	auto
 libgmp-dev	2:6.2.1+dfsg1-1.1	amd64	manual
 libgmp10	2:6.2.1+dfsg1-1.1	amd64	auto
 libgmpxx4ldbl	2:6.2.1+dfsg1-1.1	amd64	auto
-libgnome-menu-3-0	3.36.0-1.1	amd64	auto
 libgnutls30	3.7.9-2+deb12u7	amd64	auto
 libgomp1	12.2.0-14+deb12u1	amd64	auto
 libgpg-error0	1.46-1	amd64	auto
@@ -234,17 +237,20 @@ libgraphite2-3	1.3.14-1+deb12u1	amd64	auto
 libgs-common	10.0.0~dfsg-11+deb12u8	all	auto
 libgs10	10.0.0~dfsg-11+deb12u8	amd64	auto
 libgs10-common	10.0.0~dfsg-11+deb12u8	all	auto
+libgspell-1-2	1.12.0-1+b2	amd64	auto
+libgspell-1-common	1.12.0-1	all	auto
 libgssapi-krb5-2	1.20.1-2+deb12u5	amd64	auto
 libgssrpc4	1.20.1-2+deb12u5	amd64	auto
 libgtk-3-0	3.24.38-2~deb12u3	amd64	manual
 libgtk-3-common	3.24.38-2~deb12u3	all	auto
-libgtop-2.0-11	2.40.0-2	amd64	auto
-libgtop2-common	2.40.0-2	all	auto
+libgtksourceview-4-0	4.8.4-4	amd64	auto
+libgtksourceview-4-common	4.8.4-4	all	auto
 libgudev-1.0-0	237-2	amd64	auto
 libharfbuzz-subset0	6.0.0+dfsg-3	amd64	auto
 libharfbuzz0b	6.0.0+dfsg-3	amd64	auto
 libheif1	1.15.1-1+deb12u1	amd64	auto
 libhogweed6	3.8.1-2	amd64	auto
+libhunspell-1.7-0	1.7.1-1	amd64	auto
 libhwy1	1.0.3-3+deb12u1	amd64	auto
 libice-dev	2:1.0.10-1	amd64	auto
 libice6	2:1.0.10-1	amd64	auto
@@ -312,6 +318,7 @@ libmd0	1.0.4-2	amd64	auto
 libminizip1	1.1-8+deb12u1	amd64	auto
 libmount-dev	2.38.1-5+deb12u3	amd64	auto
 libmount1	2.38.1-5+deb12u3	amd64	auto
+libmousepad0	0.5.10-2	amd64	auto
 libmp3lame0	3.100-6	amd64	auto
 libmpc3	1.3.1-1	amd64	auto
 libmpfr6	4.2.0-1	amd64	auto
@@ -359,8 +366,6 @@ libperl5.36	5.36.0-7+deb12u3	amd64	auto
 libpixman-1-0	0.42.2-1	amd64	auto
 libpixman-1-dev	0.42.2-1	amd64	auto
 libpkgconf3	1.8.1-1	amd64	auto
-libplank-common	0.11.89-4	all	auto
-libplank1	0.11.89-4+b1	amd64	auto
 libpng-dev	1.6.39-2+deb12u5	amd64	manual
 libpng16-16	1.6.39-2+deb12u5	amd64	auto
 libpq-dev	15.19-0+deb12u1	amd64	manual
@@ -410,6 +415,7 @@ libstdc++6	12.2.0-14+deb12u1	amd64	auto
 libsvn1	1.14.2-4+deb12u1	amd64	auto
 libsystemd0	252.39-1~deb12u2	amd64	auto
 libtasn1-6	4.19.0-2+deb12u1	amd64	auto
+libtext-iconv-perl	1.7-8	amd64	auto
 libthai-data	0.1.29-1	all	auto
 libthai0	0.1.29-1	amd64	auto
 libthunarx-3-0	4.18.4-1	amd64	auto
@@ -530,6 +536,7 @@ media-types	10.0.0	all	auto
 mercurial	6.3.2-1+deb12u1	amd64	manual
 mercurial-common	6.3.2-1+deb12u1	all	auto
 mount	2.38.1-5+deb12u3	amd64	auto
+mousepad	0.5.10-2	amd64	manual
 mysql-common	5.8+1.1.0	all	auto
 ncurses-base	6.4-4	all	auto
 ncurses-bin	6.4-4	amd64	auto
@@ -549,7 +556,6 @@ pinentry-gnome3	1.2.1-1	amd64	auto
 pkg-config	1.8.1-1	amd64	auto
 pkgconf	1.8.1-1	amd64	auto
 pkgconf-bin	1.8.1-1	amd64	auto
-plank	0.11.89-4+b1	amd64	manual
 poppler-data	0.4.12-1	all	auto
 procps	2:4.0.2-3	amd64	manual
 python3	3.11.2-1+b1	amd64	manual
@@ -588,6 +594,7 @@ x11proto-core-dev	2022.1-1	all	auto
 x11proto-dev	2022.1-1	all	auto
 xdg-utils	1.1.3-4.1	all	auto
 xdotool	1:3.20160805.1-5	amd64	manual
+xfce4-appfinder	4.18.0-1	amd64	manual
 xfce4-helpers	4.18.2-1	amd64	auto
 xfce4-panel	4.18.2-1	amd64	manual
 xfce4-settings	4.18.2-1	amd64	manual

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Terminal=false
+StartupNotify=false
+Name=Cindy
+Comment=Show the Cindy window
+Comment[zh_CN]=显示 Cindy 窗口
+Exec=/usr/local/bin/cindy-dock-cindy
+Icon=/opt/cindy/resources/icon.png
+StartupWMClass=cindy
+Categories=Development;

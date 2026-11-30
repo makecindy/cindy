@@ -1,3 +1,4 @@
+import configparser
 import importlib.util
 import io
 import hashlib
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import tarfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 from pathlib import Path
@@ -407,7 +409,7 @@ class BuildGraphTest(unittest.TestCase):
         # Conversely, every download is checksum-pinned and its URL can name a mirror.
         downloads = [line for text in recipes for line in text.replace('\\\n', ' ').splitlines()
                      if line.startswith('ADD ')]
-        self.assertGreaterEqual(len(downloads), 11)
+        self.assertGreaterEqual(len(downloads), 10)
         for line in downloads:
             with self.subTest(download=line):
                 match = re.fullmatch(r'ADD --checksum=sha256:[0-9a-f]{64} +\$\{([A-Z_]+)\} \S+', line)
@@ -445,9 +447,6 @@ class RuntimeLayerTest(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('fixture executable\n')
             p.chmod(0o700)
-        (self.artifact / 'plank/source').mkdir(parents=True)
-        (self.artifact / 'plank/libplank.so.1.0.0').write_bytes(b'synthetic Plank library')
-        (self.artifact / 'plank/source/notice').write_text('synthetic corresponding source')
         self.layer = self.root / 'layer'
         subprocess.run([sys.executable, str(HERE / 'assemble-runtime.py'),
                         str(self.artifact), str(self.layer)], check=True)
@@ -455,10 +454,6 @@ class RuntimeLayerTest(unittest.TestCase):
     def test_complete_layer_and_sources(self):
         result = audit.audit(self.layer)
         self.assertTrue(result['layerSha256'])
-        self.assertEqual((self.layer / 'usr/lib/x86_64-linux-gnu/libplank.so.1.0.0').read_bytes(),
-                         (self.artifact / 'plank/libplank.so.1.0.0').read_bytes())
-        self.assertEqual((self.layer / 'usr/share/doc/cindy-plank/source/notice').read_text(),
-                         'synthetic corresponding source')
         self.assertEqual((self.layer / 'usr/local/bin/cindy-seccomp').read_bytes(),
                          (HERE / 'runtime-support/seccomp-launch.py').read_bytes())
         self.assertEqual((self.layer / 'usr/bin/chromium').read_bytes(),
@@ -487,7 +482,7 @@ class RuntimeLayerTest(unittest.TestCase):
                      for folder in ('bin', 'lib/cindy') for p in (self.layer / 'usr/local' / folder).iterdir()}
         self.assertEqual(installed, {
             'bin/cindy-seccomp', 'bin/cindy-linux-desktop', 'bin/cindy-cloud-healthcheck.mjs',
-            'bin/cindy-dock-terminal', 'bin/cindy-dock-chrome', 'bin/claude', 'bin/codex',
+            'bin/cindy-dock-terminal', 'bin/cindy-dock-chrome', 'bin/cindy-dock-cindy', 'bin/claude', 'bin/codex',
             'lib/cindy/xfce-session', 'lib/cindy/keyring-check.mjs', 'lib/cindy/seccomp.json',
             'lib/cindy/github-device-login.py'})
         # Everything the wrapper starts from this layer is installed; node is the base's.
@@ -501,6 +496,34 @@ class RuntimeLayerTest(unittest.TestCase):
         self.assertIn('/usr/local/share/cindy/agent-skills/apply-agent-skills.py', helpers)
         for helper in helpers:
             self.assertTrue((self.layer / helper.lstrip('/')).is_file(), helper)
+
+    def test_menu_lists_only_the_panel_chrome(self):
+        # Chrome's package entry opens the default profile; the menu keeps the panel's one.
+        menu = ET.parse(self.layer / 'etc/xdg/menus/applications-merged/cindy-cloud.menu').getroot()
+        network = next(m for m in menu.findall('Menu') if m.findtext('Name') == 'Network')
+        self.assertEqual([f.text for f in network.iter('Filename')], ['google-chrome.desktop'])
+        self.assertTrue((self.layer / 'usr/share/applications/com.cindy.cloud-chrome.desktop').is_file())
+        self.assertFalse((self.layer / 'usr/lib/x86_64-linux-gnu/libplank.so.1.0.0').exists())
+
+    def test_application_menu_has_icons_before_xsettings_starts(self):
+        settings = configparser.ConfigParser()
+        settings.read(self.layer / 'etc/gtk-3.0/settings.ini')
+        self.assertTrue(settings.getboolean('Settings', 'gtk-menu-images'))
+
+    def test_panel_launchers_run_programs_of_this_layer(self):
+        # The panel copies its launchers' desktop entries into the home on its first start,
+        # so the programs they name must stay at those paths in every later image.
+        panel_spec = importlib.util.spec_from_file_location('apply_panel', HERE / 'runtime-desktop-xfce/apply-panel.py')
+        panel = importlib.util.module_from_spec(panel_spec)
+        panel_spec.loader.exec_module(panel)
+        own = [name for name in panel.LAUNCHERS if name.startswith('com.cindy.')]
+        self.assertEqual(len(own), 3)
+        for name in own:
+            with self.subTest(entry=name):
+                entry = (self.layer / 'usr/share/applications' / name).read_text()
+                program = re.search(r'(?m)^Exec=(\S+)', entry).group(1)
+                self.assertTrue(program.startswith('/usr/local/bin/cindy-dock-'), program)
+                self.assertTrue((self.layer / program.lstrip('/')).is_file(), program)
 
     def test_startup_ignores_interpreters_installed_by_the_user(self):
         # PATH starts with directories in the home. A node or python3 that a user or a
@@ -529,7 +552,6 @@ class RuntimeLayerTest(unittest.TestCase):
     def test_shell_scripts_parse(self):
         desktop = HERE / 'runtime-desktop-xfce'
         for script in [desktop / 'cindy-linux-desktop', desktop / 'xfce-session', desktop / 'cindy-user-tools.sh',
-                       desktop / 'plank/build.sh',
                        HERE / 'build-runtime.sh', HERE / 'prepare-linux.sh']:
             subprocess.run(['bash', '-n', str(script)], check=True)
 
