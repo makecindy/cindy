@@ -1521,9 +1521,9 @@ describe('ModelSelector trigger variants', () => {
   // catalog names (docs/dev-rules/protocol-compatibility/model-access-silent-switch.md). The case above
   // covers a source that really lacks the model; here sending works, yet the trigger was red and the
   // panel offered 「管理来源」. A reopened task has no remembered label either, so the trigger read
-  // 「模型信息暂不可用」 instead of the model's name. Minimal input: connected xd lists auto only for
-  // codex, task engine pi, first render without the flag.
-  it('does not flag a model that the next send moves to its catalog engine', async () => {
+  // 「模型信息暂不可用」 instead of the model's name. The button must preview Codex only while
+  // the same Auto selection is pending a silent switch, and keep Pi without that preview.
+  it('previews the next agent only while a silent switch is pending', async () => {
     providersRef.providers = [{
       id: 'xd', name: 'Cindy AI', connected: true, agents: ['pi', 'codex'], routing: { pi: {}, codex: {} },
       models: { pi: [], codex: [{ id: 'auto', name: 'Auto', contextWindow: 400000, efforts: ['high'], defaultEffort: 'high', silentSwitch: true }] },
@@ -1532,12 +1532,17 @@ describe('ModelSelector trigger variants', () => {
       remoteAgent: undefined, modelId: 'auto', effort: 'high' as Effort, onModelChange: vi.fn(), onEffortChange: vi.fn(),
       vendorKey: 'pi' as const, currentProviderId: 'xd', actualRoute: true, sourceDisconnected: true,
       onProviderChange: vi.fn(), onNavigateToProviders: vi.fn(), onReconnectSource: vi.fn(), unifiedPanel: true,
+      engineMarkVendor: 'pi' as const,
     };
     try {
       const view = render(React.createElement(ModelSelector, props));
-      expect(screen.getByRole('button', { name: /模型不可用/ })).toBeTruthy();
-      view.rerender(React.createElement(ModelSelector, { ...props, silentSwitchOnSend: true }));
+      expect(screen.getByRole('button', { name: /模型不可用/ })
+        .querySelector('[data-composer-engine-mark="pi"]')).not.toBeNull();
+      view.rerender(React.createElement(ModelSelector, { ...props, silentSwitchTarget: 'codex' }));
       const trigger = screen.getByRole('button', { name: /^Select model.*Auto/ });
+      expect(trigger.querySelector('[data-composer-engine-mark="codex"]')).not.toBeNull();
+      expect(trigger.title).toMatch(/Current: Pi · Auto\s+Next message: Codex · Auto/);
+      expect(trigger.getAttribute('aria-label')).toContain('Next message: Codex · Auto');
       expect(trigger.title).not.toContain('模型不可用');
       expect(trigger.textContent).toContain('Auto');
       expect(trigger.textContent).not.toContain('模型不可用');
