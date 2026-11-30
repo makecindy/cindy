@@ -10178,6 +10178,7 @@
         "storage": "디스크 공간과 권한을 확인하세요",
         "identity": "디렉터리 확인 필요",
         "conflict": "해결되지 않은 병합 충돌이 있습니다",
+        "submodule": "초기화된 Git 서브모듈이 포함되어 있습니다",
         "failed": "정리를 완료하지 못함",
         "pending": "대기 중"
       },
@@ -18404,6 +18405,7 @@
           "automationMultiDesc": "대상: {{names}}.",
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” 정리가 일시 중지됨",
           "worktreeRecycleConflictDesc": "해결되지 않은 Git 병합 충돌로 인해 자동 정리가 중지되었습니다. 충돌을 해결하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleSubmoduleDesc": "초기화된 Git 서브모듈로 인해 자동 정리가 중지되었습니다. 직접 정리하거나 디렉터리를 유지하세요.",
           "worktreeRecycleIdentityDesc": "자동 정리를 계속하기 전에 디렉터리 확인이 필요합니다.",
           "worktreeRecycleStorageDesc": "디스크 공간 또는 권한 문제로 자동 정리가 중단되었습니다.",
           "worktreeRecycleIntegrityDesc": "백업 검증에 실패하여 디렉터리를 그대로 유지했습니다.",

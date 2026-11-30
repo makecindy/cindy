@@ -10178,6 +10178,7 @@
         "storage": "請查磁碟空間與權柄",
         "identity": "目錄身分需查",
         "conflict": "尚有未解之合併衝突",
+        "submodule": "含已啟用之 Git 子模組",
         "failed": "回收未能畢",
         "pending": "已入佇列"
       },
@@ -18404,6 +18405,7 @@
           "automationMultiDesc": "涉：{{names}}。",
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合併衝突，自動回收已停。請解衝突或留存目錄。",
+          "worktreeRecycleSubmoduleDesc": "含已啟用之 Git 子模組，自動回收已停。請手動清理或留存目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需查，自動回收已停。",
           "worktreeRecycleStorageDesc": "磁碟餘量或權限不足，自動回收已停。",
           "worktreeRecycleIntegrityDesc": "備份校驗未過，原目錄已留存待查。",
