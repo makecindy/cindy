@@ -153,6 +153,7 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
         'settings.remote.configDiagnostic.syntax',
         'settings.remote.detail.agentProxyWaiting',
         'settings.remoteControl.sections.ssh',
+        'settings.remoteControl.v2.providers.popover.relayHost',
       ],
     },
   },
