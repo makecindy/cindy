@@ -4,7 +4,7 @@ import type { Effort, ProviderModelRecord } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, nativeBridgeApiKey, NATIVE_BRIDGE_SESSION_HEADER } from './pi-provider-transport.js';
 import { createResponsesHandler, type ResponsesBridgeHandler } from '@cindy/anthropic-responses-bridge';
-import { ChatSseTranslator, classifySystemOrderError, coalesceLeadingSystemMessages, shouldRetrySystemNormalization, translateResponsesRequestWithContext, type ChatBridgeCapabilities, type ResponsesRequest } from '@cindy/responses-chat-bridge';
+import { ChatSseTranslator, classifySystemOrderError, coalesceLeadingSystemMessages, isUnsupportedResponsesFeatureError, shouldRetrySystemNormalization, translateResponsesRequestWithContext, type ChatBridgeCapabilities, type ResponsesRequest } from '@cindy/responses-chat-bridge';
 
 /** Reasoning blobs are private to a connection, not to a shared upstream URL. */
 export function claudeProviderReasoningNamespace(url: string, providerId?: string): string {
@@ -76,10 +76,20 @@ export function createClaudeProviderBridge(options: {
     }
     if (nativeFetch) return nativeFetch(_url, init);
     if (options.protocol === 'openai-responses') return options.fetchImpl(options.url, init);
-    const translated = translateResponsesRequestWithContext(responses, { capabilities: {
-      ...options.capabilities,
-      ...(options.supportsFastMode ? { passthroughFields: [...(options.capabilities?.passthroughFields ?? []), 'service_tier'] } : {}),
-    } });
+    let translated: ReturnType<typeof translateResponsesRequestWithContext>;
+    try {
+      translated = translateResponsesRequestWithContext(responses, { capabilities: {
+        ...options.capabilities,
+        ...(options.supportsFastMode ? { passthroughFields: [...(options.capabilities?.passthroughFields ?? []), 'service_tier'] } : {}),
+      } });
+    } catch (error) {
+      if (!isUnsupportedResponsesFeatureError(error)) throw error;
+      // The Messages handler uses this response body as the Anthropic error message.
+      const message = error.feature === "input content part 'input_image'"
+        ? 'This model connection does not accept images. Remove the image or select a model connection that supports image input.'
+        : error.message;
+      return new Response(message, { status: 400 });
+    }
     const send = (request: typeof translated.request): Promise<Response> => options.fetchImpl(options.url, {
       ...init,
       body: JSON.stringify(normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true })),

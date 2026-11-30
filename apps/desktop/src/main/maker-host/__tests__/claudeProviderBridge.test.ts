@@ -56,6 +56,22 @@ const chatStream = [
 ].map(frame => `data: ${JSON.stringify(frame)}\r\n\r\n`).join('') + 'data: [DONE]\r\n\r\n';
 
 describe('Claude Code custom provider translation', () => {
+  // #14156: the same Messages request must stop on local rejection but allow SDK retries on transport failure.
+  it('distinguishes local image rejection from a failed gateway connection', async () => {
+    let requests = 0;
+    const disconnected = () => { requests++; throw new TypeError('fetch failed'); };
+    const rejected = await runBridge('openai-chat', true, '', disconnected, { capabilities: {} });
+    expect(rejected.status).toBe(400);
+    expect(JSON.parse(rejected.body)).toMatchObject({ type: 'error', error: {
+      type: 'invalid_request_error', message: expect.stringMatching(/remove the image/i),
+    } });
+    expect(requests).toBe(0);
+    const failed = await runBridge('openai-chat', true, '', disconnected);
+    expect(failed.status).toBe(502);
+    expect(JSON.parse(failed.body).error.type).toBe('api_error');
+    expect(requests).toBe(1);
+  });
+
   // #10269, unit: exercise the real Messages bridge and installed Chat adapter;
   // protocol projection alone did not detect the rejected claude-code identity.
   it('round-trips Carbon tools through the Claude Messages bridge with Copilot IDE identity', async () => {
