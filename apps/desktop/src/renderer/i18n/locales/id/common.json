@@ -1394,7 +1394,8 @@
     "REMOTE_AGENT_SHARE_UNAVAILABLE": "Model tidak diganti: penyedia yang dibagikan sementara tidak tersedia (komputer pemiliknya offline atau berbagi dimatikan sementara). Coba lagi nanti atau pilih model lain.",
     "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "Model tidak diganti: ini adalah pembagian versi lama dan tidak bisa dipakai selama “Hanya pakai Agent-Net” aktif. Matikan sakelar itu atau pilih model lain.",
     "SSH_HOST_KEY_MISMATCH": "Kunci host SSH berubah",
-    "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy tidak dapat membaca lampiran sumber; pesan tidak dikirim. Simpan salinan ke “Unduhan” atau folder lain yang dapat diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran dan kirim lagi."
+    "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy tidak dapat membaca lampiran sumber; pesan tidak dikirim. Simpan salinan ke “Unduhan” atau folder lain yang dapat diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran dan kirim lagi.",
+    "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana."
   },
   "providerError": {
     "AUTH_INVALID": "Autentikasi antarmuka ini gagal. Periksa alamat, kunci, dan metode autentikasinya.",
@@ -10897,7 +10898,10 @@
         "vision-bridge": "Jembatan visi",
         "auxiliary": "Permintaan bantu lainnya"
       }
-    }
+    },
+    "referenceValue": "Nilai acuan",
+    "partialEstimate": "Sebagian pemakaian tanpa perkiraan",
+    "estimateUnavailable": "Tidak ada perkiraan"
   },
   "usageDashboard": {
     "title": "Penggunaan & biaya",
@@ -13347,7 +13351,13 @@
         "saveFailed": "Rekan belum dipulihkan. Isianmu tetap tersimpan di sini. Coba lagi nanti.",
         "reload": "Muat Ulang Profil"
       },
-      "modelSetupHint": "Komputer ini tidak punya model buddy yang bisa dipakai. Atur default buddy di Penyedia → Perutean pintar. Cindy akan mencoba lagi otomatis."
+      "modelSetupHint": "Komputer ini tidak punya model buddy yang bisa dipakai. Atur default buddy di Penyedia → Perutean pintar. Cindy akan mencoba lagi otomatis.",
+      "projectMoveRefused": "“{{device}}” belum bisa menerima {{name}}. Pilih komputer lain.",
+      "projectUnavailableItem": "Pindah ke “{{device}}” · dukungan proyek terbatas",
+      "projectUnavailableMeta": "Dukungan proyek terbatas",
+      "projectUnavailableNote": "Riwayat obrolan tetap tersinkron. Aturan proyek dan otomasi tidak berlaku di “{{device}}”.",
+      "desktopSkillTargetOutdated": "“{{device}}” belum bisa menerima Skill berisi lebih dari 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer itu atau ",
+      "desktopSkillTargetOutdated_skill": "“{{device}}” belum bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal"
     },
     "market": {
       "heading": "Temukan Rekan",
@@ -15260,7 +15270,9 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Berjalan di {{device}}",
         "providerGroupRunningHere": "Berjalan di komputer ini",
-        "providerGroupUnassigned": "Grup penyedia memilih komputer saat tugas dimulai; penggunaan lalu ditampilkan untuk komputer itu"
+        "providerGroupUnassigned": "Grup penyedia memilih komputer saat tugas dimulai; penggunaan lalu ditampilkan untuk komputer itu",
+        "deviceCatalog": "Model di {{device}}",
+        "routeTaskEffort": "Tingkat penalaran hanya untuk tugas ini (rute “{{name}}” tidak berubah)"
       },
       "speed": {
         "label": "Kecepatan",
@@ -15827,7 +15839,10 @@
       "runningWithWorktree": "Tunggu sampai semuanya selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi.",
       "runningWithWorktree_one": "Tunggu sampai selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi.",
       "runningWithWorktree_other": "Tunggu sampai semuanya selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi.",
-      "runningWithWorktree_many": "Tunggu sampai semuanya selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi."
+      "runningWithWorktree_many": "Tunggu sampai semuanya selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi.",
+      "remoteAutoWorktreeSub": "Memulai worktree baru dari kode terbaru yang sudah di-merge",
+      "autoWorktreeEnabled": "Worktree aktif — mulai dari {{branch}}",
+      "autoWorktreeSaveFailed": "Pengaturan worktree tidak dapat disimpan"
     },
     "sendDelivery": {
       "menuAria": "Cara mengirim pesan ini",
@@ -15916,7 +15931,6 @@
       "localGroupHint": "Branch di komputer ini",
       "remoteOptionSub": "Mulai bersih dari kode jarak jauh terbaru yang sudah di-merge",
       "footerGuideCta": "Baru dengan branch & worktree? Panduan 30 dtk",
-      "kbdSwitchHint": "↑↓ navigasi",
       "guideTitle": "Panduan branch & worktree",
       "guideBranchTitle": "1. Apa itu branch?",
       "guideBranchDesc": "Anggap saja draf paralel proyekmu. Kamu bisa membangun fitur atau bereksperimen dengan aman tanpa memengaruhi versi utama.",
@@ -17455,7 +17469,8 @@
       "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
       "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis.",
       "unreachable": "Layanan akun Codex sementara tidak terjangkau.",
-      "rechecking": "Layanan akun Codex sementara tidak terjangkau. Mencoba lagi pada {{resetAt}}."
+      "rechecking": "Layanan akun Codex sementara tidak terjangkau. Mencoba lagi pada {{resetAt}}.",
+      "verificationRequired": "Akun Google yang dipakai tugas ini perlu verifikasi. Buka Google di browser, masuk dengan akun itu dan selesaikan verifikasi, lalu coba lagi"
     },
     "filePreview": {
       "changed": "Berkas berubah",
@@ -18292,7 +18307,6 @@
         "wake": "Kembalikan sekarang",
         "restore": "Pulihkan tugas",
         "process": "Tandai selesai (arsipkan)",
-        "empty": "Kotak masuk kosong",
         "snoozeFailed": "Gagal menyimpan waktu tunda. Periksa koneksi dan pastikan komputer pemilik tugas sudah diperbarui.",
         "hours": "{{count}} jam lagi",
         "hours_one": "{{count}} jam lagi",
@@ -21101,7 +21115,13 @@
       "remoteCapabilityUnavailable": "Server atau komputer saat ini belum mendukung tindakan ini.",
       "reconnectAutoResumeExhausted": "Lanjutan otomatis mencapai batas percobaannya.",
       "reconnectAutoResumeDisabled": "Lanjutan otomatis dimatikan.",
-      "codexReconnectStalled": "Koneksi model tidak pulih dalam 2 menit."
+      "codexReconnectStalled": "Koneksi model tidak pulih dalam 2 menit.",
+      "remoteEngineMissingOnDevice": "Tidak ada mesin yang tersedia di {{deviceName}}. Pasang mesin di komputer itu, mulai ulang {{appName}}, lalu coba lagi.",
+      "remotePiSelectionInvalid": "Versi Pi yang dipilih tidak tersedia di komputer jarak jauh. Pulihkan versi Pi yang berfungsi di komputer itu, mulai ulang {{appName}}, lalu coba lagi.",
+      "remotePiSelectionInvalidOnDevice": "Versi Pi yang dipilih tidak tersedia di {{deviceName}}. Pulihkan versi Pi yang berfungsi di komputer itu, mulai ulang {{appName}}, lalu coba lagi.",
+      "scheduleRemoteAgentLocationUnsupported": "Perangkat ini belum bisa menjalankan Agent tugas terjadwal di perangkat lain.",
+      "scheduleDesktopNotificationUnsupported": "Perangkat ini belum mendukung notifikasi desktop",
+      "scheduleBoundModelSelectionUnsupported": "Perangkat ini belum bisa menimpa model, penyedia, atau pengaturan penalaran tugas terjadwal yang tertaut ke tugas yang ada."
     },
     "validation": {
       "feishuFieldsRequired": "App ID dan App Secret wajib diisi",
@@ -23213,7 +23233,40 @@
     "incomplete": "Sebagian konten tidak bisa ditampilkan.",
     "sendTooManyArguments": "Pesan ini memakai lebih dari {{limit}} item dalam satu langkah. Minta asisten memecahnya ke kelompok lebih kecil.",
     "sendValueUnavailable": "Ada nilai yang dipakai pesan ini tidak tersedia. Minta asisten memeriksa kolom formulir.",
-    "sendTextUnavailable": "Pesan tidak dapat disiapkan untuk dikirim."
+    "sendTextUnavailable": "Pesan tidak dapat disiapkan untuk dikirim.",
+    "run": "Jalankan",
+    "callDone": "Terkirim",
+    "callUnavailable": "Aksi tombol ini tidak tersedia. Minta asisten memeriksanya.",
+    "callFailed": "Tidak berhasil. Isianmu tetap tersimpan; coba lagi.",
+    "callNeedsDesktopUpdate": "Perbarui Cindy di komputer yang menjalankan tugas ini untuk memakai tombol ini.",
+    "resultTooLarge": "Selesai, tetapi hasilnya terlalu besar untuk ditampilkan di sini.",
+    "addRow": "Tambah baris",
+    "removeRow": "Hapus baris",
+    "step": {
+      "done": "selesai",
+      "current": "berjalan",
+      "pending": "belum dimulai",
+      "failed": "gagal"
+    },
+    "expand": "Buka tampilan penuh",
+    "close": "Tutup",
+    "showMore": "Tampilkan semua",
+    "showLess": "Tampilkan lebih sedikit",
+    "annotate": {
+      "select": "Pilih",
+      "pan": "Geser tampilan",
+      "point": "Titik",
+      "box": "Kotak",
+      "brush": "Kuas",
+      "arrow": "Panah",
+      "undo": "Urungkan",
+      "redo": "Ulangi",
+      "remove": "Hapus tanda",
+      "zoomIn": "Perbesar",
+      "zoomOut": "Perkecil",
+      "fit": "Sesuaikan tampilan",
+      "imageUnavailable": "Gambar ini tidak tersedia."
+    }
   },
   "setupMigration": {
     "title": "Asisten migrasi",
@@ -23889,7 +23942,9 @@
     "verificationRequiredStatus": "Perlu verifikasi",
     "verifyAccount": "Verifikasi",
     "verifyAccountAria": "Verifikasi {{name}} di browser",
-    "verifyAccountDetail": "Layanan meminta kamu memverifikasi akun ini di browser sebelum bisa dipakai. Kuotanya muncul setelah selesai dan kembali."
+    "verifyAccountDetail": "Layanan meminta kamu memverifikasi akun ini di browser sebelum bisa dipakai. Kuotanya muncul setelah selesai dan kembali.",
+    "loginSignedInAs": "Akun masuk tidak cocok · sekarang {{identity}}",
+    "loginSignedInElsewhere": "Command line masih masuk ke akun lain, jadi masuk lagi tidak akan menggantikannya. Keluar dulu di command line, lalu pilih Masuk lagi. Untuk akun yang kamu tambahkan terpisah, hapus lalu tambahkan lagi."
   },
   "sessionNotify": {
     "finished": "Tugas ini sudah menyelesaikan gilirannya. Jawaban akhirnya:",
@@ -24050,8 +24105,6 @@
       "addSource": "Tambah sumber",
       "chooseModel": "Pilih model",
       "notConnected": "Belum tersambung",
-      "moveUp": "Naikkan",
-      "moveDown": "Turunkan",
       "remove": "Keluarkan dari mode ini",
       "useSource": "Biarkan mode ini memakai {{name}}",
       "try": {
@@ -24139,11 +24192,8 @@
       "failed": "Tidak dapat beralih ke {{model}}. Tugas tetap di model saat ini."
     },
     "auto": {
-      "pickFor": "Strategi untuk {{name}}",
       "hiddenTag": "Disembunyikan",
       "show": "Tampilkan di pemilih model",
-      "assignedBy": "Tugas baru ditetapkan oleh “{{strategy}}”",
-      "adjust": "Sesuaikan di Perutean pintar",
       "accounts_other": "{{count}} accounts",
       "computers_other": "{{count}} computers",
       "routedAccounts": "Tiap akun ini adalah sumber tersendiri di rute Perutean pintar “{{route}}”: mana yang dipakai dan urutannya diatur di sana.",
@@ -24158,7 +24208,6 @@
       "addWholeHint": "Semua modelnya bergabung ke rute ini. Di pemilih model, rute bekerja seperti satu penyedia: pilih model seperti biasa dan rute menentukan anggotanya yang menjalankan.",
       "addModelHint": "Tambah satu model dari satu penyedia. Memilih rute ini akan memilih salah satu sumber sesuai strateginya.",
       "models_other": "{{count}} models",
-      "providers_other": "{{count}} providers",
       "shownModels": "Model yang ditampilkan",
       "shownModelsNote": "Sakelar ini hanya menentukan apakah model tercantum di pemilih model. Secara default masing-masing mengikuti anggota: jika ada anggota yang menampilkan model, model tampil di sini.",
       "showModel": "Tampilkan {{name}} di rute ini",
