@@ -1090,6 +1090,61 @@ describe('CompanionShadowBanner', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  // #11999 review (zqchris, P2), unit tier: a local BUSY without homeDeviceId (e.g. concurrent
+  // local repair mutex on B) must NOT synthesize A's deviceId from cache, must NOT show the
+  // wait/stop dialog, and must NOT send any stop retry to A.
+  it('never shows stop dialog or contacts A when CompanionProfileRepairDialog receives a local BUSY without homeDeviceId', async () => {
+    const { CompanionProfileRepairDialog } = await import('../CompanionProfileRepairDialog');
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.repairCompanionProfile
+      .mockResolvedValueOnce({
+        ok: true,
+        draft: { token: 'tok-local-busy', fields: [{ field: 'identitySource', source: 'x'.repeat(20), maxLength: 15 }] },
+      })
+      .mockResolvedValueOnce({ ok: false, code: 'BUSY' });
+    render(<CompanionProfileRepairDialog botId="mia" name="Mia" open onOpenChange={vi.fn()} />);
+    const textarea = await screen.findByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'short edit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.repair.save' }));
+
+    expect(await screen.findByText('bots.cloud.repair.localBusy')).toBeTruthy();
+    expect(screen.queryByText('bots.cloud.busyTitle:{"name":"Mia"}')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'bots.cloud.busyStop' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'bots.cloud.busyWait' })).toBeNull();
+    expect(textarea.value).toBe('short edit');
+    expect(maker.repairCompanionProfile).toHaveBeenCalledTimes(2);
+    expect(maker.switchCompanionHome).not.toHaveBeenCalled();
+  });
+
+  // #11999 review (zqchris, P1), unit tier: when an older online home (< v6) returns
+  // home_repair_required, CompanionProfileRepairDialog instructs repairing on A and keeps B's edits.
+  it('instructs repairing on an older online home and preserves B draft on home_repair_required', async () => {
+    const { CompanionProfileRepairDialog } = await import('../CompanionProfileRepairDialog');
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.repairCompanionProfile
+      .mockResolvedValueOnce({
+        ok: true,
+        draft: { token: 'tok-old-a', fields: [{ field: 'identitySource', source: 'x'.repeat(20), maxLength: 15 }] },
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        code: 'HOME_OUTDATED',
+        profileRepairError: 'home_repair_required',
+        homeDeviceId: 'laptop',
+        homeName: 'Laptop',
+      });
+    render(<CompanionProfileRepairDialog botId="mia" name="Mia" open onOpenChange={vi.fn()} />);
+    const textarea = await screen.findByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'short edit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.repair.save' }));
+
+    expect(await screen.findByText('bots.cloud.repair.repairOnHome:{"device":"Laptop"}')).toBeTruthy();
+    expect(textarea.value).toBe('short edit');
+    expect((screen.getByRole('button', { name: 'bots.cloud.repair.save' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   // #11999 review (zqchris, P2), unit tier: CloudCompanionOfflineView carries the original
   // homeDeviceId from BUSY into wait/stop retries so a moved companion on another computer is never stopped.
   it('binds busyHomeDeviceId on BUSY retry from CloudCompanionOfflineView', async () => {

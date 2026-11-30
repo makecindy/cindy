@@ -86,5 +86,9 @@ describe("cloud companion device-link contract", () => {
       expect(parseCompanionCloudRemoteActionResult({ ...refusal, oversizedSkill: invalid })).toEqual(refusal);
     }
     expect(parseCompanionCloudRemoteActionResult({ ok: false, code: "BUSY", oversizedSkill })).toEqual({ ok: false, code: "BUSY" });
+    expect(parseCompanionCloudRemoteActionResult({ ok: false, code: "FAILED", profileRepairError: "changed" }))
+      .toEqual({ ok: false, code: "FAILED", profileRepairError: "changed" });
+    expect(parseCompanionCloudRemoteActionResult({ ok: false, code: "FAILED", profileRepairError: "other" }))
+      .toEqual({ ok: false, code: "FAILED" });
   });
 });

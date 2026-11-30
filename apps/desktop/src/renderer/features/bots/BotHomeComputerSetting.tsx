@@ -173,9 +173,9 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         askForce({ deviceId: cloud.selfDeviceId ?? target.deviceId, name: '', online: true, isSelf: true }, decidedHome(result.homeDeviceId, result.homeName));
         return;
       }
-      // Still working and nothing chosen yet: offer to wait for the turn or stop it.
-      if (!result.ok && result.code === 'BUSY' && !options?.whenBusy) {
-        setBusyHomeId(result.homeDeviceId ?? choices?.homeDeviceId ?? home ?? null);
+      // Still working and nothing chosen yet: offer to wait for or stop only when BUSY binds the reporting home.
+      if (!result.ok && result.code === 'BUSY' && !options?.whenBusy && typeof result.homeDeviceId === 'string' && result.homeDeviceId.length > 0) {
+        setBusyHomeId(result.homeDeviceId);
         setBusyTarget(target);
         return;
       }
@@ -536,9 +536,9 @@ export function useCompanionContinueHere({
           setForceHome({ id: result.homeDeviceId, name: result.homeName?.trim() || null });
           return;
         }
-        if (result.code === 'BUSY' && !options?.whenBusy) {
-          const fallbackHome = getCompanionCloudSnapshot().actors.find((candidate) => candidate.externalId === botId)?.homeDeviceId ?? null;
-          setBusyHomeId(result.homeDeviceId ?? fallbackHome ?? '');
+        // Only offer wait/stop when BUSY explicitly names the home that reported it (never a local mutex).
+        if (result.code === 'BUSY' && !options?.whenBusy && typeof result.homeDeviceId === 'string' && result.homeDeviceId.length > 0) {
+          setBusyHomeId(result.homeDeviceId);
           return;
         }
         if (result.code === 'PROFILE_SNAPSHOT_MISSING' && !options?.allowMissingProfile) {

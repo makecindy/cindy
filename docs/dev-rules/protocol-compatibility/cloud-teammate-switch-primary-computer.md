@@ -2,6 +2,16 @@
 
 > 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
 
+2026-11-30（#11999）：`maker:companion-cloud:caps` 的 `companionCloud` 升至 6（`COMPANION_CLOUD_PROFILE_REPAIR_HAND_OVER_VERSION = 6`），
+表示主力电脑在 `maker:companion-cloud:hand-over` 的第三个参数里支持可选的 `profileCorrection: { version, values }`。
+发起方在远端资料修复保存且主力电脑恢复在线时：
+- 先在本机持久化带 `fromHomeDeviceId` 的待确认 `profileCorrection`（防回包丢失或旧归属快照 `reconcile` 清掉修订），再向版本 ≥ 6 的主力电脑发起交出。
+- 交出端完成最终同步（`flush`）后，以传入的 `profileCorrection` 校验当前云端资料快照的版本与字段长度；版本不变且校验通过则完成归属写入并降级，
+  新主力到达时自动备份原资料并应用修订；若主力电脑在线期间已改过资料导致版本变化，交出端拒绝交出并返回 `FAILED` + 可选 `profileRepairError: 'changed'`，
+  保持原主力不变。
+- 若主力电脑版本 < 6（不支持带修正交出），发起方不发交出、不写归属、保留本机草稿，提示先在原主力修复资料或更新 Cindy。
+- 属于增量可选字段，不新增 channel、中转帧或服务端接口；`profileCorrection` 只经 `maker:companion-cloud:hand-over` 的远程控制解析，不接受本机 `switch-home` IPC 传入；官方与自建中转继续透传，Mobile 不改原生指纹。
+
 2026-11-25（#12842）：登记的主力电脑在交出前找不到本安装可运行的伙伴时，交接回包在原有 `FAILED` 上附带可选的 `handOverFailure: 'HOME_NOT_READY'`。新版迁移工具据此提示在主力电脑检查伙伴、待原对话可用后重试。旧源端省略详情，旧发起端继续按一般失败处理。沿用原交接通道和中转透传，无需新增请求。
 
 2026-11-23（#12112）：`maker:companion-cloud:caps` 的 `companionCloud` 升至 5，表示接收端能原文恢复正文超过 64 KiB 的导入技能。

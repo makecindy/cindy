@@ -13530,7 +13530,10 @@
         "loadFailed": "Não foi possível ler o perfil. Tente novamente.",
         "backupFailed": "Não foi possível guardar uma cópia do perfil original. A correção não foi aplicada. Verifique o espaço livre e tente novamente.",
         "saveFailed": "O companheiro ainda não foi restaurado. As suas alterações continuam aqui; tente novamente.",
-        "reload": "Recarregar"
+        "reload": "Recarregar",
+        "repairOnHome": "O computador principal «{{device}}» voltou a ficar online, mas a versão do Cindy nele não consegue aplicar esta correção de perfil durante a transferência. Corrija o perfil em «{{device}}» ou atualize o Cindy lá primeiro; as suas alterações continuam aqui.",
+        "repairOnHome_unnamed": "O computador principal voltou a ficar online, mas a versão do Cindy nele não consegue aplicar esta correção de perfil durante a transferência. Corrija o perfil ou atualize o Cindy nesse computador primeiro; as suas alterações continuam aqui.",
+        "localBusy": "Este computador já está a processar uma restauração ou correção de perfil para este companheiro. As suas alterações continuam aqui; tente novamente dentro de momentos."
       }
     },
     "market": {

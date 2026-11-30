@@ -13370,7 +13370,10 @@
         "loadFailed": "资料暂不可读，请再试。",
         "backupFailed": "原资料备份未成，更正未用。请查磁盘余量后再试。",
         "saveFailed": "伙伴未恢复，所改仍存于此，请稍后再试。",
-        "reload": "重新读取"
+        "reload": "重新读取",
+        "repairOnHome": "主机「{{device}}」已复在线，然其 Cindy 版本较旧，未可于交接时行此更正。请先于「{{device}}」更正资料或更新 Cindy，所改仍存于此。",
+        "repairOnHome_unnamed": "原主机已复在线，然其 Cindy 版本较旧，未可于交接时行此更正。请先于彼机更正资料或更新 Cindy，所改仍存于此。",
+        "localBusy": "此机正理此伙伴之恢复或更正，请稍后再试，所改仍存于此。"
       }
     },
     "market": {

@@ -7,9 +7,10 @@ import type { DeliverToCanonical } from './directRoom.js';
 import { isMissingBotModelError } from '../../shared/ipc-errors.js';
 import { randomUUID } from 'node:crypto';
 import {
-  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION,
-  COMPANION_CLOUD_SKILL_SOURCE_VERSION, COMPANION_CLOUD_STORE_READ_VERSION, COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION,
-  DeviceLinkError, companionCloudCapsVersion, type CompanionOversizedSkill, type InvokeResultPayload,
+  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_PROFILE_REPAIR_HAND_OVER_VERSION,
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_SKILL_SOURCE_VERSION, COMPANION_CLOUD_STORE_READ_VERSION,
+  COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, DeviceLinkError, companionCloudCapsVersion, type CompanionOversizedSkill,
+  type InvokeResultPayload,
 } from '@cindy/device-link';
 import { parseBotSkillFile } from '../maker-ipc/botSkillStore.js';
 import { correctedProfile, profileRepairFields, profileRepairVersion, CompanionProfileRepairError, type ProfileCorrection } from './profileRepair.js';
@@ -437,7 +438,7 @@ type TakeOverBasis =
 /** One home decision: the choices shown, and what they rest on. */
 interface HomeDecision {
   choices: CompanionHomeChoices;
-  basis: { kind: 'local' | 'remote' | 'unavailable' | 'unconfirmed' } | Exclude<TakeOverBasis, { kind: 'forced' }>;
+  basis: { kind: 'local' | 'unavailable' | 'unconfirmed' } | { kind: 'remote'; version: number } | Exclude<TakeOverBasis, { kind: 'forced' }>;
 }
 
 /** Same computers Orca may run work on (orcaRemoteWorkers.isExecutionDeviceCandidate). */
@@ -844,9 +845,12 @@ export function startCompanionCloud(input: {
     })()
       .then(result => {
         if (correction) state.update(botId, actorId, entry => {
-          if (entry.profileCorrection?.version === correction.version) entry.profileCorrection.restored = {
-            preference: entry.prefs[COMPANION_PROFILE_KEY]?.revision ?? 0, store: entry.stored?.[COMPANION_PROFILE_KEY]?.revision ?? 0,
-          };
+          if (entry.profileCorrection?.version === correction.version) {
+            delete entry.profileCorrection.fromHomeDeviceId;
+            entry.profileCorrection.restored = {
+              preference: entry.prefs[COMPANION_PROFILE_KEY]?.revision ?? 0, store: entry.stored?.[COMPANION_PROFILE_KEY]?.revision ?? 0,
+            };
+          }
         });
         // Arrived (taken over, pulled down or no longer demoted): a teammate still on V1 here
         // becomes a project now, not only at the next start. Never holds up the arrival.
@@ -1187,7 +1191,7 @@ export function startCompanionCloud(input: {
       return { basis: { kind: 'unavailable' }, choices: { homeDeviceId: home, homeName, mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] } };
     // The home's own view: it decides which computers can receive the companion (this one included).
     const targets = await link!.targets(home);
-    return { basis: { kind: 'remote' }, choices: { homeDeviceId: home, homeName, mode: 'remote',
+    return { basis: { kind: 'remote', version: answer.version }, choices: { homeDeviceId: home, homeName, mode: 'remote',
       targets: targets.filter(target => target.deviceId !== home).map(target => target.deviceId === self
         ? { ...target, name: target.name || here.name, isSelf: true } : { ...target, isSelf: false }),
       // The home only lists computers that allow its control, so this one is missing for that reason.
@@ -1205,7 +1209,12 @@ export function startCompanionCloud(input: {
   }
 
   /** Everything the new home needs reaches the server, then the home moves and this copy is demoted. */
-  async function handOver(actor: CompanionRuntimeActor, targetDeviceId: string, targetVersion: number): Promise<CompanionCloudActionResult> {
+  async function handOver(
+    actor: CompanionRuntimeActor,
+    targetDeviceId: string,
+    targetVersion: number,
+    profileCorrection?: ProfileCorrection,
+  ): Promise<CompanionCloudActionResult> {
     // A running turn would keep working here (tools, files, replies) after the target took over.
     const turnActive = async () => !!(await input.host.isBotBusy?.(actor.externalId));
     if (await turnActive()) return { ok: false, code: 'BUSY' };
@@ -1216,7 +1225,7 @@ export function startCompanionCloud(input: {
         preferencesOnly: targetVersion < COMPANION_CLOUD_STORE_READ_VERSION,
         validateValues: targetVersion < COMPANION_CLOUD_SKILL_SOURCE_VERSION ? checkLegacySkillSizes : undefined,
       });
-      await checkProfileSources(actor);
+      await checkProfileSources(actor, profileCorrection);
     }
     catch (error) {
       input.log?.warn('Companion hand-over stopped: sync did not finish', { actorId: actor.id, code: errorCode(error) });
@@ -1224,7 +1233,8 @@ export function startCompanionCloud(input: {
         return { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' };
       }
       if (error instanceof SkillTargetOutdated) return { ok: false, code: 'SKILL_TARGET_OUTDATED', oversizedSkill: error.skill };
-      return error instanceof BotProfileSourceTooLong ? actionFailure(error) : syncFailure(error);
+      return error instanceof BotProfileSourceTooLong || error instanceof CompanionProfileRepairError
+        ? actionFailure(error) : syncFailure(error);
     }
     // Checked again right before the move: a turn may have started during the flush.
     if (await turnActive()) return { ok: false, code: 'BUSY' };
@@ -1271,7 +1281,12 @@ export function startCompanionCloud(input: {
         // A local id may now refer to a different cloud actor. In particular, an old
         // retirement must never disable that replacement (state.update uses the same boundary).
         if (entry && entry.actorId !== actor.id) entry = state.update(botId, actor.id, () => undefined);
-        if (entry?.profileCorrection && (actor.disabled || actor.homeDeviceId !== entry.profileCorrection.homeDeviceId)) {
+        const pendingCorrection = entry?.profileCorrection;
+        const keepCorrection = !!pendingCorrection && !actor.disabled && (
+          actor.homeDeviceId === pendingCorrection.homeDeviceId
+          || (pendingCorrection.fromHomeDeviceId !== undefined && actor.homeDeviceId === pendingCorrection.fromHomeDeviceId)
+        );
+        if (pendingCorrection && !keepCorrection) {
           entry = state.update(botId, actor.id, next => { delete next.profileCorrection; });
         }
         if (actor.disabled) {
@@ -1376,6 +1391,16 @@ export function startCompanionCloud(input: {
         if (decision.basis.kind === 'unconfirmed' && !request.force)
           return { ok: false, code: 'HOME_UNRESPONSIVE', homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' };
         if (choices.mode === 'remote') {
+          const homeVersion = decision.basis.kind === 'remote' ? decision.basis.version : 0;
+          if (homeVersion < COMPANION_CLOUD_PROFILE_REPAIR_HAND_OVER_VERSION) {
+            return {
+              ok: false,
+              code: 'HOME_OUTDATED',
+              profileRepairError: 'home_repair_required',
+              homeDeviceId: choices.homeDeviceId,
+              homeName: choices.homeName ?? '',
+            };
+          }
           const chosen = choices.targets.find(target => target.deviceId === input.selfDeviceId);
           if (!chosen) return { ok: false, code: 'TARGET_UNAVAILABLE' };
           try {
@@ -1386,30 +1411,99 @@ export function startCompanionCloud(input: {
             recordProfileFailure(currentActor, currentActor.id, error);
             return homeActionFailure('takeOver', botId, error, { stage: 'profile-check' });
           }
+          const acceptedValues = Object.fromEntries(
+            Object.entries(correction.values).map(([key, value]) => [key, value.trim()]),
+          ) as ProfileCorrection['values'];
+          const accepted = {
+            homeDeviceId: input.selfDeviceId,
+            fromHomeDeviceId: choices.homeDeviceId ?? undefined,
+            version: correction.version,
+            values: acceptedValues,
+          };
+          // Persist before asking the remote home to hand over so a lost reply or an intervening stale
+          // reconcile never drops the owner-approved correction once ownership commits (#11999 review).
+          state.update(botId, currentActor.id, entry => {
+            const previous = entry.profileCorrection;
+            entry.profileCorrection = {
+              ...accepted,
+              ...(previous?.version === accepted.version
+                && canonicalJson(previous.values) === canonicalJson(accepted.values)
+                && previous.backedUp ? { backedUp: true } : {}),
+            };
+          });
+          const clearPendingCorrection = () => {
+            state.update(botId, currentActor.id, entry => {
+              const current = entry.profileCorrection;
+              if (current && !current.restored && current.homeDeviceId === input.selfDeviceId
+                && current.fromHomeDeviceId === (choices.homeDeviceId ?? undefined)
+                && current.version === accepted.version
+                && canonicalJson(current.values) === canonicalJson(accepted.values)) {
+                delete entry.profileCorrection;
+              }
+            });
+          };
           let handOverResult: CompanionCloudActionResult;
           try {
-            handOverResult = await input.host.homeLink!.handOver(choices.homeDeviceId!, botId, input.selfDeviceId,
-              request.whenBusy ? { whenBusy: request.whenBusy } : undefined);
+            handOverResult = await input.host.homeLink!.handOver(choices.homeDeviceId!, botId, input.selfDeviceId, {
+              ...(request.whenBusy ? { whenBusy: request.whenBusy } : {}),
+              profileCorrection: { version: correction.version, values: acceptedValues },
+            });
           } catch (error) {
+            // The home may have already committed PATCH before the reply was lost: check authoritative actors.
+            const freshActors = await input.api<CompanionRuntimeActor[]>('/actors').catch(() => null);
+            const fresh = Array.isArray(freshActors)
+              ? freshActors.find(candidate => candidate.id === draft.actorId && candidate.externalId === botId && candidate.kind === 'bot')
+              : undefined;
+            if (fresh && !fresh.disabled && fresh.homeDeviceId === input.selfDeviceId) {
+              currentActor.homeDeviceId = input.selfDeviceId;
+              repairDrafts.delete(botId);
+              repairing.delete(botId);
+              await refreshForeground?.().catch(() => undefined);
+              publish();
+              return { ok: true, handedOver: true };
+            }
+            if (fresh && (fresh.disabled || fresh.homeDeviceId !== draft.home)) {
+              clearPendingCorrection();
+              repairDrafts.delete(botId);
+              await refreshForeground?.().catch(() => undefined);
+              publish();
+              return fresh.disabled
+                ? { ok: false, code: 'FAILED', profileRepairError: 'changed' }
+                : { ok: false, code: 'HOME_CONFLICT', homeDeviceId: fresh.homeDeviceId ?? null };
+            }
+            if (fresh && fresh.homeDeviceId === draft.home) clearPendingCorrection();
             await refreshForeground?.().catch(() => undefined);
             publish();
             return homeActionFailure('switchHome', botId, error, { fallback: 'OFFLINE' });
           }
           if (!handOverResult.ok) {
-            if (handOverResult.code === 'HOME_CONFLICT') await refreshForeground?.().catch(() => undefined);
+            if (handOverResult.code === 'HOME_CONFLICT') {
+              await refreshForeground?.().catch(() => undefined);
+              const refreshed = actorOf(botId);
+              if (refreshed && !refreshed.disabled && refreshed.id === draft.actorId && refreshed.homeDeviceId === input.selfDeviceId) {
+                repairDrafts.delete(botId);
+                repairing.delete(botId);
+                publish();
+                return { ok: true, handedOver: true };
+              }
+            }
+            clearPendingCorrection();
+            if (handOverResult.profileRepairError === 'changed') repairDrafts.delete(botId);
             homeActionFailure('switchHome', botId, new Error(handOverResult.code));
             publish();
+            if (handOverResult.profileFailure) {
+              return {
+                ok: false,
+                code: 'HOME_OUTDATED',
+                profileRepairError: 'home_repair_required',
+                homeDeviceId: choices.homeDeviceId,
+                homeName: choices.homeName ?? '',
+              };
+            }
             return handOverResult.code === 'BUSY'
               ? { ...handOverResult, homeDeviceId: choices.homeDeviceId, homeName: choices.homeName ?? '' }
               : handOverResult;
           }
-          const accepted = { homeDeviceId: input.selfDeviceId, version: correction.version,
-            values: Object.fromEntries(Object.entries(correction.values).map(([key, value]) => [key, value.trim()])) };
-          state.update(botId, currentActor.id, entry => {
-            const previous = entry.profileCorrection;
-            entry.profileCorrection = { ...accepted, ...(previous?.version === accepted.version
-              && canonicalJson(previous.values) === canonicalJson(accepted.values) && previous.backedUp ? { backedUp: true } : {}) };
-          });
           repairDrafts.delete(botId);
           // Clear the repair guard before refreshForeground so reconcile can schedule arrival immediately.
           repairing.delete(botId);
@@ -1562,7 +1656,7 @@ export function startCompanionCloud(input: {
       // past the flush, or past the move. Background sync resumes after the copy is demoted.
       // Still working: wait for (or stop) the turn first, outside the sync lock so its reply keeps syncing.
       if (!(await settleBusy(actor.externalId, options?.whenBusy))) return { ok: false, code: 'BUSY' };
-      return mirrors.exclusive(() => uploads.exclusive(() => handOver(actor, targetDeviceId, targetVersionNow)));
+      return mirrors.exclusive(() => uploads.exclusive(() => handOver(actor, targetDeviceId, targetVersionNow, options?.profileCorrection)));
     },
 
     async homeChoices(botId) {

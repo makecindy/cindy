@@ -77,9 +77,12 @@ const bot = z.object({
   pendingRebuild: z.boolean().optional(),
   /** The never-synced local copy was backed up before a take-over; retries do not back it up again. */
   backedUp: z.boolean().optional(),
-  /** Owner-approved correction for an unfinished restore; local/account scoped, never sent on the wire. */
+  /** Owner-approved correction for an unfinished restore; local/account scoped, persisted before hand-over. */
   profileCorrection: z.object({
-    homeDeviceId: z.string(), version: z.string(),
+    homeDeviceId: z.string(),
+    /** Present while awaiting a remote hand-over from this home so a stale pre-move reconcile preserves it. */
+    fromHomeDeviceId: z.string().optional(),
+    version: z.string(),
     values: z.object({ identitySource: z.string().max(12000).optional(), userContextSource: z.string().max(12000).optional() }),
     backedUp: z.boolean().optional(),
     /** Once restored, the uploader owns retries. Drop this only after its profile revision advances. */

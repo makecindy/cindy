@@ -13420,7 +13420,10 @@
         "loadFailed": "Das Profil konnte nicht gelesen werden. Versuchen Sie es erneut.",
         "backupFailed": "Das ursprüngliche Profil konnte nicht gesichert werden. Die Korrektur wurde nicht angewendet. Prüfen Sie den freien Speicherplatz und versuchen Sie es erneut.",
         "saveFailed": "Der Begleiter wurde noch nicht wiederhergestellt. Ihre Änderungen bleiben hier erhalten. Versuchen Sie es erneut.",
-        "reload": "Neu laden"
+        "reload": "Neu laden",
+        "repairOnHome": "Der Hauptcomputer „{{device}}“ ist wieder online, aber seine Cindy-Version kann diese Profilkorrektur bei der Übergabe nicht anwenden. Korrigieren Sie das Profil zuerst auf „{{device}}“ oder aktualisieren Sie Cindy dort; Ihre Änderungen bleiben hier erhalten.",
+        "repairOnHome_unnamed": "Der Hauptcomputer ist wieder online, aber seine Cindy-Version kann diese Profilkorrektur bei der Übergabe nicht anwenden. Korrigieren Sie das Profil zuerst dort oder aktualisieren Sie Cindy; Ihre Änderungen bleiben hier erhalten.",
+        "localBusy": "Dieser Computer verarbeitet bereits eine Wiederherstellung oder Profilkorrektur für diesen Begleiter. Ihre Änderungen bleiben hier erhalten; versuchen Sie es gleich noch einmal."
       }
     },
     "market": {

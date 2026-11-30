@@ -1,4 +1,4 @@
-import type { CompanionOversizedSkill } from '@cindy/device-link';
+import type { CompanionOversizedSkill, CompanionProfileCorrection } from '@cindy/device-link';
 import type { BotProfileSourceFailure } from './botProfileSources.js';
 
 /** Cloud companions (docs/product-rules/cloud-companions.md): which computer runs each companion. */
@@ -85,7 +85,7 @@ export type CompanionCloudActionResult =
       /** Optional detail of FAILED; older clients retain the existing generic failure. */
       profileFailure?: BotProfileSourceFailure;
       /** Only on the local recovery editor response; no source text in broadcasts. */
-      profileRepairError?: 'changed' | 'invalid' | 'backup' };
+      profileRepairError?: 'changed' | 'invalid' | 'backup' | 'home_repair_required' };
 
 export interface CompanionProfileRepairField extends BotProfileSourceFailure { source: string }
 export interface CompanionProfileRepairDraft { token: string; fields: CompanionProfileRepairField[] }
@@ -136,6 +136,11 @@ export interface CompanionSwitchOptions {
    * compares-and-sets against this home.
    */
   forceHomeDeviceId?: string;
+  /**
+   * Profile correction submitted by a remote repair dialog and forwarded to the online home over
+   * `maker:companion-cloud:hand-over` (v6+). Never accepted from the local `switch-home` IPC.
+   */
+  profileCorrection?: CompanionProfileCorrection;
 }
 
 export interface CompanionTranscriptMessage {

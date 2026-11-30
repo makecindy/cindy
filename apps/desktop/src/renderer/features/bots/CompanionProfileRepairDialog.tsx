@@ -10,7 +10,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import type { CompanionProfileRepairDraft, CompanionProfileRepairRequest } from '../../../shared/companionCloud';
-import { companionCloudApi, getCompanionCloudSnapshot, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
+import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 import { ensureBotProfilesLoaded } from './botStore';
 import { useCompanionOriginRoute, waitForArrival } from './companionArrival';
 import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
@@ -37,7 +37,7 @@ function RepairForm({ botId, name, open, onOpenChange }: Props) {
   const [busyHomeId, setBusyHomeId] = useState<string | null>(null);
   const savingRef = useRef(false);
   const alive = useRef(true);
-  const [error, setError] = useState<{ kind: 'repair'; key: 'changed' | 'loadFailed' | 'backupFailed' | 'saveFailed' } | { kind: 'message'; text: string } | null>(null);
+  const [error, setError] = useState<{ kind: 'repair'; key: 'changed' | 'loadFailed' | 'backupFailed' | 'saveFailed' | 'localBusy' } | { kind: 'message'; text: string } | null>(null);
   const [changed, setChanged] = useState(false);
   useEffect(() => {
     alive.current = true;
@@ -89,16 +89,23 @@ function RepairForm({ botId, name, open, onOpenChange }: Props) {
           setForceHome({ id: result.homeDeviceId, name: result.homeName?.trim() || null });
           return;
         }
-        if (result && result.code === 'BUSY' && !options?.whenBusy) {
-          const fallbackHome = getCompanionCloudSnapshot().actors.find(candidate => candidate.externalId === botId)?.homeDeviceId ?? null;
-          setBusyHomeId(result.homeDeviceId ?? fallbackHome ?? '');
+        // Only offer wait/stop when BUSY explicitly names the home that reported it. A local BUSY
+        // (no homeDeviceId, e.g. concurrent local repair/materialization) must never offer to stop A.
+        if (result && result.code === 'BUSY' && !options?.whenBusy && typeof result.homeDeviceId === 'string' && result.homeDeviceId.length > 0) {
+          setBusyHomeId(result.homeDeviceId);
+          return;
+        }
+        if (result && result.code === 'BUSY' && !result.homeDeviceId) {
+          setError({ kind: 'repair', key: 'localBusy' });
           return;
         }
         if (result) conflict.report(result);
         const stale = result && (result.profileRepairError === 'changed' || result.code === 'HOME_CONFLICT');
         setChanged(!!stale);
         if (stale) setError({ kind: 'repair', key: 'changed' });
-        else if (result?.profileRepairError === 'backup') setError({ kind: 'repair', key: 'backupFailed' });
+        else if (result?.profileRepairError === 'home_repair_required') {
+          setError({ kind: 'message', text: t('bots.cloud.repair.repairOnHome', homeText(result.homeName)) });
+        } else if (result?.profileRepairError === 'backup') setError({ kind: 'repair', key: 'backupFailed' });
         else if (result?.code === 'HOME_OUTDATED') setError({ kind: 'message', text: t('bots.cloud.homeOutdated', { name: companionName, device: actor?.homeDevice?.name?.trim() || t('bots.cloud.unknownDevice') }) });
         else if (result?.code === 'TARGET_UNAVAILABLE') setError({ kind: 'message', text: t('bots.cloud.targetUnavailable', { device: t('bots.cloud.thisComputer') }) });
         else if (result?.code === 'OFFLINE') setError({ kind: 'message', text: t('bots.cloud.takeOverOffline', { name: companionName }) });

@@ -13370,7 +13370,10 @@
         "loadFailed": "資料暫不可讀，請再試。",
         "backupFailed": "原資料備份未成，更正未用。請查磁碟餘量後再試。",
         "saveFailed": "夥伴未恢復，所改仍存於此，請稍後再試。",
-        "reload": "重新讀取"
+        "reload": "重新讀取",
+        "repairOnHome": "主機「{{device}}」已復在線，然其 Cindy 版本較舊，未可於交接時行此更正。請先於「{{device}}」更正資料或更新 Cindy，所改仍存於此。",
+        "repairOnHome_unnamed": "原主機已復在線，然其 Cindy 版本較舊，未可於交接時行此更正。請先於彼機更正資料或更新 Cindy，所改仍存於此。",
+        "localBusy": "此機正理此夥伴之恢復或更正，請稍後再試，所改仍存於此。"
       }
     },
     "market": {

@@ -13420,7 +13420,10 @@
         "loadFailed": "Couldn’t read the profile. Try again.",
         "backupFailed": "Couldn’t back up the original profile; your correction has not been applied. Check available disk space and retry.",
         "saveFailed": "The buddy has not been restored. Your edits are still here; try again.",
-        "reload": "Reload Profile"
+        "reload": "Reload Profile",
+        "repairOnHome": "Main computer “{{device}}” is back online, but its version of Cindy can’t apply this profile correction during hand-over. Edit the profile on “{{device}}” or update Cindy there first; your edits are still here.",
+        "repairOnHome_unnamed": "The main computer is back online, but its version of Cindy can’t apply this profile correction during hand-over. Edit the profile or update Cindy on that computer first; your edits are still here.",
+        "localBusy": "This computer is already handling a restore or profile edit for this buddy. Your edits are still here; try again shortly."
       }
     },
     "market": {

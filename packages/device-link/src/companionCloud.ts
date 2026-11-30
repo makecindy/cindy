@@ -8,9 +8,12 @@
  * 4 = 另外能运行伙伴 V2（伙伴 = 一个项目）：接手时带上项目规则、项目自动化与项目记忆。低于 4 的目标
  *     标 `outdated`。新版桌面允许确认后按旧方式运行，项目规则和自动化不生效。
  * 5 = 另外能原文恢复超过编辑器 64 KiB 正文限制的导入技能。
+ * 6 = 另外在远程交出（`maker:companion-cloud:hand-over`）中支持校验并放行针对当前资料快照版本的更正（`options.profileCorrection`）。
  */
 export const COMPANION_CLOUD_CAPS_CHANNEL = 'maker:companion-cloud:caps';
-export const COMPANION_CLOUD_VERSION = 5;
+export const COMPANION_CLOUD_VERSION = 6;
+/** 主力电脑在远程交出时支持校验并放行资料更正的最低版本。 */
+export const COMPANION_CLOUD_PROFILE_REPAIR_HAND_OVER_VERSION = 6;
 /** 能原文恢复超出编辑器正文限制的技能的最低版本。 */
 export const COMPANION_CLOUD_SKILL_SOURCE_VERSION = 5;
 /** Shipped receivers before v5 applied the editor limit to the UTF-8 body of SKILL.md. */
@@ -84,9 +87,22 @@ export interface CompanionOversizedSkill {
   bodyBytes: number;
 }
 
+/** Owner-approved profile field correction sent to the current home during a profile-repair hand-over (v6+). */
+export interface CompanionProfileCorrection {
+  version: string;
+  values: Partial<Record<'identitySource' | 'userContextSource', string>>;
+}
+
 export type CompanionCloudRemoteActionResult =
   | { ok: true }
-  | { ok: false; code: string; homeDeviceId?: string | null; oversizedSkill?: CompanionOversizedSkill; handOverFailure?: 'HOME_NOT_READY' };
+  | {
+      ok: false;
+      code: string;
+      homeDeviceId?: string | null;
+      oversizedSkill?: CompanionOversizedSkill;
+      handOverFailure?: 'HOME_NOT_READY';
+      profileRepairError?: 'changed' | 'invalid';
+    };
 
 /** Declared cloud-companion version, or 0 when the answer is not a caps record. */
 export function companionCloudCapsVersion(value: unknown): number {
@@ -130,6 +146,9 @@ export function parseCompanionCloudRemoteActionResult(value: unknown): Companion
   const failure = { ok: false as const, code, ...(homeDeviceId !== undefined ? { homeDeviceId } : {}) };
   if (record.ok === false && record.code === 'FAILED' && record.handOverFailure === 'HOME_NOT_READY') {
     return { ...failure, handOverFailure: 'HOME_NOT_READY' };
+  }
+  if (record.ok === false && code === 'FAILED' && (record.profileRepairError === 'changed' || record.profileRepairError === 'invalid')) {
+    return { ...failure, profileRepairError: record.profileRepairError };
   }
   if (code === 'SKILL_TARGET_OUTDATED' && record.oversizedSkill && typeof record.oversizedSkill === 'object') {
     const { slug, bodyBytes } = record.oversizedSkill as Record<string, unknown>;

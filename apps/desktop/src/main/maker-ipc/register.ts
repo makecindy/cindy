@@ -14930,8 +14930,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         targets: async (deviceId) =>
           parseCompanionCloudRemoteTargets(await invokeDeviceValue(invokeBotPeer, deviceId, COMPANION_CLOUD_TARGETS_CHANNEL, [])),
         handOver: async (deviceId, botId, targetDeviceId, options) => {
+          const remoteOptions = {
+            ...(options?.whenBusy ? { whenBusy: options.whenBusy } : {}),
+            ...(options?.profileCorrection ? { profileCorrection: options.profileCorrection } : {}),
+          };
+          const args = Object.keys(remoteOptions).length > 0 ? [botId, targetDeviceId, remoteOptions] : [botId, targetDeviceId];
           const result = parseCompanionCloudRemoteActionResult(await invokeDeviceValue(invokeBotPeer, deviceId,
-            COMPANION_CLOUD_HAND_OVER_CHANNEL, options?.whenBusy ? [botId, targetDeviceId, { whenBusy: options.whenBusy }] : [botId, targetDeviceId]));
+            COMPANION_CLOUD_HAND_OVER_CHANNEL, args));
           return result.ok ? result : { ...result, code: companionFailureCode(result.code) };
         },
         merge: async (deviceId, keepBotId, fromBotIds) =>

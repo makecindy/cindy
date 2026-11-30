@@ -13530,7 +13530,10 @@
         "loadFailed": "Impossible de lire le profil. Réessayez.",
         "backupFailed": "Impossible de sauvegarder le profil d’origine ; la correction n’a pas été appliquée. Vérifiez l’espace disque disponible et réessayez.",
         "saveFailed": "Le compagnon n’est pas encore restauré. Vos modifications sont conservées ici ; réessayez.",
-        "reload": "Recharger"
+        "reload": "Recharger",
+        "repairOnHome": "L’ordinateur principal « {{device}} » est de nouveau en ligne, mais sa version de Cindy ne peut pas appliquer cette correction de profil lors du transfert. Corrigez le profil sur « {{device}} » ou mettez à jour Cindy dessus d’abord ; vos modifications sont conservées ici.",
+        "repairOnHome_unnamed": "L’ordinateur principal est de nouveau en ligne, mais sa version de Cindy ne peut pas appliquer cette correction de profil lors du transfert. Corrigez le profil ou mettez à jour Cindy sur cet ordinateur d’abord ; vos modifications sont conservées ici.",
+        "localBusy": "Cet ordinateur traite déjà une restauration ou une correction de profil pour ce compagnon. Vos modifications sont conservées ici ; réessayez dans un instant."
       }
     },
     "market": {
