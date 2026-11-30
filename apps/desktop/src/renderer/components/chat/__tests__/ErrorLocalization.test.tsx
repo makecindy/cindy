@@ -667,3 +667,31 @@ it.each(['live', 'tail', 'history'] as const)(
     expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
   },
 );
+
+// #13201 / #13601, unit: 两个终态原因码都只说明「这一轮没拿到完成确认」。
+// 生产入口：ErrorBanner（实时横幅）与 ErrorMessageCard（历史错误行）共用
+// errorReasonI18n 的 reason→文案映射；用户可观察结果 = 两处显示同一条中性文案，
+// 原始报错仍留在可展开的详情里。
+// 现有覆盖缺口：errorMessageRestore 只断言映射表本身，没有任何用例渲染这两个
+// 原因码，所以「crash 被说成模型没返回详情」「关闭原因直接露出英文原文」都没被挡住。
+// 最小失败输入：errorReason='session_closed_mid_turn'（改动前无映射 → 界面显示
+// maker-core 英文原文）、errorReason='session_event_loop_crashed'（改动前显示
+// 「模型未返回错误详情」并劝重试）。
+// tier：unit（jsdom 组件渲染，走真实 locale bundle）。
+it.each([
+  ['session_event_loop_crashed', 'Session event loop stopped unexpectedly without a terminal event', zhCN.logic.errors.sessionInterrupted],
+  ['session_closed_mid_turn', 'Session closed before the current turn delivered a terminal event', zhCN.logic.errors.sessionClosedMidTurn],
+])('names the unfinished turn instead of blaming the model (%s)', async (reason, rawMessage, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={rawMessage} errorReason={reason} onRetry={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(rawMessage)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={rawMessage} reason={reason} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(rawMessage)).toBeNull();
+});

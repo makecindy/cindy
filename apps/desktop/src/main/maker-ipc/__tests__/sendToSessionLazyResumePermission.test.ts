@@ -7,6 +7,8 @@ import { createSessionOptionsReconciler, type SessionExecutionRow } from '../ses
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 import { isBotGroupInTaskClientId } from '../../../shared/botGroupChat.js';
 import { isShadowedCompanionSession } from '../botSessionInputGuard.js';
+import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
+import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
 import { assertTaskActionCurrent, hasTaskActionAuthorization } from '../taskActionAuthorization.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
@@ -239,6 +241,7 @@ function botTaskDispatchHarness(
     deferredProductTurnFailureGate: { clearSession: noop },
     withCindyMakeProjectUse: (_root: string, _workdir: string, dispatch: () => Promise<unknown>) => dispatch(),
     assertTaskActionCurrent, hasTaskActionAuthorization, TurnDispatchRejectedError, toSessionDispatchOutcome,
+    BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
     restoreAutoReviewUserIntent, readAutoReviewHistory, verifiedOwnerRequestText,
     maker: {
@@ -1612,5 +1615,53 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       expect(enqueue).toHaveBeenCalledTimes(3);
       expect(h.bootstrapped).toEqual([]);
     }
+  });
+
+  it('queues bot voice handoffs cleanly when model-group reconcile defers until idle', async () => {
+    const enqueue = vi.fn(async () => undefined);
+    const runModelGroup = vi.fn(async () => ({ switched: false }));
+    const h = botTaskDispatchHarness(
+      { canonical: { permissionMode: 'auto', planModeEnabled: false } },
+      {
+        canonical: {
+          id: 'canonical',
+          agentKind: 'claude-code',
+          isTurnRunning: () => true,
+          getStatus: () => 'active',
+          hasRecyclableProjectResourceDrift: () => false,
+        },
+      },
+      {
+        reconcileBotModelRoute: async () => {
+          throw new BotRouteWaitingForIdleError(() => false);
+        },
+        runDesktopModelGroupBeforeSend: runModelGroup,
+        enqueueSendToSessionMessage: enqueue,
+      },
+    );
+    const res = await h.dispatchBotSessionMessage({
+      targetSessionId: 'canonical',
+      clientId: 'voice-task:call-1:u-busy',
+      message: 'Check status',
+      persistedContent: 'Check status',
+      autoReviewUserText: {
+        kind: 'agent-request',
+        request: {
+          sessionId: 'canonical',
+          clientId: 'u-busy',
+          plainBody: true,
+          delegatedText: 'Check status',
+        },
+      },
+      resumeWithStoredPermissionMode: true,
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      wakeKind: 'queued',
+      queuedMessageId: 'voice-task:call-1:u-busy',
+    });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(runModelGroup).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
   });
 });

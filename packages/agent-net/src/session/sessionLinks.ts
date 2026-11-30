@@ -14,7 +14,7 @@ import {
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
-  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
+  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
   type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
   type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type PresenceSnapshot,
   type PushPayload, diagnosticChannel, invokeIntendedHoldMs, shortDeviceRef,
@@ -855,7 +855,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const deadline = performance.now() + (timeoutMs ?? this.requestTimeout());
     // 只在对方说了它的去重记忆是哪一份时才续：重开后那份没变（没重启、没清空）才再发，免得它已经忘了这次请求、再执行一遍。
     const hostEpoch = peer.hostInvokeEpoch;
-    const continuable = hostEpoch !== null && !isPeerResetRetryableInvoke(channel, args) && !isFilePeerStreamTransfer({ channel, args });
+    const voiceOp = channel === DL_VOICE_CALL_CHANNEL ? (args?.[0] as { op?: unknown } | undefined)?.op : undefined;
+    const isEphemeralVoiceFrame = voiceOp === 'audio' || voiceOp === 'ping';
+    const continuable = hostEpoch !== null
+      && !isPeerResetRetryableInvoke(channel, args)
+      && !isFilePeerStreamTransfer({ channel, args })
+      && !isEphemeralVoiceFrame;
     const id = newSessionRequestId();
     const lane = agentNetRequestLane(channel, args);
     peer.pendingInvokes += 1;
