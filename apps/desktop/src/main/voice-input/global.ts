@@ -73,7 +73,7 @@ import {
   windowsTextInsertionClient,
 } from './windowsTextInsertion.js';
 import {
-  executeLinuxX11GuardedInsertion,
+  executeLinuxX11GuardedPaste,
   linuxTextInsertionClient,
 } from './linuxTextInsertion.js';
 
@@ -250,6 +250,8 @@ type MacPasteTarget = {
   hwnd?: string;
   /** X11 Window ID serialized as decimal string (Linux X11 global overlay only). */
   xid?: string;
+  /** X11 WM_CLASS strings (instance / class) for terminal paste shortcut detection. */
+  wmClass?: string[];
 };
 
 // Surrounding text around the user's cursor in the originally-focused element.
@@ -348,6 +350,10 @@ const MAC_CORE_EDITING_SHORTCUTS = new Set(['KeyA', 'KeyC', 'KeyV', 'KeyX', 'Key
 const DEFAULT_COMMAND_TIMEOUT_MS = 2500;
 const MAC_TEXT_INSERTION_HELPER_PASTE_TIMEOUT_MS = 5000;
 const CLIPBOARD_RESTORE_DELAY_MS = 600;
+// X11 clipboard pastes are asynchronous SelectionRequest round-trips from the
+// target application back to Cindy after XTest sends Ctrl+V / Ctrl+Shift+V.
+// Restoring too early can race the target app and paste prior clipboard data.
+const LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS = 1200;
 const OVERLAY_CANCEL_ACCELERATOR = 'Escape';
 const PASTE_DEBUG_TAG = '[global-paste-debug]';
 // Explicit dev diagnostics for tuning external dictionary learning. This
@@ -3189,18 +3195,21 @@ async function pasteTextToMacTarget(text: string, pasteTarget: MacPasteTarget | 
   );
 }
 
-function scheduleClipboardRestore(snapshot: ClipboardSnapshot | null, expectedTemporaryText: string): void {
+function scheduleClipboardRestore(
+  snapshot: ClipboardSnapshot | null,
+  expectedTemporaryText: string,
+  delayMs: number = CLIPBOARD_RESTORE_DELAY_MS,
+): void {
   if (!snapshot) return;
-  // macOS paste is asynchronous from the target app's point of view. Even after
-  // the paste command returns, the target app may still be about to read the
-  // clipboard. Restore later, and do it off the UI-critical paste path so the
-  // overlay can close as soon as paste has been issued.
+  // Paste is asynchronous from the target app's point of view (especially on
+  // X11 where the target fetches CLIPBOARD via SelectionRequest). Restore later,
+  // off the UI-critical paste path so the overlay can close immediately.
   log.debug(PASTE_DEBUG_TAG, 'clipboard restore scheduled', {
-    delayMs: CLIPBOARD_RESTORE_DELAY_MS,
+    delayMs,
   });
   setTimeout(() => {
     restoreClipboardSnapshot(snapshot, expectedTemporaryText);
-  }, CLIPBOARD_RESTORE_DELAY_MS);
+  }, delayMs);
 }
 
 type CapturedOverlayTarget = {
@@ -3244,8 +3253,7 @@ async function captureLinuxX11PasteTarget(
     }
     log.debug(PASTE_DEBUG_TAG, 'capture target result (linux-x11)', {
       target: describePasteTarget(captured.target),
-      a11yVerified: captured.a11y.verified,
-      a11yIsPassword: captured.a11y.isPassword,
+      wmClass: captured.target.wmClass,
       hasFocusedWindowFrame: Boolean(captured.frame),
     });
     return {
@@ -3270,20 +3278,31 @@ async function pasteTextToLinuxX11Target(text: string, pasteTarget: MacPasteTarg
     );
   }
   const pasteStartedAt = Date.now();
-  const result = await executeLinuxX11GuardedInsertion({
+  const result = await executeLinuxX11GuardedPaste({
     text,
     target: pasteTarget,
     client: linuxTextInsertionClient,
+    clipboard: {
+      writeText: (value) => clipboard.writeText(value, 'clipboard'),
+      readText: () => clipboard.readText('clipboard'),
+      clear: () => clipboard.clear('clipboard'),
+    },
+    captureSnapshot: captureClipboardSnapshot,
+    restoreSnapshotSync: restoreClipboardSnapshot,
+    scheduleSnapshotRestore: (snapshot, expectedTemporaryText) =>
+      scheduleClipboardRestore(snapshot, expectedTemporaryText, LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS),
   });
   if (!result.ok) {
     throw new PasteCommandError(result.message, result.detail, result.code);
   }
-  log.info('inserted global voice input text via x11', {
+  log.info('pasted global voice input text via x11', {
     chars: text.length,
     platform: process.platform,
     target: describePasteTarget(pasteTarget),
     currentProcessName: result.currentProcessName,
-    verified: true,
+    shortcut: result.shortcut,
+    commandIssued: true,
+    verified: Boolean(pasteTarget?.xid || pasteTarget?.pid),
     elapsedMs: Date.now() - pasteStartedAt,
   });
 }
