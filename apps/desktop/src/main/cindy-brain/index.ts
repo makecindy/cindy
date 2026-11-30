@@ -698,6 +698,7 @@ import { getSessionFsSnapshot, getSessionRowSnapshot } from '../localDb/ipc/sess
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore.js';
 import { getDirDepositVault, getSaveDepositVault, isPathInsideDir } from './dirDeposit.js';
 import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
+import { resolvePluginSessionInstallationKey } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import { currentPluginUsageService } from '../plugin-usage/current.js';
 import type { PluginUsageEntryKind, PluginUsageHandle, PluginUsageOutcome } from '../../shared/pluginUsage.js';
@@ -3969,22 +3970,14 @@ function getPluginMarketLedger(): PluginMarketLedger {
 
 /** Private binding identity for a page task. Reuse the verified installation source and ledger. */
 export function getPluginSessionInstallationKey(ghost: InstalledGhost): string | undefined {
-  const kind = ghost.installationSource?.kind ?? 'unknown';
-  if (ghost.builtin) return JSON.stringify(['builtin', ghost.namespace ?? null]);
-  if (kind === 'local') return JSON.stringify([kind, ghost.namespace ?? null]);
-  if (kind === 'unknown') {
-    if (ghost.namespaceState !== 'confirmed') return undefined;
-    return JSON.stringify(['instance', ghost.namespace ?? null]);
-  }
-  try {
-    const lookup = getPluginMarketLedger().lookupInstallationForAuthorization({
-      ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost),
-    });
-    if (lookup.kind !== 'found' || !lookup.record.installed) return undefined;
-    return JSON.stringify(['market', lookup.record.namespace ?? null, lookup.record.pluginId, lookup.record.sourceKey ?? null]);
-  } catch {
-    return undefined;
-  }
+  return resolvePluginSessionInstallationKey(
+    ghost,
+    (target) => getPluginMarketLedger().lookupInstallationForAuthorization(target),
+    (dir) => {
+      const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+      return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
+    },
+  );
 }
 
 function pluginMarketAuthorizationTargetFor(ghostId: string): { ghostId: string; namespace?: string | null } {
