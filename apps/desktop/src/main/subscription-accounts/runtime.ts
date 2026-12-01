@@ -3202,7 +3202,7 @@ export interface SubscriptionAccountLease {
  * binding or advancing either cursor. Quota previews deliberately remain separate. */
 export async function readSubscriptionPoolScheduling(
   providerId: string, model: string,
-  options: { remote?: boolean; ownComputer?: boolean; capability?: 'image.generate'; agent?: AgentKind; planQuotaOnly?: boolean } = {},
+  options: { remote?: boolean; ownComputer?: boolean; capability?: 'image.generate'; agent?: AgentKind; excludeCreditsFallback?: boolean } = {},
 ): Promise<SubscriptionPoolScheduling | null> {
   let summary: SubscriptionPoolScheduling | null = null;
   await acquireSubscriptionAccount(providerId, model, [], false, {
@@ -3229,6 +3229,7 @@ interface AccountAcquireOptions {
      * quota left may take it. Without this, credits-only accounts are a last resort for new picks.
      */
     planQuotaOnly?: boolean;
+    excludeCreditsFallback?: boolean;
     /** Only check that the policy can select an account (throws otherwise); reserve nothing, return null. */
     dryRun?: boolean;
     /** Internal read-only projection, delivered only with dryRun before admission errors. */
@@ -3416,7 +3417,6 @@ export async function acquireSubscriptionAccount(
     const freshBlockedBinding = freshBlockReason !== null;
     // Leaving an account that could still spend credits only pays off for an account with plan quota.
     const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted';
-    const proactivePlanMigration = planQuotaOnly && !options.reportScheduling;
     const buildMembers = (rebind: boolean, credits: boolean) => {
       const now = Date.now();
       return group.map((a) => {
@@ -3458,7 +3458,7 @@ export async function acquireSubscriptionAccount(
       // exhausted sibling account and pin tasks onto it.
       const planQuotaCooling = provider === 'openai' && !control && !a.paused && baseAdmissible
         && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled;
-      const overloadHold = !control && proactivePlanMigration && baseAdmissible && (!binding || rebind) && distinctAccounts >= 2
+      const overloadHold = !control && planQuotaOnly && baseAdmissible && (!binding || rebind) && distinctAccounts >= 2
         && accountOverloadProbation(state, provider, a.id, model);
       return {
         ...a,
@@ -3525,7 +3525,7 @@ export async function acquireSubscriptionAccount(
           if (flight && state.cache.get(key)?.quotaPending) trackRead(flight.promise);
         }
       }
-      if (!planQuotaOnly && pendingReads.size === 0) {
+      if (!planQuotaOnly && !options.excludeCreditsFallback && pendingReads.size === 0) {
         members = creditMembers;
         grouped = creditGroup;
       }

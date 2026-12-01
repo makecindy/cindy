@@ -212,7 +212,7 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
   if ((view?.subscriptionAccountKeys?.length ?? 0) < 2 && (listSubscriptionPoolSources(source.providerId)?.length ?? 0) < 2) {
     return Promise.resolve(null);
   }
-  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, planQuotaOnly: true }).then((summary) => summary && {
+  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, excludeCreditsFallback: true }).then((summary) => summary && {
     limited: summary.accounts === 0 && !summary.full,
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,

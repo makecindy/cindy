@@ -149,9 +149,9 @@ it('keeps flattened accounts independent and keeps a merged API key in reserve',
 });
 
 // 2026-12-01 回归：自动路由展开的本机订阅账号须遵守账号池实时冷却；自定义路由查内层订阅池余量须以
-// planQuotaOnly: true 调用 readSubscriptionPoolScheduling，避免把只剩 credits 的耗尽池当健康免费额度。
+// excludeCreditsFallback: true 调用 readSubscriptionPoolScheduling，避免把只剩 credits 的耗尽池当健康免费额度。
 // 生产入口：desktopResolver.resolver.resolve；最小输入：冷却中的拆平账号 + 仅剩 credits 的双号 OpenAI 池；tier: unit。
-it('skips cooling flat local accounts and treats credits-only custom-route pools as limited via planQuotaOnly', async () => {
+it('skips cooling flat local accounts and treats credits-only custom-route pools as limited', async () => {
   host.accounts = [
     { id: 'default', label: 'First subscription', paused: false, usable: true, running: 0 },
     { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
@@ -171,11 +171,11 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
   expect(flatResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'second' } });
   expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
 
-  // Custom route without accountId (e.g. "前沿") queries inner subscription pool with planQuotaOnly: true.
+  // Custom routes without accountId exclude the inner pool's Credits fallback.
   host.coolingAccounts.clear();
   host.poolScheduling.mockImplementation(async (_providerId: unknown, _model: unknown, opts?: unknown) => {
-    const planOnly = Boolean(opts && typeof opts === 'object' && (opts as { planQuotaOnly?: boolean }).planQuotaOnly);
-    return planOnly ? { accounts: 0, full: false } : { accounts: 2, full: false };
+    const excludeCredits = Boolean(opts && typeof opts === 'object' && (opts as { excludeCreditsFallback?: boolean }).excludeCreditsFallback);
+    return excludeCredits ? { accounts: 0, full: false } : { accounts: 2, full: false };
   });
   host.route = {
     ...route,
@@ -188,7 +188,7 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
   };
   const customResolved = await resolver.resolve({ selection: { type: 'route', id: 'custom-pool-plan-only' }, dryRun: true });
   expect(customResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'second-source' } });
-  expect(host.poolScheduling).toHaveBeenCalledWith('openai', 'gpt-6', expect.objectContaining({ agent: 'codex', planQuotaOnly: true }));
+  expect(host.poolScheduling).toHaveBeenCalledWith('openai', 'gpt-6', expect.objectContaining({ agent: 'codex', excludeCreditsFallback: true }));
 });
 
 it('routes by the plugin window model IDs and applies shared windows to every model', async () => {

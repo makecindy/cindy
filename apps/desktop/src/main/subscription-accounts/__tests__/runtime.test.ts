@@ -5060,7 +5060,7 @@ describe('native account assignment on the executing computer', () => {
     await expect(acquireSubscriptionAccount('openai', 'gpt-6', ['task:other'])).rejects.toThrow(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
     expect(h.bindings.has('task:other')).toBe(false);
     expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 0, full: true });
-    expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { planQuotaOnly: true })).toMatchObject({ accounts: 0, full: true });
+    expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { excludeCreditsFallback: true })).toMatchObject({ accounts: 0, full: true });
     fresh!.release();
 
     h.bindings.set('task:existing', { providerId: 'openai', accountId: 'default' });
@@ -5078,11 +5078,11 @@ describe('native account assignment on the executing computer', () => {
     moved!.release();
 
     // Once all accounts' plan quota is exhausted, credits fallback still works as last resort,
-    // while planQuotaOnly scheduling reports 0 accounts so custom model groups route away from the pool.
+    // while the scheduling preview without Credits fallback reports no accounts to custom model groups.
     secondUsedPercent = 100;
     await refreshSubscriptionPool('openai', true);
     expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 2, full: false });
-    expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { planQuotaOnly: true })).toMatchObject({ accounts: 0, full: false });
+    expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { excludeCreditsFallback: true })).toMatchObject({ accounts: 0, full: false });
     const creditsFallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:last-resort']);
     expect(creditsFallback?.accountId).toBe('default');
     creditsFallback!.release();
@@ -5105,12 +5105,14 @@ describe('native account assignment on the executing computer', () => {
     setCustomProviderKeyReader(id => id === connection ? 'synthetic-key' : null);
     const options = { includeApiKeys: true, resuming: false };
     try {
+      expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { excludeCreditsFallback: true }))
+        .toMatchObject({ accounts: 1, full: false });
       const metered = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:metered'], false, options);
       try {
         expect(metered?.apiConnectionId).toBe(connection);
         expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 1, full: false });
-        expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { planQuotaOnly: true }))
-          .toMatchObject({ accounts: 0, full: false });
+        expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { excludeCreditsFallback: true }))
+          .toMatchObject({ accounts: 0, full: true });
         const fallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:credits'], false, options);
         fallback?.release();
         expect(fallback?.accountId).toBe('default');
@@ -5208,7 +5210,7 @@ describe('native account assignment on the executing computer', () => {
       // 2 minutes later: hard overload cooldown expires, but proactive `plan-exhausted` migration
       // must NOT bounce `task-b` back onto `second` during its 15-minute probation.
       vi.setSystemTime(t0 + 2 * 60_000 + 1);
-      expect(await readSubscriptionPoolScheduling('openai', 'gpt-6.1-sol', { planQuotaOnly: true }))
+      expect(await readSubscriptionPoolScheduling('openai', 'gpt-6.1-sol', { excludeCreditsFallback: true }))
         .toMatchObject({ accounts: 1, full: false });
       expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
       expect(await prepareSubscriptionAccountFailover('task-b', {
