@@ -11,7 +11,8 @@
  *   during relaunch, and clears watchers/state on account switch.
  * - Verifies list batches stop claiming devices after blur / account switch, untracked `updating`
  *   entries are re-probed and tracked, terminal `failed` updates surface `errorCode`, and a changed
- *   reported app version invalidates the cached update entry.
+ *   reported app version invalidates the cached update entry, and one list pass keeps its status and
+ *   update batches under a single 4-request cap.
  * - Verifies `machineStatusPresentation` formats real byte/percent/idle/power values without
  *   fabricating null metrics.
  */
@@ -38,6 +39,7 @@ import {
   probeMachineStatus,
   probeMachineStatuses,
 } from '@/device-link/machineStatusStore';
+import { probeDeviceListLive } from '@/device-link/deviceListLiveProbe';
 import {
   canProbeMobilePeerUpdate,
   isNonDevAppVersion,
@@ -138,6 +140,30 @@ describe('machineStatusStore', () => {
     for (const release of releases) release();
     await batch;
     expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
+  // 最小失败输入:6 台电脑同时查状态和更新 —— 修复前两批各占 4 路,同一时刻 8 个后台请求。
+  it('keeps the status and update batches of one list pass under one shared 4-request cap', async () => {
+    let active = 0;
+    let peak = 0;
+    const invoke = vi.fn(async <T = unknown>(_deviceId: string, channel: string): Promise<T> => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      active -= 1;
+      return (channel === MACHINE_STATUS_CHANNEL
+        ? sampleStatus
+        : { version: PEER_APP_UPDATE_VERSION, state: 'up-to-date', currentVersion: '2.3.1' }) as T;
+    });
+    const ids = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'];
+
+    await probeDeviceListLive(
+      invoke as unknown as Parameters<typeof probeDeviceListLive>[0],
+      ids,
+      ids.map((deviceId) => ({ deviceId, observedVersion: '2.3.1' })),
+    );
+    expect(invoke).toHaveBeenCalledTimes(12);
+    expect(peak).toBeLessThanOrEqual(4);
   });
 });
 

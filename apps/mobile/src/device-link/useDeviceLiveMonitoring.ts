@@ -3,18 +3,17 @@ import { AppState } from 'react-native';
 import type { DeviceView } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
 import { useDeviceLink } from './DeviceLinkContext';
+import { probeDeviceListLive } from './deviceListLiveProbe';
 import { isDesktopDevicePlatform } from './machineStatusPresentation';
 import {
   machineStatusStore,
   probeMachineStatus,
-  probeMachineStatuses,
   type MachineStatusEntry,
 } from './machineStatusStore';
 import {
   canProbeMobilePeerUpdate,
   peerAppUpdateStore,
   probeMobilePeerUpdate,
-  probeMobilePeerUpdates,
   startMobilePeerUpdate,
   syncMobilePeerUpdateVersion,
   type PeerUpdateEntry,
@@ -40,7 +39,8 @@ function useAppForeground(): boolean {
 
 /**
  * Multi-computer list monitoring: probes online controllable desktop devices once
- * on focus (respecting 15s cooldown & 4-way concurrency cap) and on explicit pull-to-refresh.
+ * on focus (respecting 15s cooldown and one shared 4-way concurrency cap across the status and
+ * update batches) and on explicit pull-to-refresh.
  * No background interval timer on the list screen.
  */
 export function useMultiDeviceLiveMonitoring(
@@ -86,35 +86,25 @@ export function useMultiDeviceLiveMonitoring(
   const canProbeNowRef = useRef(canProbeNow);
   canProbeNowRef.current = canProbeNow;
 
+  // 状态与更新两批合成一轮、先后执行,共用 4 路并发上限。只有更新目标变化(例如版本号变了)时,
+  // 状态批次全部命中 15s 冷却,不会重复发请求。
   useEffect(() => {
     if (!canProbeNow) return;
     let active = true;
-    if (statusTargetsRef.current.length > 0) {
-      void probeMachineStatuses(link.invoke, statusTargetsRef.current, { shouldContinue: () => active });
-    }
+    void probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
+      shouldContinue: () => active,
+    });
     return () => {
       active = false;
     };
-  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey]);
-
-  useEffect(() => {
-    if (!canProbeNow) return;
-    let active = true;
-    if (updateTargetsRef.current.length > 0) {
-      void probeMobilePeerUpdates(link.invoke, updateTargetsRef.current, { shouldContinue: () => active });
-    }
-    return () => {
-      active = false;
-    };
-  }, [canProbeNow, link.connectionEpoch, link.invoke, updateTargetKey]);
+  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey]);
 
   const refreshLive = useCallback(async () => {
     if (link.status !== 'online') return;
-    const shouldContinue = () => canProbeNowRef.current;
-    await Promise.all([
-      probeMachineStatuses(link.invoke, statusTargetsRef.current, { force: true, shouldContinue }),
-      probeMobilePeerUpdates(link.invoke, updateTargetsRef.current, { force: true, shouldContinue }),
-    ]);
+    await probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
+      force: true,
+      shouldContinue: () => canProbeNowRef.current,
+    });
   }, [link.invoke, link.status]);
 
   const startUpdate = useCallback(
