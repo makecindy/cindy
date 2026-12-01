@@ -89,6 +89,28 @@ describe("standard provider catalog", () => {
     }
   });
 
+  // #14362 review, unit: same-connection inheritance must use the predecessor's
+  // actual API. Routing assertions alone miss capability loss for a sparse newer ID.
+  it('inherits Copilot capabilities from predecessors on the same advertised API', () => {
+    const baseUrl = 'https://api.individual.githubcopilot.com';
+    const models = parseModelsListResponse({ data: [
+      { id: 'unlisted-nova-1', supported_endpoints: ['/chat/completions'], context_window: 32000, supported_efforts: ['low', 'high'] },
+      { id: 'unlisted-nova-2', supported_endpoints: ['/v1/messages'], context_window: 64000, supported_efforts: ['max'] },
+      { id: 'unlisted-nova-3', supported_endpoints: ['/chat/completions'] },
+      { id: 'gemini-4-carbon', supported_endpoints: ['/v1/messages'], context_window: 96000 },
+      { id: 'gemini-5-carbon', supported_endpoints: ['/chat/completions'] },
+    ] }, baseUrl + '/models')!;
+    const provider = buildUserProvider({ id: 'copilot-test', name: 'Copilot', runtimes: {
+      pi: { baseUrl, wireProtocol: 'anthropic-messages', catalogPresetId: 'github-copilot', models },
+    } });
+    expect(provider.models.pi?.find(model => model.id === 'unlisted-nova-3')).toMatchObject({
+      api: 'openai-completions', contextWindow: 32000, efforts: ['low', 'high'],
+    });
+    expect(provider.models.pi?.find(model => model.id === 'gemini-5-carbon')).toMatchObject({
+      api: 'openai-completions', contextWindow: 96000,
+    });
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('preserves overrides for advertised Copilot APIs in %s', agent => {
     const baseUrl = 'https://api.business.githubcopilot.com';
     const [discovered] = parseModelsListResponse({ data: [

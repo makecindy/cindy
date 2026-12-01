@@ -448,6 +448,12 @@ export interface BuildUserProviderOptions {
   ) => (ModelMetadata & Pick<CatalogModel, 'supportsUltrafastMode'>) | undefined;
 }
 
+function copilotDiscoveryApi(model: ProviderRuntimeModelConfig) {
+  const api = model.discoveredMetadata?.nativeApi;
+  return api === 'openai-responses' || api === 'openai-completions' || api === 'anthropic-messages'
+    ? api : undefined;
+}
+
 export function buildUserProvider(
   config: CustomProviderConfig,
   options: BuildUserProviderOptions = {},
@@ -513,6 +519,22 @@ export function buildUserProvider(
     const discoverCopilotRoute = rt.catalogPresetId === 'github-copilot' && !rt.requestPath
       && !!copilotModelsUrl(withoutTrailingSlashes(resolvedBaseUrl))
       && new URL(resolvedBaseUrl).pathname.replace(/\/+$/, '') === '';
+    const predecessorProtocol = (candidate: ProviderRuntimeModelConfig) => {
+      const explicitApi = candidate.api ?? candidate.piApi;
+      const wire = candidate.route?.wireProtocol ?? rt.wireProtocol ?? defaultWireProtocol(agent);
+      const fallback = wire === 'openai-chat' ? 'openai-completions' : wire;
+      if (explicitApi || candidate.route || !discoverCopilotRoute) return explicitApi ?? fallback;
+
+      // Exact declarations still own the protocol when discovery disagrees.
+      const listed = providerModelRecord(candidate.id, resolvedBaseUrl, wire, true);
+      if (listed) return PI_MODEL_APIS.find(api => api === listed.execution.pi.api) ?? fallback;
+      const presetModel = presetRuntime?.models.find(model => model.id === candidate.id);
+      if (presetModel) {
+        const presetWire = presetModel.route?.wireProtocol ?? presetRuntime?.wireProtocol ?? wire;
+        return presetModel.api ?? presetModel.piApi ?? (presetWire === 'openai-chat' ? 'openai-completions' : presetWire);
+      }
+      return copilotDiscoveryApi(candidate) ?? fallback;
+    };
     const presetApis = new Set<ProviderRuntimeModelConfig['api']>(followsPreset ? presetRuntime.models.map(model => model.api ?? model.piApi) : []);
     const presetApi = presetApis.size === 1 ? [...presetApis][0] : undefined;
     const registrySources = [BUNDLED_CATALOG.modelRegistry, options.modelRegistry].filter(
@@ -588,11 +610,8 @@ export function buildUserProvider(
           ?? (followsPreset && sameRoute && m.api && presetModel?.api === m.api
             ? providerPresetModelRecord(preset?.id, m.id, m.api, modelUpstream) : undefined)
         : undefined;
-      const declaredApi = m.discoveredMetadata?.nativeApi;
       const discoveredCopilotApi = discoverCopilotRoute && !m.api && !m.piApi && !m.route
-        && !presetModel && !exactImported &&
-        (declaredApi === 'openai-responses' || declaredApi === 'openai-completions' || declaredApi === 'anthropic-messages')
-        ? declaredApi : undefined;
+        && !presetModel && !exactImported ? copilotDiscoveryApi(m) : undefined;
       const imported = exactImported ?? (!requestPath
         ? providerModelGenerationRecord(m.id, modelUpstream, m.api ?? m.piApi ?? discoveredCopilotApi ?? wire, followsPreset ? preset?.id : undefined)
         : undefined);
@@ -613,9 +632,7 @@ export function buildUserProvider(
         id: imported.inheritedFrom, metadata: providerModelMetadata(imported),
       });
       for (const candidate of previousModelGenerations(m.id, [...(followsPreset ? presetRuntime.models : []), ...rt.models], candidate => candidate.id)) {
-        const candidateWire = candidate.route?.wireProtocol ?? rt.wireProtocol ?? defaultWireProtocol(agent);
-        const candidateProtocol = candidate.api ?? candidate.piApi ??
-          (candidateWire === 'openai-chat' ? 'openai-completions' : candidateWire);
+        const candidateProtocol = predecessorProtocol(candidate);
         if (candidateProtocol !== protocol ||
             withoutTrailingSlashes(candidate.route?.baseUrl ?? resolvedBaseUrl) !== withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl) ||
             (candidate.route?.requestPath ?? rt.requestPath) !== (m.route?.requestPath ?? rt.requestPath)) continue;
