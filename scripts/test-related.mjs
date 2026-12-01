@@ -178,9 +178,8 @@ export function resolveGitBaseRef(runGit) {
 }
 
 function addGitNames(files, output) {
-	for (const line of String(output).split(/\r?\n/)) {
-		const trimmed = line.trim();
-		if (trimmed) files.add(normalizeRelPath(trimmed));
+	for (const file of String(output).split("\0")) {
+		if (file) files.add(file);
 	}
 }
 
@@ -205,10 +204,10 @@ export function collectChangedFiles(runGit) {
 			};
 		}
 		const files = new Set();
-		addGitNames(files, runGit(["diff", "--name-only", mergeBase, "HEAD"]));
-		addGitNames(files, runGit(["diff", "--name-only", "--cached"]));
-		addGitNames(files, runGit(["diff", "--name-only"]));
-		addGitNames(files, runGit(["ls-files", "--others", "--exclude-standard"]));
+		addGitNames(files, runGit(["diff", "--name-only", "--no-renames", "-z", mergeBase, "HEAD", "--"]));
+		addGitNames(files, runGit(["diff", "--name-only", "--no-renames", "-z", "--cached", "--"]));
+		addGitNames(files, runGit(["diff", "--name-only", "--no-renames", "-z", "--"]));
+		addGitNames(files, runGit(["ls-files", "--others", "--exclude-standard", "-z", "--"]));
 		return {
 			files: [...files].sort(),
 			base: mergeBase,
