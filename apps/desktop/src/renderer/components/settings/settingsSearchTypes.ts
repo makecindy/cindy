@@ -6,6 +6,8 @@ export interface SettingsSearchContext extends ImBotIdentity {
   /** Stored language choice, including system; matches LanguageSection mounting. */
   locale?: string;
   supportsBetaUpdateChannel?: boolean;
+  /** True on Linux when StatusNotifierWatcher is available and the tray card setting row renders. */
+  linuxTrayCardAvailable?: boolean;
   /** Loaded service selectors only; never index user endpoints, models, or credentials. */
   voiceInput?: { serviceMode: 'cindy' | 'byok'; asrProvider: string };
   voiceRefinementEnabled?: boolean;

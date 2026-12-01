@@ -124,7 +124,8 @@ describe('Linux StatusNotifierWatcher D-Bus probe', () => {
       .fn()
       .mockRejectedValueOnce(enoent)
       .mockRejectedValueOnce(enoent)
-      .mockResolvedValueOnce('   boolean true\n');
+      .mockResolvedValueOnce('   boolean true\n')
+      .mockResolvedValueOnce('   variant       boolean true\n');
     await expect(
       probeLinuxStatusNotifierWatcher({
         platform: 'linux',
@@ -136,8 +137,38 @@ describe('Linux StatusNotifierWatcher D-Bus probe', () => {
     expect(runDbusSend).toHaveBeenNthCalledWith(
       3,
       '/usr/bin/dbus-send',
-      expect.arrayContaining(['--session', '--print-reply=literal']),
+      expect.arrayContaining(['--session', '--print-reply=literal', 'org.freedesktop.DBus.NameHasOwner']),
     );
+    expect(runDbusSend).toHaveBeenNthCalledWith(
+      4,
+      '/usr/bin/dbus-send',
+      [
+        '--session',
+        '--print-reply=literal',
+        '--dest=org.kde.StatusNotifierWatcher',
+        '/StatusNotifierWatcher',
+        'org.freedesktop.DBus.Properties.Get',
+        'string:org.kde.StatusNotifierWatcher',
+        'string:IsStatusNotifierHostRegistered',
+      ],
+    );
+
+    // Review (#14381): dbus-send fallback must also reject when IsStatusNotifierHostRegistered is false.
+    const runDbusSendNoHost = vi
+      .fn()
+      .mockRejectedValueOnce(enoent)
+      .mockRejectedValueOnce(enoent)
+      .mockResolvedValueOnce('   boolean true\n')
+      .mockResolvedValueOnce('   variant       boolean false\n');
+    await expect(
+      probeLinuxStatusNotifierWatcher({
+        platform: 'linux',
+        env: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' },
+        run: runDbusSendNoHost,
+        forceRefresh: true,
+      }),
+    ).resolves.toBe(false);
+    expect(isLinuxStatusNotifierAvailable()).toBe(false);
   });
 
   it('keeps owned watcher usable when IsStatusNotifierHostRegistered property call is unsupported', async () => {

@@ -121,8 +121,9 @@ async function probeWithBusctl(run: DbusProbeRunner): Promise<boolean | 'missing
 }
 
 async function probeWithDbusSend(run: DbusProbeRunner): Promise<boolean> {
+  let ownedOut: string;
   try {
-    const ownedOut = await run(DBUS_SEND_PATH, [
+    ownedOut = await run(DBUS_SEND_PATH, [
       '--session',
       '--print-reply=literal',
       '--dest=org.freedesktop.DBus',
@@ -130,9 +131,26 @@ async function probeWithDbusSend(run: DbusProbeRunner): Promise<boolean> {
       'org.freedesktop.DBus.NameHasOwner',
       `string:${STATUS_NOTIFIER_BUS_NAME}`,
     ]);
-    return /\bboolean\s+true\b/.test(ownedOut);
   } catch {
     return false;
+  }
+  if (!/\bboolean\s+true\b/.test(ownedOut)) return false;
+  try {
+    const hostOut = await run(DBUS_SEND_PATH, [
+      '--session',
+      '--print-reply=literal',
+      `--dest=${STATUS_NOTIFIER_BUS_NAME}`,
+      STATUS_NOTIFIER_OBJECT_PATH,
+      'org.freedesktop.DBus.Properties.Get',
+      `string:${STATUS_NOTIFIER_BUS_NAME}`,
+      `string:${STATUS_NOTIFIER_HOST_REGISTERED_PROP}`,
+    ]);
+    if (/\bboolean\s+false\b/.test(hostOut)) return false;
+    return true;
+  } catch {
+    // Some minimal StatusNotifierWatcher implementations omit Properties.Get;
+    // since the bus name itself is owned, treat the watcher as present.
+    return true;
   }
 }
 

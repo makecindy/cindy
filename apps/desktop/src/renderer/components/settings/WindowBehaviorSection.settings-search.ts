@@ -42,7 +42,8 @@ export const windowBehaviorSettings = defineSettings({
     titleKey: 'settings.windowBehavior.linuxTrayCard.label',
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.linuxTrayCard.hint',
-    isVisible: ({ platform }) => platform === 'linux',
+    isVisible: ({ platform, linuxTrayCardAvailable }) =>
+      platform === 'linux' && linuxTrayCardAvailable === true,
   },
   closeBehaviorLabel: {
     id: 'settings.windowBehavior.closeBehavior.label',

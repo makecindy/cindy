@@ -632,4 +632,30 @@ describe('settings search catalog', () => {
       expect(ids(true)).not.toContain(id);
     }
   });
+
+  // Review (#14381): Linux tray card row only renders when StatusNotifierWatcher
+  // makes the tray card available; search visibility must follow the same flag.
+  // Minimal failing input: Linux context with linuxTrayCardAvailable omitted or false.
+  // Tier: unit.
+  it('indexes linuxTrayCardLabel only when linuxTrayCardAvailable is true on Linux', () => {
+    const ids = (override: Record<string, unknown> = {}) =>
+      buildSettingsSearchDocuments(t, TAB_IDS, {
+        platform: 'linux',
+        region: 'cn',
+        mode: 'cloud',
+        membershipKind: 'personal',
+        ...override,
+      }).map(({ entry }) => entry.id);
+
+    expect(ids()).not.toContain('settings.windowBehavior.linuxTrayCard.label');
+    expect(ids({ linuxTrayCardAvailable: false })).not.toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
+    expect(ids({ linuxTrayCardAvailable: true })).toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
+    expect(ids({ platform: 'win32', linuxTrayCardAvailable: true })).not.toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
+  });
 });

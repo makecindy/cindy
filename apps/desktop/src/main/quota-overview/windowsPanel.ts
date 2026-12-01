@@ -30,6 +30,8 @@ export class WindowsQuotaPanel {
   private pendingHover?: NodeJS.Timeout;
   private hoverWatch?: NodeJS.Timeout;
   private anchor?: Rectangle;
+  /** Pinned anchor for the currently open presentation; cleared on dismiss/hide so subsequent opens sample fresh. */
+  private openAnchor?: Rectangle;
   private contentHeight = 580;
   private readonly panel = new QuotaPanelController({
     publish: view => this.send(view),
@@ -57,6 +59,7 @@ export class WindowsQuotaPanel {
         this.panel.handle({ type: 'panel', open: true });
       } else {
         this.clearHover();
+        this.openAnchor = undefined;
         this.panel.handle({ type: 'panel', open: false });
       }
     },
@@ -144,6 +147,7 @@ export class WindowsQuotaPanel {
 
   dismiss(): void {
     this.clearHover();
+    this.openAnchor = undefined;
     this.controller.hideWithOwner();
   }
 
@@ -161,6 +165,12 @@ export class WindowsQuotaPanel {
 
   private present(anchor?: Rectangle): void {
     this.anchor = anchor;
+    if (anchor?.width && anchor.height) {
+      this.openAnchor = anchor;
+    } else {
+      const cursor = screen.getCursorScreenPoint();
+      this.openAnchor = { x: cursor.x, y: cursor.y, width: 0, height: 0 };
+    }
     const owner = this.owner();
     if (owner && !owner.isDestroyed()) this.controller.open(owner.webContents);
     else focusMainWindow();
@@ -229,7 +239,10 @@ export class WindowsQuotaPanel {
     win.setAlwaysOnTop(true, 'pop-up-menu');
     win.setResizable(false);
     win.on('focus', () => this.clearHover());
-    win.on('hide', () => this.controller.resetPresentation());
+    win.on('hide', () => {
+      this.openAnchor = undefined;
+      this.controller.resetPresentation();
+    });
     win.on('blur', () => {
       if (win.isVisible() && !win.isFocused()) this.controller.hideWithOwner();
     });
@@ -237,6 +250,7 @@ export class WindowsQuotaPanel {
       if (this.window === win) {
         this.window = null;
         this.clearHover();
+        this.openAnchor = undefined;
         this.active = false;
         this.panel.stop();
       }
@@ -251,9 +265,12 @@ export class WindowsQuotaPanel {
   }
 
   private position(win: BrowserWindow): void {
-    const cursor = screen.getCursorScreenPoint();
-    // Without an icon (the low-quota alert opens the card) the pointer stands in for it.
-    const anchor = this.anchor?.width && this.anchor.height ? this.anchor : { ...cursor, width: 0, height: 0 };
+    // Reuse the anchor pinned at open time so resize/refresh never jumps with pointer motion.
+    const anchor =
+      this.openAnchor ??
+      (this.anchor?.width && this.anchor.height
+        ? this.anchor
+        : { ...screen.getCursorScreenPoint(), width: 0, height: 0 });
     const area = screen.getDisplayNearestPoint({ x: anchor.x + anchor.width / 2, y: anchor.y + anchor.height / 2 }).workArea;
     const zoom = win.webContents.getZoomFactor();
     const width = Math.min(Math.ceil(quotaPanelWidth(this.panel.view?.sources.filter(source => source.fill !== null).length ?? 0) * zoom), area.width);
