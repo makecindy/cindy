@@ -51,6 +51,8 @@ export async function openSession<T = void>(input: {
   /** Unsent task opened while the user types: project git bootstrap waits for the first send. */
   deferGitInit?: boolean;
   assertCurrent?: () => void;
+  /** Host may check the selected runtime before creating the workspace or row. */
+  admitRuntime?(id: string, selection: SessionOpenBody): Promise<SessionOpenBody>;
   /** Sample effective authority after async preparation, directly before committing. */
   finalize?: () => Pick<SessionOpenBody, 'permissionMode' | 'parentSessionId'>;
   onPersistenceStarted?: () => void;
@@ -64,16 +66,32 @@ export async function openSession<T = void>(input: {
   const db = getDbClient().drizzle;
   const id = input.id ?? randomUUID();
   const now = input.now ?? Date.now();
+  const persist = async (row: OpenedSessionRow) => {
+    input.onPersistenceStarted?.();
+    let value: T;
+    if (commit) value = await commit(row, assertCurrent);
+    else { await db.insert(sessions).values(row).run(); value = undefined as T; }
+    assertCurrent();
+    return { row, value };
+  };
+  if (input.source === 'plugin-page') {
+    const mapped = sessionCreateToRow(id, { title: input.body.title, workspaceKind: 'dialogue', model: '' }, now);
+    return persist({ ...mapped, model: '', source: input.source, agentKind: '', listMessageCount: 0 });
+  }
   if (!admitModel) throw new Error('任务模型服务尚未就绪，请稍后重试');
   // Remote model admission belongs to the execution host. Preserve the existing remote path.
   // Agent 在另一台电脑运行的任务同理：模型与来源来自那台，由那台启动时按它的目录校验。
   // 插件引擎是例外：它不是供应商，哪些位置能用(SSH、分享来的供应商都不行)要在建任务时就判清楚，
   // 所以仍交给宿主的准入(pluginEngineSessionAdmission)，那台是否开放这个引擎照旧由那台在启动时核对。
-  const selected = (input.body.remoteHostId || agentRunsOnOtherDevice(input.body)) && !isPluginEngineKind(input.body.agentKind)
+  let selected = (input.body.remoteHostId || agentRunsOnOtherDevice(input.body)) && !isPluginEngineKind(input.body.agentKind)
     ? input.body
     // Companions have their own saved route, even when its provider or effort is unset.
     : await admitModel({ ...input.body }, input.source === 'bot' ? null : undefined);
   assertCurrent();
+  if (input.admitRuntime) {
+    selected = await input.admitRuntime(id, selected);
+    assertCurrent();
+  }
   const workspaceKind = selected.workspaceKind ?? 'project';
   const explicitDir = normalizeWorkingDirForStorage(selected.workingDir) ?? undefined;
   const workingDir = workspaceKind === 'dialogue' && !explicitDir
@@ -87,10 +105,5 @@ export async function openSession<T = void>(input: {
   if (!mapped.model) throw new Error('任务模型不可用，请重新选择');
   const row = { ...mapped, model: mapped.model, ...(input.source ? { source: input.source } : {}),
     ...(input.hiddenAt !== undefined ? { hiddenAt: input.hiddenAt } : {}) };
-  input.onPersistenceStarted?.();
-  let value: T;
-  if (commit) value = await commit(row, assertCurrent);
-  else { await db.insert(sessions).values(row).run(); value = undefined as T; }
-  assertCurrent();
-  return { row, value };
+  return persist(row);
 }

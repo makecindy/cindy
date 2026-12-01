@@ -11,8 +11,10 @@ import {
   AUTOMATIONS_PAGE_PATH,
   GITLAB_PLUGIN_SETTINGS_PATH,
   PROVIDERS_SETTINGS_PATH,
+  STORAGE_SETTINGS_PATH,
   buildEnvironmentHealthAlerts,
   filterDismissedEnvironmentHealthAlerts,
+  shouldDismissEnvironmentHealthAlertOnAction,
 } from '../environmentHealth';
 import { AUXILIARY_MODEL_SETTINGS_PATH } from '../../../../../shared/auxiliaryModelHealth';
 
@@ -76,10 +78,179 @@ describe('buildEnvironmentHealthAlerts', () => {
           failureKind: 'execution',
           firedAt: 400,
         },
+        {
+          runId: 'r-restarted',
+          scheduleId: 's-4',
+          scheduleName: 'PR #13855',
+          scheduleStatus: 'active',
+          status: 'interrupted',
+          failureKind: 'execution',
+          errorMsg: 'app restarted',
+          firedAt: 500,
+        },
+        {
+          runId: 'r-overload',
+          scheduleId: 's-5',
+          scheduleName: 'PR #14128',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.',
+          firedAt: 600,
+          finishedAt: 620,
+        },
+        {
+          runId: 'r-overload-529',
+          scheduleId: 's-6',
+          scheduleName: 'PR #14094',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: API Error: 529 {"type":"overloaded_error"}',
+          firedAt: 610,
+          finishedAt: 630,
+        },
       ],
     });
 
     expect(alerts).toEqual([]);
+  });
+
+  it('excludes superseded auto-resume failures after clean session progress while keeping precheck, error-tail, and auth blockers', () => {
+    const alerts = buildEnvironmentHealthAlerts({
+      scheduleRuns: [
+        {
+          runId: 'r-superseded-turn',
+          scheduleId: 's-superseded-turn',
+          scheduleName: 'PR #14139',
+          scheduleStatus: 'active',
+          sessionId: 'sess-clean-turn',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: upstream 503',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-superseded-user',
+          scheduleId: 's-superseded-user',
+          scheduleName: 'PR #575',
+          scheduleStatus: 'active',
+          sessionId: 'sess-user-sent',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: upstream 503',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-still-errored',
+          scheduleId: 's-error-tail',
+          scheduleName: 'PR #9001',
+          scheduleStatus: 'active',
+          sessionId: 'sess-error-tail',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: upstream 503',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-auth-expired',
+          scheduleId: 's-auth',
+          scheduleName: 'PR #9002',
+          scheduleStatus: 'active',
+          sessionId: 'sess-clean-turn',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: TASK_ACTION_AUTHORIZATION_EXPIRED',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-precheck-capacity',
+          scheduleId: 's-precheck',
+          scheduleName: 'Precheck Capacity Text',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'precheck',
+          preRunBlocked: true,
+          errorMsg: 'Selected model is at capacity',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+      ],
+      scheduleSessions: [
+        {
+          id: 'sess-clean-turn',
+          userSendAt: 170,
+          activeTurnStartedAt: 203,
+          lastTurnEndedAt: 290,
+          hasErrorTail: false,
+        },
+        {
+          id: 'sess-user-sent',
+          userSendAt: 250,
+          activeTurnStartedAt: 251,
+          lastTurnEndedAt: 260,
+          hasErrorTail: false,
+        },
+        {
+          id: 'sess-error-tail',
+          userSendAt: 170,
+          activeTurnStartedAt: 203,
+          lastTurnEndedAt: 290,
+          hasErrorTail: true,
+        },
+      ],
+    });
+
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      kind: 'automation-stalled',
+      titleParams: { count: 3 },
+      descriptionParams: { names: 'PR #9002、PR #9001 +1' },
+    });
+  });
+
+  it('keeps an earlier real failure visible when a later run is only interrupted by app restart, and marks automation alerts dismiss-on-action', () => {
+    const alerts = buildEnvironmentHealthAlerts({
+      providers: [
+        {
+          id: 'openai',
+          name: 'Codex',
+          connected: true,
+          openAiAccount: { reconnectRequired: true },
+        },
+      ],
+      scheduleRuns: [
+        {
+          runId: 'r-real-fail',
+          scheduleId: 's-1',
+          scheduleName: 'PR Patrol',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          firedAt: 100,
+        },
+        {
+          runId: 'r-restarted',
+          scheduleId: 's-1',
+          scheduleName: 'PR Patrol',
+          scheduleStatus: 'active',
+          status: 'interrupted',
+          failureKind: 'execution',
+          errorMsg: 'app restarted',
+          firedAt: 200,
+        },
+      ],
+    });
+
+    const automationAlert = alerts.find((a) => a.kind === 'automation-stalled');
+    const providerAlert = alerts.find((a) => a.kind === 'provider-auth');
+    expect(automationAlert?.fingerprint).toBe('automation-stalled:s-1:r-real-fail');
+    expect(automationAlert && shouldDismissEnvironmentHealthAlertOnAction(automationAlert)).toBe(true);
+    expect(providerAlert && shouldDismissEnvironmentHealthAlertOnAction(providerAlert)).toBe(false);
   });
 
   it('prioritizes provider auth errors ahead of warnings and maps one-click actions', () => {
@@ -196,5 +367,64 @@ describe('buildEnvironmentHealthAlerts', () => {
     expect(filterDismissedEnvironmentHealthAlerts(next, dismissed).map((a) => a.kind)).toEqual([
       'provider-auth',
     ]);
+  });
+
+  it('surfaces only paused worktree cleanups with reason-specific copy and aggregates multiple', () => {
+    const ignored = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: '1', generation: 'g1', name: 'retrying-wt', path: '/a', state: 'retrying', failures: 1, reason: 'failed' },
+        { id: '2', generation: 'g2', name: 'waiting-wt', path: '/b', state: 'waiting', failures: 0, reason: 'in-use' },
+        { id: '3', generation: 'g3', name: 'kept-wt', path: '/c', state: 'kept', failures: 0, reason: 'kept' },
+      ],
+    });
+    expect(ignored).toEqual([]);
+
+    const singleConflict = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: 'a1', generation: 'g1', name: 'clever-turing', path: '/wt/a1', state: 'paused', failures: 1, reason: 'conflict' },
+      ],
+    });
+    expect(singleConflict).toHaveLength(1);
+    expect(singleConflict[0]).toMatchObject({
+      kind: 'worktree-recycle',
+      severity: 'warning',
+      titleKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSingleTitle',
+      titleParams: { name: 'clever-turing' },
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc',
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
+      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+    });
+    expect(shouldDismissEnvironmentHealthAlertOnAction(singleConflict[0])).toBe(false);
+
+    const singleSubmodule = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: 'a2', generation: 'g1', name: 'epic-turing', path: '/wt/a2', state: 'paused', failures: 1, reason: 'submodule' },
+      ],
+    });
+    expect(singleSubmodule).toHaveLength(1);
+    expect(singleSubmodule[0]).toMatchObject({
+      kind: 'worktree-recycle',
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc',
+    });
+
+    const multi = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: 'b2', generation: 'g2', name: 'brave-curie', path: '/wt/b2', state: 'paused', failures: 1, reason: 'identity' },
+        { id: 'a1', generation: 'g1', name: 'clever-turing', path: '/wt/a1', state: 'paused', failures: 1, reason: 'conflict' },
+      ],
+    });
+    expect(multi).toHaveLength(1);
+    expect(multi[0]).toMatchObject({
+      kind: 'worktree-recycle',
+      titleKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiTitle',
+      titleParams: { count: 2 },
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiDesc',
+      descriptionParams: { names: 'clever-turing、brave-curie' },
+      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+    });
+
+    const dismissed = new Set([singleConflict[0].fingerprint]);
+    expect(filterDismissedEnvironmentHealthAlerts(singleConflict, dismissed)).toEqual([]);
+    expect(filterDismissedEnvironmentHealthAlerts(multi, dismissed)).toHaveLength(1);
   });
 });

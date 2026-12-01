@@ -1305,7 +1305,7 @@ export function useVoiceInput(
         lastActivityAt: Date.now(),
         lastFullText: target.getText(),
       });
-      if (range.historyEntryId) updateVoiceInputHistoryEntry(range.historyEntryId, event.text);
+      if (range.historyEntryId) updateVoiceInputHistoryEntry(range.historyEntryId, event.text, basedOnText);
       return true;
     }
     const current = editorRef.current;
@@ -1409,7 +1409,7 @@ export function useVoiceInput(
       lastActivityAt: Date.now(),
     });
     if (range.historyEntryId) {
-      updateVoiceInputHistoryEntry(range.historyEntryId, event.text);
+      updateVoiceInputHistoryEntry(range.historyEntryId, event.text, basedOnText);
     }
     return true;
   }, [upsertDictionaryLearningWatch]);

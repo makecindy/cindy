@@ -417,6 +417,7 @@ describe('sanitizeGhostCardHtml · 手机呈现提示(data-ghost-primary / data-
 describe('sanitizeGhostCardHtml · 图标位(data-ghost-icon)', () => {
   it('span / div 上只放行登记的图标名', () => {
     expect(ok('<span data-ghost-icon="settings"><b>x</b></span>')).toBe('<span data-ghost-icon="settings"><b>x</b></span>');
+    expect(ok('<span data-ghost-icon="rotate-ccw">↺</span>')).toBe('<span data-ghost-icon="rotate-ccw">↺</span>');
     expect(ok('<span data-ghost-icon="rocket">a</span><button data-ghost-icon="settings">b</button>'))
       .toBe('<span>a</span><button type="button">b</button>');
   });
@@ -440,6 +441,22 @@ describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', ()
     }
     expect(ok('<button data-ghost-model-select="">x</button><div data-ghost-action="a" data-ghost-model-select="">y</div>'))
       .toBe('<button type="button">x</button><div data-ghost-action="a">y</div>');
+    // 配对 clear-action / clear-label 只在模型下拉框按钮上放行,且不破坏 ghostCardDeclaresModelSelect 的紧邻顺序。
+    const withClear = ok('<button data-ghost-action="prset:modelPick" data-ghost-model-select="" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="跟随当前任务">m</button>');
+    expect(withClear).toBe('<button data-ghost-action="prset:modelPick" data-ghost-model-select="" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="跟随当前任务" type="button">m</button>');
+    expect(ghostCardDeclaresModelSelect(withClear, 'prset:modelPick')).toBe(true);
+    expect(ok('<button data-ghost-action="a" data-ghost-model-select="" data-ghost-model-clear-action="bad id" data-ghost-model-clear-label="x">m</button>'))
+      .toBe('<button data-ghost-action="a" data-ghost-model-select="" type="button">m</button>');
+    expect(ok('<button data-ghost-action="a" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="x">m</button>'))
+      .toBe('<button data-ghost-action="a" type="button">m</button>');
+  });
+
+  // PR 设置区标记与选中态提示:只放行受控标签与长度,防超长/非法标签穿透。
+  it('放行 div 上的 data-ghost-pr-settings 和 button 上的 data-ghost-selected', () => {
+    expect(ok('<div data-ghost-pr-settings="PR 设置"><button data-ghost-action="prset:scope:pr" data-ghost-selected>本 PR</button></div>'))
+      .toBe('<div data-ghost-pr-settings="PR 设置"><button data-ghost-selected="" data-ghost-action="prset:scope:pr" type="button">本 PR</button></div>');
+    expect(ok(`<div data-ghost-pr-settings="${'a'.repeat(65)}">x</div><span data-ghost-pr-settings="x">y</span><div data-ghost-selected>z</div>`))
+      .toBe('<div>x</div><span>y</span><div>z</div>');
   });
 });
 

@@ -21,6 +21,7 @@ const documentSchema = z.object({
     }).optional().catch(undefined),
   }).optional().catch(undefined),
   viewId: id, html: z.string(), csp: z.string(), prefersBorder: z.boolean(),
+  readyWhen: z.literal('document-load').optional().catch(undefined),
   policy: z.object({
     connectDomains: z.array(z.string()).optional(), resourceDomains: z.array(z.string()).optional(),
     frameDomains: z.array(z.string()).optional(), baseUriDomains: z.array(z.string()).optional(),
@@ -59,7 +60,7 @@ export class RemoteMcpAppViews {
       assertCurrent();
     };
     preSend();
-    if (input.op === 'open' || input.op === 'poll')
+    if (input.op === 'open' || input.op === 'open-session' || input.op === 'poll')
       return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend, { noResultCache: true });
     return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend);
   }
@@ -95,11 +96,13 @@ export class RemoteMcpAppViews {
         !raw || Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES)
       throw new Error('MCP_APP_INVALID_REQUEST');
     const device = deviceId as string;
-    if (isSharedTaskPeer(device)) throw new Error('MCP_APP_OWNER_ONLY');
-    const parsed = mcpAppOperationSchema.safeParse(raw);
+    const { deviceId: _device, ...operation } = raw as Record<string, unknown>;
+    const parsed = mcpAppOperationSchema.safeParse(operation);
     if (!parsed.success) throw new Error('MCP_APP_INVALID_REQUEST');
     const input = parsed.data;
-    if (input.op === 'open') return this.open(caller, device, sessionId, input, allocated);
+    if (isSharedTaskPeer(device) && ['open', 'open-resource'].includes(input.op)) throw new Error('MCP_APP_OWNER_ONLY');
+    if (input.op === 'open' || input.op === 'open-session')
+      return this.open(caller, device, sessionId, input, allocated);
     if (input.op === 'cancel-open') {
       await Promise.all([...this.opening].filter((entry) => entry.caller === caller &&
         entry.deviceId === device && entry.sessionId === sessionId && entry.openId === input.openId &&
@@ -124,7 +127,7 @@ export class RemoteMcpAppViews {
 
   private async open(
     caller: string, deviceId: string, sessionId: string,
-    input: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open' }>,
+    input: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open' | 'open-session' }>,
     allocated?: (limit?: 'pending') => void,
   ): Promise<McpAppSandboxView> {
     const owner = this.deps.owner();
@@ -143,8 +146,9 @@ export class RemoteMcpAppViews {
         if (entry.cancelled || this.deps.owner() !== owner) throw new Error('MCP_APP_OPEN_CANCELLED');
       };
       const document = await this.sdkCache.open(owner, deviceId, { ...input, openId: entry.remoteOpenId }, async request => {
-        const raw = await this.call(entry, request, request.op === 'open' ? assertCurrent : undefined);
-        if (request.op !== 'open') {
+        const opening = request.op === 'open' || request.op === 'open-session';
+        const raw = await this.call(entry, request, opening ? assertCurrent : undefined);
+        if (!opening) {
           if (request.op === 'teardown') remoteId = undefined;
           return raw;
         }
@@ -162,10 +166,13 @@ export class RemoteMcpAppViews {
       remoteId = document.viewId;
       // Only Main's remote result is supplied. There is no Renderer-controlled HTML/RPC rebinding.
       const view: RemoteView = { ...entry, localId: '', remoteId, links: new Map(), linkEpoch: 0 };
-      view.localId = mountRemoteAppDocument(document, caller, (raw) => this.frame(view, raw), () => this.dispose(view), input.context);
+      const readyWhen = input.op === 'open-session' ? document.readyWhen : undefined;
+      view.localId = mountRemoteAppDocument({ ...document, readyWhen }, caller, (raw) => this.frame(view, raw),
+        () => this.dispose(view), input.context);
       this.views.set(view.localId, view);
       this.opening.delete(entry);
-      return { viewId: view.localId, transport: 'sandbox', prefersBorder: document.prefersBorder };
+      return { viewId: view.localId, transport: 'sandbox', prefersBorder: document.prefersBorder,
+        ...(readyWhen ? { readyWhen } : {}) };
     } catch (error) {
       if (remoteId) {
         // The remote open succeeded. Retire that actual page once, including

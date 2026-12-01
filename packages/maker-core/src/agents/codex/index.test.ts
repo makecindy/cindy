@@ -6160,6 +6160,12 @@ describe('CodexAgent.startSession developerInstructions', () => {
   // wording, authentication failures and a wrong process route stay errors.
   it.each([
     { code: -32600, data: undefined },
+    ...[
+      'thread/resume error -32600: failed to load configuration: missing provider declaration',
+      "thread/start error -32600: failed to load configuration: Cannot change this thread's model provider from `cindy_gateway` to `cindy_openai` on resume.",
+      "thread/resume error -32600: failed to load configuration: Cannot change this thread's model provider from `cindy_openai` to `cindy_gateway` on resume.",
+      "thread/resume error -32600: failed to load configuration: Cannot change this thread's model provider from `cindy_gateway` to `another_provider` on resume.",
+    ].map(reason => ({ code: -32600, data: undefined, message: `codex app-server ${reason}` })),
     { code: -32600, data: { type: 'modelProviderMismatch', modelProvider: 'cindy_openai', currentModelProvider: 'cindy_gateway' } },
     { code: -32600, data: { type: 'modelProviderMismatch', modelProvider: 'cindy_openai', currentModelProvider: 'cindy_openai' } },
     { code: -32000, data: { type: 'modelProviderMismatch', modelProvider: 'cindy_gateway', currentModelProvider: 'cindy_openai' } },
@@ -13248,6 +13254,95 @@ describe('CodexAgent MCP thread context hooks', () => {
         ).toHaveLength(2);
         expect(handle.getCurrentTurnId?.()).toBe('turn-2');
       });
+      expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
+      await handle.close();
+    });
+
+    it('continues native history with empty input once when unsupported_persisted_item_context occurs after partial output', async () => {
+      const RUSTPONSES_ERROR = JSON.stringify({
+        type: 'error',
+        error: {
+          message: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state that Rustponses cannot replay. Start a new response or use the Python Responses service for this continuation.',
+          type: 'invalid_request_error',
+          param: 'previous_response_id',
+          code: 'unsupported_persisted_item_context',
+        },
+        status: 400,
+      });
+      const armCodexHttpRecovery = vi.fn(() => 'unsupported_persisted_item_context');
+      const agent = new CodexAgent(createDeps({}, { armCodexHttpRecovery }));
+      const host = installRecoveryHost(agent);
+      const handle = await agent.startSession({
+        sessionId: 'session-ws-rustponses-continue',
+        model: 'gpt-6.1-sol',
+        workingDir: '/repo',
+      });
+      const events: AgentEvent[] = [];
+      void (async () => {
+        for await (const event of handle.events()) events.push(event);
+      })();
+
+      await handle.send({ type: 'user', content: '继续排查' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.error || !handlers.turnCompleted || !handlers.agentMessageDelta) {
+        throw new Error('expected handlers');
+      }
+
+      // Simulate Step 1 producing commentary/tool output before Step 2 (previous_response_id) fails.
+      handlers.agentMessageDelta({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        delta: '我查一下前端配置。',
+      });
+      handlers.error({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: {
+          message: RUSTPONSES_ERROR,
+          codexErrorInfo: 'other',
+        },
+      });
+      handlers.turnCompleted({
+        threadId: 'start-thread-id',
+        turn: {
+          id: 'turn-1',
+          status: 'failed',
+          error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+        },
+      });
+
+      await waitForExpectation(() => {
+        const turnStarts = host.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+        expect(turnStarts).toHaveLength(2);
+        // Must continue from persisted native history without replaying the original user prompt.
+        expect(turnStarts[1]?.[1]).toMatchObject({ threadId: 'start-thread-id', input: [] });
+        expect(handle.getCurrentTurnId?.()).toBe('turn-2');
+      });
+      expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
+      expect(events.some((event) => event.type === 'error' && event.data.isTerminal === true)).toBe(false);
+
+      // A second failure in the same logical send must not loop; it surfaces cleanly.
+      handlers.error({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        willRetry: false,
+        error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+      });
+      handlers.turnCompleted({
+        threadId: 'start-thread-id',
+        turn: {
+          id: 'turn-2',
+          status: 'failed',
+          error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+        },
+      });
+
+      await waitForExpectation(() => {
+        expect(events.some((event) => event.type === 'error' && event.data.isTerminal === true)).toBe(true);
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(2);
       expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
       await handle.close();
     });
@@ -21091,6 +21186,219 @@ describe('CodexAgent MCP thread context hooks', () => {
         },
       ],
     });
+    await handle.close();
+  });
+
+  it('reconciles dropped/out-of-order usage frames, late post-turn usage, subagent usage (with fork replay guard), terminal errors, and manual compact', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadCompactStart) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-codex-usage-completeness',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const handlers = host.getThreadHandlers();
+    if (
+      !handlers?.turnStarted ||
+      !handlers.tokenUsageUpdated ||
+      !handlers.turnCompleted ||
+      !handlers.descendantThreadStarted ||
+      !handlers.descendantNotification ||
+      !handlers.error
+    ) {
+      throw new Error('expected codex usage handlers');
+    }
+    const events: AgentEvent[] = [];
+    void (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+
+    // 1. Out-of-order & dropped frame reconciliation:
+    // Frame 1 (total 100) -> Frame 2 (total 200) dropped/delayed -> Frame 3 (total 300, last 100)
+    // -> delayed Frame 2 (total 200) arrives late and must be ignored.
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'turn-ooo' } });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-ooo',
+      tokenUsage: {
+        total: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+        last: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+      },
+    });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-ooo',
+      tokenUsage: {
+        total: { totalTokens: 300, inputTokens: 240, cachedInputTokens: 60, outputTokens: 60, reasoningOutputTokens: 15 },
+        last: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+      },
+    });
+    // Delayed Frame 2 must be ignored without double-counting.
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-ooo',
+      tokenUsage: {
+        total: { totalTokens: 200, inputTokens: 160, cachedInputTokens: 40, outputTokens: 40, reasoningOutputTokens: 10 },
+        last: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+      },
+    });
+    // 2. Descendant subagent with fork/resume replay frame before live turn/started:
+    handlers.descendantThreadStarted({
+      thread: { id: 'child-sub-1', parentThreadId: 'start-thread-id', model: 'gpt-5.3-codex-spark' },
+    });
+    // Replay frame (parent-turn-old not observed live) anchors baseline=10_000 and must NOT bill.
+    handlers.descendantNotification('child-sub-1', 'thread/tokenUsage/updated', {
+      threadId: 'child-sub-1',
+      turnId: 'parent-turn-old',
+      tokenUsage: {
+        total: { totalTokens: 10_000, inputTokens: 9_000, cachedInputTokens: 5_000, outputTokens: 1_000, reasoningOutputTokens: 0 },
+        last: { totalTokens: 2_000, inputTokens: 1_800, cachedInputTokens: 1_000, outputTokens: 200, reasoningOutputTokens: 0 },
+      },
+    });
+    // Live child turn: must bill ONLY the 500 delta under child model, without altering root contextTokens (80).
+    handlers.descendantNotification('child-sub-1', 'turn/started', {
+      threadId: 'child-sub-1',
+      turn: { id: 'child-live-turn' },
+    });
+    handlers.descendantNotification('child-sub-1', 'thread/tokenUsage/updated', {
+      threadId: 'child-sub-1',
+      turnId: 'child-live-turn',
+      tokenUsage: {
+        total: { totalTokens: 10_500, inputTokens: 9_400, cachedInputTokens: 5_100, outputTokens: 1_100, reasoningOutputTokens: 10 },
+        last: { totalTokens: 500, inputTokens: 400, cachedInputTokens: 100, outputTokens: 100, reasoningOutputTokens: 10 },
+      },
+    });
+
+    handlers.turnCompleted({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-ooo', status: 'completed' },
+    });
+    await waitForExpectation(() =>
+      expect(events.some((event) => event.type === 'done')).toBe(true),
+    );
+    const done = events.find((event) => event.type === 'done');
+    expect((done?.data as { usage?: unknown }).usage).toMatchObject({
+      promptTokens: 180,
+      completionTokens: 60,
+      reasoningTokens: 15,
+      cachedTokens: 60,
+      cacheCreationTokens: 0,
+      segments: [
+        expect.objectContaining({ id: expect.stringMatching(/^codex:/), inputTokens: 60, outputTokens: 20, cacheReadTokens: 20 }),
+        expect.objectContaining({ id: expect.stringMatching(/^codex:/), inputTokens: 60, outputTokens: 20, cacheReadTokens: 20, requestBoundaryUnknown: true }),
+        expect.objectContaining({ id: expect.stringMatching(/^codex:/), inputTokens: 60, outputTokens: 20, cacheReadTokens: 20 }),
+      ],
+    });
+    // Root context gauge stays at root `last` (80), NOT child (400) or gap+last (160).
+    const doneStatus = [...events].reverse().find(
+      (e) => e.type === 'status' && (e.data as { isRunning?: boolean }).isRunning === false,
+    );
+    expect((doneStatus?.data as { contextTokens?: number }).contextTokens).toBe(80);
+    // Cumulative requestUsage includes BOTH root (gpt-5.4) and subagent (gpt-5.3-codex-spark).
+    expect((done?.data as { requestUsage?: { models: unknown[] } }).requestUsage?.models).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ model: 'gpt-5.4', inputTokens: 180, outputTokens: 60, cacheReadTokens: 60 }),
+        expect.objectContaining({ model: 'gpt-5.3-codex-spark', inputTokens: 300, outputTokens: 100, cacheReadTokens: 100 }),
+      ]),
+    );
+
+    // 3. Late thread/tokenUsage/updated after turn/completed still emits a codex/usage_receipt.
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-ooo',
+      tokenUsage: {
+        total: { totalTokens: 400, inputTokens: 320, cachedInputTokens: 80, outputTokens: 80, reasoningOutputTokens: 20 },
+        last: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+      },
+    });
+
+    // 4. Terminal error (no done) still emits codex/usage_receipt for tokens consumed before failure.
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'turn-err' } });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-err',
+      tokenUsage: {
+        total: { totalTokens: 550, inputTokens: 440, cachedInputTokens: 100, outputTokens: 110, reasoningOutputTokens: 25 },
+        last: { totalTokens: 150, inputTokens: 120, cachedInputTokens: 20, outputTokens: 30, reasoningOutputTokens: 5 },
+      },
+    });
+    handlers.error({
+      threadId: 'start-thread-id',
+      turnId: 'turn-err',
+      willRetry: false,
+      error: { message: 'upstream crashed' },
+    });
+
+    // 5. Manual compact emits codex/usage_receipt for the billable summarization call,
+    // refreshes contextTokens on the context-only frame, and emits NO extra done.
+    const compactPromise = handle.compactSession!();
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'turn-compact' } });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-compact',
+      tokenUsage: {
+        total: { totalTokens: 700, inputTokens: 560, cachedInputTokens: 120, outputTokens: 140, reasoningOutputTokens: 30 },
+        last: { totalTokens: 150, inputTokens: 120, cachedInputTokens: 20, outputTokens: 30, reasoningOutputTokens: 5 },
+      },
+    });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-compact',
+      tokenUsage: {
+        total: { totalTokens: 700, inputTokens: 560, cachedInputTokens: 120, outputTokens: 140, reasoningOutputTokens: 30 },
+        last: { totalTokens: 25, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 },
+      },
+    });
+    handlers.turnCompleted({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-compact', status: 'completed' },
+    });
+    await compactPromise;
+
+    await waitForExpectation(() => {
+      const receipts = events.filter(
+        (e) => e.type === 'account_usage' && (e.data as { type?: string }).type === 'codex/usage_receipt',
+      );
+      expect(receipts).toHaveLength(3);
+    });
+    const receipts = events.filter(
+      (e) => e.type === 'account_usage' && (e.data as { type?: string }).type === 'codex/usage_receipt',
+    );
+    const subagentReceipts = receipts.filter((e) => (e.data as { isSubagent?: boolean }).isSubagent === true);
+    expect(subagentReceipts).toHaveLength(1);
+    expect((subagentReceipts[0]?.data as { usage?: unknown }).usage).toMatchObject({
+      execution: expect.objectContaining({ model: 'gpt-5.3-codex-spark' }),
+      promptTokens: 300,
+      completionTokens: 100,
+      cachedTokens: 100,
+    });
+    // Terminal error (turn-err, no done) carries its 150 unsettled tokens directly on error.data.usage.
+    const terminalErr = events.find(
+      (e) => e.type === 'error' && (e.data as { message?: string }).message?.includes('upstream crashed'),
+    );
+    expect((terminalErr?.data as { usage?: unknown }).usage).toMatchObject({
+      promptTokens: 100,
+      completionTokens: 30,
+      cachedTokens: 20,
+    });
+    const sumTokens = (u: { promptTokens: number; completionTokens: number; cachedTokens: number }) =>
+      u.promptTokens + u.completionTokens + u.cachedTokens;
+    const receiptTokens = receipts.reduce(
+      (sum, e) => sum + sumTokens((e.data as { usage: { promptTokens: number; completionTokens: number; cachedTokens: number } }).usage),
+      0,
+    );
+    const doneTokens = sumTokens((done?.data as { usage: { promptTokens: number; completionTokens: number; cachedTokens: number } }).usage);
+    const errorTokens = sumTokens((terminalErr?.data as { usage: { promptTokens: number; completionTokens: number; cachedTokens: number } }).usage);
+    // Root total=700 (300 turn-ooo on done + 100 late receipt + 150 turn-err on error + 150 manual compact receipt) + subagent 500 = 1200.
+    expect(doneTokens).toBe(300);
+    expect(errorTokens).toBe(150);
+    expect(receiptTokens).toBe(750);
+    expect(doneTokens + errorTokens + receiptTokens).toBe(1_200);
+    // Only turn-ooo emitted a done (neither terminal error nor manual compact emitted done).
+    expect(events.filter((e) => e.type === 'done')).toHaveLength(1);
     await handle.close();
   });
 

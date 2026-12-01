@@ -341,7 +341,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:remove',
     webPath: 'maker.input.remove',
     hostPath: '/api/input/remove',
-    body: ([sessionId, clientId]) => ({ sessionId, clientId }),
+    body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:retry-last-error',

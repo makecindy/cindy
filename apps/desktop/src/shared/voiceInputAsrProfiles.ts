@@ -4,7 +4,7 @@ export type VoiceInputRealtimeProtocolProfile =
 
 export type VoiceInputNativeProtocolProfile = 'volcengine-sauc-duration';
 
-export type VoiceInputAsrAuthKind = 'api-key' | 'codex';
+export type VoiceInputAsrAuthKind = 'api-key' | 'codex' | 'local';
 
 export type VoiceInputAsrSettingsTab = 'api-keys' | 'connections' | 'providers';
 
@@ -12,7 +12,8 @@ export type VoiceInputAsrMode =
   | 'elevenlabs-realtime'
   | 'realtime-websocket'
   | 'provider-native-websocket'
-  | 'batch-http';
+  | 'batch-http'
+  | 'local-offline';
 
 export type VoiceInputAsrPricing =
   | { unit: 'audio-second'; usd: number }
@@ -65,6 +66,8 @@ export const LITELLM_VOLCENGINE_SAUC_ASR_RESOURCE_ID = 'volc.seedasr.sauc.durati
 export const LITELLM_VOLCENGINE_SAUC_ASR_PCM_SAMPLE_RATE = 16_000;
 export const LITELLM_TRANSCRIPTION_MODEL = 'elevenlabs/scribe_v2';
 export const CUSTOM_REALTIME_ASR_DISPLAY_MODEL = 'Custom realtime ASR';
+/** Display/usage model id of the on-device recognizer Cindy downloads (SenseVoice-Small). */
+export const LOCAL_SHERPA_ONNX_ASR_MODEL = 'sensevoice-small-int8';
 
 export const DEFAULT_VOICE_INPUT_PROVIDER_KIND = 'litellm-volcengine-sauc-asr';
 
@@ -196,6 +199,17 @@ export const VOICE_INPUT_ASR_PROFILES = {
     missingCredentialMessage: 'API key is required for LiteLLM voice input.',
     errorFallbackMessage: 'XD LiteLLM batch transcription failed.',
   },
+  // Offline voice input. Not a user-selectable service: settings turn it on as
+  // a fallback (or always), and it never appears in the service lists.
+  'local-sherpa-onnx': {
+    id: 'local-sherpa-onnx',
+    model: LOCAL_SHERPA_ONNX_ASR_MODEL,
+    auth: 'local',
+    settingsTab: 'providers',
+    mode: 'local-offline',
+    missingCredentialMessage: 'The offline voice model is not downloaded yet.',
+    errorFallbackMessage: 'Offline speech recognition failed.',
+  },
 } as const satisfies Record<string, VoiceInputAsrProfile>;
 
 export type VoiceInputProviderKind = keyof typeof VOICE_INPUT_ASR_PROFILES;
@@ -223,6 +237,11 @@ export function isLiteLlmProvider(provider: VoiceInputProviderKind): boolean {
 
 export function isVoiceInputProviderKind(value: string): value is VoiceInputProviderKind {
   return value in VOICE_INPUT_ASR_PROFILES;
+}
+
+/** Offline recognition is driven by its own settings, never chosen as a service. */
+export function isUserSelectableVoiceInputProvider(provider: VoiceInputProviderKind): boolean {
+  return getVoiceInputAsrProfile(provider).mode !== 'local-offline';
 }
 
 const VOICE_INPUT_PROVIDER_ALIASES: Record<string, VoiceInputProviderKind> = {
@@ -257,7 +276,8 @@ const VOICE_INPUT_PROVIDER_ALIASES: Record<string, VoiceInputProviderKind> = {
 
 export function resolveVoiceInputProviderKindAlias(value: string): VoiceInputProviderKind | null {
   const normalized = value.trim().toLowerCase();
-  return VOICE_INPUT_PROVIDER_ALIASES[normalized] ?? (isVoiceInputProviderKind(normalized) ? normalized : null);
+  const resolved = VOICE_INPUT_PROVIDER_ALIASES[normalized] ?? (isVoiceInputProviderKind(normalized) ? normalized : null);
+  return resolved && isUserSelectableVoiceInputProvider(resolved) ? resolved : null;
 }
 
 export function estimateVoiceInputAsrCostUsd(provider: VoiceInputProviderKind, audioMs: number): number {

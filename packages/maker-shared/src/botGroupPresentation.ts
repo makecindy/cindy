@@ -97,6 +97,35 @@ export function chatGroupMemberName(member: ChatGroupNamedMember, members: reado
   return member.kind === 'bot' && owner ? `${member.name} (${owner})` : member.name;
 }
 
+/** Choose the signed-in account's group manager for server mutations on either runtime. */
+export function chatGroupManagementActor<M extends { id: string; ownerActorId: string; state: string; role: string }>(
+  members: readonly M[], selfId: string,
+): string | undefined {
+  const eligible = members.filter(member => member.ownerActorId === selfId && member.state === 'joined'
+    && (member.role === 'owner' || member.role === 'admin'));
+  return (eligible.find(member => member.role === 'owner')
+    ?? eligible.find(member => member.id === selfId) ?? eligible[0])?.id;
+}
+
+/** A group with member invites enabled also lets an ordinary joined member invite on its own authority. */
+export function chatGroupInvitationActor<M extends { id: string; ownerActorId: string; state: string; role: string }>(
+  members: readonly M[], selfId: string, allowMemberInvites: boolean,
+): string | undefined {
+  const manager = chatGroupManagementActor(members, selfId);
+  if (manager) return manager;
+  if (!allowMemberInvites) return undefined;
+  const eligible = members.filter(member => member.ownerActorId === selfId && member.state === 'joined');
+  return (eligible.find(member => member.id === selfId) ?? eligible[0])?.id;
+}
+
+/** Removing one's own companion is a leave by that companion, not an administrator removal. */
+export function chatGroupOwnCompanionRemoval<M extends { id: string; ownerActorId: string; state: string; kind: string }>(
+  members: readonly M[], selfId: string, actorId: string, assistantId?: string | null,
+): M | undefined {
+  return members.find(member => member.id === actorId && member.state === 'joined' && member.kind === 'bot'
+    && member.ownerActorId === selfId && member.id !== assistantId);
+}
+
 /** Only active members can be mentioned, speak, or keep a group sendable. */
 export function isActiveBotGroupMember(member: Pick<BotGroupMemberView, 'status'>): boolean {
   return member.status === 'active';
@@ -399,6 +428,7 @@ export function projectBotGroupExecutionFailures(
     content: '', noticeCode: failure.code === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed',
     runtimeFailureCode: failure.code, mentions: { all: false, botIds: [] }, planId: failure.planId,
     ...(readBotGroupRuntimeFailureReason(failure.code, failure.reason) ? { runtimeFailureReason: failure.reason } : {}),
+    ...(failure.localDiagnostic ? { runtimeFailureDiagnostic: failure.localDiagnostic } : {}),
     threadRootId: source.threadRootId ?? null, files: [], attachments: [], createdAt: failure.updatedAt ?? source.createdAt,
   }))]);
 }

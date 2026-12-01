@@ -6,12 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
 import { GhostManager } from '../../cindy-brain/GhostManager.js';
+import { RemotePluginManagement } from '../../cindy-brain/remotePluginManagement.js';
 import { createGhostInstallReceipt } from '../../cindy-brain/ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../../cindy-brain/ghostSnapshotWorkerProcess.js';
 import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageFixture.js';
 import { assertGhostInstallConsent, confirmedUiCapability, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
+import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -54,6 +56,7 @@ const runtime = vi.hoisted(() => ({
   pendingCalls: false,
   runningErrand: false,
   cindyWork: false,
+  additionalActivity: false,
   busyQueryIds: [] as string[],
   generatedInstallDirs: [] as string[],
   installOrigins: new Map<string, 'manual' | 'agent-forge'>(),
@@ -225,6 +228,10 @@ vi.mock('../../cindy-brain/index.js', () => ({
     });
     return installed;
   },
+  hasAdditionalGhostActivity: vi.fn((id: string) => {
+    runtime.busyQueryIds.push(id);
+    return runtime.additionalActivity;
+  }),
   hasPendingGhostCalls: vi.fn((id: string) => {
     runtime.busyQueryIds.push(id);
     return runtime.pendingCalls;
@@ -282,6 +289,8 @@ import { createOrganizationPrefixStore } from '../organizationPrefixStore';
 import { createPluginMarketAgentTools } from '../agentTools';
 import { extractIpcError } from '../../../shared/ipcError';
 import { pluginMarketErrorKey } from '../../../renderer/features/plugin/lib/pluginMarketErrorKey';
+import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
+import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/pluginMarket';
 
 const roots: string[] = [];
 const PLUGIN_ID = `c${'a'.repeat(24)}`;
@@ -321,6 +330,7 @@ afterEach(() => {
   runtime.pendingCalls = false;
   runtime.runningErrand = false;
   runtime.cindyWork = false;
+  runtime.additionalActivity = false;
   runtime.busyQueryIds = [];
   for (const dir of runtime.generatedInstallDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2176,7 +2186,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       await expect(h.service.detail(canonicalId)).resolves.toMatchObject({
         pluginId: item.id, scope: 'public',
       });
-      expect(h.api.detail).toHaveBeenCalledWith(canonicalId);
+      expect(h.api.detail).toHaveBeenCalledWith(canonicalId, { usage: 'week' });
       expect(h.api.download).not.toHaveBeenCalled();
       expect(runtime.install).not.toHaveBeenCalled();
     },
@@ -6582,6 +6592,60 @@ describe('organization default Plugin takeover', () => {
     expect(runtime.install).toHaveBeenCalledTimes(1);
   });
 
+  // Regression (2026-11-28): a silent update stopped a plugin task engine while four tasks were
+  // mid-turn, killing them. A running engine turn now defers the update like other plugin work;
+  // an engine session that is only idle does not, so updates are not postponed indefinitely.
+  it('defers a silent update while a plugin engine turn is running', async () => {
+    setCurrentOrganization();
+    const item = organizationDefaultSummary();
+    const dir = installRuntimeGhost({ ...manifest(item.ghostId), description: 'Local package' });
+    const h = harness([item]);
+    let turnRunning = true;
+    // A root install's busy key is its ghost id (see 'uses the namespaced storage part as the busy key').
+    const untrack = trackPluginEngineSession(item.ghostId, {
+      isTurnRunning: () => turnRunning,
+    });
+    try {
+      await h.service.snapshot();
+      expect(h.api.detail).not.toHaveBeenCalled();
+
+      turnRunning = false;
+      runtime.install.mockImplementationOnce(async (_file, options) => {
+        options.beforeCommitInLock?.();
+        const installed = { manifest: manifest(item.ghostId), dir, enabled: true };
+        fs.writeFileSync(path.join(dir, 'ghost.json'), JSON.stringify(installed.manifest));
+        runtime.ghosts = [installed];
+        return installed;
+      });
+      await h.service.snapshot();
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+    } finally { untrack(); }
+  });
+
+  // Review regression: a turn can start while the update waits for browser work to end.
+  // The final check must still defer the update without recording a failed release.
+  it('defers an automatic update when a turn starts after the earlier busy check', async () => {
+    setCurrentOrganization();
+    const item = organizationDefaultSummary();
+    installRuntimeGhost({ ...manifest(item.ghostId), description: 'Local package' });
+    const h = harness([item]);
+    let turnRunning = false;
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => turnRunning });
+    try {
+      runtime.install.mockImplementationOnce(async (_file, options) => {
+        options.beforeCommitInLock?.();
+        turnRunning = true;
+        options.beforeRuntimeStopInLock?.();
+        throw new Error('The final activity check did not defer the update');
+      });
+      await h.service.snapshot();
+      expect(runtime.ghosts[0]?.manifest.version).toBe('1.0.0');
+      turnRunning = false;
+      await h.service.snapshot();
+      expect(runtime.install).toHaveBeenCalledTimes(2);
+    } finally { untrack(); }
+  });
+
   it.each(['detail', 'download', 'inspect'] as const)(
     'keeps service backoff for a real %s failure',
     async (failurePoint) => {
@@ -6903,7 +6967,7 @@ describe('market detail 响应身份绑定', () => {
 
     expect(result.updates).toEqual(updates);
     expect(h.api.resolve).toHaveBeenCalledTimes(1);
-    expect(h.api.detail).toHaveBeenCalledExactlyOnceWith(item.id, { includeUpdates: true });
+    expect(h.api.detail).toHaveBeenCalledExactlyOnceWith(item.id, { includeUpdates: true, usage: 'week' });
     expect(runtime.listScans).toBe(0);
   });
 
@@ -7114,6 +7178,174 @@ describe('PluginMarketService install consent', () => {
       expect.stringMatching(/\.cindy$/),
       expect.objectContaining({ consent: { mode: 'unprompted' } }),
     );
+  });
+
+  it('defers automatic updates while additional plugin runtime activity is in flight', async () => {
+    const { h } = upgradeFixture({});
+    runtime.additionalActivity = true;
+
+    await expect(h.service.snapshot()).resolves.toMatchObject({
+      items: [{ installState: 'update-available', version: '2.0.0' }],
+    });
+    expect(h.api.download).not.toHaveBeenCalled();
+
+    runtime.additionalActivity = false;
+    await expect(h.service.snapshot()).resolves.toMatchObject({
+      items: [{ installState: 'installed', version: '2.0.0' }],
+    });
+    expect(runtime.install).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers automatic updates during active tasks or recent use and drains on idle without re-polling catalog', async () => {
+    const { h } = upgradeFixture({});
+    let nowMs = 1_000_000;
+    let globalBusy = true;
+    let lastActivityAt: number | null = nowMs;
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => globalBusy,
+      readAsyncGlobalBusy: async () => globalBusy,
+      readPluginLastActivityAt: () => lastActivityAt,
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+      now: () => nowMs,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    try {
+      const outcome = vi.fn();
+      const first = await h.service.snapshot({
+        trigger: 'foreground',
+        onDefaultReconciliationOutcome: outcome,
+      });
+      expect(first.items[0]).toMatchObject({ installState: 'update-available', version: '2.0.0' });
+      expect(outcome).toHaveBeenCalledWith('completed');
+      expect(h.api.download).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+      const catalogCallsBeforeDrain = h.api.catalog.mock.calls.length;
+
+      // Global task ends -> still inside global quiet period and plugin recent-use cooldown.
+      globalBusy = false;
+      h.service.notifyIdleGlobalBusyActivity();
+      nowMs += 60_000;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      // Advance past both global quiet period (2m) and plugin recent-use cooldown (5m).
+      nowMs += 5 * 60_000;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+      expect(h.api.catalog.mock.calls.length).toBe(catalogCallsBeforeDrain);
+      expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-2' });
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('holds stateful plugin updates on foreground until OS idle, while allowing cold owner-ready updates', async () => {
+    const { item, h } = upgradeFixture({});
+    // Mark installed plugin as resident/stateful.
+    const residentManifest = { ...runtime.ghosts[0]!.manifest, launch: 'resident' as const };
+    fs.writeFileSync(path.join(runtime.ghosts[0]!.dir, 'ghost.json'), JSON.stringify(residentManifest));
+    runtime.ghosts = [{ ...runtime.ghosts[0]!, manifest: residentManifest }];
+    h.ledger.upsertInstallation({
+      ...recordForTest(item),
+      releaseId: 'release-1',
+      version: '1.0.0',
+      manifestDigest: ghostManifestDigest(residentManifest),
+    });
+
+    let idleState: 'active' | 'idle' | 'locked' | 'unknown' = 'active';
+    let idleTimeSeconds = 0;
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => false,
+      readAsyncGlobalBusy: async () => false,
+      readPluginLastActivityAt: () => null,
+      readSystemIdle: () => ({ idleState, idleTimeSeconds }),
+      now: () => 1_000_000,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    try {
+      await h.service.snapshot({ trigger: 'foreground' });
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      idleState = 'locked';
+      idleTimeSeconds = 300;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('re-queues without failure backoff when a task starts mid-download before runtime stop', async () => {
+    const { h } = upgradeFixture({});
+    let nowMs = 1_000_000;
+    let globalBusy = false;
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => globalBusy,
+      readAsyncGlobalBusy: async () => globalBusy,
+      readPluginLastActivityAt: () => null,
+      readSystemIdle: () => ({ idleState: 'idle', idleTimeSeconds: 600 }),
+      now: () => nowMs,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    // Simulate a task starting while the package is downloading, before runtime stop.
+    let failFirstStop = true;
+    const baseInstall = runtime.install.getMockImplementation()!;
+    runtime.install.mockImplementation(async (filePath: string, expected: { beforeRuntimeStopInLock?: () => void }) => {
+      if (failFirstStop) {
+        failFirstStop = false;
+        globalBusy = true;
+        expected.beforeRuntimeStopInLock?.();
+      }
+      return baseInstall(filePath, expected);
+    });
+    try {
+      await h.service.snapshot({ trigger: 'periodic' });
+      expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-1' });
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      // Once task stops and quiet period passes, drain succeeds immediately (no failure backoff).
+      globalBusy = false;
+      h.service.notifyIdleGlobalBusyActivity();
+      nowMs += 3 * 60_000;
+      await h.service.runIdleUpgradeCheck();
+      expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-2' });
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('clears pending idle upgrades when the user explicitly installs the update', async () => {
+    const { item, h } = upgradeFixture({});
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => true,
+      readAsyncGlobalBusy: async () => true,
+      readPluginLastActivityAt: () => null,
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+      now: () => 1_000_000,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    try {
+      await h.service.snapshot({ trigger: 'foreground' });
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      await h.service.install(
+        item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        TEST_INSTALL_CONTEXT,
+      );
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
   });
 
   it('updates server default installs silently even when permissions grow', async () => {
@@ -7620,6 +7852,68 @@ describe('server default UI approval receipts', () => {
     await h.service.snapshot();
     expect(h.read()).toMatchObject({ enabled: true, uiCapabilityApproved: true });
     expect(runtime.install.mock.calls[0]?.[1].consent.mode).toBe('exempt');
+  });
+
+  // Unit with a temporary package: old install cases did not start with a community
+  // recommendation. Exercise the real API adapter, Host dispatch and market consent
+  // through to an approved package receipt. Only HTTP and process adapters are faked.
+  it('installs a public community recommendation through the existing Host approval and package receipt', async () => {
+    const h = await setup({ defaultInstall: false });
+    h.item.publisherKind = 'personal';
+    const { id, ghostId, currentRelease } = h.item;
+    const legacyId = `c${'z'.repeat(24)}`;
+    const fetcher = vi.fn().mockImplementation(async (url, options) => {
+      if (url === '/api/plugins/recommendations?publishers=public&usage=none') return {
+        schemaVersion: 2, windowStart: '2026-11-25T00:00:00.000Z', windowEnd: '2026-11-26T00:00:00.000Z', plugins: [h.item],
+      };
+      if (url === '/api/plugins/resolve?usage=none') {
+        const { targets } = parsePluginResolveRequest(options.body);
+        return h.api.resolve(targets.map(target => target.pluginId === legacyId ? { ...target, pluginId: id } : target));
+      }
+      if ([id, legacyId].some(candidate => ['none', 'week'].some(usage =>
+        url === `/api/plugins/${candidate}?usage=${usage}`)))
+        return { schemaVersion: 2, plugin: await h.api.detail(id) };
+      if (url === `/api/plugins/${id}/releases/${currentRelease.id}/download`) return h.api.download(id, currentRelease.id);
+      throw new Error(`Unexpected test market request: ${url}`);
+    });
+    const service = new PluginMarketService(new PluginMarketApi(fetcher), h.ledger);
+    const local = await service.recommendations(undefined, 'public');
+    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', sourceType: 'server', installState: 'not-installed' }]);
+    const current = () => () => true;
+    const host = new RemotePluginManagement({
+      list: () => h.manager.list(), capture: current, captureReceipt: current,
+      setEnabled: async () => {}, uninstall: async () => {},
+      market: {
+        snapshot: () => service.snapshot({ discoveryOnly: true }),
+        recommendations: publishers => service.recommendations(undefined, publishers),
+        detail: pluginId => service.detail(pluginId),
+        install: async (pluginId, options, prompt, assertCurrent, assertScope) => {
+          await service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
+        },
+      },
+    });
+    const invoke = async <T>(action: string, input: Record<string, unknown>): Promise<T> => (await host.invoke('fixture-controller', {
+      collectionId: 'plugins', actionId: `management:${action}`, client: { protocolVersion: 1, primitives: ['action'] }, input,
+    })).result as T;
+    const [card] = await invoke<PluginMarketItem[]>('snapshot', { read: 'recommendations', query: { publishers: 'public' } });
+    expect(card).toEqual(local[0]);
+    const selected = await invoke<PluginMarketDetail>('market-detail', { pluginId: card!.pluginId });
+    expect(selected).toMatchObject({ pluginId: id, releaseId: currentRelease.id, scope: 'public' });
+    const historical = await invoke<PluginMarketDetail>('market-detail', { pluginId: legacyId });
+    expect(historical).toEqual(selected);
+    const operationId = 'install-recommended-community';
+    await invoke('begin', { operationId, kind: 'install', pluginId: selected.pluginId,
+      expectedReleaseId: selected.releaseId, expectedManifest: selected.manifest, uiConsentVersion: 1 });
+    const receipt = await vi.waitFor(async () => {
+      const result = await invoke<PluginManagementReceipt>('operation', { operationId });
+      expect(result).toMatchObject({ phase: 'confirmation', consent: { origin: 'market', communityMarket: true } });
+      return result;
+    });
+    expect(h.manager.list()).toEqual([]);
+    await invoke('answer', { operationId, requestId: receipt.consent!.requestId, confirmed: true });
+    await vi.waitFor(async () => expect(await invoke('operation', { operationId })).toMatchObject({ phase: 'succeeded' }));
+    expect(h.read()).toMatchObject({ manifest: { id: ghostId, version: currentRelease.version }, enabled: true });
+    expect(h.ledger.installationForPlugin(h.item)).toMatchObject({ pluginId: id, releaseId: currentRelease.id, installed: true, source: 'market' });
   });
 
   it.each([false, true])('grants organization takeover with old page approval=%s, not by inheriting the old source', async oldApproved => {

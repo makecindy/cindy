@@ -82,7 +82,7 @@ import { useRegisterContentHeader } from '../feature-context';
 import { BotGroupAvatarStack } from './BotGroupAvatars';
 import { botGroupAttachmentScope, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
-import { BotGroupComposer } from './BotGroupComposer';
+import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupComposer';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { focusBotGroupComposer } from './botGroupTextInput';
 import { BotGroupThreadHint } from './BotGroupThreadHint';
@@ -362,6 +362,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const attachmentState = useAttachments(attachmentScope, attachmentScope);
   const [dragOver, setDragOver] = useState(false);
   const dragCounterRef = useRef(0);
+  const composerRef = useRef<BotGroupComposerHandle>(null);
   const quoteDraftScope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
   /** 引用回复 waiting in this group's composer; the page is rebuilt per group. */
   const [quoteDraft, setQuoteDraft] = useState<BotGroupQuoteView | null>(
@@ -1014,10 +1015,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
   }, []);
+  const threadListHydratedGroupRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!threadListOpen || !group?.serverBacked || direct) return;
+    if (!threadListOpen || !group?.serverBacked || direct) {
+      threadListHydratedGroupRef.current = null;
+      return;
+    }
+    if (group.threadsReady || group.threadsSyncing) {
+      if (group.threadsReady) threadListHydratedGroupRef.current = null;
+      return;
+    }
+    // Warm rooms already carry their full cached thread index (`threadsReady: true`) and open
+    // in place with zero IPC/HTTP round trips. Cold or dirty rooms request hydration once per
+    // open/group without turning a failed backfill into a tight retry loop.
+    if (threadListHydratedGroupRef.current === group.id) return;
+    threadListHydratedGroupRef.current = group.id;
     loadRef.current();
-  }, [direct, group?.id, group?.serverBacked, threadListOpen]);
+  }, [direct, group?.id, group?.serverBacked, group?.threadsReady, group?.threadsSyncing, threadListOpen]);
   useLayoutEffect(() => () => {
     threadCloseAnimationRef.current?.cancel();
     threadCloseAnimationRef.current = null;
@@ -1482,7 +1496,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const onChanged = useCallback((messageId: string) => loadRef.current([], [messageId]), []);
   const onQuote = useCallback((messageId: string) => {
     const message = messageByIdRef.current.get(messageId);
-    if (message) setQuoteDraft(botGroupQuoteFromMessage(message));
+    if (!message) return;
+    setQuoteDraft(botGroupQuoteFromMessage(message));
+    composerRef.current?.mentionReplyAuthor(message.authorBotId);
   }, []);
   const openThreadFromList = useCallback((messageId: string, focusMessageId?: string) => {
     setThreadListOpen(false);
@@ -1897,7 +1913,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         </div>}
         <div data-chat-composer-stack className={sharing ? 'flex justify-center' : undefined}>
           {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="var(--cindy-input-width)"
-            getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 914} /> : group.archived || group.dissolvedAt ? <p className="border-t border-[var(--border-default)] p-4 text-center text-13 text-[var(--text-tertiary)]">{t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}</p> : <BotGroupComposer allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 914} /> : group.archived || group.dissolvedAt ? <p className="border-t border-[var(--border-default)] p-4 text-center text-13 text-[var(--text-tertiary)]">{t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}</p> : <BotGroupComposer ref={composerRef} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
             draftKey={attachmentScope}

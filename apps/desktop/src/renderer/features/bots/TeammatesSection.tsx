@@ -71,7 +71,7 @@ import { chatErrorKey } from './chatError';
 import { subscribeBotReadState, getBotLastReadAtMap, isBotGroupUnread } from './botReadState';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import {
-  botListSubtitle,
+  botListSubtitleText,
   botListTimestampAt,
   formatBotListTimestamp,
 } from './botListDisplay';
@@ -457,12 +457,25 @@ export function TeammatesSection() {
   const visibleChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
       pinned: 'pinnedAt' in bot && Boolean(bot.pinnedAt),
+      localPinnedAt: 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0,
       activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt })),
     ...visibleGroups.map(group => ({ kind: 'group' as const, group, pinned: false,
       activityAt: botGroupActivityAt(group) })),
     ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, pinned: cindyOptions.some(option => 'pinnedAt' in option.bot && Boolean(option.bot.pinnedAt)),
       activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : option.bot.lastMessageAt ?? option.bot.createdAt)) }] : []),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
+
+  // Use the existing pinned slots so remote and merged Cindy rows keep their positions.
+  const localPinnedChats = visibleChats
+    .filter(entry => entry.kind === 'bot')
+    .filter(entry => entry.localPinnedAt)
+    .sort((a, b) => b.localPinnedAt - a.localPinnedAt || a.bot.id.localeCompare(b.bot.id));
+  let localPinnedIndex = 0;
+  visibleChats.forEach((entry, index) => {
+    if (entry.kind === 'bot' && entry.localPinnedAt) {
+      visibleChats[index] = localPinnedChats[localPinnedIndex++]!;
+    }
+  });
 
   // Keep the open chat in the five-row preview without growing the section.
   const selectedChat = visibleChats.find(entry => entry.kind === 'group'
@@ -1062,7 +1075,6 @@ export function TeammatesSection() {
                 const local = 'deviceId' in bot ? null : bot;
                 const selected = Boolean(routeCindy);
                 const activity = local ? botRunningActivity(local) : undefined;
-                const subtitle = local ? botListSubtitle(local) : null;
                 const remoteRunning = 'deviceId' in bot && bot.online
                   && (bot.generation || bot.teammateActivity?.phase === 'running');
                 // Show other computers’ work without switching the selected device.
@@ -1081,8 +1093,7 @@ export function TeammatesSection() {
                       startedAt={otherActivity?.startedAtMs ?? otherGeneration?.startedAt}
                       remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
                     /></>
-                  : subtitle ? subtitle.kind === 'placeholder' ? t('bots.list.startChat') : subtitle.text
-                    : 'preview' in bot ? bot.preview || bot.description || t('bots.list.startChat') : '';
+                  : botListSubtitleText(bot, t('bots.list.startChat'));
                 return <CindyDeviceRow key="cindy-devices" current={currentCindy} options={cindyOptions}
                   status={cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus} selected={selected} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
                   timestamp={formatBotListTimestamp(local
@@ -1146,7 +1157,7 @@ export function TeammatesSection() {
                         <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]'} />
                       </span>
                       <span className="flex min-w-0 items-center">
-                        <span className={cn('min-w-0 truncate text-12 leading-4', !showRunning && (selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]'))}>{status === 'awaiting' ? t('bots.avatarStatus.awaiting') : showRunning ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview> : bot.preview || bot.description || t('bots.list.startChat')}</span>
+                        <span className={cn('min-w-0 truncate text-12 leading-4', !showRunning && (selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]'))}>{status === 'awaiting' ? t('bots.avatarStatus.awaiting') : showRunning ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview> : botListSubtitleText(bot, t('bots.list.startChat'))}</span>
                         <TeammateRowStatus status={status} />
                       </span>
                     </span>
@@ -1156,7 +1167,6 @@ export function TeammatesSection() {
               }
               const selected = !deviceId && bot.id === botId;
               const unread = unreadByBotId[bot.id] ?? 0;
-              const subtitle = botListSubtitle(bot);
               // Running progress temporarily replaces the last message preview.
               const activity = botRunningActivity(bot);
               const typing = Boolean(activity);
@@ -1164,9 +1174,7 @@ export function TeammatesSection() {
               const showRunning = typing && status !== 'awaiting';
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
                 ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
-                : subtitle.kind === 'placeholder'
-                  ? t('bots.list.startChat')
-                  : subtitle.text;
+                : botListSubtitleText(bot, t('bots.list.startChat'));
               // 正在干活时取此刻 —— 委派/定时任务跑着不产生消息,只看
               // lastMessageAt 会让一个正忙的伙伴显示成「20 分钟前」,
               // 和第二行的「正在输入…」自相矛盾。见 botListTimestampAt。

@@ -142,6 +142,20 @@ describe('interaction shared model', () => {
     expect(asyncQuestionReplyDisplayText(unreadable)).toBe(unreadable);
   });
 
+  // Issue #13109: pure-image async answers carry no answer text yet must still quote the question.
+  // Entry: formatAsyncQuestionSupplement / formatAsyncQuestionReplyDisplay; tier: unit.
+  it('formats pure-image async answers with question context and no fabricated path text', () => {
+    const plain = { question: 'Which layout looks right?' };
+    const native = { id: '["request_user_input_async","item",0]', question: 'Which layout looks right?' };
+    expect(formatAsyncQuestionSupplement([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    expect(formatAsyncQuestionReplyDisplay([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    const nativePure = formatAsyncQuestionSupplement([native], {}, { late: true, hasAttachments: true });
+    expect(nativePure).toContain('<send_user_message_question_reply>');
+    expect(nativePure).toContain('"answer":""');
+    expect(nativePure).toContain('<cindy_question_context>');
+    expect(asyncQuestionReplyDisplayText(nativePure)).toBe('> Which layout looks right?');
+  });
+
   it('never supplements an accepted native answer', async () => {
     const read = vi.fn();
     expect(await asyncQuestionNeedsSupplement(async () => ({ accepted: true }), read, 'q1')).toBe(false);

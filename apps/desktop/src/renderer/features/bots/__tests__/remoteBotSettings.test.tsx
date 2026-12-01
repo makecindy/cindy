@@ -383,6 +383,80 @@ it(
   },
 );
 
+// #14006 P2 (unit): real settings drawer + Device Link push. Roster pushes
+// already reloaded this page, but scheduler changes could leave its rows stale.
+it('refreshes the open plan panel by buddy and coalesces sustained scheduler changes', async () => {
+  const response = (status: string) => ({
+    ...resource(),
+    blocks: [...resource().blocks, {
+      id: 'project-automations', title: 'Project automations', primitive: 'markdown',
+      fallbackMarkdown: String.raw`Fixture \[plan\] · ${status}`,
+      data: { plainText: `Fixture [plan] · ${status}` },
+    }],
+  });
+  let host = response('Active');
+  let onRead: () => unknown = () => host;
+  h.invoke.mockImplementation(async () => onRead());
+  const view = render(<RemoteBotSettings bot={bot} beforeCloseRef={close} onDeleted={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Project automations' }));
+  expect(await screen.findByText('Fixture [plan] · Active')).toBeTruthy();
+  await waitFor(() => expect(h.invoke).toHaveBeenCalledTimes(2));
+  h.invoke.mockClear();
+
+  const changed = (projectTeammateIds?: string[] | null, deviceId = bot.deviceId) => h.push({
+    deviceId, channel: 'maker:schedule:event',
+    payload: { type: 'changed', scheduleId: 'plan', projectTeammateIds },
+  });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  vi.useFakeTimers();
+  try {
+    changed(['other-bot']);
+    changed([bot.id], 'other-host');
+    changed();
+    h.push({ deviceId: bot.deviceId, channel: 'maker:schedule:event',
+      payload: { type: 'completed', scheduleId: 'plan', runId: 'run', sessionId: 'task' } });
+    await advance(600);
+    expect(h.invoke).not.toHaveBeenCalled();
+
+    let release!: (value: ReturnType<typeof response>) => void;
+    onRead = () => new Promise(resolve => { release = resolve; });
+    for (let i = 0; i < 4; i++) {
+      changed([bot.id]);
+      await advance(100);
+    }
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 20; i++) {
+      changed([bot.id]);
+      await advance(100);
+    }
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    onRead = () => host;
+    host = response('Expired');
+    await act(async () => { release(response('Paused')); });
+    expect(screen.getByText('Fixture [plan] · Paused')).toBeTruthy();
+    await advance(399);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Fixture [plan] · Expired')).toBeTruthy();
+    expect(h.invoke.mock.calls.every(([, channel]) => channel === REMOTE_RESOURCE_GET_CHANNEL)).toBe(true);
+
+    onRead = () => Promise.reject(new Error('offline briefly'));
+    changed([bot.id]);
+    await advance(2_000);
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('Fixture [plan] · Expired')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    changed([bot.id]);
+    view.unmount();
+    await advance(1_000);
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function push(id = 'bot', collectionId = 'teammates', deviceId = 'host') {
   h.push({
     deviceId,

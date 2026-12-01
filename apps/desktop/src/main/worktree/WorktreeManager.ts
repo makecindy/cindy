@@ -51,6 +51,8 @@ import {
   isWorktreeDirty,
   listNonReproducibleIgnoredFiles,
 } from './dirty';
+import { hasActiveGitOperation } from './conflictSnapshot';
+import { listRecycleRecords } from './recycleJournal';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
 import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
@@ -61,6 +63,7 @@ import {
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
 import { withWorktreeResourceLock } from './resourceLock';
+import { withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
   recordWorktreeRuntimeLeaseChild,
@@ -354,7 +357,6 @@ async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const createWorktreeQueues = new Map<string, Promise<void>>();
 const precreatedWorktreeOperationQueues = new Map<string, Promise<void>>();
 interface ActivePrecreatedCreate {
   controller: AbortController;
@@ -421,40 +423,6 @@ async function isWorktreeDirectoryAbsentOnDisk(...candidates: Array<string | und
     }
   }
   return true;
-}
-
-async function withCreateWorktreeQueue<T>(
-  baseRepo: string,
-  fn: (releaseQueue: () => void) => Promise<T>,
-): Promise<T> {
-  const key = path.resolve(baseRepo);
-  const previous = createWorktreeQueues.get(key) ?? Promise.resolve();
-  let releaseCurrent!: () => void;
-  const current = new Promise<void>((resolve) => {
-    releaseCurrent = resolve;
-  });
-  const queued = previous.then(
-    () => current,
-    () => current,
-  );
-  createWorktreeQueues.set(key, queued);
-
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    releaseCurrent();
-    if (createWorktreeQueues.get(key) === queued) {
-      createWorktreeQueues.delete(key);
-    }
-  };
-
-  await previous.catch(() => {});
-  try {
-    return await fn(release);
-  } finally {
-    release();
-  }
 }
 
 /**
@@ -545,6 +513,20 @@ async function getTakenNames(baseRepo: string): Promise<string[]> {
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
       taken.add(meta.name);
     }
+  }
+  // Reserve names of in-progress/paused recycles and restorable removed snapshots so a new
+  // worktree does not collide with an archived worktree whose zero-commit branch was cleaned up.
+  try {
+    const resolvedBaseRepo = path.resolve(baseRepo);
+    for (const record of await listRecycleRecords()) {
+      if (record.phase === 'restored' || record.meta.ephemeral) continue;
+      if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
+      if (record.phase !== 'removed' || Boolean(record.snapshot && (record.archive || record.snapshot.untracked))) {
+        taken.add(record.meta.name);
+      }
+    }
+  } catch {
+    // ignore — journal unavailable must not block worktree creation
   }
   // 本地与 origin tracking 分支都纳入占用判定：否则本地无 xdt/foo、
   // 远端尚有 origin/xdt/foo 时又新建 cindy/foo，回收后会出现双候选歧义。
@@ -1078,11 +1060,23 @@ export interface CreateWorktreeOptions {
   assertWriteAllowed?: () => void;
   /** Local task creation can become stale while queued or while Git is running. */
   assertCurrent?: () => void;
+  /** External abort signal (e.g. task deleted/archived during async provisioning). */
+  signal?: AbortSignal;
+  /** Optional stage updates while waiting in queue vs executing Git creation. */
+  onStageChange?: (stage: 'queued' | 'creating') => void;
 }
 
 export async function createWorktree(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
   options?.assertWriteAllowed?.();
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(options?.signal?.reason);
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const normalizedRecoveryKey = typeof req.recoveryKey === 'string' && req.recoveryKey.trim()
     ? req.recoveryKey.trim()
     : undefined;
@@ -1091,13 +1085,33 @@ export async function createWorktree(req: CreateWorktreeReq, options?: CreateWor
     ...(normalizedRecoveryKey ? { recoveryKey: normalizedRecoveryKey } : {}),
   };
   activePrecreatedCreates.set(req.sessionId, activeEntry);
-  const create = () => withCreateWorktreeQueue(req.baseRepo, (releaseRepoQueue) => {
-    worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
-    return createWorktreeInner(req, options, releaseRepoQueue, activeEntry);
-  });
+  const create = async (): Promise<CreateWorktreeResp> => {
+    try {
+      return await withRepoWorktreeQueue(
+        req.baseRepo,
+        (releaseRepoQueue) => {
+          worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
+          return createWorktreeInner(req, options, releaseRepoQueue, activeEntry);
+        },
+        {
+          signal: controller.signal,
+          onQueueWaitStart: () => options?.onStageChange?.('queued'),
+          onQueueAcquired: () => options?.onStageChange?.('creating'),
+        },
+      );
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return { ok: false, error: classifyError(classifyAny(err)) };
+      }
+      throw err;
+    }
+  };
   try {
     return await withPrecreatedWorktreeOperationQueue(req.sessionId, create);
   } finally {
+    if (options?.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
     if (activePrecreatedCreates.get(req.sessionId) === activeEntry) {
       activePrecreatedCreates.delete(req.sessionId);
     }
@@ -1269,7 +1283,15 @@ async function createWorktreeInner(
       if (useMultibox) {
         try {
           const added = await timed('git multibox add', () =>
-            gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, createGitOpts));
+            withMultiboxHeavyOpQueue(
+              () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, createGitOpts),
+              {
+                signal,
+                onQueueWaitStart: () => options?.onStageChange?.('queued'),
+                onQueueAcquired: () => options?.onStageChange?.('creating'),
+              },
+            ),
+          );
           logMultiboxAddResult(worktreePath, added.stdout);
         } catch (err) {
           return { ok: false, error: classifyError(classifyAny(err)) };
@@ -1514,7 +1536,7 @@ async function createWorktreeInner(
  */
 export async function getRemovalPreview(
   sessionId: string,
-): Promise<{ hasWorktree: boolean; dirty: boolean; canDiscardChanges?: true }> {
+): Promise<{ hasWorktree: boolean; dirty: boolean; unmerged?: true; canDiscardChanges?: true }> {
   const meta = store.get(sessionId);
   if (!meta || meta.ephemeral) return { hasWorktree: false, dirty: false };
   const worktreePath = activeWorktreePath(meta);
@@ -1523,9 +1545,11 @@ export async function getRemovalPreview(
   } catch {
     return { hasWorktree: false, dirty: false };
   }
+  const dirty = await isWorktreeDirty(worktreePath)
+    || await hasActiveGitOperation(worktreePath).catch(() => true);
   return {
     hasWorktree: true,
-    dirty: await isWorktreeDirty(worktreePath),
+    dirty,
     ...(meta.quarantinePath ? {} : { canDiscardChanges: true as const }),
   };
 }

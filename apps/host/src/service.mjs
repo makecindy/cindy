@@ -370,7 +370,8 @@ export function createHostService(deps) {
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {
-        return { status: 200, body: await deps.input.remove(String(body.sessionId ?? ''), String(body.clientId ?? '')) };
+        return { status: 200, body: await deps.input.remove(String(body.sessionId ?? ''),
+          body.options?.unsentInput !== undefined ? body.clientId : String(body.clientId ?? ''), body.options) };
     }
     if (url.pathname === '/api/input/update-content') {
         return { status: 200, body: await deps.input.updateContent(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.item ?? {}) };
@@ -385,7 +386,11 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.setExpanded(String(body.sessionId ?? ''), Boolean(body.expanded)) };
     }
     if (url.pathname === '/api/input/set-interaction-lock') {
-        return { status: 200, body: await deps.input.setInteractionLock(String(body.sessionId ?? ''), String(body.lockId ?? ''), Boolean(body.locked)) };
+        const lockId = String(body.lockId ?? '');
+        if (lockId === 'worktree-provisioning') {
+            throwIpcError('PERMISSION_DENIED', 'Worktree provisioning lock is host-managed');
+        }
+        return { status: 200, body: await deps.input.setInteractionLock(String(body.sessionId ?? ''), lockId, Boolean(body.locked)) };
     }
     if (url.pathname === '/api/input/set-edit-lock') {
         return { status: 200, body: await deps.input.setEditLock(String(body.sessionId ?? ''), String(body.clientId ?? ''), Boolean(body.locked)) };

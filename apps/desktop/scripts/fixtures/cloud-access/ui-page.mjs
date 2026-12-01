@@ -81,8 +81,9 @@ export default {
   notCovered:
     'Real CIS/authentication, the device-link directory, the relay/SSH panels and instance mutations (all forbidden here); navigation, search and the dialog draft guard have unit coverage',
   stubs: {
-    'src/renderer/contexts/AuthContext':
-      'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,isInitializing:false,canEnterApp:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1});',
+    'src/renderer/contexts/AuthContext': {
+      partial: 'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,isInitializing:false,canEnterApp:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1});',
+    },
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
       'export const useDeviceLinkDeviceList=()=>[];',
     // The device directory as the device-link service reports it: this Mac, the cloud
@@ -92,7 +93,9 @@ const noop=async()=>{};
 export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connectionIssue:null,standby:false,devices:[d("self","Studio Mac","darwin","0.1.126",true,true),d("${CLOUD}","云端 Cindy","linux","0.1.121-cloud.10",!window.__uiPage?.ctx?.data?.offline),...(window.__uiPage?.ctx?.data?.several?[d("${THIRD}","测试机","linux","0.1.121-cloud.10",false)]:[]),d("mac-mini","Mac mini","darwin","0.1.125",false)],controlledBy:[],revokedControllers:[],disabledControlDeviceIds:[],listError:null,refreshing:false,refresh:noop,setEnabled:noop,rename:noop,remove:async()=>false,disconnectAll:noop,revoke:noop,restore:noop,setDeviceControlEnabled:noop});`,
     'src/renderer/components/settings/RemoteDesktopSetting':
       'export const RemoteDesktopSetting=()=>null;',
-    'src/renderer/components/settings/RemoteSection': 'export const RemoteSection=()=>null;',
+    'src/renderer/components/settings/RemoteSection': {
+      partial: 'export const RemoteSection=()=>null;',
+    },
     'src/renderer/components/settings/RelayServicePanel': {
       partial: 'export const RelayServicePanel=()=>null;',
     },

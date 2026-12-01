@@ -37,10 +37,11 @@ describe('DEVICE_RESPONSIVENESS_PROBE_CHANNEL 契约', () => {
 
 describe('classifyDeviceSendSuccess(成功回包 → 熔断信号分类)', () => {
   it('dispatch 特判通道(media / voice)成功按不定论,不作恢复证据(review P1)', () => {
-    // 这四条在被控端 runInvoke 里、dispatchLocalInvoke 之前特判应答,IPC/DB
+    // 这些通道在被控端 runInvoke 里、dispatchLocalInvoke 之前特判应答,IPC/DB
     // 卡死时照常成功;half-open 时抢到探测席位不得误关熔断。
     expect([...BREAKER_NEUTRAL_INVOKE_CHANNELS].sort()).toEqual([
       'device-link:media:fetch',
+      'device-link:voice:call',
       'device-link:voice:credential-sync',
       'device-link:voice:dictionary-learning',
       'device-link:voice:transcribe',
