@@ -5068,6 +5068,109 @@ describe('native account assignment on the executing computer', () => {
     expect(h.bindings.get('task:existing')?.accountId).toBe('second');
   });
 
+  // Regression (2026-12-01, PR #559 ping-pong): when a plan-quota ChatGPT sibling hits upstream
+  // overload (2-minute cooldown), proactive `plan-exhausted` failovers bounced credit-backed tasks
+  // back onto it every 2 minutes, wiping native context on each rebuild. Keep credit-backed tasks
+  // on their working account during overload probation (backing off across repeated overloads)
+  // while still letting new tasks probe after 2 minutes and clearing probation once a turn succeeds.
+  it('avoids bouncing plan-exhausted ChatGPT tasks onto an overloading sibling until it recovers', async () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = Date.now();
+      h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+      h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+        codexUsage: { appServerBuckets: { codex: {
+          limitId: 'codex', updatedAt: Date.now(),
+          primary: { usedPercent: dir.endsWith('default') ? 100 : 20, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+          secondary: null,
+        } }, webSnapshot: null },
+        codexCredits: { hasCredits: true, unlimited: false, balance: '32402.89' },
+      }));
+      let eventsToYield: Array<{ type: string; data: Record<string, unknown> }> = [];
+      const agent = withSubscriptionAccounts({
+        kind: 'codex',
+        startSession: async () => ({
+          id: 'native-thread', close: async () => {}, send: async () => {},
+          events: async function* () { for (const event of eventsToYield) yield event; },
+        }),
+      } as unknown as BaseAgent);
+      const consume = async (handle: AgentSessionHandle) => {
+        for await (const _event of handle.events()) { /* drive wrapper */ }
+      };
+
+      // Task runs on `second` (plan quota) and hits upstream overload -> moves to `default` (credits).
+      const handleB = await agent.startSession({ sessionId: 'task-b', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
+      expect(h.bindings.get('task:task-b')?.accountId).toBe('second');
+      eventsToYield = [{
+        type: 'error',
+        data: { message: 'Selected model is at capacity', reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded', isTerminal: true },
+      }, {
+        type: 'done',
+        data: { type: 'codex/event/task_complete' },
+      }];
+      await handleB.send({ text: 'go' });
+      await consume(handleB);
+      await handleB.close();
+
+      // Immediately after overload, `second` is unusable -> task moves to `default` (credits).
+      const row = { status: 'active', providerId: 'openai', agentKind: 'codex', model: 'gpt-6.1-sol', sdkSessionId: 'thread-1' };
+      const rebuild = vi.fn(async () => {});
+      expect(await prepareSubscriptionAccountFailover('task-b', {
+        readSession: async () => row, isRunning: () => false, rebuild,
+      })).toBe(true);
+      expect(h.bindings.get('task:task-b')?.accountId).toBe('default');
+      expect(rebuild).toHaveBeenCalledTimes(1);
+
+      // 2 minutes later: hard overload cooldown expires, but proactive `plan-exhausted` migration
+      // must NOT bounce `task-b` back onto `second` during its 15-minute probation.
+      vi.setSystemTime(t0 + 2 * 60_000 + 1);
+      expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
+      expect(await prepareSubscriptionAccountFailover('task-b', {
+        readSession: async () => row, isRunning: () => false, rebuild,
+      })).toBe(false);
+      expect(h.bindings.get('task:task-b')?.accountId).toBe('default');
+      expect(rebuild).toHaveBeenCalledTimes(1);
+
+      // A brand-new task CAN still probe `second` after the 2-minute cooldown.
+      // A cancelled turn must not clear probation, nor must an error-followed-by-done turn.
+      const probe = await agent.startSession({ sessionId: 'probe-1', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
+      expect(h.bindings.get('task:probe-1')?.accountId).toBe('second');
+      eventsToYield = [{ type: 'done', data: { type: 'codex/event/task_complete', cancelled: true } }];
+      await probe.send({ text: 'probe' });
+      await consume(probe);
+      expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
+
+      // A second overload after the 2-minute window escalates probation to 30 minutes.
+      eventsToYield = [{
+        type: 'error',
+        data: { message: 'Selected model is at capacity', reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded', isTerminal: true },
+      }];
+      await probe.send({ text: 'probe-2' });
+      await consume(probe);
+      await probe.close();
+      // Still held off 20 minutes after the second overload (30-minute escalated probation).
+      vi.setSystemTime(t0 + 22 * 60_000 + 1);
+      expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
+
+      // Once a real turn succeeds on `second` for this model, probation clears immediately.
+      const healthyProbe = await agent.startSession({ sessionId: 'probe-2', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
+      expect(h.bindings.get('task:probe-2')?.accountId).toBe('second');
+      eventsToYield = [{ type: 'done', data: { type: 'codex/event/task_complete' } }];
+      await healthyProbe.send({ text: 'ok' });
+      await consume(healthyProbe);
+      await healthyProbe.close();
+
+      expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBe('local#openai:default');
+      expect(await prepareSubscriptionAccountFailover('task-b', {
+        readSession: async () => row, isRunning: () => false, rebuild,
+      })).toBe(true);
+      expect(h.bindings.get('task:task-b')?.accountId).toBe('second');
+      expect(rebuild).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Regression: a pinned exhausted account was reported as login-or-reset even
   // when another account was ready. Unit: exercise acquisition, not UI heuristics.
   it.each([null, 3600])('reports the bound account limit and only its trusted reset (%s)', async delay => {
