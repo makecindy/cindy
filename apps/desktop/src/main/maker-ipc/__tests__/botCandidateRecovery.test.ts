@@ -5,7 +5,10 @@ import {
   modelGroupFailureScope,
 } from '../botCandidateRecovery';
 import { InterruptedTurnAutoResumeGuard, isInterruptedTurnError, isContinuationOnlyAutoResumeReason } from '../interruptedTurnAutoResume';
-import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks';
+import {
+  ACCOUNT_SWITCH_RESUME_DELAY_MS,
+  createInterruptedTurnAutoResumeHooks,
+} from '../interruptedTurnAutoResumeHooks';
 
 
 /** Execute the production auto-resume hooks (interruptedTurnAutoResumeHooks.ts) without starting Electron or touching accounts. */
@@ -788,4 +791,78 @@ describe('model group failure handling', () => {
       expect(progressed.finalize).not.toHaveBeenCalled();
     },
   );
+
+  // Same-pool account failover (e.g. plugin-engine pool, remote multi-account pool, or
+  // non-Smart-Routing fallback): when an overload error can immediately move to another healthy
+  // account, shorten the 3s–20s backoff to ACCOUNT_SWITCH_RESUME_DELAY_MS; otherwise keep backoff.
+  // Smart Routing overload switching (groupScope='overload') handles switching at 0ms and skips this probe.
+  it.each([
+    ['expedites when a sibling account is ready', undefined, () => Promise.resolve(true), 1, 1],
+    ['keeps normal backoff when no sibling account is ready', undefined, () => Promise.resolve(false), 1, 0],
+    ['keeps normal backoff when the probe rejects', undefined, () => Promise.reject(new Error('probe failed')), 1, 0],
+    ['skips account probe when Smart Routing owns overload switching', 'enabled' as const, () => Promise.resolve(true), 0, 0],
+  ])('%s on upstream overload', async (_label, modelGroupPolicy, probeFactory, expectedProbes, expectedReschedules) => {
+    const canSwitchAccountNow = vi.fn(() => probeFactory());
+    const rescheduleWaitingDelay = vi.fn(() => true);
+    const guard = new InterruptedTurnAutoResumeGuard({
+      isEnabled: () => true,
+      log: { debug: vi.fn(), warn: vi.fn() },
+      random: () => 0.5,
+    });
+    const item = { clientId: 'i1', createOpts: {} } as never;
+    const modelGroupMap = new WeakMap<object, 'enabled' | 'disabled'>();
+    if (modelGroupPolicy) modelGroupMap.set((item as { createOpts: object }).createOpts, modelGroupPolicy);
+    const hooks = createInterruptedTurnAutoResumeHooks({
+      inputCoordinator: {
+        isExecutionPaused: () => false,
+        isAutoResumeAttemptCurrent: () => true,
+        autoRetryLastError: vi.fn(async () => 'resumed' as const),
+      },
+      interruptedTurnAutoResumeGuard: guard,
+      autoResumeBookkeeping: {
+        takeDeferredError: vi.fn(() => null),
+        surfaceSuppressedError: vi.fn(() => false),
+        flushSuppressedError: vi.fn(() => false),
+        beginAttempt: vi.fn(),
+        schedule: vi.fn(),
+        rescheduleWaitingDelay,
+        finalizeSuppressedError: vi.fn(() => true),
+        abandonUnconfirmedPersistedResume: vi.fn(() => true),
+        surfaceSuppressedErrorForRetry: vi.fn(() => true),
+      },
+      botFallbackInputs: new WeakSet<object>(),
+      ...(modelGroupPolicy ? {
+        modelGroupInputs: {
+          get: (createOpts: object) => modelGroupMap.get(createOpts),
+          isInterruptedTurnAutoResumeEnabled: () => true,
+        },
+      } : {}),
+      canSwitchAccountNow,
+      saveTurnStartedAtForDeferred: vi.fn(),
+      beginSchedulerAutoResume: vi.fn(),
+      getStableSessionForTurnBoundary: () => null,
+      pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      maybeApplySessionRuntimeFallback: vi.fn(async () => ({ session: null, outcome: 'unchanged' as const })),
+      pendingSessionRuntimeFallbackRebuilds: new WeakMap(),
+      providerGroupHeldErrors: { stash: vi.fn() },
+      providerGroupHeldTerminals: { stash: vi.fn() },
+      pendingSchedulerAutoResumeRunBySession: new Map(),
+      notifySchedulerAutoResumeFailed: vi.fn(),
+      autoResumeAttemptToken: () => null,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = hooks.onResumableTurnError(
+      's1',
+      { reason: 'upstream-overload', message: 'Selected model is at capacity.' },
+      item,
+    );
+    expect(result).toBeTruthy();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(canSwitchAccountNow).toHaveBeenCalledTimes(expectedProbes);
+    expect(rescheduleWaitingDelay).toHaveBeenCalledTimes(expectedReschedules);
+    if (expectedReschedules > 0) {
+      expect(rescheduleWaitingDelay).toHaveBeenCalledWith('s1', 1, ACCOUNT_SWITCH_RESUME_DELAY_MS);
+    }
+  });
 });

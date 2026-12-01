@@ -235,6 +235,9 @@ describe('execution failures are a projection of the current snapshot', () => {
     expect(projectBotGroupExecutionFailures([source], [])).toEqual([source]);
     expect(projectBotGroupExecutionFailures([source], [{ ...failure, epoch: 2, code: 'QUOTA_EXCEEDED' }])[1])
       .toMatchObject({ id: 'execution-failure:run:2', runtimeFailureCode: 'QUOTA_EXCEEDED' });
+    const diagnostic = { stage: 'runtime' as const, httpStatus: 400, errorCode: 'context_length_exceeded', summary: 'context too long', recordedAt: 100 };
+    expect(projectBotGroupExecutionFailures([source], [{ ...failure, localDiagnostic: diagnostic }])[1])
+      .toMatchObject({ runtimeFailureDiagnostic: diagnostic });
     expect(projectBotGroupExecutionFailures([], [failure])).toEqual([]);
   });
 });

@@ -422,6 +422,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   } = options;
 
   const remoteAgentDeviceId = remoteAgent?.selectedDeviceId ?? null;
+  const listMembers = !!modelGroupsProp?.listMembers;
 
   const {
     mergedSourceRoutesEnabled,
@@ -482,8 +483,9 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       modelId,
       agentDeviceId: remoteAgentDeviceId,
       keepMember: keepCurrentMember,
+      keepMembers: listMembers,
     }),
-    [currentProviderIdProp, modelId, remoteAgentDeviceId, keepCurrentMember],
+    [currentProviderIdProp, modelId, remoteAgentDeviceId, keepCurrentMember, listMembers],
   );
 
   const sourceRoutePluginCurrent = useMemo(
@@ -513,8 +515,8 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   // 插件引擎格同样属于左栏稳定区：使用 homeSourceRouteConfig（而非随 remoteBrowse 置空的 sourceRouteConfig），
   // 防止切去浏览其他电脑时左栏合并的插件引擎格瞬间拆散成单个成员。
   const sourceRoutePluginEngines = useMemo<SourceRoutePluginEngines>(
-    () => withSourceRoutePluginEngines(pluginEngines?.engines ?? [], homeSourceRouteConfig, sourceRoutePluginCurrent, sourceRouteLabel),
-    [pluginEngines?.engines, homeSourceRouteConfig, sourceRoutePluginCurrent, sourceRouteLabel],
+    () => withSourceRoutePluginEngines(pluginEngines?.engines ?? [], homeSourceRouteConfig, sourceRoutePluginCurrent, sourceRouteLabel, listMembers),
+    [pluginEngines?.engines, homeSourceRouteConfig, sourceRoutePluginCurrent, sourceRouteLabel, listMembers],
   );
 
   const currentProviderId =

@@ -86,6 +86,8 @@ export type RemoteVoiceCallSelection = {
   modelId: string;
   voice: string;
   protocol: RemoteVoiceCallProtocol;
+  /** Optional OpenAI Realtime native `audio.output.speed` (0.25–1.5). */
+  speed?: number;
 };
 
 export type RemoteVoiceCallSettingsResult = {
@@ -236,16 +238,45 @@ function parseRemoteVoiceCallSelection(raw: unknown): RemoteVoiceCallSelection |
     : null;
   if (!providerId || !modelId || !voice || !protocol) return null;
   if (/[\r\n\0]/.test(voice)) return null;
+  const rawSpeed = raw.speed;
+  let speed: number | undefined;
+  if (rawSpeed !== undefined) {
+    if (
+      protocol !== 'openai-realtime' ||
+      typeof rawSpeed !== 'number' ||
+      !Number.isFinite(rawSpeed) ||
+      rawSpeed < 0.25 ||
+      rawSpeed > 1.5
+    ) {
+      return null;
+    }
+    speed = Math.round(rawSpeed * 100) / 100;
+  }
   if (providerId === 'xd') {
     if (raw.agent !== undefined || protocol !== 'openai-realtime') return null;
-    return { mode: 'realtime', providerId, modelId, voice, protocol };
+    return {
+      mode: 'realtime',
+      providerId,
+      modelId,
+      voice,
+      protocol,
+      ...(speed !== undefined ? { speed } : {}),
+    };
   }
   const agent =
     typeof raw.agent === 'string' && VALID_VOICE_AGENTS.has(raw.agent)
       ? (raw.agent as RemoteVoiceCallAgentKind)
       : null;
   if (!agent) return null;
-  return { mode: 'realtime', providerId, agent, modelId, voice, protocol };
+  return {
+    mode: 'realtime',
+    providerId,
+    agent,
+    modelId,
+    voice,
+    protocol,
+    ...(speed !== undefined ? { speed } : {}),
+  };
 }
 
 /** Validate a controller → host remote voice call invoke request. */

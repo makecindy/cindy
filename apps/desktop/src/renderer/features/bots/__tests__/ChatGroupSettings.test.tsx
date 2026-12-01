@@ -147,21 +147,23 @@ function group(owned = false): BotGroupSummary {
   ] } as BotGroupSummary;
 }
 
-// Unit regression: searching the members tab used to miss phonetic matches. Exercise the
-// displayed order when literal names, homophones and an existing department match compete.
-it('ranks member names ahead of pinyin and directory details and restores the roster on clear', () => {
+// Unit regression: original-name pinyin used to miss nicknamed members. Check that
+// adding those hits preserves the order of existing name and directory matches.
+it('appends original-name pinyin matches after existing matches and restores the roster on clear', () => {
   const data = group();
-  const names = ['俞', 'Mayu', 'Yuna', 'Yu', 'Yuri', 'Other'];
+  const names = ['River', '俞', 'Mayu', 'Yuna', 'Yu', 'Yuri', 'Other', '山雨'];
   data.members = names.map((name, index) => ({
     ...data.members[0]!, botId: name, actorId: name, isSelf: index === 0,
-    name, displayName: name, department: name === 'Other' ? 'Yunnan' : undefined,
+    name,
+    displayName: name === 'River' || name === 'Other' || name === '山雨' ? '周雨旎' : undefined,
+    department: name === 'Other' ? 'Yunnan' : undefined,
   }));
   renderAt(data);
   fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
   const rows = within(screen.getByTestId('chat-group-members'));
   const visibleNames = () => rows.getAllByText(text => names.includes(text)).map(node => node.textContent);
   fireEvent.change(field('searchMembers'), { target: { value: 'YU' } });
-  expect(visibleNames()).toEqual(['Yu', 'Yuna', 'Yuri', 'Mayu', '俞', 'Other']);
+  expect(visibleNames()).toEqual(['Yu', 'Yuna', 'Yuri', 'Mayu', '俞', '山雨', 'Other', 'River']);
   fireEvent.change(field('searchMembers'), { target: { value: '' } });
   expect(visibleNames()).toEqual(names);
 });

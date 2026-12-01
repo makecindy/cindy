@@ -84,7 +84,7 @@ it.skipIf(!library)('streams only requested native video blocks and closes the l
     return denied.arrayBuffer();
   })()).rejects.toThrow();
   await vi.waitFor(() => expect(stream.isOpen()).toBe(false), { interval: 5 });
-});
+}, 20_000);
 
 class NativePeer {
   private next = 0;

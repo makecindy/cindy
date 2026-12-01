@@ -4250,6 +4250,7 @@
         "disableModel": "이 모델 비활성화",
         "paymentRequired": "유료",
         "paymentUnlock": "유료로 잠금 해제",
+        "upstreamApplicationRequired": "신청 필요",
         "enableModel": "이 모델 활성화",
         "capabilityGroupHint": "모델 선택기에는 표시되지 않습니다. 스위치로 해당 기능에서 이 모델을 사용할지 정합니다.",
         "accessWriteFailed": "변경 사항을 저장하지 못했습니다. 다시 시도해 주세요.",
@@ -4714,6 +4715,7 @@
         "source": "플러그인 제공",
         "declaredName": "플러그인에서의 이름: {{name}}",
         "note": "이 제공자는 설치된 플러그인이 제공하며, 플러그인 자체 엔진으로 작업을 실행합니다. 로그인과 연결은 플러그인에서 관리합니다. 플러그인을 끄거나 제거하면 이 목록에서 사라집니다.",
+        "noteAccounts": "이 제공자는 설치된 플러그인이 제공하며, 플러그인 자체 엔진으로 작업을 실행합니다. 로그인과 계정 관리는 아래 ‘구독 계정’에서 합니다. 플러그인을 끄거나 제거하면 이 목록에서 사라집니다.",
         "openPlugin": "플러그인 열기",
         "resetName": "플러그인의 이름으로 되돌리기",
         "suspendedBanner": "이 제공자는 비활성화되어 새 작업과 자동화에서 더 이상 사용되지 않으며, 내 다른 컴퓨터와 공유받은 사람도 사용할 수 없습니다. 플러그인 자체에는 영향이 없습니다. 모델 선택기에서만 보이지 않게 하려면 숨김으로 변경하세요.",
@@ -7649,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "Agent 전환 후 /new를 보내세요. 권한 문제가 계속되면 /permission을 보내세요.",
         "permissionModeUnsupportedOnChannelHint": "현재 Agent는 이 권한 모드로 이 채널에서 실행할 수 없어 메시지를 처리할 수 없습니다. /permission을 보내 지원되는 권한 모드로 변경하세요.",
         "modelLabel": "모델 설정",
-        "automatic": "자동 선택 · 사용 가능한 추천 모델 사용",
-        "fixed": "모델 고정됨",
-        "useAutomatic": "자동 선택으로 복원",
         "automaticUnavailable": "사용 가능한 모델이 없습니다. 모델 설정에서 연결하거나 활성화하세요.",
         "loading": "새 대화 설정을 불러오는 중…",
         "loadFailed": "새 대화 설정을 불러오지 못했습니다",
@@ -7807,7 +7806,8 @@
           "hintFollowProject": "프로젝트 및 모델의 프로젝트 '{{project}}'을(를) 따릅니다. 여기서 모델이나 추론 강도를 바꾸면 이 그룹에만 적용됩니다.",
           "hintProjectUnavailable": "프로젝트 및 모델에서 '{{project}}'에 설정한 모델을 지금 사용할 수 없습니다. 그곳에서 다시 고르거나 여기서 이 그룹에 쓸 모델을 고르세요.",
           "hintFixed": "이 그룹에 모델을 따로 설정했습니다. 모델을 따로 바꾸지 않은 작업은 다음 메시지부터 바뀌고, 새 작업은 이 모델을 사용합니다.",
-          "reset": "모델을 기본값으로 되돌리기"
+          "followDefault": "「새 대화 설정」 따르기",
+          "followProject": "프로젝트 「{{project}}」 따르기"
         },
         "permission": {
           "label": "권한",
@@ -9400,8 +9400,7 @@
           "workdirClear": "기본 폴더로 되돌리기",
           "followAuxiliary": "시스템 보조 모델 따르기 · {{model}}",
           "followAuxiliaryUnset": "시스템 보조 모델 따르기",
-          "remoteQuickAnswerHint": "이 모델은 이 컴퓨터에서 실행되지 않습니다. 빠른 답변은 이 컴퓨터에서 보내므로 시스템 보조 모델을 사용합니다.",
-          "restoreModel": "모델 초기화"
+          "remoteQuickAnswerHint": "이 모델은 이 컴퓨터에서 실행되지 않습니다. 빠른 답변은 이 컴퓨터에서 보내므로 시스템 보조 모델을 사용합니다."
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}}개",
@@ -12240,7 +12239,6 @@
       "defaultModel": "기본 사용 모델",
       "defaultModelHint": "새 작업의 모델 선택과 별개인 동반자용 모델입니다. 개별 동반자는 다른 모델을 선택할 수 있어요.",
       "title": "동반자",
-      "description": "동반자 전체에 적용되는 설정입니다. 개별 동반자 설정은 각자의 페이지에 있어요.",
       "rosterNote": "기본 제공되는 구성원은 버전마다 늘어납니다.",
       "showReplyTarget": "답장 대상 메시지 표시",
       "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다."
@@ -12562,6 +12560,12 @@
           "NETWORK_ERROR": "{{name}}이(가) 답변하지 못했습니다. 네트워크 연결에 실패했습니다.\n네트워크나 프록시를 확인한 뒤 메시지를 다시 보내세요.",
           "RUNTIME_TIMEOUT": "{{name}}의 답변 시간이 초과되었습니다.\n메시지를 다시 보내거나 다른 사용 가능한 모델을 선택하세요.",
           "RUNTIME_ERROR": "{{name}}이(가) 이번에는 답변하지 못했습니다.\n메시지를 다시 보내세요. 계속 실패하면 로그를 확인하고 문제를 신고하세요."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "오류 세부정보 보기",
+          "hide": "오류 세부정보 숨기기",
+          "copy": "복사",
+          "copied": "복사됨"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}}의 도구가 실행되지 않았습니다. 그룹 권한이 만료되었거나 이 작업을 허용하지 않습니다. 동반자 소유자가 이 그룹에서 다시 요청해 주세요.",
@@ -15181,6 +15185,15 @@
         "description": "유료 플랜을 구독하거나 잔액을 충전하면 이 모델을 사용할 수 있습니다.",
         "action": "결제 방법 보기"
       },
+      "upstreamApplication": {
+        "badge": "신청 필요",
+        "unlock": "신청하기",
+        "title": "먼저 신청이 필요합니다",
+        "description": "이 제공자는 본인이 직접 사용 권한을 신청해야 합니다. 관리자가 대신 신청할 수 없습니다. 승인되면 사용할 수 있습니다.",
+        "descriptionNoLink": "이 제공자는 본인이 직접 사용 권한을 신청해야 합니다. 관리자가 대신 신청할 수 없습니다. 신청 방법은 관리자에게 문의하세요. 승인되면 사용할 수 있습니다.",
+        "action": "사용 권한 신청",
+        "dismiss": "닫기"
+      },
       "hidden": "숨김",
       "modelListAria": "모델 목록",
       "subscriptionDirectDisabled": {
@@ -15285,6 +15298,7 @@
         "railFavorites": "즐겨찾기",
         "railRecent": "최근",
         "railAll": "전체",
+        "brandTabs": "제조사별 필터",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "그 컴퓨터의 모델을 불러오는 중…",
         "remoteFavoriteUnavailable": "{{source}} · 그 컴퓨터의 모델을 불러올 수 없음",
@@ -15332,6 +15346,13 @@
         "preparing": "준비 중…",
         "failed": "전환 실패",
         "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."
+      },
+      "follow": {
+        "current": "현재 {{model}}",
+        "automatic": "자동 선택",
+        "badgeDefault": "기본",
+        "badgeAuto": "자동",
+        "badgeFollow": "따름"
       }
     },
     "permissionSelector": {
@@ -16215,6 +16236,10 @@
       "close": "닫기",
       "customAnswer": "다른 답변 입력…",
       "answerPlaceholder": "답변을 입력하세요…",
+      "addImage": "이미지 추가",
+      "dropImagesHint": "놓아서 이미지 첨부",
+      "imageOnlyRejection": "질문 카드에서는 이미지 파일(PNG, JPG, GIF, WebP)만 첨부할 수 있습니다",
+      "tooManyImages": "이미지는 최대 {{max}}장까지 첨부할 수 있습니다",
       "validation": {
         "required": "이 필수 항목을 입력하세요.",
         "choice": "목록의 옵션 중 하나를 선택하세요.",
@@ -16405,6 +16430,7 @@
       "codexUsageLimit": "현재 연결된 Codex 계정이 사용량 한도에 도달했습니다. 한도 재설정을 기다리거나 사용 가능한 다른 계정으로 전환한 후 다시 시도하세요.",
       "gatewayQuotaExhausted": "Cindy AI 잔액이 부족합니다. 충전한 후 계속하세요.",
       "viewBalance": "잔액 보기",
+      "pluginEngineSignIn": "로그인",
       "viewBalanceTitle": "「사용량 및 결제」를 열어 잔액을 확인하고 충전",
       "credentialSwitchBusy": "다른 Codex 작업이 실행 중이어서 이 세션에서 선택한 제공자로 아직 전환할 수 없습니다(공유 Codex 프로세스 재시작 필요). 다른 작업이 끝난 후 ‘다시 시도’를 눌러 주세요.",
       "accountBoundaryPending": "Cindy가 계정 상태를 전환하는 중이라 아직 이 작업을 시작할 수 없습니다. 잠시 후 ‘다시 시도’를 눌러 주세요. 계속 표시되면 Cindy를 다시 시작해 주세요.",
@@ -16524,6 +16550,7 @@
       "actionScheduled": "이 동작에 대한 세션 권한이 만료되었습니다. 다음 실행은 예정대로 진행됩니다.",
       "actionExpired": "이 동작에 대한 세션 권한이 만료되었습니다. 자동화의 최근 실행 결과를 확인하세요.",
       "modelRebuildRetry": "지시가 전송되지 않았습니다. 컴퓨터에서 자동화를 열고 ‘지금 실행’을 선택해 다시 시도하세요.",
+      "modelOverloaded": "선택한 모델 서비스가 일시적으로 혼잡하여 자동 실행을 완료하지 못했습니다.",
       "actionRecovered": "이 동작의 권한이 만료되었습니다. 이후 같은 자동화가 성공적으로 실행되었습니다.",
       "text": "실패한 자동 실행이 있습니다.",
       "prCheck_dns": "{{device}}에서 {{host}}의 주소를 찾을 수 없습니다. 문제가 계속되면 이 기기의 네트워크나 DNS를 확인하세요. 연속 실패 횟수는 {{failures}}회입니다. {{retry}}부터 정기 확인을 다시 시도할 수 있습니다.",
@@ -17527,6 +17554,21 @@
       "signingIn": "이 작업에서 사용하는 구독 계정에 로그인 중입니다. 로그인이 완료된 후 다시 시도하세요.",
       "unavailable": "이 작업에 지정된 구독 계정을 이번 요청에 사용할 수 없습니다. 작업을 실행하는 컴퓨터의 모델 제공자 설정에서 계정을 확인하거나 다른 모델 연결을 선택하세요.",
       "legacy": "이 작업에 지정된 구독 계정을 사용할 수 없습니다. 작업을 실행하는 컴퓨터에서 계정의 로그인 및 사용 상태를 확인하거나 다른 모델 연결을 선택하세요. 계정은 자동으로 변경되지 않습니다."
+    },
+    "forkRecovery": {
+      "choose": "다른 제공자로 계속",
+      "continue": "채팅 기록으로 새 작업 시작",
+      "handoffDescription": "선택한 지점까지의 채팅 기록과 선택한 제공자로 새 작업을 만듭니다. 작업과 파일은 작업 컴퓨터에 유지됩니다. 인계 길이에 제한이 있어 오래된 내용은 생략될 수 있으며, 네이티브 추론 및 도구 상태는 보존되지 않습니다.",
+      "selectModel": "모델과 제공자를 선택하세요",
+      "pendingTitle": "새 작업 확인 중",
+      "pendingDescription": "생성 결과가 아직 확인되지 않았습니다. 같은 요청을 조회하면 중복 생성 없이 작업을 찾을 수 있습니다. 다른 제공자를 선택해도 원래 요청이 완료될 수 있습니다.",
+      "check": "생성 결과 조회",
+      "retry": "분기 다시 시도",
+      "update": "작업 컴퓨터의 Cindy를 업데이트하세요",
+      "unavailableTitle": "이 기록을 사용할 수 없습니다",
+      "unavailableDescription": "네이티브 기록이 저장된 컴퓨터를 사용할 수 없거나 분기할 수 없습니다. 채팅 기록은 작업 컴퓨터에 남아 있습니다. 다시 시도하거나 다른 제공자를 선택해 기록에서 계속할 수 있습니다.",
+      "nativeSuccess": "네이티브 기록으로 새 작업을 만들었습니다",
+      "handoffSuccess": "채팅 기록을 인계해 새 작업을 만들었습니다"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -18935,6 +18977,8 @@
         "label": "검색 조건",
         "active": "필터 {{count}}개",
         "reset": "초기화",
+        "pinnedOnly": "고정된 항목만",
+        "removePinned": "고정 항목 필터 해제",
         "allProjects": "모든 프로젝트"
       },
       "match": {
@@ -24192,6 +24236,8 @@
       "chooseModel": "모델 선택",
       "editSource": "소스 편집",
       "duplicateSource": "이 소스, 모델, 실행 엔진 조합이 이미 이 경로에 있습니다.",
+      "mergedUnavailable": "묶은 제공자를 지금 사용할 수 없음",
+      "coveredByMerged": "묶은 {{name}}에 이미 포함되어 한 번만 계산됩니다",
       "notConnected": "연결되지 않음",
       "remove": "이 라우트에서 제외",
       "useSource": "이 라우트에서 {{name}} 사용",
@@ -24243,13 +24289,17 @@
       "mapTitle": "새 작업이 모델을 정하는 방식",
       "mapDescription": "왼쪽에서 오른쪽으로: 새 작업이 거치는 라우트, 도달하는 소스, 그리고 소스가 여러 컴퓨터나 계정에 걸쳐 있을 때 배정되는 컴퓨터와 계정. 라우트를 클릭하면 변경할 수 있습니다.",
       "columnSources": "소스",
-      "columnComputers": "컴퓨터",
       "columnAccounts": "계정",
       "columnEmpty": "아직 없음",
+      "fold": {
+        "collapse": "「{{name}}」 뒤의 {{count}}개 접기",
+        "expand": "「{{name}}」 뒤의 {{count}}개 펼치기",
+        "collapseAll": "모두 접기",
+        "expandAll": "모두 펼치기"
+      },
       "openRoute": "라우트 '{{name}}' 열기",
       "openProvider": "{{name}}의 제공자 설정 열기",
       "balance": {
-        "average": "평균 {{percent}}% 남음",
         "left": "남은 할당량",
         "payg": "종량제",
         "paygNote": "종량제라 구독 잔여량이 없습니다",
@@ -24260,8 +24310,7 @@
       "recentTitle": "최근 선택",
       "recentEmpty": "아직 라우트를 사용한 작업이 없습니다.",
       "keptOriginal": "라우트 안에 지금 쓸 수 있는 것이 없어 원래 선택한 모델을 그대로 사용했습니다.",
-      "keptOriginalShort": "원래 모델 사용",
-      "latest": "가장 최근 작업이 지나간 경로"
+      "keptOriginalShort": "원래 모델 사용"
     },
     "switchOffer": {
       "action": "{{model}}(으)로 바꿔 계속",
@@ -24325,6 +24374,16 @@
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
       "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
+    },
+    "balance": {
+      "current": "사용 중",
+      "sources": "전체 소스",
+      "expiringShort": "곧 만료",
+      "expiringTitle_one": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringMore_one": "{{count}}개 더",
+      "expiringMore_other": "{{count}}개 더",
+      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요."
     }
   },
   "projectSettings": {
