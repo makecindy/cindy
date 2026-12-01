@@ -48,6 +48,7 @@ import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } 
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -143,7 +144,6 @@ function botTaskDispatchSlice(): string {
   return ts.transpileModule(
     `${sendWithBaseline}
 ${sendToSessionInternal}
-${slice('const toTaskFile = (attachment:', '  const dispatchBotSessionMessage =')}
 ${dispatchBotSessionMessage}
 ${pluginSource}
 ${sendToSession};
@@ -279,6 +279,7 @@ function botTaskDispatchHarness(
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
+    toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
     extractPlainText: (value: unknown) => String(value ?? ''),

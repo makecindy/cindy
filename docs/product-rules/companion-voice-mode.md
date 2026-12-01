@@ -1,5 +1,9 @@
 # 桌面伙伴语音模式
 
+## 同账号 CarPlay 入口
+
+CarPlay 构建直接复用移动端伙伴实时语音通话能力（`MobileVoiceCallHost`、`xdt-mobile-realtime-audio` 全双工 AEC 与 24 kHz 播放，以及同账号 `device-link:voice:call` / `device-link:voice:call:event` 通道），同时支持 Device-Link（官方与自建中转）和 Agent-Net。车端打开后默认自动联通上次选中的伙伴（首次默认 Cindy），待机标题与单列表伙伴选择页均展示伙伴所在主力电脑名称与在线状态；通话中可直接打开伙伴列表无缝切换伙伴（底层先结束旧通话并等待收尾后再自动拨通新伙伴，不切换返回则保持原通话不断）；因 iOS 27 `CPVoiceControlTemplate` 会对 `backgroundImage` 强制叠加全屏 `systemThinMaterial` 毛玻璃模糊，背景图专用于呈现伙伴主题色氛围光晕，实时字幕由原生多行 `CPInformationTemplate` 承担（按最新对话置顶、就地无闪烁流式刷新、展示后台派活任务状态，并在底部内置静音与挂断按钮，最大导航深度 2 层），通话默认留在语音主屏、不自动弹出字幕，语音主屏左上角提供一键进入「实时字幕」按钮按需查看，挂断后自动回到语音主屏。发起前经 `local-db:bots:get` 解析目标伙伴主力电脑上的主对话，再复用桌面端 `RemoteVoiceCallBridge` 与伙伴已有实时模型、音色、声纹过滤、任务交接和通话记录（实时模式放行 ACP 伙伴绑定），取消静音时等待桌面端从静音待机态唤醒并返回最新 `inputGeneration` 后再恢复麦克风采集。驾驶中切去导航地图或 CarPlay 主屏（`sceneWillResignActive`）保持通话在线不挂断，切回时不重复拨号（手动挂断后切回亦保持待机）；遇到导航播报等短时 `AVAudioSession` 音频中断时原生层暂挂并在系统发出 `.shouldResume` 后自动恢复采集、静音状态与单调音频序号；`VoiceProcessingIO` 与 `.voiceChat` 回退仅限 CarPlay / `.carAudio` 路由，普通手机通话保持原有完整硬件 AEC 与蓝牙 A2DP 选项。CarPlay 与手机端共用同一全局通话状态：手机端发起的通话接入 CarPlay 后实时投影对应伙伴身份、支持车端直接挂断并在车端在线期间允许手机锁屏保活；断开 CarPlay 仅结束 CarPlay 发起的通话，手机已解锁时的手机发起通话可继续在手机端进行，用户挂断或切换账号时立即释放。共享访客和供应商分享关系没有车载音频权限。参见[移动端伙伴实时语音通话协议兼容](../dev-rules/protocol-compatibility/mobile-companion-voice-call.md)。
+
 ## 原生实时语音（2026-11-17；Cindy AI Gateway 接入 2026-11-28；专用别名与转写降级 2026-11-29）
 
 - 本机伙伴一对一通话增加 `mode=realtime`：支持有权限的 Cindy AI Gateway 实时模型，以及 BYOK 的 OpenAI GPT-Realtime 双向语音模型与百炼 Qwen-Audio Realtime 3.0/3.1 Plus、Flash。百炼普通 API 与 Token Plan 使用各自连接及密钥；Token Plan 仅列出已核对的 3.0 Plus。Codex 订阅 OAuth、Coding Plan、远程麦克风、Mobile 与群聊不进入本批范围。

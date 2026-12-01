@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
 import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
@@ -26,6 +27,15 @@ import { executeRenderer, rendererFunction, rendererSource } from './fixtures/me
 function View({ children, testID, onPress, disabled }: any) {
   return React.createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress, disabled }, children);
 }
+vi.mock('react-native', () => ({
+  View: (props: any) => View(props), Pressable: (props: any) => View(props), StyleSheet: { create: (styles: unknown) => styles },
+}));
+vi.mock('@/theme', async () => ({
+  ...await import('@/theme/tokens'), useTheme: () => ({ colors: lightColors }),
+  useThemedStyles: () => ({}),
+}));
+vi.mock('@/components/AppText', () => ({ Text: (props: any) => View(props) }));
+vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 const leaf = () => null;
 const child = vi.fn(({ item }: any) => React.createElement('span', null, item.key));
 const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
@@ -34,13 +44,13 @@ const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
 const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
 const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
-  useContext: React.useContext, CompanionProgressLabelsContext: React.createContext({}),
+  useContext: React.useContext, CompanionChatContext: React.createContext({ active: false }),
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
   readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,
   buildMediaPayload, buildToolResultPayload, summarizeMessagePayloadPreview,
   TOOL_RESULT_PREVIEW_MAX_CHARS: 520, GeneratedImageRetry: leaf, MediaPreview: mediaPreview,
-  View, Text: View, Pressable: View, useTheme: () => ({ colors: lightColors }),
+  ToolActivityRow, View, Text: View, Pressable: View, useTheme: () => ({ colors: lightColors }),
   useThemedStyles: () => ({}), makeStyles: leaf, iconSize, iconStroke,
   ChevronDown: leaf, ChevronRight: leaf, Layers: leaf, ToolRowStatusIcon: leaf,
   CompactActivityIndicator: leaf, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,

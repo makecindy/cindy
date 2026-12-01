@@ -56,7 +56,13 @@ import {
   COMPANION_CLOUD_MERGE_TIMEOUT_MS,
   COMPANION_CLOUD_TARGETS_CHANNEL,
 } from './companionCloud.js';
-import { TASK_ACTIVITY_SNAPSHOT, SESSION_ACTIVITY_CHANNEL, SESSION_SYNC_CHANNEL } from './topics.js';
+import {
+  TASK_ACTIVITY_SNAPSHOT,
+  SESSION_ACTIVITY_CHANNEL,
+  SESSION_SYNC_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+} from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -910,6 +916,11 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'maker:agents:changed',
   'maker:model-catalog:changed',
   PROVIDER_GROUP_CHANGED_CHANNEL,
+  // Empty invalidation push when this device's remote-visible plugin engine view changes.
+  // The full local `maker:plugin-engines-changed` broadcast carries icons and settings-only fields and stays local.
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  // Non-forwardable routed plugin-engine invalidation emitted by a task host for sibling source changes.
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   // Host-owned resource provider 的通用失效通知；payload 只含 collection/ref/revision。
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   'maker:status-changed',

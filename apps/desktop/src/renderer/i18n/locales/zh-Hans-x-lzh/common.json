@@ -33,7 +33,7 @@
       "denied": "访问被拒绝或远程控制已关闭，重试不能绕过此限制。",
       "model": "此差事不许用该分享之供方或模型。",
       "budget": "供方回报耗用已达上限或限额不足。易机之后或仍耗同一份限额。",
-      "capacity": "差事或连接资源已达容量上限。可阖闲置之差事，或择他机。",
+      "capacity": "所享供方当前差事或连接容量已满。请少顷再试，或改择他供方、他模型或他机。",
       "unsupported": "执行之机不支持此共事所需之能。",
       "authorization": "无法安装执行授权。这不能证明执行电脑已离线。",
       "history": "原差事之所不可用，其原生历史不能移至他机开启。",
@@ -2492,7 +2492,7 @@
       "macRestartNote": "macOS 上须重启应用方生效。",
       "awayGuard": {
         "label": "以隐私画面代锁屏",
-        "hint": "AI 需用屏时，此机不熄屏、不自锁，以隐私画面覆之，AI 于其后续作；有人按键或点按即锁屏，以 Touch ID 或密码解之。无事之时，熄屏锁屏如常。远程控制既毕，亦以隐私画面护此机。",
+        "hint": "既启此项，此机不自熄屏，亦不自锁，离席后以隐私画面覆之，AI 随时可于其后作业；有人按键或点按即锁屏，以 Touch ID 或密码解之。远程控制既毕，亦以隐私画面护此机。",
         "permission": "须于「系统设置 → 隐私与安全性 → 辅助功能」许 Cindy，方能于有人触机时即锁屏。未许之前，屏照常熄而锁。",
         "preview": "即试之",
         "previewStarting": "正在准备隐私屏。请松开鼠标和键盘，等屏幕被遮住后，再按键测试锁屏。",
@@ -2503,11 +2503,11 @@
           "120": "2 分",
           "300": "5 分",
           "label": "离座几时启隐私画面",
-          "hint": "AI 作业之际，键鼠无人触及满此时，乃覆隐私画面。默与系统熄屏之时同。",
+          "hint": "键鼠无人触及满此时，乃覆隐私画面。默与系统熄屏之时同。",
           "system": "随系统"
         },
-        "hintWindows": "AI 需用屏时，此机不熄屏、不自锁，以隐私画面覆之，AI 于其后续作；有人按键或点按即锁屏，以 Windows Hello 或密码解之。无事之时，熄屏锁屏如常。远程控制既毕，亦以隐私画面护此机。",
-        "hintLinux": "AI 需用屏时，此机不熄屏、不自锁，以隐私画面覆之，AI 于其后续作；有人按键或点按即锁屏，以密码解之。无事之时，熄屏锁屏如常。远程控制既毕，亦以隐私画面护此机。",
+        "hintWindows": "既启此项，此机不自熄屏，亦不自锁，离席后以隐私画面覆之，AI 随时可于其后作业；有人按键或点按即锁屏，以 Windows Hello 或密码解之。远程控制既毕，亦以隐私画面护此机。",
+        "hintLinux": "既启此项，此机不自熄屏，亦不自锁，离席后以隐私画面覆之，AI 随时可于其后作业；有人按键或点按即锁屏，以密码解之。远程控制既毕，亦以隐私画面护此机。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
         "saveFailed": "未能保存隐私屏设置。"
@@ -4698,6 +4698,7 @@
         "enableProvider": "启此供方",
         "icon": "连接之徽",
         "appearance": "名与徽",
+        "resetName": "复本名",
         "ownImage": "自择图",
         "imageError": "请择 PNG、JPG 或 WebP 图，不逾 10 MB。",
         "connectionIcon": {
@@ -7706,7 +7707,8 @@
           "wechat": "扫码以连汝之微信",
           "personal": "用汝自建之机器人"
         },
-        "companionDedicated": "伙伴专属：{{names}}"
+        "companionDedicated": "伙伴专属：{{names}}",
+        "companionBot": "伙伴专属之机器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7727,9 +7729,14 @@
         "personalSetupHint": {
           "telegram": "于 BotFather 建机器人，填其令牌与汝之用户 ID。",
           "discord": "于 Discord 开发者后台建机器人，填其令牌。",
-          "feishu": "于飞书或 Lark 开放平台建应用，填其 App ID 与 App Secret。"
+          "feishu": "于飞书或 Lark 开放平台建应用，填其 App ID 与 App Secret。",
+          "wechat": "扫码以连汝之个人微信。",
+          "wecom": "于企业微信管理后台造智能机器人，填其 Bot ID 与 Secret。",
+          "dingtalk": "于钉钉开放平台造机器人应用，填其 Client ID 与 Client Secret。"
         },
-        "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。"
+        "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。",
+        "added": "已添",
+        "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于伙伴之「消息平台」为伙伴添之。"
       },
       "rows": {
         "model": "模型",
@@ -7762,7 +7769,14 @@
         "projectModel": "模型与权限",
         "projectModelHint": "于「项目与模型」统一更改",
         "projectModelFollow": "从「{{name}}」",
-        "groupReplyHint": "定机器人在群中惟点名方答，抑或悉数回应"
+        "groupReplyHint": "定机器人在群中惟点名方答，抑或悉数回应",
+        "permission": "权限",
+        "projectDefaultModel": "项目之默认模型",
+        "followProjectField": "{{field}} · 随项目",
+        "defaultsProjectHint": "新任务入「{{name}}」，模型与权限随其于「项目与模型」之设。某群或私语欲用他者，于下别设之。",
+        "defaultsDialogueHint": "新任务置于机器人自有之对话目录，用此处之模型与权限。某群或私语欲用他者，于下别设之。",
+        "groupPermission": "群中新任务之权限",
+        "groupPermissionHint": "群中 @ 机器人开新话题、发 /new 时所用之权限"
       },
       "chats": {
         "title": "群议",
@@ -7852,12 +7866,33 @@
         },
         "statusCustom": "已另定",
         "shownHint": "已示前 {{shown}} / {{total}}，书其名可筛之。",
-        "fieldsNote": "易项目、模型、权柄者，群中下次新启差事乃行，进行之差事不移。"
+        "fieldsNote": "易项目、模型、权柄者，群中下次新启差事乃行，进行之差事不移。",
+        "dm": {
+          "name": "私语",
+          "kind": "诸私语"
+        }
       },
       "companionBots": {
         "title": "伙伴专属机器人",
         "description": "此类机器人另设于伙伴设置中，升级前已备者照常运行。",
         "manage": "往理"
+      },
+      "sections": {
+        "defaults": "新任务之默认",
+        "defaultsHint": "收讯而开新任务时用此诸设。",
+        "chats": "群议与私语",
+        "chatsHint": "启一行可别设项目、模型与权限，未别设者随上之默认。",
+        "more": "更多设置",
+        "connection": "连接"
+      },
+      "bots": {
+        "title": "机器人",
+        "description": "启一机器人，以定其收讯后之所为。",
+        "add": "添机器人",
+        "emptyTitle": "尚无机器人",
+        "emptyDescription": "择一法连之，后可更添。",
+        "addTitle": "添机器人",
+        "officialBadge": "官方"
       }
     },
     "shortcuts": {
@@ -8396,6 +8431,122 @@
         "switch-session-9": {
           "label": "至第 9 差事",
           "description": "跃至侧栏第 9 则可见差事"
+        },
+        "command-palette": {
+          "label": "启令盘",
+          "description": "速寻差事或行诸令，键 > 独列诸令"
+        },
+        "command-palette-commands": {
+          "label": "启诸令录",
+          "description": "径以令式启令盘"
+        },
+        "search-tasks": {
+          "label": "寻差事",
+          "description": "展并聚焦于侧栏寻框"
+        },
+        "toggle-inbox": {
+          "label": "易收件匣式",
+          "description": "于差事收件匣与常录间互易"
+        },
+        "session-prev": {
+          "label": "录中前一差事",
+          "description": "循侧栏上移一差事"
+        },
+        "session-next": {
+          "label": "录中后一差事",
+          "description": "循侧栏下移一差事"
+        },
+        "session-next-attention": {
+          "label": "赴次一待办差事",
+          "description": "赴次一有新报或候覆之差事"
+        },
+        "shortcut-cheatsheet": {
+          "label": "捷径一览",
+          "description": "显诸生效捷径之速览浮层"
+        },
+        "archive-or-complete-task": {
+          "label": "归档或毕当前差事",
+          "description": "收件匣内记为已毕，常录中则归档"
+        },
+        "snooze-task": {
+          "label": "缓期再报",
+          "description": "定缓报之时，暂隐于收件匣外"
+        },
+        "edit-task-tags": {
+          "label": "修差事签",
+          "description": "启当前差事之签录"
+        },
+        "delete-task": {
+          "label": "删当前差事",
+          "description": "复核后删当前差事"
+        },
+        "toggle-task-pin": {
+          "label": "置顶或释顶",
+          "description": "置当前差事于顶或复之"
+        },
+        "rename-task": {
+          "label": "易当前差事名",
+          "description": "于顶栏行内更其题名"
+        },
+        "toggle-task-mute": {
+          "label": "静音或复报",
+          "description": "易当前差事之报讯有无"
+        },
+        "fork-task": {
+          "label": "另启新差事续之",
+          "description": "承当前差事另辟一新差事"
+        },
+        "copy-conversation-markdown": {
+          "label": "录对答为 Markdown",
+          "description": "录当前差事之对答为 Markdown"
+        },
+        "open-task-new-window": {
+          "label": "于新窗启差事",
+          "description": "于独立视窗启当前差事"
+        },
+        "focus-composer": {
+          "label": "聚焦书牍框",
+          "description": "归游标于遣讯之框"
+        },
+        "open-model-picker": {
+          "label": "易模型",
+          "description": "启或阖书牍框之模型选单"
+        },
+        "toggle-plan-mode": {
+          "label": "易谋划式",
+          "description": "于当前书牍框启阖谋划式"
+        },
+        "toggle-fast-mode": {
+          "label": "易疾行式",
+          "description": "于当前书牍框启阖疾行式"
+        },
+        "increase-reasoning-effort": {
+          "label": "增推演之力",
+          "description": "升当前书牍框之推演等第"
+        },
+        "decrease-reasoning-effort": {
+          "label": "减推演之力",
+          "description": "降当前书牍框之推演等第"
+        },
+        "toggle-right-sidebar": {
+          "label": "显隐右侧栏",
+          "description": "收或展右侧器用之栏"
+        },
+        "toggle-review-tab": {
+          "label": "显隐审校栏",
+          "description": "于右侧栏启阖 Git 异同审校"
+        },
+        "open-file-browser": {
+          "label": "启或归文书览",
+          "description": "于当前差事与工作区文书览间互易"
+        },
+        "switch-split-pane": {
+          "label": "易分栏焦点",
+          "description": "同窗并览诸差事时移焦于次栏"
+        },
+        "open-browser-tab": {
+          "label": "新启览器分页",
+          "description": "于右侧栏新开内置览器分页"
         }
       },
       "none": "未设",
@@ -8651,6 +8802,62 @@
             "unavailable": "此机尚不能读手把。"
           }
         }
+      },
+      "subtitle": "点任一捷径键帽，即可另录新键。",
+      "subtitleWithCheatSheet": "点任一捷径键帽即可另录新键，随时按 {{shortcut}} 览捷径一览。",
+      "searchPlaceholder": "循名、说或按键寻捷径…",
+      "clickToSet": "点此设键",
+      "clickToEdit": "点此改捷径",
+      "emptyFilter": "无合所寻或所筛之捷径。",
+      "badges": {
+        "global": "全域",
+        "systemConvention": "系统旧例"
+      },
+      "filter": {
+        "all": "悉数",
+        "customized": "已自定",
+        "customizedWithCount": "已自定（{{count}}）",
+        "unset": "未设",
+        "aria": "筛选捷径"
+      },
+      "groups": {
+        "navigation": "导航与令盘",
+        "task": "差事处置",
+        "composer": "书牍与模型",
+        "workspace": "案头与诸栏",
+        "document": "文书与编修",
+        "browser": "内置览器"
+      },
+      "conflictBar": {
+        "message": "「{{combo}}」现已系于「{{name}}」",
+        "shortMessage": "为「{{name}}」所占",
+        "replace": "代旧系",
+        "rerecord": "重录"
+      },
+      "yielded": {
+        "shortcut": "预设之键与「{{name}}」相冲而避让，点右可另定",
+        "voice": "预设之键与声入捷径相冲而避让，点右可另定"
+      },
+      "quickSwitchRange": {
+        "label": "速赴第 1–9 可见差事",
+        "description": "长按修饰键显侧栏序号，展之可逐项自定或除",
+        "slot": "第 {{index}} 差事"
+      },
+      "compatibility": {
+        "title": "终端相容与他键",
+        "goToSettings": "往规制",
+        "terminalPreferCtrl": {
+          "label": "内置终端优先受 Ctrl 捷径",
+          "description": "焦点在终端时，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等键，独留 Ctrl+` 以出。"
+        },
+        "voiceInput": {
+          "label": "声入捷径",
+          "description": "于声入规制中定按言与转字捷径"
+        },
+        "messageSend": {
+          "label": "遣讯捷径",
+          "description": "于通例规制中择 Enter 或合键遣讯"
+        }
       }
     },
     "ghosts": {
@@ -8660,7 +8867,6 @@
         "search": "寻法器",
         "clearSearch": "清法器之寻",
         "secondaryTabsAria": "法器页内容",
-        "overviewTab": "综览",
         "addPlugin": "增法器",
         "addPluginAria": "增法器之选",
         "githubInstall": {
@@ -8944,6 +9150,60 @@
         "cancel": "罢"
       },
       "installConsent": {
+        "purposeTitle": "安装后可为何事",
+        "risksTitle": "高风险权限及后果",
+        "retainedRisks": "更新后仍存之高风险权限",
+        "noPurpose": "作者未说明用途。",
+        "changedSummary": "新增或变更",
+        "removedSummary": "移除",
+        "summaryMore": "{{items}}，另有 {{remaining}} 项",
+        "changedRisks": "此次新增或变更的风险",
+        "riskScopeExpanded": "旧版已有此风险，此次变更了可触发它的权限。",
+        "runInBackground": "启用后自动在后台运行",
+        "runTaskCommands": "在任务中执行指令",
+        "runRemoteCommands": "在已连接的设备上执行指令",
+        "riskOutcomes": {
+          "localProgram": "可修改或删除你可访问的文件",
+          "taskControl": "可删除任务或放宽任务权限",
+          "safetySettings": "可关闭文件恢复快照"
+        },
+        "riskConsequences": {
+          "localProgram": "程序可用你的系统账号联网或启动其他程序。",
+          "residentProgram": "启用法器后，后台程序会自动启动，即使未开启法器界面。",
+          "residentProgramAdded": "旧版已可运行本机程序。更新后，后台程序会在启用时自动启动，即使未开启法器界面。",
+          "residentProgramRetained": "旧版的后台程序仍会在启用时自动启动，即使未开启法器界面。",
+          "taskEngine": "选用法器提供的执行引擎后，它可自行执行指令及覆盖项目文件。",
+          "remoteCommands": "法器得循君已设之 SSH 连线行令。此令可易或删远端之档，亦可启停服务。",
+          "computerControl": "法器得代君按键、输字，因而可易应用程式之设定、送表单或删内容。",
+          "browserNativeProgram": "浏览器扩展可启动法器附带的本机程序。",
+          "browserExtensionConnection": "使用此扩展时，须先连接并选用「我之浏览器」。",
+          "browserControl": "Cindy 使用你的浏览器后，可用你已登录的账号发布内容、变更网站设置或删除数据。",
+          "userFiles": "择目录后，法器可自行覆写或删除其中之档及子目录，毋须逐项再问。",
+          "taskControl": "权限放宽后，任务可直接执行原须你同意的操作。",
+          "automationControl": "法器可易或启自动化，使任务于君不在时运行。任务得循其权易档、用已连之服务，亦或耗模型限额。",
+          "safetySettings": "任务覆盖文件后，可能无法用 Cindy 的快照找回旧版本。",
+          "unrestrictedTasks": "法器可自立完全存取之任务。此等任务或不逐项请准，即行令、易档或删档。",
+          "nativeCredentials": "程序还可读取你所存的凭证（{{names}}），并保存或发送这些凭证。"
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "器与档",
+          "accountsAndNetwork": "账号与网络",
+          "tasksAndModels": "任务与 AI",
+          "codeAndBackground": "代码与后台",
+          "interfaceAndNotifications": "界面与通知"
+        },
+        "allEngines": "凡所支持之引擎",
+        "promptFragmentScope": "{{id}} · 次序 {{order}} · {{engines}}",
+        "valueSeparator": "、",
+        "routineEventsLabel": "提供自动化触发事件",
+        "routineEventsConsentDetail": "选此法器所供之事件，即可触发自动化。",
+        "connectedAccount": "联用 {{name}} 账号（{{host}}）",
+        "taskFilesAccess": "管理法器之档，调用时可访问任务目录",
+        "taskFilesAccessDetail": "可读写、列举及删除自身之档。AI 调用之际，亦可读取、列举及监听任务目录。写入或删除尚须任务授权。调用终，监听止。",
+        "runPluginCode": "行法器之码",
+        "toolWithoutConfirmation": "AI 可不经确认调用部分法器工具",
+        "browserRunsLocalProgram": "通过浏览器启动本机程序",
+        "runLocalProgram": "于本机运行程序",
         "installTitle": "纳法器「{{name}}」乎？",
         "updateTitle": "更新法器「{{name}}」乎？",
         "installMeta": "版 {{version}} · {{source}}",
@@ -9183,6 +9443,7 @@
         "uiHost": "于 Cindy 提供界面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "viewScope": "提供法器页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
           "resource": "使用{{kind}}资源「{{name}}」",
           "contribution": "在{{position}}显示{{kind}}",
@@ -9651,8 +9912,6 @@
         "skip": "略"
       },
       "publish": {
-        "section": "吾之发布",
-        "action": "发布法器…",
         "confirmTitle": "发布 {{name}}",
         "confirmDescription": "确认后，即上呈至当前组织。",
         "org": "组织",
@@ -9661,33 +9920,25 @@
         "size": "体量",
         "confirm": "发布",
         "cancel": "罢",
-        "disabled": "此企业未启成员发布，请联系管理员",
-        "loadFailed": "发布录暂不可用",
-        "startFailed": "未能始发布",
-        "empty": "尚无发布之记",
-        "unknownPlugin": "法器",
-        "uploading": "方发布",
-        "badge": {
-          "validating": "方校",
-          "processing": "方理",
-          "pending": "待审",
-          "approved": "已陈列",
-          "rejected": "见驳",
-          "failed": "未成",
-          "expired": "已逾期"
+        "denied": {
+          "title": "此法器不可发布",
+          "forbidden": "本企业未开成员发布，或尔无发布之权。可询于管理者。",
+          "archived": "此法器已归档，不可再发新版。",
+          "commonManaged": "此法器由管理统理，不可于此发版或改之。",
+          "repositoryManaged": "此法器由代码仓库管其发布，请由仓库发新版。"
         },
-        "stage": {
-          "confirming": "候确认",
-          "hashing": "方校卷",
-          "preparing": "方立上呈",
-          "uploading": "方上呈",
-          "committing": "方呈递",
-          "processing": "方理",
-          "succeeded": "毕",
-          "failed": "未成",
-          "expired": "已逾期",
-          "cancelled": "已罢",
-          "cancelledTracking": "已止追踪，服务器犹在处理"
+        "progress": {
+          "title": "团队共享发布之进度",
+          "dismiss": "去此条",
+          "publishing": "方发布 {{name}}…",
+          "uploading": "方上传 {{name}} · {{percent}}%",
+          "submitted": "{{name}} {{version}} 已呈审",
+          "published": "{{name}} {{version}} 已发布",
+          "failed": "{{name}} 发布未成，请稍后再试",
+          "networkUnreachable": "{{name}} 发布未成：网络不通，可再试",
+          "versionExists": "{{name}} {{version}}：此版已送审，请改版本号并安装更新后，重新呈审。",
+          "notAllowed": "{{name}} 未发布：此法器今不可发布",
+          "expired": "{{name}} 上传已逾时，请复发布"
         }
       },
       "retirement": {
@@ -9846,7 +10097,8 @@
           "superseded": "已为后呈所代",
           "legacy_unverified": "旧修订无从核实",
           "current": "处置之果未确认",
-          "cancelled": "已罢"
+          "cancelled": "已罢",
+          "failed": "上传未成"
         },
         "reason": "处置之由",
         "rejectionReason": "驳回之由",
@@ -9922,7 +10174,15 @@
           "RELEASE_NOTES_REQUIRED": "尚未送审：请于法器源代码之 ghost.json.releaseNotes 中补齐更新说明，安装更新后，重新呈审。",
           "VERSION_ALREADY_SUBMITTED": "此版已送审，请改版本号并安装更新后，重新呈审。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在审核，请先观之或罢其审。",
-          "CONTRIBUTION_PACKAGE_CHANGED": "此机法器于摘要显示后已变，请重整摘要后核对。"
+          "CONTRIBUTION_PACKAGE_CHANGED": "此机法器于摘要显示后已变，请重整摘要后核对。",
+          "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，须由管理复上架",
+          "PLUGIN_REVIEW_REQUIRED": "尚无审核通过之版本，暂不可上架。",
+          "PLUGIN_REVIEW_FINAL": "此版本审核已毕，不可撤其提审。",
+          "PLUGIN_REVIEW_STATE_CHANGED": "审核之状已变，请刷新后再试。",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "暂不能核可见之域，请稍后再试。",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "暂不能核其人之身份，请稍后再试。",
+          "PLUGIN_MAINTAINER_EXISTS": "此人已为维护者。",
+          "COMMON_PLUGIN_MANAGED": "此法器由管理统理，不可于此发版或改之。"
         },
         "installForAccount": "原所选之法器安装无从寻得。请于目前名籍下重选法器，确认后再呈审。",
         "releaseSha": "实际版本包 SHA-256",
@@ -9939,7 +10199,9 @@
           "approvalRequired": "此法器尚未完成权柄核准，请先于此详情中确认。",
           "installationUnavailable": "今法器之安装不可用，请重启原法器详情。",
           "sourceUnverified": "此法器之安装来源无从确认。请启君自制之此机法器。",
-          "publishingPermissionRequired": "目前名籍无此法器之提交权柄。"
+          "publishingPermissionRequired": "目前名籍无此法器之提交权柄。",
+          "teamReviewing": "此版方在审核",
+          "teamOtherReviewing": "{{version}} 方在审核"
         },
         "intro": "理公开市场法器之发布、更新与审核之状",
         "pluginColumn": "法器",
@@ -9970,7 +10232,45 @@
         "cancelReviewCompleted": "此次审核已罢。今上架之版不受影响。",
         "cancelReviewAlreadyFinal": "审核已毕，此次未能罢之。下方所示为实际审核之果。",
         "submitFailed": "提交未成",
-        "viewDetails": "观详情"
+        "viewDetails": "观详情",
+        "publishTo": "发布于",
+        "pluginList": "法器",
+        "target": {
+          "team": "团队同享",
+          "teamHint": "{{org}}之众可装",
+          "publicHint": "凡 Cindy 之用者皆可装",
+          "public": "公开市场"
+        },
+        "next": "次步",
+        "teamStartFailed": "未能始发布，请稍后再试",
+        "team": {
+          "delist": "下架",
+          "list": "上架",
+          "delistTitle": "下架「{{name}}」乎？",
+          "delistDescription": "众不复见此法器，亦不能新装；已装者可续用，然不复得新。后可复陈之。",
+          "delistedVersion": "已撤 · {{version}}",
+          "delistedByAdminVersion": "已撤 · {{version}}。司理者撤之，须司理者复陈之。",
+          "listTitle": "上架法器",
+          "listDescription": "上架此法器乎？上架之后，合于用度之规者可用之。",
+          "edit": "改",
+          "localDevelopment": "{{version}} · 本地所制",
+          "save": "存",
+          "editAudienceTitle": "改可见之域",
+          "saveImpact": "存之后，{{audience}}可装。域外之人，已装者存焉，然不复得新。",
+          "audienceChangedElsewhere": "可见之域已于他处更易，今已易为最新，请复核之。",
+          "maintainers": "维护者",
+          "self": "（汝）",
+          "addMaintainer": "添维护者",
+          "add": "添",
+          "searchMaintainer": "寻人或部",
+          "removeMaintainer": "除",
+          "removeMaintainerTitle": "除维护者 {{name}} 乎？",
+          "removeMaintainerDescription": "后可复添。",
+          "role": {
+            "creator": "创者",
+            "maintainer": "维护者"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "方读卷",
@@ -9993,6 +10293,61 @@
         "descriptionWithStartTask": "仅于君所择之差事介入：运行前仅能略过或止此番，开新差事时仅为首言择模型一次。皆不能代君准允。",
         "titleWithStartTask": "法器介入之时",
         "usageStartTask": "用法：于新任务之模型择器中，择其所供之模型。"
+      },
+      "audience": {
+        "title": "可见之域",
+        "all": "全体之众",
+        "allMembersOf": "{{org}}之众",
+        "specified": "择部与人",
+        "choose": "择部或人",
+        "add": "添",
+        "keepCurrent": "仍旧域",
+        "requireOne": "请至少择一部或一人",
+        "tooMany": "{{kind}}至多 {{max}} 项，今有 {{count}} 项，请先删之。",
+        "notFound": "未寻得",
+        "ambiguous": "同名者众，请于择器中择之",
+        "unresolvedLabel": "未合之名",
+        "selectedLabel": "已择之域",
+        "roleLabels": {
+          "owner": "总管",
+          "admin": "管理",
+          "finance": "司财",
+          "department_manager": "部之管理",
+          "member": "寻常之众"
+        },
+        "picker": {
+          "title": "择可见之域",
+          "search": "寻部、人名或邮址",
+          "departments": "部",
+          "members": "人",
+          "emails": "邮址",
+          "roles": "职",
+          "included": "已含",
+          "loadMore": "载更多",
+          "retry": "再试",
+          "loading": "载入中…",
+          "loadFailed": "载入未成",
+          "noMembers": "无相合之人",
+          "addEmail": "以邮址添 {{email}}",
+          "selected": "已择 {{count}} 项",
+          "clear": "尽除",
+          "noneSelected": "尚未择",
+          "remove": "除 {{name}}",
+          "unknownDepartment": "已废之部",
+          "memberId": "人 {{id}}",
+          "searchMembersOnly": "以名或邮址寻人",
+          "expand": "展 {{name}}",
+          "collapse": "收 {{name}}",
+          "cancel": "罢",
+          "done": "毕",
+          "confirm": "可"
+        },
+        "namesMore": "{{names}} 等 {{count}} 项",
+        "separator": "、",
+        "blocked": "不能依君所指之域发布",
+        "blockedLocked": "尔不可改此法器之可见之域，或暂不能读之。可罢而不指域发布，或请法器作者改之。",
+        "blockedLegacyRoles": "此法器今之域含旧之角色条件，发布时不可改。可罢而不指域发布，既发布后至法器详情改其域。",
+        "legacyRolesNote": "今之域含旧之角色条件，请于发布后至法器详情改其域。"
       }
     },
     "mcp": {
@@ -11870,6 +12225,7 @@
       "scanToOpen": "扫码启 Cindy App，并登同一名籍",
       "scanAnother": "扫码增他设备",
       "scanAnotherHint": "于另一手机启 Cindy",
+      "scanAnotherToLogin": "扫码登他设备",
       "myDevices": "君之设备",
       "deviceOffline": "失联",
       "allowControl": "许同名籍设备操控此机",
@@ -12428,7 +12784,6 @@
       "unavailableTitle": "此群议已不可用",
       "unavailableDescription": "或已被删。归同伴页，可启他群议与同伴。",
       "sidebar": {
-        "threadReply": "话题覆",
         "title": "群议",
         "empty": "尚无讯",
         "preview": "{{name}}：{{text}}",
@@ -12878,6 +13233,8 @@
         "inviteLink": "邀帖",
         "pasteLink": "贴邀请链接…",
         "invitedBy": "{{name}} 邀君入群",
+        "publicGroup": "公群：持此链者皆可入",
+        "publicAddressHint": "此乃本群公开之址，众人所分享者皆同一链。",
         "copyLink": "录邀请链接",
         "copied": "邀请链接已录",
         "createLink": "生邀请链接",
@@ -13809,6 +14166,13 @@
       "toggle": "启「{{name}}」",
       "manage": "于自运之页管理",
       "create": "往自运之页新建"
+    },
+    "wallpaper": {
+      "title": "壁纸",
+      "description": "入此同伴时，全应用易为此壁纸；未另设则从应用壁纸。",
+      "aria": "同伴壁纸之择",
+      "followApp": "从应用",
+      "followAppHint": "今从应用壁纸：{{name}}"
     }
   },
   "common": {
@@ -16236,7 +16600,23 @@
         "choice": "请择所列之项。",
         "tooShort": "所填须足 {{count}} 字。",
         "tooLong": "所填勿逾 {{count}} 字。"
-      }
+      },
+      "pendingOverviewTitle": "待答之问（{{count}}）",
+      "questionStepsAria": "诸问之目",
+      "answeredByCollaborator": "他员已答",
+      "answeredByCollaboratorNamed": "{{name}} 已答",
+      "partiallyAnswered": "已答其半（{{answered}}/{{total}}）",
+      "answerAsFollowUp": "补答",
+      "cancelFollowUp": "罢",
+      "sendFollowUp": "遣补答",
+      "followUpDisclaimer": "原问已逾时，呈后将附原题作新讯遣出，由 Agent 核察其尚合宜否。",
+      "answeredByOwner": "主人已答",
+      "closeAll": "尽闭",
+      "jumpToSourceImages": "观对应之图",
+      "jumpToSourceContext": "寻原处",
+      "followedUpBelow": "下方已补答",
+      "followUpSending": "方遣补答…",
+      "addFollowUp": "续补"
     },
     "planReviewBubble": {
       "title": "审方略",
@@ -19214,6 +19594,16 @@
       "boundPluginEngineTaskLocationRecovery": "所系差事之法器引擎所在不可行此自运。宜移其引擎至可用之电脑，或另系相容差事。",
       "boundPluginEngineModelRecovery": "自运所设模型与所系差事之法器引擎不合。宜设自运循差事之模型。",
       "queueWaitTimeoutRecovery": "排候逾时，提示词未发。待所系任务闲，按「{{action}}」补行。",
+      "automationHost": {
+        "notSelected": "此法器尚未择定自动化主机。",
+        "mismatch": "本轮拟行之机非所择自动化主机。",
+        "leaseDenied": "未获自动化主机本轮运行之许。",
+        "unavailable": "暂不能核实自动化主机。",
+        "targetInvalid": "此务须于所择自动化主机执行。",
+        "contextChanged": "执行之境已变，本轮未启。",
+        "selectedDevice": "所择主机：{{name}}",
+        "attemptedDevice": "拟行之机：{{id}}"
+      },
       "status": {
         "running": "方行",
         "success": "成",
@@ -23329,6 +23719,7 @@
     },
     "viewLimit": "所开之页过多。移他页出屏，或收之，此页即自开。",
     "pluginRevoked": "法器已禁用或已变更，此页已失效",
+    "invalidCspDomain": "此应用之内容安全策略所列网域有误，故止其预览。",
     "pluginCspRejected": "此页请求未声明之网域，已拒其加载",
     "filesOnExecutionComputer": "卷之内容请于运行之机览之",
     "awaitingApproval": "候君确认",
@@ -23549,7 +23940,9 @@
         "offline": "离线。打开那台电脑上的 Cindy 后可以迁移",
         "remote-control-off": "需要先在那台电脑开启「允许同账号设备控制本机」",
         "control-disabled": "这台电脑已关闭对它的控制，可在「远程连接」中重新打开"
-      }
+      },
+      "thisComputer": "此机",
+      "refresh": "重读"
     },
     "reading": "方读「{{name}}」之规制…",
     "errors": {
@@ -23626,7 +24019,9 @@
       "sshDescription": "这台电脑会生成一把新的 SSH 密钥，由「{{name}}」加到这些服务器上（同样需要在那台电脑上允许），再逐台测试连接。私钥不会离开各自的电脑。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 访问凭证可随「密钥」一起复制",
-      "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。"
+      "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。",
+      "partialSections": "彼机有部分内容此番未能读取（{{sections}}），下方仅列已读者。",
+      "skillLocalTransfer": "将自「{{name}}」密传至此机（须于彼机允之）"
     },
     "permissions": {
       "title": "确认法器权限",
@@ -23674,7 +24069,16 @@
       "SSH_HOST_NOT_FOUND": "那台电脑上已经没有这台服务器",
       "SSH_AUTH_FAILED": "新密钥已加好，但服务器拒绝了这台电脑的连接",
       "SSH_CONNECT_FAILED": "这台电脑连不上这台服务器，它可能只在那台电脑的网络里可达",
-      "SSH_KEY_FILE_NOT_FOUND": "找不到这台电脑上的新密钥文件"
+      "SSH_KEY_FILE_NOT_FOUND": "找不到这台电脑上的新密钥文件",
+      "SKILL_TOO_LARGE": "技艺压缩包逾 10 MB 之限，请手录至此机",
+      "SKILL_NOT_FOUND": "彼机已无此技艺",
+      "SKILL_INVALID": "技艺包格式有谬，未能自纳",
+      "SKILL_INVALID_NAME": "技艺名不合纳法，请手录之",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 元数据未全，请手录之",
+      "SKILL_MISSING_SKILL_MD": "技艺包缺 SKILL.md，未能自纳",
+      "SKILL_CONFLICT_USER_OWNED": "此机已有同名技艺",
+      "SKILL_TRANSFER_FAILED": "未能自彼机传回此技艺，请手录之",
+      "SKILL_BUSY": "此技艺方为他务所占，少顷再试"
     },
     "checklist": {
       "done": "已毕",
@@ -23753,7 +24157,17 @@
         "action": "打开远程连接"
       },
       "startAll_one": "依次办理 {{count}} 项",
-      "startAll_other": "依次办理 {{count}} 项"
+      "startAll_other": "依次办理 {{count}} 项",
+      "local-mcp": {
+        "title": "于此机设本地 MCP「{{name}}」",
+        "detail": "本地 MCP 服务行于旧机，须于此机另行装设并启之",
+        "action": "往规制"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外观",
@@ -23775,7 +24189,16 @@
       "modelCatalogOverrides": "模型参数调整",
       "modelPriceOverrides": "模型单价",
       "autoUpdate": "空闲时自动安装更新",
-      "updateChannel": "Beta 测试渠道"
+      "updateChannel": "Beta 测试渠道",
+      "displayLanguage": "显示语言",
+      "appShortcuts": "快捷键",
+      "screenshotTranslation": "截图译语",
+      "browserBackend": "浏览器引擎",
+      "lspMode": "LSP 代码解析",
+      "sharedGlobalSkills": "跨 Agent 共享全局技艺",
+      "pluginEnginePrefs": "法器引擎与模型",
+      "providerFastPolicy": "疾速模式",
+      "pluginConcurrency": "法器并发上限"
     },
     "settings": {
       "title": "迁移助理",
@@ -23806,8 +24229,21 @@
         "notice": "如果不是你自己在设置新电脑，请拒绝。",
         "more": "以及另外 {{count}} 项",
         "allow": "允许",
-        "deny": "拒绝"
+        "deny": "拒绝",
+        "skills": "本地技能（加密复制到那台电脑，这台电脑上的技能保持不变）："
       }
+    },
+    "sections": {
+      "settings": "规制",
+      "rendererPrefs": "界面偏好",
+      "plugins": "法器",
+      "skills": "技艺",
+      "mcpServers": "MCP",
+      "providers": "模型供方",
+      "builtinTools": "内置工具",
+      "access": "访问规制",
+      "hints": "连接提点",
+      "sshHosts": "SSH 服务器"
     }
   },
   "featureIntro": {
@@ -24552,5 +24988,42 @@
     "review": "$t(macControlPermission.selectApp)\n系统若提供「选择 App」，可限定控制范围。整机控制允许访问所有应用和数据。如果同意，请逐项阅读并点「OK」确认，再点窗口底部的允许按钮。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「Override System Protections」；已在列表中的，在 ⓘ 里打开「Control Your Entire Mac and All Apps」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
     "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「System & App Protection Override」里点 {{app}} 右侧的 ⓘ，打开「Control Your Entire Mac and All Apps」。"
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "令盘",
+      "placeholder": "寻差事，或键 > 行诸令…",
+      "commandsPlaceholder": "键令名…",
+      "empty": "无相合之差事或令",
+      "completeTask": "毕当前差事",
+      "archiveTask": "归档当前差事",
+      "openShortcutSettings": "自定捷径",
+      "openAutomations": "往自动差事",
+      "openSkills": "往技艺",
+      "commandPrefixHint": "键 > 独列诸令",
+      "footerNavigate": "择",
+      "footerRun": "行",
+      "footerClose": "阖",
+      "sections": {
+        "tasks": "差事",
+        "commands": "诸令"
+      }
+    },
+    "cheatsheet": {
+      "title": "捷径一览",
+      "customize": "自定捷径",
+      "searchPlaceholder": "筛捷径…",
+      "empty": "无相合之捷径",
+      "hint": "未定之令可寻而见，或往「规制 → 键盘捷径」自设。"
+    },
+    "toast": {
+      "taskCompleted": "已毕当前差事",
+      "taskArchived": "已归档当前差事",
+      "taskMarkedDone": "此回已记为既阅",
+      "undo": "撤销",
+      "noAttentionTasks": "今无待办差事",
+      "notificationsMuted": "已静此差事报讯",
+      "notificationsUnmuted": "已复此差事报讯"
+    }
   }
 }
