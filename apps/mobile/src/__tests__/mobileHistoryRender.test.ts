@@ -85,6 +85,20 @@ describe('remote history preserves original folding', () => {
       const lastStored = { ...saved, readingTail: storedWork };
       const liveReply = { ...row(5, 'assistant', 'Latest reply'), id: 'client-5', agentMeta: { isStreaming: true } };
       expect(shouldRestoreMobileReadingPosition(lastStored, window(cold.view, [...rows, liveReply]).readingTail)).toBe(false);
+      // Live clock clamping can give a new reply the same time as the folded tail.
+      const clampedReply = { ...liveReply, createdAt: newTool.createdAt };
+      const clampedTail = window(cold.view, [...rows, clampedReply]).readingTail;
+      expect(clampedTail?.clientId).toBe(clampedReply.clientId);
+      expect(shouldRestoreMobileReadingPosition(lastStored, clampedTail)).toBe(false);
+      const echoedReply = { ...clampedReply, id: 'id-5', agentMeta: null };
+      const echoed = harness([...rows, echoedReply], false, true);
+      try {
+        await echoed.view.refresh();
+        expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: clampedTail },
+          window(echoed.view, [...rows, echoedReply]).readingTail)).toBe(true);
+      } finally {
+        echoed.view.setActive(false);
+      }
       // The confirmed raw fallback also contains the original row before the live overlay.
       const rawFallback = harness(rows, false, true);
       expect(shouldRestoreMobileReadingPosition(lastStored, window(rawFallback.view, [...rows, liveReply]).readingTail)).toBe(false);
@@ -100,6 +114,9 @@ describe('remote history preserves original folding', () => {
       rows[rows.length - 1] = { ...liveThought, id: 'id-5' };
       await cold.view.refresh();
       expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view).readingTail)).toBe(true);
+      rows.push(call(6));
+      await cold.view.refresh();
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view).readingTail)).toBe(false);
     } finally {
       view.setActive(false);
       cold.view.setActive(false);
@@ -132,7 +149,7 @@ describe('remote history preserves original folding', () => {
         await view.refresh();
         const nextTail = window(rows).readingTail;
         if (nextKind === 'folded work') {
-          expect(nextTail?.clientId).toBeUndefined();
+          expect(nextTail?.clientId).toBe(rows.at(-1)?.clientId);
           expect(nextTail?.storedId).toBe(rows.at(-1)?.id);
         }
         expect(shouldRestoreMobileReadingPosition(saved, nextTail)).toBe(false);

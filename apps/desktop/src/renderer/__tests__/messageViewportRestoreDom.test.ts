@@ -236,12 +236,12 @@ describe('MessageStream follow-latest lifecycle', () => {
   const recent: ChatMessage = { clientId: 'recent', role: 'user', content: 'Latest message' };
   const older: ChatMessage = { clientId: 'older', role: 'user', content: 'Earlier message' };
 
-  function mountStream(sessionId: string, focusMessageClientId?: string) {
+  function mountStream(sessionId: string, focusMessageClientId?: string, initialReadSource?: 'outline' | 'raw') {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
-    const renderStream = (messages: ChatMessage[]) => {
+    const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource) => {
       const stream = createElement(MessageStream, {
-        sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
+        historyReadSource, sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
       });
       root.render(createElement(MemoryRouter, null,
         createElement(ConfirmDialogProvider, { children: createElement(TooltipProvider, null, stream) }),
@@ -431,14 +431,17 @@ describe('MessageStream follow-latest lifecycle', () => {
 
   // Unit regression #14561: a ready disk outline can settle the anchor before
   // the initial network answer. Later ordinary updates must not take over.
-  it.each(['advanced', 'unchanged', 'user scrolled'] as const)(
-    'reconciles cached entry on the first fresh outline (%s)', async (outcome) => {
+  it.each(['advanced', 'unchanged', 'user scrolled', 'raw fallback'] as const)(
+    'reconciles cached entry on the first fresh history (%s)', async (outcome) => {
       const sessionId = `reopen-from-disk-${outcome}`;
       const cached = { ...recent, id: 'stored-recent', createdAt: '2026-01-01T00:00:00Z' };
       const newer = { ...cached, clientId: 'newer', id: 'stored-newer', createdAt: '2026-01-01T00:00:01Z' };
       let freshRows = outcome === 'unchanged' ? [cached] : [cached, newer];
       const view = new HistoryViewController<HistoryChatMessage>({
-        page: async () => ({ version: 1, hasMore: false, nextCursor: null, items: projectHistoryView(freshRows, false, true) }),
+        page: async () => {
+          if (outcome === 'raw fallback') throw new Error('[UNSUPPORTED_CAPABILITY] History view unavailable');
+          return { version: 1, hasMore: false, nextCursor: null, items: projectHistoryView(freshRows, false, true) };
+        },
         details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
         expanded: async () => {},
       });
@@ -450,12 +453,20 @@ describe('MessageStream follow-latest lifecycle', () => {
         windowAnchorKey: null, viewportTopKey: 'msg-recent', restoreClientId: recent.clientId,
         offset: 20, isNearBottom: false, readingTail: { clientId: recent.clientId },
       });
-      const mounted = mountStream(sessionId);
+      const mounted = mountStream(sessionId, undefined, 'outline');
       try {
         expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
         if (outcome === 'user scrolled') fireEvent.wheel(mounted.viewport, { deltaY: -20 });
         await act(async () => { await view.refresh(); });
         expect(readSessionScroll(sessionId)?.isNearBottom).toBe(outcome === 'advanced');
+        if (outcome === 'raw fallback') {
+          expect(view.getSnapshot().ready).toBe(false);
+          history.mockReturnValue(undefined);
+          act(() => mounted.renderStream([cached], 'outline'));
+          expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+          act(() => mounted.renderStream([cached, newer], 'raw'));
+          expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+        }
         if (outcome === 'unchanged') {
           freshRows = [cached, newer];
           await act(async () => { await view.refresh(); });

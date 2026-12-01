@@ -537,6 +537,7 @@ interface MessageStreamProps {
   cindyMakeSessionId?: string;
   cindyMakeCompletionInComposer?: boolean;
   historyLoaded: boolean;
+  historyReadSource?: 'outline' | 'raw';
   /** The task shell remains, but all prior message content was intentionally cleared. */
   historyCleared?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
@@ -3347,6 +3348,7 @@ export function MessageStream({
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
   historyLoaded,
+  historyReadSource,
   historyCleared = false,
   taskUpdates,
   subagentRunStatuses,
@@ -3445,17 +3447,19 @@ export function MessageStream({
   const rawTail = messages.at(-1);
   const liveTail = !!rawTail && (rawTail.isStreaming || rawTail.isPendingPersist
     || handoff?.pending.has(rawTail.clientId) || handoff?.tail.has(rawTail.clientId));
-  const currentTail = historyView && !historySnapshot?.ready && !isHistoryViewUnavailable(historySnapshot?.error)
+  const hasOutline = historySnapshot?.ready === true;
+  const canUseRawTail = historyView
+    ? historyReadSource === 'raw' && isHistoryViewUnavailable(historySnapshot?.error)
+    : historyReadSource !== 'outline';
+  const currentTail = !hasOutline && !canUseRawTail
     ? undefined
-    : resolveHistoryReadingTail(historySnapshot?.ready ? historySnapshot.items : undefined, rawTail, liveTail, messages.at(-2));
+    : resolveHistoryReadingTail(hasOutline ? historySnapshot.items : undefined, rawTail, liveTail, messages.at(-2));
   const readingTailRef = useRef<HistoryReadingTail | undefined>(undefined);
-  readingTailRef.current = currentTail;
+  if (hasOutline || canUseRawTail) readingTailRef.current = currentTail;
   const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(
     sessionId ? readSessionScroll(sessionId) : undefined,
   );
-  const entryTailReady = historyLoaded && (!historyView
-    || (historySnapshot?.ready === true && !historySnapshot.stale)
-    || isHistoryViewUnavailable(historySnapshot?.error));
+  const entryTailReady = historyLoaded && (hasOutline ? !historySnapshot.stale : canUseRawTail);
   const entryTailCheckedRef = useRef(entryTailReady);
   const initialRestoreAllowed = shouldRestoreSessionScrollSnapshot(
     initialSavedScrollRef.current,

@@ -91,6 +91,7 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
           ownerDeviceId={ctx.deviceLinkDeviceId}
           messages={chat.messages}
           historyLoaded={chat.historyLoaded}
+          historyReadSource={chat.historyReadSource}
           isSessionStreaming={chat.isStreaming}
           onLoadMore={(automatic) => makerChatStore.loadOlderMessages(ctx.sessionId, automatic)}
           isLoadingMore={chat.isLoadingMore}

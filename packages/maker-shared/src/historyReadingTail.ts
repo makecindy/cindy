@@ -89,17 +89,18 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
         ...(precedingClientId ? { precedingClientId } : {}),
       }
     : visible ? rowTail(visible) : undefined;
-  if (!ending) return source;
+  if (!ending || !source) return ending ?? source;
 
-  // The mirror can contain only part of the outline. Prefer the outline unless
-  // a source row is newer than its range, or a live row follows a plain row
-  // with the same timestamp. Detail hydration itself never advances the tail.
-  if (source && source.time !== undefined && ending.time !== undefined
-    && !hasPredecessor(ending, source)
-    && (source.time > ending.time
-      || (!summary && liveSource && source.time === ending.time && source.clientId !== ending.clientId))) {
-    // When the raw overlay wins, preserve the projected order that established
-    // where it is. A hydrated copy of the same row inherits, not extends, that order.
+  // The raw row can add an identity and a closer predecessor to the same
+  // folded endpoint. Keep the range's time so hydration cannot advance it.
+  if (sameIdentity(source, ending) === true) {
+    return { ...carryOrder(source, ending), time: ending.time ?? source.time };
+  }
+  // The mirror may only contain part of the outline. Prefer known row order
+  // over time (live clocks can be clamped to the previous row's timestamp).
+  if (hasPredecessor(ending, source)) return ending;
+  if (hasPredecessor(source, ending) || (source.time !== undefined && ending.time !== undefined
+    && (source.time > ending.time || (!summary && liveSource && source.time === ending.time)))) {
     return carryOrder(source, ending);
   }
   return ending;
