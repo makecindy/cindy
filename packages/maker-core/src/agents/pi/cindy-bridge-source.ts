@@ -5355,10 +5355,12 @@ export default async function cindyBridge(piApi: any) {
     // 只有结果化可以超出 1 MiB 预算:原文的收存与分页读回都只针对结果。调用参数
     // 超预算仍当错误处置,与之前一致,也不把巨型帧发出去。
     if (phase !== 'result' && transfer.retained) throw new Error('Tool hook exceeds the transport budget');
-    // 帧里发出去的永远是 helper 算好的预览:结果只有 "ok" 而参数超预算、或只有 details 超预算时,
+    // 结果阶段的帧发 helper 算好的预览:结果只有 "ok" 而参数超预算、或只有 details 超预算时,
     // helper 会给合规的 data 却不给 retained。此时发原始 data 会让宿主按预算拒掉整个钩子
     // (默认 block 直接停任务),预览本该照常放行。原文是否收存是另一回事。
-    let wire: any = transfer.data;
+    // 调用阶段必须发原始参数:插件返回的 input 会覆盖它,截短过的参数让真实写入只落开头。
+    // 超预算的调用仍按错误处置(见上),不静默截短。
+    let wire: any = phase === 'result' ? transfer.data : data;
     if (phase === 'result' && transfer.retained) {
       const file = retainOriginal(transfer.retained.token, transfer.keptText ?? '');
       wire = { ...(transfer.data as any), retained: file ? { ...transfer.retained, file } : transfer.retained };

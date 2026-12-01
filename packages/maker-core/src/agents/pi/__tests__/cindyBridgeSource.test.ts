@@ -1650,9 +1650,16 @@ describe('cindy-bridge extension source', () => {
     expect(transfer.retained).toBeUndefined();
     expect(JSON.stringify(payload).length).toBeGreaterThan(1_048_576);
     expect(JSON.stringify(transfer.data).length).toBeLessThanOrEqual(1_048_576);
-    // Sending the raw event instead would have the host reject the hook on budget: the preview goes out.
-    expect(source).toContain('let wire: any = transfer.data;');
-    expect(source).not.toContain('let wire: any = data;');
+    // The result phase sends the preview; sending the raw event would have the host reject the hook.
+    expect(source).toContain("let wire: any = phase === 'result' ? transfer.data : data;");
+    // The call phase must send the raw argument: a plugin may return a rewritten `input`, and a
+    // truncated one would write only the head of the file.
+    expect(source).not.toContain('let wire: any = transfer.data;');
+    // Wiring the trimmed preview on a call would cost the write everything past the trim.
+    const call = { phase: 'call', toolName: 'write', toolCallId: 'call-3', input: { file_path: '/tmp/big.txt', content: 'z'.repeat(1_600_000) } };
+    const callTransfer = lifecyclePayload(call, 1_048_576, 'session-1', () => 'd'.repeat(64), 8_388_608);
+    expect((callTransfer.data as { input: { content: string } }).input.content.length).toBeLessThan(10_000);
+    expect(call.input.content.length).toBe(1_600_000);
   });
 
   it('preserves the permission denial source across the private Pi UI envelope', () => {
