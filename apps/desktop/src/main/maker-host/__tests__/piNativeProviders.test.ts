@@ -909,6 +909,19 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     });
   });
 
+  it('keeps xhigh disabled when the configured StepFun efforts exclude it', () => {
+    const config = { id: 'stepfun', name: 'StepFun', runtimes: { pi: {
+      baseUrl: 'https://api.stepfun.com/step_plan/v1', wireProtocol: 'anthropic-messages' as const,
+      models: [{ id: 'step-5', name: 'Step 5', reasoning: true,
+        reasoningEfforts: ['low', 'high'] as Array<'low' | 'high'> }],
+    } } };
+    const { providers } = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
+    expect(providers[0].models[0].compat?.forceAdaptiveThinking).toBe(true);
+    expect(providers[0].models[0].thinkingLevelMap).toMatchObject({
+      xhigh: null, max: null,
+    });
+  });
+
   it.each([
     'https://proxy.example/v1',
     'https://api.stepfun.com.example/v1',

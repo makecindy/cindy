@@ -599,7 +599,10 @@ export function buildPiNativeProvidersFromConfigs(
           spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
           // StepFun declares low/medium/high/max, not Pi's xhigh alias.
           if (spec.thinkingLevelMap) {
-            spec.thinkingLevelMap = { ...spec.thinkingLevelMap, xhigh: 'max' };
+            spec.thinkingLevelMap = {
+              ...spec.thinkingLevelMap,
+              xhigh: spec.thinkingLevelMap.xhigh ? 'max' : null,
+            };
           }
         }
         // Google's Chat endpoint rejects even store:false (#10200). Dynamic
