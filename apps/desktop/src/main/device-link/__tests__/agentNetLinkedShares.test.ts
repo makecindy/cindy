@@ -552,6 +552,15 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   });
   expect(JSON.stringify(warnMeta)).not.toContain(g1.signingKey);
   expect(JSON.stringify(warnMeta)).not.toContain(g1.transportKey);
+
+  // Clock rollback: a 514th guest with a timestamp earlier than existing guests must never evict itself.
+  const g513 = generateIdentity('guest-device-513');
+  vi.setSystemTime(baseTime - 60_000);
+  await expect(handleProviderShareAgentNetLink(
+    providerShareGuestPeer('share-1', 'member-513', g513.deviceId),
+    { version: 1, signingKey: g513.signingKey, transportKey: g513.transportKey },
+  )).resolves.toHaveProperty('route');
+  expect(linkedProviderShareAdmission(request(g513, { scope: { memberId: 'member-513', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
 });
 
 // 2026-12-01 PR #14330 review (Greptile/Codex P1): multiple 512-guest shares with long IDs could push
@@ -636,9 +645,10 @@ it('enforces the 2 MiB vault size budget across shares via global LRU eviction s
   }))).toBe(true);
 });
 
-// 2026-12-01 PR #14330 review (Codex P2): if a sync revocation lands while an async activity rename is in flight,
-// and an account switch happens before rename resolves, the stale rename must not roll the vault back to before revocation.
-it('preserves a concurrent revocation saved while async activity rename is in flight, even after switching accounts', async () => {
+// 2026-12-01 PR #14330 review (Codex P2): if an async activity rename is in flight, and the user switches away and
+// back to the same owner (creating a new State generation for the same vault file) and saves a revocation before the
+// retired State's rename completes, the stale rename must not roll the vault back.
+it('preserves a concurrent revocation saved on a new owner generation while stale async activity rename is in flight', async () => {
   const baseTime = 1_796_000_000_000;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(baseTime);
@@ -658,13 +668,17 @@ it('preserves a concurrent revocation saved while async activity rename is in fl
   expect(linkedProviderShareAdmission(request(guest))).toBe(true);
   await started;
 
-  // Concurrent sync revocation followed immediately by switching to another account before stale rename completes.
+  // Switch away to owner-b (retiring State 1), then switch back to owner-a (creating State 2 for the same vault path)
+  // and revoke the guest before State 1's stale rename resolves.
+  state.key = 'owner-b';
+  expect(linkedProviderShareAdmission(request(guest))).toBeNull();
+  state.key = 'owner-a';
   revokeLinkedProviderShareGuests(controller => controller === peer);
   state.key = 'owner-b';
   releaseRename();
   await new Promise(resolve => setImmediate(resolve));
 
-  // Switch back and reload from disk: revocation must remain intact.
+  // Reload owner-a from disk: revocation saved by State 2 must remain intact.
   state.onAsyncRename = null;
   state.key = 'owner-a';
   __testing.reset();

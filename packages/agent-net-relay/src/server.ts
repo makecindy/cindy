@@ -21,7 +21,7 @@ import type { SharingState } from '@cindy/device-link-sharing/repositories';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { AppError as SharingError } from '@cindy/device-link-sharing/errors';
 import { createPrivateSharing } from './privateSharing.js';
-import { createAgentNetSharing, DELEGATION_REQUEST_ROTATION_MS, selectDirectoryDelegationRequests, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
+import { createAgentNetSharing, MAX_DIRECTORY_DELEGATION_REQUESTS, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
 import { DatagramSendQueue } from './datagramQueue.js';
 import { MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER, type DirectMediaRequest } from '@cindy/agent-net-protocol';
 import { createLocalMediaStorage, DIRECT_GRANT_MAX_MS, guardMediaStorage, RelayMediaStorageError, RelayMediaStorageUnavailableError, type RelayMediaStorage } from './mediaStorage.js';
@@ -73,8 +73,6 @@ export interface RelayOptions {
   sharing?: AgentNetSharingOptions;
   /** See MAX_DATAGRAM_QUEUE_DELAY_MS; only tests shorten it. */
   datagramQueueDelayMs?: number;
-  /** See DELEGATION_REQUEST_ROTATION_MS; only tests shorten it. */
-  requestRotationMs?: number;
   /** Run as one replica of a horizontally scaled official relay (cluster.ts). */
   cluster?: RelayClusterOptions;
   /** Attachment bytes; defaults to `<dataDir>/media`. Replicas of one cluster must share it. */
@@ -500,33 +498,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         capabilities: session?.capabilities ?? [] };
     });
   }
-  const requestRotationMs = Math.max(10, options.requestRotationMs ?? DELEGATION_REQUEST_ROTATION_MS);
-  const rotationTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  function clearRotation(networkId: string): void {
-    const existing = rotationTimers.get(networkId);
-    if (existing) { clearTimeout(existing); rotationTimers.delete(networkId); }
-  }
-  function scheduleRotation(networkId: string): void {
-    if (closing || rotationTimers.has(networkId)) return;
-    const delay = Math.max(10, requestRotationMs - (Math.max(0, now()) % requestRotationMs));
-    const timer = setTimeout(() => {
-      rotationTimers.delete(networkId);
-      if (!closing) announce(networkId);
-    }, delay);
-    unrefTimer(timer);
-    rotationTimers.set(networkId, timer);
-  }
   function announce(networkId: string): void {
-    let anyTruncated = false;
     for (const session of sessions.values()) if (session.principal.networkId === networkId && active(session.principal) && session.ws.readyState === WebSocket.OPEN) {
       if (session.ws.bufferedAmount > 1024 * 1024) { session.ws.close(1013, 'slow peer'); continue; }
-      const window = session.principal.delegation ? undefined : sharing?.requestsWindowFor(networkId, session.principal.deviceId, requestRotationMs);
-      if (window?.truncated) anyTruncated = true;
       session.ws.send(JSON.stringify({ type: 'directory', devices: roster(session.principal), delegations: delegatedPeers(session.principal),
-        delegationRequests: window?.requests ?? [] }));
+        delegationRequests: session.principal.delegation ? [] : sharing?.requestsFor(networkId, session.principal.deviceId) ?? [] }));
     }
-    if (anyTruncated) scheduleRotation(networkId);
-    else clearRotation(networkId);
   }
   function disconnect(networkId: string, deviceId: string, code = 4410): void {
     for (const [id, session] of sessions) {
@@ -736,16 +713,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const privateSharing = mode === 'self-hosted' && store instanceof Store ? createPrivateSharing(sharingHost, store.sharingStorage('privateSharing')) : undefined;
   const sharing = !privateSharing ? accountSharing : {
     authorized: (d: Delegation) => privateSharing.ownsResource(d.kind, d.resourceId) ? !!d.scope && privateSharing.authorized(d) : accountSharing?.authorized(d) ?? true,
-    requestsWindowFor: (network: string, device: string, rotationMs = requestRotationMs) => selectDirectoryDelegationRequests(
-      [...privateSharing.pendingRequestsFor(network, device), ...(accountSharing?.pendingRequestsFor(network, device) ?? [])],
-      now(),
-      rotationMs,
-    ),
-    requestsFor: (network: string, device: string, rotationMs = requestRotationMs) => selectDirectoryDelegationRequests(
-      [...privateSharing.pendingRequestsFor(network, device), ...(accountSharing?.pendingRequestsFor(network, device) ?? [])],
-      now(),
-      rotationMs,
-    ).requests,
+    requestsFor: (network: string, device: string) => [...privateSharing.requestsFor(network, device), ...(accountSharing?.requestsFor(network, device) ?? [])].slice(0, MAX_DIRECTORY_DELEGATION_REQUESTS),
   };
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -927,7 +895,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       return writeJson(res, 200, { ok: true });
     }
     if (method === 'GET' && url.pathname === API + '/directory') return writeJson(res, 200, { networkId: n.id, rootPublicKey: n.rootPublicKey, devices: roster(principal), delegations: delegatedPeers(principal),
-      delegationRequests: principal.delegation ? [] : sharing?.requestsFor(n.id, principal.deviceId, requestRotationMs) ?? [] });
+      delegationRequests: principal.delegation ? [] : sharing?.requestsFor(n.id, principal.deviceId) ?? [] });
     if (url.pathname === API + '/join-codes' && method === 'POST') {
       requireOwner(principal);
       const code = randomBytes(24).toString('base64url');
@@ -1367,10 +1335,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         ws.on('pong', () => { session.lastPong = now(); });
         let lastProbeReply = -Infinity;
         let probeReplyPending = false;
-        const helloWindow = principal.delegation ? undefined : sharing?.requestsWindowFor(principal.networkId, principal.deviceId, requestRotationMs);
-        if (helloWindow?.truncated) scheduleRotation(principal.networkId);
         ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, devices: roster(principal), delegations: delegatedPeers(principal),
-          delegationRequests: helloWindow?.requests ?? [],
+          delegationRequests: principal.delegation ? [] : sharing?.requestsFor(principal.networkId, principal.deviceId) ?? [],
           ...(session.udp ? { udp: { session: session.udp.session.toString('base64url'), key: session.udp.key.toString('base64url'), probe: true } } : {}) }));
         ws.on('message', (raw: RawData, binary: boolean) => {
           if (sessions.get(id) !== session || !active(principal)) { ws.close(expiredCredential(principal) ? 4408 : 4410, 'access unavailable'); return; }
@@ -1597,8 +1563,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       for (const stop of unsubscribe) stop();
       router?.close();
       clearInterval(sweep);
-      for (const timer of rotationTimers.values()) clearTimeout(timer);
-      rotationTimers.clear();
       for (const socket of pendingUpgrades) socket.destroy();
       for (const ws of wss.clients) ws.terminate();
       sessions.clear();
