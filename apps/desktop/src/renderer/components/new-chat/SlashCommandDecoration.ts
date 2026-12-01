@@ -153,6 +153,9 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
       }
     }
     decorations.push(Decoration.inline(match.from, match.to, slashPillAttrs(command)));
+    // Other inline decorations can split one command into multiple DOM spans.
+    // Mark its first character so CSS can join only fragments of this instance.
+    decorations.push(Decoration.inline(match.from, match.from + 1, { class: 'slash-cmd-start' }));
   }
   return DecorationSet.create(doc, decorations);
 }

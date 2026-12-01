@@ -972,6 +972,7 @@ html:lang(ko) {
 .ProseMirror .slash-cmd-runtime-prefix {
   display: none;
 }
+.ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill:not(.slash-cmd-start)),
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-runtime-prefix) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
@@ -979,7 +980,8 @@ html:lang(ko) {
   margin-right: 0;
   padding-right: 0;
 }
-.ProseMirror .slash-cmd-runtime-prefix + .slash-cmd-pill {
+.ProseMirror .slash-cmd-pill + .slash-cmd-pill:not(.slash-cmd-start),
+.ProseMirror .slash-cmd-runtime-prefix + .slash-cmd-pill:not(.slash-cmd-start) {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   border-left: 0;

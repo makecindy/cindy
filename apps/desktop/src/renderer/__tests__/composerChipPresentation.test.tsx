@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Editor } from '@tiptap/core';
+import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
@@ -12,6 +12,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ComposerQuoteNode } from '@/components/new-chat/ComposerQuoteNode';
 import { MentionChipNode } from '@/components/new-chat/MentionChipNode';
 import { PastedTextChipNode } from '@/components/new-chat/PastedTextChipNode';
+import { CjkPunctDecoration } from '@/components/new-chat/CjkPunctDecoration';
+import {
+  setSlashCommandRoster,
+  SlashCommandDecoration,
+} from '@/components/new-chat/SlashCommandDecoration';
 
 const globalsSource = readFileSync(resolve(__dirname, '..', 'styles', 'globals.css'), 'utf8');
 
@@ -89,6 +94,39 @@ function ComposerHarness({ onEditor }: { onEditor?: (editor: Editor) => void }) 
 }
 
 describe('composer atomic chip presentation', () => {
+  // Unit: the real editor and stylesheet must draw one capsule for a command
+  // split by CJK punctuation, while keeping repeated commands separate. Existing
+  // tests cover editing and generic chip spacing, but not overlapping decorations.
+  it('joins split command fragments without joining separate commands', () => {
+    const style = document.createElement('style');
+    // jsdom cannot resolve var() in the border shorthand; provide a color so
+    // computed borders still reflect the production join rules.
+    style.textContent = globalsSource.replaceAll('var(--border-default)', 'black');
+    document.head.append(style);
+    const element = document.createElement('div');
+    document.body.append(element);
+    const editor = new Editor({
+      element,
+      extensions: [Document, Paragraph, Text, CjkPunctDecoration, SlashCommandDecoration],
+      content: '<p>/中文(写作) /中文(写作) 文字 /skill:中文(写作)</p>',
+    });
+    try {
+      setSlashCommandRoster(editor, [
+        { name: '中文(写作)', description: '', runtimeCommandName: 'skill:中文(写作)' },
+      ]);
+      const pills = [...editor.view.dom.querySelectorAll<HTMLElement>('.slash-cmd-pill')]
+        .filter((pill) => getComputedStyle(pill).display !== 'none');
+      const starts = pills.filter((pill) => getComputedStyle(pill).borderLeftWidth === '1px');
+      const ends = pills.filter((pill) => getComputedStyle(pill).borderRightWidth === '1px');
+      expect(starts.map((pill) => pill.textContent)).toEqual(['/', '/', '/']);
+      expect(ends.map((pill) => pill.textContent)).toEqual([')', ')', ')']);
+    } finally {
+      editor.destroy();
+      element.remove();
+      style.remove();
+    }
+  });
+
   it('aligns selected-text quotes and every other atom to the same text baseline', () => {
     const alignmentRule = globalsSource.match(
       /\.ProseMirror\s+:is\(\[data-mention-chip\], \[data-pasted-text-chip\], \[data-composer-quote\]\)\s*\{([^}]*)\}/,
