@@ -28,6 +28,7 @@ export function buildMobileHistoryRenderItems(options: {
   sessionSource?: string | null;
   pendingQuestionIds?: ReadonlySet<string>;
   pendingHandoff?: ReadonlySet<string>;
+  onOrderedOverlayTail?(row: RemoteMessage): void;
   staleTail?: ReadonlySet<string>;
   localUserClientIds?: ReadonlySet<string>;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
@@ -44,6 +45,7 @@ export function buildMobileHistoryRenderItems(options: {
     view: options.view, snapshot: options.snapshot, liveMessages: options.messages,
     isLive: (row) => row.agentMeta?.isStreaming === true,
     pendingHandoff: options.pendingHandoff,
+    onOrderedOverlayTail: options.onOrderedOverlayTail,
     staleTail: options.staleTail,
     isLocalUser: (row) => options.localUserClientIds?.has(row.clientId) === true,
     streaming: options.streaming,
@@ -107,13 +109,13 @@ export function buildMobileSessionRenderWindow({
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
   const rawTail = raw.messages.at(-1);
-  const liveTail = !!rawTail && (rawTail.agentMeta?.isStreaming === true
-    || history.pendingHandoff?.has(rawTail.clientId) || history.staleTail?.has(rawTail.clientId)
-    || history.localUserClientIds?.has(rawTail.clientId));
+  let orderedOverlayTail: RemoteMessage | undefined;
+  const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
+    ...history, cacheKey: raw.cacheKey, onOrderedOverlayTail: row => { orderedOverlayTail = row; },
+  });
   const readingTail = resolveHistoryReadingTail(
-    history.snapshot.ready ? history.snapshot.items : undefined, rawTail, liveTail, raw.messages.at(-2),
+    history.snapshot.ready ? history.snapshot.items : undefined, rawTail, raw.messages.at(-2), orderedOverlayTail,
   );
-  const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({ ...history, cacheKey: raw.cacheKey });
   let items = insertMobileForkOriginItem(
     historyItems,
     forkOrigin,

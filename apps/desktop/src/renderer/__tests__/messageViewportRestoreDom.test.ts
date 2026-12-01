@@ -236,7 +236,7 @@ describe('MessageStream follow-latest lifecycle', () => {
   const recent: ChatMessage = { clientId: 'recent', role: 'user', content: 'Latest message' };
   const older: ChatMessage = { clientId: 'older', role: 'user', content: 'Earlier message' };
 
-  function mountStream(sessionId: string, focusMessageClientId?: string, initialReadSource?: 'outline' | 'raw') {
+  function mountStream(sessionId: string, focusMessageClientId?: string, initialReadSource?: makerChatModule.HistoryReadSource) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource) => {
@@ -479,6 +479,26 @@ describe('MessageStream follow-latest lifecycle', () => {
       }
     },
   );
+
+  // Stored raw provenance never settles a new visit until its own latest page.
+  it('waits for a new raw read before invalidating a retained bookmark', () => {
+    const sessionId = 'retained-raw-entry';
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: 'msg-recent', restoreClientId: recent.clientId,
+      offset: 20, isNearBottom: false, readingTail: { clientId: recent.clientId },
+    });
+    const retained = { kind: 'retained' } as const;
+    const mounted = mountStream(sessionId, undefined, retained);
+    try {
+      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+      act(() => mounted.renderStream([recent, { ...recent, clientId: 'newer' }], retained));
+      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+      act(() => mounted.renderStream([recent, { ...recent, clientId: 'newer' }], 'raw'));
+      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+    } finally {
+      mounted.dispose();
+    }
+  });
 
   it('opens at the latest message instead of a stale reading bookmark when a newer message arrived while away', () => {
     const sessionId = 'reopen-after-new-reply';

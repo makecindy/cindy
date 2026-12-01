@@ -9,6 +9,8 @@ export interface HistoryReadingTail {
   precedingClientId?: string;
   /** Last known stored identity before the chosen endpoint. */
   precedingStoredId?: string;
+  /** Source range, independent of which detail rows are loaded. */
+  range?: { key: string; firstId: string; count: number };
 }
 
 type TailRow = Pick<HistoryMessageSource, 'clientId'> & Partial<Pick<HistoryMessageSource, 'id' | 'createdAt'>>;
@@ -59,8 +61,8 @@ function* outlineFromEnd<T extends HistoryMessageSource>(
 export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
   outline: readonly HistoryViewItem<T>[] | undefined,
   sourceTail: TailRow | undefined,
-  liveSource = false,
   sourcePredecessor?: TailRow,
+  orderedOverlayTail?: TailRow,
 ): HistoryReadingTail | undefined {
   const raw = sourceTail ? rowTail(sourceTail) : undefined;
   const source = raw && sourcePredecessor ? carryOrder(raw, rowTail(sourcePredecessor)) : raw;
@@ -80,15 +82,20 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
       break;
     }
   }
-  const ending = summaryEnd
+  const ending = summary && summaryEnd
     ? {
         ...(summaryEnd.startsWith('history-live:')
           ? { clientId: summaryEnd.slice('history-live:'.length), precedingStoredId: summary?.lastStoredMessageId }
           : { storedId: summaryEnd }),
-        time: summary?.endedAtMs,
+        time: summary.endedAtMs,
+        range: { key: summary.key, firstId: summary.firstMessageId, count: summary.messageCount },
         ...(precedingClientId ? { precedingClientId } : {}),
       }
     : visible ? rowTail(visible) : undefined;
+  if (orderedOverlayTail) {
+    const overlay = rowTail(orderedOverlayTail);
+    return ending ? carryOrder(overlay, ending) : overlay;
+  }
   if (!ending || !source) return ending ?? source;
 
   // The raw row can add an identity and a closer predecessor to the same
@@ -99,8 +106,8 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
   // The mirror may only contain part of the outline. Prefer known row order
   // over time (live clocks can be clamped to the previous row's timestamp).
   if (hasPredecessor(ending, source)) return ending;
-  if (hasPredecessor(source, ending) || (source.time !== undefined && ending.time !== undefined
-    && (source.time > ending.time || (!summary && liveSource && source.time === ending.time)))) {
+  if (hasPredecessor(source, ending)
+    || (source.time !== undefined && ending.time !== undefined && source.time > ending.time)) {
     return carryOrder(source, ending);
   }
   return ending;
@@ -113,6 +120,10 @@ export function historyReadingTailChanged(previous?: HistoryReadingTail, current
   if (same === true) return false;
   // Outline order proves advancement even if live and stored timestamps differ.
   if (hasPredecessor(current, previous)) return true;
+  const before = previous.range;
+  const after = current.range;
+  if (before && after && before.key === after.key && before.firstId === after.firstId
+    && after.count > before.count) return true;
   if (previous.time !== undefined && current.time !== undefined && current.time < previous.time) return false;
   return same === false;
 }

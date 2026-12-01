@@ -50,8 +50,9 @@ describe('remote history preserves original folding', () => {
     const { view } = harness(rows, false, true, () => { nextPageStarted(); return paused; });
     const cold = harness(rows, false, true);
     let detailRead: Promise<void> | undefined;
-    const window = (owner: typeof view, messages = rows, staleTail?: ReadonlySet<string>) => buildMobileSessionRenderWindow({
-      history: { view: owner, snapshot: owner.getSnapshot(), messages, streaming: false, sessionId: 'session', staleTail },
+    const window = (owner: typeof view, messages = rows, staleTail?: ReadonlySet<string>,
+      pendingHandoff?: ReadonlySet<string>) => buildMobileSessionRenderWindow({
+      history: { view: owner, snapshot: owner.getSnapshot(), messages, streaming: false, sessionId: 'session', staleTail, pendingHandoff },
       raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
     });
     try {
@@ -99,6 +100,21 @@ describe('remote history preserves original folding', () => {
       } finally {
         echoed.view.setActive(false);
       }
+      // The mirror lacks the folded body. Handoff renders the clamped reply
+      // after the work even though the previous raw row is the old question.
+      const earlyReply = { ...liveReply, createdAt: rows[0].createdAt };
+      const sparse = window(cold.view, [rows[0], earlyReply], undefined, new Set([earlyReply.clientId]));
+      expect(sparse.items.at(-1)).toMatchObject({ type: 'message', message: { source: { clientId: earlyReply.clientId } } });
+      expect(sparse.readingTail?.clientId).toBe(earlyReply.clientId);
+      const persisted = { ...earlyReply, id: 'id-5', agentMeta: null };
+      const persistedView = harness([...rows, persisted], false, true);
+      try {
+        await persistedView.view.refresh();
+        expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: sparse.readingTail },
+          window(persistedView.view, [rows[0], persisted]).readingTail)).toBe(true);
+      } finally {
+        persistedView.view.setActive(false);
+      }
       // The confirmed raw fallback also contains the original row before the live overlay.
       const rawFallback = harness(rows, false, true);
       expect(shouldRestoreMobileReadingPosition(lastStored, window(rawFallback.view, [...rows, liveReply]).readingTail)).toBe(false);
@@ -114,8 +130,10 @@ describe('remote history preserves original folding', () => {
       rows[rows.length - 1] = { ...liveThought, id: 'id-5' };
       await cold.view.refresh();
       expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view).readingTail)).toBe(true);
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view, rows.slice(0, 1)).readingTail)).toBe(true);
       rows.push(call(6));
       await cold.view.refresh();
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view, rows.slice(0, 1)).readingTail)).toBe(false);
       expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view).readingTail)).toBe(false);
     } finally {
       view.setActive(false);

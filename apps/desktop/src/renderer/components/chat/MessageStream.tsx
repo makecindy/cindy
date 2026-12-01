@@ -61,6 +61,7 @@ import {
   getRemoteHistoryView,
   makerChatStore,
   type HistoryChatMessage,
+  type HistoryReadSource,
 } from '@/lib/makerChatStore';
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -537,7 +538,7 @@ interface MessageStreamProps {
   cindyMakeSessionId?: string;
   cindyMakeCompletionInComposer?: boolean;
   historyLoaded: boolean;
-  historyReadSource?: 'outline' | 'raw';
+  historyReadSource?: HistoryReadSource;
   /** The task shell remains, but all prior message content was intentionally cleared. */
   historyCleared?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
@@ -2711,7 +2712,7 @@ export function buildRenderItems(
   return { items, singleResultMap };
 }
 
-type RenderProjection = ReturnType<typeof buildRenderItems>;
+type RenderProjection = ReturnType<typeof buildRenderItems> & { readingTail?: HistoryReadingTail };
 const recentRenderProjections: {
   dependencies: readonly unknown[];
   projection: RenderProjection;
@@ -2809,6 +2810,7 @@ export function buildMessageStreamRenderProjection({
     const buildHistory = (): RenderProjection => {
       // Build only the displayed projection; the raw fallback is lazy below.
       const results = new Map<string, string>();
+      let orderedOverlayTail: HistoryChatMessage | undefined;
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
         snapshot: historySnapshot,
@@ -2816,6 +2818,7 @@ export function buildMessageStreamRenderProjection({
         streaming: isSessionStreaming,
         isLive: (row) => row.isStreaming === true,
         pendingHandoff: handoff?.pending,
+        onOrderedOverlayTail: row => { orderedOverlayTail = row; },
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: (row) => row.isLocalSystemCard === true,
@@ -2860,6 +2863,7 @@ export function buildMessageStreamRenderProjection({
               : item,
         },
       });
+      const rawTail = historyLiveMessages.at(-1);
       const keys = new Set<string>();
       const unique = items.filter((item) => {
         if (keys.has(item.key)) return false;
@@ -2869,6 +2873,8 @@ export function buildMessageStreamRenderProjection({
       return {
         items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
         singleResultMap: results,
+        readingTail: resolveHistoryReadingTail(historySnapshot.items, rawTail,
+          historyLiveMessages.at(-2), orderedOverlayTail),
       };
     };
     if (!historyProjection) return buildHistory();
@@ -3445,25 +3451,24 @@ export function MessageStream({
   // While the outline is loading, the raw mirror may only contain old prose.
   // Do not discard a valid bookmark before the authoritative endpoint is known.
   const rawTail = messages.at(-1);
-  const liveTail = !!rawTail && (rawTail.isStreaming || rawTail.isPendingPersist
-    || handoff?.pending.has(rawTail.clientId) || handoff?.tail.has(rawTail.clientId));
   const hasOutline = historySnapshot?.ready === true;
-  const canUseRawTail = historyView
-    ? historyReadSource === 'raw' && isHistoryViewUnavailable(historySnapshot?.error)
-    : historyReadSource !== 'outline';
-  const currentTail = !hasOutline && !canUseRawTail
-    ? undefined
-    : resolveHistoryReadingTail(hasOutline ? historySnapshot.items : undefined, rawTail, liveTail, messages.at(-2));
+  const canUseRawTail = historyReadSource !== 'outline'
+    && (!historyView || isHistoryViewUnavailable(historySnapshot?.error));
+  const currentTail = !hasOutline && canUseRawTail
+    ? resolveHistoryReadingTail(undefined, rawTail, messages.at(-2))
+    : undefined;
   const readingTailRef = useRef<HistoryReadingTail | undefined>(undefined);
-  if (hasOutline || canUseRawTail) readingTailRef.current = currentTail;
+  if (!hasOutline && canUseRawTail) readingTailRef.current = currentTail;
   const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(
     sessionId ? readSessionScroll(sessionId) : undefined,
   );
-  const entryTailReady = historyLoaded && (hasOutline ? !historySnapshot.stale : canUseRawTail);
-  const entryTailCheckedRef = useRef(entryTailReady);
+  const entryTailReady = historyLoaded && (hasOutline ? !historySnapshot.stale : canUseRawTail
+    && (historyReadSource === 'raw' || (!ownerDeviceId && historyReadSource === undefined)));
+  const rawEntryReady = entryTailReady && !hasOutline;
+  const entryTailCheckedRef = useRef(rawEntryReady);
   const initialRestoreAllowed = shouldRestoreSessionScrollSnapshot(
     initialSavedScrollRef.current,
-    entryTailReady ? currentTail : undefined,
+    rawEntryReady ? currentTail : undefined,
   );
   /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 / 已有新消息 → undefined)。 */
   const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
@@ -3674,7 +3679,7 @@ export function MessageStream({
   // MessageStream scope so history pagination and live deltas can share the
   // parsed image targets without retaining state beyond the session mount.
   const markdownImageTargetCacheRef = useRef<MarkdownImageTargetCache>(new Map());
-  const { items: ungroupedRenderItems, singleResultMap } = useMemo(() => buildMessageStreamRenderProjection({
+  const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
     historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
@@ -3745,6 +3750,7 @@ export function MessageStream({
     streamProjection,
     historyProjection,
   ]);
+  if (hasOutline) readingTailRef.current = outlineReadingTail;
   const assistantsWithFollowingUserBoundary = useMemo(
     () => collectAssistantsWithFollowingUserBoundary(visibleMetadataMessages),
     [visibleMetadataMessages],

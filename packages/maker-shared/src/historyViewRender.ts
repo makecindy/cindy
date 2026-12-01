@@ -24,6 +24,8 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   isLive?(message: T): boolean;
   /** Already displayed assistant identities in observation order, awaiting history. */
   pendingHandoff?: ReadonlySet<string>;
+  /** A live overlay at the end of the actual source order, before UI grouping. */
+  onOrderedOverlayTail?(row: T): void;
   /** Local send-time evidence for assistant rows still missing from history. */
   precedingAssistantIds?(message: T): readonly string[] | undefined;
   /** Durable rows newer than a stale snapshot (`HistoryViewHandoff` tail), awaiting history. */
@@ -178,6 +180,10 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       renderedIds.add(row.clientId);
       beforeClientId = row.clientId;
     }
+  }
+  const tail = rows.at(-1);
+  if (tail && live.get(tail.clientId) === tail && !seen.has(tail.clientId)) {
+    options.onOrderedOverlayTail?.(tail);
   }
   const bind = (item: TItem): TItem => {
     const children = structure.children(item);
