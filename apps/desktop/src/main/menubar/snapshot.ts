@@ -353,18 +353,20 @@ function levelColor(level: MenubarLevel): MenubarColor | null {
 }
 
 /** Ordered, visible sources. Pay-as-you-go connections start hidden until the user shows them. */
-export function orderSources<T extends { id: string; kind: string }>(
+export function orderSources<T extends { id: string; kind: string; poolBaseId?: string | null }>(
   sources: readonly T[],
   settings: MenubarSettings,
 ): { ordered: T[]; isHidden: (source: T) => boolean } {
   const rank = new Map(settings.order.map((id, index) => [id, index]));
+  const rankOf = (source: T): number | undefined =>
+    rank.get(source.id) ?? (source.poolBaseId ? rank.get(source.poolBaseId) : undefined);
   const naturalRank = (source: T): number => (source.kind === 'balance' ? 0 : source.kind === 'subscription' ? 1 : 2);
   const ordered = sources
     .map((source, index) => ({ source, index }))
     .sort((a, b) => {
-      const ra = rank.get(a.source.id);
-      const rb = rank.get(b.source.id);
-      if (ra !== undefined && rb !== undefined) return ra - rb;
+      const ra = rankOf(a.source);
+      const rb = rankOf(b.source);
+      if (ra !== undefined && rb !== undefined) return ra - rb || a.index - b.index;
       if (ra !== undefined) return -1;
       if (rb !== undefined) return 1;
       return naturalRank(a.source) - naturalRank(b.source) || a.index - b.index;
@@ -372,8 +374,12 @@ export function orderSources<T extends { id: string; kind: string }>(
     .map(({ source }) => source);
   const hidden = new Set(settings.hidden);
   const shown = new Set(settings.shown);
-  const isHidden = (source: T): boolean =>
-    hidden.has(source.id) || (source.kind === 'payg' && !shown.has(source.id));
+  const isHidden = (source: T): boolean => {
+    if (hidden.has(source.id)) return true;
+    if (shown.has(source.id)) return false;
+    if (source.poolBaseId && hidden.has(source.poolBaseId)) return true;
+    return source.kind === 'payg';
+  };
   return { ordered, isHidden };
 }
 

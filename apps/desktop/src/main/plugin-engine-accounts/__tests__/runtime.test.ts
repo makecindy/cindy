@@ -647,6 +647,19 @@ describe('plugin engine account pool', () => {
       limited: true,
       resetAtMs: now + 2 * 24 * hour,
     });
+    // P2 regression: an exhausted account-wide shared window (no `models` scope or pool prefix)
+    // still limits the whole account even when a model-scoped pool has remaining quota.
+    const sharedExhausted = {
+      updatedAt: now,
+      windows: [
+        { label: 'weekly', remainingPercent: 0, resetsAt: now + 3 * 24 * hour },
+        { label: 'Gemini Models · weekly', remainingPercent: 100, resetsAt: now + 5 * 24 * hour, models: ['gemini-4-neon'] },
+      ],
+    };
+    expect(pluginUsageState(sharedExhausted, undefined, now)).toMatchObject({
+      limited: true,
+      resetAtMs: now + 3 * 24 * hour,
+    });
 
     h.usage.clear();
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];

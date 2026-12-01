@@ -102,6 +102,8 @@ export interface MenubarCollectDeps {
   /** Installed plugin engines on this computer; absent in tests that do not cover them. */
   listPluginEngines?(): Promise<readonly PluginEngineView[]> | readonly PluginEngineView[];
   readPluginEnginePool?(providerId: string): Promise<SubscriptionPoolView>;
+  /** Bound account id for a running local plugin-engine task; isolates per-account pool ripples. */
+  readPluginEngineTaskAccount?(providerId: string, sessionId: string): string | null | undefined;
   /** Reads one plugin engine's current account usage; null when unreadable or empty. */
   readPluginEngineUsage?(key: string): Promise<GhostHarnessUsage | null>;
   /** Subscriptions on the user's other computers, already read and mapped. */
@@ -234,7 +236,9 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       ? { ...task, logoSvg: ANTIGRAVITY_LOGO }
       : task);
   const consuming = consumingSourceIds(tasks, providers, pluginEngines);
+  const pluginEngineByProvider = new Map(pluginEngines.map((engine) => [engine.providerId, engine]));
   const runningPluginModels = new Map<string, string[]>();
+  const runningPluginModelsByAccount = new Map<string, string[]>();
   for (const task of tasks) {
     if (!task.running || !isPluginEngineKind(task.routeAgentKind)) continue;
     const providerId = task.providerId?.trim();
@@ -243,8 +247,19 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     const list = runningPluginModels.get(providerId);
     if (list) list.push(routeModel);
     else runningPluginModels.set(providerId, [routeModel]);
+
+    const accountId = deps.readPluginEngineTaskAccount?.(providerId, task.sessionId)?.trim();
+    if (accountId) {
+      const engine = pluginEngineByProvider.get(providerId);
+      const baseId = engine ? pluginEngineProviderId(engine.accountProviderOf ?? engine.key) : providerId;
+      const accountBaseId = accountId === 'default' ? baseId : `${baseId}:account:${accountId}`;
+      const accountList = runningPluginModelsByAccount.get(accountBaseId);
+      if (accountList) accountList.push(routeModel);
+      else runningPluginModelsByAccount.set(accountBaseId, [routeModel]);
+    }
   }
   const poolGroupWindows = new Map<string, PluginQuotaWindow[]>();
+  const consumingPooledAccountsByProvider = new Map<string, Set<string>>();
   for (const source of sources) {
     if (source.kind !== 'subscription' || !source.poolId) continue;
     const groupKey = source.poolBaseId ?? source.id;
@@ -259,6 +274,11 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       });
     }
     poolGroupWindows.set(groupKey, list);
+    if (source.pooled && source.consuming) {
+      const accounts = consumingPooledAccountsByProvider.get(source.providerId) ?? new Set<string>();
+      accounts.add(groupKey);
+      consumingPooledAccountsByProvider.set(source.providerId, accounts);
+    }
   }
   const collectedAt = deps.now?.() ?? deps.nowMs;
   const currentRemote = remote.map(source => source.family === 'zhipu'
@@ -269,9 +289,15 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       Object.assign(source, currentZhipuQuota(source, collectedAt));
     }
     if (source.kind === 'subscription' && source.poolId) {
-      const models = runningPluginModels.get(source.providerId);
+      const groupKey = source.poolBaseId ?? source.id;
+      const models = source.pooled
+        ? (runningPluginModelsByAccount.get(groupKey)
+          ?? ((consumingPooledAccountsByProvider.get(source.providerId)?.size ?? 0) <= 1
+            ? runningPluginModels.get(source.providerId)
+            : undefined))
+        : runningPluginModels.get(source.providerId);
       if (models?.length) {
-        const allWindows = poolGroupWindows.get(source.poolBaseId ?? source.id) ?? [];
+        const allWindows = poolGroupWindows.get(groupKey) ?? [];
         const matchedLabels = new Set<string>();
         for (const modelId of models) {
           const selected = selectPluginWindowsForModel(allWindows, { id: modelId }, collectedAt, {

@@ -400,6 +400,46 @@ describe('createModelGroupResolver', () => {
       'Claude and GPT models · 5h',
       'Claude and GPT models · weekly',
     ]);
+
+    // P2 regression: when `model: 'default'` is routed against an engine whose every pool is exhausted,
+    // preserve the exhausted state (with the soonest-recovering pool's reset) rather than falling back to unknown quota.
+    const allEmptyUsage = {
+      updatedAt: NOW,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: NOW + 5 * 24 * HOUR },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: NOW + 2 * 24 * HOUR },
+      ],
+    };
+    const defaultRoute: ModelGroupRoute = {
+      id: 'r-default',
+      name: 'Default',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'acp', providerId: AGY, model: 'default' },
+        { agentKind: 'codex', providerId: 'backup', model: 'gpt' },
+      ],
+    };
+    const defaultResolver = createModelGroupResolver({
+      config: () => ({ routes: [defaultRoute] }),
+      views: async () => [view('backup', 'Backup')],
+      agents: () => ['codex'] as const,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => buildModelGroupQuotaWindows(pluginEngineQuotaSources(agyEngine, allEmptyUsage, NOW)),
+      pluginEngines: () => [{ ...agyEngine, models: [] } as never],
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const pickedDefaultEmpty = await defaultResolver.resolve({ selection: { type: 'route', id: 'r-default' } });
+    expect(pickedDefaultEmpty).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'codex', providerId: 'backup', model: 'gpt' },
+    });
+    expect(pickedDefaultEmpty.trace[0]).toMatchObject({
+      providerId: AGY,
+      state: 'skipped',
+      why: 'limited',
+      limitedUntilMs: NOW + 2 * 24 * HOUR,
+    });
   });
 
   it('advances rotation only after adoption, not on cancelled picks or previews (#10240)', async () => {

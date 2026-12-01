@@ -11,6 +11,7 @@ import fs from 'node:fs/promises';
 
 import {
   effectivePluginWindowMinutes,
+  parsePluginQuotaWindowLabel,
   pickPluginEngineQuotaPools,
   selectPluginWindowsForModel,
 } from '@cindy/maker-shared/plugin-engine-quota';
@@ -396,20 +397,38 @@ export function pluginUsageState(
     ).windows
     : (usage?.windows ?? []).filter(window => window.resetsAt === undefined || window.resetsAt > now);
 
-  // Without a specific model (account-level status), a multi-pool engine like Antigravity
-  // (Gemini vs Claude & GPT) is only account-wide limited when every pool is exhausted.
-  const multiPools = !hasSpecificModel ? pickPluginEngineQuotaPools(usage, now) : null;
+  // Without a specific model (account-level status):
+  // 1. Account-wide shared windows (no `models` scope and no model-pool group prefix) still limit
+  //    every model per GhostHarnessUsage protocol, so an exhausted shared window marks the account limited.
+  // 2. Otherwise, for independent multi-pool engines like Antigravity (Gemini vs Claude & GPT),
+  //    the account is only account-wide limited when every independent pool is exhausted.
+  const sharedFull = !hasSpecificModel
+    ? live.filter(window =>
+      !Array.isArray(window.models)
+      && parsePluginQuotaWindowLabel(window.label).groupName === null
+      && window.remainingPercent <= 0,
+    )
+    : [];
+  const multiPools = !hasSpecificModel && sharedFull.length === 0
+    ? pickPluginEngineQuotaPools(usage, now)
+    : null;
   const full = live.filter(window => window.remainingPercent <= 0);
-  const limited = multiPools && multiPools.length > 1
-    ? multiPools.every(pool => pool.overview.limited)
-    : full.length > 0;
-  const resetAtMs = multiPools && multiPools.length > 1
-    ? (limited && multiPools.every(pool => pool.overview.recoveryResetsAt !== null)
-      ? Math.min(...multiPools.map(pool => pool.overview.recoveryResetsAt!))
+  const limited = sharedFull.length > 0
+    ? true
+    : multiPools && multiPools.length > 1
+      ? multiPools.every(pool => pool.overview.limited)
+      : full.length > 0;
+  const resetAtMs = sharedFull.length > 0
+    ? (sharedFull.every(window => window.resetsAt !== undefined)
+      ? Math.max(...sharedFull.map(window => window.resetsAt!))
       : null)
-    : (full.length > 0 && full.every(window => window.resetsAt !== undefined)
-      ? Math.max(...full.map(window => window.resetsAt!))
-      : null);
+    : multiPools && multiPools.length > 1
+      ? (limited && multiPools.every(pool => pool.overview.recoveryResetsAt !== null)
+        ? Math.min(...multiPools.map(pool => pool.overview.recoveryResetsAt!))
+        : null)
+      : (full.length > 0 && full.every(window => window.resetsAt !== undefined)
+        ? Math.max(...full.map(window => window.resetsAt!))
+        : null);
 
   const timed = live.flatMap(window => {
     const minutes = effectivePluginWindowMinutes(window);

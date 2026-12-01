@@ -318,8 +318,9 @@ export function retainRemoteSubscriptions(
     if (stopped(entry.source) || seen.has(id) || nowMs - entry.seenAtMs >= REMOTE_RETAIN_MS) continue;
     const deviceId = entry.source.device?.id;
     const poolFailed = entry.source.pooled && deviceId && read.failed.has(`remote:${deviceId}:${entry.source.providerId}`);
+    const poolBaseFailed = !!entry.source.poolBaseId && read.failed.has(entry.source.poolBaseId);
     const pluginListFailed = entry.source.family === 'plugin' && !!deviceId && read.failed.has(`remote:${deviceId}:plugin-engines`);
-    if (!(deviceId && read.unreachable.has(deviceId)) && !read.failed.has(id) && !poolFailed && !pluginListFailed) continue;
+    if (!(deviceId && read.unreachable.has(deviceId)) && !read.failed.has(id) && !poolFailed && !poolBaseFailed && !pluginListFailed) continue;
     seen.set(id, entry);
     sources.push({
       ...entry.source,

@@ -1299,5 +1299,115 @@ describe('plugin engine quota collection', () => {
       ['Claude & GPT · a•••e', '0'],
     ]);
     expect(JSON.stringify(privateView.sources)).not.toContain('alice@example.test');
+
+    // P2 regression: legacy hidden/order settings keyed by base id apply to split pools, and
+    // showing one pool individually overrides the inherited hide.
+    const otherSource: MenubarSubscriptionInput = {
+      kind: 'subscription', id: 'claude', providerId: 'claude', family: 'claude',
+      logoSvg: '', brand: 'Claude', account: null, plan: null,
+      windows: [{ kind: 'week', usedPercent: 50, resetsAtMs: NOW + 86_400_000, windowMinutes: 10_080 }],
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+    };
+    const inheritedSettingsView = buildMenubarView({
+      ...collected,
+      sources: [otherSource, ...collected.sources],
+      nowMs: NOW,
+      locale: 'en',
+      moneySymbol: '$',
+      settings: {
+        ...DEFAULT_MENUBAR_SETTINGS,
+        order: [agy.providerId, 'claude'],
+        hidden: [agy.providerId],
+        shown: [`${agy.providerId}:pool:gemini`],
+      },
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(inheritedSettingsView.manage.map((row) => [row.id, row.hidden])).toEqual([
+      [`${agy.providerId}:pool:gemini`, false],
+      [`${agy.providerId}:pool:claude-gpt`, true],
+      ['claude', false],
+    ]);
+    expect(inheritedSettingsView.sources.map((cell) => cell.id)).toEqual([
+      `${agy.providerId}:pool:gemini`,
+      'claude',
+    ]);
+
+    // P2 regression: per-account running models isolate ripples so Account A running Gemini
+    // and Account B running Claude only light their own active pool tubes.
+    const twoAccountCollected = await collectMenubarInputs({
+      nowMs: NOW,
+      listProviders: async () => [],
+      listPluginEngines: () => [{ ...agy, accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] } }],
+      readPluginEnginePool: async () => ({
+        providerId: agy.providerId,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [
+          { id: 'alpha', identity: 'alpha@example.test', paused: false, running: 1, status: 'ready', limit: 1, weight: 1, directory: '', usage: { plugin: agyUsage } },
+          { id: 'bravo', identity: 'bravo@example.test', paused: false, running: 1, status: 'ready', limit: 1, weight: 1, directory: '', usage: { plugin: agyUsage } },
+        ],
+      }),
+      readPluginEngineTaskAccount: (_providerId, sessionId) => (sessionId === 'run-a' ? 'alpha' : sessionId === 'run-b' ? 'bravo' : null),
+      readCodex: async () => null,
+      readClaude: async () => null,
+      readXai: async () => null,
+      readBalance: async () => null,
+      readUsage: async () => null,
+      activities: () => [
+        { sessionId: 'run-a', phase: 'running' } as never,
+        { sessionId: 'run-b', phase: 'running' } as never,
+      ],
+      sessionRow: async (sessionId) => ({
+        title: sessionId,
+        model: sessionId === 'run-a' ? 'gemini-4-neon' : 'claude-sonnet-5-5',
+        agentKind: 'acp',
+        providerId: agy.providerId,
+      }),
+      selfDeviceName: 'Mac',
+    });
+    expect(twoAccountCollected.sources.map((s) => [s.id, s.kind === 'subscription' ? Boolean(s.consuming) : false])).toEqual([
+      [`${agy.providerId}:account:alpha:pool:gemini`, true],
+      [`${agy.providerId}:account:alpha:pool:claude-gpt`, false],
+      [`${agy.providerId}:account:bravo:pool:gemini`, false],
+      [`${agy.providerId}:account:bravo:pool:claude-gpt`, true],
+    ]);
+
+    // P2 regression: transient usage read failure for a non-pooled remote multi-pool plugin
+    // retains both split pool tubes via `poolBaseId` instead of dropping them.
+    const remoteDevice = {
+      deviceId: 'desk-9', name: 'Studio Mac', platform: 'darwin', isSelf: false,
+      online: true, remoteControlEnabled: true, controlEnabled: true, appVersion: '9.0.0',
+    };
+    const remoteAgy = { ...agy, remoteUse: { supported: true, enabled: true } };
+    const remoteOk = await readRemoteSubscriptions({
+      nowMs: NOW,
+      listDevices: async () => ({ devices: [remoteDevice as never] }),
+      invoke: async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') return { ok: true, result: { providers: [] } };
+        if (channel === 'maker:list-plugin-engines') return { ok: true, result: [remoteAgy] };
+        return { ok: true, result: agyUsage };
+      },
+    } as RemoteSubscriptionDeps);
+    expect(remoteOk.sources.map((s) => s.id)).toEqual([
+      `remote:desk-9:${agy.providerId}:pool:gemini`,
+      `remote:desk-9:${agy.providerId}:pool:claude-gpt`,
+    ]);
+    const previousRemoteSeen = new Map(remoteOk.sources.map((source) => [source.id, { source, seenAtMs: NOW }]));
+    const remoteTimeout = await readRemoteSubscriptions({
+      nowMs: NOW + 60_000,
+      listDevices: async () => ({ devices: [remoteDevice as never] }),
+      invoke: async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') return { ok: true, result: { providers: [] } };
+        if (channel === 'maker:list-plugin-engines') return { ok: true, result: [remoteAgy] };
+        return { ok: false, error: { code: 'TIMEOUT', message: 'usage timed out' } };
+      },
+    } as RemoteSubscriptionDeps);
+    const retainedRemote = retainRemoteSubscriptions(previousRemoteSeen, remoteTimeout, NOW + 60_000);
+    expect(retainedRemote.sources.map((s) => [s.id, s.lastSeenAtMs])).toEqual([
+      [`remote:desk-9:${agy.providerId}:pool:gemini`, NOW],
+      [`remote:desk-9:${agy.providerId}:pool:claude-gpt`, NOW],
+    ]);
   });
 });

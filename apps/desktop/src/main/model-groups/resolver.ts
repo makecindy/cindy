@@ -9,6 +9,8 @@ import { isByokProviderId, type AgentKind, type CatalogModel, type ProviderView 
 
 import {
   effectivePluginWindowMinutes,
+  parsePluginQuotaWindowLabel,
+  pickPluginEngineQuotaPools,
   selectPluginWindowsForModel,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
@@ -333,20 +335,55 @@ function selectAcpQuotaWindows(
       ...(window.pluginModels ? { models: window.pluginModels } : {}),
     };
   });
-  const selected = selectPluginWindowsForModel(
-    pluginWindows,
-    { id: modelId, displayName: modelName },
-    now,
-    { strictModelMatch: true, includeExpired: false },
-  );
-  return selected.windows.map((row) => {
+  const toTraceQuota = (row: PluginQuotaWindow): ModelGroupTraceQuota => {
     const minutes = effectivePluginWindowMinutes(row);
     return {
       usedPercent: Math.max(0, Math.min(100, 100 - row.remainingPercent)),
       resetAtMs: typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) ? row.resetsAt : null,
       windowMs: minutes && minutes > 0 ? minutes * 60_000 : 0,
     };
-  });
+  };
+
+  const trimmedModelId = modelId.trim();
+  if (!trimmedModelId || trimmedModelId === PLUGIN_ENGINE_DEFAULT_MODEL) {
+    // For the engine's `default` model, shared account-wide windows always apply; when every
+    // independent pool is exhausted, preserve the exhausted state (using the soonest-recovering
+    // pool's windows) instead of collapsing to unknown quota (`null`).
+    const live = pluginWindows.filter(
+      (row) => row.resetsAt === undefined || !Number.isFinite(row.resetsAt) || row.resetsAt > now,
+    );
+    const shared = live.filter(
+      (row) => !Array.isArray(row.models) && parsePluginQuotaWindowLabel(row.label).groupName === null,
+    );
+    const sharedExhausted = shared.filter((row) => row.remainingPercent <= 0);
+    if (sharedExhausted.length > 0) return sharedExhausted.map(toTraceQuota);
+
+    const pools = pickPluginEngineQuotaPools({ updatedAt: now, windows: pluginWindows }, now);
+    if (pools && pools.length > 1) {
+      if (pools.every((pool) => pool.overview.limited)) {
+        const soonest = pools.reduce((best, pool) => {
+          const bestReset = best.overview.recoveryResetsAt ?? Number.POSITIVE_INFINITY;
+          const poolReset = pool.overview.recoveryResetsAt ?? Number.POSITIVE_INFINITY;
+          return poolReset < bestReset ? pool : best;
+        });
+        return soonest.overview.liveWindows.map(toTraceQuota);
+      }
+      return shared.length > 0 ? shared.map(toTraceQuota) : undefined;
+    }
+    const fallback = selectPluginWindowsForModel(pluginWindows, null, now, {
+      strictModelMatch: false,
+      includeExpired: false,
+    });
+    return fallback.windows.map(toTraceQuota);
+  }
+
+  const selected = selectPluginWindowsForModel(
+    pluginWindows,
+    { id: modelId, displayName: modelName },
+    now,
+    { strictModelMatch: true, includeExpired: false },
+  );
+  return selected.windows.map(toTraceQuota);
 }
 
 /** 「按权重」计数对应的那份权重：来源或权重变了，旧计数按新比例算不对，从头开始。 */
