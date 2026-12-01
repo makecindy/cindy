@@ -123,6 +123,8 @@ describe('capabilities data source', () => {
     // jump 撞忙已改为入队,旧的「本工具不排队」说法会误导 skill 自己 retry/backoff。
     expect(entry!.detail).not.toContain('本工具不排队');
     expect(entry!.detail).toContain('wake_kind=queued');
+    expect(entry!.detail).toContain('[任务标题](sessionUrl)');
+    expect(findCapability('self-management')!.detail).toContain('send_to_session');
   });
 
   it('collab-mode 明确 Pi 可作本地 Lead 和 Worker，且不扩大到 SSH 远程 Pi', () => {

@@ -204,7 +204,7 @@ import { getKnownControllerIds } from './subscriptions';
 import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest } from './sharedTaskRuntime.js';
 import { startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
-import { providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
+import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
 export { broadcast };
@@ -255,6 +255,7 @@ import { invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import {
   createResponsivenessTracker,
   isDeviceResponsivenessProbeEligible,
+  isProviderShareHostProbeEligible,
   OPEN_LINK_OBSERVATION_CHANNEL,
   type DeviceResponsivenessTracker,
 } from './responsivenessTracker';
@@ -565,6 +566,13 @@ onProviderMetadataDenied(target => {
     payload: { providerContinuity: { stale: true, remainingMs: 0 } } });
   if (!parseModelCatalogKey(target)) tapRemoteModelCatalogChange(target, 'maker:provider:changed', false);
 });
+let providerShareDirectTargetActive: (peer: string) => boolean = () => false;
+
+/** Injects the remote-agent controller's live/retained direct-executor target check without creating a module cycle. */
+export function setProviderShareDirectTargetActiveCheck(check: ((peer: string) => boolean) | null): void {
+  providerShareDirectTargetActive = check ?? (() => false);
+}
+
 // Local IPC metadata, never accepted from a push payload or sent over the wire.
 const sharedHostStreams = new Map<string, { streamId: string; epoch: number }>();
 let sharedHostSourceEpoch = 0;
@@ -1101,7 +1109,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const settings = readDeviceLinkSettings();
     return {
       capabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_AVAILABILITY_CAPABILITY],
-      deviceName: deviceName(),
+      deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
       platform: process.platform,
       app: 'cindy',
       appVersion: app.getVersion(),
@@ -1350,7 +1358,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         assertRemoteControlTargetEnabled(deviceId);
       };
       await ensureInvokeLinkReady(
-        () => probeClient.needsLinkRecovery(deviceId),
+        () => probeClient.needsLinkRecovery(deviceId)
+          || (isProviderSharePeer(deviceId) && !probeClient.isLinkReady(deviceId)),
         () => openRemoteLink(deviceId, { observed: false }),
         assertCurrent,
       );
@@ -1368,16 +1377,22 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     },
     // 探测只在熔断器已经放行 half-open 单飞席位后到达这里；presence 的未知态
     // 必须允许这一个探测穿过，否则 relay 重连清空 presence 后熔断会永久自锁。
-    // 普通设备当代 presence 明确为 false 时仍阻止。分享主机没有普通设备的上线
+    // 普通设备当代 presence 明确为 false 时仍阻止。分享房主没有普通设备的上线
     // presence 边沿；若先等新握手清离线判定，又禁止负责建链的探测，就会永久自锁。
-    // 只让分享主机进入原有退避/单飞探测，不改 UI 离线状态或提前关闭熔断；
-    // relay/owner/撤权/本机禁用及真实建链/请求的分享授权检查仍然生效。
+    // 但委托执行机没有独立授权（必须先经房主 O 授租约），无活跃直连任务或恢复探测时
+    // 不得进入后台退避探测，非 active 分享同样不探测；relay/owner/撤权/本机禁用及
+    // 真实建链/请求的分享授权检查仍然生效。
     isProbeEligible: (deviceId) =>
       isDeviceResponsivenessProbeEligible({
         relayOnline: client?.connectionFor(deviceId).getStatus() === 'online' || client?.hasOfflineDirectPath(deviceId) === true,
         ownsRelay: arbiter?.isOwner() === true,
-        presenceAvailable: parseProviderSharePeer(deviceId)?.role === 'host' || client?.hasOfflineDirectPath(deviceId)
-          ? true : presenceAvailableByDevice.get(deviceId),
+        presenceAvailable: parseProviderSharePeer(deviceId)?.role === 'host'
+          ? isProviderShareHostProbeEligible(deviceId, {
+            findActiveShare: (shareId) => findReceivedShareForExecution(shareId, { existingLease: true }),
+            hasActiveDirectTarget: (target) => providerShareDirectTargetActive(target),
+          })
+          : client?.hasOfflineDirectPath(deviceId)
+            ? true : presenceAvailableByDevice.get(deviceId),
         revoked: revokedByRemote.has(deviceId),
         locallyDisabled: readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
       }),
@@ -2796,6 +2811,22 @@ export async function openRemoteLink(
   // 等待结束后复验代次,把「用户刚关闭的链路被迟到的建链重新建立」挡在发送前
   // (review P2:close-during-reconnect)。
   const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
+  const observed = opts?.observed !== false;
+  // Idle delegated executors are excluded from background probeTick so unleased
+  // peers do not loop link-open refusals. When a fresh task grant explicitly
+  // opens a circuit-open provider-share host, complete one bounded single-flight
+  // probe on demand before entering guardInvoke (respecting backoff & eligibility).
+  if (observed && responsivenessTracker?.isUnresponsive(deviceId) && parseProviderSharePeer(deviceId)?.role === 'host') {
+    await responsivenessTracker.probeDevice(deviceId);
+    assertNotStandby();
+    assertRemoteControlTargetEnabled(deviceId);
+    if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
+    }
+    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    const existingAfterProbe = openLinkInFlight.get(deviceId);
+    if (existingAfterProbe) return existingAfterProbe;
+  }
   const doOpen = async (): Promise<LinkAcceptPayload> => {
     await ensureOnlineForRequest(deviceId);
     // fail-closed 边界不得跨 await 失效:1.5s 等待期间用户可能已在设置里关闭
@@ -2821,7 +2852,6 @@ export async function openRemoteLink(
   // 结算所有权由 tracker.guardInvoke 统一声明(第一个 settle 的 guard 打标,
   // 后续 guard 见标不定论):observed 发起、unobserved 发起被多个业务加入者
   // 复用等全部形态都收敛到同一判据,这里不再自行打标。
-  const observed = opts?.observed !== false;
   const request =
     observed && responsivenessTracker
       ? responsivenessTracker.guardInvoke(deviceId, OPEN_LINK_OBSERVATION_CHANNEL, doOpen)

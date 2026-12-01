@@ -1,7 +1,8 @@
 /**
  * 设置页「群聊」总表：列出个人 IM 机器人所在的群并保存按群设置（飞书、Telegram、Discord、钉钉、企业微信）。
  *
- * 名单 = 平台接口返回的机器人所在群（飞书 / Discord；读不到时退回本机）+ 本机群消息窗口记得的群
+ * 名单第一行固定是机器人的私聊（所有私聊共用一条设置，`IM_CHAT_DM_KEY`），其后是群：
+ * 平台接口返回的机器人所在群（飞书 / Discord；读不到时退回本机）+ 本机群消息窗口记得的群
  * （Telegram / 钉钉 / 企业微信）+ 本机任务记录里机器人用过的群 + 已保存设置的群。`summary` 只给收起
  * 时的群数与头像用：不解析项目模型（那一步要列供应商、可能问另一台电脑）。
  *
@@ -10,6 +11,7 @@
  */
 
 import {
+  IM_CHAT_DM_KEY,
   type ImChatListSource,
   type ImChatSettingsChannel,
   type ImChatSettingsList,
@@ -114,11 +116,12 @@ function viewOf(
           config: null,
         };
   }
-  const members = imChatSource(channel)?.members?.get(chat.chatId) ?? imChatMembersAllowed(channel, botId, chat.chatId);
+  const dm = chat.chatId === IM_CHAT_DM_KEY;
+  const members = !dm && (imChatSource(channel)?.members?.get(chat.chatId) ?? imChatMembersAllowed(channel, botId, chat.chatId));
   return {
     chatId: chat.chatId,
-    kind: chat.kind,
-    name: chat.name ?? stored?.name ?? null,
+    kind: dm ? 'dm' : chat.kind,
+    name: dm ? null : chat.name ?? stored?.name ?? null,
     avatarUrl: chat.avatarUrl,
     project,
     route: stored?.route ?? null,
@@ -190,8 +193,12 @@ export async function listImChatSettingsForUi(
     ...(channelDir ? [channelDir] : []),
   ]);
   const configs = options.summary ? new Map<string, ProjectConfig>() : await projectConfigs(projects, boundDirs);
-  const chats: ImChatSettingsView[] = [];
-  const seen = new Map<string, number>();
+  // 私聊总在第一行: 没单独设置时就是一行「跟随」。
+  const chats: ImChatSettingsView[] = [
+    viewOf(channel, botId, { chatId: IM_CHAT_DM_KEY, name: null, avatarUrl: null, kind: 'group' },
+      stored.get(IM_CHAT_DM_KEY) ?? null, projects, configs),
+  ];
+  const seen = new Map<string, number>([[IM_CHAT_DM_KEY, 0]]);
   const defaultKind = channel === 'discord' ? 'channel' as const : 'group' as const;
   for (const chat of listed) {
     const index = seen.get(chat.chatId);
@@ -243,6 +250,8 @@ export async function saveImChatSettings(
   }
   if (patch.route !== undefined) update.route = patch.route;
   if (patch.permissionMode !== undefined) update.permissionMode = patch.permissionMode;
+  // 私聊没有「群成员也能提问」。
+  if (chatId === IM_CHAT_DM_KEY && patch.members !== undefined) throw new Error('IM_CHAT_SETTINGS_INVALID');
   const platformMembers = patch.members !== undefined ? source?.members : undefined;
   if (patch.members !== undefined) {
     // 平台自己管准入的(Telegram)写平台那份; 设置文件里只清掉暂停。

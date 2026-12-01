@@ -1948,7 +1948,7 @@
         "write": "Cindy konnte den vertrauenswürdigen Hostschlüssel nicht speichern: {{reason}}. Verbindung abgelehnt.",
         "mismatch": "Der Hostschlüssel für {{host}} hat sich geändert ({{fingerprint}}) und stimmt nicht mehr mit dem Fingerabdruck überein, dem Cindy bisher vertraut hat. Möglicherweise wurde der Server neu installiert, oder es handelt sich um einen Man-in-the-Middle-Angriff. Verbindung abgelehnt.",
         "file": "Datei mit vertrauenswürdigen Hostschlüsseln:\n{{filePath}}",
-        "repair": "Cindy liest ~/.ssh/known_hosts nicht. Der alte Fingerabdruck ist gespeichert in:\n{{filePath}}\nDer Schlüssel des Eintrags lautet \"{{host}}\".\nWenn du geprüft hast, dass diese Änderung vertrauenswürdig ist, beende Cindy, entferne nur diesen Eintrag, behalte die Datei und alle anderen Hosts und verbinde dich dann erneut. Der neue Fingerabdruck wird bei der ersten Verbindung gespeichert. Lösche nicht die gesamte Datei.",
+        "repair": "Cindy liest ~/.ssh/known_hosts nicht. Der alte Fingerabdruck ist gespeichert in:\n{{filePath}}\nDer Schlüssel des Eintrags lautet „{{host}}“.\nWenn du geprüft hast, dass diese Änderung vertrauenswürdig ist, beende Cindy, entferne nur diesen Eintrag, behalte die Datei und alle anderen Hosts und verbinde dich dann erneut. Der neue Fingerabdruck wird bei der ersten Verbindung gespeichert. Lösche nicht die gesamte Datei.",
         "verifyChange": "Prüfe die Änderung mit dem Serveradministrator, bevor du die vertrauenswürdigen Hostschlüssel aktualisierst."
       },
       "footnote": "Phase A: nur SSH-Verbindungsverwaltung. Das Ausführen von Agents auf dem Remote-Rechner folgt in einem späteren Update.",
@@ -2522,7 +2522,7 @@
       "macRestartNote": "Starte unter macOS die App neu, damit die Änderungen wirksam werden.",
       "awayGuard": {
         "label": "Sichtschutz statt Sperren verwenden",
-        "hint": "Wenn die KI den Bildschirm braucht, schaltet dieser Computer den Bildschirm nicht aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn, und die KI arbeitet dahinter weiter. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Touch ID oder deinem Passwort. Ohne laufende Aufgaben geht der Bildschirm wie gewohnt aus und sperrt sich. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hint": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Touch ID oder deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
         "permission": "Erlaube Cindy unter Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen, damit der Bildschirm sofort gesperrt wird, wenn jemand diesen Mac berührt. Bis dahin geht der Bildschirm wie gewohnt in den Ruhezustand und wird gesperrt.",
         "preview": "Jetzt ausprobieren",
         "previewStarting": "Der Sichtschutz wird vorbereitet. Lass Maus und Tastatur los. Sobald der Bildschirm verdeckt ist, drücke zum Testen der Sperre eine Taste.",
@@ -2533,11 +2533,11 @@
           "120": "2 Min.",
           "300": "5 Min.",
           "label": "Sichtschutz anzeigen nach",
-          "hint": "So lange darf niemand Tastatur oder Maus berühren, während die KI arbeitet. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
+          "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
           "system": "System"
         },
-        "hintWindows": "Wenn die KI den Bildschirm braucht, schaltet dieser Computer den Bildschirm nicht aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn, und die KI arbeitet dahinter weiter. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Windows Hello oder deinem Passwort. Ohne laufende Aufgaben geht der Bildschirm wie gewohnt aus und sperrt sich. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
-        "hintLinux": "Wenn die KI den Bildschirm braucht, schaltet dieser Computer den Bildschirm nicht aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn, und die KI arbeitet dahinter weiter. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit deinem Passwort. Ohne laufende Aufgaben geht der Bildschirm wie gewohnt aus und sperrt sich. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hintWindows": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Windows Hello oder deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hintLinux": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",
         "checkFailed": "Cindy konnte die Berechtigung für den Sichtschutz auf diesem Computer nicht prüfen.",
         "saveFailed": "Die Einstellung für den Sichtschutz konnte nicht gespeichert werden."
@@ -3821,8 +3821,8 @@
         "formatStructure": "Die Datei enthält ein JSON-Objekt ohne Base64, einen Importlink oder einen zusätzlichen Wrapper. Die folgenden Felder beschreiben einen benutzerdefinierten API-Schlüsselanbieter. Bei Feldnamen muss die Groß-/Kleinschreibung beachtet werden. JSON erlaubt keine Kommentare.",
         "formatIdentity": "Erforderlich. Setze kind auf \"custom\" und name auf den gewünschten Anzeigenamen des Anbieters.",
         "formatAuth": "Erforderlich. Setze in diesem Beispiel method auf \"apiKey\" und ersetze apiKey durch den Schlüssel deines Anbieters.",
-        "formatEndpoint": "Für jeden Endpunkt erforderlich. protocol akzeptiert \"openai-chat\", \"openai-responses\", \"anthropic-messages\" und \"google-generative-ai\". Setze baseUrl auf die vollständige HTTP(S)-Endpunkt-URL; HTTPS wird empfohlen.",
-        "formatTargets": "Optionales engine-Array: \"claude-code\", \"codex\" oder \"pi\". Lass es weg, um Engines anhand des Protokolls zuzuordnen, oder gib Engines explizit an. Claude Code unterstützt auch OpenAI- und Google-Protokolle. Das Beispiel aktiviert nur Pi.",
+        "formatEndpoint": "Für jeden Endpunkt erforderlich. protocol akzeptiert „openai-chat“, „openai-responses“, „anthropic-messages“ und „google-generative-ai“. Setze baseUrl auf die vollständige HTTP(S)-Endpunkt-URL; HTTPS wird empfohlen.",
+        "formatTargets": "Optionales engine-Array: „claude-code“, \"codex\" oder \"pi\". Lass es weg, um Engines anhand des Protokolls zuzuordnen, oder gib Engines explizit an. Claude Code unterstützt auch OpenAI- und Google-Protokolle. Das Beispiel aktiviert nur Pi.",
         "formatModels": "Optional. Verwende Modell-ID-Strings oder Objekte mit id (name ist optional). Lass die Liste weg oder leer, um Modelle nach der Bestätigung abzurufen. Eine nicht leere Liste überspringt den automatischen Abruf.",
         "formatMetadata": "Optionale Modellfelder: group ist die Modellgruppe, contextWindow die Kontextlänge und maxOutputTokens das Ausgabelimit (beide in Tokens). Die Beispielzahlen dienen der Veranschaulichung; verwende die tatsächlichen Fähigkeiten des Modells.",
         "formatEffort": "Optionale Modellfelder: efforts listet unterstützte Stufen der Denkintensität auf; defaultEffort legt eine davon als Standard fest. Entferne beide Felder, wenn du unsicher bist.",
@@ -7694,9 +7694,6 @@
         "agentUnsupportedOnChannelModeHint": "Sende nach dem Wechsel des Agent /new. Falls Berechtigungsprobleme bestehen bleiben, sende /permission.",
         "permissionModeUnsupportedOnChannelHint": "Der aktuelle Agent kann auf diesem Kanal nicht in diesem Berechtigungsmodus ausgeführt werden. Nachrichten können daher nicht verarbeitet werden. Sende /permission, um einen unterstützten Modus auszuwählen.",
         "modelLabel": "Modellkonfiguration",
-        "automatic": "Automatisch · Verwendet ein verfügbares empfohlenes Modell",
-        "fixed": "Modell festgelegt",
-        "useAutomatic": "Automatische Auswahl verwenden",
         "automaticUnavailable": "Kein Modell verfügbar. Verbinde oder aktiviere ein Modell in den Modelleinstellungen.",
         "loading": "Konfiguration für neue Unterhaltungen wird geladen…",
         "loadFailed": "Konfiguration für neue Unterhaltungen konnte nicht geladen werden",
@@ -7752,7 +7749,8 @@
           "wechat": "Persönliches WeChat per QR-Code verbinden",
           "personal": "Mit einem eigenen Bot"
         },
-        "companionDedicated": "Buddy-eigen: {{names}}"
+        "companionDedicated": "Buddy-eigen: {{names}}",
+        "companionBot": "Bot eines Freundes"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7773,9 +7771,14 @@
         "personalSetupHint": {
           "telegram": "Erstelle einen Bot mit BotFather und gib dann das Token und deine Nutzer-ID ein.",
           "discord": "Erstelle einen Bot im Discord Developer Portal und gib dann das Token ein.",
-          "feishu": "Erstelle eine App auf der Feishu- oder Lark-Plattform und gib dann App ID und App Secret ein."
+          "feishu": "Erstelle eine App auf der Feishu- oder Lark-Plattform und gib dann App ID und App Secret ein.",
+          "wechat": "Scanne einen QR-Code, um dein persönliches WeChat zu verbinden.",
+          "wecom": "Erstelle in der WeCom-Verwaltung einen Smart-Bot und gib Bot-ID und Secret ein.",
+          "dingtalk": "Erstelle auf der DingTalk Open Platform eine Bot-App und gib Client-ID und Client-Secret ein."
         },
-        "officialHint": "Keine eigene App nötig — verbindet sich direkt mit deinem Cindy-Konto."
+        "officialHint": "Keine eigene App nötig — verbindet sich direkt mit deinem Cindy-Konto.",
+        "added": "Hinzugefügt",
+        "personalOnlyOne": "Vorerst kannst du pro App nur einen eigenen Bot verbinden. Weitere fügst du einem Freund unter Messaging-Plattformen hinzu."
       },
       "rows": {
         "model": "Modell",
@@ -7808,7 +7811,14 @@
         "projectModel": "Modell und Berechtigungen",
         "projectModelHint": "Verwaltet unter Projekte und Modelle",
         "projectModelFollow": "Folgt „{{name}}“",
-        "groupReplyHint": "Festlegen, ob der Bot in Gruppen nur bei Erwähnung oder auf alle Nachrichten antwortet"
+        "groupReplyHint": "Festlegen, ob der Bot in Gruppen nur bei Erwähnung oder auf alle Nachrichten antwortet",
+        "permission": "Berechtigungen",
+        "projectDefaultModel": "Projektstandard",
+        "followProjectField": "{{field}} · Wie im Projekt",
+        "defaultsProjectHint": "Neue Aufgaben landen in „{{name}}“ und nutzen Modell und Berechtigungen aus „Projekte und Modelle“. Für einzelne Gruppen oder DMs kannst du das unten ändern.",
+        "defaultsDialogueHint": "Neue Aufgaben landen im eigenen Gesprächsordner des Bots und nutzen Modell und Berechtigungen von hier. Für einzelne Gruppen oder DMs kannst du das unten ändern.",
+        "groupPermission": "Berechtigungen für Gruppenaufgaben",
+        "groupPermissionHint": "Gilt, wenn jemand den Bot in einer Gruppe erwähnt oder /new sendet"
       },
       "chats": {
         "title": "Gruppenchats",
@@ -7852,7 +7862,8 @@
           "hintFollowProject": "Folgt dem Projekt „{{project}}“ unter Projekte und Modelle. Wenn du hier Modell oder Denkintensität änderst, gilt das nur für diese Gruppe.",
           "hintProjectUnavailable": "Das Modell, das für „{{project}}“ unter Projekte und Modelle eingestellt ist, ist gerade nicht verfügbar. Wähle dort ein anderes oder hier eines für diese Gruppe.",
           "hintFixed": "Diese Gruppe hat ein eigenes Modell. Aufgaben in dieser Gruppe, deren Modell nicht geändert wurde, wechseln bei der nächsten Nachricht; neue Aufgaben nutzen dieses Modell.",
-          "reset": "Wieder dem Standardmodell folgen"
+          "followDefault": "Einstellungen für neue Unterhaltungen folgen",
+          "followProject": "Projekt „{{project}}“ folgen"
         },
         "permission": {
           "label": "Berechtigungen",
@@ -7897,12 +7908,33 @@
         },
         "statusCustom": "Eigene Einstellungen",
         "shownHint": "{{shown}} von {{total}} angezeigt. Gib einen Namen ein, um zu filtern.",
-        "fieldsNote": "Änderungen an Projekt, Modell und Berechtigungen gelten ab der nächsten neuen Aufgabe in dieser Gruppe; laufende Aufgaben werden nicht verschoben."
+        "fieldsNote": "Änderungen an Projekt, Modell und Berechtigungen gelten ab der nächsten neuen Aufgabe in dieser Gruppe; laufende Aufgaben werden nicht verschoben.",
+        "dm": {
+          "name": "Direktnachrichten",
+          "kind": "Alle DMs"
+        }
       },
       "companionBots": {
         "title": "Buddy-spezifische Bots",
         "description": "Einzeln in den Buddy-Einstellungen eingerichtet. Bestehende Bots laufen nach Upgrades weiter.",
         "manage": "Verwalten"
+      },
+      "sections": {
+        "defaults": "Standards für neue Aufgaben",
+        "defaultsHint": "Gilt, wenn eine Nachricht eine neue Aufgabe startet.",
+        "chats": "Gruppen und DMs",
+        "chatsHint": "Öffne eine Zeile, um Projekt, Modell und Berechtigungen eigens festzulegen. Alles andere folgt den Standards oben.",
+        "more": "Weitere Einstellungen",
+        "connection": "Verbindung"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Öffne einen Bot, um festzulegen, was bei einer neuen Nachricht passiert.",
+        "add": "Bot hinzufügen",
+        "emptyTitle": "Noch keine Bots",
+        "emptyDescription": "Verbinde jetzt einen. Weitere kannst du später hinzufügen.",
+        "addTitle": "Bot hinzufügen",
+        "officialBadge": "Offiziell"
       }
     },
     "shortcuts": {
@@ -9451,8 +9483,7 @@
           "workdirClear": "Auf Standardordner zurücksetzen",
           "followAuxiliary": "Systemweites Hilfsmodell verwenden · {{model}}",
           "followAuxiliaryUnset": "Systemweites Hilfsmodell verwenden",
-          "remoteQuickAnswerHint": "Dieses Modell läuft nicht auf diesem Computer. Schnellantworten werden von diesem Computer gesendet und verwenden daher das systemweite Hilfsmodell.",
-          "restoreModel": "Modell zurücksetzen"
+          "remoteQuickAnswerHint": "Dieses Modell läuft nicht auf diesem Computer. Schnellantworten werden von diesem Computer gesendet und verwenden daher das systemweite Hilfsmodell."
         },
         "toolsTitle": "Tools",
         "toolCount_one": "{{count}} Tool",
@@ -12487,7 +12518,6 @@
       "unavailableTitle": "Dieser Gruppenchat ist nicht mehr verfügbar",
       "unavailableDescription": "Er wurde möglicherweise gelöscht. Geh zurück zu den Freunden, um einen anderen Gruppenchat oder einen Freund zu öffnen.",
       "sidebar": {
-        "threadReply": "Antwort im Thread",
         "title": "Gruppenchats",
         "empty": "Noch keine Nachrichten",
         "preview": "{{name}}: {{text}}",
@@ -15414,6 +15444,13 @@
         "preparing": "Wird vorbereitet…",
         "failed": "Wechsel fehlgeschlagen",
         "usingPrevious": "Diese Nachricht verwendet {{actual}}; {{target}} ist noch nicht bereit."
+      },
+      "follow": {
+        "current": "Aktuell {{model}}",
+        "automatic": "Automatisch",
+        "badgeDefault": "Standard",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Folgt"
       }
     },
     "permissionSelector": {
@@ -17638,6 +17675,21 @@
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
+    },
+    "forkRecovery": {
+      "choose": "Mit anderem Anbieter fortfahren",
+      "continue": "Aufgabe aus Chatverlauf starten",
+      "handoffDescription": "Die neue Aufgabe nutzt den Chatverlauf bis zu dieser Stelle und den gewählten Anbieter. Aufgabe und Dateien bleiben auf dem Aufgabencomputer. Die Übergabe ist begrenzt und kann ältere Inhalte auslassen; native Denk- und Werkzeugzustände bleiben nicht erhalten.",
+      "selectModel": "Modell und Anbieter auswählen",
+      "pendingTitle": "Neue Aufgabe wird geprüft",
+      "pendingDescription": "Das Ergebnis ist noch unbestätigt. Prüfe dieselbe Anfrage, um die Aufgabe ohne Duplikat zu finden. Bei einem anderen Anbieter kann die ursprüngliche Anfrage dennoch fertig werden.",
+      "check": "Ergebnis prüfen",
+      "retry": "Verzweigung wiederholen",
+      "update": "Cindy auf dem Aufgabencomputer aktualisieren",
+      "unavailableTitle": "Dieser Verlauf ist nicht verfügbar",
+      "unavailableDescription": "Der Computer mit diesem nativen Verlauf ist nicht verfügbar oder kann ihn nicht verzweigen. Der Chatverlauf bleibt auf dem Aufgabencomputer. Versuche es erneut oder wähle einen anderen Anbieter.",
+      "nativeSuccess": "Neue Aufgabe aus nativem Verlauf erstellt",
+      "handoffSuccess": "Neue Aufgabe mit Chatverlauf-Übergabe erstellt"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -20199,7 +20251,7 @@
       "marked": "Als Duplikat markiert",
       "bannerPrefix": "Dieses Issue ist ein Duplikat von",
       "bannerSuffix": "",
-      "bannerTitleWrap": "\"{{title}}\"",
+      "bannerTitleWrap": "„{{title}}“",
       "checkPanel": {
         "ariaLabel": "Ähnliche Issues gefunden",
         "close": "Schließen",
@@ -21256,8 +21308,8 @@
       "piStartupCloudFile": "Eine nur in der Cloud verfügbare Anweisungsdatei verzögert möglicherweise den Start von Pi: {{path}}. Lade diese Datei im Finder herunter, warte, bis sie lokal verfügbar ist, und versuche es erneut. Die Zeitüberschreitung kann eine andere Ursache haben.",
       "remoteEngineMissing": "Auf dem entfernten Computer ist keine Engine verfügbar. Installiere dort eine Engine, starte Cindy neu und versuche es erneut.",
       "remoteEngineMissingOnDevice": "Auf {{deviceName}} ist keine Engine verfügbar. Installiere dort eine Engine, starte {{appName}} neu und versuche es erneut.",
-      "remotePiSelectionInvalid": "Die ausgewählte Pi-Version ist auf dem entfernten Computer nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut.",
-      "remotePiSelectionInvalidOnDevice": "Die ausgewählte Pi-Version ist auf {{deviceName}} nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut.",
+      "remotePiSelectionInvalid": "Die ausgewählte Pi-Version ist auf dem entfernten Computer nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut. Öffnen Sie bei einem Cloud-Computer dessen Karte zur Pi-Versionsverwaltung.",
+      "remotePiSelectionInvalidOnDevice": "Die ausgewählte Pi-Version ist auf {{deviceName}} nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut. Öffnen Sie bei einem Cloud-Computer dessen Karte zur Pi-Versionsverwaltung.",
       "remoteCapabilityUnavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
       "scheduleRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
       "scheduleDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen",
@@ -24326,6 +24378,8 @@
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
+      "mergedUnavailable": "Zusammengefasster Anbieter nicht verfügbar",
+      "coveredByMerged": "Bereits Teil des zusammengefassten {{name}}; zählt nur einmal",
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
@@ -24398,8 +24452,7 @@
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
       "keptOriginal": "Darin war kein Modell verfügbar, daher blieb die Aufgabe beim Modell, das du gewählt hattest.",
-      "keptOriginalShort": "Dein Modell wurde beibehalten",
-      "latest": "Der Weg der letzten Aufgabe"
+      "keptOriginalShort": "Dein Modell wurde beibehalten"
     },
     "switchOffer": {
       "action": "Mit {{model}} fortfahren",

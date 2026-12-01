@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
@@ -21,12 +22,15 @@ import type { GhostCardModelSelection } from '../../../shared/ghost';
 export function GhostCardModelSelect({
   rect,
   initial,
+  clearOption,
   onSelect,
   onClose,
 }: {
   /** 被点按钮在卡片锚容器内的位置。 */
   rect: { top: number; left: number; width: number; height: number };
   initial: GhostCardModelSelection | null;
+  /** 可选顶部恢复默认项（如「跟随当前任务」），点击后直接派发插件声明的 clearAction。 */
+  clearOption?: { label: string; selected: boolean; onSelect: () => void };
   onSelect(route: GhostCardModelSelection): void;
   onClose(): void;
 }) {
@@ -122,7 +126,31 @@ export function GhostCardModelSelect({
           'border border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)]',
         )}
       >
+        {clearOption ? (
+          <div className="border-b border-[var(--border-default)] p-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (closed.current) return;
+                closed.current = true;
+                clearOption.onSelect();
+                onClose();
+              }}
+              className={cn(
+                'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-13 font-medium transition-colors',
+                'hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                clearOption.selected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]',
+              )}
+            >
+              <span className="truncate">{clearOption.label}</span>
+              {clearOption.selected ? (
+                <Check className="h-3.5 w-3.5 shrink-0 text-[var(--text-primary)]" aria-hidden="true" />
+              ) : null}
+            </button>
+          </div>
+        ) : null}
         <ModelSelectorContent
+          purpose="one-shot"
           preferenceStore={preferenceStore}
           modelId={isAcpRoute ? '' : (route?.model ?? '')}
           currentProviderId={isAcpRoute ? null : (route?.providerId ?? null)}

@@ -1475,6 +1475,14 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const handshake = new AbortController();
     const handshakeTimer = setTimeout(() => handshake.abort(), CONNECT_HANDSHAKE_TIMEOUT_MS);
     try {
+      const webhook = await api.call<{ url?: string }>('getWebhookInfo', undefined, handshake.signal);
+      if (webhook?.url) {
+        throw new TelegramApiError(
+          'getWebhookInfo',
+          409,
+          'Webhook is configured; remove it before enabling long polling',
+        );
+      }
       me = await api.call<TgUser>('getMe', undefined, handshake.signal);
     } catch (caught) {
       if (this.configVersion !== generation || this.disposing) return 'failed';
@@ -1482,11 +1490,15 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       // error_code=200 的 TelegramApiError, 不能因此被当成不可重试的接口错误。
       const err = handshake.signal.aborted ? new Error('telegram getMe timed out') : caught;
       if (handshake.signal.aborted) this.log.warn(`getMe timed out after ${CONNECT_HANDSHAKE_TIMEOUT_MS}ms`);
-      this.setStatus(handshake.signal.aborted
+      const webhookConfigured = err instanceof TelegramApiError && err.method === 'getWebhookInfo' && err.errorCode === 409;
+      this.setStatus(webhookConfigured
+        ? { kind: 'error', reason: 'webhook configured; remove it before enabling polling', code: 'provider-api' }
+        : handshake.signal.aborted
         ? { kind: 'error', reason: 'handshake timed out', code: 'network' }
         : mapConnectErrorToStatus(err));
-      const retryable = !(err instanceof TelegramApiError)
-        || err.errorCode === 429 || err.errorCode >= 500;
+      const retryable = !webhookConfigured && (
+        !(err instanceof TelegramApiError) || err.errorCode === 429 || err.errorCode >= 500
+      );
       if (autoRetry && retryable) {
         this.connectionRetry.schedule(() => {
           if (this.configVersion !== generation || this.disposing) return;

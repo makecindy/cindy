@@ -17,6 +17,7 @@ import {
   readBotGroupRuntimeFailureReason,
   isBotGroupCapabilityNoticeCode,
   parseBotGroupQuoteView,
+  parseBotGroupLiveTaskView,
   parseBotGroupTaskCardView,
   parseBotGroupProcessRef,
   type BotGroupAttachment,
@@ -268,6 +269,8 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
   const quote = parseBotGroupQuoteView(record.quote);
   // A task this teammate started from the group (bot-group-chat.md §10); older computers send none.
   const task = authorKind === 'bot' ? parseBotGroupTaskCardView(record.task) : null;
+  // The live card (revision 2): computers already send it; without it the bubble was empty.
+  const liveTask = authorKind === 'bot' && record.deleted !== true ? parseBotGroupLiveTaskView(record.liveTask) : null;
   const process = authorKind === 'bot' && record.deleted !== true ? parseBotGroupProcessRef(record.process) : null;
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
     ? readBotGroupRuntimeFailureReason(record.runtimeFailureCode, record.runtimeFailureReason) : undefined;
@@ -301,6 +304,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(record.deleted === true ? { deleted: true } : {}),
     ...(quote ? { quote } : {}),
     ...(task ? { task } : {}),
+    ...(liveTask ? { liveTask } : {}),
     ...(process ? { process } : {}),
     attachments: Array.isArray(record.attachments)
       ? record.attachments.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => {
