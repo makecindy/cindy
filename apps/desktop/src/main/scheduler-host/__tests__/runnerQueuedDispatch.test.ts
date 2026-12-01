@@ -31,6 +31,7 @@ vi.mock('original-fs', async () => {
 });
 
 import { AcceptedCallbackDispatchCancelled } from '../../maker-ipc/acceptedCallbackRunner.js';
+import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../maker-ipc/interruptedTurnAutoResume.ts';
 
 import { Session as RealSession } from '@cindy/maker-core';
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
@@ -2477,7 +2478,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   // Minimal input: one accepted Schedule turn, terminal quota error, usable group.
   it.each(['switch', 'exhausted', 'unknown-reset', 'cancelled', 'consecutive-budget', 'episode-budget'] as const)(
     'tries the selected provider group before scheduled quota waiting: %s', async outcome => {
-    const budgetLimit = outcome === 'consecutive-budget' ? 5 : outcome === 'episode-budget' ? 10 : 0;
+    const budgetLimit = outcome === 'consecutive-budget'
+      ? 5
+      : outcome === 'episode-budget'
+        ? INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
+        : 0;
     const guard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug: vi.fn(), warn: vi.fn() } });
     const pending = new Map<string, { retryClientId?: string }>();
     let releaseGroup!: () => void;
