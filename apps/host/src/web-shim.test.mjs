@@ -472,3 +472,28 @@ test('typed Host errors reach the renderer as [CODE] message; other failures as 
     await assert.rejects(b.api.localDb.sessions.list(), { code: `HTTP_${status}`, message: text });
   }
 });
+
+// 测试价值
+// - 生产入口：apps/web/shim.js（打包后的 browser shim）与 hostChannelContract 的 maker.syncModelVisibility / onProvidersChanged。
+// - 依据：网页端与桌面共用供应商目录时，模型显隐开关需同步到 Host，且 Host 广播 maker:provider:changed 必须通知网页端刷新。
+// - 现有覆盖缺口：此前 shim.js 把 syncModelVisibility 吞成 no-op，也未转发 maker:provider:changed 到 maker.onProvidersChanged。
+// - 最小失败输入：调用 syncModelVisibility 及经 SSE 推一条 maker:provider:changed。tier：unit。
+test('web shim syncs model visibility to Host and forwards provider change pushes', async () => {
+  const frames = [
+    { seq: 1, type: 'plugin_push', channel: 'maker:provider:changed', payload: { reason: 'sync' } },
+  ];
+  const b = browser(() => ({}), source, () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+  } })));
+  const received = [];
+  b.api.maker.onProvidersChanged(payload => received.push(payload));
+  await b.api.maker.syncModelVisibility('owner-1', 3, { 'pi:custom:m1': false }, { fallback: false });
+  assert.deepEqual(b.calls[0], {
+    url: '/api/model-visibility/sync',
+    body: { dataOwnerId: 'owner-1', ownerGeneration: 3, map: { 'pi:custom:m1': false }, policy: { fallback: false } },
+    credentials: 'same-origin',
+  });
+  for (let n = 0; n < 40; n++) await Promise.resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [{ reason: 'sync' }]);
+  b.close();
+});

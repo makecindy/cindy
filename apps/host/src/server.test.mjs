@@ -11,6 +11,7 @@ import { createPlatformClientBridge } from './platform/client-bridge.ts';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 
 import { createHostServer } from './server.mjs';
+import { createProviderCatalog } from './agent/providers.mjs';
 import { publishHostEndpoint, readHostProcessStatus } from './control.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -756,4 +757,26 @@ test('a refused owner request says why when the Host knows, and stays a bare err
   assert.deepEqual(await ask(() => reason), { status: 409, body: { error: 'owner_runtime_unavailable', ...reason } });
   assert.deepEqual(await ask(() => null), { status: 409, body: { error: 'owner_runtime_unavailable' } });
   assert.deepEqual(await ask(undefined), { status: 409, body: { error: 'owner_runtime_unavailable' } });
+});
+
+// 测试价值
+// - 生产入口：providers.mjs 的 createProviderCatalog（/api/providers 读取）。
+// - 依据：网页端与桌面客户端共享同一套供应商排序、停用/隐藏与模型可见性配置（providerHandlers.ts）。
+// - 现有覆盖缺口：此前只返回 catalog 默认顺序且丢失 disabledProviders / hiddenProviders / modelVisibilityOverrides。
+// - 最小失败输入：存在持久化 providerOrder、disabledProviders/hiddenProviders 和 visibility 镜像时读一次目录。tier：unit。
+test('provider catalog preserves desktop persisted provider order, disable/hide flags and visibility overrides', async () => {
+  const list = createProviderCatalog({
+    readProviders: async () => [{ id: 'xd' }, { id: 'custom_a' }, { id: 'custom_b' }],
+    fetchModels: async () => [],
+    applyModels() {},
+    readModels: () => [],
+    readProviderOrder: () => ['custom_b', 'xd'],
+    readModelDisableOverrides: () => ({ disabledProviders: { custom_a: true }, hiddenProviders: { xd: true } }),
+    readModelVisibilityOverrides: () => ({ 'pi:custom_b:m1': true }),
+  });
+  const result = await list({ gateway: null, ownerId: 'owner' });
+  assert.deepEqual(result.providerOrder, ['custom_b', 'xd', 'custom_a']);
+  assert.deepEqual(result.disabledProviders, { custom_a: true });
+  assert.deepEqual(result.hiddenProviders, { xd: true });
+  assert.deepEqual(result.modelVisibilityOverrides, { 'pi:custom_b:m1': true });
 });

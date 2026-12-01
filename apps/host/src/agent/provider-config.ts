@@ -28,7 +28,8 @@ import { readCreatedSubscriptionProvidersIfReadable } from '../../../desktop/src
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
 import { readModelCatalogOverrides } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
-import { readProviderConnectionIcons } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
+import { readModelContextLimits } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
+import { readProviderConnectionIcons, readProviderPresentation } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { hasClaudeNativeLogin } from '../../../desktop/src/main/maker-host/claude-native-auth.js';
 import { isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
@@ -201,7 +202,9 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       await list();
       const service = createProviderService({
         getCatalog: getActiveCatalog,
+        getModelContextLimits: readModelContextLimits,
         getProviderConnectionIcons: readProviderConnectionIcons,
+        getProviderPresentation: providerId => readProviderPresentation(providerId),
         getModelAccess: readModelDisableOverrides,
         connection: { xd: () => gatewayConnected, anthropic: hasClaudeNativeLogin,
           openai: async () => {

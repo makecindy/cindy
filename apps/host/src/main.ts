@@ -142,6 +142,14 @@ import { getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels
 import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDeadline } from '../../desktop/src/main/model-access/modelsSyncRefresh.js';
 import { createHostProviderConfig } from './agent/provider-config.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
+import { readProviderOrder } from '../../desktop/src/main/maker-host/provider-order-store.js';
+import { readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
+import {
+  clearModelVisibilityMirror,
+  getModelVisibilityMirrorSnapshot,
+  getModelVisibilityOverride,
+  syncModelVisibilityMirrorForOwner,
+} from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
 import { requireString } from '../../desktop/src/main/utils/ipcValidate.js';
 import { reportLoginCommandFailure, runLoginCommand } from './login-cli.mjs';
@@ -856,6 +864,9 @@ const listProviders = createProviderCatalog({
     return parsed.models;
   },
   readOwner: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),
+  readProviderOrder,
+  readModelDisableOverrides,
+  readModelVisibilityOverrides: providers => getModelVisibilityMirrorSnapshot(providers, true),
   // The desktop's applyGatewayModels replaces the XD prices from the same /models response, and its
   // model sync registers each round so billing waits briefly for it (model-access/index.ts).
   applyPricedModels: (models, ownerId) => { usagePricing.replaceGatewayModelPricing(models, ownerId); },
@@ -2051,7 +2062,7 @@ const serverDeps = {
       harness: harnessBinaries.status(),
       auth: account.authenticated && accountUser
         // realm: the web shim lets usage statistics leave only for this region (甲-1).
-        ? { user: accountUser, ownerId: runtime.owner, realm: account.realm }
+        ? { user: accountUser, ownerId: runtime.owner, ownerGeneration: getActiveAppSession().generation, realm: account.realm }
         : {},
       appearance: profile.appearance,
       layout: profile.layout,
@@ -2469,6 +2480,19 @@ const serverDeps = {
     canInitialize: false,
     profileOrigin: 'existing',
   }),
+  syncModelVisibility: (body: { dataOwnerId?: unknown; ownerGeneration?: unknown; map?: unknown; policy?: unknown }) => {
+    syncModelVisibilityMirrorForOwner(
+      body?.map,
+      { dataOwnerId: body?.dataOwnerId ?? null, ownerGeneration: body?.ownerGeneration },
+      getActiveDataOwnerPushStamp(),
+      isAppSessionBoundaryPending(),
+      () => {
+        eventHub.publish({ type: 'plugin_push', channel: 'maker:provider:changed', payload: {} });
+      },
+      body?.policy,
+    );
+    return null;
+  },
   modelAccess: () => modelAccess?.sync.getStatus() ?? { state: 'idle', source: null, endpoint: null, accountTier: null },
   retryModelAccess: () => {
     if (!modelAccess) throw new Error('Model access is not initialized');
@@ -2732,6 +2756,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     currentDeviceId = null;
     claudeState = null;
     hostModelGroups.resetForOwner();
+    clearModelVisibilityMirror();
     account = { authenticated: false, realm: account.realm };
     await attempt(() => runtimeLease?.release());
     runtimeLease = null;
@@ -3029,7 +3054,13 @@ function startDeviceLink(): void {
     legacyUserDataDir: () => profileDir,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
-    modelVisibilityOverride: () => undefined, log: hostLog,
+    modelVisibilityOverride: (agent, providerId, modelId) => {
+      try {
+        return getModelVisibilityOverride(agent, providerId, modelId);
+      } catch {
+        return undefined;
+      }
+    }, log: hostLog,
   });
   const onProjectAliasesChanged = () => eventHub.publish({ type: 'project_aliases_changed' });
   companionAssembly = createHostCompanionAssembly({

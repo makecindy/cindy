@@ -236,6 +236,12 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
   {
+    desktopChannel: 'maker:model-visibility:sync',
+    webPath: 'maker.syncModelVisibility',
+    hostPath: '/api/model-visibility/sync',
+    body: ([dataOwnerId, ownerGeneration, map, policy]) => ({ dataOwnerId, ownerGeneration, map, policy }),
+  },
+  {
     desktopChannel: 'maker:auth:get-state',
     webPath: 'maker.auth.getState',
     hostPath: '/api/agents/auth-state',

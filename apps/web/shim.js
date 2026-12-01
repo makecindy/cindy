@@ -100,8 +100,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     voiceInput: boot.voiceInput ?? { settings: {}, history: [] },
   };
   const ownerStamp = () => ({
-    dataOwnerId: boot.auth?.ownerId ?? null,
-    ownerGeneration: 1,
+    dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
+    ownerGeneration: window.__cindyBoot?.auth?.ownerGeneration ?? 1,
   });
   const pinnedOrder = () => Array.from(settingsMirror.sidebar.pinnedOrder ?? []);
   function saveSidebar(next) {
@@ -438,14 +438,13 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'maker.listDesktopCommands': () => ({ success: true, commands: STATIC.emptyList }),
     'maker.claimLegacyModelVisibilityOwner': () => ({
       dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
-      ownerGeneration: 1,
+      ownerGeneration: window.__cindyBoot?.auth?.ownerGeneration ?? 1,
       canWriteOwnerScoped: Boolean(window.__cindyBoot?.auth?.ownerId),
-      claimed: false,
+      claimed: Boolean(window.__cindyBoot?.auth?.ownerId),
       claimedByOtherOwner: false,
       canInitialize: false,
       profileOrigin: 'existing',
     }),
-    'maker.syncModelVisibility': () => undefined,
     'ghosts.listPickerModels': () => STATIC.emptyList,
     'maker.memoryGetSettings': () => STATIC.memorySettings,
     'maker.memoryGetSettingsState': () => ({ ...STATIC.memorySettings, isCustomized: false, customizedKeys: [], defaults: STATIC.memorySettings }),
@@ -1020,7 +1019,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       beforeEvents: async (signal) => {
         const auth = await requestHost('/api/auth/state', null, 'POST', signal);
         if (signal.aborted) return;
-        (window.__cindyBoot ??= {}).auth = { user: auth.user, ownerId: auth.dataOwnerId, realm: signedInRealm(auth) };
+        (window.__cindyBoot ??= {}).auth = { user: auth.user, ownerId: auth.dataOwnerId, ownerGeneration: auth.ownerGeneration ?? 1, realm: signedInRealm(auth) };
         emit('onAuthStateChange', auth);
       },
       onState: (state) => {
@@ -1033,7 +1032,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         // Interaction traffic has its own preload channels; everything
         // else stays on the shared event stream.
         if (parsed.type === 'auth_changed') {
-          (window.__cindyBoot ??= {}).auth = { user: parsed.user, ownerId: parsed.dataOwnerId, realm: signedInRealm(parsed) };
+          (window.__cindyBoot ??= {}).auth = { user: parsed.user, ownerId: parsed.dataOwnerId, ownerGeneration: parsed.ownerGeneration ?? 1, realm: signedInRealm(parsed) };
           emit('onAuthStateChange', parsed);
         } else if (parsed.type === 'interaction_request') {
           emit('maker.onInteractionRequest', { sessionId: parsed.sessionId, request: parsed.request });
@@ -1058,6 +1057,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             'ghosts:install-consent:dismissed': 'ghosts.onInstallConsentDismissed',
             'maker:auth:state-changed': 'maker.auth.onStateChanged',
             'maker:auth:login-progress': 'maker.auth.onLoginProgress',
+            'maker:provider:changed': 'maker.onProvidersChanged',
             'model-access:status-change': 'modelAccess.onStatusChange',
             'maker:codex-runtime-route-changed': 'maker.onCodexRuntimeRouteChanged',
             'maker:session-credential-switch-applied': 'maker.onSessionCredentialSwitchApplied',

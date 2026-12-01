@@ -14,7 +14,7 @@ const HELD_MODELS = Object.freeze({
 });
 
 /** Refresh account facts only. The shared catalog owns provider projection.
- * @param {{ readProviders: (connected: boolean) => Promise<import('@cindy/model-providers').ProviderView[]>, fetchModels: (gateway: {endpoint: string, credential: string}) => Promise<any[]>, applyModels: (models: any[], options: {authoritative: boolean, preservePaymentRequiredRoutes?: boolean, suppressEmbeddingFallback?: boolean}) => void, readModels: () => readonly any[], markModelsUnknown?: () => void, readOwner?: () => { dataOwnerId: string | null, generation: number, pending: boolean }, applyPricedModels?: (models: any[], ownerId: string | undefined) => void, trackModelsSync?: (sync: Promise<unknown>) => void, isProfileHeld?: () => boolean }} deps
+ * @param {{ readProviders: (connected: boolean) => Promise<import('@cindy/model-providers').ProviderView[]>, fetchModels: (gateway: {endpoint: string, credential: string}) => Promise<any[]>, applyModels: (models: any[], options: {authoritative: boolean, preservePaymentRequiredRoutes?: boolean, suppressEmbeddingFallback?: boolean}) => void, readModels: () => readonly any[], markModelsUnknown?: () => void, readOwner?: () => { dataOwnerId: string | null, generation: number, pending: boolean }, applyPricedModels?: (models: any[], ownerId: string | undefined) => void, trackModelsSync?: (sync: Promise<unknown>) => void, isProfileHeld?: () => boolean, readProviderOrder?: () => readonly string[], readModelDisableOverrides?: () => { disabledProviders?: Record<string, boolean>, hiddenProviders?: Record<string, boolean> }, readModelVisibilityOverrides?: (providers: readonly import('@cindy/model-providers').ProviderView[]) => Record<string, boolean> }} deps
  *
  * `applyPricedModels` receives the XD price projection's input where the desktop's applyGatewayModels
  * replaces it (model-access/index.ts): a successful /models round and an account boundary (an empty
@@ -26,7 +26,7 @@ const HELD_MODELS = Object.freeze({
  * the Host model access as the desktop's credential sync feeds model-access/index.ts onStatusChange);
  * while it holds them, reads apply its empty list instead of the cached one and start no round.
  */
-export function createProviderCatalog({ readProviders, fetchModels, applyModels, readModels, markModelsUnknown, readOwner, applyPricedModels, trackModelsSync, isProfileHeld }) {
+export function createProviderCatalog({ readProviders, fetchModels, applyModels, readModels, markModelsUnknown, readOwner, applyPricedModels, trackModelsSync, isProfileHeld, readProviderOrder, readModelDisableOverrides, readModelVisibilityOverrides }) {
   let cached = null;
   let flight = null;
   let activeIdentity = null;
@@ -120,7 +120,24 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
     }
     const providers = await readProviders(Boolean(options.gateway));
     check();
-    return { ...owner, providers, providerOrder: providers.map(provider => provider.id), ...(error ? { error } : {}) };
+    const catalogOrder = providers.map(provider => provider.id);
+    const persistedOrder = readProviderOrder ? readProviderOrder() : null;
+    const providerOrder = persistedOrder && persistedOrder.length > 0
+      ? [...new Set([...persistedOrder, ...catalogOrder])]
+      : catalogOrder;
+    const disableOverrides = readModelDisableOverrides?.();
+    const modelVisibilityOverrides = readModelVisibilityOverrides?.(providers);
+    return {
+      ...owner,
+      providers,
+      providerOrder,
+      ...(modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),
+      ...(disableOverrides ? {
+        disabledProviders: disableOverrides.disabledProviders ?? {},
+        hiddenProviders: disableOverrides.hiddenProviders ?? {},
+      } : {}),
+      ...(error ? { error } : {}),
+    };
   }
   /**
    * As the desktop's credential status handler (model-access/index.ts getSync onStatusChange): failed,

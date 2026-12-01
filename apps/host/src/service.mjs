@@ -283,6 +283,9 @@ export function createHostService(deps) {
     if (url.pathname === '/api/model-visibility/claim') {
         return { status: 200, body: await deps.modelVisibilityClaim() };
     }
+    if (url.pathname === '/api/model-visibility/sync') {
+        return { status: 200, body: (await deps.syncModelVisibility(body)) ?? null };
+    }
     if (url.pathname === '/api/model-access') {
         return { status: 200, body: await deps.modelAccess() };
     }
