@@ -80,6 +80,7 @@ import {
 } from './updateAutoRelaunchPolicy';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
+import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { buildMacOSUpdateScript } from './updateScriptMacOS';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
 import {
@@ -2230,6 +2231,13 @@ async function executeRelaunchUnguarded(
     'Executing relaunch with file: %s (%s bytes)',
     maskPath(readyFilePath), fs.statSync(readyFilePath).size,
   );
+
+  // Ask the next startup to continue every task this update may interrupt.
+  // Write it only after all relaunch gates pass and immediately before the
+  // platform updater starts, so cancelled updates do not consume the request.
+  if (!requestStartupInterruptedResumeMarker(app.getPath('userData'))) {
+    log.warn('could not write startup interrupted-task resume marker');
+  }
 
   // Keep the legacy marker for rollback compatibility. New startups adopt only
   // completed binary downloads and reuse usable local runtimes otherwise;
