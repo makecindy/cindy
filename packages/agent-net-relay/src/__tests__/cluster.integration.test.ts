@@ -35,9 +35,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { generateKeyPairSync, randomBytes, createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { API, sharingIdentityPayload, type DelegationRequest, type DeviceCertificate } from '@cindy/agent-net-protocol';
+import { API, MAX_CONTROL_BYTES, sharingIdentityPayload, type DelegationRequest, type DeviceCertificate } from '@cindy/agent-net-protocol';
 import { AppError } from '@cindy/device-link-sharing/errors';
-import { startAgentNetRelay, type RelayHandle, type RelayOptions } from '../server.js';
+import { startAgentNetRelay, MAX_ACTIVE_GRANTS_PER_HOST, type RelayHandle, type RelayOptions } from '../server.js';
+import { MAX_DIRECTORY_DELEGATION_REQUESTS, MAX_LINKED_SHARE_PENDING_GUESTS } from '../sharing.js';
 import { clusterOwner, type RelayClusterBackend, type RelayClusterMember } from '../cluster.js';
 import { ClusterStore } from '../clusterStore.js';
 import { createMemoryRelayCluster } from '../memoryCluster.js';
@@ -589,6 +590,125 @@ describe('replicated official relay: retryable write outages', () => {
       .rejects.toMatchObject({ status: 503, code: 'CLUSTER_STATE_UNAVAILABLE' });
     spy.mockRestore();
     expect(await set.client(a, 'owner').request('PATCH', '/devices/owner', { name: 'Desk' })).toMatchObject({ name: 'Desk' });
+  });
+
+  // 2026-12-01 F1-C: a single host serving >128 linked provider-share guests previously hit 429 GRANT_LIMIT at 128.
+  // Seeds real signed delegations into MemoryCluster and drives real HTTP POST /grants across 128->129 and 511->512->513.
+  it('allows up to 512 active grants per host before returning 429 GRANT_LIMIT', async () => {
+    expect(MAX_ACTIVE_GRANTS_PER_HOST).toBe(512);
+    const set = await replicaSet();
+    const a = await set.start('replica-a');
+    await set.enroll(a, 'owner');
+    const client = set.client(a, 'owner');
+    const guest = generateIdentity('g');
+    const makeDelegation = (i: number) => createDelegation(client.identity, client.certificate, {
+      kind: 'provider-share', resourceId: 's', guest,
+      scope: { memberId: 'm' + i, memberVersion: 1, guestSubject: 'u' },
+    });
+    const seedGrants = async (from: number, to: number) => {
+      const key = 'network:' + NETWORK;
+      const entry = (await set.backend.snapshot()).find(item => item.key === key)!;
+      const net = structuredClone(entry.value as { grants: Record<string, { delegation: ReturnType<typeof makeDelegation>; revokedAt: null }> });
+      for (let i = from; i < to; i++) {
+        const delegation = makeDelegation(i);
+        net.grants[delegation.id] = { delegation, revokedAt: null };
+      }
+      expect((await set.backend.commit({ origin: 'test-seed', expected: { [key]: entry.version }, writes: [{ key, value: net }] })).ok).toBe(true);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const postGrant = (i: number) => client.request('POST', '/grants', { delegation: makeDelegation(i) });
+
+    // 129th active grant (previously blocked at 128) succeeds over real HTTP POST /grants.
+    await seedGrants(0, 128);
+    await expect(postGrant(128)).resolves.toMatchObject({ guestRelayId: expect.stringMatching(/^guest:/) });
+
+    // 512th active grant succeeds; 513th returns 429 GRANT_LIMIT; directory stays within MAX_CONTROL_BYTES.
+    await seedGrants(129, MAX_ACTIVE_GRANTS_PER_HOST - 1);
+    await expect(postGrant(MAX_ACTIVE_GRANTS_PER_HOST - 1)).resolves.toMatchObject({ guestRelayId: expect.stringMatching(/^guest:/) });
+    await expect(postGrant(MAX_ACTIVE_GRANTS_PER_HOST)).rejects.toMatchObject({ status: 429, code: 'GRANT_LIMIT' });
+    const directory = await client.request<{ delegations: unknown[] }>('GET', '/directory');
+    expect(directory.delegations).toHaveLength(MAX_ACTIVE_GRANTS_PER_HOST);
+    expect(Buffer.byteLength(JSON.stringify(directory))).toBeLessThan(MAX_CONTROL_BYTES);
+  });
+
+  // 2026-12-01 F1-C: large linked shares need >64 pending guests during reconnect waves without breaking old host clients
+  // that enforce <=128 delegationRequests per directory frame.
+  it('admits up to 256 pending linked-share guests with race recheck while capping directory batches at 128', async () => {
+    expect(MAX_LINKED_SHARE_PENDING_GUESTS).toBe(256);
+    expect(MAX_DIRECTORY_DELEGATION_REQUESTS).toBe(128);
+    const clock = Date.now();
+    const actor = (token: string) => token === 'Bearer unit-owner' ? { accountId: 'owner-account', deviceId: 'owner' }
+      : token === 'Bearer impostor' ? { accountId: 'impostor-account', deviceId: 'guest-device-0' }
+      : /^Bearer guest-\d+$/.test(token) ? { accountId: 'guest-account', deviceId: 'guest-device-' + token.slice(13) } : null;
+    const set = await replicaSet({ now: () => clock, sharing: {
+      async authenticate(req) {
+        const found = actor(String(req.headers.authorization));
+        if (!found) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected');
+        return { ...found, networkId: NETWORK };
+      },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify() { return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    const a = await set.start('replica-a');
+    await set.enroll(a, 'owner');
+    const host = set.client(a, 'owner');
+    const guests = new Map<string, Identity>();
+    const call = async (target: string, method: string, input: unknown, token = 'Bearer unit-owner',
+      signer?: AgentNetClient, applicant?: Identity) => {
+      const resource = API + target, body = input === undefined ? '' : JSON.stringify(input);
+      const response = await fetch(a.url + resource, { method, headers: { authorization: token, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(signer ? { 'x-agent-net-authorization': signer.header(method, resource, body) } : {}),
+        ...(applicant ? { 'x-agent-net-applicant': Buffer.from(JSON.stringify(createRequestProof(applicant, method, resource, body))).toString('base64url') } : {}),
+      }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const ask = (n: number, fresh = false) => {
+      const identity = !fresh && guests.get(String(n)) || generateIdentity('guest-device-' + n);
+      guests.set(String(n), identity);
+      return call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId: 'v1-share', memberId: 'v1-member-' + n,
+        signingKey: identity.signingKey, transportKey: identity.transportKey }, 'Bearer guest-' + n, undefined, identity);
+    };
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer unit-owner', host)).status).toBe(200);
+    // Sign guest 0; signed guests occupy 0 pending places.
+    expect((await ask(0)).status).toBe(200);
+    const firstDir = await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory');
+    const memberVersion = firstDir.delegationRequests[0].scope.memberVersion;
+    await host.acceptDelegationRequest(firstDir.delegationRequests[0], () => undefined);
+    // Another account using guest-device-0 takes slot 1; guest 1 takes slot 2.
+    const impostor = generateIdentity('guest-device-0');
+    expect((await call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId: 'v1-share', memberId: 'v1-member-0',
+      signingKey: impostor.signingKey, transportKey: impostor.transportKey }, 'Bearer impostor', undefined, impostor)).status).toBe(200);
+    expect((await ask(1)).status).toBe(200);
+    // Seed slots 3..255 (253 pending requests) directly into MemoryCluster so 1 slot remains for the live HTTP race.
+    const reqKey = 'delegationRequests';
+    const reqEntry = (await set.backend.snapshot()).find(item => item.key === reqKey)!;
+    const requests = structuredClone(reqEntry.value as DelegationRequest[]);
+    for (let n = 2; n < MAX_LINKED_SHARE_PENDING_GUESTS - 1; n++) {
+      const key = (tag: number) => { const b = Buffer.alloc(32, tag); b.writeUInt32BE(n, 0); return b.toString('base64url'); };
+      requests.push({
+        id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+        kind: 'provider-share', resourceId: 'v1-share', hostDeviceId: 'owner', networkId: NETWORK,
+        scope: { memberId: 'v1-member-' + n, guestSubject: 'guest-account', memberVersion },
+        guestDeviceId: 'guest-device-' + n, guestSigningKey: key(3), guestTransportKey: key(4),
+        requestedAt: clock, expiresAt: clock + 30 * 60_000,
+      });
+    }
+    expect((await set.backend.commit({ origin: 'test-seed', expected: { [reqKey]: reqEntry.version }, writes: [{ key: reqKey, value: requests }] })).ok).toBe(true);
+    await new Promise(resolve => setImmediate(resolve));
+    // Race for the 256th slot: the write rechecks inside the transaction, so exactly one succeeds and the other gets 429.
+    const raced = await Promise.all([ask(MAX_LINKED_SHARE_PENDING_GUESTS), ask(MAX_LINKED_SHARE_PENDING_GUESTS + 1)]);
+    expect(raced.map(r => r.status).sort()).toEqual([200, 429]);
+    expect(raced.find(r => r.status === 429)?.body).toMatchObject({ error: { code: 'TOO_MANY_REQUESTS' } });
+    expect((await ask(MAX_LINKED_SHARE_PENDING_GUESTS + 2)).status).toBe(429);
+    // Signed guest renewing same keys is exempt; fresh keys are rejected; already-waiting guest can renew.
+    expect((await ask(0)).status).toBe(200);
+    expect((await ask(0, true)).status).toBe(429);
+    expect((await ask(1)).status).toBe(200);
+    // Directory batch stays capped at 128 for old-client compatibility.
+    const fullDir = await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory');
+    expect(fullDir.delegationRequests).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
   });
 });
 

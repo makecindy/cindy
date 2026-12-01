@@ -21,13 +21,13 @@ import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 
 const OFFICIAL = 'https://agent-net.example.test';
-const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), http: vi.fn(), card: vi.fn(),
+const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), writes: 0, warn: vi.fn(), http: vi.fn(), card: vi.fn(),
   api: null as any, active: true, agentNetEnabled: true, linkedSupported: true, onlyEncrypted: false, relayConnected: true,
   sessionRoute: null as null | ((peer: string) => unknown), openSocket: vi.fn(), scopedTarget: vi.fn(), executorCert: vi.fn() }));
 vi.mock('node:fs', () => ({ default: {
   existsSync: (file: string) => state.files.has(file), statSync: (file: string) => ({ size: state.files.get(file)?.length ?? 0 }),
   readFileSync: (file: string) => state.files.get(file), mkdirSync() {},
-  writeFileSync(file: string, data: string) { state.files.set(file, data); },
+  writeFileSync(file: string, data: string) { state.writes++; state.files.set(file, data); },
   renameSync(from: string, to: string) { state.files.set(to, state.files.get(from)!); state.files.delete(from); },
   rmSync: (file: string) => state.files.delete(file),
 } }));
@@ -35,7 +35,7 @@ vi.mock('electron', () => ({ safeStorage: {
   encryptString: (value: string) => Buffer.from('unit-vault:' + value),
   decryptString: (value: Buffer) => value.toString().slice('unit-vault:'.length),
 } }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, debug() {}, error() {} }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn: state.warn, debug() {}, error() {} }) }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, isAppSessionBoundaryPending: () => false }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'account-' + state.key, getDeviceId: () => state.selfDeviceId,
   getActiveAuthRealm: () => 'global', getAuthState: () => ({ isAuthenticated: true }) }));
@@ -89,9 +89,9 @@ const calls = (method: string, suffix: string) => state.http.mock.calls.filter((
   String(url).endsWith(suffix) && ((init as RequestInit | undefined)?.method ?? 'GET') === method);
 
 beforeEach(() => {
-  state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.active = true;
+  state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.writes = 0; state.active = true;
   state.agentNetEnabled = true; state.linkedSupported = true; state.onlyEncrypted = false; state.relayConnected = true;
-  state.http.mockReset(); state.card.mockReset(); state.openSocket.mockReset(); state.scopedTarget.mockReset(); state.executorCert.mockReset();
+  state.warn.mockReset(); state.http.mockReset(); state.card.mockReset(); state.openSocket.mockReset(); state.scopedTarget.mockReset(); state.executorCert.mockReset();
   state.card.mockImplementation(async () => unitIdentityCard());
   const own = accountNetwork('self-device', 'account-owner-a');
   state.api = new AgentNetClient(OFFICIAL, own.identity, own.certificate, own.rootPublicKey, undefined, { fetch: state.http });
@@ -429,4 +429,112 @@ it.each([
   linkReceivedProviderShares({ received: [share()], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke, ...input });
   expect(invoke).not.toHaveBeenCalled();
   stop();
+});
+
+// 2026-12-01 F1-C: a 65-member / 119-device provider-share group hit the old 64-guest vault cap and silently
+// evicted the earliest-registered active devices (breaking linkedProviderShareAdmission and grantLinkedProviderShareExecutor).
+// Minimal failing inputs: 65th guest registration evicting guest 0; 513th guest evicting an active guest kept alive via admission.
+it('retains >64 guests up to 512, keeps active guests alive via throttled LRU persistence, and logs redacted warnings on eviction', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const baseTime = 1_796_000_000_000;
+  vi.setSystemTime(baseTime);
+  const ownerNet = accountNetwork('self-device', 'account-owner-a');
+  const execCert = issueCertificate(ownerNet.root, { networkId: 'account:account-owner-a', subject: 'account-owner-a',
+    identity: generateIdentity('builder13'), role: 'member' });
+  state.api = new AgentNetClient(OFFICIAL, ownerNet.identity, ownerNet.certificate, ownerNet.rootPublicKey, undefined, { fetch: state.http });
+  state.executorCert.mockImplementation((id: string) => id === 'builder13' ? execCert : null);
+
+  const syntheticGuest = (index: number): Identity => {
+    const key = (tag: number) => {
+      const buf = Buffer.alloc(32, tag);
+      buf.writeUInt32BE(index, 0);
+      return buf.toString('base64url');
+    };
+    return {
+      deviceId: `guest-device-${String(index).padStart(3, '0')}`,
+      signingKey: key(1),
+      transportKey: key(2),
+    } as Identity;
+  };
+  const g0 = generateIdentity('guest-device-000');
+  const g1 = generateIdentity('guest-device-001');
+  const g64 = generateIdentity('guest-device-064');
+  const g512 = generateIdentity('guest-device-512');
+  const guestAt = (index: number) => index === 0 ? g0 : index === 1 ? g1 : index === 64 ? g64 : syntheticGuest(index);
+
+  let savedGrant = createDelegation(ownerNet.identity, ownerNet.certificate, {
+    kind: 'provider-share', resourceId: 'share-1',
+    scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 },
+    guest: { deviceId: g0.deviceId, signingKey: g0.signingKey, transportKey: g0.transportKey },
+  });
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = String(url), method = init?.method ?? 'GET';
+    if (u.endsWith('/provider-shares/linked')) return Response.json({ shareId: 'share-1', linked: true });
+    if (u.endsWith('/api/agent-net/grants') && method === 'GET') return Response.json({ grants: [savedGrant] });
+    if (u.endsWith('/api/agent-net/grants') && method === 'POST') {
+      savedGrant = JSON.parse(String(init?.body)).delegation;
+      return Response.json({ delegation: savedGrant, guestRelayId: 'guest:' + savedGrant.id }, { status: 201 });
+    }
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+
+  // Fill to the full 512-guest capacity with strictly increasing registration timestamps.
+  for (let i = 0; i < 512; i++) {
+    vi.setSystemTime(baseTime + i * 1_000);
+    const g = guestAt(i);
+    const res = await handleProviderShareAgentNetLink(
+      providerShareGuestPeer('share-1', `member-${String(i).padStart(3, '0')}`, g.deviceId),
+      { version: 1, signingKey: g.signingKey, transportKey: g.transportKey },
+    );
+    expect(res).toHaveProperty('route');
+  }
+  expect(state.warn).not.toHaveBeenCalled();
+  // Both guest 0 and guest 64 (>64) remain admitted, and guest 0 can still receive executor grants.
+  expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  expect(linkedProviderShareAdmission(request(g64, { scope: { memberId: 'member-064', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  const execGranted = await grantLinkedProviderShareExecutor({
+    shareId: 'share-1', memberId: 'member-000', guestDeviceId: g0.deviceId, executorDeviceId: 'builder13',
+  });
+  expect(execGranted).toMatchObject({ linkedShareAgentNet: true });
+
+  // Renewing within the 1h threshold refreshes in-memory recency without extra vault writes.
+  const writesBeforeRenew = state.writes;
+  vi.setSystemTime(baseTime + 30 * 60_000);
+  expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  expect(state.writes).toBe(writesBeforeRenew);
+
+  // Past 1h, renewing guest 0 persists once; another renewal within the 5m cooldown does not trigger a second write.
+  vi.setSystemTime(baseTime + 61 * 60_000);
+  expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  expect(state.writes).toBe(writesBeforeRenew + 1);
+  vi.setSystemTime(baseTime + 62 * 60_000);
+  expect(linkedProviderShareAdmission(request(g64, { scope: { memberId: 'member-064', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  expect(state.writes).toBe(writesBeforeRenew + 1);
+
+  // Restart reloads the encrypted vault and retains guest 0's persisted recency.
+  __testing.reset();
+  vi.setSystemTime(baseTime + 63 * 60_000);
+  await expect(handleProviderShareAgentNetLink(
+    providerShareGuestPeer('share-1', 'member-512', g512.deviceId),
+    { version: 1, signingKey: g512.signingKey, transportKey: g512.transportKey },
+  )).resolves.toHaveProperty('route');
+
+  // Guest 0 (oldest registered, but kept alive via admission) stays admitted; guest 1 (least recently active) is evicted.
+  expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  expect(linkedProviderShareAdmission(request(g1, { scope: { memberId: 'member-001', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(false);
+  expect(linkedProviderShareAdmission(request(g512, { scope: { memberId: 'member-512', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+
+  expect(state.warn).toHaveBeenCalledTimes(1);
+  const [warnMsg, warnMeta] = state.warn.mock.calls[0];
+  expect(String(warnMsg)).toContain('evicted');
+  expect(warnMeta).toMatchObject({
+    shareId: 'share-1',
+    limit: 512,
+    evictedCount: 1,
+    oldestMemberId: 'member-0',
+    oldestDeviceId: 'guest-de',
+    oldestActiveAt: baseTime + 1_000,
+  });
+  expect(JSON.stringify(warnMeta)).not.toContain(g1.signingKey);
+  expect(JSON.stringify(warnMeta)).not.toContain(g1.transportKey);
 });

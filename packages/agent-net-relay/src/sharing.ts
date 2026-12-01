@@ -23,7 +23,9 @@ export interface AgentNetSharingOptions {
 }
 /** Per network: the host's linked V1 shares, and the distinct guest devices waiting on one of them. */
 export const MAX_LINKED_SHARES_PER_NETWORK = 256;
-export const MAX_LINKED_SHARE_PENDING_GUESTS = 64;
+export const MAX_LINKED_SHARE_PENDING_GUESTS = 256;
+/** Per-directory batch cap: kept at 128 so older host clients (which enforce <= 128) stay compatible while a sliding window drains larger queues. */
+export const MAX_DIRECTORY_DELEGATION_REQUESTS = 128;
 /** How long an unlinked share keeps its generation: past every lease and request it could have signed. */
 const LINKED_SHARE_TOMBSTONE_MS = 2 * MAX_GRANT_LIFETIME_MS;
 /**
@@ -399,7 +401,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     const state = host.storage.read();
     return host.requests().filter(r => r.networkId === networkId && r.hostDeviceId === deviceId
       && r.expiresAt > host.now() && check(r, state)
-      && (host.grant(r).delegation?.expiresAt ?? 0) < r.expiresAt - 30_000).slice(0, 128);
+      && (host.grant(r).delegation?.expiresAt ?? 0) < r.expiresAt - 30_000).slice(0, MAX_DIRECTORY_DELEGATION_REQUESTS);
   }
   return { handle, authorized, requestsFor, ownsResource };
 }

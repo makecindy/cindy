@@ -46,9 +46,12 @@ import { readDeviceLinkSettings } from './settings-store.desktop.js';
 
 const log = createLogger('agent-net:linked-shares');
 
-/** 一个分享最多记多少台受邀设备的钥匙（同一成员同一台设备只留最新一把）。 */
-const MAX_GUESTS_PER_SHARE = 64;
+/** 一个分享最多记多少台受邀设备的钥匙（同一成员同一台设备只留最新一把；触顶按最近活跃时间淘汰）。 */
+const MAX_GUESTS_PER_SHARE = 512;
 const MAX_LINKS = 1024;
+/** 活跃访客续租时节流回写 vault：单设备距上次落盘超过 1 小时、且全 vault 距上次活跃回写超过 5 分钟才落盘。 */
+const GUEST_ACTIVITY_PERSIST_MS = 60 * 60_000;
+const GUEST_TOUCH_SAVE_COOLDOWN_MS = 5 * 60_000;
 /** 分享者暂时不能登记（关着 Agent-Net、临时出错）或尚未升级：30 分钟后再问。 */
 const RETRY_COOLDOWN_MS = 30 * 60_000;
 const UNSUPPORTED_COOLDOWN_MS = 30 * 60_000;
@@ -93,6 +96,8 @@ interface State {
   hostDevices: Map<string, string>;
   hostOnline: Map<string, boolean>;
   notedExecutors: Map<string, number>;
+  guestPersistedAt: Map<string, number>;
+  lastTouchSaveAt: number;
   lastPoll: Parameters<typeof linkReceivedProviderShares>[0] | null;
   linking: string | null;
 }
@@ -147,6 +152,7 @@ function save(s: State, vault: VaultFile): void {
   try { fs.writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx' }); fs.renameSync(temporary, s.file); }
   catch (error) { fs.rmSync(temporary, { force: true }); throw error; }
   s.vault = vault;
+  s.guestPersistedAt.clear();
 }
 
 function stopLive(live: Live): void {
@@ -171,7 +177,7 @@ function owner(): State {
   const file = relayDataPath('agent-net', 'linked-shares-v1.enc');
   state = { key, file, vault: readVault(file), guard, live: new Map(), business: new Map(),
     cooldown: new Map(), attemptAt: new Map(), hostDevices: new Map(), hostOnline: new Map(),
-    notedExecutors: new Map(), lastPoll: null, linking: null };
+    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, lastPoll: null, linking: null };
   return state;
 }
 /** 热路径（会话选路、附件）只读已经打开的当前账号记录，不读盘、不抛错。 */
@@ -221,6 +227,24 @@ function hostAgentNetClient(): AgentNetClient | null {
 }
 const sameRoute = (a: LinkRoute | undefined, b: LinkRoute) => !!a && a.server === b.server && a.networkId === b.networkId
   && a.rootPublicKey === b.rootPublicKey && a.hostDeviceId === b.hostDeviceId && a.region === b.region;
+const hostedGuestKey = (shareId: string, guest: Pick<HostedGuest, 'memberId' | 'deviceId'>) => `${shareId}\0${guest.memberId}\0${guest.deviceId}`;
+
+/**
+ * 刷新已登记访客的最近活跃时间（内存立即更新供 LRU 淘汰使用；落盘受每设备 1 小时 + 全 vault 5 分钟冷却节流，
+ * 避免大量设备集中续租时高频重写加密 vault）。落盘失败只告警，不阻断放行。
+ */
+function touchHostedGuest(s: State, shareId: string, guest: HostedGuest): void {
+  const now = Date.now();
+  if (now <= guest.at) return;
+  const key = hostedGuestKey(shareId, guest);
+  const persistedAt = s.guestPersistedAt.get(key) ?? guest.at;
+  if (!s.guestPersistedAt.has(key)) s.guestPersistedAt.set(key, guest.at);
+  guest.at = now;
+  if (now - persistedAt < GUEST_ACTIVITY_PERSIST_MS || (now >= s.lastTouchSaveAt && now - s.lastTouchSaveAt < GUEST_TOUCH_SAVE_COOLDOWN_MS)) return;
+  s.lastTouchSaveAt = now;
+  try { save(s, s.vault); }
+  catch (error) { log.warn(`could not persist linked share guest activity: ${String(error)}`); }
+}
 
 /**
  * 受邀者经 Device Link 分享连接发来的登记请求。调用方（dispatch）已按本机 V1 成员表放行这个受邀者，
@@ -250,9 +274,28 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
   const guests = (sameRoute(previous?.route, route) ? previous!.guests : [])
     .filter(g => !(g.memberId === peer.memberId && g.deviceId === peer.deviceId));
   guests.push({ memberId: peer.memberId, deviceId: peer.deviceId, signingKey: request.signingKey, transportKey: request.transportKey, at: Date.now() });
-  const hosted = [...s.vault.hosted.filter(h => h.shareId !== peer.shareId), { shareId: peer.shareId, route, guests: guests.slice(-MAX_GUESTS_PER_SHARE) }];
+  let evicted: HostedGuest[] = [];
+  let retained = guests;
+  if (guests.length > MAX_GUESTS_PER_SHARE) {
+    const ordered = [...guests].sort((a, b) => a.at - b.at);
+    const dropCount = ordered.length - MAX_GUESTS_PER_SHARE;
+    evicted = ordered.slice(0, dropCount);
+    retained = ordered.slice(dropCount);
+  }
+  const hosted = [...s.vault.hosted.filter(h => h.shareId !== peer.shareId), { shareId: peer.shareId, route, guests: retained }];
   if (hosted.length > MAX_LINKS) return { unavailable: 'link-failed' };
   save(s, { ...s.vault, hosted });
+  if (evicted.length > 0) {
+    const oldest = evicted[0];
+    log.warn('linked share guest limit reached; evicted least recently active guests', {
+      shareId: short(peer.shareId),
+      limit: MAX_GUESTS_PER_SHARE,
+      evictedCount: evicted.length,
+      oldestMemberId: short(oldest.memberId),
+      oldestDeviceId: short(oldest.deviceId),
+      oldestActiveAt: oldest.at,
+    });
+  }
   log.info(`share ${short(peer.shareId)} member ${short(peer.memberId)} may use Agent-Net`);
   return { route };
 }
@@ -269,10 +312,13 @@ export function linkedProviderShareAdmission(request: DelegationRequest): boolea
   if (!hosted) return null;
   if (hosted.pendingUnlink) return false;
   const api = hostAgentNetClient();
-  return !!api && hosted.route.networkId === request.networkId && hosted.route.rootPublicKey === api.rootPublicKey
-    && hosted.route.hostDeviceId === request.hostDeviceId && api.identity.deviceId === request.hostDeviceId
-    && hosted.guests.some(g => g.memberId === request.scope.memberId && g.deviceId === request.guestDeviceId
-      && g.signingKey === request.guestSigningKey && g.transportKey === request.guestTransportKey);
+  if (!api || hosted.route.networkId !== request.networkId || hosted.route.rootPublicKey !== api.rootPublicKey
+    || hosted.route.hostDeviceId !== request.hostDeviceId || api.identity.deviceId !== request.hostDeviceId) return false;
+  const guest = hosted.guests.find(g => g.memberId === request.scope.memberId && g.deviceId === request.guestDeviceId
+    && g.signingKey === request.guestSigningKey && g.transportKey === request.guestTransportKey);
+  if (!guest) return false;
+  touchHostedGuest(s, hosted.shareId, guest);
+  return true;
 }
 
 /** 成员被暂停、移除或分享被删：忘掉他登记的钥匙，并撤掉已签的放行证（服务端随即断开他的 Agent-Net 连接）。 */
@@ -342,6 +388,11 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
         && verifyDelegation(api.rootPublicKey, d) && d.expiresAt > Date.now()).sort((a, b) => b.expiresAt - a.expiresAt)[0];
       const executorCertificate = currentAgentNetExecutorCertificate(input.executorDeviceId);
       if (!delegation || !executorCertificate) return null;
+      const liveGuest = s.vault.hosted.find(h => h.shareId === input.shareId)?.guests.find(
+        g => g.memberId === input.memberId && g.deviceId === input.guestDeviceId
+          && g.signingKey === guest.signingKey && g.transportKey === guest.transportKey,
+      );
+      if (liveGuest) touchHostedGuest(s, input.shareId, liveGuest);
       const at = Date.now(), expiresAt = Math.min(at + MAX_GRANT_LIFETIME_MS, delegation.expiresAt, executorCertificate.expiresAt);
       if (expiresAt - at < 5000) return null;
       const generation = randomUUID(), executors = (delegation.executors ?? [])
