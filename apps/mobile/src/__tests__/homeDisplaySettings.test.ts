@@ -203,15 +203,34 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(activeContentFilterCount(combined)).toBe(4);
   });
 
-  it('hides task-created children when their source task is removed by another filter', () => {
-    const source = item('source', { agentKind: 'cc' });
+  it.each([
+    { vendor: ['codex'] },
+    { lastActivity: '7d' },
+  ] satisfies Partial<HomeContentFilters>[])('filters each task by its own fields with %j', (selection) => {
+    const source = item('source', { agentKind: 'cc', daysAgo: 14 });
     const child = item('child', { agentKind: 'codex', createdBySession: { sessionId: 'source' } });
-    const input = home({ projects: [project('p', [source, child])] });
-    const filtered = applyHomeContentFilters(input, {
-      ...NO_FILTERS,
-      vendor: ['codex'],
-    }, NOW);
-    expect(filtered.projects).toEqual([]);
+    const dialogueChild = item('dialogue-child', { agentKind: 'codex', createdBySession: { sessionId: 'source' } });
+    const unloadedSourceChild = item('unloaded-source-child', {
+      agentKind: 'codex', createdBySession: { sessionId: 'unloaded-source' },
+    });
+    const unknownOrigin = item('unknown-origin', { agentKind: 'codex' });
+    const input = home({
+      chats: [dialogueChild, unloadedSourceChild, unknownOrigin],
+      projects: [project('p', [source, child])],
+    });
+    const sharedRows = [source, child, unknownOrigin].map(item => ({ item }));
+    const filters = { ...NO_FILTERS, ...selection };
+
+    const visible = applyHomeContentFilters(input, filters, NOW);
+    expect(visible.projects[0]?.sessions).toEqual([child]);
+    expect(visible.chats).toEqual([dialogueChild, unloadedSourceChild, unknownOrigin]);
+    expect(filterSharedHomeRows(sharedRows, filters, NOW).map(row => row.item)).toEqual([child, unknownOrigin]);
+
+    const hide = { ...filters, hideTaskCreated: true };
+    const hidden = applyHomeContentFilters(input, hide, NOW);
+    expect(hidden.projects).toEqual([]);
+    expect(hidden.chats).toEqual([unknownOrigin]);
+    expect(filterSharedHomeRows(sharedRows, hide, NOW).map(row => row.item)).toEqual([unknownOrigin]);
   });
 
   it('normalizes, serializes and toggles multi-select harness filters compatibly', () => {
