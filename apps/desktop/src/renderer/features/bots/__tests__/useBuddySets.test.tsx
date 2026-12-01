@@ -13,7 +13,7 @@
  */
 import { cleanup, renderHook, act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createBuddySet, emptyBuddySets, serializeBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
+import { assignBuddyToSet, createBuddySet, emptyBuddySets, serializeBuddySets, setBuddySetCollapsed, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 import { __testing } from '@/lib/sidebarOwnerStorage';
 import { buddySetsStorageKey, readBuddySets } from '../buddySetsPrefs';
 
@@ -131,6 +131,30 @@ describe('desktop buddy-set hook', () => {
     expect(tuple(view.result)[2]).toBe('ready');
     act(() => tuple(view.result)[5]());
     expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-new', 'set-other']);
+  });
+
+  it('applies a pending membership change before a later successful change', () => {
+    const original = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');
+    const key = buddySetsStorageKey('owner-a');
+    __testing.setOwnerAuthorityReader(authority);
+    localStorage.setItem(key, serializeBuddySets(original));
+    __testing.setOwnerAuthorityReader(null);
+    const originalSetItem = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key) throw new Error('disk full');
+      return originalSetItem.call(this, name, value);
+    });
+    const view = renderHook(() => useBuddySets());
+
+    act(() => tuple(view.result)[1]((current) => assignBuddyToSet(current, 'buddy-1', 'set-1')));
+    expect(tuple(view.result)[4]).toBe(true);
+
+    setItem.mockRestore();
+    act(() => tuple(view.result)[1]((current) => setBuddySetCollapsed(current, 'set-1', true)));
+    expect(tuple(view.result)[4]).toBe(false);
+    const stored = readBuddySets('owner-a');
+    expect(stored.sets[0]?.buddyIds).toEqual(['buddy-1']);
+    expect(stored.sets[0]?.collapsed).toBe(true);
   });
 
   it('replays a submitted change after an initial pre-save read failure', () => {

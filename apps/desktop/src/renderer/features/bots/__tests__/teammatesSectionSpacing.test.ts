@@ -210,3 +210,19 @@ describe('群聊与伙伴行同一套几何', () => {
     expect(groupRow).toContain("'ml-auto min-w-10 shrink-0 whitespace-nowrap text-right text-11 leading-4 tabular-nums'");
   });
 });
+
+// DESIGN.md §8: set headers may have their own treatment, but grouped chat /
+// session rows keep the pinned row margin. Extra child-row padding shifts the
+// avatar and text relative to flat rows on both clients.
+describe('伙伴集分组成员行对齐', () => {
+  const desktopSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const mobileSource = readFileSync(
+    resolve(__dirname, '..', '..', '..', '..', '..', '..', 'mobile', 'src', 'session', 'BuddySetGroups.tsx'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+
+  it('桌面与手机都不给分组行叠加左侧缩进', () => {
+    expect(desktopSource).not.toContain('className="flex flex-col gap-0.5 pl-2"');
+    expect(mobileSource).not.toContain('rows: { paddingLeft: spacing.md }');
+  });
+});

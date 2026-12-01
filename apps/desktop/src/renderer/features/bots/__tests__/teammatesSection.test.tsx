@@ -19,6 +19,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { subscribeAll: () => () => {}, getRunningSnapshot: () => mocks.running } }));
 
@@ -1522,6 +1523,25 @@ describe('buddy-set persistence feedback', () => {
     expect(mocks.updateBuddySets).toHaveBeenCalledOnce();
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('Writers');
+  });
+
+  it('keeps one create identity across resubmissions of the same failed draft', async () => {
+    mocks.updateBuddySets.mockReturnValue(false);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    const submit = screen.getByRole('button', { name: /bots\.buddySets\.createAction/ });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+
+    const changes = mocks.updateBuddySets.mock.calls.map(([change]) => change as (state: BuddySetsState) => BuddySetsState);
+    expect(changes).toHaveLength(2);
+    let state: BuddySetsState = emptyBuddySets();
+    for (const change of changes) state = change(state);
+    expect(state.sets).toHaveLength(1);
+    expect(state.sets[0]?.name).toBe('Writers');
   });
 });
 

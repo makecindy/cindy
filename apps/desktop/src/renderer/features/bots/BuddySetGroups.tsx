@@ -191,7 +191,7 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
               </DropdownMenu>
             </div>
             <SectionCollapse collapsed={collapsed}>
-              <div className="flex flex-col gap-0.5 pl-2">
+              <div className="flex flex-col gap-0.5">
                 {rows.map((item) => renderEntry(item.entry))}
               </div>
             </SectionCollapse>

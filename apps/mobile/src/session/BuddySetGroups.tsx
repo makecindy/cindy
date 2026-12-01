@@ -110,5 +110,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium },
   count: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption,
     fontVariant: ['tabular-nums'] },
-  rows: { paddingLeft: spacing.md },
+  rows: {},
 });

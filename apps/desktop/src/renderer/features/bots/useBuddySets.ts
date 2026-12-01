@@ -61,37 +61,35 @@ export function useBuddySets(): BuddySetsHookResult {
   const [snapshot, setSnapshot] = useState<Snapshot>(() => readSnapshot(dataOwnerId));
   const pendingSave = useRef<PendingSave | null>(null);
 
-  const rememberPending = useCallback((ownerId: string, change: BuddySetsChange, replay: boolean) => {
+  /** Sole owner of composition: replay already carries the full pending intent. */
+  const pendingChangeFor = useCallback((ownerId: string, change: BuddySetsChange, replay: boolean) => {
     const pending = pendingSave.current;
-    const composed = !replay && pending?.ownerId === ownerId
-      ? composeChange(pending.change, change)
-      : change;
-    pendingSave.current = { ownerId, change: composed };
-    return composed;
+    if (!replay && pending?.ownerId === ownerId) return composeChange(pending.change, change);
+    return change;
   }, []);
 
   const attemptSave = useCallback((ownerId: string | null, change: BuddySetsChange, replay = false): boolean => {
     if (!ownerId) return false;
+    const composite = pendingChangeFor(ownerId, change, replay);
     // Another window may have written since this hook last rendered: apply the
-    // change to the record on disk, never to a whole stale React snapshot.
+    // whole composite to the record on disk, never to a stale React snapshot.
     const stored = readBuddySetsResult(ownerId);
     if (stored.status !== 'ready') {
-      // A transient read failure must preserve this submitted change, not just
-      // an earlier one. The form stays recoverable through read/save retry.
-      rememberPending(ownerId, change, replay);
+      pendingSave.current = { ownerId, change: composite };
       setSnapshot({ state: emptyBuddySets(), status: stored.status, saveFailed: true });
       return false;
     }
-    const next = normalizeBuddySets(change(stored.state));
+    const next = normalizeBuddySets(composite(stored.state));
     if (writeBuddySets(ownerId, next)) {
+      // Clear pending only after the full composite has been committed.
       pendingSave.current = null;
       setSnapshot({ state: next, status: 'ready', saveFailed: false });
       return true;
     }
-    rememberPending(ownerId, change, replay);
+    pendingSave.current = { ownerId, change: composite };
     setSnapshot({ state: stored.state, status: 'ready', saveFailed: true });
     return false;
-  }, [rememberPending]);
+  }, [pendingChangeFor]);
 
   const refresh = useCallback((preservePending = true) => {
     if (!preservePending) pendingSave.current = null;

@@ -152,6 +152,18 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
  * 点伙伴只切换主区域,左栏不再整栏切换。显示方式与收起状态独立，按账号记住。
  * 收起默认仅保留未读或等待处理的聊天，可选择显示所有头像。通知由任务侧栏负责。
  */
+type BuddySetNameRequest =
+  | { kind: 'new'; buddySetId: string }
+  | { kind: 'rename'; buddySetId: string; name: string };
+
+/** One naming request owns one create identity, even when a local save fails. */
+function newBuddySetRequest(): BuddySetNameRequest {
+  return {
+    kind: 'new',
+    buddySetId: `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+  };
+}
+
 export function TeammatesSection() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -185,18 +197,17 @@ export function TeammatesSection() {
   // 「伙伴集」是纯本机展示偏好:用户命名的可折叠容器,只收伙伴私聊行。
   const [buddySets, updateBuddySets, buddySetsStatus, retryBuddySets, buddySetsSaveFailed, retrySaveBuddySets] = useBuddySets();
   const buddySetText = buddySetCopy(t);
-  const [buddySetNameRequest, setBuddySetNameRequest] = useState<
-    { kind: 'new' } | { kind: 'rename'; buddySetId: string; name: string } | null
-  >(null);
+  const [buddySetNameRequest, setBuddySetNameRequest] = useState<BuddySetNameRequest | null>(null);
   const submitBuddySetName = (name: string) => {
-    if (!buddySetNameRequest) return;
-    if (buddySetNameRequest.kind === 'new' && buddySets.sets.length >= BUDDY_SET_LIMIT) {
+    const request = buddySetNameRequest;
+    if (!request) return;
+    if (request.kind === 'new' && buddySets.sets.length >= BUDDY_SET_LIMIT) {
       setBuddySetNameRequest(null);
       return;
     }
-    const saved = updateBuddySets((current) => buddySetNameRequest.kind === 'new'
-      ? createBuddySet(current, `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name)
-      : renameBuddySet(current, buddySetNameRequest.buddySetId, name));
+    const saved = updateBuddySets((current) => request.kind === 'new'
+      ? createBuddySet(current, request.buddySetId, name)
+      : renameBuddySet(current, request.buddySetId, name));
     // A failed local save keeps the draft open; the hook also retains the
     // submitted change behind its visible retry path.
     if (saved !== false) setBuddySetNameRequest(null);
@@ -1175,7 +1186,7 @@ export function TeammatesSection() {
                   {viewMode === mode && <Check size={15} className="ml-auto" />}
                 </DropdownMenuItem>
               ))}
-              <DropdownMenuItem onSelect={() => setBuddySetNameRequest({ kind: 'new' })}
+              <DropdownMenuItem onSelect={() => setBuddySetNameRequest(newBuddySetRequest())}
                 disabled={buddySets.sets.length >= BUDDY_SET_LIMIT}>
                 {buddySetText.new}
               </DropdownMenuItem>
@@ -1358,7 +1369,7 @@ export function TeammatesSection() {
             buddySets={buddySets}
             renderEntry={renderChatEntry}
             onChange={updateBuddySets}
-            onNewSet={() => setBuddySetNameRequest({ kind: 'new' })}
+            onNewSet={() => setBuddySetNameRequest(newBuddySetRequest())}
             onRename={(buddySetId, name) => setBuddySetNameRequest({ kind: 'rename', buddySetId, name })}
           />
         </div> : null}
@@ -1444,7 +1455,7 @@ export function TeammatesSection() {
       </div>
       </SectionCollapse>
       <BuddySetNameDialog
-        key={buddySetNameRequest?.kind === 'rename' ? buddySetNameRequest.buddySetId : 'new'}
+        key={buddySetNameRequest?.buddySetId ?? 'none'}
         open={buddySetNameRequest !== null}
         initialName={buddySetNameRequest?.kind === 'rename' ? buddySetNameRequest.name : ''}
         onOpenChange={(open) => { if (!open) setBuddySetNameRequest(null); }}
