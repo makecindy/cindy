@@ -684,8 +684,10 @@ describe('companion labels as the signed-in account reads them', () => {
   const hers = companion('hers', '青禾', 'ann');
   const namesakeOfAnn = companion('ann-namesake', 'Ann', 'me');
   const namesakeOfCindy = companion('cindy-namesake', 'Cindy', 'me');
+  const namesakeOfOrgMember = companion('org-namesake', 'Ann · Studio', 'me');
   const groupCindy = { id: 'cindy', kind: 'bot', state: 'joined', name: 'Cindy', assistant: true };
-  const members = [me, ann, mine, myOther, myNamesake, hers, namesakeOfAnn, namesakeOfCindy, groupCindy];
+  const members = [me, { ...ann, orgName: 'Studio', showOrgName: true }, mine, myOther, myNamesake, hers,
+    namesakeOfAnn, namesakeOfCindy, namesakeOfOrgMember, groupCindy];
 
   it.each([
     ['my own companion reads plainly, also beside another of mine', mine, 'me', '蓝杉'],
@@ -695,6 +697,7 @@ describe('companion labels as the signed-in account reads them', () => {
     ['and so does theirs for its own owner', hers, 'ann', '青禾 (Ann)'],
     ['mine sharing a person\'s name keeps the suffix', namesakeOfAnn, 'me', 'Ann (Chris)'],
     ['mine sharing the group Cindy\'s name keeps the suffix', namesakeOfCindy, 'me', 'Cindy (Chris)'],
+    ['mine sharing a person\'s organization-qualified name keeps the suffix', namesakeOfOrgMember, 'me', 'Ann · Studio (Chris)'],
     ['text everyone reads keeps every owner', mine, undefined, '蓝杉 (Chris)'],
   ] as const)('%s', (_case, member, selfId, label) => {
     expect(chatGroupMemberName(member, members, selfId)).toBe(label);
@@ -714,8 +717,28 @@ describe('companion labels as the signed-in account reads them', () => {
     expect(chatGroupMemberName({ ...mine, ownerName: 'Chris' }, [], 'me')).toBe('蓝杉 (Chris)');
   });
 
+  // PR #14308: two distinct raw names could project to the same full name, so typing it
+  // targeted neither companion. Cover the shared display and agent rosters (unit, no IPC).
+  it.each([false, true])('keeps projected names individually addressable (agent roster: %s)', everyNamesake => {
+    const other = companion('other', 'Pico', 'ann');
+    const namesake = companion('namesake', 'Pico (Ann)', 'me');
+    const chained = companion('chained', 'Pico (Ann) (Chris)', 'me');
+    const group = [me, ann, chained, namesake, other];
+    const roster = [other, namesake, chained].map(member => ({
+      botId: member.id, name: chatGroupMemberName(member, group, 'me', { everyNamesake }),
+      displayName: member.name, aliases: [chatGroupMemberName(member, group)],
+    }));
+    expect(roster.map(member => member.name)).toEqual([
+      'Pico (Ann)', 'Pico (Ann) (Chris)', 'Pico (Ann) (Chris) (Chris)',
+    ]);
+    for (const member of roster) {
+      expect(resolveBotGroupMentions(`@${member.name} 请检查`, { members: roster, allLabels: [] }).botIds)
+        .toEqual([member.botId]);
+    }
+  });
+
   it('lets the composer read an old 「伙伴名 (主人)」 draft as my own companion, alone with the group Cindy', () => {
-    const view = (member: typeof namesakeOfCindy | typeof groupCindy, alone: readonly typeof member[]) => ({
+    const view = (member: typeof namesakeOfCindy | typeof groupCindy, alone: Parameters<typeof chatGroupMemberName>[1]) => ({
       botId: member.id, actorId: member.id, actorKind: 'bot', isOwned: 'ownerActorId' in member && member.ownerActorId === 'me',
       ownerName: 'ownerActorId' in member ? 'Chris' : '', name: chatGroupMemberName(member, alone, 'me'), avatar: '', avatarColor: '', status: 'active',
     }) as BotGroupMemberView;

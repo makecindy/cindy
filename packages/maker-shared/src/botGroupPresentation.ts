@@ -51,6 +51,7 @@ export function groupAssistantComputerOptions(
 
 interface ChatGroupNamedMember {
   id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string; assistant?: boolean;
+  nickname?: string | null; orgName?: string | null; showOrgName?: boolean;
 }
 
 /** Language-neutral separator for an enterprise member's default org suffix (`Name · Org`). */
@@ -108,6 +109,9 @@ export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readon
   return owner?.name.trim() || member.ownerName?.trim() || '';
 }
 
+const chatGroupQualifiedName = (member: ChatGroupNamedMember, owner: string) =>
+  owner ? `${member.name} (${owner})` : member.name;
+
 /**
  * Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged.
  * A companion someone else brought reads 「伙伴名 (主人)」. Given `selfId`, in a group the viewer has
@@ -123,18 +127,30 @@ export function chatGroupMemberName(
 ): string {
   const owner = chatGroupOwnerName(member, members);
   if (member.kind !== 'bot' || !owner) return member.name;
-  const labelled = `${member.name} (${owner})`;
+  const labelled = chatGroupQualifiedName(member, owner);
   // Only a group the viewer sits in reads its own companions plainly; a direct room keeps the owner.
   if (!selfId || member.ownerActorId !== selfId
     || !members.some(other => other.id === selfId && other.kind === 'human' && other.state === 'joined')) return labelled;
   const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
   if (!othersHere && !options.everyNamesake) return member.name;
-  // The viewer's other companions share this suffix, so it could not tell them apart anyway.
-  const plain = member.name.trim();
-  const shared = members.some(other => other.id !== member.id && other.state === 'joined'
-    && !(other.kind === 'bot' && other.ownerActorId === selfId)
-    && [other.name, ...(other.assistant === true ? [BOT_GROUP_ASSISTANT_NAME] : [])].some(name => name.trim() === plain));
-  return shared ? labelled : member.name;
+  function hasNamesake(plain: string): boolean {
+    return members.some(other => {
+      if (other.id === member.id || other.state !== 'joined') return false;
+      const raw = other.name.trim();
+      if (other.assistant === true) return raw === plain || BOT_GROUP_ASSISTANT_NAME === plain;
+      if (other.kind !== 'bot') return raw === plain || chatGroupHumanDisplayName(other) === plain;
+      const own = other.ownerActorId === selfId;
+      // A shared raw name among my own companions cannot be disambiguated by adding the same owner.
+      if (!own && raw === plain) return true;
+      if (!plain.startsWith(`${other.name.trimStart()} (`)) return false;
+      const otherOwner = chatGroupOwnerName(other, members);
+      if (!otherOwner || chatGroupQualifiedName(other, otherOwner).trim() !== plain) return false;
+      // Another of mine occupies its qualified name only if it also needed the suffix.
+      // The lookup strictly shortens the name, so nested suffixes cannot form a cycle.
+      return !own || hasNamesake(raw);
+    });
+  }
+  return hasNamesake(member.name.trim()) ? labelled : member.name;
 }
 
 /** Choose the signed-in account's group manager for server mutations on either runtime. */
