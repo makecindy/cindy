@@ -3926,6 +3926,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setCapabilities(cachedCapabilities);
       setCapabilitiesLoading(false);
     } else {
+      setCapabilities(null);
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
@@ -3938,7 +3939,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
           // state 只经当前代际 commit 的订阅通知更新；revision 前旧请求晚到不会覆盖新快照。
-          commitAgentCapabilities(deviceId, currentAgentKind, generation, normalized);
+          commitAgentCapabilities(deviceId, currentAgentKind, generation, normalized, result);
         } else {
           if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return;
           if (!cachedCapabilities) setCapabilities(null);
@@ -4032,7 +4033,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (alternateCapabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
-          commitAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, generation, normalized);
+          commitAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, generation, normalized, result);
         } else {
           if (!isAgentCapabilitiesGenerationCurrent(modelCapabilitiesDeviceId, generation)) return;
           if (!cached) setAlternateCapabilities(null);

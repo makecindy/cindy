@@ -11,7 +11,7 @@
  *   capabilities?.availableModels.map(...);
  */
 import { useEffect, useState } from 'react';
-import { invokeModelCatalog, isModelCatalogTargetDisconnected } from '@/lib/invokeModelCatalog';
+import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry } from '@cindy/device-link';
@@ -472,7 +472,8 @@ async function fetchCapabilities(
   const cached = expiry.valid(key) ? cache.get(key) : undefined;
   if (cached) return cached;
   if (deviceId && isModelCatalogTargetDisconnected(deviceId)) {
-    throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline');
+    notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE });
+    throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
   }
   const ip = inflight.get(key);
   if (ip) return ip;
@@ -841,7 +842,7 @@ export function evictDeviceCapabilities(
     const event: DeviceCapabilitiesEvent = options?.keepIdle
       ? retainedKinds.has(agentKind)
         ? { status: 'stale' }
-        : { status: 'error', error: '[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline' }
+        : { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE }
       : {
           status: 'loading',
           ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),

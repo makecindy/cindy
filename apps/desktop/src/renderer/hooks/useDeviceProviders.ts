@@ -12,7 +12,7 @@
  * 调用方(ModelSelector)回退到基于 capabilities 的扁平列表(`selectVisibleModels`)。
  */
 import { useEffect, useState } from 'react';
-import { invokeModelCatalog, isModelCatalogTargetDisconnected } from '@/lib/invokeModelCatalog';
+import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, MetadataSnapshotExpiry, readProviderMetadataContinuity, isProviderAccessDeniedError,
@@ -226,7 +226,8 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
   const cached = getCachedDeviceProviders(deviceId);
   if (cached) return cached;
   if (isModelCatalogTargetDisconnected(deviceId)) {
-    throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline');
+    notifyDeviceProviders(deviceId, { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE, unsupported: false });
+    throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
   }
   const ip = inflight.get(deviceId);
   if (ip) return ip;
@@ -607,7 +608,7 @@ export function evictDeviceProviders(
   const event: DeviceProvidersEvent = options?.keepIdle
     ? hasDisplay
       ? { status: 'stale' }
-      : { status: 'error', error: '[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline', unsupported: false }
+      : { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE, unsupported: false }
     : {
         status: 'loading',
         ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),

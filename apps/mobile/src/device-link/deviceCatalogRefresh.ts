@@ -47,7 +47,7 @@ export function createDeviceCatalogRefresh(options: {
       ...(['claude-code', 'codex', 'pi'] as const).map(async (agent) => {
         const raw = await fetchAgentCapabilities(id, agent, () => read(() => options.readCapabilities(id, agent)));
         const normalized = normalizeMobileAgentCapabilities(raw);
-        if (!disposed && normalized) commitAgentCapabilities(id, agent, generation, normalized);
+        if (!disposed && normalized) commitAgentCapabilities(id, agent, generation, normalized, raw);
       }),
     ]);
     // A gate may close while a cache read waits for an older in-flight read.
