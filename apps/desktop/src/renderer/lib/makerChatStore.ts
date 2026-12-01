@@ -10945,9 +10945,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 
   // ── 插件任务页开页(taskView 槽):main 已做资格审与落点解析,这里只在该任务的
   // 右侧栏打开 / 聚焦任务页页签。只由主窗口处理；显式 focus 才按用户导航打开。
-  bindIpc(
-    (cb: (data: unknown, ownerStamp?: unknown) => void) =>
-      window.electronAPI.ghosts?.onTaskViewOpen?.(cb),
+  bindOptionalIpc(
+    window.electronAPI.ghosts?.onTaskViewOpen,
+    window.electronAPI.ghosts,
     (raw: unknown, ownerStamp?: unknown) => {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
