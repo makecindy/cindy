@@ -67,10 +67,13 @@ async function loadGuard(server: ReturnType<typeof soundServer>) {
 }
 
 beforeEach(() => {
-  vi.resetModules();
   vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  // The tool runner is the module's only per-test state; reset it instead of reloading the module.
+  (await import('../SystemAudioMuteGuard')).setLinuxAudioToolRunnerForTesting(null);
+  vi.restoreAllMocks();
+});
 
 it('mutes the PipeWire default output while dictating and unmutes it afterwards', async () => {
   const server = soundServer();
