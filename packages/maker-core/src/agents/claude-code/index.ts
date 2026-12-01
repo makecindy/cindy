@@ -1924,6 +1924,16 @@ export class ClaudeCodeAgent extends BaseAgent {
     let midConversationSystemProviderId = opts.providerId;
     const modelCapabilitiesKey = 'CLAUDE_CODE_MODEL_CAPABILITIES';
     let appliedMidConversationSystemFallback: string | undefined;
+    const toolSearchNeedsRebuild = async (model: string, providerId: string | null) => {
+      const resolve = this.deps.runtimeConfig.resolveClaudeToolSearch;
+      if (!resolve) return false;
+      const target = await resolve({
+        credentialMode: opts.remoteHostId && !providerId ? 'gateway-key'
+          : resolveAgentCredentialMode({ agentKind: 'claude-code', providerId, model }),
+        sessionProviderId: providerId, spawnMode: opts.remoteHostId ? 'remote' : 'local',
+      });
+      return target !== (remoteEnv ?? env).ENABLE_TOOL_SEARCH;
+    };
     const midConversationSystemFallbackFor = async (wireModel: string, providerId?: string | null) => {
       // Claude strips its long-context suffix before looking up capabilities.
       const selector = wireModel.replace(/\[1m\]$/, '');
@@ -8280,6 +8290,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         return expected.CLAUDE_CODE_AUTO_COMPACT_WINDOW !== liveEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW
           || expected.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE !== liveEnv?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
           || resolveMaxOutputTokens(model, provider) !== appliedMaxOutputTokens
+          || await toolSearchNeedsRebuild(model, provider)
           || (await midConversationSystemFallbackFor(
             sdkModelFor(model), target?.providerId !== undefined ? target.providerId : midConversationSystemProviderId,
           )) !== appliedMidConversationSystemFallback;
@@ -8300,6 +8311,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         const targetProviderId = setModelOpts?.providerId !== undefined
           ? setModelOpts.providerId
           : mutableProviderId;
+        if (await toolSearchNeedsRebuild(newModel, targetProviderId)) {
+          const code = opts.remoteHostId ? 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE' : 'CLAUDE_MODEL_SWITCH_REQUIRES_REBUILD';
+          throw Object.assign(new Error(`[${code}] Tool Search changed; switching models requires a session rebuild`), { code });
+        }
         // 远端会话切换模型/来源:远端 env 在 spawn 时已烤进 daemon,无法热改。若新
         // 模型/来源解析出的路由与当前不一致(路由类型或 env 内容变化),继续用旧
         // env 会以错误 endpoint/凭证打新模型(401/404/错租户)。重新解析比对,

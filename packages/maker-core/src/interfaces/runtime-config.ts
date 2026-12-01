@@ -63,6 +63,7 @@ export interface AgentRuntimeConfig {
    * 开启(issue #2929)。静态对象形态语义不变。
    */
   behaviorFlags?: Record<string, string> | ((ctx: BehaviorFlagsContext) => Record<string, string>);
+  resolveClaudeToolSearch?: (ctx: BehaviorFlagsContext) => Promise<string>;
 
   /** Local Claude spawn policy for native Messages routes that reject system turns. */
   needsClaudeMidConversationSystemFallback?: (opts: {

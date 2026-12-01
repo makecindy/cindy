@@ -206,6 +206,7 @@ async function startRewindableSession(
     autoCompactThresholdPct?: number;
     idleTimeoutMs?: number;
     remoteHostId?: string;
+    resolveClaudeToolSearch?: () => Promise<string>;
     fastMode?: boolean;
     fastModePolicy?: StartSessionOptions['fastModePolicy'];
     model?: string;
@@ -244,6 +245,7 @@ async function startRewindableSession(
     ...createDeps(
       {
         autoCompactThresholdPct: options.autoCompactThresholdPct,
+        resolveClaudeToolSearch: options.resolveClaudeToolSearch,
         needsClaudeMidConversationSystemFallback: options.needsClaudeMidConversationSystemFallback,
         shouldHandoffAfterContextAssessment: options.shouldHandoffAfterContextAssessment,
       },
@@ -294,6 +296,23 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent runtime settings during rewind window', () => {
+  it.each([undefined, 'ssh-test'])('checks the frozen Tool Search value even for unchanged route IDs (%s)', async remoteHostId => {
+    const resolveClaudeToolSearch = vi.fn(async () => 'true');
+    const model = 'claude-opus-4-6';
+    const target = { providerId: 'messages' };
+    const { handle, firstQuery } = await startRewindableSession({ model, ...target, remoteHostId, resolveClaudeToolSearch });
+    try {
+      expect(await handle.requiresModelSwitchRebuild?.(model, target)).toBe(false);
+      await handle.setModel?.(model, target);
+      firstQuery.setModel.mockClear();
+      resolveClaudeToolSearch.mockResolvedValue('false');
+      expect(await handle.requiresModelSwitchRebuild?.(model, target)).toBe(true);
+      await expect(handle.setModel?.(model, { providerId: 'other' })).rejects.toThrow(/requires.*rebuild|REMOTE_MODEL_SWITCH_ROUTE_CHANGE/i);
+      expect(firstQuery.setModel).not.toHaveBeenCalled();
+      resolveClaudeToolSearch.mockResolvedValue('true');
+      expect(await handle.requiresModelSwitchRebuild?.(model, { providerId: 'other' })).toBe(false);
+    } finally { await handle.close(); }
+  });
   it('exposes the local child Tool Search value independently of later environment changes', async () => {
     vi.stubEnv('ENABLE_TOOL_SEARCH', 'auto:10');
     try {

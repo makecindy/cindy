@@ -61,14 +61,14 @@ function normalize(value: unknown): string | undefined {
   return TOOL_SEARCH_VALUE.test(trimmed) ? trimmed.toLowerCase() : undefined;
 }
 
-export function readUserToolSearchOverride(
+export async function readUserToolSearchOverride(
   env: NodeJS.ProcessEnv = process.env,
   homeDir: string = os.homedir(),
-): string | undefined {
+): Promise<string | undefined> {
   const fromEnv = normalize(env.ENABLE_TOOL_SEARCH);
   if (fromEnv) return fromEnv;
   try {
-    const raw = fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8');
+    const raw = await fs.promises.readFile(path.join(homeDir, '.claude', 'settings.json'), 'utf8');
     const text = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
     const parsed: unknown = JSON.parse(stripJsonc(text));
     const settingsEnv = (parsed as { env?: Record<string, unknown> } | null)?.env;

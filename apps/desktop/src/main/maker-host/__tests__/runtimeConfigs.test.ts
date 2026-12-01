@@ -201,7 +201,7 @@ it('never treats a retired independent Claude account as a connected subscriptio
   vi.doMock('../claude-user-tool-search.js', () => ({ readUserToolSearchOverride: readOverride }));
   try {
     const { buildDesktopClaudeRuntimeConfig } = await import('../runtime-configs.js');
-    const flags = buildDesktopClaudeRuntimeConfig(() => 'http://localhost').behaviorFlags;
+    const { behaviorFlags: flags, resolveClaudeToolSearch } = buildDesktopClaudeRuntimeConfig(() => 'http://localhost');
     if (typeof flags !== 'function') throw new Error('expected spawn flags');
     expect(flags({ credentialMode: 'provider-oauth', sessionProviderId: 'claude-work' } as never))
       .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ENABLE_TOOL_SEARCH: 'true' });
@@ -213,14 +213,14 @@ it('never treats a retired independent Claude account as a connected subscriptio
     const messages = { credentialMode: 'provider-oauth', sessionProviderId: 'custom-messages' } as const;
     expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ATTRIBUTION_HEADER: '0' });
     readOverride.mockReturnValueOnce('false');
-    expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'false' });
+    expect(await resolveClaudeToolSearch!(messages)).toBe('false');
     // issue #7524:用户显式的 ENABLE_TOOL_SEARCH 经 runtime-configs 接线压过来源默认值,
     // 且只对本机 spawn 生效;远端 spawn 不读本机配置。
     readOverride.mockReturnValue('true');
     const custom = { credentialMode: 'provider-oauth', sessionProviderId: 'openrouter-custom' };
-    expect(flags({ ...custom, spawnMode: 'local' } as never)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true' });
+    expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'local' } as never)).toBe('true');
     readOverride.mockClear();
-    expect(flags({ ...custom, spawnMode: 'remote' } as never)).toMatchObject({ ENABLE_TOOL_SEARCH: 'false' });
+    expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'remote' } as never)).toBe('false');
     expect(readOverride).not.toHaveBeenCalled();
   } finally {
     vi.doUnmock('../active-catalog.js');

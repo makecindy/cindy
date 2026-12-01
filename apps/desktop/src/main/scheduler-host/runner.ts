@@ -565,7 +565,7 @@ function isModelSwitchRebuildRequiredError(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     'code' in error &&
-    error.code === 'CODEX_MODEL_SWITCH_REQUIRES_REBUILD'
+    (error.code === 'CODEX_MODEL_SWITCH_REQUIRES_REBUILD' || error.code === 'CLAUDE_MODEL_SWITCH_REQUIRES_REBUILD' || error.code === 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE')
   );
 }
 
@@ -2327,12 +2327,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // 空闲直发可以安全关掉旧 handle，再让下面的 createSession 用新目录 cold resume；
         // 不能继续走 setModel 的 non-fatal fallback，否则本轮会静默沿用旧模型/窗口。
         try {
-          await prepareLocalSessionCredentialModeSwitch({
-            maker: this.deps.maker,
-            sessionId,
-            isSessionInTurn: this.runtime.isSessionInTurn,
-            signal: ctx.signal,
-          });
+          if (liveSession.remoteHostId && liveSession.agentKind === 'claude-code') {
+            throwIfFireAborted(ctx.signal, 'session creation');
+            if (this.runtime.isSessionInTurn?.(sessionId)) throw new CredentialModeSwitchBusyError([sessionId]);
+            const closed = await withRehydrateCloseSuppressed(sessionId, () =>
+              this.deps.maker.closeSessionIfCurrent(liveSession, 'runtime-refresh', { onlyIfIdle: true }));
+            if (closed !== 'closed') throw new CredentialModeSwitchBusyError([sessionId]);
+          } else {
+            await prepareLocalSessionCredentialModeSwitch({
+              maker: this.deps.maker,
+              sessionId,
+              isSessionInTurn: this.runtime.isSessionInTurn,
+              signal: ctx.signal,
+            });
+          }
         } catch (err) {
           if (err instanceof CredentialModeSwitchBusyError) {
             return this.failOrDeferSessionRunning(schedule, ctx, sessionId, isHeartbeat);
@@ -3007,7 +3015,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           // 形态的改道热换即可生效(PR #744 review 第二十七轮)。
           if (
             effectiveAgentKind !== 'pi' &&
-            shouldCloseSessionForCredentialSwitch({
+            (shouldCloseSessionForCredentialSwitch({
               sessionId: session.id,
               agentKind: scheduledBuiltinAgentKind(session.agentKind),
               remoteHostId: session.remoteHostId,
@@ -3020,7 +3028,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
               currentCodexThreadModelProviderId: session.codexThreadModelProviderId,
               currentCodexCindyRemoteCompactionCompatible:
                 session.codexCindyRemoteCompactionCompatible,
-            })
+            }) || (effectiveAgentKind === 'claude-code' && await session.requiresModelSwitchRebuild?.(runtimeModel, { providerId: verdict.providerId })))
           ) {
             throw new Error(
               `schedule route rerouted across credential modes after session creation; failing this run so the next fire rebuilds the session (model "${runtimeModel}" → provider "${verdict.providerId}")`,

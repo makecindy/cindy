@@ -82,7 +82,8 @@ async function observe(config: Config): Promise<Record<string, unknown>> {
         out[name] = await (value as () => Promise<string>)();
         break;
       case 'behaviorFlags':
-        out[name] = FLAG_CONTEXTS.map((ctx) => (value as (c: unknown) => unknown)(ctx));
+      case 'resolveClaudeToolSearch':
+        out[name] = await Promise.all(FLAG_CONTEXTS.map((ctx) => (value as (c: unknown) => unknown)(ctx)));
         break;
       case 'taskShellEnv':
         out[name] = (value as (c: unknown) => unknown)({ sessionId: 'parity-task' });

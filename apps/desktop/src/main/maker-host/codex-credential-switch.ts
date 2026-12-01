@@ -12,7 +12,6 @@ import {
 } from '@cindy/maker-core';
 
 import { claudeToolSearchMode } from './claude-behavior-flags.js';
-import { readUserToolSearchOverride } from './claude-user-tool-search.js';
 import { isAnthropicWireModel } from './claude-gateway-config.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
 import {
@@ -371,9 +370,9 @@ export function shouldCloseSessionForCredentialSwitch(
       hasClaudeNativeLogin()
     ) return true;
     // Tool Search is also spawn-time state, independent of the credential family.
-    if (currentProviderId !== nextProviderId || input.currentModel !== input.nextModel) {
-      const target = readUserToolSearchOverride() ?? claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native, next?.routing['claude-code']?.supportsDeferredTools);
-      const applied = input.appliedClaudeToolSearch ?? claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native, current?.routing['claude-code']?.supportsDeferredTools);
+    if (input.appliedClaudeToolSearch === undefined && (currentProviderId !== nextProviderId || input.currentModel !== input.nextModel)) {
+      const target = claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native, next?.routing['claude-code']?.supportsDeferredTools);
+      const applied = claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native, current?.routing['claude-code']?.supportsDeferredTools);
       if (applied !== target) return true;
     }
   }
