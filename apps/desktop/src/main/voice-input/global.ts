@@ -78,6 +78,11 @@ import {
   executeLinuxX11GuardedPaste,
   linuxTextInsertionClient,
 } from './linuxTextInsertion.js';
+import {
+  executeLinuxHyprlandGuardedPaste,
+  isHyprlandVoiceAutoPasteEnvironment,
+  linuxHyprlandTextInsertionClient,
+} from './linuxHyprlandTextInsertion.js';
 import { ShortcutHoldPhaseController } from './ShortcutHoldPhaseController.js';
 import { isWaylandDesktop } from '../remote-desktop/waylandCapture.js';
 import {
@@ -266,7 +271,9 @@ type MacPasteTarget = {
   hwnd?: string;
   /** X11 Window ID serialized as decimal string (Linux X11 global overlay only). */
   xid?: string;
-  /** X11 WM_CLASS strings (instance / class) for terminal paste shortcut detection. */
+  /** Hyprland window address from hyprctl activewindow -j (Linux Hyprland global overlay only). */
+  hyprAddress?: string;
+  /** Window class strings (X11 WM_CLASS / Hyprland class) for terminal paste shortcut detection. */
   wmClass?: string[];
 };
 
@@ -2894,7 +2901,8 @@ function shouldResolveFocusedDisplay(): boolean {
   if (
     process.platform !== 'darwin' &&
     process.platform !== 'win32' &&
-    !isLinuxX11GlobalVoiceSupported(process.platform, process.env)
+    !isLinuxX11GlobalVoiceSupported(process.platform, process.env) &&
+    !isHyprlandVoiceAutoPasteEnvironment(process.platform, process.env)
   ) {
     return false;
   }
@@ -3034,21 +3042,11 @@ async function pasteTextToFocusedTarget(
       return 'pasted';
     }
     if (isWaylandDesktop(process.platform, process.env)) {
-      // Generic Wayland compositors isolate synthetic keyboard injection across
-      // clients. Copy the transcript to the clipboard without overwriting or
-      // clearing it afterward so the user can press Ctrl+V directly.
-      clipboard.writeText(text, 'clipboard');
-      if (clipboard.readText('clipboard') !== text) {
-        throw new PasteCommandError(
-          'Could not copy voice input text to the clipboard.',
-          'Wayland clipboard verification failed.',
-          'failed',
-        );
+      if (isHyprlandVoiceAutoPasteEnvironment(process.platform, process.env)) {
+        const hyprlandOutcome = await pasteTextToLinuxHyprlandTarget(text, pasteTarget);
+        if (hyprlandOutcome === 'pasted') return 'pasted';
       }
-      log.info('copied global voice input text to Wayland clipboard', {
-        chars: text.length,
-      });
-      return 'copiedToClipboard';
+      return copyTextToWaylandClipboard(text);
     }
     await pasteTextToLinuxX11Target(text, pasteTarget);
     return 'pasted';
@@ -3299,7 +3297,107 @@ async function captureOverlayPasteTarget(
   if (isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
     return captureLinuxX11PasteTarget(options);
   }
+  if (isHyprlandVoiceAutoPasteEnvironment(process.platform, process.env)) {
+    return captureLinuxHyprlandPasteTarget(options);
+  }
   return null;
+}
+
+async function captureLinuxHyprlandPasteTarget(
+  options?: { onFocusedWindowFrame?: (frame: Rectangle | null, source: string) => void },
+): Promise<CapturedOverlayTarget | null> {
+  const onFocusedWindowFrame = options?.onFocusedWindowFrame;
+  try {
+    const captured = await linuxHyprlandTextInsertionClient.captureTarget({
+      withFocusedFrame: Boolean(onFocusedWindowFrame),
+    });
+    if (!captured) return null;
+    if (onFocusedWindowFrame) {
+      onFocusedWindowFrame(captured.frame, 'hyprland');
+    }
+    log.debug(PASTE_DEBUG_TAG, 'capture target result (linux-hyprland)', {
+      target: describePasteTarget(captured.target),
+      wmClass: captured.target.wmClass,
+      hasFocusedWindowFrame: Boolean(captured.frame),
+    });
+    return {
+      target: captured.target,
+      context: null,
+      frame: captured.frame,
+    };
+  } catch (error) {
+    log.debug(PASTE_DEBUG_TAG, 'linux hyprland capture target unavailable', {
+      error: getPasteErrorDetail(error),
+    });
+    return null;
+  }
+}
+
+function copyTextToWaylandClipboard(text: string): 'copiedToClipboard' {
+  // Generic Wayland compositors isolate synthetic keyboard injection across
+  // clients. Copy the transcript to the clipboard without overwriting or
+  // clearing it afterward so the user can press Ctrl+V directly.
+  clipboard.writeText(text, 'clipboard');
+  if (clipboard.readText('clipboard') !== text) {
+    throw new PasteCommandError(
+      'Could not copy voice input text to the clipboard.',
+      'Wayland clipboard verification failed.',
+      'failed',
+    );
+  }
+  log.info('copied global voice input text to Wayland clipboard', {
+    chars: text.length,
+  });
+  return 'copiedToClipboard';
+}
+
+async function pasteTextToLinuxHyprlandTarget(
+  text: string,
+  pasteTarget: MacPasteTarget | null,
+): Promise<'pasted' | 'fallbackToClipboard'> {
+  const pasteStartedAt = Date.now();
+  const result = await executeLinuxHyprlandGuardedPaste({
+    text,
+    target: pasteTarget,
+    client: linuxHyprlandTextInsertionClient,
+    clipboard: {
+      writeText: (value) => clipboard.writeText(value, 'clipboard'),
+      readText: () => clipboard.readText('clipboard'),
+      clear: () => clipboard.clear('clipboard'),
+    },
+    captureSnapshot: captureClipboardSnapshot,
+    restoreSnapshotSync: restoreClipboardSnapshot,
+    scheduleSnapshotRestore: (snapshot, expectedTemporaryText) =>
+      scheduleClipboardRestore(snapshot, expectedTemporaryText, LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS),
+  });
+  if (result.ok) {
+    log.info('pasted global voice input text', {
+      chars: text.length,
+      platform: process.platform,
+      backend: 'hyprland-virtual-keyboard',
+      target: describePasteTarget(pasteTarget),
+      currentProcessName: result.currentProcessName,
+      shortcut: result.shortcut,
+      commandIssued: true,
+      verified: Boolean(pasteTarget?.hyprAddress),
+      elapsedMs: Date.now() - pasteStartedAt,
+    });
+    return 'pasted';
+  }
+  // If focus shifted away from the captured window (or no external window is
+  // focused), refuse to paste and keep the user's restored clipboard intact.
+  if (
+    result.code === 'unavailable' &&
+    (result.detail === 'hyprland_target_changed' || result.detail === 'no_focused_window')
+  ) {
+    throw new PasteCommandError(result.message, result.detail, result.code);
+  }
+  // Infrastructure failure (missing hyprctl or virtual-keyboard helper): fall
+  // back cleanly to the Wayland clipboard prompt (Tier B).
+  log.info('Hyprland auto-paste unavailable; falling back to Wayland clipboard', {
+    detail: result.detail,
+  });
+  return 'fallbackToClipboard';
 }
 
 async function captureLinuxX11PasteTarget(
@@ -4064,7 +4162,12 @@ function pasteContextText(context: MacPasteContext | null | undefined): Record<s
 }
 
 async function resolveOverlayPasteTarget(): Promise<MacPasteTarget | null> {
-  if (process.platform !== 'darwin') return null;
+  if (
+    process.platform !== 'darwin' &&
+    !isHyprlandVoiceAutoPasteEnvironment(process.platform, process.env)
+  ) {
+    return null;
+  }
   if (overlayPasteTarget) {
     log.debug(PASTE_DEBUG_TAG, 'resolve target from cache', {
       target: describePasteTarget(overlayPasteTarget),

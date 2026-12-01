@@ -197,6 +197,8 @@ const mocks = vi.hoisted(() => {
       };
     },
   );
+  const hyprlandCaptureTarget = vi.fn();
+  const hyprlandPasteVerified = vi.fn();
 
   return {
     handlers,
@@ -215,6 +217,8 @@ const mocks = vi.hoisted(() => {
     waylandPortalStop,
     waylandPortalRegister,
     waylandPortalHandlers,
+    hyprlandCaptureTarget,
+    hyprlandPasteVerified,
     focusedWindow,
     recordingEvent,
     mainWindow,
@@ -270,6 +274,17 @@ vi.mock('../../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js', async 
   };
 });
 
+vi.mock('../linuxHyprlandTextInsertion.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../linuxHyprlandTextInsertion.js')>();
+  return {
+    ...actual,
+    linuxHyprlandTextInsertionClient: {
+      captureTarget: mocks.hyprlandCaptureTarget,
+      pasteVerified: mocks.hyprlandPasteVerified,
+    },
+  };
+});
+
 vi.mock('electron', () => ({
   app: {
     focus: vi.fn(),
@@ -302,6 +317,13 @@ vi.mock('electron', () => ({
     readText: mocks.clipboardReadText,
     clear: mocks.clipboardClear,
     availableFormats: mocks.clipboardAvailableFormats,
+    readHTML: vi.fn(() => ''),
+    readRTF: vi.fn(() => ''),
+    readImage: vi.fn(() => ({ isEmpty: () => true })),
+    readBuffer: vi.fn(() => Buffer.alloc(0)),
+    write: vi.fn((data: { text?: string }) => {
+      if (typeof data?.text === 'string') mocks.clipboardState.text = data.text;
+    }),
   },
   globalShortcut: {
     register: vi.fn((accelerator: string, callback: () => void) => {
@@ -2756,6 +2778,65 @@ describe('voice input global shortcut registration', () => {
         expect(mocks.clipboardWriteText).toHaveBeenCalledWith('你好 Wayland', 'clipboard');
         expect(mocks.clipboardState.text).toBe('你好 Wayland');
         expect(mocks.clipboardClear).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    // 依据：项 3 Tier A — Hyprland Wayland 上优先走剪贴板守卫自动粘贴；helper 失败时回退到 Tier B
+    // 剪贴板提示（copiedToClipboard），焦点变化时立即还原剪贴板并拒贴（unavailable）。
+    // 覆盖缺口：global.ts 尚无 Hyprland 自动粘贴路由及降级边界测试。
+    // 最小失败输入：WAYLAND_DISPLAY=wayland-1 + HYPRLAND_INSTANCE_SIGNATURE=sig123 调用 voice-input:global-paste。
+    // tier: unit。
+    it('auto-pastes on Hyprland Wayland, falls back to clipboard on helper failure, and refuses paste on focus change', async () => {
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-1');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubEnv('HYPRLAND_INSTANCE_SIGNATURE', 'sig123');
+      setPlatform('linux');
+      mocks.clipboardState.text = 'prior clip';
+      mocks.clipboardWriteText.mockClear();
+      mocks.clipboardClear.mockClear();
+      mocks.hyprlandPasteVerified.mockReset();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        const pasteHandler = mocks.handlers.get('voice-input:global-paste');
+
+        // 1. Success path -> auto-pasted via Hyprland virtual keyboard.
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'firefox',
+        });
+        const okResult = await pasteHandler?.({}, { text: '你好 Hyprland' });
+        expect(okResult).toEqual({ ok: true });
+        expect(mocks.hyprlandPasteVerified).toHaveBeenCalledOnce();
+
+        // 2. Helper failure -> gracefully falls back to Tier B copiedToClipboard with text preserved on clipboard.
+        mocks.clipboardState.text = 'prior clip 2';
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: false,
+          outcome: 'failed',
+          reason: 'virtual_keyboard_unavailable',
+          commandIssued: false,
+        });
+        const fallbackResult = await pasteHandler?.({}, { text: '降级到剪贴板' });
+        expect(fallbackResult).toMatchObject({ ok: false, errorCode: 'copiedToClipboard' });
+        expect(mocks.clipboardState.text).toBe('降级到剪贴板');
+
+        // 3. Focus changed -> restores prior clipboard and returns unavailable (never pastes into wrong window).
+        mocks.clipboardState.text = 'prior clip 3';
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: false,
+          outcome: 'target_changed',
+          reason: 'hyprland_target_changed',
+          commandIssued: false,
+        });
+        const changedResult = await pasteHandler?.({}, { text: '焦点已切走' });
+        expect(changedResult).toMatchObject({ ok: false, errorCode: 'unavailable' });
+        expect(mocks.clipboardState.text).toBe('prior clip 3');
       } finally {
         vi.unstubAllEnvs();
       }
