@@ -194,6 +194,59 @@ describe('partner work feedback', () => {
     expect(completed).not.toContain('Saving memory…');
     expect(completed).toContain('message.workGroupToggle');
   });
+
+  // Row-storm regression (Android: each teammate step re-rendered every visible row). LegendList
+  // re-runs renderItem for all visible rows when extraData changes, so a new progress label must
+  // update the running row without a new extraData. Minimal failure: label A -> B. Tier: unit/jsdom.
+  it('updates the live work title without invalidating every row', () => {
+    const messages = [msg('u', 'user', 'Remember this'), msg('c', 'tool_use', {
+      toolName: 'bot_memory', toolUseId: 'c', input: { action: 'write' },
+    }, { toolUseId: 'c' })];
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
+    const { act } = require('react') as typeof import('react');
+    const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    act(() => root.render(<MessageRenderer items={items} companion isSessionStreaming companionWorkingLabel="Saving memory…"
+      onCopyMessageLink={() => {}} />));
+    const before = viewportHarness.list.extraData;
+    expect(host.innerHTML).toContain('Expand Saving memory…');
+    act(() => root.render(<MessageRenderer items={items} companion isSessionStreaming companionWorkingLabel="Reading memory…"
+      onCopyMessageLink={() => {}} />));
+    expect(host.innerHTML).toContain('Expand Reading memory…');
+    expect(host.innerHTML).not.toContain('Saving memory…');
+    expect(viewportHarness.list.extraData).toBe(before);
+    act(() => root.unmount());
+  });
+});
+
+describe('settled Markdown body reuse', () => {
+  // Reopen/scroll regression (Android: ~108 full parses per 30 s for 371 messages). Production rows
+  // remount on every task reopen; a settled body must reuse its parse, a streaming one must not be
+  // kept. Minimal failure: mount the same settled reply twice. Tier: unit/jsdom.
+  it('parses a settled reply once across remounts and does not keep streaming text', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const metrics = await import('@/session/mobileMarkdownRenderMetrics');
+    const { clearMobileMarkdownDocumentCache } = await import('@/session/messageMarkdown');
+    clearMobileMarkdownDocumentCache();
+    setMobileDebugSink(() => {});
+    try {
+      const settled = buildMobileMessageRenderItems([msg('a', 'assistant', 'Settled **reply** body')], { isSessionStreaming: false });
+      metrics.resetMobileMarkdownRenderMetrics();
+      renderClient(<MessageRenderer items={settled} />);
+      renderClient(<MessageRenderer items={settled} />);
+      expect(metrics.getMobileMarkdownRenderMetrics()).toMatchObject({ fullParseCount: 1, cacheHitCount: 1 });
+      const streaming = buildMobileMessageRenderItems([msg('b', 'assistant', 'Streaming **reply** so far', { agentMeta: { isStreaming: true } })], { isSessionStreaming: true });
+      metrics.resetMobileMarkdownRenderMetrics();
+      renderClient(<MessageRenderer items={streaming} isSessionStreaming />);
+      renderClient(<MessageRenderer items={streaming} isSessionStreaming />);
+      expect(metrics.getMobileMarkdownRenderMetrics()).toMatchObject({ fullParseCount: 2, cacheHitCount: 0 });
+    } finally {
+      setMobileDebugSink(undefined);
+      clearMobileMarkdownDocumentCache();
+    }
+  });
 });
 
 describe('running work group expansion', () => {

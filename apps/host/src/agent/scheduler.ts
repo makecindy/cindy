@@ -276,6 +276,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         }, {
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
+          remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
           shouldApplyExclusiveProviderRerouteLive,
           createMessage: (...args) => {
             assertOwner();
@@ -483,6 +484,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     operations,
     supportsProjectAutomation(): boolean {
       return !!projects && !stopping && !ports.profileHold() && host.getSchedulerIfInitialized() !== null;
+    },
+    deleteCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['deleteProjectSchedules']>) {
+      assertActive();
+      return host.getProjectAutomationLoader().deleteProjectSchedules(...args);
     },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();

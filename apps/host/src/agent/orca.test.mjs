@@ -66,7 +66,7 @@ const provider = { id: 'orca-fixture-provider', name: 'Fixture route', source: '
 const ownerId = 'orca-fixture-owner';
 
 async function until(read) {
-  const untilMs = Date.now() + 3000;
+  const untilMs = Date.now() + 10_000;
   do {
     const value = await read();
     if (value) return value;
@@ -121,11 +121,11 @@ async function openController(url, id, topics, trace = []) {
     client.start();
     await until(() => client.getStatus() === 'online');
     if (id === 'guest') return { client, invoke: (channel, ...args) => client.invoke(
-      providerShareHostPeer('fixture-share', 'host'), { channel, args }, 3500) };
+      providerShareHostPeer('fixture-share', 'host'), { channel, args }, 10_000) };
     await client.openLink('host', { controllerName: id, protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
     const invoke = async (channel, ...args) => {
       const prior = trace.length;
-      try { return await client.invoke('host', { channel, args }, 3500); }
+      try { return await client.invoke('host', { channel, args }, 10_000); }
       catch (error) {
         // The relay sees encrypted payloads; correlate the transport request id
         // with the channel known by this caller, without inspecting ciphertext.
@@ -170,6 +170,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', ownerId, true);
   const sql = new Database(path.join(profile, 'orca.sqlite'));
+  // Match production localDb pragmas (startupCore.ts): default DELETE + FULL
+  // syncs a journal file on every write, which stalls multi-write Orca flows
+  // under concurrent Windows CI disk I/O.
+  sql.pragma('journal_mode = WAL');
+  sql.pragma('synchronous = NORMAL');
   for (const table of [sessions, messages, orcaTeams, orcaWorkers, orcaWorkerCreationReservations, orcaRemoteOpens, agentInputQueueSnapshots, botSessionLinks, botProfiles]) {
     const name = getTableName(table);
     const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`);
@@ -625,6 +630,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     target_session_id: first.workerSessionId, message: 'check the fixture',
   });
   assert.equal(dispatch.ok, true, JSON.stringify(dispatch));
+  await until(() => runtime.maker.getSession(first.workerSessionId)?.sent.some(text => typeof text === 'string' && text.includes('check the fixture')));
   runtime.terminal(runtime.maker.getSession(first.workerSessionId), 'checked the fixture');
   await until(() => runtime.maker.getSession('lead')?.sent.some(text => typeof text === 'string' && text.includes('checked the fixture')));
 

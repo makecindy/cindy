@@ -333,6 +333,9 @@ export interface SchedulerMcpDeps {
     lastReceivedAt?: number;
     received: number;
     ignored: number;
+    dispatched?: number;
+    maxRuns?: number;
+    limitReachedAt?: number;
     connected?: boolean;
     problem?: string;
     quotaLimit?: number;

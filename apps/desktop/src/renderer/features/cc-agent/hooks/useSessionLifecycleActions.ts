@@ -25,6 +25,7 @@
 
 import { useCallback } from 'react';
 import { flushSync } from 'react-dom';
+import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import { isSessionRemovalRouteCurrent } from '../lib/sessionRemovalNavigation';
 import { useTranslation } from 'react-i18next';
@@ -81,11 +82,12 @@ function setStatusInOrder(
       ? sessionService.setStatus(sessionId, status, target, true)
       : sessionService.setStatus(sessionId, status, target);
   if (target.kind !== 'device-link') return write();
-  const previous = remoteStatusWrites.get(sessionId);
+  const key = sessionRowKey({ id: sessionId, deviceLinkDeviceId: target.deviceId });
+  const previous = remoteStatusWrites.get(key);
   const next = previous ? previous.then(write, write) : write();
-  remoteStatusWrites.set(sessionId, next);
+  remoteStatusWrites.set(key, next);
   const release = () => {
-    if (remoteStatusWrites.get(sessionId) === next) remoteStatusWrites.delete(sessionId);
+    if (remoteStatusWrites.get(key) === next) remoteStatusWrites.delete(key);
   };
   next.then(release, release);
   return next;
@@ -93,6 +95,7 @@ function setStatusInOrder(
 
 export interface RunSessionActionOptions {
   /** 归档预检与确认。远程任务先乐观换桶，未获确认不写入、不清理或跳离详情。 */
+  statusWriteTarget?: sessionService.SessionStatusWriteTarget;
   prepareArchive?: (isCurrent: () => boolean) => Promise<TaskArchiveConfirmation>;
   /** 当前活跃会话 id —— 决定 archive / delete 后是否需要跳走。 */
   activeSessionId: string | null | undefined;
@@ -159,11 +162,11 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
     async (
       sessionId: string,
       action: 'delete' | 'archive',
-      { activeSessionId, deleteRedirectRoute, prepareArchive, deleteTarget }: RunSessionActionOptions,
+      { activeSessionId, deleteRedirectRoute, prepareArchive, deleteTarget, statusWriteTarget: rowTarget }: RunSessionActionOptions,
     ) => {
       const actionStartedAt = performance.now();
       const targetStatus: SessionStatus = action === 'delete' ? 'deleted' : 'archived';
-      const statusWriteTarget = await sessionService.resolveStatusWriteTarget(sessionId);
+      const statusWriteTarget = rowTarget ?? await sessionService.resolveStatusWriteTarget(sessionId);
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
       // Preflight/confirmation and write-target resolution may outlive the initial running check.
       const deviceId = statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined;
@@ -264,7 +267,8 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
 
       // 关子进程:排在乐观更新之后 —— 它只是 fire-and-forget 地通知 main 收掉 SDK
       // query,不影响列表,没有理由挤在用户等着看到行消失的那一段前面。
-      makerChatStore.closeSessionQuery(sessionId);
+      if (rowTarget) makerChatStore.closeSessionQuery(sessionId, deviceId ?? null);
+      else makerChatStore.closeSessionQuery(sessionId);
 
       const statusWriteStartedAt = performance.now();
       let statusWriteFinishedAt = statusWriteStartedAt;
@@ -316,17 +320,18 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
 
       // MEM-1: Free all in-memory state (messages, base64 images, listeners)
       // for the deleted/archived session now that the server update succeeded.
-      makerChatStore.purgeSession(sessionId);
+      // An explicitly scoped remote action can share its ID with another open chat.
+      // The host patch owns remote cleanup. The controller's ID-only cache is unsafe here.
+      if (!rowTarget || !isDeviceLinkSession) makerChatStore.purgeSession(sessionId);
       if (action === 'delete') {
-        // 未发送草稿(正文 + 附件暂存副本)只随删除丢弃。归档可恢复且不弹草稿确认，
-        // 草稿必须留在 composerDraftStore：恢复或直接打开归档任务时输入框照常回填。
-        discardComposerDraft(sessionId);
-        void window.electronAPI.cleanupSessionImages(sessionId).catch((err: unknown) => {
-          log.warn('[session delete] cleanup images failed', err);
-        });
-        // RSB 布局偏好(fraction / treeWidth / collapsed)按 sessionId 持久化在
-        // localStorage,删 session 时一起清掉,避免僵尸数据堆积。
-        cleanupSessionLayoutPrefs(sessionId);
+        if (!rowTarget || !isDeviceLinkSession) {
+          // 未发送草稿和图片缓存随删除清理。归档可恢复，保留草稿和历史图片。
+          discardComposerDraft(sessionId);
+          void window.electronAPI.cleanupSessionImages(sessionId).catch((err: unknown) => {
+            log.warn('[session delete] cleanup images failed', err);
+          });
+          cleanupSessionLayoutPrefs(sessionId);
+        }
       }
       if (action === 'archive' && schedulesToDelete.length > 0) {
         // 仅在归档写库确认成功后才删除关联自动化，避免归档被拦截或失败时误删自动化。
@@ -383,8 +388,8 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
    * 写库成功后释放归档墓碑，被控端后续 patch 不再被丢弃、也不必等 reseed。
    */
   const unarchiveSession = useCallback(
-    async (sessionId: string) => {
-      const statusWriteTarget = await sessionService.resolveStatusWriteTarget(sessionId);
+    async (sessionId: string, rowTarget?: sessionService.SessionStatusWriteTarget) => {
+      const statusWriteTarget = rowTarget ?? await sessionService.resolveStatusWriteTarget(sessionId);
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
       const statusTransition = isDeviceLinkSession
         ? null

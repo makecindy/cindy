@@ -71,7 +71,7 @@ import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
 import type { DurableOutboxRecord } from "./durableOutbox";
-import type { RemoteSession } from "./types";
+import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
   clearOutboxSessionHandoffs,
@@ -410,14 +410,23 @@ export function MobileOutboxBridge() {
         );
         return projection;
       },
-      cancel: async (r) => {
+      retainedInView: (r) => remoteSessionStore.getSessionDeviceId(r.item.sessionId) === r.deviceId
+        && remoteSessionStore.getInputProjection(r.item.sessionId).unsentInputs?.some(
+          ({ item }) => item.clientId === r.item.clientId,
+        ) === true,
+      cancel: async (r, unsentGeneration) => {
+        const apply = unsentGeneration ? bindOutboxProjection(
+          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+        ) : undefined;
         const result = await invokeOwned(r)<{
           inputDeliveryCancelled?: boolean;
-        }>(r.deviceId, "maker:input:remove", [
+        } & InputProjection>(r.deviceId, "maker:input:remove", [
           r.item.sessionId,
-          r.item.clientId,
-          { durableDelivery: true },
+          unsentGeneration ? null : r.item.clientId,
+          unsentGeneration ? { unsentInput: { action: 'delete', clientId: r.item.clientId, generation: unsentGeneration } }
+            : { durableDelivery: true },
         ]);
+        if (apply && isCurrent()) apply(result);
         return result.inputDeliveryCancelled === true;
       },
       history: async (r, fresh) => {

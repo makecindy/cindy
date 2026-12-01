@@ -56,7 +56,6 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     effort: string;
     vendorKey: string;
     triggerVariant?: string;
-    maxVisibleModelRows?: number;
     disabled?: boolean;
     onProviderChange?: (providerId: string | null, modelId?: string, effort?: string) => void;
     onModelChange: (modelId: string) => void;
@@ -70,7 +69,6 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-effort={props.effort}
       data-vendor={props.vendorKey}
       data-trigger-variant={props.triggerVariant}
-      data-max-visible-model-rows={props.maxVisibleModelRows}
       data-disabled={String(props.disabled)}
       data-aria-context={props.ariaContext ?? ''}
       // onProviderChange 是「供应商分段模式」的开关(ModelSelector 内部
@@ -152,7 +150,7 @@ afterEach(() => {
 
 describe('WorkspacePrefsEditor 复用标准选择器', () => {
   it('模型与权限使用标准 field,模型内切 Harness', () => {
-    render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} maxVisibleModelRows={6} />);
+    render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
 
     expect(screen.queryByTestId('agent-select')).toBeNull();
     const model = screen.getByTestId('model-selector');
@@ -160,7 +158,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     expect(model.getAttribute('data-model')).toBe('claude-opus-4-8');
     expect(model.getAttribute('data-vendor')).toBe('cc');
     expect(model.getAttribute('data-trigger-variant')).toBe('field');
-    expect(model.getAttribute('data-max-visible-model-rows')).toBe('6');
 
     const permission = screen.getByTestId('permission-selector');
     expect(permission.getAttribute('data-mode')).toBe('bypassPermissions');
