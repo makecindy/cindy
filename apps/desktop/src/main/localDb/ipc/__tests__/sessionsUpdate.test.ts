@@ -4,7 +4,7 @@ import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests } from '../../../worktree/worktreeStore.js';
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
-import { withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
+import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 /**
@@ -2683,6 +2683,62 @@ it.each([true, false])('publishes a local ACP task only after successful checkou
     ? { working_dir: storedPath, worktree_path: storedPath, agent_kind: 'acp',
         provider_id: 'acp-plugin:fixture:marker', model: 'fixture-model' }
     : undefined);
+});
+
+// 2026-12-01 regression (DB tier): holding sendToSessionLock across a slow localPluginWorktree
+// checkout triggered 30s lock warnings and 300s watchdog bail-outs, silently dropping mutual
+// exclusion before the final DB insert. Basis: real local-db:sessions:create + withSendToSessionLock.
+// Minimal failing input: slow localPluginWorktree create + concurrent duplicate create + racing
+// external claim before checkout resolves.
+it('releases sendToSessionLock during slow local ACP worktree checkout while fencing duplicates and racing claims', async () => {
+  const baseRepo = path.join(h.userDataDir!, 'repo-unlocked-checkout');
+  const managedPath = path.join(baseRepo, '.cindy-worktrees', 'fixture');
+  await mkdir(baseRepo);
+  const request = { sessionId: 'acp-slow-checkout', baseRepo, name: 'fixture', sourceBranch: 'main' };
+  const checkoutStarted = Promise.withResolvers<void>();
+  const checkout = Promise.withResolvers<CreateWorktreeResp>();
+  const create = vi.fn(() => {
+    checkoutStarted.resolve();
+    return checkout.promise;
+  });
+  const discard = vi.fn(async (_sid: string, _path: string, canRemove: () => Promise<boolean>) => canRemove());
+  setSessionRouteLockImplementation(withSendToSessionLock);
+  registerSessionIpc(undefined, { localPluginWorktrees: { create, discard } });
+  const body = {
+    id: request.sessionId, agentKind: 'acp', providerId: 'acp-plugin:fixture:marker',
+    model: 'fixture-model', workspaceKind: 'project', workingDir: baseRepo,
+    localPluginWorktree: { name: request.name, sourceBranch: request.sourceBranch },
+  };
+  const creation = invokeCreate(body);
+  try {
+    await Promise.race([checkoutStarted.promise, creation]);
+    // Route lock must NOT stay held during the long worktree checkout: another caller
+    // can acquire and release it immediately while worktrees.create is still blocked.
+    await expect(
+      withSendToSessionLock(request.sessionId, async () => 'acquired-while-checkout-in-flight'),
+    ).resolves.toBe('acquired-while-checkout-in-flight');
+    await vi.waitFor(() => expect(hasSendToSessionLock(request.sessionId)).toBe(false), { interval: 1 });
+    // Duplicate concurrent create for the same id is fenced before a second checkout starts.
+    await expect(invokeCreate(body)).rejects.toThrow('The task already exists');
+    expect(create).toHaveBeenCalledOnce();
+    // Simulate a racing non-worktree create claiming the same session id in a different dir.
+    await invokeCreate({
+      id: request.sessionId, agentKind: 'codex', model: 'm',
+      workspaceKind: 'dialogue', workingDir: path.join(h.userDataDir!, 'other-dir'),
+    });
+    checkout.resolve({
+      ok: true,
+      meta: { ...request, path: managedPath, branch: 'cindy/fixture', createdAt: '2026-01-01T00:00:00.000Z' },
+    });
+    await expect(creation).rejects.toThrow('The task already exists');
+    expect(discard).toHaveBeenCalledOnce();
+    expect(await discard.mock.results[0].value).toBe(true);
+    await vi.waitFor(() => expect(hasSendToSessionLock(request.sessionId)).toBe(false), { interval: 1 });
+  } finally {
+    checkout.resolve({ ok: false, error: { kind: 'unknown', message: 'cleanup' } });
+    await creation.catch(() => undefined);
+    setSessionRouteLockImplementation(null);
+  }
 });
 
 // 2026-11-25: an engine on another computer of the same account still works in this computer's files,
