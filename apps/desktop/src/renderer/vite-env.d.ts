@@ -6575,6 +6575,27 @@ interface ElectronAPI {
       sessionId: string,
       deviceId?: string | null,
     ) => Promise<boolean>;
+    notifySecondaryWindowRendererReady?: () => void;
+    notifySecondaryWindowPresentationReady?: (assignmentId: number) => void;
+    onSecondaryWindowAssign?: (
+      callback: (assignment: import('../shared/secondaryWindow').SecondaryWindowAssignment) => void,
+    ) => () => void;
+    claimSecondaryWindowRightSidebar?: (
+      sessionId: string,
+    ) => Promise<import('../shared/secondaryWindow').SecondaryWindowRightSidebarClaimResult>;
+    handoffSecondaryWindowRightSidebar?: (
+      payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+    ) => Promise<boolean>;
+    onSecondaryWindowYieldRightSidebar?: (
+      callback: (
+        payload: import('../shared/secondaryWindow').SecondaryWindowYieldRightSidebarPayload,
+      ) => void,
+    ) => () => void;
+    onSecondaryWindowRightSidebarHandoff?: (
+      callback: (
+        payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+      ) => void,
+    ) => () => void;
     beginSessionDragPreview: (
       label: string,
       sessionId: string,

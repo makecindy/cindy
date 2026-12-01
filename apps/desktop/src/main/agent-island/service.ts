@@ -43,6 +43,7 @@ import {
 import {
   findSecondaryWindowForGroupChat,
   findSecondaryWindowForSession,
+  isPrewarmedSecondaryWindow,
   isSecondaryAppWindow,
   queueSecondaryWindowBootGroupNavigation,
   updateSecondaryWindowVisibleSessions,
@@ -2449,9 +2450,11 @@ export class AgentIslandService {
     this.sessionActivityRelay.publish(this.notificationActivity(payload));
     this.emitSessionActivityTransitions(payload, Date.now());
     this.notifySessionActivityConsumer(this.buildProcessLocalActivityPayload(payload));
-    // 广播给所有 app content window(含「在新窗口打开」的副窗),不只主窗 —— 副窗也有侧栏、
-    // 也订阅同一频道,只发主窗会让副窗卡片预览停在陈旧 summary(PR #246 review)。
-    const windows = BrowserWindow.getAllWindows().filter(isAppContentWindow);
+    // 广播给所有已指派的 app content window(含「在新窗口打开」的副窗,排除未指派的预热 spare),
+    // 不只主窗 —— 副窗也有侧栏、也订阅同一频道,只发主窗会让副窗卡片预览停在陈旧 summary(PR #246 review)。
+    const windows = BrowserWindow.getAllWindows().filter(
+      (win) => isAppContentWindow(win) && !isPrewarmedSecondaryWindow(win),
+    );
     if (windows.length === 0) return;
     for (const win of windows) {
       const wc = win.webContents;
