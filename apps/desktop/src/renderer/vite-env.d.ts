@@ -276,7 +276,14 @@ type VoiceInputState = import('@cindy/voice-input-core').VoiceInputState;
 type VoiceAudioTrace = import('@cindy/voice-input-core').AudioTrace;
 type VoiceSpeechSegment = import('@cindy/voice-input-core').SpeechSegment;
 type VoiceInputGlobalErrorCode =
-  'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'superseded';
+  | 'empty'
+  | 'unavailable'
+  | 'unconfirmed'
+  | 'permission'
+  | 'appNotAllowed'
+  | 'copiedToClipboard'
+  | 'failed'
+  | 'superseded';
 type VoiceInputGlobalResult =
   { ok: true } | { ok: false; error: string; errorCode?: VoiceInputGlobalErrorCode };
 type VoiceEditableRange = import('@cindy/voice-input-core').EditableRange;
@@ -1395,9 +1402,14 @@ interface ElectronAPI {
     getState: () => {
       overrides: import('../shared/appShortcuts').AppShortcutOverrides;
       platform: string;
+      linuxX11?: boolean;
       /** 运行态: 注册失败 (多为被其它应用占用) 的全局快捷键 id。 */
       globalFailures?: unknown;
+      waylandGlobalShortcuts?: import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsStatus;
     };
+    configureWaylandGlobalShortcuts?: () => Promise<
+      import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsConfigureResult
+    >;
     setOverride: (
       id: import('../shared/appShortcuts').AppShortcutId,
       combo: import('../shared/appShortcuts').AppShortcutCombo | null,
@@ -1411,6 +1423,7 @@ interface ElectronAPI {
       callback: (payload: {
         overrides: import('../shared/appShortcuts').AppShortcutOverrides;
         globalFailures?: unknown;
+        waylandGlobalShortcuts?: import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsStatus;
       }) => void,
     ) => () => void;
   };
@@ -1946,6 +1959,7 @@ interface ElectronAPI {
   pluginAuthor: import('../shared/pluginAuthor').PluginAuthorRendererApi;
   voiceConversation: import('../shared/voiceConversation').VoiceConversationApi;
   voiceInput: {
+    supportsGlobalShortcut?: boolean;
     prewarm: (payload?: {
       sourceLanguage?: string;
       refinementEnabled?: boolean;

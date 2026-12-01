@@ -10,12 +10,17 @@ import {
   appShortcutCombosEqual,
   APP_SHORTCUT_IDS,
 } from '../../shared/appShortcuts';
+import {
+  EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  type WaylandGlobalShortcutsStatus,
+  type WaylandPortalShortcutId,
+} from '../../shared/waylandGlobalShortcuts';
 import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcutConflict';
 
 /**
  * renderer 侧应用级快捷键状态单例。
  *
- * 启动时同步拉一次 main 的 overrides + platform (sendSync, 数据极小),
+ * 启动时同步拉一次 main 的 overrides 与平台能力 (sendSync, 数据极小),
  * 用 shared/appShortcuts 的 getEffectiveAppShortcuts 在本端合并出生效表 ——
  * 与 main 消费端跑同一份 registry 代码, 判定不漂移。之后订阅
  * app-shortcuts:changed 广播热更新, 设置页改绑立即对所有监听生效。
@@ -29,10 +34,15 @@ import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcut
  */
 
 let platform = 'darwin';
+let linuxX11 = false;
 let effective = new Map<AppShortcutId, AppShortcutCombo[]>();
 let overridesSnapshot: AppShortcutOverrides = {};
 let voiceYieldCombos: AppShortcutCombo[] = [];
 let globalFailures: AppShortcutId[] = [];
+let waylandGlobalShortcuts: WaylandGlobalShortcutsStatus = {
+  ...EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  triggers: {},
+};
 const listeners = new Set<() => void>();
 let initialized = false;
 
@@ -40,8 +50,27 @@ function readGlobalFailures(raw: unknown): AppShortcutId[] {
   return Array.isArray(raw) ? raw.filter(isAppShortcutId) : [];
 }
 
+function readWaylandGlobalShortcuts(raw: unknown): WaylandGlobalShortcutsStatus {
+  if (!raw || typeof raw !== 'object') {
+    return { ...EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS, triggers: {} };
+  }
+  const rec = raw as Record<string, unknown>;
+  const triggers: Partial<Record<WaylandPortalShortcutId, string>> = {};
+  if (rec.triggers && typeof rec.triggers === 'object') {
+    const rawTriggers = rec.triggers as Record<string, unknown>;
+    if (typeof rawTriggers['voice-input'] === 'string' && rawTriggers['voice-input'].trim()) {
+      triggers['voice-input'] = rawTriggers['voice-input'].trim();
+    }
+  }
+  return {
+    isWayland: rec.isWayland === true,
+    portalAvailable: rec.portalAvailable === true,
+    triggers,
+  };
+}
+
 function recomputeEffective(): void {
-  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos);
+  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos, linuxX11);
 }
 
 function readVoiceYieldCombos(): AppShortcutCombo[] {
@@ -58,19 +87,26 @@ function readVoiceYieldCombos(): AppShortcutCombo[] {
 function ensureInitialized(): void {
   if (initialized) return;
   initialized = true;
-  const api = window.electronAPI?.appShortcuts;
+  const electronAPI = window.electronAPI;
+  platform = electronAPI?.platform ?? platform;
+  const api = electronAPI?.appShortcuts;
   if (api) {
     try {
       const state = api.getState();
       platform = state.platform;
+      linuxX11 = state.linuxX11 === true;
       overridesSnapshot = normalizeAppShortcutOverrides(state.overrides, platform);
       globalFailures = readGlobalFailures(state.globalFailures);
+      waylandGlobalShortcuts = readWaylandGlobalShortcuts(state.waylandGlobalShortcuts);
     } catch {
       overridesSnapshot = {};
     }
     api.onChanged((payload) => {
       overridesSnapshot = normalizeAppShortcutOverrides(payload?.overrides, platform);
       globalFailures = readGlobalFailures(payload?.globalFailures);
+      if (payload && 'waylandGlobalShortcuts' in payload) {
+        waylandGlobalShortcuts = readWaylandGlobalShortcuts(payload.waylandGlobalShortcuts);
+      }
       recomputeEffective();
       listeners.forEach((cb) => cb());
     });
@@ -84,7 +120,7 @@ function ensureInitialized(): void {
     } catch {
       // 语音订阅不可用时保持启动快照, 不影响其余快捷键。
     }
-  } else if (typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/.test(navigator.platform)) {
+  } else if (!electronAPI?.platform && typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/.test(navigator.platform)) {
     platform = 'win32';
   }
   recomputeEffective();
@@ -107,9 +143,24 @@ export function getAppShortcutGlobalFailures(): AppShortcutId[] {
   return [...globalFailures];
 }
 
+export function getAppShortcutLinuxX11(): boolean {
+  ensureInitialized();
+  return linuxX11;
+}
+
 export function getAppShortcutPlatform(): string {
   ensureInitialized();
   return platform;
+}
+
+/** Linux Wayland GlobalShortcuts portal 状态快照 (非 Wayland 恒为 isWayland=false)。 */
+export function getWaylandGlobalShortcutsStatus(): WaylandGlobalShortcutsStatus {
+  ensureInitialized();
+  return {
+    isWayland: waylandGlobalShortcuts.isWayland,
+    portalAvailable: waylandGlobalShortcuts.portalAvailable,
+    triggers: { ...waylandGlobalShortcuts.triggers },
+  };
 }
 
 /** 订阅生效表变化 (改绑 / reset 后触发); 返回取消订阅函数。 */

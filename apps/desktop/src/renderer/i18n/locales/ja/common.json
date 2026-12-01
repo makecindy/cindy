@@ -3205,7 +3205,7 @@
       "shortcut": {
         "label": "ショートカット",
         "hint": "組み合わせキー、F1-F24 単独、または左右の Command / Option / Control / Fn の長押しを使えます。",
-        "linuxUnsupported": "Linux 初版ではグローバル音声入力ショートカットをまだサポートしていません。代わりにアプリ内の音声入力ボタンを使ってください。",
+        "linuxUnsupported": "Wayland セッションではグローバル音声入力ショートカットをまだサポートしていません。ログイン時に X11（Xorg）セッションを選ぶか、アプリ内の音声入力ボタンを使ってください。",
         "ariaLabel": "ショートカットを設定",
         "recording": "新しいショートカットを押してください",
         "none": "未設定",
@@ -3220,7 +3220,9 @@
           "recordingFailed": "ショートカットの記録を開始できませんでした: {{error}}",
           "listenerUnavailable": "ショートカット監視を開始できませんでした。Cindy を再起動してから再試行してください",
           "pendingInputMonitoring": "ショートカットを保存しました。ショートカット監視を許可すると有効になります"
-        }
+        },
+        "waylandPortalUnavailable": "この Wayland デスクトップは GlobalShortcuts ポータルを提供していないため、グローバル音声ショートカットを利用できません。ログイン時に X11 (Xorg) デスクトップを選択するか、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。"
       },
       "permissions": {
         "granted": "許可済み",
@@ -8858,7 +8860,10 @@
           "label": "メッセージ送信ショートカット",
           "description": "一般設定で Enter または修飾キー付き Enter による送信を選びます"
         }
-      }
+      },
+      "waylandPortalConfigure": "システムショートカットを設定",
+      "waylandUnsupportedBadge": "非対応",
+      "waylandScreenshotUnavailable": "範囲スクリーンショットは Wayland ではまだ利用できません。使用するにはログイン時に X11 (Xorg) デスクトップを選択してください。"
     },
     "ghosts": {
       "title": "プラグイン",
@@ -16454,7 +16459,8 @@
       "inputFailed": "入力に失敗しました",
       "transcriptKept": "認識したテキストは保持しています",
       "permissionRequired": "権限が必要です",
-      "error": "音声入力に失敗しました"
+      "error": "音声入力に失敗しました",
+      "copiedToClipboard": "クリップボードにコピーしました"
     },
     "hint": "もう一度ショートカットで入力",
     "placeholder": "話し始めてください…",
@@ -16465,7 +16471,8 @@
       "unconfirmed": "自動入力が成功したか確認できません。必要に応じて認識テキストをコピーしてください。",
       "permission": "現在のアプリへ音声入力するにはアクセシビリティ権限が必要です。権限を許可してから再試行してください。",
       "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「System & App Protection Override」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
-      "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。"
+      "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。",
+      "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。"
     },
     "permissionPrompts": {
       "microphone": {
