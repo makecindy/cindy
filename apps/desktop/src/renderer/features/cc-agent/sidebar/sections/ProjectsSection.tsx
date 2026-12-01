@@ -1307,8 +1307,10 @@ export function ProjectsSection({
                   !online || Boolean(sectionCollapsed && sectionLamp.dotTone);
                 return (
                   <div key={key} className="flex flex-col">
-                    {/* 设备分组头:可折叠。在线设备不画状态点;离线设备保留灰点与文字提示。 */}
+                    {/* 设备分组头:可折叠。在线设备不画状态点;离线设备保留灰点与文字提示。
+                        段头吸在侧栏滚动容器顶部,长组滚动时仍能辨认设备;下一段头会把它接替。 */}
                     <DeviceSectionHeader
+                      className="sticky top-0 z-raised bg-sidebar"
                       deviceId={section.deviceId}
                       name={name}
                       createProjectDisabled={!online}
