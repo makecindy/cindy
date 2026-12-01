@@ -161,13 +161,50 @@ describe('provider share link admission', () => {
     expect(String(refusals[0][0])).toContain('provider-not-remote');
   });
 
-  it('refuses guests without access or without the capability', () => {
+  // Unit regression (2026-11-30): refusing an unleased guest at link-open must close with 'user'
+  // (immediate LINK_NOT_OPEN without durable revocation or transport-timeout reopen/breaker loops).
+  it('refuses guests without access with user close and without capability with revoked close', () => {
     const client = fakeClient();
     __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
     state.access = ACCESS;
     __testing.handleLinkOpen(client, GUEST, 'req-2', { capabilities: [] } as never, 0, true);
     expect(client.sendLinkAccept).not.toHaveBeenCalled();
     expect(client.closeLink).toHaveBeenCalledTimes(2);
+    expect(client.closeLink).toHaveBeenNthCalledWith(1, GUEST, 'user', 'inbound');
+    expect(client.closeLink).toHaveBeenNthCalledWith(2, GUEST, 'revoked', 'inbound');
+  });
+
+  // Unit regression (2026-11-30): when a previously accepted guest link loses access (e.g. delegated lease expiry)
+  // and later hits admission with ACCESS_REVOKED, dispatch must close the stale inbound link so the guest tears it down
+  // instead of sending further invokes hours later. Transient owner readiness denials must keep the link open.
+  it('closes a stale accepted guest link after an ACCESS_REVOKED admission refusal, but not on transient readiness denials', async () => {
+    let denial: string | null = null;
+    setProviderShareAccess({
+      guestAccess: () => state.access,
+      denial: () => denial,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    const client = fakeClient();
+    __testing.setActiveClient(client);
+    state.access = ACCESS;
+    __testing.handleLinkOpen(client, GUEST, 'open-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
+    expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
+
+    // Transient readiness denial keeps the link intact.
+    state.access = null;
+    denial = 'snapshot-not-loaded';
+    await __testing.handleInvoke(client, GUEST, 'inv-pending', { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] });
+    expect(client.closeLink).not.toHaveBeenCalled();
+
+    // Definitive ACCESS_REVOKED admission refusal sends the error result and closes the stale inbound link with 'user'.
+    denial = 'delegation-expired';
+    await __testing.handleInvoke(client, GUEST, 'inv-expired', { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] });
+    expect(vi.mocked(client.sendInvokeResult).mock.calls.at(-1)?.[2]).toEqual({
+      ok: false,
+      error: { code: 'ACCESS_REVOKED', message: 'provider share is not available' },
+    });
+    expect(client.closeLink).toHaveBeenCalledExactlyOnceWith(GUEST, 'user', 'inbound');
   });
 });
 

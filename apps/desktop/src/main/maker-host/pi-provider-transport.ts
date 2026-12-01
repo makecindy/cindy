@@ -3,7 +3,7 @@ import { parseBase64DataUrl } from '@cindy/maker-shared';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
-import { withCopilotResponsesHeaders } from './copilot-account-url.js';
+import { withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { ChatSseTranslator, translateResponsesRequestWithContext, isUnsupportedResponsesFeatureError, unsupportedFeatureErrorBody, type ResponsesRequest } from '@cindy/responses-chat-bridge';
@@ -220,7 +220,11 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
   const destination = options.upstream ?? row.upstream;
   assertHostCredentialEndpoint(row.execution.pi.api, destination, options.apiKey);
   const headers = withProviderAppAttribution(destination, options.headers, row.execution.pi.headers);
-  const provider = providerModelAdapterId(row) ?? options.providerId;
+  const adapter = providerModelAdapterId(row);
+  const api = row.execution.pi.api;
+  const copilot = options.copilotOAuth && !!copilotModelsUrl(destination);
+  const copilotChat = copilot && (api === 'openai-completions' || api === 'anthropic-messages');
+  const provider = adapter ?? (copilotChat ? 'github-copilot' : options.providerId);
   const compat = row.execution.pi.compat;
   const model: Model<Api> = { id: modelId, name: row.name, provider,
     api: row.execution.pi.api, baseUrl: destination, contextWindow: row.contextWindow ?? 200_000,
@@ -231,12 +235,12 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
     thinkingLevelMap: { ...row.execution.pi.thinkingLevelMap, ...Object.fromEntries(PI_REASONING_EFFORTS.map(level =>
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
     // The bundled pi-ai 0.85.1 predates the system-role default in Pi 1.7.0.
-    compat: row.execution.pi.api === 'openai-completions' &&
-      (provider === 'github-copilot' || copilotModelsUrl(destination)) &&
+    compat: api === 'openai-completions' &&
+      (provider === 'github-copilot' || !!copilotModelsUrl(destination)) &&
       compat?.supportsDeveloperRole === undefined ? { ...compat, supportsDeveloperRole: false } : compat,
     samplingParams: row.execution.pi.samplingParams,
-    headers: options.copilotOAuth && row.execution.pi.api === 'openai-responses'
-      ? withCopilotResponsesHeaders(destination, headers)
+    headers: (copilot && api === 'openai-responses') || copilotChat
+      ? withCopilotInferenceHeaders(destination, headers)
       : headers,
   };
   return model;

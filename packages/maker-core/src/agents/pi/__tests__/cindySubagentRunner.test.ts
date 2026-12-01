@@ -247,6 +247,8 @@ async function makeFixture(options: {
   ignoreStopControl?: boolean;
   /** Inject OS signal failures into the real runner, without faking its receipt. */
   failChildTermination?: boolean;
+  /** Inject N transient EBUSY read errors on control mailbox files inside the real runner. */
+  transientControlReadFailures?: number;
   /** Runner config of a shared-user (guest) hosted session. */
   guestIsolation?: boolean;
   /**
@@ -283,7 +285,7 @@ async function makeFixture(options: {
   // the control mailbox. Written *into the run dir* so its argv path carries the
   // run UUID, exactly as the production runner does — that path is the identity
   // the host verifies before signalling.
-  const runnerFile = options.ignoreStopControl || options.failChildTermination
+  const runnerFile = options.ignoreStopControl || options.failChildTermination || options.transientControlReadFailures
     ? path.join(runDir, 'runner.cjs')
     : await sharedRunnerFile();
   const fakePiFile = path.join(root, 'fake-pi.cjs');
@@ -310,6 +312,23 @@ const originalKill = process.kill.bind(process);
 process.kill = function (pid, signal) {
   if (pid < 0) throw Object.assign(new Error('injected EPERM'), { code: 'EPERM' });
   return originalKill(pid, signal);
+};
+` + CINDY_SUBAGENT_RUNNER_SOURCE, { mode: 0o700 });
+  }
+  if (options.transientControlReadFailures) {
+    await writeFile(runnerFile, `
+const injectedFs = require('node:fs');
+const injectedPath = require('node:path');
+const originalReadFileSync = injectedFs.readFileSync.bind(injectedFs);
+let remainingControlReadFailures = ${options.transientControlReadFailures};
+injectedFs.readFileSync = function (file, ...rest) {
+  if (remainingControlReadFailures > 0
+      && typeof file === 'string'
+      && injectedPath.basename(injectedPath.dirname(file)) === 'controls') {
+    remainingControlReadFailures -= 1;
+    throw Object.assign(new Error('EBUSY: simulated prolonged control lock'), { code: 'EBUSY' });
+  }
+  return originalReadFileSync(file, ...rest);
 };
 ` + CINDY_SUBAGENT_RUNNER_SOURCE, { mode: 0o700 });
   }
@@ -2353,6 +2372,25 @@ describe('Cindy durable PI Subagent runner', () => {
 
   it('stops through the control protocol and records stopped instead of failed', async () => {
     const fixture = await makeFixture({ hang: true });
+    await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'running' ? run : null;
+    });
+    await expect(controlPiSubagentRuns(fixture.root, 'tool-fixture', 'stop')).resolves.toBe(1);
+    const stopped = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'stopped' ? run : null;
+    });
+    expect(stopped.stopRequested).toBe(true);
+    expect(stopped.tasks[0]?.status).toBe('stopped');
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('retains a control file for the next poll instead of deleting it when sharing locks outlast one retry burst', async () => {
+    // 6 EBUSY failures exceed one readJsonWithRetry() 5-attempt burst, so the
+    // first pollControl() pass must leave the stop control on disk for the next
+    // poll rather than treating it as corrupt and unlinking it.
+    const fixture = await makeFixture({ hang: true, transientControlReadFailures: 6 });
     await waitFor(async () => {
       const [run] = await listPiSubagentRuns(fixture.root);
       return run?.state === 'running' ? run : null;

@@ -53,6 +53,7 @@ interface Options {
   orca?: OrcaMcpDeps;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
+  groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
   t(key: string): string;
 }
 
@@ -185,6 +186,7 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, ...projectTools,
+      ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
       ...(options.sessionControl ? { sessionControl: options.sessionControl,
         sessionQueue: {
           listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),
