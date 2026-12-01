@@ -226,6 +226,7 @@ export function PluginModelPickerPopover({
         className="flex min-h-0 w-auto max-h-[var(--radix-popover-content-available-height)] flex-col overflow-hidden rounded-xl border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)] p-0"
       >
         <ModelRouteSelectorContent
+          purpose="one-shot"
           sshRemote={!request.allowRemote}
           preferenceStore={preferenceStore}
           agentDeviceId={isAcpRoute ? undefined : route?.agentDeviceId}
@@ -377,6 +378,7 @@ export function PluginModelPickerDialog({
       content={
         <>
           <ModelRouteSelectorContent
+            purpose="one-shot"
             sshRemote={!request.allowRemote}
             preferenceStore={preferenceStore}
             deviceId={deviceId}

@@ -588,7 +588,7 @@ export interface TurnChangeCaptureHooks {
     targetPath: string;
     remote?: boolean;
   }): Promise<void>;
-  /** Record an exact preimage supplied by a structured diff (e.g. ACP tool_call_update). */
+  /** Record a proven baseline, such as an explicit creation with no prior file. */
   recordKnownFilePreimage?(input: {
     sessionId: string;
     provider: 'claude-code' | 'pi' | 'acp';

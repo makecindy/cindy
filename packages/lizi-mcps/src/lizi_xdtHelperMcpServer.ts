@@ -538,6 +538,8 @@ export interface XdtHelperMcpDeps {
    * 路由的原语, 放在 essential 的 cindy_helper 下常开保证 skill 永不断。
    */
   sendToSession?: SendToSessionCallback;
+  /** Host-built task link; accepts local ids or deviceId::sessionId. Falls back to history.sessionUrl. */
+  sessionUrl?: (sessionId: string) => string;
   /** Read-only catalog shared with ordinary task creation; does not enable collaboration. */
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   /** 另一台电脑上的既有任务(send_to_session 的 deviceId::sessionId 目标)。 */
@@ -788,12 +790,17 @@ export function createXdtHelperMcpServer(
     getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.sessionShare, history: deps.history,
   });
 
+  const sessionUrl = deps.sessionUrl ?? deps.history?.sessionUrl;
+
   // History 类工具: 仅 host 注入了 history 回调时注册。
   if (deps.history) {
-    registerReadSessionAttachmentTool(registry, { history: deps.history, getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx) });
-    registerListTeammatesTool(registry, { history: deps.history, getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx) });
+    const history = sessionUrl && !deps.history.sessionUrl
+      ? { ...deps.history, sessionUrl }
+      : deps.history;
+    registerReadSessionAttachmentTool(registry, { history, getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx) });
+    registerListTeammatesTool(registry, { history, getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx) });
     const historyDeps = {
-      history: deps.history,
+      history,
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
     };
     registerHistoryDevicesTool(registry, historyDeps);
@@ -849,6 +856,7 @@ export function createXdtHelperMcpServer(
       sendToSession: deps.sendToSession,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
+      ...(sessionUrl ? { sessionUrl } : {}),
     });
   }
   if (deps.skillLearning && deps.authorizeSkillLearning) {

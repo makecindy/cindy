@@ -384,6 +384,18 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   return `${notes.join('\n')}\n${formatted}`;
 }
 
+const COMPACTION_BRIEFING_HEADER =
+  '[Context restored after compaction: durable Cindy memory index, installed plugin roster, and Skills still apply to this session.]';
+
+/**
+ * Wraps the durable capability/memory briefing re-injected after context compaction so the model
+ * recognizes it as restored session instructions rather than a repeated user request.
+ */
+export function formatPluginEngineCompactionBriefing(body: string): string {
+  const trimmed = body.trim();
+  return trimmed ? `${COMPACTION_BRIEFING_HEADER}\n\n${trimmed}` : '';
+}
+
 /**
  * The capability part of the briefing, given the MCP servers the agent actually accepted. The
  * roster only helps through the plugin gateway, so it is left out when the agent did not take

@@ -2532,6 +2532,188 @@ describe('usage through the production event pipeline', () => {
       expect(writes).toHaveBeenNthCalledWith(8, expect.objectContaining({
         model: 'second', inputTokensDelta: 1, money: expect.objectContaining({ amount: 0.000007, currency: 'CNY' }),
       }));
+      // Three-part continuation settles every part when their sum covers the reported total.
+      const threePart = { ...done, sessionTurnGeneration: 9, data: { type: 'acp/prompt_end',
+        usage: { ...usage, inputTokens: 3 }, usageModel: 'first', usageParts: [
+          { usage, usageModel: 'first', usagePrice: { currency: 'USD', inputPerMtok: 2 } },
+          { usage, usageModel: 'second', usagePrice: { currency: 'USD', inputPerMtok: 4 } },
+          { usage, usageModel: 'third', usagePrice: { currency: 'USD', inputPerMtok: 6 } },
+        ],
+      } } satisfies AgentEvent;
+      h.emit(threePart);
+      expect(writes).toHaveBeenCalledTimes(11);
+      // Background manual compact usage receipt settles without advancing turn generation.
+      h.emit({
+        type: 'account_usage',
+        turnScope: 'background',
+        sessionTurnGeneration: 9,
+        data: {
+          type: 'acp/compact_usage',
+          usageModel: 'original-model',
+          usagePrice: { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4, cacheReadPerMtok: 1 },
+          usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        },
+      });
+      expect(writes).toHaveBeenCalledTimes(12);
+      expect(writes).toHaveBeenLastCalledWith(expect.objectContaining({
+        agentKind: 'acp', model: 'original-model', inputTokensDelta: 900, outputTokensDelta: 600,
+      }));
+      // Next foreground prompt_end at generation 10 is unaffected by the background compact receipt.
+      h.emit({ ...done, sessionTurnGeneration: 10 });
+      expect(writes).toHaveBeenCalledTimes(13);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('records incremental Codex usage receipts (root + subagent + terminal error) without double-counting on done or corrupting quota snapshots', async () => {
+    const h = harness(undefined, 'codex');
+    pricing(false);
+    try {
+      const rootSegment = {
+        id: 'codex:1:1',
+        model: 'test-model',
+        modelConfirmed: true,
+        priceVariant: 'standard',
+        inputTokens: 100,
+        outputTokens: 20,
+        cacheReadTokens: 10,
+        cacheCreateTokens: 0,
+        reasoningTokens: 5,
+      };
+      const childSegment = {
+        id: 'codex-child:1:2',
+        model: 'sub-model',
+        modelConfirmed: true,
+        priceVariant: 'standard',
+        inputTokens: 300,
+        outputTokens: 40,
+        cacheReadTokens: 50,
+        cacheCreateTokens: 0,
+        reasoningTokens: 10,
+      };
+      // Incremental root receipt + subagent receipt arrive before done.
+      h.emit(event('account_usage', {
+        type: 'codex/usage_receipt',
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 100, completionTokens: 20, reasoningTokens: 5, cachedTokens: 10, cacheCreationTokens: 0,
+          segments: [rootSegment],
+        },
+      }, { source: 'codex' }));
+      h.emit(event('account_usage', {
+        type: 'codex/usage_receipt',
+        isSubagent: true,
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'sub-model' },
+          promptTokens: 300, completionTokens: 40, reasoningTokens: 10, cachedTokens: 50, cacheCreationTokens: 0,
+          segments: [childSegment],
+        },
+      }, { source: 'codex' }));
+      // Final done carries the already-recorded root segment id: ledger must NOT double-count,
+      // while message-level turn usage/cost still settles.
+      h.emit(event('done', {
+        type: 'codex/event/task_complete',
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 100, completionTokens: 20, reasoningTokens: 5, cachedTokens: 10, cacheCreationTokens: 0,
+          segments: [rootSegment],
+        },
+      }, { source: 'codex' }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Quota snapshot cache must ignore codex/usage_receipt completely.
+      expect(effects.fn('recordCodexAccountUsageSnapshot')).not.toHaveBeenCalled();
+
+      // Token rows in recordModelTurnUsage: exactly 1 root token row + 1 subagent token row.
+      const tokenWrites = effects.fn('recordModelTurnUsage').mock.calls
+        .map(([arg]) => arg as { model: string; inputTokensDelta: number; outputTokensDelta: number; cacheReadTokensDelta: number })
+        .filter((arg) => arg.inputTokensDelta > 0 || arg.outputTokensDelta > 0 || arg.cacheReadTokensDelta > 0);
+      expect(tokenWrites).toEqual([
+        expect.objectContaining({ agentKind: 'codex', model: 'test-model#billing=api', inputTokensDelta: 100, outputTokensDelta: 20, cacheReadTokensDelta: 10 }),
+        expect.objectContaining({ agentKind: 'codex', model: 'sub-model#billing=api', inputTokensDelta: 300, outputTokensDelta: 40, cacheReadTokensDelta: 50 }),
+      ]);
+      // recordSessionTurnTokens & recordCodexTurnUsage each called once for root + once for child (not again on done).
+      expect(effects.fn('recordSessionTurnTokens').mock.calls).toEqual([
+        ['task', 130],
+        ['task', 390],
+      ]);
+      expect(effects.fn('recordCodexTurnUsage')).toHaveBeenCalledTimes(2);
+      // Message-level cost/usage tooltip STILL recorded on done.
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+
+      // Turn ending in terminal error carrying unsettled usage (no done) commits to ledger once.
+      const errorSegment = {
+        id: 'codex:1:3',
+        model: 'test-model',
+        modelConfirmed: true,
+        priceVariant: 'standard',
+        inputTokens: 200,
+        outputTokens: 30,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+      };
+      h.emit(event('error', {
+        message: 'upstream failed',
+        isTerminal: true,
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 200, completionTokens: 30, reasoningTokens: 0, cachedTokens: 0, cacheCreationTokens: 0,
+          segments: [errorSegment],
+        },
+      }, { source: 'codex' }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(effects.fn('recordSessionTurnTokens')).toHaveBeenLastCalledWith('task', 230);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  // 2026-11-30: ACP plugin engine turns persist message-level turnUsageDetails (tokens, generation
+  // durationMs, turnDurationMs and speed trace) so finished plugin replies show tok/s and the
+  // hover trace chart just like built-in engines, without creating fake billing charges.
+  // Production entry: handleSessionEvent (text -> done acp/prompt_end); unit.
+  it('writes ACP turnUsageDetails with generation duration and trace onto the finished assistant message', async () => {
+    const h = harness(undefined, 'acp');
+    const trace = {
+      durationMs: 3200,
+      requests: 1,
+      speed: [[1000, 52.4], [3200, 56.3]],
+      requestRateTimes: [3200],
+      marks: [[3200, 20, 1]],
+      reportedOutputTokens: 180,
+    };
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-assistant-row');
+      h.emit({
+        type: 'done',
+        sessionTurnGeneration: 1,
+        data: {
+          type: 'acp/prompt_end',
+          status: 'completed',
+          usageModel: 'gemini-4-neon',
+          usage: { inputTokens: 1000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 },
+          durationMs: 3200,
+          turnDurationMs: 4100,
+          generationTrace: trace,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'acp-assistant-row',
+        turnUsageDetails: expect.objectContaining({
+          inputTokens: 1000,
+          outputTokens: 180,
+          cacheReadTokens: 200,
+          cacheCreateTokens: 0,
+          model: 'gemini-4-neon',
+          durationMs: 3200,
+          turnDurationMs: 4100,
+          trace,
+        }),
+      }));
     } finally {
       await h.dispose();
     }
