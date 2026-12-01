@@ -905,7 +905,8 @@ export function MainLayout() {
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.onDeepLinkNavigate((payload) => {
-      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed') {
+      // Main queues every invitation (public addresses included); take it from there so a closed dialog never returns.
+      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
         void pullChatInvitations();
         return;
       }

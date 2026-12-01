@@ -4619,6 +4619,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         code?: unknown;
         invitation?: unknown;
         token?: unknown;
+        address?: unknown;
         server?: unknown;
         link?: unknown;
         tab?: unknown;

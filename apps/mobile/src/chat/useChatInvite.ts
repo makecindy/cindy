@@ -24,7 +24,7 @@ type State = { owner: string; phase: Phase; preview?: MobileChatInvitePreview; e
 function failure(error: unknown): Failure {
   const code = (error as { code?: string })?.code ?? (error instanceof Error ? error.message : '');
   if (code === 'INVALID_INVITATION_LINK') return 'format';
-  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return 'invalid';
+  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return 'invalid';
   if (['FORBIDDEN', 'ROLE_REQUIRED', 'OWNER_REQUIRED', 'ACTOR_NOT_OWNED', 'IDENTITY_DOMAIN_MISMATCH'].includes(code)) return 'forbidden';
   if (['AUTH_REQUIRED', 'OWNER_CHANGED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(code)) return 'auth';
   return 'network';
