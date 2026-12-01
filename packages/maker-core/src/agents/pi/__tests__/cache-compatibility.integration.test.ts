@@ -122,6 +122,82 @@ export default function(pi) {
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 30000);
 
+  // #12924, integration: previous unit fixtures simulated a dropped frame, but
+  // could not prove real navigation and exactly one dispatch past the RPC limit.
+  it('retries a failed input in a native transcript larger than 16 MiB', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-retry-'));
+    const transcript = path.join(root, 'retry.jsonl');
+    const timestamp = new Date().toISOString();
+    const input = 'Retry this once';
+    const entries = [
+      { type: 'session', version: 3, id: 'retry-session', cwd: root },
+      { type: 'custom', id: 'parent', parentId: null, customType: 'fixture', data: null },
+      ...Array.from({ length: 16 }, (_, i) => ({
+        type: 'message', id: 'other-' + i, parentId: i ? 'other-' + (i - 1) : 'parent',
+        message: { role: 'toolResult', toolName: 'fixture', toolCallId: 'old-' + i,
+          content: [{ type: 'text', text: 'x'.repeat(1024 * 1024) }] },
+      })),
+      { type: 'message', id: 'accepted', parentId: 'parent', message: { role: 'user', content: input } },
+      { type: 'message', id: 'failed', parentId: 'accepted', message: { role: 'assistant',
+        api: 'openai-responses', provider: 'fixture', model: 'fixture', content: [], stopReason: 'error', errorMessage: '400' } },
+    ];
+    writeFileSync(transcript, entries.map(entry => JSON.stringify({ timestamp, ...entry })).join('\n') + '\n');
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(responses());
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('missing listener');
+      const agent = new PiAgent({
+        binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }), triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' },
+        resolvePiAgentHome: () => path.join(root, 'agent'),
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'fixture', sourceProviderId: 'fixture', name: 'Fixture',
+          apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE', baseUrl: 'http://127.0.0.1:' + address.port + '/v1', api: 'openai-responses',
+          models: [{ id: 'fixture', contextWindow: 32768, maxTokens: 100 }] }], env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: path.join(root, 'xdg') } }),
+      });
+      handle = await agent.startSession({ sessionId: 'retry', resumeSessionId: transcript, workingDir: root,
+        model: 'fixture', providerId: 'fixture' });
+      await handle.send({ type: 'user', content: input }, { retryTranscriptUserEntryId: 'accepted' });
+      for await (const event of handle.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event));
+        if (event.type === 'done') break;
+      }
+      expect(requests).toBe(1);
+      const history = readFileSync(transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const users = history.filter(entry => entry.message?.role === 'user');
+      expect(users).toHaveLength(2);
+      // Pi may append native settings or extension entries between navigation
+      // and prompt acceptance. Verify the actual ancestry of the new input.
+      const ancestors: string[] = [];
+      let parent = users[1].parentId;
+      for (const entry of history.slice().reverse()) {
+        if (entry.id !== parent) continue;
+        ancestors.push(parent);
+        parent = entry.parentId;
+      }
+      expect(ancestors).toContain('parent');
+      expect(ancestors).not.toContain('accepted');
+      expect(history.find(entry => entry.id === 'failed')?.parentId).toBe('accepted');
+      await expect(handle.send({ type: 'user', content: input }, { retryTranscriptUserEntryId: users[1].id }))
+        .rejects.toThrow('Pi retry would discard output or session state');
+      expect(requests).toBe(1);
+    } finally {
+      await handle?.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it('merges learning from two official Pi processes sharing one execution-side store', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-cache-concurrent-'));
     const storeFile = path.join(root, 'compat.json');

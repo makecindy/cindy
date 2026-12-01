@@ -20,7 +20,7 @@ import {
   readInputDeliveryClientIds,
   type InputDeliveryProjection,
   REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
-  PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL,
+  PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -37,7 +37,7 @@ import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRe
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import type { TaskTagRequest } from '@cindy/maker-shared';
-import { BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -323,7 +323,7 @@ export interface HostDeviceLinkPorts {
   groupEntry?: (
     captureAccess: (peer: string, write: boolean) => () => void,
     hasViewer: (groupId?: string) => boolean,
-  ) => RemoteResourceProvider & { dispose?(): void };
+  ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   /** Host Pi kernel management, exposed through the existing remote-resource protocol. */
   piKernel?: RemoteResourceProvider;
   companionControl?: {
@@ -444,9 +444,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const request = parseRemoteResourceManifestRequest(raw);
     if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource manifest request');
     const manifest = resources.manifest(context, request);
-    // A pre-G2 Host cannot present a sendable group to an older controller that does not
-    // understand the read-only chat primitive. Discovery must hide the entry too.
-    return groupEntry && !request.client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE)
+    const groupSupported = request.client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE)
+      || (request.client.primitives.includes(BOT_GROUP_EXECUTION_PRIMITIVE) && groupEntry?.executionReady?.());
+    return groupEntry && !groupSupported
       ? { ...manifest, collections: manifest.collections.filter(item => item.id !== BOT_GROUP_REMOTE_COLLECTION_ID) }
       : manifest;
   });
@@ -1770,7 +1770,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }); break;
       case 'task_tags_changed': emit('local-db:task-tags:changed', event.payload); break;
       case 'plugin_push':
-        if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify'].includes(event.channel))
+        if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);
         if (pluginManagement && event.channel === 'ghosts:changed')
           emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: PLUGIN_COLLECTION });

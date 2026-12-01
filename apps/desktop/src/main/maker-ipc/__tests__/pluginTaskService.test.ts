@@ -292,6 +292,56 @@ it('creates with conversation settings, needs a grant to loosen and replays with
   expect(await f.service.create('p', request)).toEqual(task);
 });
 
+// Bug 2026-12-01 (WeChat plugin): a conversation's own smart route ran on the source picked for the
+// first message but the task never joined the route, and each later message picked again (or
+// switched back). Existing conversation cases use concrete routes. Minimal inputs: a route whose
+// pick differs from the stored fallback; one bound task; then a concrete choice. Tier: unit.
+it("binds a conversation's smart route on creation and keeps the route's source on later messages", async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  const smart = { ...f.route, model: 'fallback', modelGroup: 'src:opus' };
+  const picked = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'opus', effort: 'max', fastMode: false, agentDeviceId: 'share:team' };
+  // Like the Host: creation gets the pick (its start token is kept aside), a switch gets the pick with the route.
+  const resolveRoute = vi.fn(async (_plugin: string, r?: PluginTaskRoute, _call?: string, purpose?: 'switch') =>
+    (r?.modelGroup ? (purpose === 'switch' ? { ...picked, modelGroup: r.modelGroup } : picked) : r ?? f.route));
+  f.deps.resolveRoute = resolveRoute;
+  f.deps.resolveImProject = async (_plugin, _project, route) => ({ route: route ?? f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  const task = await f.service.create('p', { requestKey: 'im-smart', title: 'Group', imProject: 'chat', imOverride: { route: smart } });
+  // Runs on the route's pick; the requested route carries the route so creation joins it.
+  expect(f.deps.createSession).toHaveBeenLastCalledWith('p', task.taskId, 'Group', picked, undefined,
+    { ...picked, modelGroup: 'src:opus' }, expect.any(Function), undefined, undefined, expect.anything(), 'auto');
+  expect(JSON.parse(f.rows.get(task.taskId)!.payload).route).toEqual(picked);
+
+  let bound: string | undefined = 'src:opus';
+  f.deps.readModelGroupId = () => bound;
+  // The route later moved the task to another source after a failure.
+  const failover = { ...picked, providerId: 'anthropic-2', agentDeviceId: undefined };
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: failover, permissionMode: 'auto' });
+  const setModel = vi.fn(async (id: string, selected: PluginTaskRoute) => {
+    Object.assign(f.tasks.get(id)!, { resolvedConfig: selected, revision: f.tasks.get(id)!.revision + 1 });
+    bound = selected.modelGroup;
+    return { status: 'applied' };
+  });
+  f.deps.setModel = setModel as PluginTaskServiceDeps['setModel'];
+  const follow = (imOverride?: object) => f.service.followImProject('p',
+    { taskId: task.taskId, expectedRevision: f.tasks.get(task.taskId)!.revision, imProject: 'chat', ...(imOverride ? { imOverride } : {}) });
+  resolveRoute.mockClear();
+  await expect(follow({ route: smart })).resolves.toMatchObject({ status: 'unchanged', task: { resolvedConfig: failover } });
+  expect(resolveRoute).not.toHaveBeenCalled();
+  expect(setModel).not.toHaveBeenCalled();
+
+  // Choosing the same model directly leaves the route even though the model does not change.
+  const concrete = { ...failover };
+  delete (concrete as { agentDeviceId?: string }).agentDeviceId;
+  await follow({ route: concrete });
+  expect(setModel).toHaveBeenLastCalledWith(task.taskId, concrete, expect.any(Function), undefined, { detachModelGroup: true });
+  // An unbound task joins the route through the switch resolver.
+  await follow({ route: smart });
+  expect(resolveRoute).toHaveBeenLastCalledWith('p', smart, undefined, 'switch');
+  expect(setModel).toHaveBeenLastCalledWith(task.taskId, { ...picked, modelGroup: 'src:opus' }, expect.any(Function), undefined, undefined);
+  expect(bound).toBe('src:opus');
+});
+
 // PR #9155 P1: a cold/offline remote read held the shared receipt queue, so
 // even another plugin's already running task could not stop. Existing lifecycle
 // tests did not suspend admission while cancelling. Production service, unit.

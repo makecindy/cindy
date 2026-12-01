@@ -24,7 +24,7 @@ import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
 import { createUserSession } from '../../desktop/src/main/localDb/ipc/createUserSession.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
-import { resolveSessionExecutionSelection } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
+import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
@@ -36,6 +36,14 @@ import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { createHostGroupEntry } from './agent/group-entry.js';
+import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
+import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
+import { createHostGroupTaskTool } from './agent/group-task-tool.js';
+import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botGroupPlanDecider.js';
+import { ChatResponseError, chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
+import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import { connectedProvidersForAgent, isModelSelectableForNewRoute } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -677,9 +685,12 @@ let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
+let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
+let groupTaskHandoff: ReturnType<typeof createHostSessionHandoff> | null = null;
 let refreshCompanionRuntime: ((authChanged?: boolean) => void) | undefined;
 let unsubscribeCompanionAuth: (() => void) | undefined;
 function stopCompanionRuntime() {
+  groupEntry?.stopExecution();
   companionAssembly?.stop();
 }
 
@@ -842,6 +853,9 @@ let offMakerSessionClosed: (() => void) | null = null;
 let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
 const companionLog = createLogger('host-companion');
+const groupLog = createLogger('host-group');
+const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
@@ -1151,6 +1165,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   hostConfirmations = confirmations;
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
     sessionControl: hostSessionControl,
+    groupTasks: createHostGroupTaskTool({
+      activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
+      isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
+      handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
+      readSource: async id => sessionStorage?.get(id),
+    }),
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
@@ -1374,6 +1394,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         builtinNames: gatewayOwner.customMcp.getBuiltinMcpServerNames,
         customServers: gatewayOwner.customMcp.listRuntimeGenerations,
         authority: botId => companionAssembly?.runtime()?.canRun(botId) === true,
+        groupLaneAdmission: id => inputQueue.groupLaneAdmission(id),
         reconcile: (botId, check) => {
           const local = companionAssembly?.local();
           if (!local) throw new Error('Companion runtime is unavailable');
@@ -1591,7 +1612,8 @@ const hostProviderGroups = createProviderGroupStore({
 const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
 // The send path and the Device Link create entry refuse provider group tasks with this one check.
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
-const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true);
+const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
+  id => !!inputQueue.groupLaneAdmission(id));
 const interactionBroker = createInteractionBroker({ hub: eventHub });
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
@@ -1762,6 +1784,10 @@ const inputQueue = createInputQueue({
   hub: eventHub,
   reportAgentCindyGatewayKeyRejected: () => modelAccess?.reportCurrentKeyRejected(),
   readSession: readSessionForRun,
+  groupCardsActive: () => groupEntry?.executionReady() === true,
+  onGroupTerminal: (terminal: Parameters<NonNullable<typeof groupEntry>['settleLaneTurn']>[0]) => {
+    void groupEntry?.settleLaneTurn(terminal)?.catch(error => groupLog.warn('Host group terminal failed', chatErrorDiagnostic(error)));
+  },
   mayStartCompanionDispatch: (id: string) => companionAssembly?.mayDispatch(id) !== false,
   assertProviderExecutionSupported,
   readSessionExtraDirs: readSessionExtraDirsFromDb,
@@ -1955,6 +1981,7 @@ const hostSessionControl = createHostSessionControl({
 bindHostSessionRuntimeHooks(runtimeSelection);
 
 const subagentReads = createSubagentReadService({
+  locateCodexChild: async (parent, child) => codexRuntime?.codexHistory.locateCodexChild(parent, child),
   getUserDataDir,
   isBoundaryPending: () => runtime.state !== 'ready',
   activeOwnerScopeKey: () => {
@@ -2687,6 +2714,8 @@ async function disposeOwnerRuntime(): Promise<void> {
   unsubscribeCompanionAuth = undefined;
   stopCompanionRuntime();
   companionAssembly = null;
+  groupEntry = null;
+  groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
   const remote = deviceLink;
   deviceLink = null;
@@ -3036,18 +3065,27 @@ function startDeviceLink(): void {
     return known;
   };
   const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
-  const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-  const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+  const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string,
+    assertCurrent?: () => void): Promise<T> => {
+    const owner = getCurrentDbClientSnapshot();
     try {
       return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
         logLabel: '/v1/companion', timeoutMs: 10_000, signal,
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
-          'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH'],
+          'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
+          'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
+          'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'],
+        beforeHop() {
+          signal.throwIfAborted();
+          if (owner !== getCurrentDbClientSnapshot() || baseUrl !== chatEndpoint() || isAppSessionBoundaryPending())
+            throw new Error('OWNER_CHANGED');
+          assertCurrent?.();
+        },
         headers: { 'X-Chat-Desktop': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) },
       });
     } catch (error) {
-      if (!(error instanceof ServerApiError)) throw error;
-      throw Object.assign(new Error(error.code), { status: error.statusCode, retryAt: error.retryAt });
+      if (!(error instanceof ServerApiError) || error.statusCode === 0) throw error;
+      throw new ChatResponseError(error.code, error.statusCode, error.retryAt);
     }
   };
   const companionEntry = createHostCompanionEntry({
@@ -3148,10 +3186,21 @@ function startDeviceLink(): void {
       },
     },
     supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
-    changed: () => eventHub.publish({ type: 'companion_roster_changed' }),
+    changed() {
+      eventHub.publish({ type: 'companion_roster_changed' });
+      groupEntry?.refreshExecution();
+    },
     log: companionLog,
   });
-  refreshCompanionRuntime = companionAssembly.refresh;
+  refreshCompanionRuntime = authChanged => {
+    companionAssembly?.refresh(authChanged);
+    groupEntry?.refreshExecution();
+  };
+  const decidePlan = createBotGroupPlanDecider((prompt, opts) => {
+    const graph = agentGraph;
+    if (!graph) throw new Error('HOST_NOT_READY');
+    return graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt, { ...opts, source: 'group-planning' });
+  });
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
     captureCompanionDelivery: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
@@ -3161,9 +3210,10 @@ function startDeviceLink(): void {
     hasCindyAiApiKey: () => currentGateway() !== null,
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
+  groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
   deviceLink = createHostDeviceLink({
     companionEntry,
-    groupEntry: (captureAccess, hasViewer) => createHostGroupEntry({
+    groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
       captureAccess,
       hasViewer,
       untitledAttachment: () => groupI18n.t('bots.groupChat.files.untitled'),
@@ -3176,13 +3226,52 @@ function startDeviceLink(): void {
       subscribeAuth: listener => eventHub.subscribe((event: { type?: string }) => {
         if (event.type === 'auth_changed') listener();
       }),
-      request(route, signal, method, body, actorId) {
+      request(route, signal, method, body, actorId, beforeHop) {
         const endpoint = chatEndpoint();
         if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
-        return chatRequest(endpoint, route, signal, method, body, actorId);
+        return chatRequest(endpoint, route, signal, method, body, actorId, beforeHop);
       },
       changed: groupId => eventHub.publish({ type: 'group_resource_changed', groupId }),
-    }),
+      execution: {
+        deviceId: () => remoteIdentityReady && account.authenticated && !authClosed && agentGraph && runtime.state === 'ready'
+          ? currentDeviceId : null,
+        log: error => groupLog.warn('Host group executor unavailable', error),
+        bind: scope => bindHostGroupExecutionRuntime(scope, {
+          input: {
+            dispatchGroup: inputQueue.dispatchGroup, isGroupInputLive: inputQueue.isGroupInputLive,
+            stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
+          }, maker: () => agentGraph?.maker ?? null, worktree, decidePlan,
+          companionCanClaim: botId => companionAssembly?.runtime()?.canRun(botId) === true,
+          readPrimaryRoute: modelChain.readEffectiveBotPrimaryRoute,
+          authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
+          sessionCreated: sessionDraftPorts.emitSessionCreated,
+          sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+          pendingInteraction: id => (interactions.pending(id)?.length ?? 0) > 0,
+          readLocalActivity: hostSessionControl.readLocalActivity,
+          async openDefaults(fallback) {
+            const selected = fallback ? undefined : getSelectedNewMakerRoute(activeOwnerScopeKey());
+            if (selected && !selected.agentDeviceId) {
+              const agentKind = selected.harness === 'claude' ? 'claude-code' : selected.harness;
+              return {
+                agentKind: agentKind === 'claude-code' ? 'cc' : agentKind, model: selected.model, providerId: selected.providerId,
+                effort: selected.effort ?? '', fastMode: selected.fastMode,
+                permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(agentKind).permissionMode),
+              };
+            }
+            if (!fallback && selected?.agentDeviceId) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
+            const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+            for (const agentKind of agentGraph?.agents ?? []) {
+              for (const provider of connectedProvidersForAgent(providers, agentKind)) {
+                const model = provider.models[agentKind]?.find(candidate => isModelSelectableForNewRoute(candidate, { userProvider: provider.source === 'user' }));
+                if (model) return { agentKind: agentKind === 'claude-code' ? 'cc' : agentKind, model: model.id,
+                  providerId: provider.id, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(agentKind).permissionMode) };
+              }
+            }
+            throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
+          },
+        }),
+      },
+    })),
     companionControl: {
       receiveVersion: () => companionAssembly?.receiveVersion() ?? 0,
       active: access => companionAssembly?.runtime()?.control(access) ?? null,

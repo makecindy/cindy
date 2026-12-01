@@ -25,7 +25,9 @@ import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
 import { releasePluginAppearance } from '../mcp-apps/appearance.js';
 import { checkGhostSecret } from './runtime/ghostSecretCheck.js';
 import { PluginDeviceSync } from './deviceSyncSlot.js';
-import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
+import { executePluginSettings, type AgentPluginOperation } from './agentPluginManagement.js';
+import { pluginAutomationHostKey } from '../../shared/pluginIdentity.js';
+import { pluginAutomationAccount, type AutomationHostChoice } from '../device-link/pluginAutomationHost.desktop.js';
 import { deviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
 import { RemotePluginPreferences } from './remotePluginPreferences.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
@@ -398,7 +400,7 @@ import {
   type ProvisionIdentity,
 } from './builtinGhostProvisioner.js';
 import { builtinSeedStoreInstall, isRetainedSeedMarketTarget } from './builtinSeedStoreInstall.js';
-import { getAccessToken, getAuthState, onAuthStateChange } from '../authManager.js';
+import { getAccessToken, getAuthState, getDeviceId, onAuthStateChange } from '../authManager.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { resolveBundledSystemSkillsRoot } from '../maker-host/built-in-skills.js';
@@ -564,7 +566,7 @@ import {
   updateGhostCardHeight,
   upsertGhostCard,
 } from './cardStoreDb.js';
-import { updateMessageContent } from '../localDb/ipc/messages.js';
+import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
 import { runAssistantReplyHook } from './assistantReplyHook.js';
 
 import {
@@ -2620,42 +2622,124 @@ export function getGhostRuntime(): GhostRuntime {
 }
 
 let primaryChoiceOpen = false;
-export const pluginDeviceSync = new PluginDeviceSync({
-  async automationHost(ghost, key, choice, current) {
+function getLoadedPluginVersion(ghost: InstalledGhost): string | null {
+  return runtimeSingleton?.isRunningInstall(ghost) || nodeRuntimeBrokerSingleton?.isRunningInstall(ghost)
+    ? ghost.manifest.version
+    : null;
+}
+
+export async function observeLoadedPluginVersion(ghost: InstalledGhost, current: () => boolean): Promise<string | null> {
+  const resident = ghost.enabled && (ghost.manifest.launch === 'resident' || ghost.manifest.node?.lifecycle === 'resident');
+  const deadline = performance.now() + 4_000;
+  while (current()) {
+    const version = getLoadedPluginVersion(ghost);
+    if (version || !resident || performance.now() >= deadline) return version;
+    await new Promise<void>(resolve => setTimeout(resolve, 100));
+  }
+  return null;
+}
+
+async function accessPluginAutomationHost(
+  ghost: InstalledGhost,
+  key: string,
+  choice: { revision: number; useThisDevice: boolean } | null,
+  current: () => boolean,
+  confirm: boolean,
+) {
     const account = pluginAutomationAccount(key, current);
-    let role;
+    let role: AutomationHostChoice;
     try { role = await account.read(); }
     catch (error) {
       if ((error as { statusCode?: number }).statusCode === 404) return { ok: false, errorCode: 'AUTOMATION_SERVICE_PENDING' };
-      throw error;
+      return { ok: false, errorCode: 'AUTOMATION_HOST_UNAVAILABLE' };
     }
     if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
+    const toHost = (selection: AutomationHostChoice) => ({
+      ...selection,
+      deviceId: selection.isPrimary ? getDeviceId() : selection.deviceId ?? null,
+    });
+    const previousHost = choice ? toHost(role) : undefined;
     if (choice) {
       if (choice.revision !== role.revision) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-      const parent = getDeepLinkMainWindow();
-      if (!parent || parent.isDestroyed() || primaryChoiceOpen) return { ok: false, errorCode: 'HOST_NOT_READY' };
+      const parent = confirm ? getDeepLinkMainWindow() : null;
+      if ((confirm && (!parent || parent.isDestroyed())) || primaryChoiceOpen) return { ok: false, errorCode: 'HOST_NOT_READY' };
       primaryChoiceOpen = true;
       try {
-        const message = t(choice.useThisDevice ? 'settings.ghosts.detail.automationHostSelect' : 'settings.ghosts.detail.automationHostClear')
-          .replaceAll('{{name}}', () => ghost.manifest.name);
-        const answer = await dialog.showMessageBox(parent, { type: 'question', message,
-          buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')], defaultId: 1, cancelId: 1, noLink: true });
-        if (answer.response !== 0) return { ok: false, errorCode: 'CANCELLED' };
+        if (confirm && parent) {
+          const message = t(choice.useThisDevice ? 'settings.ghosts.detail.automationHostSelect' : 'settings.ghosts.detail.automationHostClear')
+            .replaceAll('{{name}}', () => ghost.manifest.name);
+          const answer = await dialog.showMessageBox(parent, { type: 'question', message,
+            buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')], defaultId: 1, cancelId: 1, noLink: true });
+          if (answer.response !== 0) return { ok: false, errorCode: 'CANCELLED' };
+        }
         if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
         try { role = await account.select(choice.revision, choice.useThisDevice); }
         catch (err) {
           if ((err as { statusCode?: number }).statusCode === 409) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-          throw err;
+          return { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' };
+        }
+        if (!confirm) {
+          try {
+            role = await account.read();
+            if (!role.isPrimary) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
+          } catch { return { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' }; }
         }
       } finally { primaryChoiceOpen = false; }
     }
     if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
     if (getCurrentDbClientUserId() !== getActiveAppSession().dataOwnerId) return { ok: false, errorCode: 'HOST_NOT_READY' };
     const schedules = localDbSchema.schedules;
-    const rows = await getDbClient().drizzle.select({ status: schedules.status }).from(schedules).where(eq(schedules.primaryHostKey, key));
+    const rows = await getDbClient().drizzle.select({ id: schedules.id, name: schedules.name, status: schedules.status })
+      .from(schedules).where(eq(schedules.primaryHostKey, key));
     const localSchedule = rows.some(r => r.status === 'active') ? 'active' : rows.some(r => r.status === 'paused') ? 'paused' : rows.length ? 'expired' : 'none';
-    return { ok: true, ...role, localSchedule };
-  },
+    return { ok: true, ...toHost(role), localSchedule,
+      ...(!confirm ? { schedules: rows, ...(previousHost ? { previousHost } : {}) } : {}) };
+}
+
+export async function executeAgentPluginOperation(
+  ghost: InstalledGhost,
+  operation: AgentPluginOperation,
+  current: () => boolean,
+  callSettingsTool?: Parameters<typeof executePluginSettings>[3],
+): Promise<Record<string, unknown>> {
+  const instanceId = installedGhostStoragePart(ghost);
+  const approval = ghostInstallApprovalToken(ghost.approval);
+  if (!current()) return { ok: false, errorCode: 'PERMISSION_DENIED' };
+  if (operation.kind === 'inspect') {
+    const stillInstalled = () => {
+      if (!current()) return false;
+      const latest = findGhostForInstanceId(instanceId);
+      return Boolean(latest && latest.manifest.version === ghost.manifest.version &&
+        ghostInstallApprovalToken(latest.approval) === approval);
+    };
+    const loadedVersion = operation.observeRuntime
+      ? await observeLoadedPluginVersion(ghost, stillInstalled)
+      : getLoadedPluginVersion(ghost);
+    if (!stillInstalled()) return { ok: false, errorCode: 'PRECONDITION_FAILED' };
+    return { ok: true, installed_version: ghost.manifest.version, loaded_version: loadedVersion };
+  }
+  const authorized = () => {
+    if (!current()) return false;
+    const latest = findGhostForInstanceId(instanceId);
+    return Boolean(latest?.enabled && latest.approval.state === 'approved' &&
+      ghostInstallApprovalToken(latest.approval) === approval && isGhostAvailableForActiveSession(instanceId));
+  };
+  if (!authorized()) return { ok: false, errorCode: 'PLUGIN_UNAVAILABLE' };
+  if (operation.kind === 'settings') {
+    return executePluginSettings(ghost, operation.operation, authorized,
+      callSettingsTool ?? (request => getGhostPipeDispatcher().callGhostTool(request)));
+  }
+  if (ghost.namespaceState !== 'confirmed' || ghost.namespace === undefined ||
+      ghost.manifest.deviceSync !== true || ghost.manifest.agent?.schedule !== true) {
+    return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
+  }
+  return accessPluginAutomationHost(ghost, pluginAutomationHostKey(ghost.namespace, ghost.manifest.id),
+    operation.operation.action === 'select' ? { revision: operation.operation.revision, useThisDevice: true } : null,
+    authorized, false);
+}
+
+export const pluginDeviceSync = new PluginDeviceSync({
+  automationHost: (ghost, key, choice, current) => accessPluginAutomationHost(ghost, key, choice, current, true),
   scope: activeOwnerScopeKey,
   keys: deviceSyncKeyStore,
   getGhost: findGhostForInstanceId,
@@ -3825,6 +3909,7 @@ export function setPrPublishFallbackGoalActiveProvider(
  */
 function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): void {
   const ownerStamp = getGhostOwnerPushStamp();
+  const ownerScope = captureDataOwnerBroadcastScope();
   const isCurrent = () =>
     isGhostOwnerStampCurrent(ownerStamp) && !isAppSessionBoundaryPending();
   void runPublishedPrCardFallback(
@@ -3885,8 +3970,47 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
           remoteHostId: null,
         });
       },
-      finalizeCardCall: (callId) => {
-        getGhostCardService().finalizeCall(callId);
+      finalizeCardCall: (callId) => getGhostCardService().finalizeCall(callId),
+      anchorFallbackCard: async ({ sessionId: sid, callId, repo, prNumber, result }) => {
+        if (!isCurrent()) return;
+        await getGhostCardService().flushWrites();
+        if (!isCurrent()) return;
+        const row = await getSessionRowSnapshot(sid);
+        if (!row || !isCurrent()) return;
+        const toolUseId = `pr-fallback-${callId}`;
+        const now = Date.now();
+        await createMessage(
+          sid,
+          {
+            clientId: `pr-fallback-use-${callId}`,
+            role: 'tool_use',
+            toolUseId,
+            content: {
+              toolUseId,
+              toolName: 'mcp:cindy:ghost_call',
+              input: {
+                ghost_id: CINDY_GITHUB_GHOST_ID,
+                namespace: null,
+                tool: CINDY_GITHUB_PR_CARD_TOOL,
+                args: { repo, pr: String(prNumber), published: true },
+              },
+            },
+            createdAt: now,
+          },
+          { shouldBroadcast: isCurrent, broadcastOwnerScope: ownerScope },
+        );
+        if (!isCurrent()) return;
+        await createMessage(
+          sid,
+          {
+            clientId: `pr-fallback-result-${callId}`,
+            role: 'tool_result',
+            toolUseId,
+            content: JSON.stringify({ ok: true, result, xdt_card_id: callId }),
+            createdAt: now + 1,
+          },
+          { shouldBroadcast: isCurrent, broadcastOwnerScope: ownerScope },
+        );
       },
       callPrCard: ({ instanceId, callId, sessionId: sid, args }) =>
         getGhostPipeDispatcher().callGhostTool({
@@ -9790,6 +9914,7 @@ export function registerGhostIpc(): void {
     });
   remotePluginManagement = new RemotePluginManagement({
     list: availableGhosts,
+    agentOperation: executeAgentPluginOperation,
     publication: {
       prepare: async (id, expected) => {
         const host = await import('../plugin-contributions/host.js');
@@ -9854,9 +9979,8 @@ export function registerGhostIpc(): void {
       query: input => requireRemotePluginManagementServices().market.query!(input),
       recommendations: publishers => requireRemotePluginManagementServices().market.recommendations!(publishers),
       detail: id => requireRemotePluginManagementServices().market.detail(id),
-      install: async (id, options, prompt, assertCurrent, assertScope) => {
-        await requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope);
-      },
+      install: (id, options, prompt, assertCurrent, assertScope) =>
+        requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope),
     },
     setEnabled: async (id, enabled, approval, assertCurrent) => { await setGhostEnabledForUser(id, enabled, approval, assertCurrent); },
     uninstall: async (id, _approval, assertCurrent) => { assertCurrent(); await uninstallGhostAndCleanup(id, { assertCurrent }); },

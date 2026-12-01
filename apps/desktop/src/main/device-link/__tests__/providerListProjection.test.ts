@@ -111,9 +111,82 @@ describe('schedule binding list projection', () => {
   });
   it('keeps existing local/mobile/old-controller list responses intact without explicit opt-in', () => {
     const full = [{ ...fields, prompt: 'execution config' }];
-    for (const args of [[], [null], [null, { sessionBindings: false }]]) {
+    for (const args of [[], [null], [null, { sessionBindings: false }], [null, { summaryOnly: false }]]) {
       expect(__testing.projectInvokeResultForTunnel('maker:schedule:list', full, false, args)).toBe(full);
     }
+  });
+
+  // Basis: thousands of automations with multi-KB prompts exceed the 4 MiB transport frame ceiling.
+  // Gap: existing tests only exercised `sessionBindings: true`, leaving `summaryOnly: true` unverified.
+  // Minimal failing input: a schedule carrying a >4 MiB prompt + preRunHook requested with `[null, { summaryOnly: true }]`.
+  // Tier: unit (real `projectInvokeResultForTunnel` production entry).
+  it('projects compact directory summaries when `{ summaryOnly: true }` is requested, dropping prompts and hooks', () => {
+    const full = [
+      {
+        ...fields,
+        id: 'heavy-pr',
+        name: 'PR #14134',
+        prompt: 'p'.repeat(5 * 1024 * 1024),
+        preRunHook: { command: 'node gate.mjs --secret-token' },
+        script: { code: 'console.log("heavy")' },
+        notify: { desktop: true, feishu: true },
+        model: 'claude-sonnet-4-6',
+        providerId: 'xd',
+        executionMode: 'agent',
+        source: 'user',
+        timezone: 'Asia/Shanghai',
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/repo/cindy',
+        silentWhenIdle: true,
+        lastFiredAt: 1_700_000_000_000,
+        nextFireAt: 1_700_000_300_000,
+        updatedAt: 1_700_000_000_000,
+      },
+      {
+        id: 'paused-item',
+        name: 'Nightly',
+        status: 'paused',
+        source: 'project',
+        projectConfigId: 'nightly.yaml',
+        prompt: 'full prompt body',
+      },
+    ];
+    const projected = __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list', full, false, [null, { summaryOnly: true }],
+    ) as Array<Record<string, unknown>>;
+
+    expect(projected).toEqual([
+      {
+        ...fields,
+        id: 'heavy-pr',
+        name: 'PR #14134',
+        executionMode: 'agent',
+        source: 'user',
+        timezone: 'Asia/Shanghai',
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/repo/cindy',
+        silentWhenIdle: true,
+        updatedAt: 1_700_000_000_000,
+        lastFiredAt: 1_700_000_000_000,
+        nextFireAt: 1_700_000_300_000,
+        summaryOnly: true,
+      },
+      {
+        id: 'paused-item',
+        name: 'Nightly',
+        status: 'paused',
+        source: 'project',
+        projectConfigId: 'nightly.yaml',
+        summaryOnly: true,
+      },
+    ]);
+    const serialized = JSON.stringify(projected);
+    expect(serialized).not.toContain('gate.mjs');
+    expect(serialized).not.toContain('full prompt body');
+    expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(5 * 1024 * 1024);
+    expect(Buffer.byteLength(serialized)).toBeLessThan(1024);
   });
 });
 

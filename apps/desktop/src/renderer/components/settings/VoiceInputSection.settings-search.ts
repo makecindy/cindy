@@ -85,7 +85,7 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.muteSystemAudio.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.muteSystemAudio.hint',
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
+    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32' || platform === 'linux',
   },
   interactionSoundLabel: {
     id: 'settings.voiceInput.interactionSound.label',

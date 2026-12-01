@@ -141,6 +141,7 @@ import {
   formatPermissionDenial,
   isPermissionConfirmationTimeoutReason,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   withAutoReviewContext,
   toolAutoReviewAction,
   type AutoReviewDecision,
@@ -3277,21 +3278,6 @@ assertRouteCurrent();
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
   ): Promise<AppServerHost> {
-    const seq = (this.createHostSeqByKey.get(key) ?? 0) + 1;
-    this.createHostSeqByKey.set(key, seq);
-    // 诊断日志: 正常每次 dispose 之间 seq 只应该出现一次。出现 seq>=2 或 hadHost=true
-    // = in-flight 去重失效, 多个 codex app-server 子进程被 spawn, 前面的会变孤儿。
-    // 正常路径走 info, 异常路径才升级到 error, 避免首次启动刷 ERROR 误导排查。
-    const hadHost = this.hosts.has(key);
-    const abnormal = seq > 1 || hadHost;
-    const level = abnormal ? 'error' : 'info';
-    this.deps.logger[level]('codex createHost: spawning app-server', {
-      seq,
-      hadHost,
-      key,
-      credentialMode: credentialMode ?? 'fallback',
-      generation,
-    });
     const assertCurrentGeneration = (stage: string): void => {
       if (routeIsCurrent && !routeIsCurrent()) throw new CodexRouteSelectionChangedError();
       if ((this.hostGenerations.get(key) ?? 0) === generation) return;
@@ -3704,6 +3690,21 @@ assertRouteCurrent();
       await host.retire('CodexAgent host creation superseded');
       throw error;
     }
+    const seq = (this.createHostSeqByKey.get(key) ?? 0) + 1;
+    this.createHostSeqByKey.set(key, seq);
+    // 诊断日志: 正常每次 dispose 之间 seq 只应该出现一次。出现 seq>=2 或 hadHost=true
+    // = in-flight 去重失效, 多个 codex app-server 子进程被 spawn, 前面的会变孤儿。
+    // 放在鉴权/前置准备与代次校验之后登记，避免前置失败重试污染计数并误报 ERROR。
+    const hadHost = this.hosts.has(key);
+    const abnormal = seq > 1 || hadHost;
+    const level = abnormal ? 'error' : 'info';
+    this.deps.logger[level]('codex createHost: spawning app-server', {
+      seq,
+      hadHost,
+      key,
+      credentialMode: credentialMode ?? 'fallback',
+      generation,
+    });
     this.hosts.set(key, host);
     if (nativeSubscriptionAccount) this.subscriptionAccountHosts.add(host);
     // 登记超集归一化后的实际 spawn 形态,供后续复用仲裁。
@@ -5475,11 +5476,11 @@ assertRouteCurrent();
         : undefined);
     // Authorization belongs to the accepted input, not the foreground policy's lifetime.
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext>;
-    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(autoReviewContext() ?? null) ? currentAutoReviewIntent : '';
+    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
     // A synthetic continuation is not new user input, so it must not move the reply the user answered.
     const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(source.authority ?? null));
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
       if (newUserInput) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
@@ -6247,7 +6248,8 @@ assertRouteCurrent();
       { 'skills.config': hostSkillPaths.map((skillPath) => ({ path: skillPath, enabled: true })) });
     // 受邀者(另一个账号)不读本机用户的技能停用偏好(本机技能在上面已整体关闭)。
     const disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
-      ? [] : [...(this.deps.getDisabledSkillPaths?.() ?? [])];
+      ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
+    assertCurrentHost('Local Skill configuration');
     // 任务所在电脑提供了托管技能(已作为项目技能放在影子目录)：共用 CODEX_HOME 里本机的那份对这个线程停用。
     if (hosted?.controllerManagedSkills && !hostedGuest && !reviewMode) {
       for (const skill of await this.deps.getManagedSkills?.() ?? []) if (skill.path) disabledSkillPaths.push(skill.path);
@@ -6683,6 +6685,10 @@ assertRouteCurrent();
             logicalSubagentId: update.taskId,
             parentToolUseId: update.taskId,
           },
+          ...(update.subagentTranscript ? {
+            subagentTranscript: update.subagentTranscript,
+            subagentTranscriptChildren: [...new Set(update.subagentTranscript.map(entry => entry.childId))],
+          } : {}),
           ...(update.agentPath ? { title: update.agentPath } : {}),
           ...(update.model !== undefined ? { model: update.model } : {}),
           ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),

@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "아직 메시지가 없습니다",
     "empty": "아직 그룹 채팅이 없습니다. +를 눌러 동반자 몇 명을 모아 보세요.",
-    "running": "동반자가 작업 중"
+    "running": "동반자가 작업 중",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "나: {{text}}",
+    "task": "[작업] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "클라우드 컴퓨터에서 실행되는 동반자는 그룹에 참여할 수 있지만 아직 그룹 채팅에 답글을 보낼 수 없습니다.",
@@ -260,7 +263,16 @@
       "failed": "실패",
       "cancelled": "취소됨",
       "timed-out": "시간 초과"
-    }
+    },
+    "live": {
+      "running": "진행 중",
+      "waiting": "답장 대기",
+      "idle": "대기 중",
+      "failed": "오류"
+    },
+    "askedBy": "{{requester}} 님의 요청",
+    "untitled": "제목 없는 작업",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "파일은 컴퓨터에 있습니다. 컴퓨터에서 열어 주세요",
@@ -658,6 +670,7 @@
     "resetAvatar": "기본 사진 사용",
     "avatarFailed": "이 그룹의 프로필 사진을 바꾸지 못했습니다. 다시 시도해 주세요.",
     "inviteLinkNote": "친구에게 링크를 보내면 확인 후 참여합니다.",
+    "publicAddressHint": "이 그룹의 공개 링크입니다. 모든 멤버가 같은 링크를 공유합니다.",
     "copy": "복사",
     "close": "닫기",
     "copied": "초대 링크를 복사했습니다",
@@ -673,6 +686,7 @@
     "inviteLink": "초대 링크",
     "pasteLink": "초대 링크 붙여넣기",
     "invitedBy": "{{name}} 님의 초대",
+    "publicGroup": "공개 그룹: 이 링크가 있으면 누구나 참여할 수 있습니다",
     "accept": "수락하고 참여",
     "previewInvite": "계속",
     "loadingInvite": "초대를 불러오는 중…",
