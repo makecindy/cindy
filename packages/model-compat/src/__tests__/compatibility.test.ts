@@ -14,6 +14,28 @@ async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
 }
 
 describe('request-owned Responses compatibility', () => {
+  // #14563 review, unit: a function-lowered custom call must retain its explicit
+  // same-name namespace. Minimal collision: x.y versus x__y.x__y; include a bare
+  // echo control to keep the provider repair working when no conflict exists.
+  it.each(['application/json', 'text/event-stream'])('preserves custom conflicts during function scrubbing (%s)', async contentType => {
+    for (const conflict of [false, true]) {
+      const adapter = createCodexResponsesCompatibilityAdapter();
+      adapter.adaptRequest({ tools: [
+        { type: 'namespace', name: 'x', tools: [{ type: 'custom', name: 'y' }] },
+        ...(conflict ? [{ type: 'namespace', name: 'x__y', tools: [{ type: 'custom', name: 'x__y' }] }] : []),
+      ] }, 13, undefined, true);
+      const output = [{ type: 'function_call', name: 'x__y', namespace: 'x__y', call_id: 'custom', arguments: '{"input":"task"}' }];
+      const sse = contentType === 'text/event-stream';
+      const wire = sse ? `data: ${JSON.stringify({ type: 'response.completed', response: { output } })}\n\n` : JSON.stringify({ output });
+      const text = await responseText(adapter.createResponseTransform(13, { contentType, contentEncoding: '' })!, wire);
+      const parsed = JSON.parse(sse ? text.trim().slice(6) : text);
+      expect((sse ? parsed.response : parsed).output[0]).toMatchObject({
+        type: 'custom_tool_call', namespace: conflict ? 'x__y' : 'x',
+        name: conflict ? 'x__y' : 'y', call_id: 'custom', input: 'task',
+      });
+    }
+  });
+
   // #14563 review, unit: lowering must retain logical conflict guards. Exercise the
   // production response pipeline with minimal inline catalogs and no-conflict controls.
   it.each(['application/json', 'text/event-stream'])('preserves logical conflicts during response repair (%s)', async contentType => {

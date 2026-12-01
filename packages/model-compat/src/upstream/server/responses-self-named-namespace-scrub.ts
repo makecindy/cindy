@@ -107,7 +107,8 @@ export function collectSelfNamedNamespaceScrubAuthorization(
       authorizedCustomNames.filter(name => !sameNameNamespacedCustomNames.has(name)),
     ),
     functionCallNames: new Set(
-      [...authorizedFunctionNames].filter(name => !sameNameNamespacedFunctionNames.has(name)),
+      [...authorizedFunctionNames].filter(name =>
+        !sameNameNamespacedFunctionNames.has(name) && !sameNameNamespacedCustomNames.has(name)),
     ),
   };
 }
