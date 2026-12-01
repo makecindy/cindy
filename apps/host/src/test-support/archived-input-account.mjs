@@ -1,7 +1,10 @@
-import { register } from 'node:module';
+import * as nodeModule from 'node:module';
 import { isMainThread } from 'node:worker_threads';
 
-if (isMainThread) register(import.meta.url);
+if (isMainThread) {
+  if (typeof nodeModule.registerHooks === 'function') nodeModule.registerHooks({ resolve, load });
+  else nodeModule.register(import.meta.url);
+}
 const queue = new URL('../agent/input-queue.mjs', import.meta.url).href;
 const fixtureQueue = 'cindy:archived-input-queue';
 const authModules = new Set([
