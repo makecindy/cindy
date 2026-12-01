@@ -1695,6 +1695,7 @@ export function installRemoteAgentHost(options: {
                 const restored = await restorePreviousDirectGrant(previousReceipt);
                 if (effectiveOld && directRoutes.get(routeKey) === effectiveOld) directRoutes.set(routeKey, {
                   ...effectiveOld, generation: restored.generation, expiresAt: restored.expiresAt, standbyLimit: restored.standbyLimit,
+                  linkedShareAgentNet: restored.linkedShareAgentNet,
                 });
                 await retireDirectReceiptRoutes([previousReceipt, receiptRoute]);
                 previousRestored = true;
