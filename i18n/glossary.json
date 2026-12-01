@@ -4320,6 +4320,7 @@
         "desktop:settings.computerUse.browser.toggleHint",
         "desktop:settings.computerUse.codexRefreshDeferred",
         "desktop:settings.computerUse.directControl.permissions.linuxHint",
+        "desktop:settings.voiceInput.shortcut.linuxUnsupported",
         "desktop:settings.computerUse.directControl.toggleHint",
         "desktop:settings.lspMode.toast.disabled",
         "desktop:settings.memory.agent.toast.takesEffectSuffix",
