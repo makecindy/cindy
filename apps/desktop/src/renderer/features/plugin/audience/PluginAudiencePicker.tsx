@@ -13,7 +13,8 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
+import { Tip } from '@/components/ui/tooltip';
 import {
   COLLEAGUE_SEARCH_MAX_LENGTH,
   isAudienceEmail,
@@ -177,16 +178,17 @@ export function PluginAudiencePicker({
   const departmentRow = (department: AuthorDepartment, depth: number, options: { expandable: boolean; path?: string }) => {
     const inherited = covered(department.id);
     const isOpen = options.expandable && expanded.has(department.id);
+    const expandLabel = t(isOpen ? `${copy}.collapse` : `${copy}.expand`, { name: department.name });
     return (
       <li key={`d:${department.id}`} style={indent(depth)} className="flex min-h-8 items-center gap-1 rounded-lg pr-2 hover:bg-[var(--surface-hover)]">
         {options.expandable ? (
-          <button type="button" aria-expanded={isOpen}
-            aria-label={t(isOpen ? `${copy}.collapse` : `${copy}.expand`, { name: department.name })}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            onClick={() => toggleExpand(department.id)}>
-            <ChevronRight size={14} aria-hidden="true" className={isOpen ? 'rotate-90 transition-transform' : 'transition-transform'} />
-          </button>
-        ) : <span className="size-6 shrink-0" aria-hidden="true" />}
+          <Tip text={expandLabel}>
+            <Button size="sm" variant="secondary" tone="quiet" className="w-7 shrink-0 px-0" aria-expanded={isOpen}
+              aria-label={expandLabel} onClick={() => toggleExpand(department.id)}>
+              <ChevronRight size={14} aria-hidden="true" className={isOpen ? 'rotate-90 transition-transform' : 'transition-transform'} />
+            </Button>
+          </Tip>
+        ) : <span className="size-7 shrink-0" aria-hidden="true" />}
         <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1">
           <Checkbox checked={inherited || selected.has(department.id)} disabled={inherited}
             onChange={(event) => setDraft((current) => toggleDepartment(current, department.id, event.target.checked, byId))} />
@@ -322,9 +324,11 @@ export function PluginAudiencePicker({
         <span className="truncate text-13 text-[var(--text-primary)]">{name}</span>
         {detail ? <span className="truncate text-12 text-[var(--text-tertiary)]">{detail}</span> : null}
       </span>
-      <Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0" aria-label={t(`${copy}.remove`, { name })} onClick={onRemove}>
-        <X size={14} aria-hidden="true" />
-      </Button>
+      <Tip text={t(`${copy}.remove`, { name })}>
+        <Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0" aria-label={t(`${copy}.remove`, { name })} onClick={onRemove}>
+          <X size={14} aria-hidden="true" />
+        </Button>
+      </Tip>
     </li>
   );
   const iconClass = 'shrink-0 text-[var(--text-tertiary)]';
@@ -391,7 +395,7 @@ export function PluginAudiencePicker({
           <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex min-h-0 flex-col rounded-lg border border-[var(--border-default)]">
               <div className="p-2">
-                <Input type="search" value={query} onChange={setQuery} ariaLabel={t(`${copy}.search`)} placeholder={t(`${copy}.search`)} />
+                <SearchInput value={query} onChange={setQuery} ariaLabel={t(`${copy}.search`)} placeholder={t(`${copy}.search`)} />
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">{browse}</div>
             </div>

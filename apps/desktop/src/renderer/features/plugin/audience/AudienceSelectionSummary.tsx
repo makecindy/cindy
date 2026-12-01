@@ -3,6 +3,9 @@ import { Mail, User, Users, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
+
 import type { AuthorDepartment } from '../../../../shared/pluginAuthor';
 import {
   departmentParentName,
@@ -39,14 +42,12 @@ export function AudienceSelectionSummary({
       <span className="min-w-0 truncate">{label}</span>
       {/* 「名字 · 部门」 (or the email) and 「部门 · 上级部门」 keep same-named entries apart. */}
       {detail ? <span className="min-w-0 truncate text-[var(--text-secondary)]">· {detail}</span> : null}
-      <button
-        type="button"
-        aria-label={t(`${copy}.picker.remove`, { name: label })}
-        onClick={onRemove}
-        className="flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-      >
-        <X size={12} aria-hidden="true" />
-      </button>
+      <Tip text={t(`${copy}.picker.remove`, { name: label })}>
+        <Button size="sm" variant="secondary" tone="quiet" className="w-7 shrink-0 px-0"
+          aria-label={t(`${copy}.picker.remove`, { name: label })} onClick={onRemove}>
+          <X size={12} aria-hidden="true" />
+        </Button>
+      </Tip>
     </li>
   );
   const icon = (Icon: typeof User) => <Icon size={12} aria-hidden="true" className="shrink-0 text-[var(--text-tertiary)]" />;

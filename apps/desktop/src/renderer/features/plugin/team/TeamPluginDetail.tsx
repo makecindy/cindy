@@ -16,7 +16,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import {
@@ -679,7 +679,7 @@ export function TeamPluginDetail({
             className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[70vh] w-[calc(100vw-32px)] max-w-[420px] -translate-x-1/2 -translate-y-1/2 flex-col p-6">
             <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">{t(`${teamCopy}.addMaintainer`)}</Dialog.Title>
             <div className="mt-4 shrink-0">
-              <Input type="search" autoFocus value={search} onChange={setSearch}
+              <SearchInput autoFocus value={search} onChange={setSearch}
                 ariaLabel={t(`${teamCopy}.searchMaintainer`)} placeholder={t(`${teamCopy}.searchMaintainer`)} />
             </div>
             <div className="mt-2 min-h-0 flex-1 overflow-y-auto">

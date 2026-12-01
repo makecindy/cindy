@@ -222,7 +222,14 @@ describe('TeamPluginDetail', () => {
     mount(plugin());
     fireEvent.click(await screen.findByRole('button', { name: `${team}.addMaintainer` }));
     const dialog = await screen.findByRole('dialog', { name: `${team}.addMaintainer` });
-    fireEvent.change(within(dialog).getByRole('searchbox', { name: `${team}.searchMaintainer` }), { target: { value: '王' } });
+    // MagicLizi review on #12495: the shared SearchInput (textbox role, built-in clear button).
+    const search = within(dialog).getByRole('textbox', { name: `${team}.searchMaintainer` });
+    fireEvent.change(search, { target: { value: '王' } });
+    await within(dialog).findByRole('list', { name: 'settings.ghosts.audience.picker.members' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'commonUi.clearSearch' }));
+    expect(search).toHaveProperty('value', '');
+    expect(within(dialog).queryByRole('list', { name: 'settings.ghosts.audience.picker.members' })).toBeNull();
+    fireEvent.change(search, { target: { value: '王' } });
     const results = await within(dialog).findByRole('list', { name: 'settings.ghosts.audience.picker.members' });
     expect(within(results).getByText('技术部 / 后端组')).toBeTruthy();
     expect(within(results).getByText('z6@acme.com')).toBeTruthy();
@@ -232,7 +239,7 @@ describe('TeamPluginDetail', () => {
     const alert = await within(dialog).findByRole('alert');
     expect(alert.textContent).toBe(`${copy}.errors.PLUGIN_MAINTAINER_EXISTS`);
     expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(within(dialog).getByRole('searchbox', { name: `${team}.searchMaintainer` })).toHaveProperty('value', '王');
+    expect(search).toHaveProperty('value', '王');
     fireEvent.click(within(results).getByRole('button', { name: `${team}.add 王五` }));
     await waitFor(() => expect(api.addMaintainer).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

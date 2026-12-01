@@ -75,18 +75,25 @@ describe('TeamPublishProgressProvider', () => {
     expect(toasts.error).toHaveBeenCalledWith(`${copy}.notAllowed Meeting Notes`);
   });
 
-  it('keeps following after the page is left and lists in-progress and finished results on return', () => {
+  it('keeps following after the page is left and lists in-progress and finished results on return', async () => {
     const view = render(app('start'));
     act(() => push?.({ transferId: 't1', stage: 'hashing' }));
     view.rerender(app('other'));
     view.rerender(app('results'));
     expect(shown()).toEqual([`${copy}.publishing Meeting Notes`]);
+    // MagicLizi review on #12495: in progress uses the shared Spinner, a finished result its icon.
+    expect(screen.getByTestId('team-publish-spinner').className).toContain('animate-spinner');
+    expect(document.querySelector('.animate-spin')).toBeNull();
     view.rerender(app('other'));
     act(() => push?.({ transferId: 't1', stage: 'succeeded', reviewStatus: 'pending', version: '1.0.0' }));
     expect(toasts.success).toHaveBeenCalledWith(`${copy}.submitted Meeting Notes`);
     view.rerender(app('results'));
     expect(shown()).toEqual([`${copy}.submitted Meeting Notes`]);
-    fireEvent.click(screen.getByRole('button', { name: `${copy}.dismiss` }));
+    expect(screen.queryByTestId('team-publish-spinner')).toBeNull();
+    const dismiss = screen.getByRole('button', { name: `${copy}.dismiss` });
+    fireEvent.focus(dismiss);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(`${copy}.dismiss`);
+    fireEvent.click(dismiss);
     expect(shown()).toEqual([]);
   });
 

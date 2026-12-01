@@ -208,15 +208,28 @@ describe('PluginPublisherConfirmHost', () => {
     }));
     fireEvent.click(within(dialog).getByRole('radio', { name: `${audience}.specified` }));
     const picker = await screen.findByRole('dialog', { name: `${audience}.picker.title` });
-    fireEvent.click(await within(picker).findByRole('button', { name: `${audience}.picker.expand` }));
+    // MagicLizi review on #12495 (DESIGN §14.6): icon-only controls carry a visible Tip as well.
+    const expand = await within(picker).findByRole('button', { name: `${audience}.picker.expand` });
+    fireEvent.focus(expand);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(`${audience}.picker.expand`);
+    fireEvent.blur(expand);
+    fireEvent.click(expand);
     const member = await within(picker).findByText('张晓');
     fireEvent.click(within(picker).getAllByRole('checkbox')[0]!);
     await waitFor(() => expect(member.closest('label')?.textContent).toContain(`${audience}.picker.included`));
     expect(within(member.closest('label')!).getByRole('checkbox')).toHaveProperty('disabled', true);
 
-    fireEvent.change(within(picker).getByRole('searchbox'), { target: { value: 'Guest@Partner.com' } });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${audience}.picker.search` }), { target: { value: 'Guest@Partner.com' } });
     fireEvent.click(await within(picker).findByText(`${audience}.picker.addEmail`));
+    const removePicked = within(picker).getAllByRole('button', { name: `${audience}.picker.remove` })[0]!;
+    fireEvent.focus(removePicked);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(`${audience}.picker.remove`);
+    fireEvent.blur(removePicked);
     fireEvent.click(within(picker).getByRole('button', { name: `${audience}.picker.confirm` }));
+    const removeChip = (await within(dialog).findAllByRole('button', { name: `${audience}.picker.remove` }))[0]!;
+    fireEvent.focus(removeChip);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(`${audience}.picker.remove`);
+    fireEvent.blur(removeChip);
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' }));
     await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-1', true, {
@@ -239,9 +252,9 @@ describe('PluginPublisherConfirmHost', () => {
     const picker = await screen.findByRole('dialog', { name: `${audience}.picker.title` });
     expect(await within(picker).findByRole('alert')).toBeTruthy();
     expect(within(picker).getByRole('button', { name: `${audience}.picker.retry` })).toBeTruthy();
-    fireEvent.change(within(picker).getByRole('searchbox'), { target: { value: '王一鸣' } });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${audience}.picker.search` }), { target: { value: '王一鸣' } });
     expect(await within(picker).findByText('王一鸣')).toBeTruthy();
-    fireEvent.change(within(picker).getByRole('searchbox'), { target: { value: 'guest@partner.com' } });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${audience}.picker.search` }), { target: { value: 'guest@partner.com' } });
     expect(await within(picker).findByText(`${audience}.picker.addEmail`)).toBeTruthy();
     expect(within(picker).getByRole('button', { name: `${audience}.picker.retry` })).toBeTruthy();
   });
@@ -289,7 +302,7 @@ describe('PluginPublisherConfirmHost', () => {
     fireEvent.click(within(dialog).getByRole('radio', { name: `${audience}.specified` }));
     const picker = await screen.findByRole('dialog', { name: `${audience}.picker.title` });
     await within(picker).findByText('技术部');
-    fireEvent.change(within(picker).getByRole('searchbox'), { target: { value: '前端' } });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${audience}.picker.search` }), { target: { value: '前端' } });
     const members = await within(picker).findByRole('list', { name: `${audience}.picker.members` });
     const row = (name: string) => within(members).getByText(name).closest('label')!;
     expect(row('周舟').textContent).not.toContain(`${audience}.picker.included`);
@@ -305,7 +318,7 @@ describe('PluginPublisherConfirmHost', () => {
 
     // Through a selected parent department as well.
     fireEvent.click(within(within(departments).getByText('前端组').closest('label')!).getByRole('checkbox'));
-    fireEvent.change(within(picker).getByRole('searchbox'), { target: { value: '技术' } });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${audience}.picker.search` }), { target: { value: '技术' } });
     const parents = await within(picker).findByRole('list', { name: `${audience}.picker.departments` });
     await waitFor(() => expect(within(parents).getByText('技术部')).toBeTruthy());
     fireEvent.click(within(within(parents).getByText('技术部').closest('label')!).getByRole('checkbox'));
@@ -326,11 +339,11 @@ describe('PluginPublisherConfirmHost', () => {
     }));
     fireEvent.click(within(dialog).getByRole('radio', { name: `${audience}.specified` }));
     const picker = await screen.findByRole('dialog', { name: `${audience}.picker.title` });
-    fireEvent.change(within(picker).getByRole('searchbox'), { target: { value: 'guest@partner.com' } });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${audience}.picker.search` }), { target: { value: 'guest@partner.com' } });
     expect(await within(picker).findByText(`${audience}.picker.addEmail`)).toBeTruthy();
     const calls = author.searchColleagues.mock.calls.length;
     const long = `${'a'.repeat(260)}@partner.com`;
-    fireEvent.change(within(picker).getByRole('searchbox'), { target: { value: long } });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${audience}.picker.search` }), { target: { value: long } });
     expect(await within(picker).findByText(`${audience}.picker.addEmail`)).toBeTruthy();
     // Never searched: the member group says "no members" at once instead of loading or failing.
     expect(within(picker).getByText(`${audience}.picker.noMembers`)).toBeTruthy();
@@ -338,7 +351,7 @@ describe('PluginPublisherConfirmHost', () => {
     expect(author.searchColleagues.mock.calls.length).toBe(calls);
     expect(author.searchColleagues).not.toHaveBeenCalledWith(long);
     // Beyond the protocol's 320 characters it is not an email the server accepts.
-    fireEvent.change(within(picker).getByRole('searchbox'), { target: { value: `${'a'.repeat(320)}@partner.com` } });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${audience}.picker.search` }), { target: { value: `${'a'.repeat(320)}@partner.com` } });
     await waitFor(() => expect(within(picker).queryByText(`${audience}.picker.addEmail`)).toBeNull());
   });
 });
