@@ -4,7 +4,7 @@ import { readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shar
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
 import { teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
-import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
@@ -29,7 +29,11 @@ export interface MobileChatInviteMemberAvatar { avatar: string | null; initial: 
 
 /** Preview-only fields are optional for older Chat Servers. Never infer count from an avatar. */
 export interface MobileChatInvitePreview {
-  groupId: string; name: string; inviterName: string; joined: boolean;
+  groupId: string; name: string; joined: boolean;
+  /** Who created a personal invitation; absent for a group's public address. */
+  inviterName?: string;
+  /** Set when the link is the group's own public address rather than someone's invitation. */
+  publicAddress?: string;
   expiresAt?: string | null; reusable?: boolean;
   avatar?: string | null; memberCount?: number;
   /** At most five joined members in server order; not the total member count. */
@@ -41,11 +45,13 @@ function invitationToken(link: string) {
   return token;
 }
 function invitationPreview(value: MobileChatInvitePreview): MobileChatInvitePreview {
-  if (!value || typeof value.name !== 'string' || typeof value.inviterName !== 'string' || typeof value.joined !== 'boolean'
+  if (!value || typeof value.name !== 'string' || (typeof value.inviterName !== 'string' && !value.publicAddress) || typeof value.joined !== 'boolean'
     || (value.expiresAt !== undefined && value.expiresAt !== null && (typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt))))
     || (value.reusable !== undefined && typeof value.reusable !== 'boolean')
     || (value.expiresAt === null && value.reusable !== true)) throw new Error('INVALID_CHAT_RESPONSE');
-  return { groupId: chatId(value.groupId), name: value.name, inviterName: value.inviterName, joined: value.joined,
+  return { groupId: chatId(value.groupId), name: value.name, joined: value.joined,
+    ...(typeof value.inviterName === 'string' ? { inviterName: value.inviterName } : {}),
+    ...(value.publicAddress ? { publicAddress: value.publicAddress } : {}),
     expiresAt: value.expiresAt, reusable: value.reusable,
     ...(Array.isArray(value.memberAvatars) ? { memberAvatars: value.memberAvatars.slice(0, 5).map(member => ({
       avatar: member && typeof member.avatar === 'string' ? member.avatar : null,
@@ -64,6 +70,8 @@ export interface ChatRoom {
   id: string; name: string; state?: string; kind: string; archived: boolean; dissolved_at?: string | null;
   org_id?: string | null; org_name?: string | null; external?: boolean;
   topic?: string; description?: string; allow_mention_all_bots?: boolean; allow_member_mention_all?: boolean; allow_member_invites?: boolean;
+  /** The group's live public address (servers with `groupPublicAddress`). */
+  public_address?: string | null;
   created_at: string; updated_at: string; revision: number; head?: string;
   response_mode: 'all' | 'mentioned'; speaking_mode: 'auto' | 'sequential'; organizer_id?: string | null;
 }
@@ -149,7 +157,7 @@ const SETTINGS_ROUTES: Record<Exclude<ChatGroupSettingsAction['type'], 'notifica
   transfer: ['/transfer', 'POST'], botAccess: ['/bot-access', 'POST'],
 };
 
-export interface ChatInviteLink { link: string; expiresAt: string | null; reusable?: boolean }
+export interface ChatInviteLink { link: string; expiresAt: string | null; reusable?: boolean; /** The group's public address rather than a personal link; not revocable from the app. */ publicAddress?: boolean }
 const INVITE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Only a companion's profile row; an older server ignores `key` and returns every row, picked the same way. */
 const PROFILE_ONLY = `/preferences?key=${encodeURIComponent('companion.profile.v1')}`;
@@ -677,6 +685,8 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   const executions = (page.executions ?? []).filter(row => ['queued', 'running', 'needs_input', 'stopping'].includes(row.status)
     && !isBotGroupAssistantWaitPrivate(waitInput(row), selfId) && !deviceWait(row));
   // Enqueue time anchors history; it is not an elapsed-work start.
+  const publicAddress = room.kind === 'group' && !room.archived && !room.dissolved_at && typeof room.public_address === 'string'
+    && /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(room.public_address) ? room.public_address : null;
   const speakers = executions.map(row => {
     const bot = page.snapshot.members.find(member => member.id === row.bot_id);
     const requester = page.snapshot.members.find(member => member.id === row.requester_id);
@@ -701,7 +711,9 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     serverBacked: true, supportsGroupLeave: room.kind !== 'direct', dissolvedAt: room.dissolved_at ?? null, archived: room.archived, selfActorId: selfId,
     // Invite links are created by an owner or admin this account controls, as on Desktop.
     canStopAll: false, supportsOwnedStop: true,
-    canInvite: room.kind !== 'direct' && !room.archived && !room.dissolved_at && active.some(member => member.ownerActorId === selfId && (['owner', 'admin'].includes(member.role) || (room.kind === 'group' && room.allow_member_invites === true))),
+    // Every member may share a group's public address; personal links keep their own permission. Only servers with it send the field.
+    canInvite: room.kind !== 'direct' && !room.archived && !room.dissolved_at && (!!publicAddress || active.some(member => member.ownerActorId === selfId && (['owner', 'admin'].includes(member.role) || (room.kind === 'group' && room.allow_member_invites === true)))),
+    ...(publicAddress ? { publicAddress } : {}),
     topic: room.topic, description: room.description,
     supportsSettingsManagement: room.kind === 'group', supportsMemberRemoval: room.kind === 'group',
     revision: room.revision, members: memberViews, allowMentionAllBots: room.allow_mention_all_bots === true, allowMemberMentionAll: room.allow_member_mention_all === true, allowMemberInvites: room.allow_member_invites === true, replyMode: room.response_mode, speakingMode: room.speaking_mode,
@@ -938,12 +950,19 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   const denied = (error: unknown) => [403, 404, 410].includes((error as { status?: number })?.status ?? 0);
   return {
     async previewInvite(link: string, signal?: AbortSignal): Promise<MobileChatInvitePreview> {
+      // A group's public address previews by the address itself; there is no invitation token.
+      const address = parseGroupPublicAddress(link);
+      if (address) return invitationPreview({ ...await request<MobileChatInvitePreview>('/public-addresses/preview', 'POST', { address }, undefined, signal),
+        expiresAt: null, reusable: true, publicAddress: address });
       return invitationPreview(await request<MobileChatInvitePreview>('/invite-links/preview', 'POST', { token: invitationToken(link) }, undefined, signal));
     },
     async acceptInvite(link: string, operationId: string, signal?: AbortSignal): Promise<{ groupId: string }> {
-      const token = invitationToken(link);
+      const address = parseGroupPublicAddress(link);
+      const token = address ? null : invitationToken(link);
       if (!/^[a-zA-Z0-9_.:-]{8,160}$/.test(operationId)) throw new Error('INVALID_OPERATION_ID');
-      const result = await request<{ groupId: string }>('/invite-links/accept', 'POST', { token, operationId }, undefined, signal);
+      const result = address
+        ? await request<{ groupId: string }>('/public-addresses/join', 'POST', { address, operationId }, undefined, signal)
+        : await request<{ groupId: string }>('/invite-links/accept', 'POST', { token, operationId }, undefined, signal);
       const groupId = chatId(result?.groupId);
       this.invalidateHistory(groupId, true);
       return { groupId };
@@ -1078,6 +1097,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const [route, method] = SETTINGS_ROUTES[action.type];
       const { type: _type, ...body } = action;
       return request(`/conversations/${chatId(roomId)}${route}`, method, { operationId, ...body }, managerId ? chatId(managerId) : undefined);
+    },
+    /** The group's public address under this edition's share site; the same link for every member. */
+    publicAddressLink(address: string): string {
+      if (!inviteShares) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+      return inviteShares.publicAddress(address);
     },
     /** A reusable or expiring join link; the server checks current invitation rights. */
     async createInvite(roomId: string, managerId: string, operationId: string): Promise<ChatInviteLink> {

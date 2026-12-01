@@ -1248,6 +1248,15 @@ Desktop 群聊只对 `TOKEN_EXPIRED`、`INVALID_TOKEN`、`AUTH_REQUIRED` 的 401
 回归见 `ChatInviteHost.test.tsx`、`deepLink.test.ts`，离线浏览器转交（含残缺链接）见
 `chatInviteBrowserHandoff.test.tsx`，原生系统唤起仍需相应平台验收。
 
+### 群公开地址（2026-12-01）
+
+公开群可以有一个固定、好记的公开地址（如 `share.cindy.app/g/cindy`），是群自己的长期身份，不挂在任何人的邀请链接上。
+第一期只在后台（Platform Console「群聊 → 群公开地址」）申请、审核与停用；群内不提供申请或撤销入口。
+有生效地址的群，所有已加入成员都能在「邀请朋友」里拿到同一个地址并复制，弹窗写明这是全体成员共用的公开地址，不显示撤销；
+没有地址的群保持原有邀请权限与个人链接。收到 `/g/` 链接或点开分享页时，与群邀请共用同一确认面板：预览显示「公开群」，
+仍须点「接受并加入」，不自动加入。地址被停用、群归档或解散后按邀请失效处理。电脑与手机都识别粘贴、剪贴板和拉起链接。
+协议见 [跨端协议兼容 · 群聊邀请公开链接](../dev-rules/protocol-compatibility/bot-group-invite-public-link.md#群公开地址)。
+
 ### Desktop 群邀请链接的有效期与撤销
 
 从桌面侧栏「新建群聊」创建云端群时只填写群名称，创建完成直接进入群聊。

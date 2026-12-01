@@ -10,7 +10,7 @@ import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
-import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite } from '@/features/bots/ChatInviteHost';
+import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
@@ -155,6 +155,9 @@ import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newM
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
+import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
@@ -281,8 +284,19 @@ function SidebarPinSpacer({ width }: { width: number }) {
   );
 }
 
+function useActiveCompanionWallpaper(): void {
+  const { pathname, search } = useLocation();
+  const cloud = useCompanionCloud();
+  const key = useMemo(
+    () => companionWallpaperKeyFromLocation({ pathname, search }, cloud),
+    [pathname, search, cloud],
+  );
+  useSetRouteCompanionWallpaper(key);
+}
+
 export function MainLayout() {
   useRememberMainEntry();
+  useActiveCompanionWallpaper();
   // 未处理报错的恢复与已处置收敛不依赖当前路由或侧栏是否挂载。
   usePendingAlertAttention();
   const splitGroup = useSplitGroup();
@@ -765,6 +779,7 @@ export function MainLayout() {
         | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
@@ -787,6 +802,10 @@ export function MainLayout() {
       }
       if (payload.type === 'chat-invite-malformed') {
         reportMalformedChatInvite();
+        return;
+      }
+      if (payload.type === 'public-group') {
+        requestPublicGroup(payload.address);
         return;
       }
       if (payload.type === 'provider-share-join') {
@@ -900,7 +919,8 @@ export function MainLayout() {
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.onDeepLinkNavigate((payload) => {
-      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed') {
+      // Main queues every invitation (public addresses included); take it from there so a closed dialog never returns.
+      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
         void pullChatInvitations();
         return;
       }

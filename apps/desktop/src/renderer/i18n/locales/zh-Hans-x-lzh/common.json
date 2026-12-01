@@ -12911,6 +12911,8 @@
         "inviteLink": "邀帖",
         "pasteLink": "贴邀请链接…",
         "invitedBy": "{{name}} 邀君入群",
+        "publicGroup": "公群：持此链者皆可入",
+        "publicAddressHint": "此乃本群公开之址，众人所分享者皆同一链。",
         "copyLink": "录邀请链接",
         "copied": "邀请链接已录",
         "createLink": "生邀请链接",
@@ -13842,6 +13844,13 @@
       "toggle": "启「{{name}}」",
       "manage": "于自运之页管理",
       "create": "往自运之页新建"
+    },
+    "wallpaper": {
+      "title": "壁纸",
+      "description": "入此同伴时，全应用易为此壁纸；未另设则从应用壁纸。",
+      "aria": "同伴壁纸之择",
+      "followApp": "从应用",
+      "followAppHint": "今从应用壁纸：{{name}}"
     },
     "buddySets": {
       "new": "增同伴之集",

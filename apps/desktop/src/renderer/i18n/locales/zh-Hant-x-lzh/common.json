@@ -12911,6 +12911,8 @@
         "inviteLink": "邀帖",
         "pasteLink": "貼邀請連結…",
         "invitedBy": "{{name}} 邀君入群",
+        "publicGroup": "公群：持此鏈者皆可入",
+        "publicAddressHint": "此乃本群公開之址，眾人所分享者皆同一鏈。",
         "copyLink": "錄邀請連結",
         "copied": "邀請連結已錄",
         "createLink": "生邀請連結",
@@ -13842,6 +13844,13 @@
       "toggle": "啟「{{name}}」",
       "manage": "於自運之頁管理",
       "create": "往自運之頁新建"
+    },
+    "wallpaper": {
+      "title": "桌布",
+      "description": "入此同伴時，全應用易為此桌布；未另設則從應用桌布。",
+      "aria": "同伴桌布之擇",
+      "followApp": "從應用",
+      "followAppHint": "今從應用桌布：{{name}}"
     },
     "buddySets": {
       "new": "增同伴之集",

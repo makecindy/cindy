@@ -883,7 +883,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "語音通話"
+    "voice": "語音通話",
+    "wallpaper": "桌布"
   },
   "companionImport": {
     "title": "納同伴",

@@ -12911,6 +12911,8 @@
         "inviteLink": "邀请链接",
         "pasteLink": "粘贴邀请链接…",
         "invitedBy": "{{name}} 邀请你加入",
+        "publicGroup": "公开群：任何人都能凭这个链接加入",
+        "publicAddressHint": "这是本群的公开地址，所有成员分享的都是同一个链接。",
         "copyLink": "复制邀请链接",
         "copied": "邀请链接已复制",
         "createLink": "生成邀请链接",
@@ -13842,6 +13844,13 @@
       "toggle": "启用「{{name}}」",
       "manage": "在自动化页面管理",
       "create": "去自动化页面新建"
+    },
+    "wallpaper": {
+      "title": "壁纸",
+      "description": "进入这位伙伴时，整个应用会切换为这里的壁纸；未单独设置时跟随应用壁纸。",
+      "aria": "伙伴壁纸选择",
+      "followApp": "跟随应用",
+      "followAppHint": "当前跟随应用壁纸：{{name}}"
     },
     "buddySets": {
       "new": "新建伙伴集",
