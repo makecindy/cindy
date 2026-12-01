@@ -21,7 +21,7 @@ import {
 import { BotAvatar } from '../../../src/renderer/features/bots/BotAvatar';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
 import { BotSettingsDrawer } from '../../../src/renderer/features/bots/BotSettingsDrawer';
-import { companionWallpaperKeyFromPathname } from '../../../src/renderer/features/bots/companionWallpaperKey';
+import { companionWallpaperKeyFromLocation } from '../../../src/renderer/features/bots/companionWallpaperKey';
 import { refreshBotProfiles, type BotProfile } from '../../../src/renderer/features/bots/botStore';
 import { useRegisterContentHeader } from '../../../src/renderer/features/feature-context';
 import { cn } from '../../../src/renderer/lib/utils';
@@ -262,7 +262,7 @@ function OrdinaryTaskHeader() {
 function WorkspaceShell() {
   const location = useLocation();
   // Mirror MainLayout's route -> companion wallpaper binding verbatim.
-  const companionKey = companionWallpaperKeyFromPathname(location.pathname, null);
+  const companionKey = companionWallpaperKeyFromLocation(location);
   useSetRouteCompanionWallpaper(companionKey);
 
   useEffect(() => {

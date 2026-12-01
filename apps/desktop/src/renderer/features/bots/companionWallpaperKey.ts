@@ -44,11 +44,11 @@ export function prepareRemoteCompanionWallpaperCleanup(deviceId: string, botId: 
 }
 
 /**
- * Extract the active companion's wallpaper key from a router pathname.
+ * Extract the active companion's wallpaper key from a router location.
  * Returns null for ordinary tasks, group chats, roster/list/market pages, settings, etc.
  */
-export function companionWallpaperKeyFromPathname(
-  pathname: string,
+export function companionWallpaperKeyFromLocation(
+  { pathname, search }: { pathname: string; search?: string },
   cloud?: CompanionCloudActorRef | null,
 ): string | null {
   if (!pathname.startsWith('/bots/')) return null;
@@ -60,11 +60,13 @@ export function companionWallpaperKeyFromPathname(
     return companionWallpaperKey(remoteMatch.params.botId, remoteMatch.params.deviceId, cloud);
   }
 
-  const localMatch =
+  const directMatch = matchPath('/bots/:botId/direct/:threadId', pathname);
+  const companionMatch =
+    directMatch ??
     matchPath('/bots/:botId/session/:sessionId', pathname) ??
-    matchPath('/bots/:botId/direct/:threadId', pathname) ??
     matchPath('/bots/:botId', pathname);
-  const botId = localMatch?.params.botId;
+  const botId = companionMatch?.params.botId;
   if (!botId || NON_COMPANION_BOT_SEGMENTS.has(botId)) return null;
-  return companionWallpaperKey(botId, null, cloud);
+  const deviceId = directMatch ? new URLSearchParams(search).get('deviceId') : null;
+  return companionWallpaperKey(botId, deviceId, cloud);
 }

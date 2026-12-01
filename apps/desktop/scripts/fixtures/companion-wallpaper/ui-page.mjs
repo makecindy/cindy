@@ -6,7 +6,7 @@ export default {
   name: 'companion-wallpaper',
   entry: './fixture.tsx',
   viewport: { width: 1280, height: 800 },
-  real: 'WallpaperSettingsProvider, useWallpaperBackground, BotSessionContentHeader, BotSettingsDrawer, BotSettings, BotWallpaperSettings, WallpaperPickerCard, BotAvatar, companionWallpaperKeyFromPathname, themes and translations',
+  real: 'WallpaperSettingsProvider, useWallpaperBackground, BotSessionContentHeader, BotSettingsDrawer, BotSettings, BotWallpaperSettings, WallpaperPickerCard, BotAvatar, companionWallpaperKeyFromLocation, themes and translations',
   notCovered: 'Native file picker import dialog, MP4 video playback, macOS vibrancy / Windows Acrylic native window backdrop, and SQLite/disk persistence (covered by main-process unit tests)',
   stubs: {
     'src/renderer/contexts/AuthContext': {

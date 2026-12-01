@@ -156,7 +156,7 @@ import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNe
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
-import { companionWallpaperKeyFromPathname } from '@/features/bots/companionWallpaperKey';
+import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
 import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
@@ -285,9 +285,12 @@ function SidebarPinSpacer({ width }: { width: number }) {
 }
 
 function useActiveCompanionWallpaper(): void {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const cloud = useCompanionCloud();
-  const key = useMemo(() => companionWallpaperKeyFromPathname(pathname, cloud), [pathname, cloud]);
+  const key = useMemo(
+    () => companionWallpaperKeyFromLocation({ pathname, search }, cloud),
+    [pathname, search, cloud],
+  );
   useSetRouteCompanionWallpaper(key);
 }
 

@@ -18,7 +18,7 @@ import { getBuiltinWallpaperBackground } from '@/lib/wallpaper';
 import { BotWallpaperSettings } from '../BotWallpaperSettings';
 import {
   companionWallpaperKey,
-  companionWallpaperKeyFromPathname,
+  companionWallpaperKeyFromLocation,
 } from '../companionWallpaperKey';
 
 vi.mock('react-i18next', () => ({
@@ -119,12 +119,38 @@ describe('companionWallpaperKey resolution', () => {
     expect(companionWallpaperKey('bot-1', 'mac-2', cloud)).toBe('remote:mac-2:bot-1');
     expect(companionWallpaperKey('cloud-bot-1', 'mac-2', cloud)).toBe('cloud-bot-1');
 
-    expect(companionWallpaperKeyFromPathname('/bots/bot-1', cloud)).toBe('bot-1');
-    expect(companionWallpaperKeyFromPathname('/bots/bot-1/session/s-1', cloud)).toBe('bot-1');
-    expect(companionWallpaperKeyFromPathname('/bots/bot-1/direct/t-1', cloud)).toBe('bot-1');
-    expect(companionWallpaperKeyFromPathname('/bots/remote/mac-2/bot-1', cloud)).toBe('remote:mac-2:bot-1');
-    expect(companionWallpaperKeyFromPathname('/bots/remote/mac-2/bot-1/session/s-1', cloud)).toBe('remote:mac-2:bot-1');
-    expect(companionWallpaperKeyFromPathname('/bots/remote/mac-2/cloud-bot-1', cloud)).toBe('cloud-bot-1');
+    expect(companionWallpaperKeyFromLocation({ pathname: '/bots/bot-1' }, cloud)).toBe('bot-1');
+    expect(companionWallpaperKeyFromLocation({ pathname: '/bots/bot-1/session/s-1' }, cloud)).toBe('bot-1');
+    expect(companionWallpaperKeyFromLocation({ pathname: '/bots/bot-1/direct/t-1' }, cloud)).toBe('bot-1');
+    expect(companionWallpaperKeyFromLocation({ pathname: '/bots/remote/mac-2/bot-1' }, cloud)).toBe('remote:mac-2:bot-1');
+    expect(companionWallpaperKeyFromLocation({ pathname: '/bots/remote/mac-2/bot-1/session/s-1' }, cloud)).toBe('remote:mac-2:bot-1');
+    expect(companionWallpaperKeyFromLocation({ pathname: '/bots/remote/mac-2/cloud-bot-1' }, cloud)).toBe('cloud-bot-1');
+  });
+
+  // Unit regression for #14288: the route resolver drives the window wallpaper.
+  // Path-only coverage missed /bots/cindy-default/direct/t-1?deviceId=mac-2,
+  // which showed the local Cindy wallpaper when the remote companion shared its ID.
+  it('uses the direct thread device for the wallpaper key and preserves cloud identity', () => {
+    const pathname = '/bots/cindy-default/direct/t-1';
+    expect(
+      companionWallpaperKeyFromLocation({ pathname, search: '?deviceId=mac-2' }, cloud),
+    ).toBe('remote:mac-2:cindy-default');
+    expect(
+      companionWallpaperKeyFromLocation({ pathname, search: '?deviceId=mac-3' }, cloud),
+    ).toBe('remote:mac-3:cindy-default');
+    expect(companionWallpaperKeyFromLocation({ pathname, search: '' }, cloud)).toBe('cindy-default');
+    expect(
+      companionWallpaperKeyFromLocation(
+        { pathname: '/bots/cloud-bot-1/direct/t-1', search: '?deviceId=mac-2' },
+        cloud,
+      ),
+    ).toBe('cloud-bot-1');
+    expect(
+      companionWallpaperKeyFromLocation(
+        { pathname: '/bots/cindy-default/session/s-1', search: '?deviceId=mac-2' },
+        cloud,
+      ),
+    ).toBe('cindy-default');
   });
 
   it('returns null for group chats, roster/list/market, ordinary tasks, and settings', () => {
@@ -139,7 +165,7 @@ describe('companionWallpaperKey resolution', () => {
       '/bots/groups/group-1',
       '/bots/groups/group-1/thread/t-1',
     ]) {
-      expect(companionWallpaperKeyFromPathname(pathname, cloud)).toBeNull();
+      expect(companionWallpaperKeyFromLocation({ pathname }, cloud)).toBeNull();
     }
   });
 });
