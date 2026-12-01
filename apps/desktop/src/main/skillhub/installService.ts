@@ -38,6 +38,7 @@ import {
 } from './activationPreferences';
 import {
   fileIdentity,
+  compareFileIdentity,
   writeUninstallCleanup,
   readUninstallCleanup,
   listUninstallCleanups,
@@ -1255,7 +1256,7 @@ async function uninstallLocked(
       }
     });
     cleanup = {
-      version: 1,
+      version: 2,
       token: crypto.randomUUID(),
       ownerId,
       phase: 'prepared',
@@ -1285,10 +1286,17 @@ async function uninstallLocked(
   }
 
   let trashError: unknown;
+  let trashAttempted = false;
   try {
     if (cleanup.undoIgnore) await ignoreAutoSyncSkill(skillName, cloudUserId ?? undefined);
-    if (!allowed() || (target && !isLocalSkillTargetCurrent(target)))
+    if (
+      !allowed() ||
+      (target && !isLocalSkillTargetCurrent(target)) ||
+      compareFileIdentity(operationPath, cleanup.operationIdentity) !== 'same' ||
+      compareFileIdentity(resolved, cleanup.sourceIdentity, true) !== 'same'
+    )
       throw new Error('Skill source changed; refresh and retry');
+    trashAttempted = true;
     await shell.trashItem(operationPath);
     cleanup.phase = 'removed';
     writeUninstallCleanup(cleanup);
@@ -1301,8 +1309,9 @@ async function uninstallLocked(
   const complete = await finishUninstallCleanup(cleanup, lease, allowed);
   if (
     trashError &&
-    cleanup.phase === 'completed' &&
-    fileIdentity(operationPath) === cleanup.operationIdentity
+    (!trashAttempted ||
+      (cleanup.phase === 'completed' &&
+        compareFileIdentity(operationPath, cleanup.operationIdentity) === 'same'))
   ) {
     return {
       success: false,
@@ -1336,9 +1345,19 @@ async function finishUninstallCleanup(
   if (!canMutate()) return false;
   try {
     if (cleanup.phase !== 'completed') {
+      // Inspect every identity before any cleanup effect. Legacy rounded IDs must
+      // retain both the receipt and shared barrier, rather than silently skipping
+      // a link and marking the whole operation completed.
+      lease.retainUntilComplete(cleanup.token);
+      if (
+        compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) === 'unknown' ||
+        compareFileIdentity(cleanup.resolved, cleanup.sourceIdentity, true) === 'unknown' ||
+        cleanup.links.some((link) => compareFileIdentity(link.path, link.identity) === 'unknown')
+      )
+        return false;
       if (
         cleanup.phase === 'prepared' &&
-        fileIdentity(cleanup.operationPath) === cleanup.operationIdentity
+        compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) === 'same'
       ) {
         // The trash operation never committed (or the original was restored).
         if (cleanup.undoIgnore)
@@ -1346,19 +1365,18 @@ async function finishUninstallCleanup(
       } else {
         for (const link of cleanup.links) {
           if (!canMutate()) return false;
-          if (
-            fileIdentity(link.path) !== link.identity ||
-            fs.readlinkSync(link.path) !== link.value
-          )
-            continue;
-          const currentTarget = fileIdentity(link.path, true);
+          const linkIdentity = compareFileIdentity(link.path, link.identity);
+          if (linkIdentity === 'unknown') return false;
+          if (linkIdentity !== 'same' || fs.readlinkSync(link.path) !== link.value) continue;
+          const currentTarget = compareFileIdentity(link.path, cleanup.sourceIdentity, true);
+          if (currentTarget === 'unknown') return false;
           // Remove only links still serving the old source (external imports),
           // or broken links whose source is still absent. A replaced source wins.
           if (
             (cleanup.linkOnly &&
-              currentTarget === cleanup.sourceIdentity &&
-              fileIdentity(cleanup.operationPath) !== cleanup.operationIdentity) ||
-            (currentTarget === null && fileIdentity(cleanup.resolved, true) === null)
+              currentTarget === 'same' &&
+              compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) !== 'same') ||
+            (currentTarget === 'missing' && fileIdentity(cleanup.resolved, true) === null)
           )
             fs.unlinkSync(link.path);
         }
