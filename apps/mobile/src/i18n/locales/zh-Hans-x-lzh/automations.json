@@ -1,0 +1,194 @@
+{
+  "title": "自运",
+  "create": "新立",
+  "computer": "电脑",
+  "allComputers": "诸电脑",
+  "offline": "离线",
+  "searchPlaceholder": "寻访自运",
+  "partialLoadError": "未能自 {{devices}} 录得自运名册。",
+  "projectManagedHint": "此自运由项目典籍所辖，请于电脑之项目文书内修葺。",
+  "a11y": {
+    "chooseComputer": "择电脑以筛",
+    "toggleSchedule": "启闭自运 {{name}}",
+    "clearSearch": "清检索"
+  },
+  "filters": {
+    "all": "全部",
+    "active": "活跃",
+    "paused": "已暂止"
+  },
+  "actions": {
+    "runNow": "即刻施行",
+    "pause": "暂止",
+    "resume": "复行",
+    "edit": "修订",
+    "delete": "删去",
+    "cancel": "罢了",
+    "retry": "再试",
+    "markAllRead": "尽记已阅"
+  },
+  "delete": {
+    "title": "删去「{{name}}」？"
+  },
+  "empty": {
+    "noComputerTitle": "未连电脑",
+    "noComputerCopy": "连一已启远控之电脑，即可掌其自运。",
+    "connectComputer": "管理电脑",
+    "offlineTitle": "诸电脑皆离线",
+    "offlineCopy": "俟电脑上线，即可览理自运。",
+    "noneTitle": "尚无自运",
+    "noneCopy": "新立定时或手启之自运，使电脑按时代办差事。",
+    "filteredTitle": "无相合之自运",
+    "filteredCopy": "请更易寻词或筛选条件。",
+    "clearFilters": "清空筛选"
+  },
+  "detail": {
+    "selectPrompt": "择一自运，以观其详与历次施行。",
+    "linkedTask": "所系差事",
+    "configuration": "规制详情",
+    "runs": "近次施行",
+    "noRuns": "尚无施行之录。",
+    "unread": "新报",
+    "expandPrompt": "展全文",
+    "collapsePrompt": "收起",
+    "loadMoreRuns": "载更多往绩",
+    "loadConfigError": "未能载取全备设置，请重试。"
+  },
+  "form": {
+    "createTitle": "新立自运",
+    "editTitle": "修订自运",
+    "computer": "所司电脑",
+    "basics": "要略",
+    "name": "名号",
+    "namePlaceholder": "如：晨间 PR 巡检",
+    "prompt": "敕令",
+    "promptPlaceholder": "述此自运当办之事",
+    "scriptModeHint": "此乃径行脚本之自运，敕令可留空。",
+    "schedule": "时序",
+    "presets": {
+      "daily": "每日",
+      "weekdays": "工日",
+      "interval": "间隔",
+      "manual": "手启",
+      "custom": "自定"
+    },
+    "time": "时刻（廿四时）",
+    "intervalChip": "{{count}} 分",
+    "intervalMinutes": "间隔分数",
+    "cron": "Cron 式",
+    "timezone": "时区",
+    "manualHint": "唯手点「即刻施行」时乃动。",
+    "workspace": "治所",
+    "workspaceDialogue": "清谈",
+    "workspaceProject": "项目目录",
+    "workingDir": "电脑目录路径",
+    "workingDirPlaceholder": "/path/to/project",
+    "options": "行止",
+    "persistentSession": "续用同一差事",
+    "silentWhenIdle": "无变则静默",
+    "optionsHint": "续用差事可承前文；无变静默可免频扰。",
+    "save": "存此修订",
+    "create": "立此自运",
+    "saving": "存录中…",
+    "selectComputerRequired": "请先择一在线电脑。",
+    "invalidTime": "请入正时刻（HH:MM）。",
+    "selectTime": "行时",
+    "selectInterval": "间隔",
+    "hourLabel": "{{value}} 时",
+    "minuteLabel": "{{value}} 分",
+    "intervalHourChip": "{{count}} 时辰"
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "未见由其所生之差事。",
+      "sessions": "关联其所生差事 {{count}} 桩，删去自运不损诸差事。",
+      "withInflight": "{{sessions}} 尚有 {{count}} 次方行未毕。"
+    },
+    "duration": {
+      "days": "{{count}} 日",
+      "hours": "{{count}} 时",
+      "minutes": "{{count}} 分",
+      "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
+      "seconds": "{{count}} 秒"
+    },
+    "pause": {
+      "title": "暂止「{{name}}」？",
+      "detail": "今有 {{count}} 次方行。暂止将并停之，且止后触发。",
+      "preview": "方行：{{count}} 次"
+    },
+    "relative": {
+      "justNow": "方才",
+      "minutesAgo": "{{count}} 分前",
+      "hoursAgo": "{{count}} 时前",
+      "daysAgo": "{{count}} 日前"
+    },
+    "run": {
+      "canRestart": "可再行",
+      "delete": "删去",
+      "duration": "历时 {{duration}}",
+      "durationUnknown": "历时未详",
+      "markRead": "已阅",
+      "noSession": "未立差事",
+      "open": "启视",
+      "restart": "再行",
+      "runningFor": "已行 {{duration}}",
+      "session": "差事 {{id}}",
+      "unknownTime": "时辰未详",
+      "status": {
+        "running": "方行",
+        "success": "成矣",
+        "failed": "失矣",
+        "aborted": "已止",
+        "interrupted": "中断",
+        "skipped": "已略"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "清谈",
+      "every": "每 {{duration}}",
+      "imminent": "将行",
+      "lastRun": "前次 {{relative}}",
+      "manual": "手启",
+      "nextRun": "{{duration}}后",
+      "noDirectory": "未设目录",
+      "once": "一次",
+      "paused": "已暂止",
+      "recurring": "循期",
+      "waitingFirstRun": "候初行",
+      "webhook": "Webhook 启",
+      "status": {
+        "active": "活跃",
+        "paused": "已暂止",
+        "expired": "已毕"
+      },
+      "session": {
+        "bound": "所系差事",
+        "boundWithId": "系于 {{id}}",
+        "fresh": "新差事",
+        "persistent": "常驻差事",
+        "persistentDetail": "初行之后续用同一差事",
+        "persistentWithId": "常驻 {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "请择所系差事。",
+      "cron": "请入 Cron 式。",
+      "effort": "推演力度当为：{{values}}。",
+      "intervalPositiveInteger": "请入正整数分数。",
+      "intervalUnsupported": "请择所支之分距。",
+      "name": "请入名号。",
+      "preRunHookTimeout": "查验时限当为正整数毫秒。",
+      "prompt": "请入敕令。",
+      "templateParameter": "请入范式之参：{{label}}",
+      "timezone": "请入时区。",
+      "workingDir": "请入项目目录路径。"
+    }
+  },
+  "syncingDevices": "方同步 {{devices}}…",
+  "loadMoreItems": "已列 {{shown}} / {{total}} 项 · 续载",
+  "computerStatus": {
+    "syncing": "同步中…",
+    "failed": "载取未成",
+    "count": "{{count}} 项自动化"
+  }
+}

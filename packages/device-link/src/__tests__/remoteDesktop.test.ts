@@ -12,6 +12,14 @@ import {
   isLiveScreenOnlyInput,
 } from "../remoteDesktop";
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
+import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
+
+it('normalizes Agent-Net hello names to the relay metadata contract', () => {
+  expect(normalizeAgentNetReportedName('x'.repeat(100))).toHaveLength(64);
+  expect(normalizeAgentNetReportedName(' \u0000\u001f ')).toBe('Cindy Host');
+  expect(normalizeAgentNetReportedName('👩‍💻'.repeat(40))).toBe('👩‍💻'.repeat(12));
+});
+import type { DeviceView } from "../protocol";
 describe("remote desktop wire boundary", () => {
   it.each([
     { op: "start", displayId: "1" },
@@ -396,4 +404,46 @@ it("preserves the expected source constraint on a device start", () => {
       screen: { ...screen, pluginIdentity: 1 },
     }),
   ).toThrow("INVALID_REQUEST");
+});
+
+// 测试价值：经真实 mergeAgentNetDeviceRow 验证 V1/V2 合并时可选 remoteDesktopEnabled 的兼容规则：
+// V2 在线缺省时不继承离线 V1 的 false，V2 显式值优先，双在线 V2 缺省时继承在线 V1。tier: unit。
+it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking offline V1 false", () => {
+  const base = (over: Partial<DeviceView>): DeviceView => ({
+    deviceId: "peer-1",
+    name: "Peer",
+    selfName: "Peer",
+    platform: "win32",
+    appVersion: "0.1.150",
+    lastSeenAt: null,
+    online: true,
+    busy: false,
+    remoteControlEnabled: true,
+    isSelf: false,
+    ...over,
+  });
+
+  // Offline V1 false must not poison an online V2 row from an older V2 relay.
+  const onlineV2Only = mergeAgentNetDeviceRow(
+    base({ online: false, remoteControlEnabled: false, remoteDesktopEnabled: false }),
+    base({ online: true }),
+  ).device;
+  expect(onlineV2Only.online).toBe(true);
+  expect(onlineV2Only).not.toHaveProperty("remoteDesktopEnabled");
+
+  // Online V2 without flag inherits online V1 flag.
+  expect(
+    mergeAgentNetDeviceRow(
+      base({ online: true, remoteDesktopEnabled: false }),
+      base({ online: true }),
+    ).device.remoteDesktopEnabled,
+  ).toBe(false);
+
+  // Explicit V2 flag wins over V1.
+  expect(
+    mergeAgentNetDeviceRow(
+      base({ online: true, remoteDesktopEnabled: false }),
+      base({ online: true, remoteDesktopEnabled: true }),
+    ).device.remoteDesktopEnabled,
+  ).toBe(true);
 });

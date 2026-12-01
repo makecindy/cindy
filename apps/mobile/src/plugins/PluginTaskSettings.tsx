@@ -1,3 +1,4 @@
+import { usePluginManagementSlot, type PluginSlotHolder } from "./pluginManagementSlot";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -53,9 +54,14 @@ import { invokePlugin } from "./pluginClient";
 export function PluginTaskSettings({
   deviceId,
   pluginId,
+  holder: who,
+  pushRefreshActive = true,
 }: {
   deviceId: string;
   pluginId: string;
+  /** Who a save holds the computer's slot for (shown if the page is mounted again while it is out). */
+  holder: PluginSlotHolder;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
     { invoke } = useDeviceLink(),
@@ -69,8 +75,12 @@ export function PluginTaskSettings({
     [busy, setBusy] = useState(false);
   const [capabilities, setCapabilities] =
     useState<MobileAgentCapabilities | null>(null);
+  // The computer's management slot (pluginManagementSlot.ts): a save takes it when pressed and releases it with its
+  // own token when the write settles, even if this form was closed or mounted again meanwhile; while anyone holds
+  // it (another save, an install, an update…), or this plugin has a pending check, the controls are unavailable.
+  const { slot } = usePluginManagementSlot();
+  const blocked = !slot.available(who);
   const alive = useRef(true),
-    lock = useRef(false),
     owner = useRef(getMobileAuthOwner()).current;
   const current = () => alive.current && isMobileAuthOwnerCurrent(owner);
   const call = <T,>(action: string, input: Record<string, unknown> = {}) =>
@@ -119,7 +129,7 @@ export function PluginTaskSettings({
       : config?.agentKind === "codex" || config?.agentKind === "pi"
         ? config.agentKind
         : "codex";
-  const pluginEngines = usePluginEngines(maker, deviceId, picker || isAcpConfig);
+  const pluginEngines = usePluginEngines(maker, deviceId, picker || isAcpConfig, pushRefreshActive);
   useEffect(() => {
     let cancelled = false;
     if (!picker) return;
@@ -136,8 +146,9 @@ export function PluginTaskSettings({
     };
   }, [picker, maker, agent]);
   const save = async (patch: Record<string, unknown>) => {
-    if (!preferences || lock.current || !current()) return false;
-    lock.current = true;
+    if (!preferences || !current()) return false;
+    const token = slot.tryAcquire("task-settings", who);
+    if (!token) return false;
     setBusy(true);
     try {
       const value = await call<PluginTaskPreferences>("task-settings:set", {
@@ -156,7 +167,7 @@ export function PluginTaskSettings({
       // Unknown receipt is read back only; configuration writes are never automatically replayed.
       return false;
     } finally {
-      lock.current = false;
+      slot.release(token);
       if (current()) setBusy(false);
     }
   };
@@ -231,7 +242,7 @@ export function PluginTaskSettings({
         .find((p) => p.id === config?.providerId)
         ?.models[agent]?.find((m) => m.id === config?.model)?.name ??
       config?.model);
-  const activeRouteLabel = !isAcpConfig && activeModelGroup
+  const activeRouteLabel = activeModelGroup
     ? (hostModelGroupsPayload?.groups.find((g) => g.id === activeModelGroup)?.name
       ?? hostModelGroupsPayload?.expandedRoutes.find((r) => r.id === activeModelGroup)?.parent.name
       ?? null)
@@ -251,19 +262,20 @@ export function PluginTaskSettings({
       remoteSupported ? undefined : { agentDeviceId: null },
     );
     if (!current()) return false;
-    if (!resolved || resolved.outcome !== "routed" || resolved.route.agentKind === "acp") {
+    if (!resolved || resolved.outcome !== "routed") {
       Alert.alert(t("models.modelGroups.picker.chooseUnavailable", { name: resolved?.groupName ?? "" }));
       return false;
     }
     const { route } = resolved;
+    const isAcp = route.agentKind === "acp";
     const ok = await save({
       model: {
         agentKind: route.agentKind,
-        model: route.model,
+        model: isAcp ? (route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : route.model,
         providerId: route.providerId,
         ...(remoteSupported ? { agentDeviceId: route.agentDeviceId ?? null } : {}),
         ...(route.effort || overrides?.effort ? { effort: route.effort ?? overrides?.effort } : {}),
-        fastMode: route.fastMode ?? overrides?.fastMode ?? false,
+        fastMode: isAcp ? false : (route.fastMode ?? overrides?.fastMode ?? false),
         modelGroup: id,
       },
     });
@@ -272,12 +284,12 @@ export function PluginTaskSettings({
   };
   const taskModelGroupOptions = useHostModelGroupPickerOptions(
     hostModelGroupsPayload?.groups ?? null,
-    isAcpConfig ? null : activeModelGroup,
+    activeModelGroup,
     (id) => selectModelGroupForTask(id),
     t,
     {
       sourceRoutesPayload: hostModelGroupsPayload,
-      activeRouteId: isAcpConfig ? null : activeModelGroup,
+      activeRouteId: activeModelGroup,
       onPickMerged: (routeId, value) =>
         selectModelGroupForTask(routeId, { effort: value.effort, fastMode: value.fast }),
     },
@@ -288,7 +300,7 @@ export function PluginTaskSettings({
       <View style={styles.card}>
         <Pressable
           accessibilityRole="button"
-          disabled={!preferences || busy || error}
+          disabled={!preferences || busy || blocked || error}
           style={styles.row}
           onPress={() => setPicker(true)}
         >
@@ -302,7 +314,7 @@ export function PluginTaskSettings({
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          disabled={!preferences || busy || error}
+          disabled={!preferences || busy || blocked || error}
           style={styles.row}
           onPress={choosePermission}
         >
@@ -321,7 +333,7 @@ export function PluginTaskSettings({
         {config?.model ? (
           <Pressable
             accessibilityRole="button"
-            disabled={busy || error}
+            disabled={busy || blocked || error}
             style={styles.row}
             onPress={() => {
               void save({ model: null });
@@ -364,7 +376,7 @@ export function PluginTaskSettings({
         selectedEffort={isAcpConfig ? "" : (config?.effort ?? "")}
         selectedFastMode={isAcpConfig ? false : (config?.fastMode ?? false)}
         loading={providers.loading}
-        disabled={busy || error}
+        disabled={busy || blocked || error}
         hidePermissionTrigger
         activePermissionMode={
           config?.permissionMode ?? preferences?.defaultPermissionMode ?? ""

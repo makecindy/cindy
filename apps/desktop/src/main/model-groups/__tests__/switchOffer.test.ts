@@ -1,3 +1,4 @@
+import { testModelChoiceStore } from '../../maker-ipc/__tests__/helpers/modelChoiceStore';
 /**
  * 测试价值
  * - 生产入口与可观察结果：computeModelGroupSwitchOffer(model-groups:switch-offer 的实现)——撞配额横幅里提议换到谁，
@@ -23,7 +24,9 @@ import {
   type ModelGroupsConfig,
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
+import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupCandidateFacts } from '../pick.js';
+import { createModelGroupResolver, modelGroupQuotaKey } from '../resolver.js';
 import { computeModelGroupSwitchOffer, isModelGroupRecoverySource, type ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
 
 const paths = vi.hoisted(() => ({ file: '', owner: 'owner-1' as string | null }));
@@ -38,6 +41,7 @@ vi.mock('../../ownerContext.js', () => ({
 
 import {
   bindModelGroupSession,
+  markModelGroupSessionTaskEffort,
   clearModelGroupSessionState,
   isModelGroupSessionDetached,
   isModelGroupSessionDetachedForDispatch,
@@ -51,7 +55,9 @@ import {
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
-import { runModelGroupBeforeSend } from '../applyTurnRouting.js';
+import * as modelGroupStore from '../store.js';
+import { runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import {
   applyPendingAgentSwitchIfIdle,
@@ -60,6 +66,12 @@ import {
   projectPendingModelGroupTarget,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../../maker-ipc/sessionAgentSwitchHandler.js';
+
+import {
+  clearSessionRuntimeControlState,
+  getSessionRuntimeControlSnapshot,
+  recordSessionRuntimeRouteChange,
+} from '../../maker-ipc/sessionRuntimeControl.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
 const HOUR = 3_600_000;
@@ -117,6 +129,56 @@ describe('computeModelGroupSwitchOffer', () => {
       current: CANDIDATES[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
     })).toBeNull();
     expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ providerId: 'anthropic' });
+  });
+
+  // §6.1, unit (2026-11-29 user report "clicking the offer does nothing"): the banner click now applies through the
+  // automatic takeover's switch. That lookup must land on the very source the banner named, even when the route's
+  // auto-switch is off, instead of the automatic same-engine-first ladder (acct-b) or nothing at all.
+  it('applies the clicked banner offer through recovery with the manual order, even with auto-switch off', async () => {
+    for (const autoSwitch of [undefined, false] as const) {
+      const d = deps({ config: { routes: [{ ...route('order'), ...(autoSwitch === false ? { autoSwitch } : {}) }] } });
+      const banner = await computeModelGroupSwitchOffer(d, 's1');
+      const clicked = await computeModelGroupSwitchOffer(d, 's1', {
+        current: CANDIDATES[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(), manual: true,
+      });
+      expect(banner).toMatchObject({ agentKind: 'cc', providerId: 'anthropic', model: 'opus' });
+      expect(clicked).toMatchObject({ agentKind: banner!.agentKind, providerId: banner!.providerId, model: banner!.model });
+    }
+    // The automatic takeover keeps its same-engine-first order.
+    expect(await computeModelGroupSwitchOffer(deps(), 's1', {
+      current: CANDIDATES[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+    })).toMatchObject({ providerId: 'acct-b' });
+  });
+
+  // §4.2 / §6.1, unit (2026-11-29 user report): the provider group refused its whole pool for this model
+  // (REMOTE_AGENT_GROUP_USAGE_LIMIT). The banner offered the same provider on another own computer, which the group took
+  // back and refused again, so the click did nothing. Same provider on own computers is skipped; a share is another quota.
+  it('skips the same provider on other own computers after the provider group refused the whole pool', async () => {
+    const groupRoute: ModelGroupRoute = {
+      id: 'r1', name: '主力编程', strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'fable', accountId: 'sub3' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'fable', agentDeviceId: 'share:friend' },
+        { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' },
+      ],
+    };
+    const facts = [fact('Claude', null), fact('Claude · sub3', used(10)), fact('Friend', used(10)), fact('B', used(10))];
+    const d = deps({
+      config: { routes: [groupRoute] }, facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ model: 'fable', accountId: 'sub3' });
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { providerGroupExhausted: true }))
+      .toMatchObject({ providerId: 'anthropic', agentDeviceId: 'share:friend' });
+    // The automatic takeover gets the same fact from the coordinator's verified group quota error.
+    const auto = await computeModelGroupSwitchOffer(d, 's1', {
+      current: groupRoute.candidates[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+      providerGroupExhausted: true,
+    });
+    expect(auto?.agentDeviceId).toBe('share:friend');
+    expect(auto?.accountId).toBeUndefined();
   });
 
   it.each(['high', undefined])('keeps the route effort only when the fallback supports it: %s', async effort => {
@@ -340,6 +402,162 @@ describe('model group session bindings', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  // 回归 #13787：同账号手机／另一台电脑远程控制这台电脑上的任务属于远程控制，模型仍在这台本机运行，
+  // 选路不看「允许被远程调用」；只有请求显式带 remoteInvocableOnly（Agent 在这台替另一台电脑上的任务运行）
+  // 才收窄到对远程开放的来源。unit，生产 resolve handler + 真实 resolver；最小输入是首选来源未开放远程调用。
+  it('routes a remote-controlled task with local sources; only an explicit remote run needs the grant', async () => {
+    const closed = { agentKind: 'codex', providerId: 'closed', model: 'gpt' } as const;
+    const open = { ...closed, providerId: 'open' };
+    const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const, candidates: [closed, open] }] });
+    const view = (id: string) => ({ id, name: id, connected: true, source: 'user',
+      agents: ['codex'], routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', efforts: [] }] },
+    }) as unknown as ProviderView;
+    const remoteInvocable = vi.fn((id: string) => id === 'open');
+    const resolver = createModelGroupResolver({
+      config, views: async () => [view('closed'), view('open')],
+      agents: () => ['codex'], harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      remoteInvocable, scope: () => 'owner', now: () => NOW,
+    });
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
+      runtime: () => ({ resolver }),
+    } as Parameters<typeof createModelGroupHandlers>[0]);
+    const resolve = (dryRun: boolean, remoteInvocableOnly?: true) =>
+      handlers.resolve({ selection: { type: 'route', id: 'r' }, dryRun, ...(remoteInvocableOnly ? { remoteInvocableOnly } : {}) });
+    expect(await resolve(true)).toMatchObject({ outcome: 'routed', route: closed });
+    expect(await resolve(false)).toMatchObject({ outcome: 'routed', route: closed });
+    expect(remoteInvocable).not.toHaveBeenCalled();
+    expect(await resolve(false, true)).toMatchObject({ outcome: 'routed', route: open });
+  });
+
+  // Unit, restart regression: existing matching tests keep the in-memory target.
+  // Go through the real bind, stored projection, resolver and send-time application
+  // with a new switch registry. Disable the previewed source before reopening.
+  it.each(['route-last', 'manual-last', 'route-fast-off'] as const)('keeps the last explicit choice (%s)', async (last) => {
+    const sessionId = 'restart-choice';
+    const selection = { type: 'route' as const, id: 'r' };
+    const a = { agentKind: 'pi', providerId: 'a', model: 'model-a' } as const;
+    const b = { agentKind: 'pi', providerId: 'b', model: 'model-b', agentDeviceId: 'computer-b' } as const;
+    const currentRow = { ...a, source: 'desktop', agentDeviceId: null, fastMode: last === 'route-fast-off' };
+    let bExcluded = false;
+    const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const,
+      candidates: [{ ...b, ...(bExcluded ? { off: true } : {}) }, a] }] });
+    const view = (id: string, model: string) => ({ id, name: id, connected: true, source: 'user',
+      agents: ['pi'], routing: { pi: { enabled: true } },
+      models: { pi: [{ id: model, name: model, efforts: [] }] },
+    }) as unknown as ProviderView;
+    const resolver = createModelGroupResolver({
+      config, views: async () => [view('a', a.model)], agents: () => ['pi'],
+      locations: async () => ({ status: 'ready', locations: [{ agentDeviceId: 'computer-b' }] }),
+      remoteViews: async () => ({ views: [view('b', b.model)], stale: false }),
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      remoteInvocable: () => false, scope: () => 'owner-1', now: () => NOW,
+    });
+    const store = testModelChoiceStore(() => 'owner-1');
+    const newRegistry = () => createPendingAgentSwitchRegistry(store);
+    const first = newRegistry();
+    const pickB = () => first.set(sessionId, {
+      targetAgentKind: 'pi', providerId: b.providerId, model: b.model, targetAgentDeviceId: b.agentDeviceId,
+      rememberRemoteSelection: true,
+    });
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner', runtime: () => ({ resolver }),
+      readSessionTarget: async () => currentRow,
+      readPendingSessionTarget: (id: string) => projectPendingModelGroupTarget(first.get(id)),
+      readSessionModelChoice: store.read,
+      saveDeferredRouteChoice: async (...[id, choice, options]: Parameters<NonNullable<Parameters<typeof createModelGroupHandlers>[0]['saveDeferredRouteChoice']>>) => {
+        await store.write(id, { kind: 'route', selection: choice, options });
+        first.forget(id);
+      },
+    } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+    await pickB();
+    const selected = await handlers.resolve({ selection, existingSession: true });
+    expect(selected).toMatchObject({ outcome: 'routed', route: b, supportsDeferredSessionSelection: true });
+    const readConfig = vi.spyOn(modelGroupStore, 'readModelGroupsConfigForSelected').mockImplementation(config);
+    try {
+      await expect(handlers.bindSession({ sessionId, selection, deferSelection: last === 'route-fast-off' ? { fastMode: false } : {} })).resolves.toEqual({ deferred: true });
+    } finally {
+      readConfig.mockRestore();
+    }
+    if (last === 'manual-last') await pickB();
+    bExcluded = true;
+
+    const reloaded = newRegistry();
+    await reloaded.restore?.(sessionId);
+    const projection = async () => {
+      const saved = await store.read(sessionId);
+      return projectModelGroupSessionBinding({
+      deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
+      binding: readModelGroupSessionBinding(sessionId), config: config(), current: currentRow,
+      pending: projectPendingModelGroupTarget(reloaded.get(sessionId)),
+      });
+    };
+    if (last === 'manual-last') {
+      expect(await projection()).toBeNull();
+      expect(reloaded.get(sessionId)).toMatchObject({ model: b.model, providerId: b.providerId, targetAgentDeviceId: b.agentDeviceId });
+      const dispatch = vi.fn();
+      await applyPendingAgentSwitchIfIdle({
+        pendingSwitches: reloaded,
+        getSessionRow: async () => ({
+          id: sessionId, ...currentRow, status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: null,
+        }),
+        getLiveSession: () => null,
+        closeSession: async () => {},
+        listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (_id, change) => {
+          dispatch({ providerId: change.providerId, agentDeviceId: change.agentDeviceId });
+        },
+        setSessionProvider: () => {},
+        insertBoundaryMessage: async () => 'boundary-1',
+        applyResumeFallbackAtomically: async () => {},
+        setPendingHandoff: () => {},
+        bootstrapSwitchedSession: async () => {},
+        withCloseSuppressed: async (_id, run) => run(),
+        log: { info: vi.fn(), warn: vi.fn() },
+      }, sessionId);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ providerId: b.providerId, agentDeviceId: b.agentDeviceId });
+      expect(reloaded.get(sessionId)).toBeUndefined();
+      return;
+    }
+    expect(await projection()).toMatchObject({ routeName: 'Route', selection, pendingSwitch: true });
+    expect(reloaded.get(sessionId)).toBeUndefined();
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const applySameEngineRoute = vi.fn<Parameters<typeof runModelGroupBeforeSend>[0]['applySameEngineRoute']>(
+      async ({ modelChoiceCommit }) => {
+        if (modelChoiceCommit) store.land(sessionId, modelChoiceCommit);
+        return {};
+      },
+    );
+    await runModelGroupBeforeSend({
+      readSession: async () => currentRow,
+      readDeferredChoice: store.read,
+      commitUnchangedDeferredChoice: async (id, commit) => {
+        await store.write(id, { kind: 'applied', binding: commit.binding }, commit.expected);
+      },
+      settleAppliedChoice: async (id) => {
+        const record = await store.read(id);
+        if (record?.choice.kind !== 'applied' || !record.choice.binding) throw new Error('missing receipt');
+        bindModelGroupSession(id, record.choice.binding.selection, record.choice.binding.pickedKey);
+        await store.clear(id, record.raw);
+      },
+      resolveDeferredSelection: resolver.resolve,
+      commitDeferredSelection: resolver.commit,
+      evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+      performCrossSwitch, applySameEngineRoute,
+    }, sessionId);
+    const bound = await readActiveModelGroupBindingForDispatch(sessionId, currentRow);
+    expect(bound).toMatchObject({ selection, pickedKey: modelGroupCandidateKey(a) });
+    expect(await store.read(sessionId)).toBeNull();
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    if (last === 'route-fast-off') {
+      // #14225: the same model with Fast enabled must apply an explicit off choice.
+      expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fastMode: false }));
+    } else {
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+    }
+  });
+
   it('keeps only the newest records', () => {
     const bindings = Object.fromEntries(Array.from({ length: MODEL_GROUP_SESSION_BINDINGS_MAX }, (_, n) =>
       [`s${n}`, { selection: { type: 'route', id: 'r1' }, pickedKey: CURRENT, at: n + 1 }]));
@@ -372,6 +590,37 @@ describe('model group session bindings', () => {
     paths.owner = 'owner-2';
     paths.file = path.join(dir, 'other-owner.json');
     expect(await readModelGroupBindingForDispatch('other')).toBeNull();
+  });
+
+  // 2026-11-29「只改这一个任务」：新建时调过的推理强度记在绑定上。每轮换来源、出错接替都会重绑同一条路由
+  // (不带标记)，标记要留着；改选别的路由时随之清掉。最小失败输入：带标记绑定后同路由重绑。tier: unit(临时目录)。
+  it('keeps the task-effort mark when the same route rebinds and drops it for another route', () => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 6);
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true });
+    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 7);
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 7 });
+  });
+
+  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记；没有托管绑定时不建绑定。
+  it('marks a managed task when the user changes its effort, and never creates a binding', () => {
+    expect(markModelGroupSessionTaskEffort('none')).toBe(false);
+    expect(readModelGroupSessionBinding('none')).toBeNull();
+    bindModelGroupSession('s2', { type: 'route', id: 'r1' }, CURRENT, 5);
+    expect(markModelGroupSessionTaskEffort('s2')).toBe(true);
+    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true });
+  });
+
+  // 同上：下一轮发前选路把任务此刻的档位当作「任务自己选的」传给选路，换来源也不退回来源 / 路由的推理强度。
+  it.each([true, false])('passes the task effort to the next turn only for a marked binding (marked=%s)', async (marked) => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true } : {});
+    const contexts: unknown[] = [];
+    await evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch, config: () => ({ routes: [route('expiring')] }), now: () => NOW,
+      candidateFacts: async (_route, context) => { contexts.push(context); return FACTS; },
+    }, 's1', { source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', effort: 'high' });
+    expect(contexts[0]).toEqual(marked ? { effort: 'high', taskEffort: true } : { effort: 'high' });
   });
 
   it('neither reads nor writes before an account is signed in', () => {
@@ -573,6 +822,94 @@ describe('model group session bindings', () => {
     expect(Boolean(readModelGroupSessionBinding(sessionId))).toBe(routed);
   });
 
+  // #14225, unit: dispatch a saved route to a different model or computer and
+  // observe runtime attribution and the cross-computer history boundary. The
+  // pre-send tests previously checked only the target and binding. A normal
+  // unavailable-source fallback is the control for the same dispatch adapters.
+  it.each(['same engine', 'cross computer', 'automatic'] as const)(
+    'records the pre-send route change origin (%s)',
+    async (scenario) => {
+      const sessionId = 'presend-attribution';
+      const selection = { type: 'route', id: 'r1' } as const;
+      const from = { agentKind: 'pi', providerId: 'a', model: 'model-a', agentDeviceId: null } as const;
+      const target = {
+        agentKind: 'pi', providerId: 'b', model: 'model-b',
+        agentDeviceId: scenario === 'cross computer' ? 'computer-b' : null,
+      } as const;
+      const store = testModelChoiceStore(() => 'owner-1');
+      if (scenario !== 'automatic') {
+        await store.write(sessionId, { kind: 'route', selection, options: {} });
+      }
+      const insertBoundaryMessage = vi.fn<MakerSessionAgentSwitchHandlerDeps['insertBoundaryMessage']>(async () => 'boundary');
+      const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+        getSessionRow: async () => ({ id: sessionId, ...from, status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: null }),
+        getLiveSession: () => null,
+        assertAgentDeviceRouteUsable: async () => null,
+        closeSession: async () => {},
+        listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (id, _patch, commit) => {
+          if (commit) store.land(id, commit);
+        },
+        setSessionProvider: () => {}, insertBoundaryMessage,
+        applyResumeFallbackAtomically: async () => {}, setPendingHandoff: () => {},
+        bootstrapSwitchedSession: async () => {},
+        withCloseSuppressed: async (_id, run) => run(),
+        log: { info: vi.fn(), warn: vi.fn() },
+      };
+      const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async ({
+        sessionId: id, model, providerId, routeChangeAttribution, modelChoiceCommit,
+      }) => {
+        if (modelChoiceCommit) store.land(id, modelChoiceCommit);
+        recordSessionRuntimeRouteChange(id, {
+          ...routeChangeAttribution, from, to: { ...from, model, providerId },
+        });
+        return {};
+      });
+
+      try {
+        const a = { agentKind: from.agentKind, providerId: from.providerId, model: from.model };
+        const b = { ...target, agentDeviceId: target.agentDeviceId ?? undefined };
+        const evaluateTurnRouting = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>((id, current, turn) =>
+          evaluateModelGroupBeforeSend({
+            readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(a), at: NOW }),
+            config: () => ({ routes: [{ ...route('order'), candidates: [a, b] }] }),
+            candidateFacts: async () => [fact('A', null, false), fact('B', null)],
+            now: () => NOW,
+          }, id, current, turn),
+        );
+        const result = await runModelGroupBeforeSend({
+          applySameEngineRoute,
+          performCrossSwitch: (params) => performSessionAgentSwitch(switchDeps, {
+            ...params, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+          }),
+          readSession: async () => ({ ...from, source: 'desktop' }),
+          readDeferredChoice: store.read,
+          resolveDeferredSelection: async () => ({
+            outcome: 'routed', groupName: 'Route', route: b,
+            modelName: b.model, sourceName: b.providerId, why: 'only', quota: null, trace: [],
+          }),
+          evaluateTurnRouting,
+        }, sessionId);
+        const attribution = scenario === 'automatic'
+          ? { by: 'model-group', reason: 'preflight-unavailable' }
+          : { by: 'user', reason: 'explicit' };
+        expect(result.switched).toBe(true);
+        expect(evaluateTurnRouting).toHaveBeenCalledTimes(scenario === 'automatic' ? 1 : 0);
+        if (scenario === 'cross computer') {
+          expect(applySameEngineRoute).not.toHaveBeenCalled();
+          expect(insertBoundaryMessage).toHaveBeenCalledTimes(1);
+          expect(insertBoundaryMessage.mock.calls[0]?.[1].attribution).toMatchObject(attribution);
+        } else {
+          expect(applySameEngineRoute).toHaveBeenCalledTimes(1);
+          expect(insertBoundaryMessage).not.toHaveBeenCalled();
+        }
+        expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toMatchObject({ ...attribution, from, to: target });
+      } finally {
+        clearSessionRuntimeControlState(sessionId);
+      }
+    },
+  );
+
   // #13658 review (unit): the task row has only the base route, but recovery needs
   // to recognize the binding and preserve the suffix when the provider has several accounts.
   it('keeps the selected account when matching an ordinary task for recovery', async () => {
@@ -611,6 +948,92 @@ describe('model group session bindings', () => {
     expect(result.switched).toBe(committed);
     expect(bootstrapAccount.mock.calls).toEqual(committed ? [['second']] : []);
     expect(await readModelGroupRoutedAccount(sessionId, ROW.providerId!)).toBe(committed ? 'second' : 'first');
+  });
+
+  // 本机新任务首发不能把已归并旧 ID 当接手来源；只有原生线程已有轮次时才能保留当前旧来源。
+  // unit，实际 resolver → 持久路由绑定 → 发送前执行器；最小输入是 A 可选、B 关闭、B 的旧入口仍打开。
+  it.each(['saved', 'auto:openai'])('respects account switches at first dispatch of %s', async (id) => {
+    const a = { agentKind: 'codex', providerId: 'openai', accountId: 'a', model: 'gpt' } as const;
+    const oldB = { agentKind: 'codex', providerId: 'old-b', model: 'gpt' } as const;
+    const group: ModelGroupRoute = {
+      id, name: 'OpenAI', strategy: 'order',
+      candidates: [oldB, { ...a, accountId: 'b', off: true }, a],
+    };
+    const config = () => ({ routes: [group] });
+    const view = (providerId: string) => ({
+      id: providerId, name: providerId, connected: true, source: 'user', agents: ['codex'],
+      routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', efforts: [] }] },
+    }) as unknown as ProviderView;
+    let remoteAllowed = true;
+    let allowA = true;
+    const readLiveRemoteAccess = vi.fn((providerId: string) => providerId === 'old-b' ? remoteAllowed : allowA);
+    const resolver = createModelGroupResolver({
+      config,
+      views: async () => [view('openai'), { ...view('old-b'), subscriptionPoolAlias: true }],
+      agents: () => ['codex'], harnessInstalled: async () => true,
+      remoteInvocable: (providerId) => readLiveRemoteAccess(providerId),
+      localAccount: (_id, accountId) => ({ available: true, label: accountId }),
+      // 发前可能读到不同的 cached quota；即使 A 触发预检，也不能以关闭的 B 为后备。
+      quotaWindows: async (options) => new Map([
+        [modelGroupQuotaKey(undefined, 'openai', 'a'), used(options?.cached ? 100 : 10)],
+      ]),
+      scope: () => 'owner', now: () => NOW,
+    });
+    const selection = { type: 'route', id } as const;
+    const resolved = await resolver.resolve({ selection });
+    expect(resolved).toMatchObject({ outcome: 'routed', route: a });
+    if (resolved.outcome !== 'routed') throw new Error('Expected initial route');
+    bindModelGroupSession('new', selection, modelGroupCandidateKey(resolved.route), NOW);
+    bindModelGroupSession('old', selection, modelGroupCandidateKey(oldB), NOW - HOUR);
+    const applySameEngineRoute = vi.fn(async () => ({ persistedRoute: true }));
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const pinLocalSource = vi.fn();
+    const run = (sessionId: string, row: RunModelGroupBeforeSendSessionRow) =>
+      runModelGroupBeforeSend({
+        runAsOwner: runOutsideDeviceLinkInvokeContext,
+        readSession: async () => row,
+        evaluateTurnRouting: (sid, current, turn) => evaluateModelGroupBeforeSend({
+          readBinding: readModelGroupBindingForDispatch, config,
+          candidateFacts: (route, context, options) =>
+            resolver.candidateFacts(route, context, { ...options, cachedQuota: sessionId === 'new' }),
+          now: () => NOW,
+        }, sid, current, turn),
+        applySameEngineRoute, performCrossSwitch, pinLocalSource,
+      }, sessionId);
+    expect(await run('new', { ...a, sdkSessionId: 'bootstrap-without-turn' })).toEqual({ switched: false });
+    expect(await readModelGroupRoutedAccount('new', 'openai')).toBe('a');
+    expect(pinLocalSource).not.toHaveBeenCalled();
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+
+    // 已执行的同线程旧绑定继续可用，即使 A 现在可接手。
+    const historyDeps: Parameters<typeof evaluateModelGroupBeforeSend>[0] = {
+      readBinding: readModelGroupBindingForDispatch, config,
+      candidateFacts: (route: ModelGroupRoute, context, options) => resolver.candidateFacts(route, context, { ...options, cachedQuota: false }),
+      now: () => NOW,
+    };
+    expect(await evaluateModelGroupBeforeSend(historyDeps, 'old', {
+      ...oldB, sdkSessionId: 'existing-thread', lastTurnEndedAt: NOW - 1,
+    })).toEqual({ action: 'keep', reason: 'cache-warm' });
+    expect(await evaluateModelGroupBeforeSend(historyDeps, 'old', {
+      ...oldB, sdkSessionId: 'bootstrap-without-turn',
+    })).toMatchObject({ action: 'switch', target: a });
+    // 回归 #13787：在手机或另一台电脑上输入、任务和模型仍在这台运行时，发前选路与本机发送同一套规则：
+    // 不读「允许被远程调用」；已跑过的旧线程照常续用，还没跑过的已归并旧入口照常交给账号池里的 A。
+    remoteAllowed = false;
+    allowA = false;
+    readLiveRemoteAccess.mockClear();
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'owner-phone', channel: 'maker:send' }, async () => {
+      expect(await run('old', { ...oldB, sdkSessionId: 'existing-thread', lastTurnEndedAt: NOW - 1 })).toEqual({ switched: false });
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+      expect(await run('old', { ...oldB, sdkSessionId: 'bootstrap-without-turn' })).toMatchObject({ switched: true, decision: { target: a } });
+    });
+    expect(readLiveRemoteAccess).not.toHaveBeenCalled();
+    expect(pinLocalSource).toHaveBeenCalledWith('old', { providerId: 'openai', accountId: 'a' });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai' }));
+    // 只有 Agent 在这台替另一台电脑上的任务运行时才按远程许可收窄。
+    expect(await resolver.resolve({ selection, remoteInvocableOnly: true })).toMatchObject({ outcome: 'unavailable' });
   });
 
   it('persists detached state for companion sessions so bot profile modelGroup does not re-manage them', async () => {
@@ -694,30 +1117,93 @@ describe('evaluateModelGroupBeforeSend', () => {
     });
   });
 
-  it('protects warm prompt cache and re-evaluates only after cache expires', async () => {
-    const healthyFacts = [
-      { ...fact('A', used(80)), providerType: 'openai' },
-      { ...fact('A', used(80)), providerType: 'openai' },
-      { ...fact('Claude', used(30)), providerType: 'anthropic' },
-      { ...fact('B', used(10)), providerType: 'openai' },
-    ];
+  // §4.4 久置重选(2026-11-29 用户裁决)：原来源能用就一直留着；只有放了很久且上下文已经很长才重看，且只在明显更好时换。
+  const WINDOW = 200_000;
+  const HEAVY = 150_000;
+  const sized = (f: ModelGroupCandidateFacts): ModelGroupCandidateFacts => ({ ...f, contextWindow: WINDOW });
+
+  it('keeps a continuing task on its source until it is both long idle and context-heavy', async () => {
     const d = turnDeps({
       config: { routes: [route('headroom')] },
-      facts: healthyFacts,
+      facts: [fact('A', used(80)), fact('A', used(80)), fact('Claude', used(30)), fact('B', used(10))].map(sized),
     });
-    // 2 minutes since last turn -> cache still warm -> stay on current source
-    expect(await evaluateModelGroupBeforeSend(d, 's1', {
+    const at = (idleMs: number, contextTokens: number) => evaluateModelGroupBeforeSend(d, 's1', {
       source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
-      lastTurnEndedAt: NOW - 2 * 60_000,
-    }, { hasImages: false })).toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 6 minutes since last turn -> cache expired -> re-evaluate and pick higher remaining quota
-    expect(await evaluateModelGroupBeforeSend(d, 's1', {
-      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
-      lastTurnEndedAt: NOW - 6 * 60_000,
-    }, { hasImages: false })).toMatchObject({
+      lastTurnEndedAt: NOW - idleMs, contextTokens,
+    }, { hasImages: false });
+    expect(await at(30 * 60_000, HEAVY)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    expect(await at(5 * HOUR, HEAVY)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    // 放了一天多但上下文不长：不值得换。
+    expect(await at(25 * HOUR, 20_000)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    // 放了一天多、上下文已占窗口大半：余量明显更多的来源接手。
+    expect(await at(25 * HOUR, HEAVY)).toMatchObject({
       action: 'switch',
       cause: 'cache-expired',
       target: { providerId: 'acct-b' },
+    });
+  });
+
+  // 回归：「自动」选法两个来源读不到额度、分数打平时，隔 10 分钟发消息被软轮转挪到另一台电脑的插件引擎。
+  it.each(['expiring', 'rotate', 'weighted', 'drain'] as const)(
+    'never rotates a continuing task away from an equally good source (%s)',
+    async (strategy) => {
+      const local: ModelGroupCandidate = { agentKind: 'cc', providerId: 'relay', model: 'opus' };
+      const sameSeat: ModelGroupCandidate = { agentKind: 'cc', providerId: 'relay-2', model: 'opus' };
+      const remote: ModelGroupCandidate = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini', agentDeviceId: 'dev-2' };
+      const d = turnDeps({
+        config: { routes: [{ id: 'r1', name: '主力', strategy, candidates: [local, remote, sameSeat] }] },
+        facts: [
+          sized(fact('Relay', null)),
+          { ...fact('Antigravity', null), contextWindow: 256_000 },
+          { ...fact('Relay 2', null), contextWindow: 256_000 },
+        ],
+        pickedKey: modelGroupCandidateKey(local),
+      });
+      for (const idleMs of [10 * 60_000, 30 * HOUR]) {
+        expect(await evaluateModelGroupBeforeSend(d, 's1', {
+          source: 'desktop', agentKind: 'cc', providerId: 'relay', model: 'opus',
+          // §4.4 regression: a 184k native thread on a 200k source can stay even without 10% headroom.
+          sdkSessionId: 'thread', lastTurnEndedAt: NOW - idleMs, contextTokens: 184_000,
+        }, { hasImages: false })).toMatchObject({ action: 'keep' });
+      }
+    },
+  );
+
+  // §4.4 unit regression through the send evaluator. The equal-quota test above misses the case
+  // where a busy source qualifies for a switch but an idle source with no quota gain wins.
+  it.each([
+    { bestUsed: 89, idleUsed: 95 },
+    { bestUsed: 10, idleUsed: 12 },
+  ])('picks the quota winner despite concurrent work ($bestUsed% used)', async ({ bestUsed, idleUsed }) => {
+    const d = turnDeps({
+      config: { routes: [{ ...route('expiring'), candidates: [CANDIDATES[0], CANDIDATES[2], CANDIDATES[3]] }] },
+      facts: [
+        { ...sized(fact('A', used(95))), running: 1 },
+        { ...sized(fact('Claude', used(bestUsed))), running: 4 },
+        sized(fact('B', used(idleUsed))),
+      ],
+    });
+    expect(await evaluateModelGroupBeforeSend(d, 's1', {
+      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
+      lastTurnEndedAt: NOW - 25 * HOUR, contextTokens: HEAVY,
+    }, { hasImages: false })).toMatchObject({
+      action: 'switch', cause: 'cache-expired', target: { providerId: 'anthropic' },
+    });
+  });
+
+  it('changes engine on a long idle only when the context is already heavy', async () => {
+    const claude = CANDIDATES[2];
+    const d = turnDeps({
+      config: { routes: [{ id: 'r1', name: '主力', strategy: 'order', candidates: [claude, CANDIDATES[0]] }] },
+      facts: [fact('Claude', used(10)), fact('A', used(10))].map(sized),
+    });
+    const at = (idleMs: number, contextTokens: number) => evaluateModelGroupBeforeSend(d, 's1', {
+      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
+      lastTurnEndedAt: NOW - idleMs, contextTokens,
+    }, { hasImages: false });
+    expect(await at(3 * 24 * HOUR, 30_000)).toMatchObject({ action: 'keep' });
+    expect(await at(25 * HOUR, HEAVY)).toMatchObject({
+      action: 'switch', cause: 'cache-expired', crossEngine: true, target: { providerId: 'anthropic' },
     });
   });
 

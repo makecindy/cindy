@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 const customIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>circle{fill:#a02040}@media(prefers-color-scheme:dark){circle{fill:#ffcc44}}</style><circle cx="8" cy="8" r="7"/></svg>';
 
 export default {
@@ -16,9 +17,52 @@ export default {
     'cindy-personal': { about: 'Personal Cindy AI source identity in the real model selector' },
     'cindy-xd': { about: 'XD Cindy AI source identity beside the unchanged Auto model' },
     'cindy-organization': { about: 'Long organization name in the real provider rail' },
+    'cindy-brands': { about: 'Cindy AI with its real model list: the list is split by maker with a row of pills on top' },
   },
   async check(page, ui) {
     await page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') }).waitFor();
+    if (ui.case === 'cindy-brands') {
+      // 2026-11-30 user decision: a source holding models of many makers gets a second-level menu on top of its list —
+      // pills, icons only, the chosen one spelled out. Only inside that source's cell, never in "All" or a search.
+      const tabs = page.locator('[data-picker-sub-tabs]');
+      assert.equal(await tabs.count(), 0, 'no maker pills in the All view');
+      await page.locator('[data-rail-item="provider:xd"]').click();
+      await tabs.waitFor();
+      const pills = tabs.locator('[data-picker-sub-tab]');
+      assert.ok(await pills.count() >= 10, `one pill per maker, got ${await pills.count()}`);
+      const all = await ui.t('newChat.modelSelector.unified.railAll');
+      assert.equal((await tabs.locator('[aria-pressed="true"]').textContent()).trim(), all, 'starts on All, spelled out');
+      const rows = page.getByRole('option');
+      const total = await rows.count();
+      await ui.capture('makers-all');
+      const deepseek = tabs.locator('[data-picker-sub-tab="deepseek"]');
+      // Not chosen: the icon alone, its (localized) name in the tooltip. Chosen: the name is spelled out beside it.
+      assert.equal((await deepseek.textContent()).trim(), '');
+      const makerName = await deepseek.getAttribute('aria-label');
+      await deepseek.click();
+      assert.equal((await tabs.locator('[aria-pressed="true"]').textContent()).trim(), makerName);
+      const names = await rows.allTextContents();
+      assert.ok(names.length > 0 && names.length < total && names.every((name) => /DeepSeek/.test(name)), `only that maker's models: ${names.join(' | ')}`);
+      // Every row keeps what a model row has in this picker (it is the same list, only narrowed).
+      await rows.first().hover();
+      await ui.capture('makers-deepseek');
+      // 2026-11-30 user decision: the picker remembers where it was — the cell and, per cell, the pill. Leaving the cell
+      // and coming back keeps the maker; a source with a single maker has no pills at all.
+      await page.locator('[data-rail-item="provider:openai"]').click();
+      assert.equal(await tabs.count(), 0, 'a source with one maker has no pills');
+      await page.locator('[data-rail-item="provider:xd"]').click();
+      assert.equal((await tabs.locator('[aria-pressed="true"]').textContent()).trim(), makerName);
+      // What it left for the next opening (this page wipes storage on every load, so reopening itself is covered by the
+      // unit test in unifiedModelPanelRendering.test.tsx): the cell, and that cell's maker.
+      const remembered = JSON.parse(await page.evaluate(() => localStorage.getItem('xdt:modelPickerView:v1')));
+      assert.deepEqual(remembered.rail, { kind: 'provider', providerId: 'xd' });
+      assert.equal(remembered.subs['provider:xd'], 'deepseek');
+      // Back to All in the pills clears that cell's memory; the search spans every source and shows no pills.
+      await tabs.locator('[data-picker-sub-tab=":all"]').click();
+      assert.equal(await rows.count(), total);
+      assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('xdt:modelPickerView:v1'))).subs['provider:xd'], undefined);
+      return;
+    }
     if (ui.case === 'uploaded-icon') {
       // E2E: the picker previously left an uploaded SVG in the page palette on selection.
       // Existing rail checks use built-in marks. Sample the painted SVG after real clicks.

@@ -33,6 +33,7 @@ const h = vi.hoisted(() => ({
   scopes: [] as Array<Record<string, unknown>>,
   pin: vi.fn(),
   openExternal: vi.fn(),
+  homeTargets: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -50,6 +51,14 @@ vi.mock('@/lib/sessionService', () => ({
   get: async (id: string) => ({ id, model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/w' }),
 }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span data-testid="bot-avatar" /> }));
+vi.mock('../BotHomeComputerSetting', () => ({
+  HomeSwitchConfirm: () => null,
+  useCompanionHomeSwitch: () => ({
+    home: 'local', homeName: 'This computer', choices: { mode: 'ready', targets: h.homeTargets },
+    choicesFailed: false, movable: true, load: vi.fn(), targetName: (target: { name: string }) => target.name,
+    setError: vi.fn(), setPending: vi.fn(),
+  }),
+}));
 vi.mock('../botStore', () => ({ useBotProfiles: () => h.local, useBotUnreadCounts: () => ({}) }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => h.remote, useRemoteCindyIds: () => new Set<string>() }));
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({ refreshRemoteDeviceSessions: async () => 'done' }));
@@ -84,6 +93,7 @@ beforeEach(() => {
   h.local = [];
   h.remote = [];
   h.delegations = [];
+  h.homeTargets = [];
   window.localStorage.clear();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     localDb: { bots: { workbench: { followScopes: async () => h.scopes } } },
@@ -143,6 +153,18 @@ describe('BotGlanceButton', () => {
     expect(names().some((text) => text?.includes('Chris-MBP'))).toBe(true);
     fireEvent.click(screen.getByText('Mac-mini'));
     expect(h.navigate).toHaveBeenCalledWith(expect.stringContaining('mini'));
+  });
+
+  // #13982 follow-up: a cloud target lacks project automation, while an old desktop can be updated.
+  it.each([
+    ['cloud-device-0123456789abcdef01234567', 'bots.cloud.projectUnavailableMeta'],
+    ['old-laptop', 'bots.cloud.targetOutdatedMeta'],
+  ])('shows the right limited-project hint for %s', async (deviceId, expected) => {
+    h.homeTargets = [{ deviceId, name: 'Target computer', online: true, outdated: true }];
+    render(<BotGlanceButton bot={bot} cloudHome />);
+    fireEvent.click(screen.getByTestId('bot-glance-button'));
+    const rows = await screen.findAllByTestId('bot-glance-computer');
+    expect(rows.find(row => row.textContent?.includes('Target computer'))?.textContent).toContain(expected);
   });
 
   it("shows only this teammate's finished deliverables and opens them", async () => {

@@ -570,7 +570,15 @@ describe('settings search catalog', () => {
         region: 'global',
         mode: 'cloud',
         membershipKind: 'personal',
+        canAccessCloudInstances: true,
       });
+      // #14342 unit regression: title matches alone missed the old claim subtitle.
+      // A claim query must not lead an admitted user to a page without that action.
+      for (const query of ['领取', 'claim']) {
+        expect(searchSettings(documents, query).some(
+          ({ entry }) => entry.id === 'remoteControl.cloudInstances',
+        ), language + ': ' + query).toBe(false);
+      }
       for (const document of documents) {
         expect(
           searchSettings(documents, document.title).some(
@@ -622,7 +630,11 @@ describe('settings search catalog', () => {
         membershipKind: 'personal',
         managedCloudInstance,
       }).map(({ entry }) => entry.id);
-    for (const id of ['settings.devices.keepAwake', 'settings.windowBehavior.closeBehavior.label']) {
+    for (const id of [
+      'settings.devices.keepAwake',
+      'settings.windowBehavior.closeBehavior.label',
+      'settings.windowBehavior.swallowActivationClickLabel',
+    ]) {
       expect(ids()).toContain(id);
       expect(ids(false)).toContain(id);
       expect(ids(true)).not.toContain(id);

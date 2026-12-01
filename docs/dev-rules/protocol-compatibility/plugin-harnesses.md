@@ -27,8 +27,8 @@ ACP `thought_level` 取值映射的集合相同）：非数组、非字符串或
 （新插件在旧 Host 上不丢模型），按低→高重排并去重，`defaultEffort` 不在 `efforts` 里则丢弃。旧 Host 丢弃这两个字段；旧插件不发，模型没有可选档位。
 `modes` / `defaultMode`（2026-11-19）是 Agent 自己的工作模式，用 Cindy 权限档 id（`default`、`acceptEdits`、`auto`、`plan`；
 ACP `mode` 配置项取值忽略大小写与 `-` / `_` 后与之相同才算，与 maker-core `mapModeValues` 同一规则）：校验方式同 `efforts`，保持 Agent 的顺序。
-Host 把它们列进权限菜单，末尾固定加 Cindy 的 `bypassPermissions`；切换时引擎层用 `session/set_config_option` 切 Agent 的模式，
-Cindy 对权限请求仍逐个询问。旧 Host 丢弃这两个字段；不发的插件提供与内置引擎统一的「默认权限 / 完全访问」，`ask` 与 `default` 跨引擎等价识别。任务行的 `permission_mode` 仍只存 Cindy 已有的取值。
+Host 把它们列进权限菜单，末尾固定加 Cindy 的 `bypassPermissions`；切换时引擎层用 `session/set_config_option` 切 Agent 的模式。
+在 `auto` 档（非计划模式）下，`session/request_permission` 与宿主侧权限复核（`reviewHostPermissionAction`）均接入 Cindy 统一自动审批，必要时再由用户确认。其余非 `bypassPermissions` 档位的普通权限请求仍逐个由用户确认；普通会话中已挂载的第一方 MCP 工具在各非 `bypassPermissions` 档位遵循审批策略（`getMcpToolApprovalPolicy` / `getMcpToolApprovalEvidence`），其中 `auto-approve` 可直接放行。旧 Host 丢弃这两个字段；不发的插件提供与内置引擎统一的「默认权限 / 完全访问」，`ask` 与 `default` 跨引擎等价识别。任务行的 `permission_mode` 仍只存 Cindy 已有的取值。
 
 刷新（Host → 插件逻辑页，经既有 `ghost-pipe:message` / `cindy.onHostMessage`）：打开模型选择器时 Host 发
 `{ type: 'harnesses-refresh-requested' }`，同一插件 10 分钟内最多一次，逻辑页不在线不发；插件不回复，重新 `PUT /harnesses`。
@@ -53,6 +53,7 @@ Renderer 读到的字段相同；图标数据 URL 单个最多 64 KiB、一次�
 插件重新上报模型，插件各自冷却），两者都进后台 invoke 档。变更推送 `maker:plugin-engines-changed` 仍只发本机窗口，控制端打开选择器时
 按需读取。旧被控端没有这两条准入 → `CHANNEL_NOT_ALLOWED`，控制端按「没有插件引擎」隐藏入口；旧控制端不调用。走既有 invoke 帧，
 自建中转无需改动。桌面控制端按账号和引擎所在电脑共享目录：任务列表存在该电脑的插件引擎任务或打开插件任务／模型选择器时共用一次 `maker:list-plugin-engines` 读取，断线保留已缓存图标、重连刷新、撤权或移除时驱逐（见 `usePluginEngines.ts`、`useDeviceLinkRemoteProjects.ts` 与 `pluginEngineVendorIcon.test.tsx`）。
+伙伴和协同 Worker 的目录与派发准入仅需要模型信息，调用同一接口时可传一个可选对象 `{ includeIcons: false }`。新版被控端在发送前省略所有 `iconDataUrl`，其余字段不变。旧被控端忽略参数并照常返回，旧控制端及界面选择器不传参数，仍获得原图标。自建中转透明传递现有 invoke 参数，无需改动或升级。
 同引擎模型变更沿用 `maker:set-model`，按稳定设备归属发往被控端并使用该端的任务变更推送回显。引擎提供的模型标识在 256 字符
 以内原样缓存，超限项目不进入目录，展示名称另行限长。
 
@@ -69,13 +70,14 @@ Agent 工具：`list_available_models` / `schedule_list_models` 的 host 结果�
 renderer `scheduleFormLogic.test.ts`「plugin engine selection」。
 
 协同 Lead & Worker（2026-11-19 起演进，2026-11-27 扩展）：`maker:session:enable-orca` 的 `workerAgent`、`maker:worker:create` 的 `agent`、`create_worker` /
-`create_workers` 的 `agent` 枚举新增取值 `acp`（`providerId` / `provider_id` 必为 `acp-plugin:…`）。桌面端与手机端创建面板都支持选择 Lead 所在电脑本机的插件引擎作为 Worker（远程运行设备与 SSH Lead 不列插件引擎）；旧版被控端不认识 `acp` 时以 `INVALID_PARAMS` 拒绝。插件引擎 Worker 只在 Lead 所在电脑本机运行，带运行设备、Agent 位置
-或 SSH Lead 时拒绝（INVALID_PARAMS）；2026-11-25 起接受 `worktree`（旧版拒绝）。`maker:worker:list` 与团队快照里这种 Worker 的 `session.agentKind = acp`，并追加可选
+`create_workers` 的 `agent` 枚举新增取值 `acp`（`providerId` / `provider_id` 必为 `acp-plugin:…`）。桌面端与手机端创建面板都支持选择 Lead 所在电脑本机的插件引擎作为 Worker（远程运行设备与 SSH Lead 不列插件引擎）；旧版被控端不认识 `acp` 时以 `INVALID_PARAMS` 拒绝。
+Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[跨电脑 Worker](orca-remote-worker.md)能力协商；SSH Lead 仍不支持插件引擎 Worker（`INVALID_PARAMS`）；2026-11-25 起接受 `worktree`（旧版拒绝）。`maker:worker:list` 与团队快照里这种 Worker 的 `session.agentKind = acp`，并追加可选
 `session.providerId`；`list_workers` / `get_workspace_info` 的 agent 字段同样可为 `acp`。共享解析器 `parseOrcaTeamWorkers` 给手机追加可选
 `pluginEngineProviderId`，`agentKind` 仍是旧端可用的占位值；已发布的手机把它显示为 Claude Code，查看与派活不受影响，新版手机按 `pluginEngineProviderId` 解析真实插件引擎名与模型名。2026-11-27 起（#13001 / #13331）插件引擎任务当 Lead 在新版电脑端与手机端均已放开（同时补齐 ACP `elicitation/create` 问题卡、plan 更新、分叉／回退与手动压缩），旧版被控端仍以 `[PLUGIN_ENGINE_CANNOT_LEAD]` 拒绝并由手机端给出场景化提示；`set_worker_runtime` 对插件引擎 Worker 仍返回 UNSUPPORTED_CAPABILITY，远端 Worker
-回报通道（`orcaRemoteWorkerBridge`）仍拒绝插件引擎 Worker。maker-core 内部新增 `StartSessionOptions.pluginEngineBriefing` /
+主动回报使用 `orcaRemoteWorkerBridge`。Lead 核对调用设备与当前成员绑定，执行设备从活跃的来源绑定恢复本机 ACP Worker 的调用者证明。完成后也沿用自动回报。maker-core 内部新增 `StartSessionOptions.pluginEngineBriefing` /
 `pluginEngineTrustedCaller`（只 acp 引擎读取，不跨端）。回归见 `orcaWorkerCreationService.test.ts`「plugin engine Worker」、maker-core
 `acp-session.test.ts`（briefing / trusted caller / elicitation）、renderer `CreateWorkerPopover.test.tsx` 与 maker-shared `orcaTeam.test.ts`。
+旧桌面 Lead 遇到 ACP Worker 主动回报时沿旧准入拒绝，Worker 完成后走既有自动回报，仍按派活身份去重。
 
 ## 免装远程调用与跨账号分享插件引擎（2026-11-21）
 
@@ -97,7 +99,7 @@ renderer `scheduleFormLogic.test.ts`「plugin engine selection」。
   控制端记为不支持、只列 B 自己的引擎(与此前相同)；B 没有来源名单(更早的版本)时同样只列 B 自己的引擎。手机端同样复用同一条
   `maker:model-catalog:read` 路径读取同账号其他电脑与已收到插件引擎分享，支持在模型选择器来源页筛选、收藏（沿用 `PLUGIN_ENGINE_FAVORITE_WIRE_AGENT = 'cc'` 既有槽位）、新建任务、会话内切换、伙伴模型链与插件自动化草稿中选择，并在不支持的旧被控端上静默降级为只列 B 本机引擎。
   来源名单或链接状态变化时丢弃该任务电脑的引擎目录与在途读取。重新发现来源后，只为已打开任务回读仍可用的来源。
-- **暂未开放**：插件引擎加入供应商组（电脑组）或备用机委托、转分享(`relayKey`)、协同 Worker 跨机运行插件引擎。这些入口保持明确拒绝。（注：本机插件引擎任务的分叉与回退已于 2026-11-27 #13001 支持；Agent 在另一台电脑上运行时的冷恢复回退仍受 `session-regressions.md` 同口径约束。） 跨电脑或直连分享插件引擎的分叉与侧边追问于 2026-11-27 开放：沿用从 Cindy 记录交接的新会话路径(`sdk_session_id = null`)，子任务首轮启动时仍由执行端完整复核准入。
+- **暂未开放**：插件引擎加入供应商组（电脑组）或备用机委托、转分享(`relayKey`)。这些入口保持明确拒绝。（注：本机插件引擎任务的分叉与回退已于 2026-11-27 #13001 支持；Agent 在另一台电脑上运行时的冷恢复回退仍受 `session-regressions.md` 同口径约束。） 跨电脑或直连分享插件引擎的分叉与侧边追问于 2026-11-27 开放：沿用从 Cindy 记录交接的新会话路径(`sdk_session_id = null`)，子任务首轮启动时仍由执行端完整复核准入。
 
 
 实现见 `maker-host/pluginEngineRemoteUse.ts`、`device-link/providerShareHost.ts`、`device-link/providerShareRuntime.ts`、`device-link/dispatch.ts`、`remote-agent/host/service.ts`、`remote-agent/host/runHost.ts`、`remote-agent/controller/service.ts`、maker-core `agents/acp/acp-agent.ts`；远程控制下的来源与代读见 `maker-ipc/controlledModelCatalog.ts`、renderer `lib/pluginEngineSelection.ts`(`controlledPluginEngineSources`)与 `hooks/usePluginEngines.ts`；回归见 `roundtrip.test.ts`、`providerShareDispatch.test.ts`、`pluginHarnesses.test.ts`、`nodeRuntimeBroker.test.ts`、`pluginEngineSessionAdmission.test.ts`、`PluginEnginesSection.test.tsx`、`PluginEngineRemoteUse.test.tsx`、`controlledModelCatalog.test.ts` 与 `newMakerDraftSubmission.test.ts`。
@@ -146,7 +148,7 @@ renderer `scheduleFormLogic.test.ts`「plugin engine selection」。
   复用重连预取，不轮询；进入分享管理页则释放列表订阅。
   打开某一项详情时与模型选择器同一时机发一次 `maker:refresh-plugin-engines`(按电脑 60 秒冷却)并在 2.5 秒后复读。
   该引擎带 `reportsUsage` 时，详情还经既有只读的 `maker:get-plugin-engine-usage`(后台档)读一次那台电脑的账号用量，
-  与本机详情同一组件，打开详情和窗口重新获得焦点时读，与任务里的用量标签共用按电脑、按引擎一分钟内的读取，不轮询；
+  与本机详情同一组件，打开详情和窗口重新获得焦点时读，与无任务上下文的额度预览共用按电脑、按引擎一分钟内的读取，不轮询；
   不带 `reportsUsage` 的引擎不读。
   没有新 channel、新字段或 allowlist 变化，旧电脑回 `CHANNEL_NOT_ALLOWED` 时不列出(用量读失败时不显示用量)。
 - **暂未提供**：与普通供应商混排的拖动排序、模型选择器里的「已隐藏」展开区、供应商组与引擎切换。
@@ -163,7 +165,7 @@ renderer `scheduleFormLogic.test.ts`「plugin engine selection」。
 可以处理 `usage({harnessId})`。Host 在调用及返回前检查该实例、批准和可用状态，broker 校验当前账号。
 主进程只把校验并裁剪过的 `GhostHarnessUsage` 返回给发起读取的界面；快照不落盘，也不进入模型列表广播。
 快照使用毫秒时间戳，最多 24 个窗口和 8 个币种余额。读取失败或未提供数据时显示为空，零值保留。
-桌面任务和手机菜单按账号代次、执行电脑、引擎共用在途读取与一分钟缓存。切换任务可复用结果，隐藏期间缓存到期只释放数据，账号切换后丢弃原账号的回包。
+额度预览按账号代次、执行电脑、引擎共用在途读取与一分钟缓存。按任务读取时额外区分任务 ID，桌面借用引擎与远程查看宿主任务也各自缓存。隐藏期间缓存到期只释放数据，账号切换后丢弃原账号的回包。
 模型目录刷新保留仍可上报用量的引擎读数。引擎被移除或停止上报时，控制端清掉该引擎的缓存并丢弃迟到的回包。手机暂时连不上执行电脑时保留上次读到的目录。
 
 同账号配对设备通过只读 `maker:get-plugin-engine-usage(key)` 查询执行电脑；SSH、分享访客与未配对调用没有账号用量入口。
@@ -189,6 +191,11 @@ renderer `scheduleFormLogic.test.ts`「plugin engine selection」。
    - `accountStatus({ harnessId, accountDir? })` → `null` 或 `{ state: 'signed-in' | 'signed-out', identity?: { email?: ≤254, name?: ≤80, detail?: ≤80 }, plan?: ≤64, fingerprint?: ≤128, models?: string[] ≤200 }`。
      不带 `accountDir` 指原有登录。文字字段为不含控制字符的纯文本，形状不对的可选字段丢弃、不拒整份；`fingerprint` 只用于识别同一账号重复登录
      （调度只计一次），不显示、不出 Main；`models` 缺省表示与引擎清单相同。26 秒超时。
+     2026-11-29 追加可选 `verification: { url }`（只随 `signed-in`）：已登录但服务方要求先在浏览器里验证账号才能用；
+     `url` 须为不带用户名密码的 https 页面、≤2048 字符，否则丢弃这一项、不拒整份。Host 把这个账号当作不能接新任务，
+     视图状态为 `unavailable` 并带 `authIssue: 'verification-required'` 与 `verificationUrl`（旧界面按「不可用」显示重试）。
+     插件一般在读用量时才发现这一步，所以 Host 在某账号的用量首次读到或在有无之间变化、而此前发出的状态与之矛盾时，
+     再读一次状态；状态里这一项消失时立即强制重读用量。旧插件不发这一项，旧 Host 丢弃它，行为不变。
    - `accountLogin({ harnessId, accountDir?, methodId, secret? })` → `{ ok: true }` 或 `{ ok: false, error: 'cancelled' | 'timeout' | 'busy' | 'unsupported' | 'invalid-secret' | 'failed', message?: ≤200 }`；
      不带 `accountDir` 是重新登录原有登录。以 broker 的「有动静就续期」调用：沉默窗口 60 秒、最长 11 分钟，浏览器登录等待期间 worker 要定期发进度或写 stderr。
      `secret` 只在 `kind: 'secret'` 时出现（1–4096 字符）；只来自本机窗口的 Cindy 弹窗，经 Main 直接交给 worker，Cindy 不落盘、不进日志与模型；
@@ -206,11 +213,12 @@ renderer `scheduleFormLogic.test.ts`「plugin engine selection」。
    `maker:list-plugin-engines` 把它列为一项：`key` 为 `<引擎键>~<后缀>`，追加可选 `accountProviderOf`（所属引擎键），沿用引擎的模型与模式，
    `remoteUse` 恒为不支持（不对其他电脑与分享开放）；显示名、隐藏、停用按自己的键存在 `plugin-engine-prefs.json`。
 6. **Device Link 与 IPC**：账号管理沿用既有 `maker:subscription-accounts`（账号命令与只读 `session` 探测的 `providerId` 均接受插件引擎 id；`session` 查询仅面向本机或同账号其他电脑，分享受邀者与共享任务访客一律 `PERMISSION_DENIED`，执行端仅在引擎开放远程调用且模型允许时回报绑定账号是否停用/移出/受限及是否有替换账号可接手，不带身份与目录；`add`/`login` 追加可选
-   `methodId`；视图追加可选 `pluginEngine`、账号用量 `usage.plugin`、`authIssue: 'account-mismatch'`）与推送 `subscription-accounts:changed`
+   `methodId`；视图追加可选 `pluginEngine`、账号用量 `usage.plugin`、`authIssue: 'account-mismatch'`，2026-11-29 追加
+`authIssue: 'verification-required'` 与 `verificationUrl`）与推送 `subscription-accounts:changed`
    （插件引擎的 providerId 也会出现，旧界面按不认识的 providerId 忽略）。旧执行电脑以 `INVALID_PARAMS` 拒绝插件引擎 id（含 `session` 探测），控制端按不支持降级为原路径（不交接上下文、不自动换号）。
    `maker:list-plugin-engines` 视图追加可选 `accounts`（登录方式，不含秘密）。`maker:get-plugin-engine-usage` 追加可选第二参数 `{ sessionId }`：
    读该任务所绑账号的用量（本机窗口：未分配时为空）；device-link 调用（手机、同账号远控）带上时，执行电脑认识这个任务就读它所绑账号，
-   不认识就按原来的读法读引擎原有登录；旧 Host 忽略多余参数。
+   同账号控制端借用本机引擎时另带可选的 `hosted: true`，执行端用经验证的调用设备和原任务 ID 查托管任务绑定。未找到绑定时沿用引擎原有登录；旧 Host 忽略多余参数。
    均为既有 invoke 帧与 channel 的可选字段或新取值，没有新 channel、relay 帧或 allowlist 变化，官方与自建中转原样转发，无需修改。
 7. **存储**（均按 Cindy 账号隔离）：`owners/<账号>/plugin-engine-accounts.json`（各引擎的账号设置、拿出的供应商与归属、任务与原生会话绑定）、
    `owners/<账号>/plugin-engine-account-cooling.json`（与 `subscription-account-cooling.json` 同格式，单独存放：旧版写内置账号冷却会丢掉它不认识的键），
@@ -458,3 +466,47 @@ Cindy 自己的系统提示词仍不交给插件引擎；「个性化 → 自定
 2. **整个代理重建**：原代理的设置缓存不会随之恢复，待交付的说明会丢失。与 `main` 一致。
 3. **团队已撤销**：即使代理把旧说明和撤销字段一起重放，旧说明也不会再进入提示。
    这是本次改进；`main` 在这种情况下仍会注入旧说明。
+
+## ACP 每轮用量参考价
+
+ACP 连接可以在模型选择项（含分组中的具体选项）的 `_meta.cindy.referencePrice` 声明该项
+`value` 对应模型的参考价。币种 `currency` 支持 `USD`、`CNY`。可选字段
+`inputPerMtok`、`outputPerMtok`、`cacheReadPerMtok`、`cacheWritePerMtok` 分别为每百万
+非缓存输入、输出、缓存读、缓存写 token 的币种金额。零表示已知免费，省略表示未知。
+会话发送 `session/prompt` 时从该连接当前模型的唯一匹配项取价。该轮实际用到的分项都有
+有效报价时，持有任务账本的电脑记录参考估值。相同模型名的其他连接或 API 报价不参与。
+账号验证后在同一回合续跑时，每次原生请求分别冻结报价。终态事件保留汇总 token；若两次回报的模型或报价不同，另附可选的 `usageParts`，账本按各自模型、币种和用量入账。旧引擎继续上报 token，缺价的回合保留用量。旧客户端忽略额外元数据。
+
+每日小组件快照沿用版本 1 和原有三个金额槽、实际支出 `paid`。新增可选 `acpEstimate`
+（当前币种的已知 ACP 估值之和，含零）和 `acpMissingPrice`（有用量未计入估值）。
+旧读取方可以忽略两项，新读取方收到只有 ACP token 的旧快照时显示暂无估值。自建中转透明传递快照。
+
+## ACP 逐请求生成速度上报（2026-11-30）
+
+插件引擎无需新增扩展即可通过 `agent_message_chunk`、`agent_thought_chunk`、`tool_call` / `tool_call_update` 与回合末 `PromptResponse.usage` 获得实时生成速度与轮次结束后的消息级速度曲线（口径见 [live-generation-speed.md](live-generation-speed.md)）。
+
+能观察到每次内部模型请求完成的入口（例如官方 Antigravity 插件），可在 `session/update` 的 `usage_update` 中附带可选扩展 `_meta.cindy.requestUsage = { outputTokens, thoughtTokens?, durationMs? }`（其中 `outputTokens` 为该次模型请求的正整数输出 token，含思考；`thoughtTokens`、`durationMs` 可选；也可在省略 `used`/`size` 时单独发送）。该字段仅供实时测速与速度曲线打点，不参与计费、额度或上下文窗口统计；计费与用量账本仍只以 `PromptResponse.usage` 结算。
+
+- **旧 Host 兼容**：旧版 Host 的 `usage_update` 处理只读取 `used`/`size`/`cost`，忽略 `_meta`，缺 `used`/`size` 时直接返回且不改变后台活跃态，无任何副作用。
+- **旧插件 / 无扩展引擎兼容**：不上报 `_meta.cindy.requestUsage` 时，新 Host 按标准 ACP 流式增量与 `PromptResponse.usage` 测速，含未流式工具步骤的混合回合对 `durationMs` fail-closed，不虚高速度。自建中转透明透传既有 `status.data.tokenSpeed` 与 `turnUsageDetails`。
+
+## 子代理对话
+
+Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引擎可在父会话发
+`subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
+`session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
+同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。
+
+## 远端插件引擎目录失效推送（`maker:plugin-engines:changed`，2026-11-30）
+
+此前插件执行引擎的新增、模型上报、账号登录完成、改名／停用／隐藏、模型开关或「允许被远程调用」变更仅向本机窗口广播完整列表 `maker:plugin-engines-changed`（含图标与仅本机设置页字段），不向同账号远端控制端推送失效信号，导致另一台电脑、手机、Web 控制端与 Orca Lead 需等待重新打开选择器或重连才感知变化。
+
+- **新增推送通道**：`@cindy/device-link` 导出 `PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed'`（本机源变更）与 `CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:controlled-plugin-engines:changed'`（任务电脑转发的不可再转发路由失效），均加入 `PUSH_FORWARD_ALLOWLIST`、`ACCOUNT_CHANNELS`（归入 `sessions` topic）与 `BACKGROUND_CATALOG_CHANNELS`（仅用于后台链路投递与独立有界队列 `pendingPluginCatalog`，不驱逐内置共享供应商缓存，也不介入内置 Orca 审批证明队列 `pendingCatalog`）。任务电脑收到同账号来源电脑的 `maker:plugin-engines:changed` 后，在 `tapRemoteModelCatalogChange` 中沿 `maker:controlled-plugin-engines:changed` 向同账号路由控制端转发 `{ sourceDeviceId }`（仅携带同账号来源设备 ID，排除来源设备回声、禁止二次转发以防多桌面成环、也不放大为 `maker:model-catalog:changed` 以免误清内置供应商与能力快照；在背压队列键数达上限时退化为空 `{}`）。
+- **载荷与去重**：`maker:plugin-engines:changed` 固定空对象 `{}`，`maker:controlled-plugin-engines:changed` 仅含可选 `{ sourceDeviceId }`（绝不含图标、本地路径、分享对端 ID 或仅本机设置页字段）；本机完整广播 `maker:plugin-engines-changed` 继续留在本地、永不进入 `PUSH_FORWARD_ALLOWLIST`。`pluginEnginesIpc` 仅在 `remotePluginEngineViews(engines, true)` 相对上次发生变化时回调 `notifyRemoteChanged`（`reportedModelDetails` 等本地实时详情变化不触发），桌面（`register.ts`）与 Node Host（`apps/host/src/plugins/plugin-engines.ts` + `device-link.ts`）统一接线。
+- **控制端消费**：收到 `maker:plugin-engines:changed` 或 `maker:controlled-plugin-engines:changed` 后，桌面端全局立即标记对应直连／路由插件目录失效（带 `sourceDeviceId` 时仅失效该路由来源，含选择器关闭态；本机作为来源经远端任务电脑路由时同步按去除 `reportedModelDetails` 后的远端投影变化触发重读）并保留 60 秒刷新冷却；仅在窗口可见（同时尊重 `document.visibilityState` 与主进程 `onWindowHiddenChange`）且存在活跃消费方时按 250ms 首截止时间有界合并后单飞重读 `maker:list-plugin-engines`。手机端按来源与被控电脑精确分目标记录失效代次（带 `sourceDeviceId` 时仅失效该路由来源，保留旧主机空目录按需重试，250ms 合并窗口内累积全部受影响任务电脑）、保留 60 秒刷新冷却，并由所有插件引擎 hook 统一检查 `AppState === 'active'` 与页面焦点。
+- **兼容与中转**：
+  - 新被控端 → 旧控制端：旧控制端不认识 `maker:plugin-engines:changed` 时直接忽略，零回归，沿用既有的按需读取。
+  - 旧被控端 → 新控制端：收不到该推送，继续沿用既有的打开选择器重读与冷却刷新逻辑。
+  - 官方与自建中转：沿用既有 `push` 帧与 `sessions` topic，payload 为 `{}`，不改变 envelope、握手或中转路由协议，无需升级或修改 `packages/device-link-relay`。
+
+实现见 `packages/device-link/src/{topics,allowlist}.ts`、`apps/desktop/src/main/maker-ipc/{pluginEnginesIpc,register}.ts`、`apps/desktop/src/main/device-link/{dispatch,broadcastTapCore,orcaCatalogAuthority}.ts`、`apps/desktop/src/renderer/{hooks/usePluginEngines,hooks/useControlledModelLocations,features/device-link/useDeviceLinkRemoteProjects}.ts`、`apps/host/src/{plugins/plugin-engines,device-link}.ts` 与 `apps/mobile/src/{device-link/DeviceLinkContext,session/pluginEngines}.ts`。

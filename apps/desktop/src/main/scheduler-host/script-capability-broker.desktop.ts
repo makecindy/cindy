@@ -9,6 +9,7 @@ import { createProviderGroupCommandDeps, executeProviderGroupCommand } from '../
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
 import { remoteInvoke } from '../device-link/index.js';
 import { getDeviceId } from '../authManager.js';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
 
 export class SchedulerScriptCapabilityBroker extends SharedBroker {
   constructor(deps: ConstructorParameters<typeof SharedBroker>[0] = {}) {
@@ -23,6 +24,8 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
         captureScope: () => captureProviderManagementScope(),
         deviceId: () => getDeviceId(),
         usage: (...args) => readSubscriptionUsage(...args),
+        remoteUsage: (deviceId, payload, guard) =>
+          remoteInvoke(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [payload], { preSend: guard }),
         shares: (...args) => executeProviderShareManagementCommand(...args),
         group: command => executeProviderGroupCommand(createProviderGroupCommandDeps(), command),
         remote: (device, request, guard) => invokeProviderManagement(

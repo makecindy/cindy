@@ -93,6 +93,7 @@ export function CompanionVoiceSettings(props: Props) {
     <div className="space-y-4 pt-3">
       {target.kind === 'local' ? (
         <RealtimeVoiceSettings key={props.botId} botId={props.botId} disabled={blocked} beforeLeaveRef={realtimeLeaveRef}
+          onOpenProviders={props.onOpenProviders}
           preview={preview} previewDisabled={previewBlocked || !props.sessionId || !target.voice.previewApi}>
           {speechControls}
         </RealtimeVoiceSettings>

@@ -210,6 +210,21 @@ export interface OrcaWorkerLimitSnapshot {
   remainingSlots: number;
 }
 
+/**
+ * 团队容量投影：只把上限与占用数换算成剩余，不做任何判定。
+ * 判定只发生在创建闸（`createWorkerInTeam`），发送／派发／唤醒路径读不到上限。
+ */
+export function workerCapacitySnapshot(
+  settings: { workerHardLimit: number },
+  occupiedSlots: number,
+): { hardLimit: number; occupiedSlots: number; remainingSlots: number } {
+  return {
+    hardLimit: settings.workerHardLimit,
+    occupiedSlots,
+    remainingSlots: Math.max(0, settings.workerHardLimit - occupiedSlots),
+  };
+}
+
 /** create_worker 的稳定业务错误码，IPC 与 MCP adapter 各自翻译。 */
 export type OrcaWorkerCreationErrorCode =
   | 'INVALID_PARAMS'
@@ -234,6 +249,7 @@ export type OrcaWorkerCreationErrorCode =
   | 'REMOTE_WORKDIR_NOT_DIRECTORY'
   | 'REMOTE_WORKDIR_INVALID'
   | 'REMOTE_WORKDIR_UNAVAILABLE'
+  | 'DELIVERY_UNKNOWN'
   | 'INTERNAL';
 
 /** worker 创建结果保留首条派活 outcome，让调用方区分 created-but-not-dispatched。 */
@@ -340,7 +356,7 @@ export type OrcaRemoteWorkerOpenResult =
   | {
       ok: false;
       errorCode: Extract<OrcaWorkerCreationErrorCode,
-        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'INTERNAL' |
+        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
         'REMOTE_WORKDIR_NOT_FOUND' | 'REMOTE_WORKDIR_NOT_DIRECTORY' | 'REMOTE_WORKDIR_INVALID' | 'REMOTE_WORKDIR_UNAVAILABLE'>;
       message: string;
     };

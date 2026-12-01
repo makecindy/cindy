@@ -150,6 +150,7 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
+  directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   /** Main-only observation: preparation may have side effects even if selection later changes. */
   onRuntimePreparation?: () => void;
@@ -2314,6 +2315,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onDispatching: () => {
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
+            const original = so.directSessionRecovery;
+            if (original && (original.permissionMode !== sess.stablePermissionModeState?.mode
+              || original.planMode !== sess.stablePlanModeState?.enabled)) {
+              throwIpcError('PRECONDITION_FAILED', 'Task permissions changed before direct session recovery');
+            }
             if (persistUserMessage?.shouldBroadcast && !persistUserMessage.shouldBroadcast()) {
               throwIpcError(
                 'PRECONDITION_FAILED',

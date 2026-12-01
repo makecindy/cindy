@@ -1026,6 +1026,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderRadius: radius.container,
     borderWidth: StyleSheet.hairlineWidth,
     gap: spacing.sm,
+    padding: spacing.lg,
   },
   mainEmptyStateCentered: {
     alignItems: 'center',

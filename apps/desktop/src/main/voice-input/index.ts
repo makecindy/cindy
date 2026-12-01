@@ -1,4 +1,7 @@
-import { registerVoiceConversationIpc } from '../voice-conversation/index.js';
+import {
+  registerVoiceConversationIpc,
+  type VoiceConversationDictationCoordinator,
+} from '../voice-conversation/index.js';
 import { hasVoiceConversationLease } from '../voice-conversation/lease.js';
 import { VOICE_CONVERSATION_ACTIVE_MESSAGE } from '../../shared/voiceInputErrors.js';
 import { app, ipcMain, shell, systemPreferences, type WebContents } from 'electron';
@@ -7,7 +10,6 @@ import fs from 'node:fs/promises';
 import {
   DictationDictionaryAdvisor,
   DictationRefiner,
-  DictationRewriter,
   VoiceInputController,
   VoiceTimelineLogger,
   buildAsrRecognitionHints,
@@ -63,7 +65,6 @@ import {
 } from './CodexResponsesTextModelClient.js';
 import { ElevenLabsScribeProvider } from './ElevenLabsScribeProvider.js';
 import { DictionaryLearningTextModelClient } from './DictionaryLearningTextModelClient.js';
-import { VoiceRewriteTextModelClient } from './VoiceRewriteTextModelClient.js';
 import { FallbackAsrProvider } from './FallbackAsrProvider.js';
 import {
   FallbackTextModelClient,
@@ -250,12 +251,7 @@ type VoiceInputReadiness = {
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?:
-    | 'custom-asr-config-missing'
-    | 'custom-asr-key-missing'
-    | 'codex-realtime-unsupported'
-    | 'local-asr-model-missing'
-    | 'local-asr-unsupported';
+  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
 };
 
 type VoiceInputRefinerReadiness = {
@@ -300,7 +296,6 @@ type VoiceInputSystemPermissions = {
 
 type StartPayload = {
   recordingId?: string;
-  mode?: 'dictation' | 'rewrite';
   sourceLanguage?: string;
   refinementEnabled?: boolean;
   refinementContext?: DictationRefinementContext;
@@ -321,6 +316,56 @@ export type DictionaryAdviceIpcResult =
   | { ok: false; error: string };
 
 const activeByWebContentsId = new Map<number, ActiveVoiceInput>();
+let voiceConversationDictation: VoiceConversationDictationCoordinator | null = null;
+let pendingDictationStarts = 0;
+
+function hasActiveDictationActivity(): boolean {
+  return (
+    activeByWebContentsId.size > 0 ||
+    pendingDictationStarts > 0 ||
+    systemAudioMuteGuard.hasPendingOrActiveMute
+  );
+}
+
+function canSuspendVoiceConversationForDictation(): boolean {
+  if (!hasVoiceConversationLease()) return true;
+  return voiceConversationDictation?.canSuspendForDictation() === true;
+}
+
+async function ensureVoiceConversationSuspendedForDictation(): Promise<boolean> {
+  if (!hasVoiceConversationLease()) return true;
+  if (!voiceConversationDictation?.canSuspendForDictation()) return false;
+  return voiceConversationDictation.suspendForDictation();
+}
+
+function maybeResumeVoiceConversationAfterDictation(): void {
+  if (hasActiveDictationActivity()) return;
+  void voiceConversationDictation?.resumeFromDictation().catch(() => undefined);
+}
+
+function classifyRefinementRejectionReason(reason: unknown): string {
+  if (typeof reason !== 'string') return 'unknown';
+  const trimmed = reason.trim();
+  if (
+    trimmed === 'no_change' ||
+    trimmed === 'empty_input' ||
+    trimmed === 'empty_output' ||
+    trimmed === 'diverged_too_far' ||
+    trimmed === 'stale_run' ||
+    trimmed === 'cancelled' ||
+    trimmed === 'run_failed' ||
+    trimmed === 'unknown'
+  ) {
+    return trimmed;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('abort')) {
+    return 'timeout';
+  }
+  if (lower.includes('cancel')) return 'cancelled';
+  if (lower.includes('rate limit') || lower.includes('429')) return 'rate_limited';
+  return 'error';
+}
 // Scope opaque renderer recording IDs to their sender; old callers retain
 // their numeric window lease. Pending recordings own a lease before runId exists.
 const recordingAudioOwners = new Map<number, Map<string, { owner: symbol; muteGeneration: number }>>();
@@ -582,6 +627,7 @@ function registerVoiceInputWebContentsDestroyedCleanup(sender: WebContents): voi
           await restoreSystemAudioForSender(webContentsId, id);
         }
         await restoreSystemAudioForSender(webContentsId);
+        maybeResumeVoiceConversationAfterDictation();
       }
     })().catch(() => log.warn('voice input cleanup failed after window closed', { webContentsId }));
   });
@@ -611,7 +657,6 @@ function resolveRefineSourceLanguage(explicit?: string): string {
 function normalizeRefinementContext(
   context: DictationRefinementContext | undefined,
   sourceLanguage: string,
-  isRewriteMode = false,
 ): DictationRefinementContext {
   const contextSourceLanguage = context?.sourceLanguage?.trim();
   const effectiveSourceLanguage =
@@ -634,9 +679,7 @@ function normalizeRefinementContext(
     dictionaryAliasHints: normalizeDictionaryAliasHints(context?.dictionaryAliasHints),
     voiceInputHistory: normalizeMultilineText(context?.voiceInputHistory ?? ''),
     selectionBefore: takeTail(context?.selectionBefore ?? '', MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
-    selectedText: isRewriteMode
-      ? (context?.selectedText ?? '')
-      : takeHead(context?.selectedText ?? '', MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
+    selectedText: takeHead(context?.selectedText ?? '', MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
     selectionAfter: takeHead(context?.selectionAfter ?? '', MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
     ...(activeApp ? { activeApp } : {}),
     replyToMessage: truncateRefinementReply(
@@ -1411,16 +1454,21 @@ async function prewarmManagedVoiceInputOnPress(options?: {
 }): Promise<void> {
   if (disableRealtimePreconnect) return;
   if (isVoiceInputByokMode() || !isCindyVoiceServiceReady()) return;
-  if (hasVoiceConversationLease() || activeByWebContentsId.size > 0) return;
+  const offlineMode = resolveOfflineVoiceInputMode();
+  if (offlineMode === 'always') return;
+  if (!canSuspendVoiceConversationForDictation() || activeByWebContentsId.size > 0) return;
 
   const ownerScopeKey = activeOwnerScopeKey();
   const storedSettings = voiceInputDataStore.getSettings();
   const asrLanguageHint = resolveAsrLanguageHint(options?.sourceLanguage ?? storedSettings.language);
   const canRefine = (options?.refinementEnabled ?? storedSettings.refinementEnabled) !== false;
-  const startableAsrChain = await resolveStartableAsrChain();
-  if (startableAsrChain.length === 0) return;
+  const cloudAsrChain = await resolveStartableAsrChain();
+  if (cloudAsrChain.length === 0) return;
+  const startableAsrChain = offlineMode === 'fallback'
+    ? [...cloudAsrChain, LOCAL_ASR_PROVIDER_KIND]
+    : cloudAsrChain;
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) return;
-  if (hasVoiceConversationLease() || activeByWebContentsId.size > 0) return;
+  if (!canSuspendVoiceConversationForDictation() || activeByWebContentsId.size > 0) return;
 
   const asrChainKey = startableAsrChain.join(',');
   if (
@@ -1443,6 +1491,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   );
   const provider = new FallbackAsrProvider(startableAsrChain.map((kind) => ({
     kind,
+    lastResort: kind === LOCAL_ASR_PROVIDER_KIND,
     create: () => {
       if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) {
         throw new Error('Voice input account changed during press prewarm.');
@@ -1547,6 +1596,15 @@ export async function prewarmVoiceInputProvider(options?: {
   /** True only when triggered by an explicit user press/shortcut keydown. */
   pressTriggered?: boolean;
 }): Promise<void> {
+  if (resolveOfflineVoiceInputMode() === 'always') {
+    // Always-local dictation never opens a cloud session; only load the model.
+    void getLocalAsrService().warm(resolveAsrLanguageHint(options?.sourceLanguage)).catch((error) => {
+      log.debug('offline voice model warm failed (non-fatal)', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return;
+  }
   if (options?.pressTriggered) {
     void prewarmManagedVoiceInputOnPress(options);
   }
@@ -1658,9 +1716,6 @@ export async function prewarmVoiceInputProvider(options?: {
           }
         }
       }
-      if (byokMode && profile.mode === 'local-offline' && getLocalAsrService().isReady()) {
-        await getLocalAsrService().warm(asrLanguageHint);
-      }
       // BYOK notes: LiteLLM batch / ElevenLabs direct read env-var keys
       // synchronously — nothing to warm at their provider layer. Volcengine
       // SAUC must not keep a warm idle session (the gateway reaps sessions
@@ -1707,23 +1762,8 @@ async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): 
   // Mirror the pre-managed-migration readiness checks per auth kind. The
   // managed voice service is deliberately not consulted here — no cross-mode
   // fallback in either direction.
-  if (profile.auth === 'local' || profile.mode === 'local-offline') {
-    const localStatus = getLocalAsrService().getStatus();
-    if (!localStatus.supported) {
-      return {
-        ok: false,
-        error: 'Local offline speech recognition is not supported on this platform.',
-        failureReason: 'local-asr-unsupported',
-      };
-    }
-    if (!localStatus.ready) {
-      return {
-        ok: false,
-        error: profile.missingCredentialMessage,
-        failureReason: 'local-asr-model-missing',
-      };
-    }
-    return { ok: true };
+  if (profile.mode === 'local-offline') {
+    return getLocalAsrService().isReady() ? { ok: true } : { ok: false, error: profile.missingCredentialMessage };
   }
 
   if (profile.id === 'custom-realtime-asr') {
@@ -1794,17 +1834,41 @@ function toVoiceInputReadiness(
   };
 }
 
+const LOCAL_ASR_PROVIDER_KIND: VoiceInputProviderKind = 'local-sherpa-onnx';
+
+/**
+ * How offline recognition takes part in the next dictation. It only counts
+ * once the user turned it on and the model is downloaded: until then
+ * dictation behaves exactly as before, even with "always local" selected.
+ */
+function resolveOfflineVoiceInputMode(): 'off' | 'fallback' | 'always' {
+  const settings = voiceInputDataStore.getSettings();
+  if (!settings.offlineAsrEnabled || !getLocalAsrService().isReady()) return 'off';
+  return settings.offlineAsrAlwaysLocal ? 'always' : 'fallback';
+}
+
 // Chain-aware readiness: the reported provider is the first chain entry whose
 // credentials are ready (cooldown-aware order), which is also the provider a
 // new dictation will try first. When nothing on the chain is ready, report
 // the user-selected primary's failure so settings deep-links stay accurate.
 async function getVoiceInputReadiness(): Promise<VoiceInputReadiness> {
   const serviceMode: VoiceInputServiceMode = isVoiceInputByokMode() ? 'byok' : 'cindy';
+  const offlineMode = resolveOfflineVoiceInputMode();
+  const localReadiness = () => toVoiceInputReadiness(
+    LOCAL_ASR_PROVIDER_KIND,
+    getVoiceInputAsrProfile(LOCAL_ASR_PROVIDER_KIND),
+    { ok: true },
+    serviceMode,
+  );
+  if (offlineMode === 'always') return localReadiness();
   for (const kind of resolveVoiceInputAsrChain()) {
     const profile = getVoiceInputAsrProfile(kind);
     const credential = await getAsrProfileCredentialReadiness(profile);
     if (credential.ok) return toVoiceInputReadiness(kind, profile, credential, serviceMode);
   }
+  // No cloud service is usable (signed out, no key, service unreachable):
+  // dictation still works on this computer.
+  if (offlineMode === 'fallback') return localReadiness();
   const primary = resolveVoiceInputProviderKind();
   const primaryProfile = getVoiceInputAsrProfile(primary);
   return toVoiceInputReadiness(
@@ -2127,7 +2191,7 @@ async function buildVoiceInputModelSelectionIpcResult(
   const readiness = await refreshVoiceInputReadinessCache(`model-selection:${reason}`);
   return {
     selection,
-    asrProfiles: getVoiceInputAsrProfiles().map((profile) => ({
+    asrProfiles: getVoiceInputAsrProfiles().filter((profile) => profile.mode !== 'local-offline').map((profile) => ({
       id: profile.id as VoiceInputProviderKind,
       model: profile.model,
       mode: profile.mode,
@@ -2150,24 +2214,18 @@ async function createVoiceInputProvider(
   voiceContext?: CindyVoiceRunContext,
 ): Promise<AsrProvider> {
   const profile = getVoiceInputAsrProfile(provider);
-  if (voiceContext && !isManagedVoiceAsrProfile(profile)) {
-    throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
-  }
+  // Offline recognition runs on this computer in either service mode; it is
+  // only ever added by settings, as the last resort or the only candidate.
   if (profile.mode === 'local-offline') {
-    if (!isVoiceInputByokMode()) {
-      throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
-    }
     const localAsr = getLocalAsrService();
-    if (!localAsr.supported) {
-      throw new Error('Local offline speech recognition is not supported on this platform.');
-    }
-    if (!localAsr.isReady()) {
-      throw new Error(profile.missingCredentialMessage);
-    }
+    if (!localAsr.isReady()) throw new Error(profile.missingCredentialMessage);
     return new LocalSherpaAsrProvider({
       engine: localAsr.getEngine(),
       language: sourceLanguage,
     });
+  }
+  if (voiceContext && !isManagedVoiceAsrProfile(profile)) {
+    throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
   }
 
   if (provider === 'custom-realtime-asr') {
@@ -2352,15 +2410,28 @@ export function registerVoiceInputIpc(): void {
   registerVoiceLocalAsrIpc(() => {
     void refreshVoiceInputReadinessCache('local-asr-model-changed');
   });
-  let pendingDictationStarts = 0;
-  registerVoiceConversationIpc({
-    getSettings: () => voiceInputDataStore.getSettings(),
-    // Reuse dictation's opt-in setting, local enrollment and strictness. A new
-    // microphone run (including unmute) reads current settings; ASR rotation
-    // keeps the same gate. No separate companion voiceprint or audio storage.
-    createAudioGate: (onFiltered) => getSpeakerFilterService().createGate(voiceInputDataStore.getSettings(), onFiltered),
-    updateSettings: patch => voiceInputDataStore.updateSettings(patch),
-    hasDictation: () => activeByWebContentsId.size > 0 || pendingDictationStarts > 0 || systemAudioMuteGuard.hasPendingOrActiveMute,
+  voiceInputDataStore.onSettingsUpdated((before, after) => {
+    if (
+      before.offlineAsrEnabled === after.offlineAsrEnabled
+      && before.offlineAsrAlwaysLocal === after.offlineAsrAlwaysLocal
+    ) return;
+    // The renderer hides download controls when disabled, so cancel any
+    // in-flight transfer before releasing the loaded model.
+    if (!after.offlineAsrEnabled) {
+      getLocalAsrService().cancelDownload();
+      getLocalAsrService().releaseEngine('offline_disabled');
+    }
+    void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
+  });
+  voiceConversationDictation =
+    registerVoiceConversationIpc({
+      getSettings: () => voiceInputDataStore.getSettings(),
+      // Reuse dictation's opt-in setting, local enrollment and strictness. A new
+      // microphone run (including unmute) reads current settings; ASR rotation
+      // keeps the same gate. No separate companion voiceprint or audio storage.
+      createAudioGate: (onFiltered) => getSpeakerFilterService().createGate(voiceInputDataStore.getSettings(), onFiltered),
+      updateSettings: patch => voiceInputDataStore.updateSettings(patch),
+      hasDictation: hasActiveDictationActivity,
     createProvider: async () => {
       const owner = activeOwnerScopeKey();
       const snapshot = getEffectiveAuxiliaryModelChainSnapshot();
@@ -2383,7 +2454,7 @@ export function registerVoiceInputIpc(): void {
         },
       })), { hedgeDelayMs: context ? null : undefined, sharedAccountRateLimit: Boolean(context) });
     },
-  });
+  }) ?? null;
   if (!appRestoreRegistered) {
     appRestoreRegistered = true;
     app.once('before-quit', () => {
@@ -2599,7 +2670,10 @@ export function registerVoiceInputIpc(): void {
   );
 
   ipcMain.handle('voice-input:mute-system-audio', async (event, payload?: { recordingId?: string }): Promise<VoiceInputActionResult> => {
-    if (hasVoiceConversationLease()) return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
+    if (hasVoiceConversationLease() && !(await ensureVoiceConversationSuspendedForDictation())) {
+      return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
+    }
+    pendingDictationStarts++;
     try {
       if (event.sender.isDestroyed()) throw new Error('Voice input window was closed.');
       registerVoiceInputWebContentsDestroyedCleanup(event.sender);
@@ -2610,6 +2684,9 @@ export function registerVoiceInputIpc(): void {
       log.warn('system audio mute failed', { error: message });
       await restoreSystemAudioForSender(event.sender.id, payload?.recordingId);
       return { ok: false, error: message };
+    } finally {
+      pendingDictationStarts--;
+      maybeResumeVoiceConversationAfterDictation();
     }
   });
 
@@ -2621,6 +2698,8 @@ export function registerVoiceInputIpc(): void {
       const message = error instanceof Error ? error.message : String(error);
       log.warn('system audio restore failed', { error: message });
       return { ok: false, error: message };
+    } finally {
+      maybeResumeVoiceConversationAfterDictation();
     }
   });
 
@@ -2667,15 +2746,23 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
-    const isRewriteMode = payload?.mode === 'rewrite';
-    const shouldRefine = isRewriteMode || payload?.refinementEnabled !== false;
     // Explicit service mode: managed Cindy voice service by default; the
     // user's own credentials only when they opted into BYOK in settings. The
     // two planes never fall back into each other.
     const useCindyVoiceService = !isVoiceInputByokMode();
+    // Offline recognition: off, last resort after the cloud chain, or the only
+    // candidate. Managed refinement rides on the cloud ASR session, so
+    // always-local dictation with the Cindy service stays unrefined (the
+    // model's own punctuation); BYOK refiners are independent and still run.
+    const offlineMode = resolveOfflineVoiceInputMode();
+    const alwaysLocal = offlineMode === 'always';
+    const shouldRefine = payload?.refinementEnabled !== false && !(alwaysLocal && useCindyVoiceService);
     // Refiner fallback chain: credential-ready profiles in runtime priority
-    // order. Rewrite mode deliberately skips the dictation refiner chain and
-    // managed voice-server /refine; it runs via the auxiliary utility model.
+    // order. The built-in default is readiness-aware (Codex ready: Codex →
+    // Kimi; Codex unavailable: LiteLLM GPT → Kimi), then cooldown-aware.
+    // Refiner-chain and ASR-chain resolution are independent reads (settings,
+    // secret store, Codex auth state); resolving them concurrently keeps the
+    // Codex auth round trip off the ASR dial's critical path.
     const [
       {
         refinerChainProfiles,
@@ -2684,10 +2771,10 @@ export function registerVoiceInputIpc(): void {
       },
       startableAsrChain,
     ] = await Promise.all([
-      shouldRefine && !isRewriteMode
+      shouldRefine
         ? resolveVoiceInputRefinerChainForRuntime(useCindyVoiceService)
         : Promise.resolve({ refinerChainProfiles: [], refinerReadinessList: [], readyRefinerProfiles: [] }),
-      resolveStartableAsrChain(),
+      alwaysLocal ? Promise.resolve([]) : resolveStartableAsrChain(),
     ]);
     if (!isStartCurrent()) {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
@@ -2717,7 +2804,7 @@ export function registerVoiceInputIpc(): void {
     // the overlay was shown. We mutate refinementContext in place once that
     // capture resolves — kicked off in parallel with the provider create so
     // ASR start latency isn't blocked by AX capture.
-    const refinementContext = normalizeRefinementContext(payload?.refinementContext, refineSourceLanguage, isRewriteMode);
+    const refinementContext = normalizeRefinementContext(payload?.refinementContext, refineSourceLanguage);
     if (shouldRefine) {
       beginOverlayContextInjection(payload?.refinementContext, event.sender, refinementContext);
     }
@@ -2725,7 +2812,10 @@ export function registerVoiceInputIpc(): void {
     // chain. Construction is lazy — providers beyond the first are only
     // instantiated when an earlier candidate fails to connect.
     const effectiveRefinerProfile = readyRefinerProfiles[0] ?? null;
-    if (startableAsrChain.length === 0) {
+    const asrChain: VoiceInputProviderKind[] = offlineMode === 'off'
+      ? startableAsrChain
+      : [...startableAsrChain, LOCAL_ASR_PROVIDER_KIND];
+    if (asrChain.length === 0) {
       discardManagedVoiceInputPressPrewarm('no_asr_provider');
       log.warn(useCindyVoiceService
         ? 'no managed ASR provider is available'
@@ -2739,22 +2829,22 @@ export function registerVoiceInputIpc(): void {
     // BYOK mode must never allocate a managed voice-server session even when
     // the service is reachable — the user explicitly chose their own
     // credential plane.
-    const claimedPrewarm = !isRewriteMode && useCindyVoiceService && isCindyVoiceServiceReady()
+    const claimedPrewarm = useCindyVoiceService && !alwaysLocal && isCindyVoiceServiceReady()
       ? claimManagedVoiceInputPressPrewarm({
           ownerScopeKey,
           asrLanguageHint,
-          canRefine: canRefine && !isRewriteMode,
-          asrChainKey: startableAsrChain.join(','),
+          canRefine,
+          asrChainKey: asrChain.join(','),
         })
-      : (discardManagedVoiceInputPressPrewarm(isRewriteMode ? 'rewrite_mode' : 'byok_or_unready'), null);
+      : (discardManagedVoiceInputPressPrewarm('byok_or_unready'), null);
     const voiceContext = claimedPrewarm?.voiceContext
-      ?? (useCindyVoiceService && isCindyVoiceServiceReady()
+      ?? (useCindyVoiceService && !alwaysLocal && isCindyVoiceServiceReady()
         ? new CindyVoiceRunContext(
             asrLanguageHint,
             // Managed refinement delegates model choice and failover to
             // voice-server; the session is registered with the 'auto' marker
             // instead of a concrete provider id.
-            canRefine && !isRewriteMode ? CINDY_MANAGED_REFINER_PROVIDER : undefined,
+            canRefine ? CINDY_MANAGED_REFINER_PROVIDER : undefined,
           )
         : undefined);
     let provider: FallbackAsrProvider | ClaimedPrewarmAsrProvider;
@@ -2762,8 +2852,9 @@ export function registerVoiceInputIpc(): void {
       provider = claimedPrewarm.provider;
     } else {
       try {
-        provider = new FallbackAsrProvider(startableAsrChain.map((kind) => ({
+        provider = new FallbackAsrProvider(asrChain.map((kind) => ({
           kind,
+          lastResort: kind === LOCAL_ASR_PROVIDER_KIND,
           create: () => {
             if (!isStartCurrent()) throw new Error(invalidStart.error);
             // BYOK live 谓词(PR #744 review 第二十一/二十五轮):后备转写档在前一档
@@ -2797,25 +2888,9 @@ export function registerVoiceInputIpc(): void {
       if (event.sender.isDestroyed() || admission.cancelled) return;
       event.sender.send('voice-input:event', message);
     };
-    let refiner: DictationRefiner | DictationRewriter | undefined;
+    let refiner: DictationRefiner | undefined;
     let managedRefinerCacheScope: string | undefined;
-    if (isRewriteMode) {
-      // Explicit "selected text + voice rewrite" mode: always routes through
-      // the desktop auxiliary utility-model chain (requestUtilityText) and NEVER
-      // touches DictationRefiner or managed voice-server /refine.
-      const rewriteClient = new VoiceRewriteTextModelClient(
-        (prompt, requestOptions) => requestUtilityText(getMaker(), prompt, requestOptions),
-        () => {
-          if (admission.cancelled) throw new Error('voice input cancelled');
-          assertVoiceInputOwnerScopeCurrent(ownerScopeKey, auxiliaryChainSnapshot);
-        },
-      );
-      refiner = new DictationRewriter({
-        client: rewriteClient,
-        model: 'auxiliary',
-        contextProvider: () => refinementContext,
-      });
-    } else if (canRefine && effectiveRefinerProfile) {
+    if (canRefine && effectiveRefinerProfile) {
       const customCacheScope = payload?.refinementCacheScope;
       try {
         if (voiceContext) {
@@ -2932,6 +3007,15 @@ export function registerVoiceInputIpc(): void {
         log.info('refinement latency summary', {
           runId: timelineEvent.runId,
           outcome: timelineEvent.type === 'refine_accepted' ? 'accepted' : 'rejected',
+          ...(timelineEvent.type === 'refine_rejected'
+            ? { reason: classifyRefinementRejectionReason(timelineEvent.reason) }
+            : {}),
+          ...(typeof timelineEvent.basedOnText === 'string'
+            ? { basedOnChars: timelineEvent.basedOnText.length }
+            : {}),
+          ...(typeof timelineEvent.refinedText === 'string'
+            ? { refinedChars: timelineEvent.refinedText.length }
+            : {}),
           elapsedMs: timelineEvent.elapsedMs === undefined ? undefined : Math.round(timelineEvent.elapsedMs),
           totalMs: start ? Math.max(0, timelineEvent.at - start.at) : undefined,
         });
@@ -2948,10 +3032,10 @@ export function registerVoiceInputIpc(): void {
       asr: provider,
       refiner,
       audioGate,
-      pauseRefinementEnabled: !isRewriteMode,
+      pauseRefinementEnabled: true,
       // Managed refinement is capped per voice-server session; keep one request
-      // for the final text. BYOK refiners and rewrite mode have no such cap.
-      refineRequestBudget: voiceContext && !isRewriteMode ? () => voiceContext.refineRequestBudget() : undefined,
+      // for the final text. BYOK refiners have no such cap.
+      refineRequestBudget: voiceContext ? () => voiceContext.refineRequestBudget() : undefined,
       // Managed voice-server sessions enforce a 180s ceiling (close 1008).
       // Proactively rotate make-before-break around 150s (pause) / 165s (deadline).
       sessionRotation: voiceContext
@@ -3014,7 +3098,7 @@ export function registerVoiceInputIpc(): void {
       // The ASR session now exists server-side; warm the refiner prompt
       // cache in the background so the (large, mostly static) prompt prefix
       // is hot by the time the user stops speaking. Best effort by design.
-      if (voiceContext && refiner instanceof DictationRefiner && managedRefinerCacheScope) {
+      if (voiceContext && refiner && managedRefinerCacheScope) {
         warmManagedRefinerPromptCache(voiceContext, refiner, managedRefinerCacheScope);
       }
       if (refinerAuthErrorReason) {
@@ -3043,7 +3127,7 @@ export function registerVoiceInputIpc(): void {
         providerModel: provider.activeProviderKind
           ? resolveVoiceInputProviderModel(provider.activeProviderKind)
           : readiness.providerModel,
-        asrChain: startableAsrChain,
+        asrChain,
         refiner: refiner ? effectiveRefinerProfile?.model : undefined,
         refinerProvider: refiner ? effectiveRefinerProfile?.id : undefined,
         refinerChain: refiner ? readyRefinerProfiles.map((profile) => profile.id) : undefined,
@@ -3067,9 +3151,11 @@ export function registerVoiceInputIpc(): void {
     }
   };
   ipcMain.handle('voice-input:start', async (event, payload: StartPayload | undefined): Promise<StartResult> => {
-    if (hasVoiceConversationLease()) return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
     const ownerScopeKey = activeOwnerScopeKey();
     const auxiliaryChainSnapshot = getEffectiveAuxiliaryModelChainSnapshot();
+    if (hasVoiceConversationLease() && !(await ensureVoiceConversationSuspendedForDictation())) {
+      return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
+    }
     // Reserve before the first await, including readiness/auth and provider connection.
     pendingDictationStarts++;
     // Hold the window's lane through provider connection and registration. A
@@ -3086,8 +3172,10 @@ export function registerVoiceInputIpc(): void {
             throw error;
           }
         });
+    } finally {
+      pendingDictationStarts--;
+      maybeResumeVoiceConversationAfterDictation();
     }
-    finally { pendingDictationStarts--; }
   });
 
   ipcMain.on('voice-input:audio', (event, payload: AudioPayload | undefined) => {
@@ -3102,6 +3190,7 @@ export function registerVoiceInputIpc(): void {
     const active = activeByWebContentsId.get(event.sender.id);
     if (!active) {
       await restoreSystemAudioForSender(event.sender.id);
+      maybeResumeVoiceConversationAfterDictation();
       return { ok: true };
     }
     try {
@@ -3119,6 +3208,7 @@ export function registerVoiceInputIpc(): void {
         refinementEnabled: active.refinementEnabled,
       });
       await restoreSystemAudioForSender(event.sender.id, active.recordingId);
+      maybeResumeVoiceConversationAfterDictation();
     }
   };
   ipcMain.handle('voice-input:stop', (event) =>
@@ -3148,6 +3238,7 @@ export function registerVoiceInputIpc(): void {
         });
       }
       await restoreSystemAudioForSender(event.sender.id, active?.recordingId);
+      maybeResumeVoiceConversationAfterDictation();
     }
     return { ok: true };
   };

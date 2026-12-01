@@ -3,6 +3,7 @@ import { parentPort } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 
+import { joinDecodedPieces, planDecodeSegments } from './localAsrSegments.js';
 import {
   localAsrModelSpecKey,
   type LocalAsrModelSpec,
@@ -17,8 +18,7 @@ import {
  */
 
 const SAMPLE_RATE = 16_000;
-/** Cap single offline decode window so 30s-bounded models (Whisper / SenseVoice) never truncate. */
-const MAX_DECODE_CHUNK_SAMPLES = 28 * SAMPLE_RATE;
+const SENSE_VOICE_LANGUAGES = new Set(['zh', 'en', 'ja', 'ko', 'yue']);
 
 type SherpaOfflineStream = {
   acceptWaveform(input: { sampleRate: number; samples: Float32Array }): void;
@@ -60,51 +60,29 @@ function normalizeLanguageHint(language: string | undefined): string {
 function buildRecognizerConfig(spec: LocalAsrModelSpec, language?: string): Record<string, unknown> {
   const numThreads = Math.max(1, Math.min(4, os.cpus().length || 2));
   const normalizedLang = normalizeLanguageHint(language);
-  const modelConfig: Record<string, unknown> = {
-    tokens: spec.tokens,
-    numThreads,
-    provider: 'cpu',
-    debug: 0,
-  };
-
-  if (spec.kind === 'sensevoice') {
-    const supportedSenseVoiceLangs = new Set(['zh', 'en', 'ja', 'ko', 'yue']);
-    modelConfig.senseVoice = {
-      model: spec.model,
-      language: supportedSenseVoiceLangs.has(normalizedLang) ? normalizedLang : '',
-      useInverseTextNormalization: 1,
-    };
-  } else if (spec.kind === 'paraformer') {
-    modelConfig.paraformer = {
-      model: spec.model,
-    };
-  } else if (spec.kind === 'whisper') {
-    modelConfig.whisper = {
-      encoder: spec.encoder,
-      decoder: spec.decoder,
-      language: normalizedLang,
-      task: 'transcribe',
-    };
-  } else if (spec.kind === 'transducer') {
-    modelConfig.transducer = {
-      encoder: spec.encoder,
-      decoder: spec.decoder,
-      joiner: spec.joiner,
-    };
-  }
-
   return {
     featConfig: {
       sampleRate: SAMPLE_RATE,
       featureDim: 80,
     },
-    modelConfig,
+    modelConfig: {
+      tokens: spec.tokens,
+      numThreads,
+      provider: 'cpu',
+      debug: 0,
+      senseVoice: {
+        model: spec.model,
+        language: SENSE_VOICE_LANGUAGES.has(normalizedLang) ? normalizedLang : '',
+        // Punctuation and digits ("9点" instead of "九点"): offline text gets no cloud refinement.
+        useInverseTextNormalization: 1,
+      },
+    },
   };
 }
 
 function cleanRecognizedText(raw: string | undefined): string {
   if (!raw) return '';
-  // Strip SenseVoice / Whisper special control markers such as <|zh|>, <|NEUTRAL|>, <|Speech|>.
+  // Strip SenseVoice control markers such as <|zh|>, <|NEUTRAL|>, <|Speech|>.
   return raw.replace(/<\|[^|>]+\|>/g, '').replace(/\s+/g, ' ').trim();
 }
 
@@ -112,21 +90,16 @@ function decodeSamples(samples: Float32Array, sampleRate: number): string {
   if (!recognizer) throw new Error('Local offline ASR model is not loaded.');
   if (samples.length === 0) return '';
   const effectiveRate = sampleRate > 0 ? sampleRate : SAMPLE_RATE;
-  const maxChunkSamples = Math.max(effectiveRate * 10, Math.round((MAX_DECODE_CHUNK_SAMPLES / SAMPLE_RATE) * effectiveRate));
   const parts: string[] = [];
-
-  for (let offset = 0; offset < samples.length; offset += maxChunkSamples) {
-    const slice = samples.subarray(offset, Math.min(samples.length, offset + maxChunkSamples));
+  for (const segment of planDecodeSegments(samples.length, effectiveRate, samples)) {
+    const slice = samples.subarray(segment.start, segment.end);
     if (slice.length === 0) continue;
     const stream = recognizer.createStream();
     stream.acceptWaveform({ sampleRate: effectiveRate, samples: slice });
     recognizer.decode(stream);
-    const result = recognizer.getResult(stream);
-    const text = cleanRecognizedText(result?.text);
-    if (text) parts.push(text);
+    parts.push(cleanRecognizedText(recognizer.getResult(stream)?.text));
   }
-
-  return parts.join(' ').trim();
+  return joinDecodedPieces(parts);
 }
 
 function handle(request: LocalAsrWorkerRequest): LocalAsrWorkerResponse {
