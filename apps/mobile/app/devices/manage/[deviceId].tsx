@@ -29,6 +29,7 @@ import { platformLabel, toDeviceListItem } from '@/device-link/devices';
 import {
   formatIdleStatus,
   formatPowerStatus,
+  resolveLiveDeviceBusy,
 } from '@/device-link/machineStatusPresentation';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -180,7 +181,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
   const onRequestUpdate = useCallback(() => {
     if (!device || monitoring.updateEntry?.kind !== 'available') return;
-    const liveBusy = liveStatus ? (liveStatus.runningTasks ?? 0) > 0 : device.busy;
+    const liveBusy = resolveLiveDeviceBusy(liveStatus, device.busy);
     setUpdateModalError(null);
     setUpdateFeedback(null);
     setUpdateTarget({
@@ -231,7 +232,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   }, [monitoring, t, updateSubmitting, updateTarget]);
 
   const unknown = t('devices.management.unknown');
-  const isLiveBusy = liveStatus ? (liveStatus.runningTasks ?? 0) > 0 : presentation?.state === 'busy';
+  const isLiveBusy = resolveLiveDeviceBusy(liveStatus, presentation?.state === 'busy');
   const statusRingColor = !canOpen
     ? colors.borderStrong
     : isLiveBusy

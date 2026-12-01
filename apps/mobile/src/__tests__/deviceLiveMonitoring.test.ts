@@ -34,6 +34,7 @@ import {
   formatDeviceListLiveMetrics,
   isHighLoadPercent,
   memoryUsageStats,
+  resolveLiveDeviceBusy,
 } from '@/device-link/machineStatusPresentation';
 import {
   MACHINE_STATUS_COOLDOWN_MS,
@@ -505,5 +506,12 @@ describe('machineStatusPresentation', () => {
       ...sampleStatus,
       disk: { freeBytes: 25 * GB, totalBytes: 512 * GB }, // ~95% used
     }, t)).toBe('devices.management.liveStatus.diskLabel 95%');
+
+    // PR #14415 r4761336693: runningTasks === null 时必须保留列表已知忙碌态,不得按 0 误判为空闲。
+    expect(resolveLiveDeviceBusy(partial, true)).toBe(true);
+    expect(resolveLiveDeviceBusy(partial, false)).toBe(false);
+    expect(resolveLiveDeviceBusy({ runningTasks: 0 }, true)).toBe(false);
+    expect(resolveLiveDeviceBusy({ runningTasks: 2 }, false)).toBe(true);
+    expect(resolveLiveDeviceBusy(null, true)).toBe(true);
   });
 });

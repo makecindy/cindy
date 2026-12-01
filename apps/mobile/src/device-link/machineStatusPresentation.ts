@@ -183,3 +183,17 @@ export function formatDeviceListHighLoadAlert(
   const top = candidates[0];
   return `${top.label} ${top.percent}%`;
 }
+
+/**
+ * 结合实时探测与列表已知态判断电脑是否忙碌:
+ * 实时 runningTasks 为有效数字时以其为准;为 null(不可读)或尚未探测时保留列表已知态。
+ */
+export function resolveLiveDeviceBusy(
+  liveStatus: Pick<MachineStatus, 'runningTasks'> | null | undefined,
+  fallbackBusy: boolean,
+): boolean {
+  if (liveStatus && liveStatus.runningTasks !== null) {
+    return liveStatus.runningTasks > 0;
+  }
+  return fallbackBusy;
+}

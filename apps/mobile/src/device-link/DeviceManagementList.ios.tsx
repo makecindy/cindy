@@ -51,6 +51,7 @@ import type { DeviceManagementListProps } from './DeviceManagementList.types';
 import {
   formatDeviceListHighLoadAlert,
   formatDeviceListLiveHeadline,
+  resolveLiveDeviceBusy,
 } from './machineStatusPresentation';
 import { canProbeMobilePeerUpdate } from './peerAppUpdateStore';
 
@@ -123,7 +124,7 @@ export function DeviceManagementList({
     const liveStatus = statusEntry?.kind === 'ready' ? statusEntry.status : null;
     const liveHeadline = liveStatus ? formatDeviceListLiveHeadline(liveStatus, t) : null;
     const highLoadAlert = liveStatus ? formatDeviceListHighLoadAlert(liveStatus, t) : null;
-    const isLiveBusy = liveStatus ? (liveStatus.runningTasks ?? 0) > 0 : row.state === 'busy';
+    const isLiveBusy = resolveLiveDeviceBusy(liveStatus, row.state === 'busy');
     const dotColor = !row.canOpen
       ? colors.borderStrong
       : isLiveBusy
