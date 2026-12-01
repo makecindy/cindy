@@ -956,8 +956,7 @@ html:lang(ko) {
 }
 
 .ProseMirror .slash-cmd-pill {
-  display: inline-flex;
-  align-items: center;
+  display: inline;
   box-sizing: border-box;
   background: var(--surface-chip);
   border: 1px solid var(--border-default);
@@ -966,6 +965,10 @@ html:lang(ko) {
   margin-inline: 0 var(--space-1);
   color: var(--chat-input-text);
   font: inherit;
+  /* 保留胶囊上下边框的行高；超长命令仍可由输入框紧急断行。 */
+  line-height: calc(1lh + 7px);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -979,6 +982,13 @@ html:lang(ko) {
   border-right: 0;
   margin-right: 0;
   padding-right: 0;
+}
+/* 只连接同一命令的相邻片段，生成字符不进入草稿或复制文本。 */
+.ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill:not(.slash-cmd-start))::after,
+.ProseMirror .slash-cmd-pill:has(+ .slash-cmd-runtime-prefix)::after,
+.ProseMirror .slash-cmd-join-punctuation::before,
+.ProseMirror .slash-cmd-join-punctuation::after {
+  content: '\2060';
 }
 .ProseMirror .slash-cmd-pill + .slash-cmd-pill:not(.slash-cmd-start),
 .ProseMirror .slash-cmd-runtime-prefix + .slash-cmd-pill:not(.slash-cmd-start) {

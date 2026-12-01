@@ -156,6 +156,17 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
     // Other inline decorations can split one command into multiple DOM spans.
     // Mark its first character so CSS can join only fragments of this instance.
     decorations.push(Decoration.inline(match.from, match.from + 1, { class: 'slash-cmd-start' }));
+    // Punctuation can introduce line breaks inside a name. Keep combining
+    // marks with their punctuation while adding only view decorations.
+    for (const punctuation of token.matchAll(/\p{P}\p{M}*/gu)) {
+      const index = punctuation.index;
+      if (index === undefined || index < 1 + prefixLength) continue;
+      decorations.push(
+        Decoration.inline(match.from + index, match.from + index + punctuation[0].length, {
+          class: 'slash-cmd-join-punctuation',
+        }),
+      );
+    }
   }
   return DecorationSet.create(doc, decorations);
 }

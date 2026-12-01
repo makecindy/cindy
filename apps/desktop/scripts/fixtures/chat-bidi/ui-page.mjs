@@ -44,6 +44,7 @@ export default {
     default: { about: '#10114: independent RTL/LTR paragraphs, code, stream and editable text' },
     sources: { about: '#10188: expanded teammate letters and long IM message bodies retain paragraph direction and selection' },
     lists: { about: '#10188: typed/restored composer lists keep each marker beside its mixed-direction item' },
+    'slash-pill-wrap': { about: '#14314: fitting slash pills move together to the next line in the composer' },
     orca: { about: '#10188: expanded Lead/Worker messages retain per-paragraph direction and original text' },
     context: { about: '#10188: attached IM replies, thread messages and group background retain paragraph direction' },
     'long-inline-code': {
@@ -54,6 +55,112 @@ export default {
   async check(page, ui) {
     const rtl = 'سلام، فایل index.html با API 123 آماده است.';
     const english = 'English paragraph: API 123 and https://example.com/docs.';
+    if (ui.case === 'slash-pill-wrap') {
+      // #14314: real ChatInput/Tiptap and Chromium layout. jsdom cannot see
+      // an inline pill's fragments wrap onto different lines. The minimal
+      // regression is a fitting /help after prose when only its first fragment
+      // fits on the current line. Pi and CJK exercise other decoration splits.
+      // Tier: UI integration; layout needs the actual browser and styles.
+      const editor = page.locator('.ProseMirror');
+      await editor.waitFor();
+      for (const { name, token, list } of [
+        { name: 'help', token: '/help', list: false },
+        { name: 'superpowers:writing-plans', token: '/superpowers:writing-plans', list: false },
+        { name: 'hello—world', token: '/hello—world', list: false },
+        { name: 'hello?world', token: '/hello?world', list: false },
+        { name: 'writing-plans', token: '/skill:writing-plans', list: true },
+        { name: '中文(写作)', token: '/中文(写作)', list: true },
+      ]) {
+        const result = await editor.evaluate((root, { name, token, list }) => {
+          const instance = root.editor;
+          const makeDoc = (text) => {
+            const paragraph = { type: 'paragraph', content: [{ type: 'text', text }] };
+            return { type: 'doc', content: list ? [{ type: 'bulletList', content: [
+              { type: 'listItem', content: [paragraph] },
+            ] }] : [paragraph] };
+          };
+          root.style.width = '500px';
+          root.style.paddingInline = '0';
+          instance.commands.setContent(makeDoc(token));
+          instance.view.dispatch(instance.state.tr.setMeta('slashCommandDecoration', [{
+            name, description: '', ...(token.startsWith('/skill:') ? { runtimeCommandName: `skill:${name}` } : {}),
+          }]));
+          const pillFragments = () => [...root.querySelectorAll('.slash-cmd-pill')]
+            .filter(element => getComputedStyle(element).display !== 'none');
+          const initial = pillFragments();
+          if (!initial.length) throw Error(`No matched pill for ${token}`);
+          const initialRects = initial.flatMap(element => [...element.getClientRects()])
+            .filter(rect => rect.width > 0 && rect.height > 0);
+          const pillWidth = Math.max(...initialRects.map(rect => rect.right))
+            - Math.min(...initialRects.map(rect => rect.left));
+          const paragraph = root.querySelector('p');
+          const overhead = root.getBoundingClientRect().width - paragraph.getBoundingClientRect().width;
+          // The pill fits in a fresh line, but not after the short prose prefix.
+          root.style.width = `${Math.ceil(pillWidth + overhead + 20)}px`;
+          instance.commands.setContent(makeDoc(`hello ${token}`));
+          const rects = pillFragments().flatMap(element => [...element.childNodes]
+            .filter(node => node.nodeType === Node.TEXT_NODE)
+            .flatMap(node => {
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              return [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0)
+                .map(rect => ({ top: rect.top, bottom: rect.bottom, right: rect.right, left: rect.left }));
+            }));
+          instance.commands.selectAll();
+          const clipboard = new DataTransfer();
+          root.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: clipboard }));
+          return { token, pillWidth, paragraphWidth: root.querySelector('p').getBoundingClientRect().width,
+            rects, copied: clipboard.getData('text/plain') };
+        }, { name, token, list });
+        assert.ok(result.pillWidth < result.paragraphWidth, `${token} must fit on a fresh line: ${JSON.stringify(result)}`);
+        assert.ok(result.rects.length > 0, `${token} must stay visible: ${JSON.stringify(result)}`);
+        assert.ok(Math.max(...result.rects.map(rect => rect.top)) < Math.min(...result.rects.map(rect => rect.bottom)),
+          `${token} split across lines even though it fits: ${JSON.stringify(result)}`);
+        assert.equal(result.copied, `${list ? '- ' : ''}hello ${token}`, `${token}: copy must preserve the text without visual joiners`);
+      }
+      // A pill longer than the available line may wrap, but its text must not
+      // be hidden outside the composer. This catches nowrap-based fixes.
+      const oversized = await editor.evaluate((root) => {
+        const name = 'averylongskillnamethatmustremainvisibleinsideanarrowinput';
+        const instance = root.editor;
+        instance.commands.setContent({ type: 'doc', content: [{ type: 'paragraph',
+          content: [{ type: 'text', text: `/${name}` }] }] });
+        instance.view.dispatch(instance.state.tr.setMeta('slashCommandDecoration', [{ name, description: '' }]));
+        root.style.width = '120px';
+        const rootRect = root.getBoundingClientRect();
+        const rects = [...root.querySelectorAll('.slash-cmd-pill')].flatMap(element =>
+          [...element.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).flatMap(node => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0)
+              .map(rect => ({ left: rect.left, right: rect.right }));
+          }));
+        return { rects, left: rootRect.left, right: rootRect.right };
+      });
+      assert.ok(oversized.rects.length > 0 && oversized.rects.every(rect =>
+        rect.left >= oversized.left - 1 && rect.right <= oversized.right + 1),
+      `oversized skill text must remain within the composer: ${JSON.stringify(oversized)}`);
+      const consecutive = await editor.evaluate((root) => {
+        const instance = root.editor;
+        root.style.width = '300px';
+        instance.commands.setContent({ type: 'doc', content: [{ type: 'paragraph', content: [
+          { type: 'text', text: '/help' }, { type: 'hardBreak' }, { type: 'text', text: '/help' },
+        ] }] });
+        instance.view.dispatch(instance.state.tr.setMeta('slashCommandDecoration', [{ name: 'help', description: '' }]));
+        return [...root.querySelectorAll('.slash-cmd-pill')]
+          .flatMap(element => [...element.getClientRects()])
+          .filter(rect => rect.width > 0 && rect.height > 0)
+          .map(rect => ({ top: rect.top, bottom: rect.bottom }));
+      });
+      const firstTop = Math.min(...consecutive.map(rect => rect.top));
+      const firstLine = consecutive.filter(rect => Math.abs(rect.top - firstTop) < 1);
+      const nextLine = consecutive.filter(rect => rect.top > firstTop + 1);
+      assert.ok(firstLine.length > 0 && nextLine.length > 0 &&
+        Math.max(...firstLine.map(rect => rect.bottom)) <= Math.min(...nextLine.map(rect => rect.top)) + 0.5,
+      `pill borders on consecutive lines must not overlap: ${JSON.stringify(consecutive)}`);
+      await ui.capture('slash-pill-wrap');
+      return;
+    }
     if (ui.case === 'long-inline-code') {
       const section = page.getByTestId('long-inline');
       const codes = section.locator('code');
