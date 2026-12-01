@@ -12,7 +12,12 @@ import type { PluginPublisherConfirmPayload } from '../../../../shared/pluginPub
 import { PluginPublisherConfirmHost } from '../PluginPublisherConfirmHost';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { kind?: string; count?: number; max?: number }) => options?.kind
+      ? `${key} ${options.kind} ${options.count}/${options.max}`
+      : key,
+    i18n: { language: 'en' },
+  }),
 }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   isDataOwnerPushStampCurrent: (stamp: { dataOwnerId: string }) => stamp.dataOwnerId === 'owner-a',
@@ -310,25 +315,47 @@ describe('PluginPublisherConfirmHost', () => {
     await waitFor(() => expect(author.departments.mock.calls.length).toBe(reads + 1));
   });
 
-  // Greptile review on #12495: an audience over the protocol's per-kind limit (500) was only
-  // rejected after the upload. Minimal failing input: 501 emails — the screen says which kind is
-  // over and publishing stays disabled; at 500 it may publish.
-  it('blocks publishing an audience over the per-kind limit and says which kind', async () => {
-    const emails = (count: number) => Array.from({ length: count }, (_, index) => `u${index}@acme.com`);
+  // Greptile review on #12495: 501 emails blocks publishing; 500 may publish.
+  // CI run 46676500878 exceeded 5s by mounting both large drafts in one test and computing
+  // every chip button's accessible name for each footer query. Give each boundary its own case
+  // and select footer actions by button text. All chips/tooltips and the host remain real.
+  // The over-limit case also cancels and opens a small draft to protect request/state cleanup.
+  // Minimal inputs: 501/500 emails through the real preload push; jsdom tier.
+  it.each([501, 500])('enforces the per-kind audience limit for %i emails', async (count) => {
+    const emails = Array.from({ length: count }, (_, index) => `u${index}@acme.com`);
     render(<PluginPublisherConfirmHost />);
-    const over = deliver(request({
-      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: emails(501) }, members: [], unresolved: [],
+    const dialog = deliver(request({
+      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails }, members: [], unresolved: [],
     }));
-    expect(within(over).getByText(`${audience}.tooMany`)).toBeTruthy();
-    expect(within(over).getByText('settings.ghosts.publish.confirm', { selector: 'button' })).toHaveProperty('disabled', true);
-    fireEvent.click(within(over).getByText('settings.ghosts.publish.cancel', { selector: 'button' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const publish = within(dialog).getByText('settings.ghosts.publish.confirm', { selector: 'button' });
+    if (count === 500) {
+      expect(within(dialog).queryByRole('alert')).toBeNull();
+      expect(publish).toHaveProperty('disabled', false);
+      fireEvent.click(publish);
+      await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-1', true, {
+        type: 'matchAny', emails,
+      }));
+      return;
+    }
 
-    const within500 = deliver(request({
-      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: emails(500) }, members: [], unresolved: [],
+    expect(within(dialog).getByRole('alert').textContent).toBe(`${audience}.tooMany ${audience}.picker.emails 501/500`);
+    expect(publish).toHaveProperty('disabled', true);
+    fireEvent.click(within(dialog).getByText('settings.ghosts.publish.cancel', { selector: 'button' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(resolveConfirm).toHaveBeenCalledWith('request-1', false, undefined);
+
+    const next = deliver(request({
+      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: ['fresh@acme.com'] }, members: [], unresolved: [],
     }, 'request-2'));
-    expect(within(within500).queryByText(`${audience}.tooMany`)).toBeNull();
-    expect(within(within500).getByText('settings.ghosts.publish.confirm', { selector: 'button' })).toHaveProperty('disabled', false);
+    expect(within(next).getByText('fresh@acme.com')).toBeTruthy();
+    expect(within(next).queryByText('u0@acme.com')).toBeNull();
+    expect(within(next).queryByRole('alert')).toBeNull();
+    const nextPublish = within(next).getByText('settings.ghosts.publish.confirm', { selector: 'button' });
+    expect(nextPublish).toHaveProperty('disabled', false);
+    fireEvent.click(nextPublish);
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-2', true, {
+      type: 'matchAny', emails: ['fresh@acme.com'],
+    }));
   });
 
   // Greptile review on #12469: adding by email waited for a successful colleague search. Minimal
