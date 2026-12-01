@@ -10916,6 +10916,7 @@ app.on('ready', async () => {
           trackBackgroundCheckout: true,
           strictSelectiveCheckout: true,
           refreshDefaultSource: true,
+          deferDbSync: true,
           assertCurrent,
         });
       },
