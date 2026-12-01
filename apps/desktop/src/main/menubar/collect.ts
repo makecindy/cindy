@@ -994,6 +994,7 @@ export function pluginEngineSource(
     .map((row) => ({
       kind: 'custom',
       label: row.label,
+      ...(row.models !== undefined ? { models: row.models } : {}),
       usedPercent: clampPercent(100 - row.remainingPercent),
       resetsAtMs: row.resetsAt ?? null,
       windowMinutes: 0,

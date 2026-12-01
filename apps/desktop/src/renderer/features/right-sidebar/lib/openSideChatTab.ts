@@ -26,6 +26,8 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isSharedTaskPeer, remoteAgentErrorCode } from '@cindy/device-link';
+import { sharedTaskRecoveryI18nKey } from '../../../../shared/sharedTaskRecovery';
+import { remoteAgentLimitErrorKey } from '../../../../shared/remoteAgentLimits';
 import type { Session } from '@/lib/ccAgent.types';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -69,14 +71,20 @@ function resolveLocalParentSession(sessionId: string, deviceId: string | null): 
 
 function formatSideChatOpenError(error: unknown): string {
   const code = extractIpcError(error)?.code;
-  const remoteCode = remoteAgentErrorCode(error instanceof Error ? error.message : String(error));
-  log.warn('open failed', { code, remoteCode });
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const recoveryKey = sharedTaskRecoveryI18nKey(rawMessage);
+  const limitKey = remoteAgentLimitErrorKey(rawMessage);
+  const remoteCode = remoteAgentErrorCode(rawMessage);
+  log.warn('open failed', { code, remoteCode, hasSharedRecovery: Boolean(recoveryKey) });
   const key = code === 'NO_PRIOR_ASSISTANT' ? 'notReady'
     : code === 'UNSUPPORTED_CAPABILITY' ? 'unsupported'
     : code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ? 'updateHost' : 'failed';
-  return key === 'failed' && remoteCode
+  if (key !== 'failed') return i18n.t(`chat.sideChat.${key}`);
+  if (recoveryKey) return i18n.t(recoveryKey, { defaultValue: i18n.t('chat.sideChat.failed') });
+  if (limitKey) return i18n.t(limitKey, { defaultValue: i18n.t('chat.sideChat.failed') });
+  return remoteCode
     ? i18n.t(`chat.remoteError.${remoteCode}`, { defaultValue: i18n.t('chat.sideChat.failed') })
-    : i18n.t(`chat.sideChat.${key}`);
+    : i18n.t('chat.sideChat.failed');
 }
 
 async function deleteOrphanSideChat(
