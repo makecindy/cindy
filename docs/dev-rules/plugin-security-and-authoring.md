@@ -1630,9 +1630,10 @@ App 双向同步，**不另建存储**：Main 复用 device-link 同一条 owner
 ### 宿主统一模型选择器（新增接口，尚未发布）
 
 桌面插件的 settings / panel / mainView / taskView WebView 可调用
-`window.cindyUI.pickModel({anchor:{x,y,width,height},initial?,allowRemote?})`，锚点使用按钮
-`getBoundingClientRect()` 的页面 CSS 坐标；默认包含其他电脑与分享供应商。
-Main 只向通过安装／owner 附加校验的 guest 注入页面选模桥（原生 tabView 与普通页面共用），只暴露这一个方法，
+`window.cindyUI.pickModel({anchor:{x,y,width,height},initial?,allowRemote?,clearOption?})`，锚点使用按钮
+`getBoundingClientRect()` 的页面 CSS 坐标；默认包含其他电脑与分享供应商。可选 `clearOption`
+（`{label,selected?}`，经 `window.cindyUI.supportsClearOption === true` 探测）在浮层顶部渲染与卡片下拉框一致的恢复默认项（如「跟随当前任务」），用户点击后返回 `{ok:true,route:null,cleared:true}`；未传 `clearOption` 的调用方与 `device-link` 协议均不暴露清空回执。
+Main 只向通过安装／owner 附加校验的 guest 注入页面选模桥（原生 tabView 与普通页面共用），只暴露 `pickModel` 与只读 `supportsClearOption`，
 逐次核对真实 sender 和顶层 frame，绑定原 guest、宿主窗口与批准代次。
 Renderer 在原宿主窗口定位该 guest，把按钮坐标换算到宿主；不存在、隐藏或锚点越界时取消。
 模型目录、搜索、收藏、最近使用、说明、档位与 Fast 复用 `ModelRouteSelectorContent`，

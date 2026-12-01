@@ -24127,7 +24127,9 @@
         "offline": "Hors ligne. Ouvrez Cindy sur cet ordinateur-là pour lancer le transfert depuis celui-ci",
         "remote-control-off": "Activez d'abord « Autoriser les appareils du même compte à contrôler cette machine » sur cet ordinateur-là",
         "control-disabled": "Le contrôle de cet ordinateur-là est désactivé ici. Réactivez-le dans Connexion à distance"
-      }
+      },
+      "thisComputer": "cet ordinateur",
+      "refresh": "Actualiser"
     },
     "reading": "Lecture des réglages de « {{name}} »…",
     "errors": {
@@ -24212,7 +24214,9 @@
       "sshDescription": "Cet ordinateur crée une nouvelle clé SSH, « {{name}} » l'ajoute à ces serveurs une fois autorisé là-bas, puis chaque serveur est testé. Les clés privées ne quittent jamais leur ordinateur.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · Les identifiants peuvent être copiés avec Clés",
-      "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste."
+      "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste.",
+      "partialSections": "Une partie du contenu de cet ordinateur-là n'a pas pu être lue cette fois ({{sections}}). Seul ce qui a été lu est listé ci-dessous.",
+      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)"
     },
     "permissions": {
       "title": "Confirmer les autorisations des plugins",
@@ -24264,7 +24268,16 @@
       "SSH_HOST_NOT_FOUND": "Ce serveur n'existe plus sur l'autre ordinateur",
       "SSH_AUTH_FAILED": "La clé a été ajoutée, mais le serveur a refusé cet ordinateur",
       "SSH_CONNECT_FAILED": "Cet ordinateur ne peut pas joindre le serveur ; il n'est peut-être accessible que depuis le réseau de l'autre ordinateur",
-      "SSH_KEY_FILE_NOT_FOUND": "Le nouveau fichier de clé est introuvable sur cet ordinateur"
+      "SSH_KEY_FILE_NOT_FOUND": "Le nouveau fichier de clé est introuvable sur cet ordinateur",
+      "SKILL_TOO_LARGE": "L'archive du Skill dépasse la limite de 10 Mo ; copiez-le manuellement",
+      "SKILL_NOT_FOUND": "Ce Skill n'est plus sur l'autre ordinateur",
+      "SKILL_INVALID": "Le paquet du Skill est invalide et n'a pas pu être importé",
+      "SKILL_INVALID_NAME": "Le nom du Skill ne peut pas être importé automatiquement ; copiez-le manuellement",
+      "SKILL_INVALID_FRONTMATTER": "Les métadonnées de SKILL.md sont incomplètes ; copiez-le manuellement",
+      "SKILL_MISSING_SKILL_MD": "SKILL.md est absent du paquet du Skill",
+      "SKILL_CONFLICT_USER_OWNED": "Un Skill du même nom existe déjà ici",
+      "SKILL_TRANSFER_FAILED": "Impossible de transférer ce Skill depuis l'autre ordinateur ; copiez-le manuellement",
+      "SKILL_BUSY": "Ce Skill est occupé par une autre installation ; réessayez bientôt"
     },
     "checklist": {
       "done": "Terminé",
@@ -24345,7 +24358,17 @@
       },
       "startAll_one": "Parcourir {{count}} élément",
       "startAll_other": "Parcourir {{count}} éléments",
-      "startAll_many": "Parcourir {{count}} éléments"
+      "startAll_many": "Parcourir {{count}} éléments",
+      "local-mcp": {
+        "title": "Configurer le MCP local « {{name}} » sur cet ordinateur",
+        "detail": "Les serveurs MCP locaux tournent sur l'ordinateur d'origine ; configurez-le séparément sur cet ordinateur",
+        "action": "Ouvrir les outils"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Apparence",
@@ -24367,7 +24390,16 @@
       "modelCatalogOverrides": "Paramètres de modèle modifiés",
       "modelPriceOverrides": "Prix des modèles",
       "autoUpdate": "Installer les mises à jour en cas d'inactivité",
-      "updateChannel": "Canal bêta"
+      "updateChannel": "Canal bêta",
+      "displayLanguage": "Langue d'affichage",
+      "appShortcuts": "Raccourcis clavier",
+      "screenshotTranslation": "Langue de traduction des captures",
+      "browserBackend": "Moteur de navigateur",
+      "lspMode": "Analyse de code LSP",
+      "sharedGlobalSkills": "Partager les Skills globaux entre Agents",
+      "pluginEnginePrefs": "Moteurs de plugins et modèles",
+      "providerFastPolicy": "Mode rapide",
+      "pluginConcurrency": "Limites de concurrence des plugins"
     },
     "settings": {
       "title": "Assistant de migration",
@@ -24399,8 +24431,21 @@
         "notice": "Si vous n'êtes pas vous-même en train de configurer un nouvel ordinateur, refusez.",
         "more": "et {{count}} de plus",
         "allow": "Autoriser",
-        "deny": "Refuser"
+        "deny": "Refuser",
+        "skills": "Skills locaux (copie chiffrée vers cet ordinateur-là ; les Skills ici restent inchangés) :"
       }
+    },
+    "sections": {
+      "settings": "Réglages",
+      "rendererPrefs": "Préférences d'interface",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Fournisseurs de modèles",
+      "builtinTools": "Outils intégrés",
+      "access": "Réglages d'accès",
+      "hints": "Indications de connexion",
+      "sshHosts": "Serveurs SSH"
     }
   },
   "featureIntro": {
