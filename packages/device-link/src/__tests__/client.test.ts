@@ -7060,11 +7060,15 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
-  it('未连接时 invoke 直接 NOT_CONNECTED', async () => {
+  // #12684 O-3: refused before its queue, so no write receipt; the phone's DeviceLinkContext reads "settled without a
+  // receipt" as "never written" (existing behaviour, now relied on). Tier: unit.
+  it('未连接时 invoke 直接 NOT_CONNECTED，且不给写出回执', async () => {
     const h = makeHarness();
-    await expect(h.client.invoke('dev-b', { channel: 'x', args: [] })).rejects.toMatchObject({
+    const receipt = vi.fn();
+    await expect(h.client.invoke('dev-b', { channel: 'x', args: [] }, undefined, { onRequestWritten: receipt })).rejects.toMatchObject({
       code: 'NOT_CONNECTED',
     });
+    expect(receipt).not.toHaveBeenCalled();
   });
 
   it('帧大小按 UTF-8 字节判定:CJK 帧码元数未超但字节数超 → PAYLOAD_TOO_LARGE', async () => {
@@ -10996,6 +11000,55 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     }, { pingIntervalMs: 600_000 });
   });
 
+  // Plugin management on the phone (#12684, maintainer review 09:30): a caller tells "never written" from "written,
+  // result unknown" by this call's own write receipt. It runs once, at the first socket write of the invoke itself
+  // (the point that also marks a failure inFlight), before the call settles; a refusal, a route yield or an expiry
+  // before that write never runs it. Minimal failing input: the receipt is missing, or runs for an unwritten request.
+  // Gap: inFlight alone cannot tell a caller's own refusal or a handshake from this request. Tier: unit (fake socket).
+  it('runs the write receipt once at the first socket write of the request itself, never for an unwritten one', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const socket = h.current();
+      const invokes = () => socket.sent.filter(env => env.kind === 'invoke' && env.dst === 'dev-b');
+      // Refused by the caller's last check: nothing written, no receipt.
+      const refusedReceipt = vi.fn();
+      const cancelled = new Error('stopped before the write');
+      await expect(h.client.invoke('dev-b', { channel: 'maker:send', args: ['refused'] }, 5_000,
+        { preSend: () => { throw cancelled; }, onRequestWritten: refusedReceipt })).rejects.toBe(cancelled);
+      expect(refusedReceipt).not.toHaveBeenCalled();
+      // Expired before the first write (local backpressure): not in flight, no receipt.
+      const expiredReceipt = vi.fn();
+      socket.bufferedAmount = 700 * 1024;
+      const expired = h.client.invoke('dev-b', { channel: 'maker:send', args: ['expired'] }, 59_000,
+        { onRequestWritten: expiredReceipt }).catch((error: unknown) => error);
+      await advance(10_000);
+      expect(await expired).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+      expect(expiredReceipt).not.toHaveBeenCalled();
+      socket.bufferedAmount = 0;
+      await advance(250);
+      // Written, then no reply: the receipt ran at the write, once, and the failure is in flight.
+      const before = invokes().length;
+      const writtenReceipt = vi.fn(() => { expect(invokes().length).toBeGreaterThan(before); });
+      const written = h.client.invoke('dev-b', { channel: 'maker:send', args: ['written'] }, 1_000,
+        { onRequestWritten: writtenReceipt }).catch((error: unknown) => error);
+      await advance(1);
+      expect(writtenReceipt).toHaveBeenCalledTimes(1);
+      await advance(2_000);
+      expect(await written).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      expect(writtenReceipt).toHaveBeenCalledTimes(1);
+      // A reply: the receipt ran before the result.
+      const order: string[] = [];
+      const replied = h.client.invoke('dev-b', { channel: 'local-db:sessions:list', args: [] }, 5_000,
+        { onRequestWritten: () => order.push('written') }).then(() => order.push('result'));
+      await advance(1);
+      const request = invokes().at(-1)!;
+      encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', id: request.id,
+        payload: { ok: true, result: [] } }, 'remote-stream', 1).forEach(frame => socket.push(frame));
+      await advance(1);
+      await replied;
+      expect(order).toEqual(['written', 'result']);
+    }, { pingIntervalMs: 600_000 });
+  });
+
   // The MacBook incident had a ready reliable stream and 27 older frames. A new negotiation
   // may yield before its first byte, without consuming another sequence or disturbing the backlog.
   it('yields an unsent invoke on a ready, backlogged peer without replaying it after drain', async () => {
@@ -12712,11 +12765,11 @@ describe('confirmed duplicate-open gap repair', () => {
       };
       await open(phone); await open(healthy);
       // Twelve requests are sent; two remain locally queued and must be cancelled on reconnect.
-      // This fixture exercises ordinary-slot gap repair, not metadata prefetch.
-      // Keep its original 12 sent / 2 unsent boundary after catalog reads default
-      // to background, using the existing explicit foreground caller override.
+      // This fixture exercises ordinary-slot gap repair, not metadata prefetch or coalescing.
+      // Keep its original 12 sent / 2 unsent boundary after catalog reads default to background
+      // and join controller single-flight coalescing, using explicit foreground + noResultCache.
       for (let i = 0; i < 12; i++) relay.dropNext((sender, env) => sender === 'desktop' && env.dst === 'phone' && env.kind === 'invoke-result');
-      const old = Promise.all(Array.from({ length: 14 }, () => phone.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 60000, { background: false }).catch(e => e)));
+      const old = Promise.all(Array.from({ length: 14 }, () => phone.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 60000, { background: false, noResultCache: true }).catch(e => e)));
       await pump(); await vi.advanceTimersByTimeAsync(1000);
       phone.restartConnection('phone-only-reconnect');
       await vi.advanceTimersByTimeAsync(1); await pump(); await open(phone);
@@ -15173,6 +15226,139 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       expect(pendingHostReplies).toHaveLength(3);
     } finally {
       phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.invoke -> RemoteListingReadCoalescer。
+  //   并发的 maker:get-capabilities / maker:provider:list（模拟多窗口并发读取）按 (dst, channel, args)
+  //   合并为单次线上调用并向各等待者返回独立克隆副本；不同 args、noResultCache 显式实时探测与
+  //   provider-share scoped peer 严格隔离；在途收到全部 4 类目录失效推送（maker:provider:changed /
+  //   maker:agents:changed / provider-group:changed / maker:model-catalog:changed）后新读取开新单飞
+  //   不复用旧航班，而无关推送（local-db:sessions:changed）不打断合并。
+  // - Bug／规则依据：2026-11-30 供应商组多窗口同机并发重复发送 maker:get-capabilities / maker:provider:list；
+  //   CONTROLLER_COALESCIBLE_LISTING_CHANNELS 此前遗漏这两个通道。
+  // - 现有覆盖缺口：此前仅覆盖 local-db:sessions:list，未覆盖 maker:get-capabilities / maker:provider:list
+  //   的跨窗口单飞合并、noResultCache 绕过、source-change push 翻代及 scoped peer 隔离。
+  // - 最小失败输入：同 peer 同参并发两次 maker:get-capabilities(['claude-code']) 与 maker:provider:list([])。
+  // - tier：unit（内存 relay + fake timers，<40ms）。
+  it('coalesces concurrent maker:get-capabilities and maker:provider:list reads while isolating args, live noResultCache, source pushes and scoped peers', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const pendingHostReplies: Array<{ src: string; id: string; payload: InvokePayload }> = [];
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke' && env.src && env.id) {
+        pendingHostReplies.push({ src: env.src, id: env.id, payload: env.payload as InvokePayload });
+      }
+    });
+    try {
+      host.start();
+      controller.start();
+      await pump();
+      const opening = controller.openLink('desktop', { controllerName: 'Desktop', protocolVersion: 1, appVersion: '1' }, 500);
+      await pump();
+      await opening;
+
+      // 1) Multi-window concurrent capability & provider list reads coalesce per (channel, args).
+      const capWin1 = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['claude-code'] }, 5_000);
+      const capWin4 = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['claude-code'] }, 5_000);
+      const capCodex = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['codex'] }, 5_000);
+      const provWin1 = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      const provWin4 = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      // Explicit live probe (noResultCache: true) must bypass coalescing and issue its own wire invoke.
+      const provLive = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000, { noResultCache: true });
+      await pump();
+
+      // 4 wire invokes total: claude-code (1), codex (1), coalesced provider:list (1), live noResultCache provider:list (1).
+      expect(pendingHostReplies).toHaveLength(4);
+      const [claudeWire, codexWire, provCoalescedWire, provLiveWire] = pendingHostReplies;
+
+      // 2) Free one background scheduler slot (cap is 4) while provCoalescedWire stays in flight,
+      //    then push maker:provider:changed -> subsequent provider:list read must start a fresh flight (v2).
+      host.sendInvokeResult(claudeWire!.src, claudeWire!.id, { ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      host.sendPush('ios', 'maker:provider:changed', {});
+      await pump();
+      const provAfterPush = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      await pump();
+      expect(pendingHostReplies).toHaveLength(5);
+
+      const provAfterPushWire = pendingHostReplies[4]!;
+      host.sendInvokeResult(codexWire!.src, codexWire!.id, { ok: true, result: { availableModels: [{ id: 'gpt-5' }] } });
+      host.sendInvokeResult(provCoalescedWire!.src, provCoalescedWire!.id, { ok: true, result: { providers: [{ id: 'v1' }] } });
+      host.sendInvokeResult(provLiveWire!.src, provLiveWire!.id, { ok: true, result: { providers: [{ id: 'live' }] } });
+      host.sendInvokeResult(provAfterPushWire.src, provAfterPushWire.id, { ok: true, result: { providers: [{ id: 'v2' }] } });
+      await pump();
+
+      const [resCap1, resCap4, resCodex, resProv1, resProv4, resProvLive, resProvAfter] = await Promise.all([
+        capWin1, capWin4, capCodex, provWin1, provWin4, provLive, provAfterPush,
+      ]);
+      expect(resCap1).toEqual({ ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      expect(resCap4).toEqual({ ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      expect(resCap1.ok && resCap4.ok && resCap1.result !== resCap4.result).toBe(true);
+      expect(resCodex).toEqual({ ok: true, result: { availableModels: [{ id: 'gpt-5' }] } });
+      expect(resProv1).toEqual({ ok: true, result: { providers: [{ id: 'v1' }] } });
+      expect(resProv4).toEqual({ ok: true, result: { providers: [{ id: 'v1' }] } });
+      expect(resProv1.ok && resProv4.ok && resProv1.result !== resProv4.result).toBe(true);
+      expect(resProvLive).toEqual({ ok: true, result: { providers: [{ id: 'live' }] } });
+      expect(resProvAfter).toEqual({ ok: true, result: { providers: [{ id: 'v2' }] } });
+
+      // 2b) All remaining catalog invalidation push channels (provider-group:changed,
+      //     maker:model-catalog:changed, maker:agents:changed) must also advance catalogEpoch
+      //     so post-push reads open fresh flights instead of joining pre-push ones,
+      //     while unrelated pushes (local-db:sessions:changed) keep coalescing intact.
+      for (const [idx, pushChannel] of (['provider-group:changed', 'maker:model-catalog:changed', 'maker:agents:changed'] as const).entries()) {
+        const beforeCount = pendingHostReplies.length;
+        const preFlight = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 1);
+
+        // Unrelated push does not bump catalogEpoch -> joins preFlight.
+        host.sendPush('ios', 'local-db:sessions:changed', {});
+        await pump();
+        const sameEpochJoin = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 1);
+
+        // Catalog invalidation push bumps catalogEpoch -> opens a fresh flight.
+        host.sendPush('ios', pushChannel, {});
+        await pump();
+        const postPushFlight = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 2);
+
+        const oldWire = pendingHostReplies[beforeCount]!;
+        const freshWire = pendingHostReplies[beforeCount + 1]!;
+        host.sendInvokeResult(oldWire.src, oldWire.id, { ok: true, result: { rev: `old-${idx}` } });
+        host.sendInvokeResult(freshWire.src, freshWire.id, { ok: true, result: { rev: `fresh-${idx}` } });
+        await pump();
+        expect(await preFlight).toEqual({ ok: true, result: { rev: `old-${idx}` } });
+        expect(await sameEpochJoin).toEqual({ ok: true, result: { rev: `old-${idx}` } });
+        expect(await postPushFlight).toEqual({ ok: true, result: { rev: `fresh-${idx}` } });
+      }
+
+      // 3) Scoped peers (provider-share) never enter RemoteListingReadCoalescer.
+      const coalescer = new RemoteListingReadCoalescer(() => 0);
+      const scopedRun = coalescer.run(
+        'scope',
+        providerShareHostPeer('share-1', 'desktop'),
+        { channel: 'maker:get-capabilities', args: ['claude-code'] },
+        'background',
+        5_000,
+        undefined,
+        (_p, _b, exec) => exec(),
+        async () => ({ ok: true, result: {} }),
+      );
+      expect(scopedRun).toBeNull();
+    } finally {
+      controller.stop();
       host.stop();
       vi.useRealTimers();
     }

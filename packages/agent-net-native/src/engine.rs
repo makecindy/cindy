@@ -39,8 +39,10 @@ const MAX_REPORTED_STREAMS: usize = 40;
 /// 重建底层 `UdpSocket`（不中断既有加密连接和中转通道），`Waiter` 自动跟踪新套接字，并在 `poll` 中上报 `udpPort` / `udpRebind`。
 /// `relay-udp-outbound-control`（2026-11-29）：`admit` 条目支持可选 `relayUdpSend: false`，保留中转 UDP 入站接收映射
 /// （`relay_links`），仅把该对端的出站数据包交给 JS（供 WebRTC DataChannel 承载），避免对端回退中转时丢包。
-const FEATURES: [&str; 12] = ["stream-buffered", "stun", "relay-udp-v2", "native-wait", "binary-io", "stream-levels", "stream-retired", "probe-grants",
-    "relay-udp-health", "path-routing", "udp-rebind", "relay-udp-outbound-control"];
+/// `ipv6-udp`（2026-12-01）：附带非阻塞 IPv6 UDP 套接字（`[::]:0`）与 RFC 7050 NAT64 `/96` 合成回退，
+/// 在纯 IPv6 蜂窝网络与原生 IPv6 双端直连下收发 UDP，并在 `identity` / `poll` / `udpRebind` 中上报 `udpPortV6`。
+const FEATURES: [&str; 13] = ["stream-buffered", "stun", "relay-udp-v2", "native-wait", "binary-io", "stream-levels", "stream-retired", "probe-grants",
+    "relay-udp-health", "path-routing", "udp-rebind", "relay-udp-outbound-control", "ipv6-udp"];
 /// Relayed datagrams the application still has to carry over its relay WebSocket; beyond this the oldest go (the
 /// transport resends them). Only fills while the application does not poll.
 const MAX_OUTBOX: usize = 1024;
@@ -147,7 +149,8 @@ impl NativeEngine {
         let udp = if udp_enabled {
             let socket = UdpSocket::bind("0.0.0.0:0").map_err(|_| "UDP_BIND_FAILED")?;
             socket.set_nonblocking(true).map_err(|_| "UDP_SETUP_FAILED")?;
-            Some(Udp::new(socket))
+            let socket_v6 = udp_paths::bind_optional_v6();
+            Some(Udp::with_sockets(socket, socket_v6, [0, 0]))
         } else { None };
         let wait_slot = Arc::new(RwLock::new(WaitSlot::from_udp(udp.as_ref())));
         Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), relay_udp: None,
@@ -181,7 +184,8 @@ impl NativeEngine {
         if text(command, "op")?.starts_with("media") { return self.media.command(&self.crypto, command); }
         match text(command, "op")? {
             "identity" => Ok(json!({"deviceId":self.device_id,"signingKey":encoded(self.crypto.signing_public()),
-                "transportKey":encoded(&self.crypto.static_public()),"udpPort":self.udp.as_ref().and_then(|s| s.socket().local_addr().ok()).map(|a|a.port()),
+                "transportKey":encoded(&self.crypto.static_public()),"udpPort":self.udp_port(),
+                "udpPortV6":self.udp_port_v6(),
                 "features":if self.enhanced_transport { FEATURES.as_slice() } else { &[] }})),
             "sign" => {
                 let value = text(command, "text")?;
@@ -291,7 +295,7 @@ impl NativeEngine {
                     if let Some(stun) = &mut self.stun { stun.restart(); }
                     if let (Some(relay), Some(socket)) = (&mut self.relay_udp, &self.udp) { relay.network_changed(self.now, socket); }
                 }
-                Ok(json!({"udpPort": self.udp_port(), "rebound": rebound}))
+                Ok(json!({"udpPort": self.udp_port(), "udpPortV6": self.udp_port_v6(), "rebound": rebound}))
             },
             "rebind" => {
                 let reason = match command["reason"].as_str().unwrap_or("network-changed") {
@@ -306,7 +310,7 @@ impl NativeEngine {
                     self.direct_collapse_at = None;
                 }
                 let rebound = self.trigger_rebind(reason);
-                Ok(json!({"udpPort": self.udp_port(), "rebound": rebound}))
+                Ok(json!({"udpPort": self.udp_port(), "udpPortV6": self.udp_port_v6(), "rebound": rebound}))
             },
             "stun" => {
                 if self.udp.is_none() { return Err("UDP_DISABLED"); }
@@ -392,6 +396,9 @@ impl NativeEngine {
     fn udp_port(&self) -> Option<u16> {
         self.udp.as_ref().and_then(|s| s.socket().local_addr().ok()).map(|a| a.port())
     }
+    fn udp_port_v6(&self) -> Option<u16> {
+        self.udp.as_ref().and_then(Udp::port_v6)
+    }
     fn note_udp_alive(&mut self, at: u64) {
         if self.last_udp_alive_at.is_none_or(|prev| at > prev) { self.last_udp_alive_at = Some(at); }
         if at > self.socket_opened_at {
@@ -417,8 +424,9 @@ impl NativeEngine {
         }
         let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return false; };
         if socket.set_nonblocking(true).is_err() { return false; }
+        let socket_v6 = udp_paths::bind_optional_v6();
         let traffic = self.udp.as_ref().map_or([0, 0], Udp::traffic);
-        let new_udp = Udp::with_traffic(socket, traffic);
+        let new_udp = Udp::with_sockets(socket, socket_v6, traffic);
         let next_slot = WaitSlot::from_udp(Some(&new_udp));
         self.udp = Some(new_udp);
         if let Ok(mut slot) = self.wait_slot.write() { *slot = next_slot; }
@@ -613,6 +621,7 @@ impl NativeEngine {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.udp_rebind_gen.hash(&mut hasher);
         self.udp_port().hash(&mut hasher);
+        self.udp_port_v6().hash(&mut hasher);
         self.relay_udp.as_ref().is_some_and(|relay| relay.up(self.now)).hash(&mut hasher);
         self.stun.as_ref().map(Stun::mapped).unwrap_or_default().hash(&mut hasher);
         self.stun.as_ref().map(Stun::observations).unwrap_or_default().hash(&mut hasher);
@@ -797,8 +806,9 @@ impl NativeEngine {
         let mapped: Vec<Value> = self.stun.as_ref().map(Stun::mapped).unwrap_or_default().into_iter()
             .map(|address| json!({"address":address.ip().to_string(),"port":address.port()})).collect();
         let udp_port = self.udp_port();
+        let udp_port_v6 = self.udp_port_v6();
         let udp_rebind = self.last_rebind_reason.and_then(|reason| {
-            udp_port.map(|port| json!({"gen": self.udp_rebind_gen, "port": port, "reason": reason}))
+            udp_port.map(|port| json!({"gen": self.udp_rebind_gen, "port": port, "portV6": udp_port_v6, "reason": reason}))
         });
         let stun_observations: Vec<Value> = self.stun.as_ref().map(Stun::observations).unwrap_or_default().into_iter()
             .map(|address| json!({"address":address.ip().to_string(),"port":address.port()})).collect();
@@ -808,6 +818,7 @@ impl NativeEngine {
             "relayRoute":self.relay_udp.as_ref().map(|relay| relay.route(now)),
             "udpTraffic":self.udp.as_ref().map(Udp::traffic),
             "udpPort":udp_port,
+            "udpPortV6":udp_port_v6,
             "udpRebind":udp_rebind})
     }
 }
@@ -857,7 +868,7 @@ fn has_work(result: &Value) -> bool {
 /// The part of a result the application acts on without any data arriving: which connections exist, whether each is
 /// established or gone and over which path, relay UDP, mapped addresses, and UDP port/rebind state. Counters and round trips are left out.
 fn signature(result: &Value) -> String {
-    let mut text = format!("{}|{}|{}|{}|{}", result["relayUdp"], result["mapped"], result["udpPort"], result["udpRebind"], result["stunObservations"]);
+    let mut text = format!("{}|{}|{}|{}|{}|{}", result["relayUdp"], result["mapped"], result["udpPort"], result["udpPortV6"], result["udpRebind"], result["stunObservations"]);
     for c in result["connections"].as_array().into_iter().flatten() {
         text.push_str(&format!("|{}:{}:{}:{}:{}", c["id"], c["established"], c["dead"], c["closedByPeer"], c["path"]));
     }
@@ -865,39 +876,52 @@ fn signature(result: &Value) -> String {
 }
 
 struct WaitSlot {
-    socket: Option<Arc<UdpSocket>>,
-    /// Windows: the socket's arrival event, shared by waiters on this socket (wait.rs).
+    sockets: Vec<Arc<UdpSocket>>,
+    /// Windows: arrival events for the engine's IPv4 and optional IPv6 sockets, shared by waiters (wait.rs).
     #[cfg(windows)]
-    signal: Option<Arc<crate::wait::SocketSignal>>,
+    signals: Vec<Arc<crate::wait::SocketSignal>>,
 }
 impl WaitSlot {
     fn from_udp(udp: Option<&Udp>) -> Self {
-        let socket = udp.and_then(|u| u.socket().try_clone().ok()).map(Arc::new);
+        let mut sockets = Vec::with_capacity(2);
         #[cfg(windows)]
-        let signal = udp.and_then(|u| crate::wait::SocketSignal::new(u.socket())).map(Arc::new);
-        Self { socket, #[cfg(windows)] signal }
+        let mut signals = Vec::with_capacity(2);
+        if let Some(u) = udp {
+            if let Ok(cloned) = u.socket().try_clone() { sockets.push(Arc::new(cloned)); }
+            #[cfg(windows)]
+            if let Some(sig) = crate::wait::SocketSignal::new(u.socket()) { signals.push(Arc::new(sig)); }
+            if let Some(v6) = u.socket_v6() {
+                if let Ok(cloned) = v6.try_clone() { sockets.push(Arc::new(cloned)); }
+                #[cfg(windows)]
+                if let Some(sig) = crate::wait::SocketSignal::new(v6) { signals.push(Arc::new(sig)); }
+            }
+        }
+        Self { sockets, #[cfg(windows)] signals }
     }
 }
 
-/// Waits for a datagram on the engine's UDP socket from any thread; holds no engine state (lib.rs `cindy_agent_net_wait`).
+/// Waits for a datagram on the engine's UDP sockets from any thread; holds no engine state (lib.rs `cindy_agent_net_wait`).
 /// Automatically follows UDP socket rebinds via the shared `WaitSlot`.
 pub struct Waiter {
     slot: Arc<RwLock<WaitSlot>>,
 }
 impl Waiter {
-    /// True when a datagram is waiting to be read; false after `timeout_ms` without one (or at once without UDP: the
-    /// caller then only has its timers).
+    /// True when a datagram is waiting to be read on IPv4 or IPv6; false after `timeout_ms` without one (or at once without UDP).
     pub fn wait(&self, timeout_ms: u32) -> bool {
         let guard = self.slot.read().ok();
-        let socket = guard.as_ref().and_then(|g| g.socket.clone());
+        let sockets = guard.as_ref().map(|g| g.sockets.clone()).unwrap_or_default();
         #[cfg(windows)]
-        let signal = guard.as_ref().and_then(|g| g.signal.clone());
+        let signals = guard.as_ref().map(|g| g.signals.clone()).unwrap_or_default();
         drop(guard);
         #[cfg(windows)]
-        if let Some(signal) = &signal { return signal.wait(timeout_ms); }
-        match &socket {
-            Some(socket) => crate::wait::readable(socket, timeout_ms),
-            None => { std::thread::sleep(std::time::Duration::from_millis(timeout_ms as u64)); false },
+        if !signals.is_empty() && signals.len() == sockets.len() {
+            return crate::wait::SocketSignal::wait_many(&signals, timeout_ms);
         }
+        if sockets.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(timeout_ms as u64));
+            return false;
+        }
+        let refs: Vec<&UdpSocket> = sockets.iter().map(Arc::as_ref).collect();
+        crate::wait::readable(&refs, timeout_ms)
     }
 }

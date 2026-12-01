@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Os hooks de ferramentas suportam apenas Claude Code e Pi locais.",
     "title": "Plugins da tarefa",
     "description": "Selecione os plugins desta tarefa. As alterações aplicam-se a partir da próxima mensagem.",
-    "unsupported": "O processamento de cada pedido só está disponível com Pi local. O motor desta tarefa não o suporta.",
+    "unsupported": "O processamento de cada pedido é suportado no Pi, Claude Code e Codex locais. O motor ou a localização desta tarefa não o suporta.",
     "failed": "Não foi possível carregar ou guardar as definições. Reabra este painel para tentar novamente."
   },
   "sharedTaskRecovery": {
@@ -33,7 +33,7 @@
       "denied": "O acesso foi negado ou o controlo remoto foi desativado. Tentar novamente não contorna esta restrição.",
       "model": "O fornecedor partilhado ou o modelo não são permitidos nesta sessão.",
       "budget": "O fornecedor indicou um limite de utilização ou quota insuficiente. Outro computador pode usar a mesma quota.",
-      "capacity": "Foi atingida a capacidade de sessões ou ligações. Feche as sessões não utilizadas ou escolha outro computador.",
+      "capacity": "A capacidade de sessões ou ligações do fornecedor partilhado está esgotada. Tente novamente mais tarde ou mude para outro fornecedor, modelo ou computador.",
       "unsupported": "O executor não suporta as capacidades necessárias para a sessão partilhada.",
       "authorization": "Não foi possível instalar a autorização de execução. Isto não prova que o executor esteja offline.",
       "history": "A localização da sessão original não pode ser usada. O histórico nativo não pode ser aberto diretamente noutro computador.",
@@ -4797,6 +4797,7 @@
         "enableProvider": "Ativar este fornecedor",
         "icon": "Ícone da ligação",
         "appearance": "Nome e ícone",
+        "resetName": "Repor o nome predefinido",
         "ownImage": "Escolher imagem",
         "imageError": "Escolha uma imagem PNG, JPG ou WebP com menos de 10 MB.",
         "connectionIcon": {
@@ -8545,6 +8546,122 @@
         "switch-session-9": {
           "label": "Ir para a sessão 9",
           "description": "Ir para a 9.ª sessão visível na barra lateral"
+        },
+        "command-palette": {
+          "label": "Paleta de comandos",
+          "description": "Ir rapidamente para tarefas ou executar comandos; escreva > para ver só comandos"
+        },
+        "command-palette-commands": {
+          "label": "Executar comando",
+          "description": "Abrir a paleta de comandos diretamente no modo de comandos"
+        },
+        "search-tasks": {
+          "label": "Pesquisar tarefas",
+          "description": "Focar a caixa de pesquisa na barra lateral"
+        },
+        "toggle-inbox": {
+          "label": "Alternar caixa de entrada",
+          "description": "Alternar a barra lateral entre a caixa de entrada e a lista completa de tarefas"
+        },
+        "session-prev": {
+          "label": "Tarefa anterior na lista",
+          "description": "Selecionar a tarefa acima na barra lateral"
+        },
+        "session-next": {
+          "label": "Tarefa seguinte na lista",
+          "description": "Selecionar a tarefa abaixo na barra lateral"
+        },
+        "session-next-attention": {
+          "label": "Próxima tarefa pendente",
+          "description": "Ir para a próxima tarefa por ler ou a aguardar resposta"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Guia rápido de atalhos",
+          "description": "Mostrar a lista rápida de todos os atalhos ativos"
+        },
+        "archive-or-complete-task": {
+          "label": "Arquivar ou concluir tarefa",
+          "description": "Conclui a tarefa na caixa de entrada ou arquiva na lista normal"
+        },
+        "snooze-task": {
+          "label": "Adiar tarefa",
+          "description": "Definir um lembrete para ocultar temporariamente da caixa de entrada"
+        },
+        "edit-task-tags": {
+          "label": "Editar etiquetas da tarefa",
+          "description": "Abrir o editor de etiquetas da tarefa atual"
+        },
+        "delete-task": {
+          "label": "Eliminar tarefa",
+          "description": "Eliminar a tarefa atual após confirmação"
+        },
+        "toggle-task-pin": {
+          "label": "Afixar ou desafixar tarefa",
+          "description": "Alternar se a tarefa atual fica afixada no topo da barra lateral"
+        },
+        "rename-task": {
+          "label": "Mudar nome da tarefa",
+          "description": "Editar o título da tarefa atual diretamente"
+        },
+        "toggle-task-mute": {
+          "label": "Silenciar ou reativar notificações",
+          "description": "Alternar os alertas de notificação da tarefa atual"
+        },
+        "fork-task": {
+          "label": "Continuar numa nova tarefa",
+          "description": "Criar uma nova tarefa a partir da atual"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copiar conversa como Markdown",
+          "description": "Copiar o histórico da tarefa atual em Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Abrir tarefa numa nova janela",
+          "description": "Abrir a tarefa atual numa janela separada"
+        },
+        "focus-composer": {
+          "label": "Focar caixa de mensagem",
+          "description": "Mover o foco do teclado de volta para o campo de mensagem"
+        },
+        "open-model-picker": {
+          "label": "Trocar modelo",
+          "description": "Abrir ou fechar o seletor de modelos"
+        },
+        "toggle-plan-mode": {
+          "label": "Alternar modo Plan",
+          "description": "Ativar ou desativar o modo Plan no campo atual"
+        },
+        "toggle-fast-mode": {
+          "label": "Alternar modo Rápido",
+          "description": "Ativar ou desativar o modo Rápido no campo atual"
+        },
+        "increase-reasoning-effort": {
+          "label": "Aumentar esforço de raciocínio",
+          "description": "Elevar o nível de raciocínio no campo atual"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Reduzir esforço de raciocínio",
+          "description": "Reduzir o nível de raciocínio no campo atual"
+        },
+        "toggle-right-sidebar": {
+          "label": "Alternar painel direito",
+          "description": "Mostrar ou ocultar a barra lateral direita de ferramentas"
+        },
+        "toggle-review-tab": {
+          "label": "Alternar painel de revisão",
+          "description": "Abrir ou fechar o separador de revisão Git no painel direito"
+        },
+        "open-file-browser": {
+          "label": "Alternar explorador de ficheiros",
+          "description": "Alternar entre a conversa da tarefa e o explorador de ficheiros"
+        },
+        "switch-split-pane": {
+          "label": "Alternar painel dividido",
+          "description": "Mover o foco para o painel seguinte na vista dividida"
+        },
+        "open-browser-tab": {
+          "label": "Abrir separador do navegador",
+          "description": "Abrir um novo separador no navegador integrado"
         }
       },
       "none": "Não definido",
@@ -8800,6 +8917,62 @@
             "unavailable": "Este computador ainda não consegue ler os sinais de um comando."
           }
         }
+      },
+      "subtitle": "Clique em qualquer atalho para gravar uma nova combinação.",
+      "subtitleWithCheatSheet": "Clique em qualquer atalho para alterar. Prima {{shortcut}} a qualquer momento para abrir o guia rápido.",
+      "searchPlaceholder": "Pesquisar atalhos por nome, descrição ou tecla…",
+      "clickToSet": "Clicar para definir",
+      "clickToEdit": "Clicar para alterar atalho",
+      "emptyFilter": "Nenhum atalho corresponde à pesquisa ou ao filtro atual.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Padrão do sistema"
+      },
+      "filter": {
+        "all": "Todos",
+        "customized": "Personalizados",
+        "customizedWithCount": "Personalizados ({{count}})",
+        "unset": "Sem atalho",
+        "aria": "Filtrar atalhos"
+      },
+      "groups": {
+        "navigation": "Navegação e paleta de comandos",
+        "task": "Ações da tarefa",
+        "composer": "Caixa de mensagem e modelo",
+        "workspace": "Espaço de trabalho e painéis",
+        "document": "Documentos e edição",
+        "browser": "Navegador integrado"
+      },
+      "conflictBar": {
+        "message": "«{{combo}}» já está atribuído a «{{name}}».",
+        "shortMessage": "Usado por {{name}}",
+        "replace": "Substituir atalho",
+        "rerecord": "Gravar novamente"
+      },
+      "yielded": {
+        "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
+        "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
+      },
+      "quickSwitchRange": {
+        "label": "Mudança rápida para tarefas visíveis 1–9",
+        "description": "Mantenha Mod para ver os números na barra lateral; expanda para personalizar cada posição",
+        "slot": "Tarefa {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal e entradas relacionadas",
+        "goToSettings": "Abrir definições",
+        "terminalPreferCtrl": {
+          "label": "Priorizar atalhos Ctrl no terminal integrado",
+          "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
+        },
+        "voiceInput": {
+          "label": "Atalho de entrada de voz",
+          "description": "Configure os atalhos de voz nas definições de Entrada de voz"
+        },
+        "messageSend": {
+          "label": "Atalho de envio de mensagem",
+          "description": "Escolha entre Enter e Mod+Enter nas definições gerais"
+        }
       }
     },
     "ghosts": {
@@ -8809,7 +8982,6 @@
         "search": "Pesquisar plugins",
         "clearSearch": "Limpar pesquisa de plugins",
         "secondaryTabsAria": "Secções da página do plugin",
-        "overviewTab": "Visão geral",
         "addPlugin": "Adicionar plugin",
         "addPluginAria": "Opções de adição de plugins",
         "githubInstall": {
@@ -9098,6 +9270,60 @@
         "cancel": "Cancelar"
       },
       "installConsent": {
+        "purposeTitle": "O que este plug-in faz",
+        "risksTitle": "Permissões de alto risco e os seus efeitos",
+        "retainedRisks": "Permissões de alto risco mantidas após a atualização",
+        "noPurpose": "O autor não descreveu para que serve este plugin.",
+        "changedSummary": "Adicionado ou alterado",
+        "removedSummary": "Removido",
+        "summaryMore": "{{items}} e mais {{remaining}}",
+        "changedRisks": "Riscos novos ou alterados nesta atualização",
+        "riskScopeExpanded": "Este risco já existia. A atualização altera as permissões que o podem desencadear.",
+        "runInBackground": "Iniciar em segundo plano ao ativar o plugin",
+        "runTaskCommands": "Executar comandos em tarefas",
+        "runRemoteCommands": "Executar comandos em dispositivos ligados",
+        "riskOutcomes": {
+          "localProgram": "Alterar ou eliminar ficheiros acessíveis",
+          "taskControl": "Eliminar tarefas ou alargar as respetivas permissões",
+          "safetySettings": "Desativar instantâneos de recuperação de ficheiros"
+        },
+        "riskConsequences": {
+          "localProgram": "Os programas podem usar a sua conta do sistema para aceder à Internet ou iniciar outros programas.",
+          "residentProgram": "O programa em segundo plano inicia-se automaticamente quando ativa o plugin, mesmo que não abra a janela.",
+          "residentProgramAdded": "O plugin já podia executar programas neste dispositivo. Agora, o programa em segundo plano inicia-se automaticamente quando o ativa, mesmo que não abra a janela.",
+          "residentProgramRetained": "O programa em segundo plano existente continua a iniciar-se automaticamente quando o ativa, mesmo que não abra a janela.",
+          "taskEngine": "Se selecionar o motor de tarefas disponibilizado pelo plugin, este pode executar comandos autonomamente e substituir ficheiros do projeto.",
+          "remoteCommands": "O plugin pode executar comandos através das ligações SSH que já configuraste. Estes comandos podem alterar ou eliminar ficheiros no computador remoto ou iniciar e parar serviços.",
+          "computerControl": "O plugin pode clicar e escrever por ti. Assim pode alterar as definições das aplicações, submeter formulários ou eliminar conteúdo.",
+          "browserNativeProgram": "A extensão do navegador pode iniciar um programa incluído no plugin.",
+          "browserExtensionConnection": "Para utilizar esta extensão, estabeleça a ligação e selecione primeiro «O meu navegador».",
+          "browserControl": "Quando a Cindy utiliza o seu navegador, pode publicar conteúdo, alterar definições de sites ou eliminar dados com as contas em que tem sessão iniciada.",
+          "userFiles": "Depois de selecionares uma pasta, o plugin pode substituir ou eliminar os seus ficheiros e subpastas sem te pedir confirmação para cada ação.",
+          "taskControl": "Com permissões mais amplas, uma tarefa pode executar ações que antes precisavam da sua aprovação.",
+          "automationControl": "O plugin pode alterar ou iniciar automatizações que são executadas na tua ausência. Consoante as permissões da tarefa, podem alterar ficheiros, usar serviços ligados e consumir a tua quota de utilização do modelo.",
+          "safetySettings": "Se uma tarefa substituir um ficheiro, a Cindy poderá não ter um instantâneo para o recuperar.",
+          "unrestrictedTasks": "O plugin pode criar por si próprio tarefas com acesso total. Essas tarefas podem executar comandos, alterar ficheiros ou eliminá-los sem te pedir confirmação para cada ação.",
+          "nativeCredentials": "O programa também pode ler as credenciais guardadas ({{names}}) e guardá-las ou enviá-las para outro destino."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Dispositivo e ficheiros",
+          "accountsAndNetwork": "Contas e rede",
+          "tasksAndModels": "Tarefas e IA",
+          "codeAndBackground": "Código e atividade em segundo plano",
+          "interfaceAndNotifications": "Interface e notificações"
+        },
+        "allEngines": "Todos os motores compatíveis",
+        "promptFragmentScope": "{{id}} · Ordem {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Fornecer acionadores de automação",
+        "routineEventsConsentDetail": "Uma automação pode usar eventos deste plug-in se selecionar um como acionador.",
+        "connectedAccount": "Ligar ou usar uma conta {{name}} ({{host}})",
+        "taskFilesAccess": "Gerir ficheiros do plug-in e aceder à pasta da tarefa durante uma chamada",
+        "taskFilesAccessDetail": "O plug-in pode ler, listar, escrever e eliminar os seus ficheiros. Durante uma chamada da IA, pode também ler, listar e monitorizar a pasta da tarefa. Para escrever ou eliminar nessa pasta, precisa de permissão da tarefa. A monitorização termina com a chamada.",
+        "runPluginCode": "Executar código do plug-in",
+        "toolWithoutConfirmation": "Permitir que a IA use algumas ferramentas do plugin sem confirmação",
+        "browserRunsLocalProgram": "Iniciar um programa local através do navegador",
+        "runLocalProgram": "Executar um programa neste dispositivo",
         "installTitle": "Instalar o plugin “{{name}}”?",
         "updateTitle": "Atualizar o plugin “{{name}}”?",
         "installMeta": "Versão {{version}} · {{source}}",
@@ -9128,7 +9354,13 @@
         "localOidcUnavailable": "Esta cópia de desenvolvimento não pode usar a identidade da organização. Para testar, instale-a explicitamente na sua organização atual através do Forge.",
         "personalTarget": "Pessoal",
         "sourceChanged": "Esta atualização muda para uma fonte local. As contas e os dados existentes são arquivados separadamente. Ligue novamente as suas contas após a atualização.",
-        "otherCopies": "Existem {{count}} outras cópias deste plugin. Permanecerão instaladas e manterão o estado de ativação atual. Uma cópia separada necessita das suas próprias ligações a contas."
+        "otherCopies": "Existem {{count}} outras cópias deste plugin. Permanecerão instaladas e manterão o estado de ativação atual. Uma cópia separada necessita das suas próprias ligações a contas.",
+        "originRepository": "Repositório {{repository}}",
+        "originRepositoryRef": "Repositório {{repository}} ({{ref}})",
+        "originLocalFolder": "Pasta local",
+        "originSourceChanged": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; ligue novamente as suas contas após a atualização. Continue apenas se confiar no repositório indicado acima.",
+        "sourceChangedIsolated": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; ligue novamente as suas contas após a atualização.",
+        "marketSourceChanged": "Esta atualização muda para a versão do mercado de plugins. As contas e os dados existentes são arquivados separadamente. Ligue novamente as suas contas após a atualização."
       },
       "trust": {
         "official": "Plugin oficial de Cindy",
@@ -9209,6 +9441,8 @@
         "hostTools_handoffDetail": "Usar as ferramentas da Cindy para enviar mensagens para tarefas existentes. As operações que precisam da tarefa atual exigem um destino explícito.",
         "hostTools_usage": "Ler a utilização e o estado dos grupos de computadores",
         "hostTools_usageDetail": "Lê os identificadores, planos, períodos de quota e horas de atualização das contas locais de Claude/Codex ligadas à tua conta Cindy. Lê a utilização registada por dia e modelo, os custos estimados, a configuração e o estado dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou noutros computadores autorizados da mesma conta. Não permite ler e-mails de início de sessão das subscrições, diretórios de contas, impressões de identidade internas, credenciais ou ficheiros, nem alterar contas ou definições. Também lê a quota de tarefas acessíveis, incluindo noutro computador autorizado da mesma conta ou num fornecedor partilhado que permita ver a quota.",
+        "hostTools_github": "PR do GitHub e ligações a tarefas",
+        "hostTools_githubDetail": "Neste computador ou noutros computadores ligados à mesma conta Cindy, lê o estado, as alterações e os detalhes dos pull requests do GitHub e procura ou gere as respetivas ligações a tarefas.",
         "hostTools_settings": "Definições da aplicação",
         "hostTools_settingsDetail": "Usar as ferramentas da Cindy para ler e alterar a configuração. Os segredos não são devolvidos e os dados confidenciais são introduzidos por si.",
         "hostTools_scheduler": "Gestão de automatizações",
@@ -9295,11 +9529,11 @@
         "subscribeStartTurn": "Pode escolher um modelo antes de cada resposta nas tarefas selecionadas",
         "subscribeStartTurnDetail": "Só as tarefas em que seleciona este plugin partilham com ele a mensagem atual. Pode escolher um modelo ligado, o esforço de raciocínio e Fast. Os erros seguem a definição da tarefa; não pode aprovar ações por si.",
         "subscribeModelRequest": "Pode processar cada pedido ao modelo nas tarefas selecionadas",
-        "subscribeModelRequestDetail": "Só as tarefas em que seleciona este plugin partilham com ele os pedidos ao modelo. Pode ajustar modelos, parâmetros e conteúdo. Atualmente, só é suportado no Pi local; os erros seguem a definição da tarefa. As credenciais de ligação não são incluídas.",
+        "subscribeModelRequestDetail": "Só as tarefas em que seleciona este plugin partilham com ele os pedidos ao modelo. Pode ler e reescrever o contexto completo da conversa, resultados de ferramentas e parâmetros enviados ao modelo (incluindo grandes volumes de dados) no Pi, Claude Code e Codex locais. Os erros seguem a definição da tarefa. As credenciais de ligação não são incluídas.",
         "subscribeToolCall": "Pode processar chamadas de ferramentas nas tarefas selecionadas",
         "subscribeToolCallDetail": "Pode ler, alterar ou rejeitar parâmetros conforme as capacidades do motor. Não pode aprovar operações por si.",
         "subscribeToolResult": "Pode processar resultados de ferramentas nas tarefas selecionadas",
-        "subscribeToolResultDetail": "Pode ler resultados e adicionar contexto ou substituir resultados se o motor o permitir. Não anula operações já executadas.",
+        "subscribeToolResultDetail": "Pode ler resultados completos de ferramentas (incluindo saídas grandes) e adicionar contexto ou substituir resultados se o motor o permitir. Não anula operações já executadas.",
         "subscribeStartTask": "Pode escolher o modelo de novas tarefas",
         "subscribeStartTaskDetail": "Quando uma nova tarefa usa um modelo fornecido por ele, lê a primeira mensagem e escolhe um dos seus modelos ligados. Esta etapa é executada apenas antes da primeira mensagem.",
         "card": "Apresenta cartões de mensagens",
@@ -9371,6 +9605,7 @@
         "uiHost": "Fornecer interfaces e ações do anfitrião no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com «{{name}}»",
           "resource": "Usar o recurso de {{kind}} «{{name}}»",
           "contribution": "Mostrar um elemento do tipo {{kind}} em {{position}}",
@@ -9821,8 +10056,6 @@
         "skip": "Ignorar"
       },
       "publish": {
-        "section": "As minhas publicações",
-        "action": "Publicar plugin…",
         "confirmTitle": "Publicar {{name}}",
         "confirmDescription": "Após confirmar, o pacote é carregado para a organização atual.",
         "org": "Organização",
@@ -9831,33 +10064,25 @@
         "size": "Tamanho",
         "confirm": "Publicar",
         "cancel": "Cancelar",
-        "disabled": "Esta organização não ativou a publicação por membros. Contacte um administrador.",
-        "loadFailed": "Não foi possível carregar as suas publicações",
-        "startFailed": "Não foi possível iniciar a publicação",
-        "empty": "Ainda sem publicações",
-        "unknownPlugin": "Plugin",
-        "uploading": "A publicar",
-        "badge": {
-          "validating": "A verificar",
-          "processing": "A processar",
-          "pending": "Revisão pendente",
-          "approved": "Publicado",
-          "rejected": "Rejeitado",
-          "failed": "Falhou",
-          "expired": "Expirado"
+        "denied": {
+          "title": "Não é possível publicar este plugin",
+          "forbidden": "A publicação por membros está desativada na sua organização ou não tem permissão para publicar. Contacte um administrador.",
+          "archived": "Este plugin está arquivado e não pode receber novas versões.",
+          "commonManaged": "Este plugin é gerido pelos administradores e não pode ser publicado nem alterado aqui.",
+          "repositoryManaged": "Este plugin é publicado a partir do repositório de código. Publique novas versões aí."
         },
-        "stage": {
-          "confirming": "A aguardar confirmação",
-          "hashing": "A verificar o ficheiro",
-          "preparing": "A criar o carregamento",
-          "uploading": "A enviar",
-          "committing": "A submeter",
-          "processing": "A processar",
-          "succeeded": "Concluído",
-          "failed": "Falhou",
-          "expired": "Expirado",
-          "cancelled": "Cancelado",
-          "cancelledTracking": "Acompanhamento interrompido. O servidor continua a processar."
+        "progress": {
+          "title": "Publicações para a equipa",
+          "dismiss": "Dispensar este resultado",
+          "publishing": "A publicar {{name}}…",
+          "uploading": "A carregar {{name}} · {{percent}}%",
+          "submitted": "{{name}} {{version}} foi submetido para revisão",
+          "published": "{{name}} {{version}} foi publicado",
+          "failed": "Não foi possível publicar {{name}}. Tente mais tarde.",
+          "networkUnreachable": "Não foi possível publicar {{name}}: sem ligação de rede. Pode tentar novamente.",
+          "versionExists": "{{name}} {{version}}: Esta versão já foi submetida. Altere o número da versão e instale o plugin atualizado antes de o submeter novamente para revisão.",
+          "notAllowed": "{{name}} não foi publicado: este plugin não pode ser publicado agora",
+          "expired": "O carregamento de {{name}} expirou. Publique novamente."
         }
       },
       "retirement": {
@@ -10016,7 +10241,8 @@
           "superseded": "Substituído por uma submissão posterior",
           "legacy_unverified": "Revisão histórica indisponível",
           "current": "Resultado não confirmado",
-          "cancelled": "Cancelado"
+          "cancelled": "Cancelado",
+          "failed": "Falha no envio"
         },
         "reason": "Motivo",
         "rejectionReason": "Motivo da rejeição",
@@ -10092,7 +10318,15 @@
           "RELEASE_NOTES_REQUIRED": "Não submetido para revisão: preencha ghost.json.releaseNotes no código-fonte do plugin, instale o plugin atualizado e submeta-o para revisão.",
           "VERSION_ALREADY_SUBMITTED": "Esta versão já foi submetida. Altere o número da versão e instale o plugin atualizado antes de o submeter novamente para revisão.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em revisão. Veja ou cancele primeiro essa revisão.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado foi alterado após a apresentação do resumo. Atualize e verifique-o novamente."
+          "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado foi alterado após a apresentação do resumo. Atualize e verifique-o novamente.",
+          "PLUGIN_DISABLED_BY_ADMIN": "Retirado por um administrador. Só um administrador o pode voltar a publicar.",
+          "PLUGIN_REVIEW_REQUIRED": "Ainda não há nenhuma versão aprovada, por isso não pode ser publicado.",
+          "PLUGIN_REVIEW_FINAL": "Esta versão já foi revista, por isso a revisão não pode ser cancelada.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "O estado da revisão mudou. Atualize e tente novamente.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "Não é possível verificar a visibilidade agora. Tente novamente mais tarde.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "Não é possível confirmar o membro agora. Tente novamente mais tarde.",
+          "PLUGIN_MAINTAINER_EXISTS": "Este membro já é mantenedor.",
+          "COMMON_PLUGIN_MANAGED": "Este plugin é gerido pelos administradores e não pode ser publicado nem alterado aqui."
         },
         "installForAccount": "Não foi possível encontrar a instalação do plugin originalmente selecionada. Selecione novamente o plugin na conta atual e verifique-o antes de o submeter para revisão.",
         "releaseSha": "SHA-256 do pacote de lançamento",
@@ -10109,7 +10343,9 @@
           "approvalRequired": "As permissões do plugin não foram aprovadas. Conclua primeiro a verificação de permissões nestes detalhes.",
           "installationUnavailable": "Esta instalação do plugin está indisponível. Volte a abrir os detalhes do plugin original.",
           "sourceUnverified": "Não foi possível verificar a origem da instalação deste plugin. Abra um plugin local que desenvolveu.",
-          "publishingPermissionRequired": "Esta conta não tem permissão para submeter este plugin."
+          "publishingPermissionRequired": "Esta conta não tem permissão para submeter este plugin.",
+          "teamReviewing": "Esta versão está em revisão",
+          "teamOtherReviewing": "A versão {{version}} está em revisão"
         },
         "intro": "Gerir lançamentos, atualizações e revisões de plugins do mercado público",
         "pluginColumn": "Plugin",
@@ -10140,7 +10376,45 @@
         "cancelReviewCompleted": "Revisão cancelada. A versão atualmente listada mantém-se inalterada.",
         "cancelReviewAlreadyFinal": "A revisão já terminou, pelo que não foi cancelada. O resultado efetivo é apresentado abaixo.",
         "submitFailed": "A submissão falhou",
-        "viewDetails": "Ver detalhes"
+        "viewDetails": "Ver detalhes",
+        "publishTo": "Publicar em",
+        "pluginList": "Plugins",
+        "target": {
+          "team": "Da equipa",
+          "teamHint": "Os membros de {{org}} podem instalar",
+          "publicHint": "Qualquer utilizador do Cindy pode instalar",
+          "public": "Mercado público"
+        },
+        "next": "Seguinte",
+        "teamStartFailed": "Não foi possível iniciar a publicação. Tente novamente mais tarde.",
+        "team": {
+          "delist": "Retirar",
+          "list": "Publicar",
+          "delistTitle": "Remover “{{name}}” da listagem?",
+          "delistDescription": "Os membros deixam de ver este plugin e não o podem instalar. As instalações existentes continuam a funcionar, mas sem atualizações. Pode voltar a listá-lo mais tarde.",
+          "delistedVersion": "Removido da listagem · {{version}}",
+          "delistedByAdminVersion": "Removido da listagem · {{version}}. Um administrador removeu-o; só um administrador o pode voltar a listar.",
+          "listTitle": "Publicar plugin",
+          "listDescription": "Publicar este plugin? Depois de publicado, os membros permitidos pela política de utilização podem utilizá-lo.",
+          "edit": "Editar",
+          "localDevelopment": "{{version}} · Desenvolvimento local",
+          "save": "Guardar",
+          "editAudienceTitle": "Editar a visibilidade",
+          "saveImpact": "Depois de guardar, {{audience}} poderá instalar. Os membros fora da visibilidade mantêm o plugin instalado, mas deixam de receber atualizações.",
+          "audienceChangedElsewhere": "A visibilidade foi alterada noutro local e agora mostra a configuração mais recente. Reveja-a novamente.",
+          "maintainers": "Mantenedores",
+          "self": " (você)",
+          "addMaintainer": "Adicionar mantenedor",
+          "add": "Adicionar",
+          "searchMaintainer": "Pesquise membros ou departamentos",
+          "removeMaintainer": "Remover",
+          "removeMaintainerTitle": "Remover o mantenedor {{name}}?",
+          "removeMaintainerDescription": "Pode voltar a adicioná-lo mais tarde.",
+          "role": {
+            "creator": "Criador",
+            "maintainer": "Mantenedor"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "A ler ficheiros",
@@ -10149,6 +10423,61 @@
         "importing": "A importar ficheiros",
         "finished": "Operação de ficheiros concluída",
         "importFinished": "Importação de ficheiros concluída"
+      },
+      "audience": {
+        "title": "Visibilidade",
+        "all": "Todos os membros",
+        "allMembersOf": "Todos os membros de {{org}}",
+        "specified": "Departamentos e membros específicos",
+        "choose": "Escolher departamentos ou membros",
+        "add": "Adicionar",
+        "keepCurrent": "Manter a visibilidade atual",
+        "requireOne": "Escolha pelo menos um departamento ou membro",
+        "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+        "notFound": "Não encontrado",
+        "ambiguous": "Várias pessoas têm este nome. Escolha no seletor.",
+        "unresolvedLabel": "Nomes sem correspondência",
+        "selectedLabel": "Âmbito selecionado",
+        "roleLabels": {
+          "owner": "Proprietário",
+          "admin": "Administrador",
+          "finance": "Finanças",
+          "department_manager": "Administrador de departamento",
+          "member": "Membro"
+        },
+        "picker": {
+          "title": "Escolher a visibilidade",
+          "search": "Pesquise departamentos, nomes de membros ou e-mails",
+          "departments": "Departamentos",
+          "members": "Membros",
+          "emails": "E-mails",
+          "roles": "Funções",
+          "included": "Incluído",
+          "loadMore": "Carregar mais",
+          "retry": "Tentar novamente",
+          "loading": "A carregar…",
+          "loadFailed": "Não foi possível carregar",
+          "noMembers": "Nenhum membro correspondente",
+          "addEmail": "Adicionar por e-mail {{email}}",
+          "selected": "{{count}} selecionados",
+          "clear": "Limpar",
+          "noneSelected": "Ainda nada selecionado",
+          "remove": "Remover {{name}}",
+          "unknownDepartment": "Departamento removido",
+          "memberId": "Membro {{id}}",
+          "searchMembersOnly": "Pesquise membros por nome ou e-mail",
+          "expand": "Expandir {{name}}",
+          "collapse": "Recolher {{name}}",
+          "cancel": "Cancelar",
+          "done": "Concluir",
+          "confirm": "Usar seleção"
+        },
+        "namesMore": "{{names}} e {{count}} no total",
+        "separator": ", ",
+        "blocked": "Não é possível publicar com a visibilidade pedida",
+        "blockedLocked": "Não pode alterar a visibilidade deste plugin, ou não foi possível lê-la agora. Cancele e publique sem a definir, ou peça ao autor do plugin para a alterar.",
+        "blockedLegacyRoles": "A visibilidade atual deste plugin inclui condições de função antigas e não pode ser alterada ao publicar. Cancele e publique sem a definir e, depois, altere-a nos detalhes do plugin.",
+        "legacyRolesNote": "A visibilidade atual inclui condições de função antigas. Altere-a nos detalhes do plugin depois de publicar."
       }
     },
     "mcp": {
@@ -12044,6 +12373,7 @@
       "scanToOpen": "Leia o código para abrir a aplicação Cindy e iniciar sessão com a mesma conta",
       "scanAnother": "Ler com outro dispositivo",
       "scanAnotherHint": "Abrir Cindy noutro telemóvel",
+      "scanAnotherToLogin": "Iniciar sessão noutro dispositivo",
       "myDevices": "Os meus dispositivos",
       "deviceOffline": "Offline",
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
@@ -14006,6 +14336,13 @@
       "toggle": "Ativar «{{name}}»",
       "manage": "Gerir em Automatizações",
       "create": "Criar em Automatizações"
+    },
+    "wallpaper": {
+      "title": "Imagem de fundo",
+      "description": "Aplica-se a toda a aplicação enquanto vê este amigo. Segue a imagem de fundo da aplicação, salvo personalização.",
+      "aria": "Seleção de imagem de fundo do amigo",
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Atualmente a seguir a imagem de fundo da aplicação: {{name}}"
     }
   },
   "common": {
@@ -19046,6 +19383,7 @@
           }
         },
         "unresolved": "Discussões de revisão por resolver: {{count}}",
+        "checksFailed": "Verificações com falha: {{count}}",
         "summaryAria": "Ver resumo do PR #{{number}}",
         "unresolvedLabel": "Discussões de revisão por resolver",
         "checks": "Verificações",
@@ -19548,6 +19886,16 @@
       "boundPluginEngineTaskLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin da tarefa associada. Mova o motor da tarefa para um computador compatível ou associe uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As definições de modelo da automatização não são compatíveis com o motor de plugin da tarefa associada. Configure a automatização para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes de a mensagem ser enviada. Quando a sessão de destino estiver livre, escolhe {{action}} para a executar.",
+      "automationHost": {
+        "notSelected": "Ainda não foi selecionado um computador de automação para este plugin.",
+        "mismatch": "Este computador não é o computador de automação selecionado.",
+        "leaseDenied": "Não foi possível obter autorização para esta execução no computador de automação.",
+        "unavailable": "Não foi possível confirmar o computador de automação.",
+        "targetInvalid": "Executa esta tarefa no computador de automação selecionado.",
+        "contextChanged": "O ambiente de execução mudou antes de esta execução começar.",
+        "selectedDevice": "Computador selecionado: {{name}}",
+        "attemptedDevice": "Computador onde se tentou executar: {{id}}"
+      },
       "status": {
         "running": "Em execução",
         "success": "Sucesso",
@@ -19759,7 +20107,8 @@
         "onFailure": {
           "allow": "Executar normalmente",
           "skip": "Ignorar esta execução",
-          "block": "Parar e marcar como falhada"
+          "block": "Parar e marcar como falhada",
+          "skip-optimization": "Ignorar otimização e continuar"
         }
       },
       "validation": {
@@ -23696,6 +24045,7 @@
     },
     "viewLimit": "Há demasiadas páginas abertas. Desloque outra página para fora da área visível ou recolha-a para que esta se abra automaticamente.",
     "pluginRevoked": "O plugin foi desativado ou alterado. Esta página já não está disponível.",
+    "invalidCspDomain": "A pré-visualização foi bloqueada porque a política de segurança de conteúdos da aplicação inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
     "filesOnExecutionComputer": "Ver o conteúdo do ficheiro no computador de execução",
     "awaitingApproval": "A aguardar a sua aprovação",
@@ -23787,7 +24137,9 @@
         "offline": "Offline. Abra o Cindy nesse computador para transferir a partir dele",
         "remote-control-off": "Ative primeiro “Permitir que dispositivos da mesma conta controlem este computador” nesse computador",
         "control-disabled": "O controlo desse computador está desativado aqui. Volte a ativá-lo em Ligação remota"
-      }
+      },
+      "thisComputer": "este computador",
+      "refresh": "Atualizar"
     },
     "reading": "A ler as definições de “{{name}}”…",
     "errors": {
@@ -23872,7 +24224,9 @@
       "sshDescription": "Este computador cria uma nova chave SSH, “{{name}}” adiciona-a a estes servidores depois de o permitir lá e, em seguida, cada servidor é testado. As chaves privadas nunca saem do respetivo computador.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · As credenciais podem ser copiadas com Chaves",
-      "checklistDescriptionWithKeys": "Os inícios de sessão e as permissões do sistema ficam no computador original; as chaves só são copiadas depois de “{{name}}” o permitir. Depois de transferir, conclua o resto a partir desta lista."
+      "checklistDescriptionWithKeys": "Os inícios de sessão e as permissões do sistema ficam no computador original; as chaves só são copiadas depois de “{{name}}” o permitir. Depois de transferir, conclua o resto a partir desta lista.",
+      "partialSections": "Desta vez não foi possível ler parte do conteúdo desse computador ({{sections}}). Abaixo aparece apenas o que foi lido.",
+      "skillLocalTransfer": "Transferência encriptada a partir de «{{name}}» (confirmada lá)"
     },
     "permissions": {
       "title": "Confirmar permissões dos plugins",
@@ -23924,7 +24278,16 @@
       "SSH_HOST_NOT_FOUND": "Este servidor já não está no outro computador",
       "SSH_AUTH_FAILED": "A chave foi adicionada, mas o servidor recusou este computador",
       "SSH_CONNECT_FAILED": "Este computador não consegue chegar ao servidor; talvez só esteja acessível a partir da rede do outro computador",
-      "SSH_KEY_FILE_NOT_FOUND": "O novo ficheiro de chave não foi encontrado neste computador"
+      "SSH_KEY_FILE_NOT_FOUND": "O novo ficheiro de chave não foi encontrado neste computador",
+      "SKILL_TOO_LARGE": "O arquivo do Skill excede o limite de 10 MB; copie-o manualmente",
+      "SKILL_NOT_FOUND": "Este Skill já não existe no outro computador",
+      "SKILL_INVALID": "O pacote do Skill é inválido e não foi possível importá-lo",
+      "SKILL_INVALID_NAME": "O nome do Skill não pode ser importado automaticamente; copie-o manualmente",
+      "SKILL_INVALID_FRONTMATTER": "Os metadados de SKILL.md estão incompletos; copie-o manualmente",
+      "SKILL_MISSING_SKILL_MD": "Falta SKILL.md no pacote do Skill",
+      "SKILL_CONFLICT_USER_OWNED": "Já existe um Skill com o mesmo nome aqui",
+      "SKILL_TRANSFER_FAILED": "Não foi possível transferir este Skill do outro computador; copie-o manualmente",
+      "SKILL_BUSY": "Este Skill está ocupado noutra instalação; tente novamente em breve"
     },
     "checklist": {
       "done": "Concluído",
@@ -24005,7 +24368,17 @@
       },
       "startAll_one": "Concluir {{count}} item em sequência",
       "startAll_other": "Concluir {{count}} itens em sequência",
-      "startAll_many": "Concluir {{count}} itens em sequência"
+      "startAll_many": "Concluir {{count}} itens em sequência",
+      "local-mcp": {
+        "title": "Configurar o MCP local «{{name}}» neste computador",
+        "detail": "Os servidores MCP locais correm no computador original; configure-o em separado neste computador",
+        "action": "Abrir ferramentas"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Aparência",
@@ -24027,7 +24400,16 @@
       "modelCatalogOverrides": "Parâmetros de modelo alterados",
       "modelPriceOverrides": "Preços dos modelos",
       "autoUpdate": "Instalar atualizações quando inativo",
-      "updateChannel": "Canal beta"
+      "updateChannel": "Canal beta",
+      "displayLanguage": "Idioma de apresentação",
+      "appShortcuts": "Atalhos de teclado",
+      "screenshotTranslation": "Idioma de tradução de capturas",
+      "browserBackend": "Motor do navegador",
+      "lspMode": "Análise de código LSP",
+      "sharedGlobalSkills": "Partilhar Skills globais entre Agents",
+      "pluginEnginePrefs": "Motores de plugins e modelos",
+      "providerFastPolicy": "Modo rápido",
+      "pluginConcurrency": "Limites de concorrência de plugins"
     },
     "settings": {
       "title": "Assistente de migração",
@@ -24059,8 +24441,21 @@
         "notice": "Se não for o próprio a configurar um computador novo, recuse.",
         "more": "e mais {{count}}",
         "allow": "Permitir",
-        "deny": "Recusar"
+        "deny": "Recusar",
+        "skills": "Skills locais (cópia encriptada para esse computador; os Skills aqui mantêm-se inalterados):"
       }
+    },
+    "sections": {
+      "settings": "Definições",
+      "rendererPrefs": "Preferências de interface",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Fornecedores de modelos",
+      "builtinTools": "Ferramentas integradas",
+      "access": "Definições de acesso",
+      "hints": "Indicações de ligação",
+      "sshHosts": "Servidores SSH"
     }
   },
   "featureIntro": {
@@ -24947,5 +25342,42 @@
     "review": "$t(macControlPermission.selectApp)\nSe a opção estiver disponível, pode limitar o controlo às aplicações que escolher. O controlo total dá acesso a todas as aplicações e dados. Se concordar, leia e confirme cada item e permita o acesso no fundo da janela.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nO teclado e o rato remotos atuam em todo o Mac, pelo que precisam do controlo do Mac inteiro: ao adicionar com +, escolha «Override System Protections»; se a aplicação já constar da lista, ative «Control Your Entire Mac and All Apps» em ⓘ. Se apenas algumas aplicações forem permitidas, o macOS bloqueia toda a introdução remota por teclado e rato. Reveja o acesso que o macOS indica antes de permitir.",
     "chosenAppsOnly": "{{app}} só pode controlar as aplicações escolhidas, pelo que o macOS bloqueia toda a introdução remota por teclado e rato. Para o controlo remoto, clique em ⓘ junto de {{app}} em «System & App Protection Override» e ative «Control Your Entire Mac and All Apps»."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Pesquise tarefas ou escreva > para comandos…",
+      "commandsPlaceholder": "Escreva um comando para executar…",
+      "empty": "Nenhuma tarefa ou comando encontrado",
+      "completeTask": "Concluir tarefa atual",
+      "archiveTask": "Arquivar tarefa atual",
+      "openShortcutSettings": "Personalizar atalhos de teclado",
+      "openAutomations": "Abrir automatizações",
+      "openSkills": "Abrir Skills",
+      "commandPrefixHint": "Escreva > para comandos",
+      "footerNavigate": "Navegar",
+      "footerRun": "Executar",
+      "footerClose": "Fechar",
+      "sections": {
+        "tasks": "Tarefas",
+        "commands": "Comandos"
+      }
+    },
+    "cheatsheet": {
+      "title": "Atalhos de teclado",
+      "customize": "Personalizar",
+      "searchPlaceholder": "Filtrar atalhos…",
+      "empty": "Nenhum atalho corresponde ao filtro",
+      "hint": "Os comandos sem atalho aparecem na pesquisa ou em Definições > Atalhos de teclado."
+    },
+    "toast": {
+      "taskCompleted": "Tarefa concluída",
+      "taskArchived": "Tarefa arquivada",
+      "taskMarkedDone": "Marcada como lida nesta ronda",
+      "undo": "Anular",
+      "noAttentionTasks": "Nenhuma tarefa a aguardar a sua atenção",
+      "notificationsMuted": "Notificações silenciadas para esta tarefa",
+      "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
   }
 }

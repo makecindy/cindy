@@ -1,4 +1,4 @@
-import { Keyboard } from 'react-native';
+import { Keyboard, Platform } from 'react-native';
 import { getMobileHeights } from './mcpAppMeasuredHeights';
 import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytes } from 'expo-crypto';
 import { confirmsMcpAppViewGone, McpAppController, McpAppHeightGuard, McpAppViewSlots, mcpAppFailureKey, type AppRpc } from '@cindy/maker-shared/mcp-app-controller';
@@ -138,7 +138,16 @@ export class McpAppView {
             this.heightGuard.reset();
             this.measuringWithKeyboard = keyboardVisible;
           }
-          const height = this.heightGuard.accept(message.params.height);
+          // WebKit rounds the layout width to whole CSS pixels. A 369⅓ pt slot
+          // showing 369 CSS px needs slightly more than one point per CSS px.
+          // Only compensate a short viewport at the current width; an App may
+          // omit width or report a preferred width unrelated to its viewport.
+          const cssWidth = message.params.width;
+          const needsScale = Platform.OS === 'ios' && typeof cssWidth === 'number' &&
+            cssWidth > 0 && cssWidth === Math.round(this.width) && cssWidth < this.width;
+          const height = this.heightGuard.accept(needsScale
+            ? message.params.height * (this.width / cssWidth)
+            : message.params.height);
           this.pendingMeasurement = { height, width: this.width, keyboardVisible };
           if (this.pagePhase === 'ready' && this.resultDelivered) this.adoptMeasurement();
           else this.scheduleMeasurementFallback();

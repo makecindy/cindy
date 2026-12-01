@@ -88,8 +88,11 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   },
   send: (payload: unknown): Promise<unknown> => ports.send(payload),
   host: {
-    call: (server: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> =>
-      ports.send({ type: 'host-tool-request', server, tool, args }),
+    call: (server: string, tool: string, args: Record<string, unknown> = {}, options?: { callId?: string }): Promise<unknown> =>
+      ports.send({
+        type: 'host-tool-request', server, tool, args,
+        ...(typeof options?.callId === 'string' && options.callId.length > 0 ? { callId: options.callId } : {}),
+      }),
   },
   recommendations: (items: unknown[]): Promise<unknown> =>
     ports.send({ type: 'recommendations-update', items }),
