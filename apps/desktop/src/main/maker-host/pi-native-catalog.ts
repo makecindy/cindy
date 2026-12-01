@@ -414,18 +414,19 @@ export function buildPiNativeProvidersFromConfigs(
       const api = modelApis[index];
       // The native ChatGPT subscription transport owns its authentication separately.
       if (!api || api === 'openai-codex-responses') return [];
+      // A provider alias applies to every model. An unmatched route vetoes the alias.
+      if (model.route?.requestPath || rt.requestPath) return [undefined];
       const upstream = catalogUpstreams[index]!;
       const row = providerModelRecord(model.id, upstream, api)
         ?? providerPresetModelRecord(rt.catalogPresetId, model.id, api, upstream)
         ?? providerModelGenerationRecord(model.id, upstream, api, rt.catalogPresetId);
-      if (!row && (model.route?.requestPath || rt.requestPath)) return [];
-      const adapter = providerModelAdapterId(row ?? {
-        id: model.id, name: model.name ?? model.id, upstream, execution: { pi: { api } },
-      }, rt.catalogPresetId);
-      return adapter ? [adapter] : [];
+      return [providerModelAdapterId({
+        ...row, id: model.id, name: model.name ?? model.id, upstream, execution: row?.execution ?? { pi: { api } },
+      }, rt.catalogPresetId)];
     }));
+    const [adapterProvider] = adapterIds;
     providers.push({
-      ...(adapterIds.size === 1 ? { adapterProvider: [...adapterIds][0] } : {}),
+      ...(adapterProvider && adapterIds.size === 1 ? { adapterProvider } : {}),
       id: runtimeCustomProviderId(cfg.id),
       name: cfg.name,
       // The proxy already retains the supplier base path (e.g. /api/v1).

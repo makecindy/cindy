@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog, type CustomProviderConfig } from '@cindy/model-providers';
 
 // Skill discovery is covered by managed-skills.test.ts, not this runtime/auth fixture.
 vi.mock('../managed-skills.js', () => ({
@@ -3622,6 +3622,33 @@ it.each(['api.individual', 'api.business', 'api.business.githubcopilot.com.examp
     }
   },
 );
+
+// #14362, unit: the launch descriptor's adapter applies to the whole connection.
+// A custom route must veto it even when the other model is an official discovery.
+it.each([
+  { name: 'custom endpoint', route: { baseUrl: 'https://custom-proxy.example', wireProtocol: 'openai-chat' } },
+  { name: 'custom request path', route: { baseUrl: 'https://api.individual.githubcopilot.com',
+    wireProtocol: 'openai-chat', requestPath: '/custom/chat/completions' } },
+] as const)('keeps Copilot native identity off a connection with a $name', ({ route }) => {
+  const baseUrl = 'https://api.individual.githubcopilot.com';
+  const discovered = parseModelsListResponse({ data: [
+    { id: 'unlisted-chat-only', supported_endpoints: ['/chat/completions'] },
+  ] }, baseUrl + '/models')!;
+  const config: CustomProviderConfig = { id: 'copilot-mixed', name: 'Copilot',
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    runtimes: { pi: { baseUrl, wireProtocol: 'anthropic-messages', catalogPresetId: 'github-copilot',
+      models: [...discovered, { id: 'gemini-4-carbon', name: 'Carbon', api: 'openai-completions', route }],
+    } },
+  };
+  const catalog = { ...BUNDLED_CATALOG, providers: [buildUserProvider(config)] };
+  const { providers } = buildPiNativeProvidersFromConfigs([config], () => null,
+    undefined, undefined, catalog, 'http://127.0.0.1:12345');
+  expect(providers[0].models).toMatchObject([
+    { id: 'unlisted-chat-only', api: 'openai-completions' },
+    { id: 'gemini-4-carbon', api: 'openai-completions', cacheIdentityBaseUrl: route.baseUrl },
+  ]);
+  expect(providers[0].adapterProvider).toBeUndefined();
+});
 
 // #9863, unit: ID-only Copilot Astra must reach the actual native launch descriptor
 // as Responses. The generic catalog audit below supplies an API and mirrors the source.
