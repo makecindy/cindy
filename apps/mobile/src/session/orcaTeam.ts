@@ -53,6 +53,8 @@ export interface OrcaWorkerFormValue {
   model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast' } | null;
   permissionMode: OrcaWorkerPermissionMode;
   followPermissionDefault?: boolean;
+  /** 仅随创建请求发送的兜底权限（不写入记忆），用于远控旧电脑时保证完全访问 Lead 默认开出完全访问 Worker。 */
+  explicitWirePermissionMode?: OrcaWorkerPermissionMode;
   initialTask: string;
   /** 缺省为 Lead 所在电脑；指定后模型与目录都属于该运行设备。 */
   executionDeviceId?: string;
@@ -217,7 +219,11 @@ function formWireFields(form: OrcaWorkerFormValue) {
     // 「默认」模型(null)才省略,交给被控端一并解析。模型不支持 Fast 时被控端按 false 落。
     ...(model ? { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
-    ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
+    ...(form.explicitWirePermissionMode
+      ? { workerPermissionMode: form.explicitWirePermissionMode }
+      : !form.followPermissionDefault
+        ? { workerPermissionMode: form.permissionMode }
+        : {}),
     ...(form.executionDeviceId ? {
       executionDeviceId: form.executionDeviceId,
       ...(form.remoteDirMode === 'path' ? { workingDir: form.remoteDir?.trim() } : {}),

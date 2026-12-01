@@ -16542,6 +16542,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           { leadSessionId, workerPermissionMode },
           {
             getCurrentWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
+            getLeadPermissionMode: (sessionId) => orcaLifecycleService.getLeadPermissionMode?.(sessionId),
             requestFullAccessConfirmation: (sessionId) =>
               orcaWorkerPermissionConfirmBridge.request(sessionId, {
                 title: t('newChat.chatInput.fullAccessConfirmation.title'),
@@ -18408,6 +18409,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isOrphanedTeamInit,
     createActiveTeam: async (leadSessionId) => createActiveTeam({ leadSessionId }),
     getWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
+    getLeadPermissionMode: async (leadSessionId) => {
+      const liveMode = maker.getSession(leadSessionId)?.stablePermissionModeState?.mode;
+      if (typeof liveMode === 'string' && liveMode) return liveMode;
+      const row = await getSessionRowSnapshot(leadSessionId);
+      return typeof row?.permissionMode === 'string' ? row.permissionMode : null;
+    },
     getWorkerPermissionModeOverride: async () => {
       return captureOrcaTaskAuthority();
     },

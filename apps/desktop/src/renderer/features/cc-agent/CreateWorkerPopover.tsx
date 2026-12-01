@@ -99,6 +99,7 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import {
   DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   ORCA_WORKER_PERMISSION_MODES,
+  isFullAccessLeadPermissionMode,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../../shared/orca-worker-permission-mode';
@@ -229,6 +230,8 @@ export interface CreateWorkerPopoverProps {
    * 电脑运行时生效(远程控制、SSH、另一台工作电脑都不列)；缺省 = 不列，面板与今天一致。
    */
   pluginEnginesEnabled?: boolean;
+  /** Lead 当前权限档；为 `bypassPermissions` 时弹窗默认选中完全访问，不沿用历史上保存的 `auto`。 */
+  leadPermissionMode?: string | null;
 }
 
 export function CreateWorkerPopover({
@@ -248,6 +251,7 @@ export function CreateWorkerPopover({
   remoteAgentDevices,
   catalogHostDeviceId,
   pluginEnginesEnabled = false,
+  leadPermissionMode,
 }: CreateWorkerPopoverProps) {
   const { t } = useTranslation();
   const { confirm: confirmDialog } = useConfirmDialog();
@@ -298,12 +302,7 @@ export function CreateWorkerPopover({
     ? remoteRoles.prefs : readWorkerRolePrefs(prefs, owner.dataOwnerId);
   const rememberedRoleMode = selectedRole !== null && permissionRoles
     ? workerRoleMemory(permissionRoles, selectedRole)?.permission : undefined;
-  const followingPermission = !permissionChosen && (permissionState?.override === null ||
-    (!leadDeviceId && !permissionState && !rememberedRoleMode && workerPermissionOverride(prefs, owner.dataOwnerId) === null));
-  const effectivePermission = followingPermission
-    ? permissionState?.defaultMode ?? DEFAULT_ORCA_WORKER_PERMISSION_MODE
-    : permissionChosen ? selectedWorkerPermissionMode
-      : rememberedRoleMode ?? permissionState?.override ?? selectedWorkerPermissionMode;
+  const leadFullAccess = isFullAccessLeadPermissionMode(leadPermissionMode);
   const [prefsRestored, setPrefsRestored] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittingVoice, setSubmittingVoice] = useState(false);
@@ -422,6 +421,18 @@ export function CreateWorkerPopover({
   const taskHostCaps = leadDeviceId ? hostCaps.capabilities : activeCaps;
   const supportsWorkerPermissionModeSelection =
     !leadDeviceId || taskHostCaps?.supportsOrcaWorkerPermissionMode === true;
+  const leadDefaultsFullAccess = leadFullAccess && supportsWorkerPermissionModeSelection;
+  const followingPermission = !permissionChosen && (
+    leadDefaultsFullAccess ||
+    permissionState?.override === null ||
+    (!leadDeviceId && !permissionState && !rememberedRoleMode && workerPermissionOverride(prefs, owner.dataOwnerId) === null)
+  );
+  const effectivePermission: OrcaWorkerPermissionMode = followingPermission
+    ? (leadDefaultsFullAccess
+      ? 'bypassPermissions'
+      : permissionState?.defaultMode ?? DEFAULT_ORCA_WORKER_PERMISSION_MODE)
+    : permissionChosen ? selectedWorkerPermissionMode
+      : rememberedRoleMode ?? permissionState?.override ?? selectedWorkerPermissionMode;
   const remoteWorkerPermissionModeUnsupported =
     !!leadDeviceId
     && taskHostCaps !== null
@@ -651,8 +662,11 @@ export function CreateWorkerPopover({
     setInitialTask(defaultTaskForRef.current(role, roles));
     const rememberedMode = leadDeviceId && prefsFromHost
       ? stored.workerPermissionMode : workerPermissionOverride(stored, dataOwnerId);
-    setSelectedWorkerPermissionMode(roleMemory?.permission ??
-      resolveOrcaWorkerPermissionMode(rememberedMode));
+    setSelectedWorkerPermissionMode(
+      leadDefaultsFullAccess
+        ? 'bypassPermissions'
+        : (roleMemory?.permission ?? resolveOrcaWorkerPermissionMode(rememberedMode)),
+    );
   };
   const restoreFormRef = useRef(restoreForm);
   restoreFormRef.current = restoreForm;
@@ -1063,12 +1077,12 @@ export function CreateWorkerPopover({
         setAgentDeviceId(selection.agentDeviceId);
         setProviderSource(selection.providerId);
       }
-      if (memory?.permission && supportsWorkerPermissionModeSelection) {
+      if (memory?.permission && supportsWorkerPermissionModeSelection && !leadDefaultsFullAccess) {
         setPermissionChosen(true);
         setSelectedWorkerPermissionMode(memory.permission);
       }
     },
-    [executionDeviceId, modelSelectionScope, sshRemote, supportsWorkerPermissionModeSelection],
+    [executionDeviceId, leadDefaultsFullAccess, modelSelectionScope, sshRemote, supportsWorkerPermissionModeSelection],
   );
   const applyRoleMemoryRef = useRef(applyRoleMemory);
   applyRoleMemoryRef.current = applyRoleMemory;
@@ -1275,8 +1289,30 @@ export function CreateWorkerPopover({
       }
     }
     setIsSubmitting(true);
+    // 远控旧版电脑可能不识别「完全访问 Lead 默认完全访问」；当对端存在显式 auto 覆盖或能力未知时，
+    // 随创建请求显式传 bypassPermissions 兜底，但本地/角色记忆仍按跟随默认处理、不覆盖用户旧偏好。
+    const sendRemoteLeadFullAccess =
+      !!leadDeviceId &&
+      leadDefaultsFullAccess &&
+      followingPermission &&
+      permissionState?.override !== null;
     if (activePluginEngine) {
       // 插件引擎 Worker：支持本机、其他电脑与分享；不用内置模型目录、来源与 Fast；内置模型的记忆不改。
+      // 与 PermissionSelector 展示取同一交集：若引擎不支持当前记忆的 auto，实际展示的是完全访问，
+      // 提交时也必须发同一档位，避免把 auto 交给 Main 准入后静默回落成 ask。
+      const workerAllowedModes: readonly OrcaWorkerPermissionMode[] =
+        supportsWorkerPermissionModeSelection
+          ? ORCA_WORKER_PERMISSION_MODES
+          : AUTO_ONLY_WORKER_PERMISSION_MODES;
+      const pluginAllowedModes = activePluginEngine.engine.permissionModes
+        .map((mode) => mode.id)
+        .filter((id): id is OrcaWorkerPermissionMode =>
+          workerAllowedModes.includes(id as OrcaWorkerPermissionMode),
+        );
+      const pluginEffectivePermission = pluginAllowedModes.includes(effectivePermission)
+        ? effectivePermission
+        : (pluginAllowedModes[0] ?? effectivePermission);
+      const pluginPermissionNarrowed = pluginEffectivePermission !== effectivePermission;
       try {
         await onCreate({
           ...(localProjectEnabled ? project.fields : {}),
@@ -1286,10 +1322,14 @@ export function CreateWorkerPopover({
           ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
           providerId: activePluginEngine.engine.providerId,
           initialTask: submittedTask,
-          ...(supportsWorkerPermissionModeSelection && !followingPermission
-            ? { workerPermissionMode: effectivePermission }
+          ...(supportsWorkerPermissionModeSelection && (!followingPermission || pluginPermissionNarrowed)
+            ? { workerPermissionMode: pluginEffectivePermission }
+            : sendRemoteLeadFullAccess
+              ? { workerPermissionMode: 'bypassPermissions' as const }
+              : {}),
+          ...(followingPermission && !pluginPermissionNarrowed && !sendRemoteLeadFullAccess
+            ? { followsWorkerPermissionDefault: true as const }
             : {}),
-          ...(followingPermission ? { followsWorkerPermissionDefault: true as const } : {}),
           ...(executionDevice
             ? {
                 executionDeviceId: executionDevice.deviceId,
@@ -1420,8 +1460,10 @@ export function CreateWorkerPopover({
         initialTask: submittedTask,
         ...(supportsWorkerPermissionModeSelection && !followingPermission
           ? { workerPermissionMode: effectivePermission }
-          : {}),
-        ...(followingPermission ? { followsWorkerPermissionDefault: true as const } : {}),
+          : sendRemoteLeadFullAccess
+            ? { workerPermissionMode: 'bypassPermissions' as const }
+            : {}),
+        ...(followingPermission && !sendRemoteLeadFullAccess ? { followsWorkerPermissionDefault: true as const } : {}),
         ...(executionDevice
           ? {
               executionDeviceId: executionDevice.deviceId,
@@ -1463,6 +1505,8 @@ export function CreateWorkerPopover({
     routeEffortMetaFor,
     effectivePermission,
     followingPermission,
+    leadDefaultsFullAccess,
+    permissionState?.override,
     supportsWorkerPermissionModeSelection,
     executionDevice,
     remoteDirMode,

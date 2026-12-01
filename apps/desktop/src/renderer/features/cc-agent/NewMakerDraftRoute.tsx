@@ -8963,6 +8963,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           requireWorkerPermissionModeSupport
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
           pluginEnginesEnabled={!effectiveDeviceLinkDeviceId && !effectiveRemoteHostId}
+          leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}

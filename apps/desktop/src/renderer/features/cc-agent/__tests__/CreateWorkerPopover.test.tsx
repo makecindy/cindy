@@ -12,6 +12,7 @@ import {
   readWorkerRolePrefs,
   setWorkerPermissionModePreference,
   toRemoteWorkerRoles,
+  workerRoleOwnerKey,
   writeWorkerCreationPrefs,
   type WorkerCreationPrefs,
 } from '@/state/workerCreationPrefs';
@@ -1224,6 +1225,125 @@ describe('CreateWorkerPopover', () => {
     );
     expect(JSON.parse(localStorage.getItem('workerCreationPrefs') ?? '{}')).toMatchObject({
       workerPermissionMode: 'auto',
+    });
+  });
+
+  // 生产入口：CreateWorkerPopover → onCreate；依据：完全访问 Lead 下开协同默认完全访问；
+  // 缺口：此前用例未传 leadPermissionMode="bypassPermissions" 覆盖本地 auto 偏好、角色记忆 auto 及远控旧端兼容；
+  // 最小失败输入：localStorage 保存 workerPermissionMode=auto 与角色 permission=auto 时在完全访问 Lead 打开弹窗（unit/jsdom）。
+  it('defaults to Full access under a Full access Lead even when Auto was saved globally or per role, without overwriting saved Auto', async () => {
+    setDataOwnerGeneration('worker-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const ownerKey = workerRoleOwnerKey('worker-owner');
+    window.localStorage.setItem(
+      'workerCreationPrefs',
+      JSON.stringify({
+        workerPermissionMode: 'auto',
+        workerPermissionOverrideByOwner: { [ownerKey]: 'auto' },
+        rolesByOwner: {
+          [ownerKey]: {
+            recentRoles: ['review', 'developer'],
+            removedBuiltinRoles: [],
+            memory: {
+              review: { permission: 'auto' },
+              developer: { permission: 'auto' },
+            },
+          },
+        },
+      }),
+    );
+    Object.assign(window.electronAPI, {
+      workerPermissionPreference: vi.fn(async () => ({ defaultMode: 'bypassPermissions', override: 'auto' })),
+    });
+    const onCreate = vi.fn();
+    render(
+      <CreateWorkerPopover
+        open
+        leadPermissionMode="bypassPermissions"
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+
+    const selector = screen.getByTestId('permission-selector');
+    await waitFor(() => expect(selector.getAttribute('data-mode')).toBe('bypassPermissions'));
+    // 切换另一个记过 auto 的角色也保持默认完全访问。
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    expect(selector.getAttribute('data-mode')).toBe('bypassPermissions');
+
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]?.[0]).toMatchObject({ followsWorkerPermissionDefault: true });
+    expect(onCreate.mock.calls[0]?.[0]).not.toHaveProperty('workerPermissionMode');
+    // 不改写非完全访问任务使用的本地 auto 偏好。
+    const saved = JSON.parse(localStorage.getItem('workerCreationPrefs') ?? '{}');
+    expect(saved.workerPermissionOverrideByOwner?.[ownerKey]).toBe('auto');
+  });
+
+  // 生产入口：CreateWorkerPopover（远控 + 插件引擎）；依据：完全访问 Lead 远控旧端兼容与插件引擎交集提交一致；
+  // 缺口：此前无远控 Full access Lead 覆盖 auto 与插件引擎不支持 auto 时提交档位测试（unit/jsdom）。
+  it('sends Full access for a remote Full access Lead with Auto override and aligns plugin engine submission to its supported mode', async () => {
+    setDataOwnerGeneration('worker-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerPermissionMode: true,
+    };
+    const invoke = vi.fn(async (_device: string, channel: string, _args?: unknown[]) => {
+      if (channel === 'maker:worker-permission-preference') {
+        return { defaultMode: 'bypassPermissions', override: 'auto' };
+      }
+      if (channel === 'maker:worker-roles:get') {
+        return {
+          roles: [{ role: 'review', permission: 'auto' }],
+          defaults: {
+            agent: 'codex',
+            permission: 'auto',
+            agents: {
+              codex: { model: 'codex/gpt-5.5', effort: 'high', fast: false, providerId: null },
+              'claude-code': { model: 'claude-opus-4-7', effort: 'high', fast: false, providerId: null },
+              pi: { model: 'pi-model', effort: 'high', fast: false, providerId: null },
+            },
+          },
+        };
+      }
+      return undefined;
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const onCreate = vi.fn();
+    const { unmount } = render(
+      <CreateWorkerPopover
+        open
+        deviceId="task-computer"
+        leadPermissionMode="bypassPermissions"
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+
+    const selector = screen.getByTestId('permission-selector');
+    await waitFor(() => expect(selector.getAttribute('data-mode')).toBe('bypassPermissions'));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]?.[0]).toMatchObject({ workerPermissionMode: 'bypassPermissions' });
+    const roleWrites = invoke.mock.calls.filter(([, ch]) => ch === 'maker:worker-roles:apply');
+    for (const [, , args] of roleWrites) {
+      const mutation = (args as Array<{ permission?: string }> | undefined)?.[0];
+      expect(mutation?.permission).toBeUndefined();
+    }
+    unmount();
+
+    // 插件引擎仅声明 ask + bypassPermissions（无 auto）时，即便本地保存了 auto，提交也必须对齐展示的 bypassPermissions。
+    window.localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
+    const onPluginCreate = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open pluginEnginesEnabled onClose={vi.fn()} onCreate={onPluginCreate} />);
+    await user.click(screen.getByTestId('pick-plugin-engine'));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onPluginCreate).toHaveBeenCalledOnce());
+    expect(onPluginCreate.mock.calls[0]?.[0]).toMatchObject({
+      agent: 'acp',
+      workerPermissionMode: 'bypassPermissions',
     });
   });
 

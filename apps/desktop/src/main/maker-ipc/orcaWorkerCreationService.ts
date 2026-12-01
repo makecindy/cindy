@@ -15,6 +15,7 @@ import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import { markModelGroupSessionTaskEffort } from '../model-groups/sessionBindings.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from '../localDb/client/tx/types.js';
 import {
+  resolveDefaultOrcaWorkerPermissionMode,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
@@ -366,7 +367,7 @@ export type OrcaRemoteWorkerOpenResult =
 /** enableOrca 已经创建 team 后，可复用同一 worker 创建内核。 */
 export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
   teamId: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
 }
 
 /** creation service 的 I/O 边界；register.ts 负责把 DB、Maker 与 broadcast 注入进来。 */
@@ -1129,10 +1130,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     return createWorkerInTeam({
       ...params,
       teamId: team.id,
-      workerPermissionMode:
-        params.workerPermissionMode === undefined
-          ? deps.getWorkerPermissionMode()
-          : resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
+      ...(params.workerPermissionMode !== undefined
+        ? { workerPermissionMode: resolveOrcaWorkerPermissionMode(params.workerPermissionMode) }
+        : {}),
     }, assertCurrent);
   }
 
@@ -1218,6 +1218,15 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     // 同上：给 finishWorkerCreation 用的已确认 Lead。
     const workerLead: OrcaLeadSessionSnapshot = lead;
+    if (workingParams.workerPermissionMode === undefined) {
+      workingParams = {
+        ...workingParams,
+        workerPermissionMode: resolveDefaultOrcaWorkerPermissionMode(
+          deps.getWorkerPermissionMode(),
+          lead.permissionMode,
+        ),
+      };
+    }
     if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
       || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
       || (lead.workspaceKind === 'dialogue' && workingParams.workingDir === undefined)

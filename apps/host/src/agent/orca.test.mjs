@@ -710,6 +710,20 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const missingConfirmation = await phone.invoke(preferenceChannel, { kind: 'reset', confirmedFullAccess: false });
   assert.equal(missingConfirmation.ok, false);
   assert.equal(JSON.parse(await fs.readFile(preferencePath, 'utf8')), 'auto');
+  // 生产入口：Host MCP start_team / create_worker；依据：完全访问下开出的协同任务默认完全访问；
+  // 缺口：此前 Host 集成用例的 Lead 全为 auto；最小失败输入：全局 auto + bypassPermissions Lead（integration）。
+  await insert('full-lead', { permissionMode: 'bypassPermissions' });
+  const fullStart = await fromAgent(runtime.mcp, 'full-lead', 'start_team', {});
+  assert.equal(fullStart.ok, true, JSON.stringify(fullStart));
+  assert.equal(fullStart.worker_permission_mode, 'bypassPermissions');
+  const fullWorker = await fromAgent(runtime.mcp, 'full-lead', 'create_worker', {
+    role: 'developer', label: 'full-w', agent: 'codex', model: model.id, provider_id: provider.id,
+  });
+  assert.equal(fullWorker.ok, true, JSON.stringify(fullWorker));
+  assert.equal(sql.prepare('SELECT permission_mode FROM sessions WHERE id = ?').get(fullWorker.worker_session_id).permission_mode, 'bypassPermissions');
+  assert.equal(JSON.parse(await fs.readFile(preferencePath, 'utf8')), 'auto');
+  await until(() => !runtime.input.isTurnRunning(fullWorker.worker_session_id));
+  assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, 'full-lead')).ok, true);
   assert.deepEqual(await call(desktop, preferenceChannel, resetPreference), {
     defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: null,
   });

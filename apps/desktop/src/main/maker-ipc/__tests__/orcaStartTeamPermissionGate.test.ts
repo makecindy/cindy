@@ -69,4 +69,51 @@ describe('startOrcaTeamWithPermissionGate', () => {
     expect(requestFullAccessConfirmation).not.toHaveBeenCalled();
     expect(startTeam).toHaveBeenCalledTimes(1);
   });
+
+  // 生产入口：startOrcaTeamWithPermissionGate；依据：完全访问 Lead 下开协同默认完全访问；
+  // 缺口：此前用例未传入 Lead 权限档；最小失败输入：全局 auto + 完全访问 Lead 显式传 bypassPermissions（unit）。
+  it('admits a Full access Lead without confirmation while keeping global Auto preference intact', async () => {
+    const requestFullAccessConfirmation = vi.fn();
+    const startTeam = vi.fn().mockResolvedValue({ ok: true, teamId: 'team-1' });
+
+    const result = await startOrcaTeamWithPermissionGate(
+      { leadSessionId: 'lead-full', workerPermissionMode: 'bypassPermissions' },
+      {
+        getCurrentWorkerPermissionMode: () => 'auto',
+        getLeadPermissionMode: async () => 'bypassPermissions',
+        requestFullAccessConfirmation,
+        startTeam,
+      },
+    );
+
+    expect(requestFullAccessConfirmation).not.toHaveBeenCalled();
+    expect(startTeam).toHaveBeenCalledWith({
+      leadSessionId: 'lead-full',
+      workerPermissionMode: 'bypassPermissions',
+      persistWorkerPermissionMode: false,
+    });
+    expect(result).toEqual({ ok: true, teamId: 'team-1' });
+  });
+
+  it.each(['ask', 'auto', 'acceptEdits'] as const)(
+    'still requires confirmation when Lead permission is %s and global preference is auto',
+    async (leadMode) => {
+      const requestFullAccessConfirmation = vi.fn().mockResolvedValue({ confirmed: false, reason: 'cancelled' });
+      const startTeam = vi.fn();
+
+      const result = await startOrcaTeamWithPermissionGate(
+        { leadSessionId: 'lead-1', workerPermissionMode: 'bypassPermissions' },
+        {
+          getCurrentWorkerPermissionMode: () => 'auto',
+          getLeadPermissionMode: async () => leadMode,
+          requestFullAccessConfirmation,
+          startTeam,
+        },
+      );
+
+      expect(requestFullAccessConfirmation).toHaveBeenCalledWith('lead-1');
+      expect(startTeam).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    },
+  );
 });

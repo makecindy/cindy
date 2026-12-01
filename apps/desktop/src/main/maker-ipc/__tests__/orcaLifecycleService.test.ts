@@ -1226,3 +1226,104 @@ describe('Orca task authority is independent of task creator', () => {
     await expect(authority.assertCurrent()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
 });
+
+describe('Full access Lead defaults collaborative Workers to Full access', () => {
+  // 生产入口：OrcaLifecycleService.startTeam / createWorker / enableTeam；
+  // 依据：完全访问下开出的协同任务默认完全访问；
+  // 缺口：此前用例未覆盖全局偏好为 auto 且 Lead 为 bypassPermissions 的组合；
+  // 最小失败输入：全局 auto + Lead bypassPermissions + 省略 workerPermissionMode（unit）。
+  it('defaults startTeam, createWorker and enableTeam to Full access without overwriting global Auto', async () => {
+    const { deps, service } = createDeps({
+      getWorkerPermissionMode: vi.fn(() => 'auto' as const),
+      getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
+    });
+
+    await expect(service.startTeam({ leadSessionId: 'lead-1' })).resolves.toMatchObject({
+      ok: true,
+      workerPermissionMode: 'bypassPermissions',
+    });
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+
+    deps.getActiveTeamByLead = vi.fn(async () => activeTeam());
+    await expect(
+      service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w1', agent: 'codex' }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+      undefined,
+      expect.any(Function),
+    );
+
+    deps.getActiveTeamByLead = vi.fn(async () => null);
+    await expect(
+      service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', role: 'developer', label: 'dev' }),
+    ).resolves.toMatchObject({ ok: true, workerPermissionMode: 'bypassPermissions' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+      undefined,
+      expect.any(Function),
+    );
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('honors an explicit Auto start_team override for that team and lets Full access restore it without writing global prefs', async () => {
+    let team: { id: string; leadSessionId: string } | null = null;
+    const { deps, service } = createDeps({
+      getActiveTeamByLead: vi.fn(async () => team),
+      createActiveTeam: vi.fn(async (leadSessionId: string) => {
+        team = { id: 'team-full', leadSessionId };
+        return team;
+      }),
+      getWorkerPermissionMode: vi.fn(() => 'auto' as const),
+      getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
+    });
+
+    await expect(
+      service.startTeam({ leadSessionId: 'lead-1', workerPermissionMode: 'auto' }),
+    ).resolves.toMatchObject({ ok: true, teamId: 'team-full', workerPermissionMode: 'auto' });
+
+    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-auto', agent: 'codex' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      undefined,
+      expect.any(Function),
+    );
+
+    (deps.setWorkerPermissionMode as ReturnType<typeof vi.fn>).mockClear();
+    await expect(
+      service.startTeam({
+        leadSessionId: 'lead-1',
+        workerPermissionMode: 'bypassPermissions',
+        persistWorkerPermissionMode: false,
+      }),
+    ).resolves.toMatchObject({ ok: true, teamId: 'team-full', workerPermissionMode: 'bypassPermissions', reused: true });
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+
+    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-full', agent: 'codex' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+      undefined,
+      expect.any(Function),
+    );
+  });
+
+  it('keeps plugin host override Auto even when Lead permission mode reports Full access', async () => {
+    const { deps, service } = createDeps({
+      getActiveTeamByLead: vi.fn(async () => activeTeam()),
+      getWorkerPermissionMode: vi.fn(() => 'auto' as const),
+      getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
+      getWorkerPermissionModeOverride: vi.fn(async () => ({ permissionMode: 'auto' as const, assertCurrent: async () => undefined })),
+    });
+
+    await expect(service.startTeam({ leadSessionId: 'lead-1' })).resolves.toMatchObject({
+      ok: true,
+      workerPermissionMode: 'auto',
+    });
+    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'plugin-w', agent: 'codex' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      expect.any(Function),
+      expect.any(Function),
+    );
+  });
+});

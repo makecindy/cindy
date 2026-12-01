@@ -841,6 +841,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     connectionEpoch,
     // Worker 默认跟任务(Lead)的 Agent 所在电脑。
     leadAgentDeviceId: pluginEnginePick?.agentDeviceId ?? remoteAgentPick?.deviceId ?? null,
+    leadPermissionMode: pluginEnginePick?.permissionMode ?? draft.permissionMode,
     agentLocationSelectable: workerAgentLocationSupported,
     modelGroupSelectable: !!selectedDeviceId && !isSharedTaskPeer(selectedDeviceId) && capabilities?.supportsOrcaWorkerModelGroup === true,
     // 任务还没建：没有可审查、可测试的工作，内置角色不带出自带的首条任务。

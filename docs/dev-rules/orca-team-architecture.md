@@ -185,12 +185,12 @@ PR #101 之后，Orca 的 main 侧业务由独立 service 承接，`register.ts`
 
 `cindy_orca` 直接注册到顶层，而不是藏在 `list_tools/call_tool` 后面；模型在“开协同 / 派 worker”时需要稳定发现 `start_team/create_worker`。实现见 `packages/lizi-mcps/src/orca/server.ts` 的 `createOrcaMcpServer`、`DirectToolSink`、`OrcaMcpDeps`。
 
-Worker 权限是 **Worker 创建偏好**，与 Agent、模型、effort、Fast 的“下次创建默认值”同类，不是 Lead 权限的继承项，也不是 Team 数据库字段：
+Worker 权限默认优先遵循**完全访问 Lead**：当 Lead 本身处于完全访问（`bypassPermissions`）时，未显式指定权限的新建 Worker（包括 UI 弹窗与 MCP `start_team` / `create_worker` / `create_workers`）默认就是 `bypassPermissions`，不受历史保存的全局或角色 `auto` 偏好降级，也不会因此覆写非完全访问任务使用的全局 `auto` 偏好；用户或 Lead 仍可本次显式改选 `auto`。非完全访问 Lead 继续沿用 **Worker 创建偏好**（与 Agent、模型、effort、Fast 的“下次创建默认值”同类，不是 Team 数据库字段）：
 
 - 真源是 renderer `workerCreationPrefs` localStorage；main 只保存内存镜像，应用启动和偏好变化时由 renderer 同步。
-- 没有保存过权限偏好时，产品默认是 `bypassPermissions`（Full access）；这只是可选择的初始值，不是固定模式。UI 每次创建 Worker 都可改选 `auto` 或 `bypassPermissions`，提交后成为下一次默认值；已经保存过的选择继续优先，不随产品默认值变化而改写。
-- MCP `start_team` 可显式指定 `worker_permission_mode`；省略时沿用当前偏好。显式从 `auto` 升级到 `bypassPermissions` 时，Main 必须在写入偏好或创建 Team 前等待宿主持有的用户确认，不能只依赖 MCP 审批、tool 描述或 prompt；取消／超时不得产生副作用。确认通过后才更新 main 镜像，并通知 renderer 回写同一份 localStorage。已由用户保存为 `bypassPermissions` 时，后续沿用不重复确认。
-- `create_worker` / `create_workers` 省略权限参数，统一读取当前偏好；不继承 Lead 的 `sessions.permission_mode`，也不修改已经创建的 Worker。
+- 没有保存过权限偏好时，产品默认是 `bypassPermissions`（Full access）；这只是可选择的初始值，不是固定模式。UI 每次创建 Worker 都可改选 `auto` 或 `bypassPermissions`，提交后成为下一次默认值；在非完全访问 Lead 中，已经保存过的选择继续优先，不随产品默认值变化而改写。
+- MCP `start_team` 可显式指定 `worker_permission_mode`；省略时若 Lead 已是完全访问则默认 `bypassPermissions`，否则沿用当前偏好。非完全访问 Lead 显式从 `auto` 升级到 `bypassPermissions` 时，Main 必须在写入偏好或创建 Team 前等待宿主持有的用户确认，不能只依赖 MCP 审批、tool 描述或 prompt；取消／超时不得产生副作用。确认通过后才更新 main 镜像，并通知 renderer 回写同一份 localStorage。已由用户保存为 `bypassPermissions` 时，后续沿用不重复确认；Lead 本身已是完全访问时，传 `bypassPermissions` 仅作用于当前 Team、不弹出重复确认也不改写全局 `auto` 偏好。
+- `create_worker` / `create_workers` 省略权限参数：若当前 Team 由 `start_team` 显式指定过模式则沿用该模式，否则完全访问 Lead 默认 `bypassPermissions`、其余 Lead 读取当前偏好；不修改已经创建的 Worker。插件托管任务仍受宿主 `override` 约束保持 `auto`。
 - device-link 新控制端只有在被控端 capabilities 明确声明支持 Worker 权限选择时才允许开启协同；已有旧版远程 Team 继续兼容旧创建行为，不宣称或回写该端不支持的偏好。
 
 工具注册是全局可见 + handler 拒绝：
