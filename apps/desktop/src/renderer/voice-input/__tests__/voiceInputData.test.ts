@@ -13,6 +13,7 @@ import {
   normalizeVoiceInputShortcut,
   readVoiceGlobalShortcutSupportedFromArgv,
   supportsGlobalVoiceShortcut,
+  voiceInputShortcutNeedsLinuxX11NativeListener,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
 } from '../../../shared/voiceInputData';
@@ -231,6 +232,22 @@ describe('voice input shortcut recording helpers', () => {
     expect(voiceInputShortcutNeedsMacNativeListener(shortcut, 'darwin')).toBe(true);
     expect(voiceInputShortcutNeedsMacNativeListener(shortcut, 'win32')).toBe(false);
     expect(voiceInputShortcutNeedsWindowsNativeListener(shortcut, 'win32')).toBe(true);
+    expect(
+      voiceInputShortcutNeedsLinuxX11NativeListener(shortcut, 'linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'x11',
+      }),
+    ).toBe(true);
+    expect(
+      voiceInputShortcutNeedsLinuxX11NativeListener(shortcut, 'linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'wayland',
+        WAYLAND_DISPLAY: 'wayland-0',
+      }),
+    ).toBe(false);
+    expect(voiceInputShortcutNeedsLinuxX11NativeListener(shortcut, 'win32', { DISPLAY: ':0' })).toBe(
+      false,
+    );
     expect(isVoiceInputMacNativeKeyboardShortcutPressed(['Function:F16'], shortcut!)).toBe(true);
     expect(isVoiceInputMacNativeKeyboardShortcutPressed(['Fn', 'Function:F16'], shortcut!)).toBe(
       false,
@@ -262,6 +279,12 @@ describe('voice input shortcut recording helpers', () => {
     expect(isVoiceInputBareFunctionKeyShortcut(modified)).toBe(false);
     expect(voiceInputShortcutNeedsMacNativeListener(modified, 'darwin')).toBe(false);
     expect(voiceInputShortcutNeedsWindowsNativeListener(modified, 'win32')).toBe(false);
+    expect(
+      voiceInputShortcutNeedsLinuxX11NativeListener(modified, 'linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'x11',
+      }),
+    ).toBe(false);
   });
 
   // Production entry: Linux X11 session gating & shortcut persistence in shared/voiceInputData.ts.

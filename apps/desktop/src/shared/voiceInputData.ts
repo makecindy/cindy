@@ -509,6 +509,17 @@ export function voiceInputShortcutNeedsWindowsNativeListener(
   return platform === 'win32' && isVoiceInputBareFunctionKeyShortcut(shortcut);
 }
 
+export function voiceInputShortcutNeedsLinuxX11NativeListener(
+  shortcut: VoiceInputShortcut | null | undefined,
+  platform: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  return (
+    isLinuxX11GlobalVoiceSupported(platform, env) &&
+    isVoiceInputBareFunctionKeyShortcut(shortcut)
+  );
+}
+
 export function createVoiceInputShortcutFromMacNativeKeys(keys: readonly string[]): VoiceInputShortcut | null {
   const keySet = new Set(keys);
   const fnDown = keySet.has('Fn');
