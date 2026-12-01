@@ -16068,7 +16068,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const selection = peekModelGroupSessionBinding(taskId)?.selection;
         return selection?.type === 'route' ? selection.id : undefined;
       },
-      setModel: async (taskId, route, assertUnchanged, permissionMode) => {
+      setModel: async (taskId, route, assertUnchanged, permissionMode, options) => {
         const outcome = await applyPluginTaskModelRoute(
           {
             readTaskRow: async (id) => {
@@ -16132,6 +16132,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, pickedKey)) {
             agentSwitchPending.markModelGroupPick(taskId, pickedKey);
           }
+        } else if (options?.detachModelGroup && peekModelGroupSessionBinding(taskId)) {
+          // An unchanged model does not pass through the runtime's own user-selection detach.
+          assertCurrent();
+          unbindModelGroupSession(taskId);
         }
         return outcome;
       },
