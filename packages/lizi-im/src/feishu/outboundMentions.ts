@@ -1,12 +1,22 @@
 import type { FeishuChatMembersPage } from './outbound.js';
 
 // Consume code, existing tags and link destinations before looking for names.
-function candidateOffsets(text: string): number[] {
-  const tokens = /^(?: {4}|\t)[^\n]*|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>])@(?=[\p{L}\p{N}_])/gimu;
-  const offsets: number[] = [];
+function mentionCandidates(text: string, format: 'text' | 'markdown') {
+  const tokens = /^(?: {4}|\t)[^\n]*|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>])(\*{1,3}|_{1,3})?@(?=[\p{L}\p{N}_])/gimu;
+  const candidates: Array<{ start: number; emphasis: string }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
     if (match[1]) {
+      // Outside code, a backslash escapes one punctuation character. Consume
+      // only that character so the rest of a delimiter run can still open code.
+      if (format === 'markdown') {
+        let before = match.index;
+        while (before > 0 && text[before - 1] === '\\') before--;
+        if ((match.index - before) % 2 === 1) {
+          tokens.lastIndex = match.index + 1;
+          continue;
+        }
+      }
       const delimiter = match[1];
       const prefix = text.slice(Math.max(0, match.index - 4), match.index);
       const fenced = delimiter.length >= 3 && /(?:^|\n) {0,3}$/.test(prefix);
@@ -21,11 +31,11 @@ function candidateOffsets(text: string): number[] {
           break;
         }
       }
-    } else if (match[0] === '@') {
-      offsets.push(match.index);
+    } else if (match[0] === '@' || (format === 'markdown' && match[2])) {
+      candidates.push({ start: tokens.lastIndex, emphasis: match[2] ?? '' });
     }
   }
-  return offsets;
+  return candidates;
 }
 
 export async function resolveOutboundMentions(
@@ -33,8 +43,8 @@ export async function resolveOutboundMentions(
   format: 'text' | 'markdown',
   readPage: (token?: string) => Promise<FeishuChatMembersPage>,
 ): Promise<string> {
-  const offsets = candidateOffsets(text);
-  if (!offsets.length) return text;
+  const candidates = mentionCandidates(text, format);
+  if (!candidates.length) return text;
   const aliases = new Map<string, string | null>();
   const tokens = new Set<string>();
   const ids = new Set<string>();
@@ -68,10 +78,14 @@ export async function resolveOutboundMentions(
   const names = [...aliases.keys()].sort((a, b) => b.length - a.length);
   let result = '';
   let previous = 0;
-  for (const offset of offsets) {
+  for (const { start, emphasis } of candidates) {
+    const offset = start - 1;
     if (offset < previous) continue;
-    const start = offset + 1;
-    const name = names.find(n => text.startsWith(n, start) && !/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(text.slice(start + n.length)));
+    const name = names.find(n => {
+      if (!text.startsWith(n, start) || !text.startsWith(emphasis, start + n.length)) return false;
+      const after = text.slice(start + n.length + emphasis.length);
+      return !/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(after);
+    });
     if (!name) continue;
     const id = aliases.get(name);
     if (!id || !/^ou_[\w-]+$/.test(id)) continue;

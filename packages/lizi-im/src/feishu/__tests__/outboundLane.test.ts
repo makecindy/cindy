@@ -181,6 +181,33 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.request).toHaveBeenCalledTimes(2);
   });
 
+  // #14337 review: a Markdown delimiter may wrap a name or be escaped
+  // before a real code span. Verify which SDK payloads can actually ping.
+  it('converts emphasized Markdown names while keeping protected spans literal', async () => {
+    const page = { code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } };
+    const emphasized = '**@Alex** *@Alex* _@Alex_';
+    await outbound.sendText('g/oc_here', emphasized);
+    expect(larkMocks.request).not.toHaveBeenCalled();
+    expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: emphasized }));
+
+    larkMocks.request.mockResolvedValueOnce(page);
+    const protectedText = 'alex_@Alex.com https://example.test/*@Alex* _@Alex_other';
+    await outbound.replyMarkdownText('om_here', emphasized + ' ' + protectedText, 'g/oc_here');
+    const mention = '<at id="ou_a"></at>';
+    const expected = '**' + mention + '** *' + mention + '* _' + mention + '_ ' + protectedText;
+    expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(expected)) }),
+    }));
+  });
+
+  it('protects real Markdown code after an escaped backtick', async () => {
+    await outbound.replyMarkdownText('om_here', 'Use \\` to write `hello @Alex`.', 'g/oc_here');
+    expect(larkMocks.request).not.toHaveBeenCalled();
+    expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining('@Alex') }),
+    }));
+  });
+
   // Regression: companion streaming handles escape FeishuIM's ALS boundary when
   // an already-running agent emits events. Existing lane cases stayed in the
   // default scope. Exercise real start/outbound routing, with only the SDK faked
