@@ -301,7 +301,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     );
     const releaseBinding = bindReleaseOpenAi(releaseAuth);
     const releaseBytes = fs.readFileSync(releaseAuth);
-    const releaseStat = fs.statSync(releaseAuth);
+    const releaseStat = fs.statSync(releaseAuth, { bigint: true });
     const releaseBindingBytes = fs.readFileSync(releaseBinding);
     h.dataOwnerId = 'owner-a';
     // P06 unit regression: successive public auth reads used to republish the
@@ -329,12 +329,12 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       accountId: 'acct-release',
     });
     expect(copySnapshot).toHaveBeenCalledTimes(1);
-    expect(fs.statSync(localAuth).ino).not.toBe(fs.statSync(releaseAuth).ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).not.toBe(fs.statSync(releaseAuth, { bigint: true }).ino);
     // Codex may refresh its local auth.json in place; the Release credential must
     // remain byte-for-byte unchanged because Dev receives a snapshot, not a link.
     fs.writeFileSync(localAuth, JSON.stringify({ tokens: { access_token: 'dev-refresh' } }));
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
-    expect(fs.statSync(releaseAuth).ino).toBe(releaseStat.ino);
+    expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
     expect(
       JSON.parse(fs.readFileSync(path.join(h.userDataDir, 'native-provider-auth.json'), 'utf8')),
     ).toMatchObject({ openai: 'owner-a' });
@@ -350,7 +350,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       oauthWritesBlocked: true,
     });
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
-    expect(fs.statSync(releaseAuth).ino).toBe(releaseStat.ino);
+    expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
     expect(fs.readFileSync(releaseBinding)).toEqual(releaseBindingBytes);
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(true);
   });
@@ -428,7 +428,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     fs.linkSync(releaseAuth, residualLink);
     bindReleaseOpenAi(releaseAuth);
     const releaseBytes = fs.readFileSync(releaseAuth);
-    const releaseStat = fs.statSync(releaseAuth);
+    const releaseStat = fs.statSync(releaseAuth, { bigint: true });
     h.dataOwnerId = 'owner-a';
     const adapter = new DesktopCodexAuthAdapter();
     vi.spyOn(adapter, 'ensureGlobalCodexAssets').mockResolvedValue();
@@ -440,8 +440,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
 
     // Release 凭证的字节与 inode 都不变;本地拿到的是独立快照副本。
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
-    expect(fs.statSync(releaseAuth).ino).toBe(releaseStat.ino);
-    expect(fs.statSync(localAuth).ino).not.toBe(releaseStat.ino);
+    expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).not.toBe(releaseStat.ino);
     fs.rmSync(residualLink);
   });
 
@@ -594,7 +594,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       const releaseBinding = bindReleaseOpenAi(releaseAuth);
       if (alias)
         fs.copyFileSync(releaseBinding, path.join(h.userDataDir, 'native-provider-auth.json'));
-      const releaseStat = fs.statSync(releaseAuth);
+      const releaseStat = fs.statSync(releaseAuth, { bigint: true });
       const releaseBindingBytes = fs.readFileSync(releaseBinding);
       h.dataOwnerId = 'owner-a';
       const adapter = new DesktopCodexAuthAdapter();
@@ -605,7 +605,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
         oauthWritesBlocked: true,
       });
       await expect(adapter.getAccessToken()).resolves.toBe('release-token');
-      expect(fs.statSync(releaseAuth).ino).toBe(releaseStat.ino);
+      expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
       expect(fs.readFileSync(releaseBinding)).toEqual(releaseBindingBytes);
       expect(fs.readFileSync(systemAuth, 'utf8')).toContain('system-token');
     },
@@ -662,8 +662,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       oauthWritesBlocked: true,
     });
     await expect(adapter.getAccessToken()).resolves.toBe('system-token');
-    expect(fs.statSync(localAuth).ino).toBe(fs.statSync(systemAuth).ino);
-    expect(fs.statSync(localAuth).ino).not.toBe(fs.statSync(releaseAuth).ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).toBe(fs.statSync(systemAuth, { bigint: true }).ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).not.toBe(fs.statSync(releaseAuth, { bigint: true }).ino);
   });
 
   it.skipIf(!canLinkFile)('Release 登录态已被标记失效时不继承，回落本机 Codex', async () => {
