@@ -2032,11 +2032,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                   {t('settings.voiceInput.shortcut.clear')}
                 </Button>
               </div>
-            ) : (
-              <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
-                {t('settings.voiceInput.shortcut.linuxUnsupported')}
-              </p>
-            )}
+            ) : null}
         />
       </VoiceInputCard>
 
