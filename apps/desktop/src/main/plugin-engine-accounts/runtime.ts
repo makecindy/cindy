@@ -578,6 +578,8 @@ function expirePendingStarts(state: RuntimeState): void {
 interface AcquireOptions {
   /** Resuming a native session: only its own account. */
   resuming?: boolean;
+  /** The local account chosen by Smart Routing; no account-pool fallback is allowed. */
+  routedAccountId?: string;
   /** Accounts already tried in this start (each at most once). */
   exclude?: ReadonlySet<string>;
   /** Check that the policy can select an account, reserving nothing. */
@@ -595,12 +597,24 @@ export async function acquirePluginEngineAccount(
   options: AcquireOptions = {},
 ): Promise<PluginEngineAccountLease | null> {
   const ref = parsePluginEngineProviderId(providerId);
-  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
+  const { routedAccountId } = options;
+  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) {
+    if (routedAccountId) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The routed plugin account is unavailable');
+    return null;
+  }
   const state = currentRuntime();
   const { engineKey } = ref;
   const bindings = keys.map(key => readPluginEngineBinding(engineKey, key)).filter(Boolean);
   let binding = bindings[0];
-  if (bindings.some(entry => entry?.accountId !== binding?.accountId)) throw new Error('The task subscription account changed');
+  if (routedAccountId) {
+    // A cold start can repair an absent or stale task binding. A native history cannot change accounts.
+    const nativeKey = options.resuming && keys.find(key => key.startsWith('native:'));
+    if (nativeKey && (readPluginEngineBinding(engineKey, nativeKey)?.accountId ?? 'default') !== routedAccountId)
+      throw new Error('The task subscription account changed');
+    binding = undefined;
+  } else if (bindings.some(entry => entry?.accountId !== binding?.accountId)) {
+    throw new Error('The task subscription account changed');
+  }
   const pool = effectivePluginEnginePool(engineKey);
   // A task the user moved to another provider of this engine picks there (a resume stays put).
   if (binding && (binding.via ?? pluginEngineProviderId(engineKey)) !== providerId
@@ -616,7 +630,7 @@ export async function acquirePluginEngineAccount(
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
   const rebind = options.resuming === false && !!binding
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
-  const pinnedTarget = binding && !rebind ? binding.accountId : undefined;
+  const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
 
   // Each candidate completes its own sign-in read; one slow plugin call does not stop the others.
   const reads = (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
@@ -712,7 +726,9 @@ export async function acquirePluginEngineAccount(
     if (pinned) {
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
-      if (!account) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (!account || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
+        || readPluginEngineAccountBlocked(engineKey, choice, model))))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === choice))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       if (member.snapshot && !member.snapshot.failed && !signedInFor(member.snapshot, account))

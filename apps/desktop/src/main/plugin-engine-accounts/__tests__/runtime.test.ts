@@ -51,6 +51,10 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts),
 }));
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => 'owner-a',
+  ownerScopedPath: (...parts: string[]) => path.join(h.root, ...parts),
+}));
 vi.mock('../../maker-host/logger-adapter.js', () => {
   const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
   return { desktopMakerLogger: logger };
@@ -98,6 +102,8 @@ const {
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
+const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
 
 const ENGINE = 'dsh-plugin:dsh';
@@ -301,6 +307,49 @@ describe('plugin engine account pool', () => {
       ...pool, accounts: pool.accounts.map(account => account.id === moved ? { ...account, paused: true } : account),
     }));
     await expect(preparePluginEngineAccountForSend('t1', deps)).rejects.toThrow('No subscription account is available');
+  });
+
+  // model-groups.md §3.5, unit: the real route binding, pre-send step and ACP start must agree.
+  // The normal pool can see B even though this route picked only A. Neither quota nor pause lets it use B.
+  it.each(['limited', 'paused'] as const)('leaves a %s routed account to Smart Routing at send and startup', async (reason) => {
+    const sid = 'routed-task';
+    const model = 'dsh-v1';
+    const selection = { type: 'route', id: 'dsh-route' } as const;
+    const choose = (accountId: string) => bindModelGroupSession(sid, selection, modelGroupCandidateKey({
+      agentKind: 'acp', providerId: PROVIDER, model, accountId,
+    }));
+    expect(choose(A)).toBe(true);
+    await writePluginEngineBindings(ENGINE, ['task:routed-task', 'native:native-a'], A, PROVIDER);
+    if (reason === 'paused') {
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+      }));
+    } else {
+      const lease = await acquirePluginEngineAccount(PROVIDER, model, ['task:routed-task']);
+      lease!.observeFailure({ message: 'used up', usageLimit: true, usageResetAt: Date.now() + 3_600_000 }, model, 'run');
+      lease!.release();
+    }
+    const rebuild = vi.fn();
+    const readSession = async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model, sdkSessionId: 'native-a' });
+    expect(await preparePluginEngineAccountForSend(sid, { readSession, isRunning: () => false, rebuild })).toBe(false);
+    expect(await canSwitchPluginEngineTaskAccount(sid, readSession)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:routed-task')?.accountId).toBe(A);
+
+    const start = vi.fn(async (_options: StartSessionOptions) => ({ id: 'native-b' } as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: PROVIDER, sessionId: sid, model, workingDir: '/w' } as StartSessionOptions;
+    await expect(agent.startSession(options)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(start).not.toHaveBeenCalled();
+
+    // An explicit route switch may start B, but cannot resume A's native history on B.
+    expect(choose(B)).toBe(true);
+    await expect(agent.startSession({ ...options, resumeSessionId: 'native-a' })).rejects.toThrow('The task subscription account changed');
+    const handle = await agent.startSession(options);
+    expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-a')?.accountId).toBe(A);
+    expect(handle.id).toBe('native-b');
+    expect(unbindModelGroupSession(sid)).toBe(true);
   });
 
   // An idle task's sign-in can lapse after its account was last read (review of #12242). Minimal
