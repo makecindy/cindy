@@ -313,6 +313,20 @@ describe('feishu outbound lane routing', () => {
       .toBe(closed + ' ' + mention + ' ' + unclosed + '\n<at <at ' + mention);
   });
 
+  // #14337 (unit): names inside opaque URI data must not notify a member.
+  it.each(['send', 'reply', 'finalize'])('preserves non-hierarchical URIs on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const uris = 'mailto:team@example.test?subject=(@Alex) urn:example:note/(@Alex)';
+    const input = uris + ' @Alex';
+    if (route === 'send') await outbound.sendText('g/oc_here', input);
+    else if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'send' ? larkMocks.create : route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    if (route === 'send') expect(body.text).toBe(uris + ' <at user_id="ou_a">Alex</at>');
+    else expect(body.body.elements[0].content).toBe(uris + ' <at id="ou_a"></at>');
+  });
+
   // #14337 review: a Markdown delimiter may wrap a name or be escaped
   // before a real code span. Verify which SDK payloads can actually ping.
   it('converts emphasized Markdown names while keeping protected spans literal', async () => {
