@@ -379,7 +379,7 @@ export function ScheduleFormDialog({
     nameFor: providerShareDeviceName,
   } = useProviderShareAgentDevices(pluginEnginesAllowed ? [rememberedPluginEngineDeviceId] : []);
   const remotePluginSources = useMemo<readonly PluginEngineSource[]>(() => {
-    if (!pluginEnginesAllowed || form.primaryHostKey) return [];
+    if (!open || !pluginEnginesAllowed || form.primaryHostKey) return [];
     const sources: PluginEngineSource[] = (pluginRouteDevices.devices ?? [])
       .filter(({ deviceId }) => !isProviderShareAgentDeviceId(deviceId))
       .map(({ deviceId, name }) => ({ deviceId, name }));
@@ -391,6 +391,7 @@ export function ScheduleFormDialog({
     }
     return sources;
   }, [
+    open,
     pluginEnginesAllowed,
     form.primaryHostKey,
     pluginRouteDevices.devices,
