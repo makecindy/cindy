@@ -1055,7 +1055,9 @@ describe('task runtime plugin control', () => {
     const control = createRuntimePluginControl({ readSettings: () => merged, readTaskSettings: () => undefined,
       captureOwner: () => () => true, screen });
     const readData = vi.fn(async (): Promise<GhostControlPointData> => ({} as GhostControlPointData));
-    expect(control.run('will-model-request', 'task-model', readData, async () => {})).toBeUndefined();
+    // Production passes this scope only for the Pi model-select call (runtimePlugins.ts:120).
+    expect(control.run('will-model-request', 'task-model', readData, async () => {},
+      undefined, undefined, undefined, { taskSelectionOnly: true })).toBeUndefined();
     expect(readData).not.toHaveBeenCalled();
     expect(screen).not.toHaveBeenCalled();
   });
