@@ -1482,11 +1482,13 @@ if (typeof window !== 'undefined') {
       // A follow-up may have been absent from every loaded task list until its first worker committed.
       if (patch.sideChatPromoted) refreshAfterNotification();
     });
-    sessionsPush.onCreated((_payload, ownerStamp) => {
+    sessionsPush.onCreated((payload, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
-      // payload 只有 sessionId 不带完整 Session row，prependCreated 用不上 ——
-      // 重拉非 archived 的已加载桶让新 session 出现在 sidebar（新建任务不会进入 archived 桶）。
-      refreshAfterNotification({ exclude: ['archived'] });
+      // 仅真正新建活跃任务跳过 archived 桶；恢复显示已归档后台任务、导入/迁移含归档任务
+      // 等通过 includeArchived（或完整 row 的 archived 状态）同步刷新 archived 桶。
+      const includeArchived =
+        payload?.includeArchived === true || payload?.session?.status === 'archived';
+      refreshAfterNotification(includeArchived ? undefined : { exclude: ['archived'] });
     });
   }
 

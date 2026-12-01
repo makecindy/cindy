@@ -5888,7 +5888,11 @@ interface ElectronAPI {
     sessionsPush: {
       onCreated: (
         callback: (
-          payload: { sessionId: string },
+          payload: {
+            sessionId: string;
+            includeArchived?: boolean;
+            session?: { status?: string };
+          },
           ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
         ) => void,
       ) => () => void;
