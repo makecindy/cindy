@@ -1615,6 +1615,13 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             }
           }
           for (const page of out) if (page.requested === page.url) delete page.requested;
+          const first = out[0];
+          if (!addresses.length && args.targetId && !args.selector && args.offset === undefined && args.maxChars === undefined &&
+              first?.ok && typeof first.text === 'string' && first.text.length > 4096) {
+            const source = { profile: args.profile, targetId: args.targetId };
+            const restricted = await deps.pageReadsRestricted?.(source).catch(() => true);
+            if (!restricted && scopeIsCurrent()) out[0] = { ...first, ...results.previewRead(first, source) };
+          }
           const failed = out.filter((page) => !page.ok).length;
           const ok = failed < out.length;
           return {

@@ -2159,6 +2159,49 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   };
   const long = 'x'.repeat(3000);
 
+  it('previews only default reads of an existing target and does not cache restricted pages', async () => {
+    const text = 'h'.repeat(2400) + 'omitted' + 't'.repeat(2400);
+    const url = 'https://example.test/open';
+    let mode = 'allow';
+    let scope = { lifecycle: {}, backend: {} };
+    let afterRead = false;
+    const h = await scripted(site({ [url]: text, 'https://other.test/': text }, (request) => {
+      if ((request.request as { domRead?: { kind: string } } | undefined)?.domRead?.kind === 'login-wall') afterRead = true;
+      return undefined;
+    }), {
+      getBackendScope: () => scope,
+      pageReadsRestricted: async () => {
+        if (!afterRead) return false;
+        afterRead = false;
+        if (mode === 'throw') throw new Error('unavailable');
+        if (mode === 'switch') scope = { ...scope, backend: {} };
+        return mode === 'restrict';
+      },
+    });
+    try {
+      const args = { action: 'read', targetId: 'tab' };
+      const original = (await h.invoke(args)).body.pages[0];
+      expect(original).toMatchObject({ text: text.slice(0, 1200), windowTail: { text: text.slice(-1200) } });
+      for (const options of [{ offset: 0 }, { maxChars: 6500 }, { selector: 'main' }]) {
+        expect((await h.invoke({ ...args, ...options })).body.pages[0].text).toBe(text);
+      }
+      const multi = await h.invoke({ action: 'read', pages: [url, 'https://other.test/'] });
+      expect(multi.body.pages.map((page: { text: string }) => page.text)).toEqual([text, text]);
+      for (mode of ['restrict', 'throw', 'restrict', 'throw']) {
+        const page = (await h.invoke(args)).body.pages[0];
+        expect(page.text).toBe(text);
+        expect(page).not.toHaveProperty('fullResult');
+      }
+      mode = 'allow';
+      const read = await h.invoke(original.fullResult.read);
+      expect(JSON.parse(read.body.text).text).toBe(text);
+      mode = 'switch';
+      const switched = (await h.invoke(args)).body.pages[0];
+      expect(switched.text).toBe(text);
+      expect(switched).not.toHaveProperty('fullResult');
+    } finally { await h.cleanup(); }
+  });
+
   it('read opens every address before reading any, returns their text and closes its tabs', async () => {
     const h = await scripted(site({ 'https://a.test/': `A ${long}`, 'https://b.test/': `B ${long}` }));
     try {
