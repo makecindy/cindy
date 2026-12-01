@@ -17,6 +17,7 @@ import {
   confirmedCindyModelActions,
   confirmedHarnesses,
   confirmedFileOpenerExtensions,
+  confirmedRuntimeDefaultOn,
   confirmedTaskCapability,
   confirmedUiCapability,
   type GhostInstallConsentPrompt,
@@ -321,6 +322,41 @@ it('asks for task engines as their own permission and records only the engines t
   // An engine whose protocol this Host cannot run is kept as data and asks for nothing.
   const inactive = withNode([{ ...dsh, protocol: 'acp/2' }]);
   expect(confirmedHarnesses(await obtainGhostInstallConsent({ ...policy, prompt: userPrompt(true) }, null, inactive, reviewedDigest), null, inactive)).toEqual([]);
+});
+
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：obtainGhostInstallConsent 把 `subscribe.defaultOn`（对本机所有任务生效）单列成一项权限，
+ *   confirmedRuntimeDefaultOn 只在用户看到并同意后写入 receipt。
+ * - Bug／规则依据：plugin-security-and-authoring.md §3.1（独立 key）与 §5 红线（Host 认识字段前就声明的不得随升级静默生效）。
+ * - 现有覆盖缺口：默认生效是新权限项，与执行引擎同一类先例。
+ * - 最小失败输入：同一份声明 defaultOn 的 manifest，已装实例 receipt 没有同意标记。
+ * - tier：unit。实测耗时：随本文件整体约 1s。
+ */
+it('asks once whether a pure optimisation plugin applies to every task, and records only what the user saw', async () => {
+  const fold = () => {
+    const result = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'tool-fold', name: 'Tool Fold',
+      version: '1.0.0', entry: 'main.js', subscribe: { hooks: ['will-model-request', 'did-tool-result'], defaultOn: true } });
+    if (!result.ok) throw new Error(result.reason);
+    return result.manifest;
+  };
+  const next = fold();
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const policy = { mode: 'prompt' as const, prompt, initiator: 'user' as const, origin: 'market' as const };
+  const fresh = await obtainGhostInstallConsent(policy, null, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'install',
+    permissions: expect.arrayContaining([expect.objectContaining({ key: 'runtime-default-on' })]) });
+  expect(confirmedRuntimeDefaultOn(fresh, null, next)).toBe(true);
+  expect(confirmedRuntimeDefaultOn({ mode: 'unprompted' }, null, next)).toBe(false);
+  // Installed by a Host that did not know `defaultOn`: the next update asks, it never takes effect silently.
+  const preDeclared = installed(next);
+  prompt.mockClear();
+  const upgrade = await obtainGhostInstallConsent(policy, preDeclared, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'update', added: [expect.objectContaining({ key: 'runtime-default-on' })] });
+  expect(confirmedRuntimeDefaultOn(upgrade, preDeclared, next)).toBe(true);
+  // Consent recorded before: an identical update needs nothing more.
+  const approved = { ...installed(next), approvedRuntimeDefaultOn: true };
+  expect(await obtainGhostInstallConsent(policy, approved, next, reviewedDigest)).toEqual({ mode: 'unprompted' });
 });
 
 // Unit regression through the install/update consent entry point. An older

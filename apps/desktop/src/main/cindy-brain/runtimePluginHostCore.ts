@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import { ghostControlPointActive, type GhostControlPointData, type GhostControlPointFailureAction,
+import { ghostControlPointActive, runtimePluginDefaultTargets, type GhostControlPointData, type GhostControlPointFailureAction,
   type GhostControlPointId, type GhostControlPointResult, type GhostOptimizingFailureAction,
   type GhostRuntimeControlPointResult, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostLogicalIdentity, installedGhostStoragePart, resolvePluginInstanceQuery } from '../../shared/pluginIdentity.js';
@@ -10,7 +10,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import type { Logger } from '../logger.js';
 import type { GhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
-import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { provideRuntimePluginDefaults, readRuntimePluginSettings, readTaskRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
@@ -102,6 +102,8 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
 export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   const { availableGhosts, findGhostNotificationTarget, getGhostOwnerPushStamp,
     isGhostOwnerStampCurrent, findGhostForInstanceId, log } = ports;
+  // 默认生效的纯优化插件:每次读取现算,与会话边界、账号能力的过滤保持同源。
+  provideRuntimePluginDefaults(() => runtimePluginDefaultTargets(availableGhosts(), installedGhostStoragePart));
   const { getGhostSubscriptionGateway, dropGhost } = createSubscriptionGatewayReader(ports);
   /**
    * 会话是否在订阅事件的投递范围。默认只允许非 Orca 用户主任务；session-switch
@@ -260,6 +262,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     if (!ghostRuntimeControl) {
       const base = createRuntimePluginControl({
         readSettings: readRuntimePluginSettings,
+        readTaskSettings: readTaskRuntimePluginSettings,
         captureOwner: () => {
           const owner = getGhostOwnerPushStamp();
           return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();

@@ -900,6 +900,7 @@ describe('task runtime plugin control', () => {
     return pending;
   });
 
+
   // Unit, production `createRuntimeModelRequestProxyPolicy` + `createToolResultRetention`:
   // Each session retains only its latest model request's externalized set (exceeding `maxEntries`
   // without FIFO self-eviction, pruning tokens that left the request, isolating concurrent sessions),
@@ -986,5 +987,20 @@ describe('task runtime plugin control', () => {
       retention.dropSession('session-b');
       rmSync(rootDir, { recursive: true, force: true });
     }
+  });
+
+
+  // Default-on optimizing plugins join only the payload phase: with no task selection the
+  // select phase must stay synchronous and ask nobody. Minimum failure: a default plugin
+  // listed for will-model-request is asked in the select phase and eats the request budget.
+  it('asks no default-on plugin in the select phase', () => {
+    const merged: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }] };
+    const screen = vi.fn(() => new Promise<never>(() => {}));
+    const control = createRuntimePluginControl({ readSettings: () => merged, readTaskSettings: () => undefined,
+      captureOwner: () => () => true, screen });
+    const readData = vi.fn(async (): Promise<GhostControlPointData> => ({} as GhostControlPointData));
+    expect(control.run('will-model-request', 'task-model', readData, async () => {})).toBeUndefined();
+    expect(readData).not.toHaveBeenCalled();
+    expect(screen).not.toHaveBeenCalled();
   });
 });

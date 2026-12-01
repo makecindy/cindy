@@ -126,6 +126,23 @@ export function confirmedHarnesses(
   return shown?.some(item => item.key === 'harnesses') ? declared : [];
 }
 
+/**
+ * 默认生效的同意与执行引擎同口径:服务端默认安装(exempt)视为已同意;未确认/无需确认时为 false;
+ * 已同意的由更新延续。
+ */
+export function confirmedRuntimeDefaultOn(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+  next: GhostManifest,
+): boolean {
+  if (next.subscribe?.defaultOn !== true) return false;
+  if (decision.mode === 'exempt') return true;
+  if (decision.mode !== 'confirmed') return false;
+  const facts = evaluateGhostInstallConsent(installed, next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.some(item => item.key === 'runtime-default-on') ?? false;
+}
+
 /** Approved extensions shown in the install or update confirmation. */
 export function confirmedFileOpenerExtensions(
   decision: GhostInstallConsentDecision,
@@ -341,6 +358,7 @@ export function verifyGhostPackageApproval(
     approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
     approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
+    approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
     companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),

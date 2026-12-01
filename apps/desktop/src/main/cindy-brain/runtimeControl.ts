@@ -36,6 +36,8 @@ export class RuntimePluginControlError extends Error {
 /** Selection and effects are host-owned. The gateway owns delivery, approval and timeout. */
 export function createRuntimePluginControl(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
+  /** 只读任务自己的选择。`will-model-request` 的选模阶段只问任务选定的插件,默认生效的纯优化插件只进载荷阶段。 */
+  readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   captureOwner(): () => boolean;
   screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
   warmSession?(sessionId: string): void;
@@ -67,7 +69,8 @@ export function createRuntimePluginControl(deps: {
       inputError?: Error,
       requestBudget?: WaitBudget,
     ): Promise<Data> | undefined {
-      const targets = deps.readSettings(sessionId)?.[point];
+      const read = point === 'will-model-request' && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+      const targets = read(sessionId)?.[point];
       if (!targets?.length) return undefined;
       const saved = turns.get(sessionId);
       const turnBudget = point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
@@ -77,7 +80,7 @@ export function createRuntimePluginControl(deps: {
       const ownerCurrent = deps.captureOwner();
       const assertCurrent = () => {
         if (signal?.aborted || !ownerCurrent()
-          || JSON.stringify(deps.readSettings(sessionId)?.[point]) !== selection) {
+          || JSON.stringify(read(sessionId)?.[point]) !== selection) {
           throw new RuntimePluginControlError('block', '', true, 'selection-changed');
         }
       };

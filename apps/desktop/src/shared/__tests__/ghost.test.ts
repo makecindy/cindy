@@ -2426,6 +2426,24 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     if (r.ok) expect(r.manifest.subscribe).toEqual({ topics: ['turn', 'session', 'activity'] });
   });
 
+  // Installation disclosure: applying to every task of this computer is its own permission row,
+  // shown only when the manifest declares it, and only pure optimisation controls may declare it.
+  it('defaultOn 只接受纯优化节点,并单列一项权限', () => {
+    const hooks = ['will-model-request', 'did-tool-result'];
+    const result = validateGhostManifest(withSub({ hooks, defaultOn: true }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.manifest.subscribe).toEqual({ hooks, defaultOn: true });
+      expect(ghostPermissionItems(result.manifest)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'runtime-default-on', labelKey: 'runtimeDefaultOn' }),
+      ]));
+    }
+    expect(validateGhostManifest(withSub({ hooks: ['will-model-request', 'will-start-turn'], defaultOn: true })).ok).toBe(false);
+    expect(validateGhostManifest(withSub({ hooks, defaultOn: false })).ok).toBe(false);
+    const plain = validateGhostManifest(withSub({ hooks }));
+    expect(plain.ok && ghostPermissionItems(plain.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
+  });
+
   it('hooks 必须搭配 launch:"resident",否则拒装', () => {
     const noResident = validateGhostManifest(withSub({ hooks: ['will-user-message'] }));
     expect(noResident.ok).toBe(false);
