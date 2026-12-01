@@ -185,6 +185,7 @@ import {
 } from './profile-settings.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
+import { readAllowedWebOrigins } from './web-auth.mjs';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { configureGhostSnapshotProcess } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -2790,7 +2791,8 @@ async function disposeOwnerRuntime(): Promise<void> {
 let startup: Promise<void> = Promise.resolve();
 
 const service = createHostService(serverDeps);
-const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
+const allowedWebOrigins = readAllowedWebOrigins();
+const server = createHostServer({ ...serverDeps, allowedWebOrigins, secureWebCookies: allowedWebOrigins.length > 0, service, platformClient: () => platformClient,
   telegramControl: (body: Record<string, unknown>) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
     return telegram.control(body);

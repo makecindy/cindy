@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { request as httpRequest } from 'node:http';
-import { createWebAuth } from './web-auth.mjs';
+import { createWebAuth, readAllowedWebOrigins } from './web-auth.mjs';
 import { WebSocket } from 'ws';
 import { createPlatformClientBridge } from './platform/client-bridge.ts';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
@@ -19,6 +19,13 @@ import { markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../deskto
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 
 const TOKEN = 'test-token-value';
+
+test('trusted web origins are exact HTTPS origins only', () => {
+  assert.deepEqual(readAllowedWebOrigins('https://cindy.example, https://other.example,https://cindy.example'), ['https://cindy.example', 'https://other.example']);
+  for (const value of ['http://cindy.example', 'https://*.example', 'https://cindy.example/path', 'https://cindy.example/']) {
+    assert.throws(() => readAllowedWebOrigins(value), /exact HTTPS origins/);
+  }
+});
 
 // Real socket, bridge and RPC; only the signed-client executor is synthetic.
 // Covers authentication, freeze admission and lost replies without real input.
@@ -603,6 +610,23 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
   assert.equal((await request('/sessions', { headers: { host: 'evil.example', authorization: `Bearer ${TOKEN}` } })).status, 403);
   await request('/logout', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 401);
+});
+
+test('TLS reverse-proxy origin keeps pairing and cookie auth on a headless Host', async t => {
+  const request = await withServer(t, { allowedWebOrigins: ['https://cindy.example'], secureWebCookies: true });
+  const headers = { host: 'cindy.example', origin: 'https://cindy.example' };
+  assert.equal((await request('/api/sessions/list', { method: 'POST', headers })).status, 401);
+  assert.equal((await request('/web/pair', { method: 'POST', headers })).status, 401);
+  const outside = await request('/web/pair', { method: 'POST', headers: { host: 'attacker.example', origin: 'https://attacker.example', authorization: `Bearer ${TOKEN}` } });
+  assert.equal(outside.status, 403);
+  const malformed = await request('/web/pair', { method: 'POST', headers: { ...headers, origin: 'https://attacker.example', authorization: `Bearer ${TOKEN}` } });
+  assert.equal(malformed.status, 403);
+  const paired = await request('/web/pair', { method: 'POST', headers: { ...headers, authorization: `Bearer ${TOKEN}` } });
+  const session = await request('/web/session', { method: 'POST', headers, body: JSON.stringify({ code: paired.body.code }) });
+  assert.equal(session.status, 200);
+  assert.match(session.headers.get('set-cookie'), /; Secure(?:;|$)/);
+  const cookie = session.headers.get('set-cookie').split(';')[0];
+  assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { ...headers, cookie } })).status, 200);
 });
 
 // Integration: the task plugin settings endpoint has a trusted-renderer
