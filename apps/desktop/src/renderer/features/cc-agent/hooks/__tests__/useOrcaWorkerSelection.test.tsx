@@ -134,6 +134,28 @@ describe('useOrcaWorkerSelection', () => {
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps D selected when B broadcasts after C has started writing', async () => {
+    mocks.workers.push(makeWorker('worker-c', 'session-c'), makeWorker('worker-d', 'session-d'));
+    let finishB!: () => void;
+    let finishC!: () => void;
+    mocks.switchFocus
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishB = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishC = resolve; }));
+    const { result, rerender } = renderHook(() => useOrcaWorkerSelection({
+      leadSessionId: 'lead-1', viewVisible: true,
+    }), { wrapper });
+    act(() => result.current.handleSwitchFocus('worker-b'));
+    act(() => result.current.handleSwitchFocus('worker-c'));
+    await act(async () => finishB());
+    act(() => result.current.handleSwitchFocus('worker-d'));
+    mocks.workers = mocks.workers.map(w => ({ ...w, focused: w.workerId === 'worker-b' }));
+    rerender();
+    expect(result.current.workerSessionId).toBe('session-d');
+    await act(async () => finishC());
+    expect(mocks.switchFocus).toHaveBeenCalledTimes(3);
+    expect(mocks.switchFocus).toHaveBeenLastCalledWith({ leadSessionId: 'lead-1', workerIdOrLabel: 'worker-d' });
+  });
+
   it('restores the confirmed pane when a focus write fails', async () => {
     mocks.switchFocus.mockRejectedValueOnce(new Error('offline'));
     const { result } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }), { wrapper });

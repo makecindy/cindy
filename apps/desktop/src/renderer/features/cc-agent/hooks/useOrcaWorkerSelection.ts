@@ -75,12 +75,12 @@ export function useOrcaWorkerSelection({
     leadSessionId: string;
     workerId: string;
     generation: number;
-    initialFocus: string | null;
-    previousWrite: string | null;
     urlAtClick: string | null;
   } | null>(null);
   const focusWrite = useRef<Promise<void> | null>(null);
-  const writingWorkerId = useRef<string | null>(null);
+  // Writes may resolve before their focus broadcasts arrive. Keep the latest
+  // unobserved generation for each target across the whole burst of clicks.
+  const unobservedWrites = useRef(new Map<string, number>());
   const pendingFocusTimeoutRef = useRef<number | null>(null);
   const acknowledgingDoneWorkerIdsRef = useRef<Set<string>>(new Set());
   const focusWorkerSessionIdRef = useRef(focusWorkerSessionId);
@@ -97,17 +97,24 @@ export function useOrcaWorkerSelection({
     clickedWorker.generation === selectionIntentGenerationRef.current ? clickedWorker.workerId : null;
   const urlWorkerSessionId = searchParams.get('worker');
   const confirmedFocus = focusedWorker?.focused ? focusedWorker.workerId : null;
+  const lastObservedFocus = useRef(confirmedFocus);
   useEffect(() => {
+    const changed = lastObservedFocus.current !== confirmedFocus;
+    lastObservedFocus.current = confirmedFocus;
+    const localGeneration = confirmedFocus ? unobservedWrites.current.get(confirmedFocus) : undefined;
+    if (changed && confirmedFocus) unobservedWrites.current.delete(confirmedFocus);
     if (!clickedWorker || !clickedWorkerId) return;
     if (urlWorkerSessionId && urlWorkerSessionId !== clickedWorker.urlAtClick) {
       selectionIntentGenerationRef.current += 1;
+      unobservedWrites.current.clear();
       setFocusWorkerPinnedSessionId(urlWorkerSessionId);
       setClickedWorker(null);
-    } else if (confirmedFocus && confirmedFocus !== clickedWorker.initialFocus &&
-        confirmedFocus !== clickedWorker.previousWrite) {
+    } else if (changed && confirmedFocus &&
+        (localGeneration === undefined || localGeneration === clickedWorker.generation)) {
       // Ignore the echo of an older local write. Once our own focus (or a newer
       // external focus) is observed, let the authoritative projection drive the pane.
       if (confirmedFocus !== clickedWorkerId) selectionIntentGenerationRef.current += 1;
+      unobservedWrites.current.clear();
       setClickedWorker(null);
     }
   }, [clickedWorker, clickedWorkerId, confirmedFocus, urlWorkerSessionId]);
@@ -125,6 +132,7 @@ export function useOrcaWorkerSelection({
       window.clearTimeout(pendingFocusTimeoutRef.current);
       pendingFocusTimeoutRef.current = null;
     }
+    unobservedWrites.current.clear();
     activeFocusWorkerHintRevisionRef.current = 0;
     setSearchJumpPinnedWorkerSessionId(null);
     setFocusWorkerPinnedSessionId(null);
@@ -417,18 +425,19 @@ export function useOrcaWorkerSelection({
       const generation = selectionIntentGenerationRef.current;
       const isCurrent = () => selectionIntentGenerationRef.current === generation;
       setClickedWorker({
-        leadSessionId, workerId, generation, initialFocus: confirmedFocus,
-        previousWrite: writingWorkerId.current, urlAtClick: urlWorkerSessionId,
+        leadSessionId, workerId, generation,
+        urlAtClick: urlWorkerSessionId,
       });
 
       // Serialize writes but drop intermediate clicks that haven't left this window.
       const persist = async () => {
         if (!isCurrent()) return;
-        writingWorkerId.current = workerId;
+        unobservedWrites.current.set(workerId, generation);
         try {
           await orcaWorkflowsFor(leadSessionId).switchFocus({ leadSessionId, workerIdOrLabel: workerId });
-        } finally {
-          writingWorkerId.current = null;
+        } catch (error) {
+          if (unobservedWrites.current.get(workerId) === generation) unobservedWrites.current.delete(workerId);
+          throw error;
         }
       };
       const previous = focusWrite.current;
@@ -453,11 +462,14 @@ export function useOrcaWorkerSelection({
           if (isCurrent()) toast.error(err instanceof Error ? err.message : String(err));
         } finally {
           if (focusWrite.current === write) focusWrite.current = null;
-          if (isCurrent()) setClickedWorker(null);
+          if (isCurrent()) {
+            unobservedWrites.current.clear();
+            setClickedWorker(null);
+          }
         }
       })();
     },
-    [acknowledgeDoneWorker, clearSelectionHints, confirmedFocus, leadSessionId, refresh, urlWorkerSessionId],
+    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, urlWorkerSessionId],
   );
 
   const handleArchiveWorker = useCallback(

@@ -472,22 +472,34 @@ it.each([false, true])('builds the displayed source and retains tool results (re
 it('reuses settled history across three worker tabs and invalidates changed history', async () => {
   let content = 'first';
   const makeView = () => new HistoryViewController<HistoryChatMessage>({
+    refreshOnResume: false,
     page: async () => ({ version: 1, items: [{ type: 'messages', key: 'page', messages: [{ ...row('message'), content }] }], hasMore: false, nextCursor: null }),
     details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
     expanded: async () => undefined,
   });
   const views = Array.from({ length: 4 }, makeView);
-  const render = (i: number) => buildMessageStreamRenderProjection({
-    historyView: views[i], historySnapshot: views[i].getSnapshot(), historyLiveMessages: [],
+  // makerChatStore mirrors persisted message leaves into displayMessages; the
+  // renderer normalizes those rows into fresh objects on each mount.
+  const mirrorRows = (i: number) => historyViewLeaves(views[i].getSnapshot().items)
+    .flatMap(leaf => leaf.type === 'messages' ? leaf.messages.map(message => ({ ...message })) : []);
+  const render = (i: number, mirror = mirrorRows(i)) => buildMessageStreamRenderProjection({
+    historyView: views[i], historySnapshot: views[i].getSnapshot(), historyLiveMessages: mirror,
     isSessionStreaming: false, generatedFilesItemCache: new Map(), buildRaw: () => buildRenderItems([]),
     reuseWorkerHistory: true, renderOptions: { sessionId: String(i) },
   });
   try {
     await Promise.all(views.map(view => view.refresh()));
+    views[0].setActive(true);
     const first = render(0);
+    views[0].setActive(false);
+    views[0].setActive(true);
     const second = render(1);
     render(2);
     expect(render(0)).toBe(first);
+    const streaming = render(0, [{ ...row('message', true), content: 'live tail' }]);
+    expect(JSON.stringify(streaming.items)).toContain('live tail');
+    const pending = render(0, [{ ...row('user'), content: 'pending user', isPendingPersist: true }]);
+    expect(JSON.stringify(pending.items)).toContain('pending user');
     render(3);
     expect(render(1)).not.toBe(second);
     content = 'updated';

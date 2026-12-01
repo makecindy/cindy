@@ -2864,7 +2864,9 @@ export function buildMessageStreamRenderProjection({
       };
     };
     const settledWorker = reuseWorkerHistory && !isSessionStreaming &&
-      historyLiveMessages.length === 0 && !handoff?.pending.size && !handoff?.tail.size;
+      !handoff?.pending.size && !handoff?.tail.size &&
+      !historyLiveMessages.some(row => row.isStreaming || row.isLocalSystemCard ||
+        (row.role === 'user' && (row.isPendingPersist || row.blockedByGhost || row.localSendPrecedingClientIds)));
     let project = historyProjection;
     if (settledWorker) {
       const owner = getDataOwnerGeneration();
@@ -2888,7 +2890,9 @@ export function buildMessageStreamRenderProjection({
       [
         getDataOwnerGeneration(),
         historyView,
-        historySnapshot,
+        historySnapshot.items,
+        historySnapshot.expanded,
+        historySnapshot.details,
         isSessionStreaming,
         taskUpdates,
         ghostCardSnapshot,

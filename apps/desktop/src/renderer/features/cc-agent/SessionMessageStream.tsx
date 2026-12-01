@@ -5,25 +5,29 @@ import { useInitialPaint } from '@/hooks/useInitialPaint';
 import { getRemoteHistoryView } from '@/lib/makerChatStore';
 
 // Remember committed worker history by identity without retaining messages or editors.
-const paintedWorkerHistories = new WeakMap<object, string>();
+const paintedWorkerHistories = new WeakMap<object, { sessionId: string; items?: object; expanded?: object; details?: object }>();
 
 export function SessionMessageStream({
   workerPane,
   ...props
 }: ComponentProps<typeof MessageStream> & { workerPane: boolean }) {
-  const cachedHistory = workerPane && props.sessionId
-    ? getRemoteHistoryView(props.sessionId)?.getSnapshot()
-    : null;
-  const historyKey = cachedHistory?.ready ? cachedHistory : props.messages;
+  const view = workerPane && props.sessionId ? getRemoteHistoryView(props.sessionId) : null;
+  const snapshot = view?.getSnapshot();
+  const history = snapshot?.ready ? snapshot : undefined;
+  const historyKey = history && view ? view : props.messages;
+  const painted = paintedWorkerHistories.get(historyKey);
+  const sameContent = painted?.sessionId === props.sessionId && painted?.items === history?.items &&
+    painted?.expanded === history?.expanded && painted?.details === history?.details;
   const ready = useInitialPaint(() =>
-    !(workerPane && props.sessionId && paintedWorkerHistories.get(historyKey) === props.sessionId) &&
+    !(workerPane && props.sessionId && sameContent) &&
       (!!props.hasMoreMessages || props.messages.length >= RENDER_WINDOW_INITIAL_ITEMS),
   );
   useEffect(() => {
-    if (ready && workerPane && props.sessionId && (cachedHistory?.ready || props.messages.length)) {
-      paintedWorkerHistories.set(historyKey, props.sessionId);
+    if (ready && workerPane && props.sessionId && (history || props.messages.length)) {
+      paintedWorkerHistories.set(historyKey, { sessionId: props.sessionId, items: history?.items,
+        expanded: history?.expanded, details: history?.details });
     }
-  }, [ready, workerPane, props.sessionId, props.messages.length, cachedHistory?.ready, historyKey]);
+  }, [ready, workerPane, props.sessionId, props.messages.length, history, historyKey]);
   if (ready) return <MessageStream {...props} reuseWorkerHistory={workerPane} />;
   return <div className="flex h-full items-center justify-center"><BrandLoadingMark /></div>;
 }
