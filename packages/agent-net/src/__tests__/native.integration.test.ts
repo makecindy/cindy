@@ -8,13 +8,15 @@ import { createInterface } from 'node:readline';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createHash, verify } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import WebSocket from 'ws';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Endpoint, type Connection, type RecvStream } from '@cindy/agent-net-core/node';
-import { approveJoin, createDelegation, createJoinRequest, createPrivateNetwork, generateIdentity, identityFromSeed, signature, startAgentNetRelay, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
+import { approveJoin, createDelegation, createJoinRequest, createPrivateNetwork, generateIdentity, identityFromSeed, signature, startAgentNetRelay, Store, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetClient, submitJoin, uploadEncryptedMedia, openEncryptedMedia, sealNotification } from '@cindy/agent-net-relay/client';
 import { notificationKeyPayload, delegationPayload } from '@cindy/agent-net-protocol';
 import { DeviceLinkClient, providerShareHostPeer, sharedTaskHostPeer, type InvokePayload } from '@cindy/device-link';
@@ -135,6 +137,52 @@ async function until(action: () => Promise<boolean>, timeoutMs = 5000) {
   }
 }
 
+/** Test-only evidence for an HTTP timeout: no headers, bodies, keys or filesystem paths. */
+function diagnoseRelayRequests(run: () => Promise<void>): () => Promise<void> {
+  return async () => {
+    const started = performance.now(), events: unknown[] = [], ids = new WeakMap<object, number>();
+    let nextId = 0;
+    const note = (event: Record<string, unknown>) => {
+      events.push({ ms: Math.round(performance.now() - started), ...event });
+      if (events.length > 64) events.shift();
+    };
+    const subscriptions = ['undici:request:create', 'undici:request:bodySent', 'undici:request:headers',
+      'undici:request:trailers', 'undici:request:error', 'http.server.request.start', 'http.server.response.finish']
+      .map(name => {
+        const target = channel(name), receive = (value: unknown) => {
+          const entry = value as { request?: { method?: string; path?: string; url?: string }; response?: { statusCode?: number } };
+          const request = entry.request;
+          if (!request) return;
+          if (!ids.has(request)) ids.set(request, ++nextId);
+          note({ event: name, id: ids.get(request), method: request.method, path: request.path ?? request.url,
+            status: entry.response?.statusCode });
+        };
+        target.subscribe(receive); return () => target.unsubscribe(receive);
+      });
+    const original = Store.prototype.transaction;
+    const transaction = vi.spyOn(Store.prototype, 'transaction').mockImplementation(function (this: Store, update) {
+      const id = ++nextId; note({ event: 'state-write:start', id });
+      return original.call(this, update).then(result => {
+        note({ event: 'state-write:done', id }); return result;
+      }, error => { note({ event: 'state-write:error', id }); throw error; });
+    });
+    const delay = monitorEventLoopDelay({ resolution: 20 }); delay.enable();
+    let disposed = false;
+    const dispose = () => {
+      if (disposed) return; disposed = true;
+      delay.disable(); transaction.mockRestore(); for (const stop of subscriptions) stop();
+    };
+    cleanups.push(dispose); // Vitest's own deadline may end the test before run() settles.
+    try { await run(); }
+    catch (error) {
+      if (error instanceof Error) error.message += '\nNATIVE_RELAY_HTTP_DIAGNOSTICS ' + JSON.stringify({
+        node: process.version, undici: process.versions.undici, maxLoopDelayMs: Math.round(delay.max / 1e6),
+      }) + '\n' + events.map(event => JSON.stringify(event)).join('\n');
+      throw error;
+    } finally { dispose(); }
+  };
+}
+
 it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP streams, levels and abandoned streams through the real native C ABI', async () => {
   const native = new NativePeer();
   const seed = Buffer.alloc(32, 31).toString('base64url'); // Public, deterministic unit fixture.
@@ -224,7 +272,7 @@ it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP
   expect((await native.call({ op: 'poll' })).connections).toHaveLength(0);
 }, 15_000);
 
-it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte result through the shared native socket and private relay', async () => {
+it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte result through the shared native socket and private relay', diagnoseRelayRequests(async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-native-'));
   cleanups.push(async () => {
     if (path.dirname(path.resolve(directory)) !== path.resolve(tmpdir())
@@ -466,7 +514,7 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
   expect((await controllerApi.directory()).some(view => view.certificate.deviceId === owner.deviceId)).toBe(true);
   await hostApi.request('DELETE', '/devices/' + member.deviceId);
   await until(async () => { await new Promise(resolve => setTimeout(resolve, 10)); return controller.getStatus() !== 'online'; });
-}, 20_000);
+}), 20_000);
 
 /** 测试价值
  * - 生产入口与可观察结果：手机用的 PortableSocket.useSessions + NativeTransport，真实编译的原生库（C 接口）、真实 V2 中转与
