@@ -196,7 +196,10 @@ function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => voi
     } catch (error) {
       diagnostic({ ...context, stage: 'authorize', outcome: 'failed', error, startedAt }); throw error;
     }
-  }, (_code, request, error) => {
+  }, (_code, request, error, phase) => {
+    // Authorization already reports its own denial/error. Error names cannot
+    // identify the failed phase: a commit may reject with the same code.
+    if (phase !== 'issue') return;
     createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'failed',
       requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion, error });
   }, (request, delegation) => {

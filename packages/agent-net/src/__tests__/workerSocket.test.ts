@@ -159,6 +159,19 @@ parentPort.on('message', message => {
   expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4410, 'access unavailable', undefined, undefined);
 });
 
+// Worker/Main protocol, unit: a hello timeout reaches open() through `failed`,
+// without a relay close. Previous tests only covered server-initiated rejection.
+it('preserves the worker handshake timeout when open fails without a relay close', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.once('message', () => parentPort.postMessage({ type: 'failed', code: 'AGENT_NET_HANDSHAKE_TIMEOUT' }));
+`));
+  const client = { identity: { deviceId: 'unit-device' }, transport: {} } as unknown as AgentNetClient;
+  const onRelayClosed = vi.fn();
+  await expect(AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user', onRelayClosed })).rejects.toThrow('AGENT_NET_HANDSHAKE_TIMEOUT');
+  expect(onRelayClosed).not.toHaveBeenCalled();
+});
+
 // Unit, real Main replaceClient + WebSockets: worker-requested old closes must
 // be silent. A candidate refusal uses its creation snapshot even after Main's
 // renewal deadline, when neither this.client nor the pending Map can identify it.

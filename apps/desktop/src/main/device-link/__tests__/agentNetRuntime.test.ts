@@ -186,8 +186,10 @@ beforeEach(() => { state.owner = 'membership-a'; state.pending = false; state.en
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); resetPeerOfficialStunCacheForTest(); delete process.env[AGENT_NET_UDP_PORT_ENV]; });
 // Reported 4410: guest logs alone cannot distinguish denied membership from
 // failed signing/commit. Unit, real Main approver/policy; worker and HTTP replaced.
-// Minimal input: one authenticated CSR, then allow, deny, or a failed grant commit.
-it.each(['issued', 'denied', 'failed', 'network', 'timeout'] as const)('diagnoses host authorization and grant issuance (%s)', async outcome => {
+// Minimal input: one authenticated CSR, then allow, deny/throw before issuance,
+// or fail the commit (even with an authorization-looking code). No host accumulator:
+// each coalesced request reports its actual phase, without invented retry totals.
+it.each(['issued', 'denied', 'auth-failed', 'issue-denied', 'failed', 'network', 'timeout'] as const)('diagnoses host authorization and grant issuance (%s)', async outcome => {
   const host = generateIdentity('PRIVATE_HOST'), guest = generateIdentity('PRIVATE_GUEST');
   const { bootstrap } = createPrivateNetwork('Unit sharing diagnostics', host);
   const api = new AgentNetClient('https://unit.example.test', host, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: outboundFetch });
@@ -204,8 +206,12 @@ it.each(['issued', 'denied', 'failed', 'network', 'timeout'] as const)('diagnose
     init?.signal?.addEventListener('abort', () => reject(new DOMException('PRIVATE_URL', 'AbortError')), { once: true });
   }));
   else if (outcome === 'failed') commit.mockRejectedValue(new TypeError('PRIVATE_URL', { cause: { code: 'ECONNRESET' } }));
+  else if (outcome === 'issue-denied') commit.mockRejectedValue(new Error('SHARING_AUTHORIZATION_DENIED'));
   else commit.mockResolvedValue(grant);
-  const uninstall = installAgentNetSharingPolicy(async () => outcome !== 'denied');
+  const uninstall = installAgentNetSharingPolicy(async () => {
+    if (outcome === 'auth-failed') throw new Error('SHARING_AUTHORIZATION_FAILED');
+    return outcome !== 'denied';
+  });
   vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
   vi.spyOn(fs, 'existsSync').mockReturnValue(true);
   const socket = Object.assign(new EventEmitter(), { close: vi.fn() });
@@ -221,11 +227,14 @@ it.each(['issued', 'denied', 'failed', 'network', 'timeout'] as const)('diagnose
     await vi.advanceTimersByTimeAsync(outcome === 'timeout' ? 21_000 : 1000);
     const records = state.diagnostics.mock.calls.map(([line]) => String(line))
       .filter(line => line.startsWith('agent-net sharing diagnostic ')).map(line => JSON.parse(line.slice('agent-net sharing diagnostic '.length)));
-    expect(records).toContainEqual(expect.objectContaining({ stage: 'authorize', outcome: outcome === 'denied' ? 'denied' : 'ok', memberVersion: 2 }));
-    expect(records).toContainEqual(expect.objectContaining({ stage: 'issue', outcome: outcome === 'issued' ? 'ok' : 'failed',
+    expect(records).toContainEqual(expect.objectContaining({ stage: 'authorize', outcome: outcome === 'denied' ? 'denied' : outcome === 'auth-failed' ? 'failed' : 'ok', memberVersion: 2 }));
+    if (outcome === 'denied' || outcome === 'auth-failed') {
+      expect(records.filter(row => row.stage === 'issue')).toEqual([]);
+      expect(commit).not.toHaveBeenCalled();
+    } else expect(records).toContainEqual(expect.objectContaining({ stage: 'issue', outcome: outcome === 'issued' ? 'ok' : 'failed',
       ...(outcome === 'failed' ? { code: 'ECONNRESET' } : outcome === 'network' ? { code: 'AGENT_NET_NETWORK_ERROR' }
-        : outcome === 'timeout' ? { code: 'AGENT_NET_REQUEST_TIMEOUT' } : {}) }));
-    if (outcome === 'denied') expect(commit).not.toHaveBeenCalled();
+        : outcome === 'timeout' ? { code: 'AGENT_NET_REQUEST_TIMEOUT' } : outcome === 'issue-denied' ? { code: 'SHARING_AUTHORIZATION_DENIED' } : {}) }));
+    expect(records.some(row => 'failures' in row || 'suppressed' in row)).toBe(false);
     expect(JSON.stringify(records)).not.toContain('PRIVATE_');
     expect(JSON.stringify(records)).not.toContain(request.id);
     expect(new Set(records.map(row => row.request)).size).toBe(1);

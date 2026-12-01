@@ -7,6 +7,7 @@ const ref = (value: string) => createHash('sha256').update(value).digest('hex').
 const ERROR_CODES = new Set([
   'AGENT_NET_OWNER_CHANGED', 'AGENT_NET_SHARING_CLOSED', 'AGENT_NET_SHARING_HOST_UNAVAILABLE',
   'AGENT_NET_RENEW_TIMEOUT', 'AGENT_NET_SOCKET_CLOSED', 'AGENT_NET_IDENTITY_CHANGED',
+  'AGENT_NET_HANDSHAKE_TIMEOUT',
   'AGENT_NET_NETWORK_ERROR', 'AGENT_NET_REQUEST_TIMEOUT', 'AGENT_NET_REQUEST_FAILED',
   'AGENT_NET_WORKER_START_TIMEOUT', 'AGENT_NET_WORKER_FAILED', 'AGENT_NET_WORKER_EXITED',
   'AGENT_NET_CLOSED_4410', 'AGENT_NET_CLOSED_4408',
@@ -37,7 +38,8 @@ export interface AgentNetSharingDiagnostic {
 
 /** Fixed fields only: never log grants, keys, URLs, account identities or exception text.
  * The existing exact device-link scope retains these records in normal INFO uploads.
- * Repeated failures are bounded without adding a timer or changing retry behavior. */
+ * A guest connection accumulates repeated failures without another timer.
+ * Host requests report outcomes without retaining cross-request state. */
 export function createAgentNetSharingDiagnostics(context: {
   kind: GrantKind; resourceId: string; role: 'host' | 'guest';
 }, emit: (message: string) => void = message => log.info(message)) {
@@ -58,7 +60,7 @@ export function createAgentNetSharingDiagnostics(context: {
       ?? (error?.name === 'AbortError' ? 'ABORTED' : error?.name === 'TimeoutError' ? 'TIMEOUT' : 'OTHER');
     const status = typeof error?.status === 'number' && Number.isInteger(error.status)
       && error.status >= 100 && error.status <= 599 ? error.status : undefined;
-    if (event.outcome === 'failed') {
+    if (context.role === 'guest' && event.outcome === 'failed') {
       failures++;
       const failure = `${event.stage}:${code}:${status ?? ''}`;
       if (failure === lastFailure && now >= lastReportedAt && now - lastReportedAt < 60_000) { suppressed++; return; }
