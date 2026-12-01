@@ -793,7 +793,7 @@ export function createInputQueue(deps) {
         });
       },
       /** Queue or immediately dispatch a Claude Code `/compact` turn through the input coordinator. */
-      compact(id, createOpts, opts) {
+      compact(id, createOpts, opts, beforeMutation) {
         if (!createOpts || typeof createOpts !== 'object') {
           throwIpcError('INVALID_PARAMS', 'createOpts required');
         }
@@ -805,10 +805,12 @@ export function createInputQueue(deps) {
           ? opts.userName : undefined;
         return command(id, async () => {
           refuseWhileHeld();
+          await beforeMutation?.();
           assertControlBoundary(id, boundary);
           const stored = await deps.readSession(id);
           assertCurrent();
           refuseWhileHeld();
+          await beforeMutation?.();
           if (!stored) throwIpcError('NOT_FOUND', 'Session does not exist');
           if (stored.source === 'review') {
             throwIpcError('PRECONDITION_FAILED', 'Review tasks cannot accept external input');
@@ -818,7 +820,11 @@ export function createInputQueue(deps) {
           }
           const result = await coordinator.compact(id, storedSessionOptions(stored), {
             ...(userName !== undefined ? { userName } : {}),
-            beforeMutation: async () => { assertCurrent(); refuseWhileHeld(); },
+            beforeMutation: async () => {
+              assertCurrent();
+              refuseWhileHeld();
+              await beforeMutation?.();
+            },
           });
           return project(result);
         });

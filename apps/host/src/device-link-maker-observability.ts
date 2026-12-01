@@ -32,6 +32,7 @@ import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
 import { createDefaultHistoryQueryHandler } from '../../desktop/src/main/localDb/ipc/historyQueryCore.js';
 import { sessionToCamel } from '../../desktop/src/main/localDb/mapper.js';
 import { messages, orcaTeams, sessions } from '../../desktop/src/main/localDb/schema.js';
+import { readSessionSource } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
@@ -44,6 +45,7 @@ import {
 } from '../../desktop/src/main/maker-host/session-context-budget-store.js';
 import { getSessionProvider } from '../../desktop/src/main/maker-host/session-provider-store.js';
 import { MAKER_INVOKE } from '../../desktop/src/main/maker-ipc/channels.js';
+import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import {
   snapshotSessionBackgroundTasks,
   type SessionBackgroundTasksSource,
@@ -93,9 +95,16 @@ export interface HostMakerObservabilityPorts {
     beforeDelivery?: () => Promise<void>,
   ): Promise<unknown>;
   /** Claude Code `/compact` through the input queue (`maker:input:compact`). */
-  compactInput?(sessionId: string, createOpts: unknown, opts?: unknown): Promise<unknown>;
+  compactInput?(
+    sessionId: string,
+    createOpts: unknown,
+    opts?: unknown,
+    beforeMutation?: () => Promise<void>,
+  ): Promise<unknown>;
+  /** Review-task settings lock check (`maker:set-context-window-budget`). Defaults to DB source check. */
+  assertReviewSettingsUnlocked?(sessionId: string): Promise<void>;
   /** Session context window budget write (`maker:set-context-window-budget`). */
-  setContextWindowBudget?(sessionId: string, budget: number | null): Promise<void>;
+  setContextWindowBudget?(sessionId: string, budget: number | null, assertWriteAllowed?: () => void): Promise<void>;
   /** Side-chat creation (`maker:side-chat:v1`). */
   createSideChat?(
     sourceSessionId: string,
@@ -113,7 +122,7 @@ export interface HostMakerObservabilityContext {
   assertSameAccountHistoryAccess(): void;
   captureControllerAccess(controllerDeviceId: string, write: boolean): () => void;
   publish?(event: Record<string, unknown>): void;
-  updateSessionBudget(sessionId: string, budget: number | null): Promise<void>;
+  updateSessionBudget(sessionId: string, budget: number | null, assertAccess?: () => void): Promise<void>;
 }
 
 function assertOwnedSameAccountCaller(channel: string) {
@@ -376,9 +385,18 @@ export function registerHostMakerObservabilityChannels(
     if (!ports.compactInput) {
       throwIpcError('PRECONDITION_FAILED', 'Input compaction is unavailable');
     }
-    const result = await ports.compactInput(sessionId, createOpts, opts);
+    // Re-verify controller authorization when a queued /compact later reaches dispatch.
+    const result = await ports.compactInput(sessionId, createOpts, opts, async () => {
+      assertAccess();
+    });
     assertAccess();
     return result;
+  });
+
+  const assertReviewUnlocked = ports.assertReviewSettingsUnlocked ?? (async (sessionId: string) => {
+    if ((await readSessionSource(sessionId)) === 'review') {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
+    }
   });
 
   ctx.register(MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET, async ([sessionId, budget]) => {
@@ -401,12 +419,17 @@ export function registerHostMakerObservabilityChannels(
       );
     }
     const assertAccess = assertSameAccountWriteCaller(ctx);
-    if (ports.setContextWindowBudget) {
-      await ports.setContextWindowBudget(sessionId, budget);
-    } else {
-      await ctx.updateSessionBudget(sessionId, budget);
-    }
-    assertAccess();
+    await withSendToSessionLock(sessionId, async () => {
+      assertAccess();
+      await assertReviewUnlocked(sessionId);
+      assertAccess();
+      if (ports.setContextWindowBudget) {
+        await ports.setContextWindowBudget(sessionId, budget, assertAccess);
+      } else {
+        await ctx.updateSessionBudget(sessionId, budget, assertAccess);
+      }
+      assertAccess();
+    });
   });
 
   // ── Side-chat creation (write — refused while profile is held) ───────────
@@ -481,7 +504,10 @@ export async function archiveLinkedSideChatOnHost(
     .where(eq(sessions.id, sessionId))
     .limit(1);
   const [requested] = await readActiveTeam();
-  return withSessionRouteLock(sessionId, async () => {
+  // Phase 1 (under the Lead route lock): validate, fence, and durably commit status='archived'
+  // with sideChatClosePending=true. Release the route lock BEFORE running runtime/Orca cleanup so
+  // a concurrent `orca.endTeam(sessionId)` waiting for this route lock cannot AB/BA deadlock.
+  const alreadyArchived = await withSessionRouteLock(sessionId, async () => {
     assertArchiveCurrent();
     const row = await selectSessionWithCount(client.drizzle, sessionId);
     assertArchiveCurrent();
@@ -510,7 +536,16 @@ export async function archiveLinkedSideChatOnHost(
     });
     assertArchiveCurrent();
     cleanupSessionRuntimeForTerminalStatus(sessionId, 'archived');
-    await finishSideChatArchive(sessionId, async () => { assertArchiveCurrent(); });
+    return null;
+  });
+  if (alreadyArchived) return alreadyArchived;
+
+  // Phase 2 (unlocked): sideChatClosePending=true is already durable as the fence;
+  // close the live runtime and end any active Orca team without holding the Lead route lock.
+  await finishSideChatArchive(sessionId, async () => { assertArchiveCurrent(); });
+
+  // Phase 3 (under the Lead route lock): clear the durable pending marker and broadcast.
+  return withSessionRouteLock(sessionId, async () => {
     assertArchiveCurrent();
     const cleared = await client.drizzle.update(sessions)
       .set({ sideChatClosePending: false, orcaRole: null })

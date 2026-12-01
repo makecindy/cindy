@@ -1074,8 +1074,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertSameAccountHistoryAccess,
     captureControllerAccess: (peer, write) => captureControllerAccess(peer, write),
     publish: deps.publish,
-    updateSessionBudget: async (sessionId, budget) => {
-      await call('/api/sessions/update', { sessionId, patch: { contextWindowBudget: budget } });
+    updateSessionBudget: async (sessionId, budget, assertAccess) => {
+      const caller = getDeviceLinkInvokeContext();
+      const run = () => call('/api/sessions/update', { sessionId, patch: { contextWindowBudget: budget } });
+      if (caller && assertAccess) {
+        await runDeviceLinkInvokeContext({ ...caller, assertSessionWriteAccess: assertAccess }, run);
+        return;
+      }
+      await run();
     },
   }, {
     ...deps.makerObservability,

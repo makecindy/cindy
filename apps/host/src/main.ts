@@ -116,6 +116,7 @@ import { createProviderGroupStore } from '../../desktop/src/main/provider-group/
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
+import { reconcileStrandedOrcaLeads } from '../../desktop/src/main/localDb/orcaStrandedLeadReconcile.js';
 import { discoverHostOwner, ownerDatabasePath, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
@@ -1009,6 +1010,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim()
       || layout.sqliteVecPath,
   });
+  // Writable startup under runtimeLease with no Desktop running: finish any interrupted
+  // linked side-chat archive (sideChatClosePending) or stranded Orca lead/worker teardown.
+  reconcileStrandedOrcaLeads(opened.db);
   const client = createDbClientForHandle({
     db: opened.db,
     drizzle: opened.drizzle,
@@ -3339,7 +3343,9 @@ function startDeviceLink(): void {
       resolveSessionContextWindowBounds: input => agentGraph?.modelWindow.resolveSessionContextWindowBounds(input) ?? null,
       compactSession: (id, instructions, beforeMutation, beforeDelivery) =>
         inputQueue.compactControl(id, instructions, beforeMutation, beforeDelivery),
-      compactInput: (id, createOpts, opts) => inputQueue.compact(id, createOpts, opts),
+      compactInput: (id, createOpts, opts, beforeMutation) =>
+        inputQueue.compact(id, createOpts, opts, beforeMutation),
+      assertReviewSettingsUnlocked: id => runtimeSelection.assertReviewSettingsUnlocked(id),
       createSideChat: (sourceSessionId, childId, options) => hostFork.createSideChat(sourceSessionId, childId, options),
       finishSideChatArchive: async (sessionId, assertCurrent) => {
         await agentGraph?.maker.closeSession(sessionId);

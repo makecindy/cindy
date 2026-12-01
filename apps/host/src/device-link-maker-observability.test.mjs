@@ -43,7 +43,8 @@ import {
   getCurrentDbClientSnapshot,
   setCurrentDbClient,
 } from '../../desktop/src/main/localDb/client/current.ts';
-import { setSessionRouteLockImplementation } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
+import { reconcileStrandedOrcaLeads } from '../../desktop/src/main/localDb/orcaStrandedLeadReconcile.ts';
+import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import {
   agentInputQueueSnapshots,
@@ -221,6 +222,22 @@ async function createObservabilityFixture(t) {
       createdAt: now - 1_500,
       updatedAt: now - 1_500,
     },
+    {
+      id: 'sess-review',
+      title: 'Review Task',
+      workingDir: root,
+      model: 'claude-sonnet',
+      providerId: 'prov-main',
+      effort: 'high',
+      permissionMode: 'ask',
+      status: 'active',
+      source: 'review',
+      sdkSessionId: 'sdk-review-1',
+      agentKind: 'cc',
+      workspaceKind: 'project',
+      createdAt: now - 1_000,
+      updatedAt: now - 1_000,
+    },
   ]);
 
   await database.drizzle.insert(messages).values([
@@ -293,6 +310,8 @@ async function createObservabilityFixture(t) {
   const compactCalls = [];
   const sentTurns = [];
   const archiveCleanups = [];
+  let onFinishSideChatArchive = null;
+  let ccTurnRunning = false;
   let held = null;
 
   const liveSessions = new Map([
@@ -307,7 +326,7 @@ async function createObservabilityFixture(t) {
           { taskId: 'bg-1', title: 'Build app', outputFile, taskType: 'local_bash' },
         ],
         countPendingWakeContinuations: () => 2,
-        isTurnRunning: () => false,
+        isTurnRunning: () => ccTurnRunning,
         getContextUsage: async () => ({
           categories: [{ name: 'System prompt', tokens: 1200, color: '#888' }],
           totalTokens: 4200,
@@ -458,11 +477,13 @@ async function createObservabilityFixture(t) {
       resolveSessionContextWindowBounds: (input) => budgetCore.resolveSessionContextWindowBounds(input),
       compactSession: (id, instructions, beforeMutation, beforeDelivery) =>
         inputQueue.compactControl(id, instructions, beforeMutation, beforeDelivery),
-      compactInput: (id, createOpts, opts) => inputQueue.compact(id, createOpts, opts),
+      compactInput: (id, createOpts, opts, beforeMutation) =>
+        inputQueue.compact(id, createOpts, opts, beforeMutation),
       createSideChat: (sourceSessionId, childId, options) =>
         hostFork.createSideChat(sourceSessionId, childId, options),
       finishSideChatArchive: async (sessionId, assertCurrent) => {
         await assertCurrent();
+        if (onFinishSideChatArchive) await onFinishSideChatArchive(sessionId, assertCurrent);
         archiveCleanups.push(sessionId);
       },
     },
@@ -502,12 +523,21 @@ async function createObservabilityFixture(t) {
     desktop.invoke('host', { channel, args }, 5000);
 
   return {
+    sqlite,
     database,
+    host,
+    inputQueue,
     invoke,
     pushes,
     compactCalls,
     sentTurns,
     archiveCleanups,
+    setCcTurnRunning(running) {
+      ccTurnRunning = running;
+    },
+    setFinishSideChatArchiveHook(hook) {
+      onFinishSideChatArchive = hook;
+    },
     setHeld(reason) {
       held = reason;
       if (reason) inputQueue.holdForDesktop(reason);
@@ -745,4 +775,149 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
     assert.match(res.error.message, /\[PRECONDITION_FAILED\].*Profile is open in Desktop/, `${channel} error mismatch: ${res.error?.message}`);
   }
   assert.equal(readSessionContextWindowBudget('sess-cc'), 500_000);
+});
+
+test('review fixes: review budget lock, revoked queued /compact, revoked lock-waiting budget, concurrent endTeam deadlock freedom, and startup reconcile', async (t) => {
+  const f = await createObservabilityFixture(t);
+
+  // Fix 5 (P2): review tasks refuse context window budget mutations before writing.
+  const reviewBudget = await f.invoke(MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET, ['sess-review', 250_000]);
+  assert.equal(reviewBudget.ok, false);
+  assert.match(reviewBudget.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
+  assert.equal(readSessionContextWindowBudget('sess-review'), null);
+
+  // Fix 2 (P1): linked side-chat archive releases the Lead route lock before awaiting
+  // runtime/Orca cleanup, so a concurrent `orca.endTeam` waiting on that route lock never deadlocks.
+  let endTeamFinished = false;
+  let concurrentEndTeamPromise = null;
+  f.setFinishSideChatArchiveHook(async (sessionId) => {
+    // Simulate a concurrent `orca.endTeam` that needs to acquire and release the Lead route lock
+    // (exactly like `apps/host/src/agent/orca.ts:766`). If Phase 1 still held the lock, this would deadlock.
+    concurrentEndTeamPromise = withSessionRouteLock(sessionId, async () => {
+      endTeamFinished = true;
+    });
+    await concurrentEndTeamPromise;
+  });
+  const archived = await f.invoke('local-db:sessions:patch-meta', [
+    'side-promoted',
+    { status: 'archived', archiveSideChatParentId: 'sess-cc' },
+  ]);
+  assert.equal(archived.ok, true, JSON.stringify(archived.error));
+  assert.equal(endTeamFinished, true);
+  assert.deepEqual(f.archiveCleanups, ['side-promoted']);
+
+  // Fix 3 (P2): writable Host startup reconciles stranded sideChatClosePending + active Orca team/workers.
+  const now = Date.now();
+  await f.database.drizzle.insert(sessions).values([
+    {
+      id: 'side-stranded',
+      title: 'Stranded Side Chat',
+      workingDir: '/',
+      model: 'claude-sonnet',
+      providerId: 'prov-main',
+      effort: 'high',
+      permissionMode: 'ask',
+      status: 'archived',
+      source: 'side-chat',
+      parentSessionId: 'sess-cc',
+      sideChatPromoted: true,
+      sideChatClosePending: true,
+      orcaRole: 'lead',
+      agentKind: 'cc',
+      workspaceKind: 'project',
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'worker-stranded',
+      title: 'Stranded Worker',
+      workingDir: '/',
+      model: 'claude-sonnet',
+      providerId: 'prov-main',
+      effort: 'high',
+      permissionMode: 'ask',
+      status: 'active',
+      orcaRole: 'worker',
+      agentKind: 'cc',
+      workspaceKind: 'project',
+      createdAt: now,
+      updatedAt: now,
+    },
+  ]);
+  await f.database.drizzle.insert(orcaTeams).values({
+    id: 'team-stranded',
+    leadSessionId: 'side-stranded',
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+  });
+  await f.database.drizzle.insert(orcaWorkers).values({
+    id: 'w-stranded',
+    teamId: 'team-stranded',
+    sessionId: 'worker-stranded',
+    label: 'Worker 1',
+    status: 'running',
+    createdAt: now,
+    updatedAt: now,
+  });
+  reconcileStrandedOrcaLeads(f.sqlite);
+  const [reconciledLead] = await f.database.drizzle.select().from(sessions).where(eq(sessions.id, 'side-stranded')).limit(1);
+  const [reconciledWorkerSession] = await f.database.drizzle.select().from(sessions).where(eq(sessions.id, 'worker-stranded')).limit(1);
+  const [reconciledTeam] = await f.database.drizzle.select().from(orcaTeams).where(eq(orcaTeams.id, 'team-stranded')).limit(1);
+  const [reconciledWorker] = await f.database.drizzle.select().from(orcaWorkers).where(eq(orcaWorkers.id, 'w-stranded')).limit(1);
+  assert.equal(reconciledLead.sideChatClosePending, false);
+  assert.equal(reconciledLead.orcaRole, null);
+  assert.equal(reconciledWorkerSession.status, 'archived');
+  assert.equal(reconciledTeam.status, 'completed');
+  assert.equal(reconciledWorker.status, 'done');
+
+  // Fix 1 (P1): queued Claude `/compact` rechecks controller authorization at dispatch time.
+  // Queue a compact while sess-cc is busy/locked, then hold the session lock to also test Fix 4 (P2)
+  // before revoking the controller.
+  f.setCcTurnRunning(true);
+  f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'active-turn', true);
+  const queuedCompact = await f.invoke(MAKER_INVOKE.INPUT_COMPACT, [
+    'sess-cc',
+    { agentKind: 'claude-code', model: 'claude-sonnet', workingDir: '/' },
+  ]);
+  assert.equal(queuedCompact.ok, true, JSON.stringify(queuedCompact.error));
+  assert.equal(f.inputQueue.hasPendingQueuedWork('sess-cc'), true);
+
+  // Fix 4 (P2): a budget write waiting behind the session route lock is rejected when the controller is revoked
+  // before `persistSessionFields` can run inside `createHostSessionUpdate`.
+  let releaseLock;
+  const lockGate = new Promise((resolve) => { releaseLock = resolve; });
+  let lockAcquired;
+  const lockReady = new Promise((resolve) => { lockAcquired = resolve; });
+  const lockHolder = withSessionRouteLock('sess-cc', async () => {
+    lockAcquired();
+    await lockGate;
+  });
+  await lockReady;
+
+  const pendingBudgetInvoke = f.invoke(MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET, ['sess-cc', 333_333]);
+  // Give the invoke time to reach the Host and wait on the route lock, then revoke the controller.
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  await f.host.revoke('desktop');
+  releaseLock();
+  await lockHolder;
+
+  const revokedBudget = await pendingBudgetInvoke.catch((err) => ({ ok: false, error: { message: err.message } }));
+  assert.equal(revokedBudget.ok, false);
+  assert.equal(readSessionContextWindowBudget('sess-cc'), null);
+
+  // Now let the busy turn end so the coordinator drains the queued /compact; revocation must block dispatch.
+  f.setCcTurnRunning(false);
+  f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'active-turn', false);
+  await waitFor(
+    () => !f.inputQueue.hasPendingQueuedWork('sess-cc'),
+    'queued compact drained and rejected',
+  );
+  const afterDrainProjection = f.inputQueue.orcaCoordinator().getProjection('sess-cc');
+  assert.match(afterDrainProjection.error ?? '', /AUTHORIZATION_EXPIRED|PERMISSION_DENIED/);
+  assert.equal(
+    f.sentTurns.filter((entry) => entry.msg?.content === '/compact').length,
+    0,
+    'revoked controller must not dispatch queued /compact',
+  );
 });
