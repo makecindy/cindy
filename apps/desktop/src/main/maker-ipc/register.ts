@@ -24945,7 +24945,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markRemoteSettingPersistedInsideHandler,
     getDesktopProviderService,
     resolveConfiguredContextWindow,
-    readStoredSessionContextWindowBudget,
+    readEffectiveStoredContextWindowBudget,
     listSshCodexProviders,
     getCodexProxyAuthInjectionState,
     recordSessionContextSnapshot,

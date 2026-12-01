@@ -147,7 +147,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
       });
       // 意图必须一起登记：那条 pending 随时可能被「重选当前模型」清掉（SET_MODEL 成功
       // 路径 agentSwitchPending.clear），清掉之后没人再应用预算（Greptile P1，2026-10-24）。
-      pendingSessionContextWindowBudgetReconciles.add(sessionId);
+      pendingSessionContextWindowBudgetReconciles.set(sessionId, { previous, source });
       log.info('session context window budget merged into the pending route switch', {
         sessionId, previous,
         next: latestBudget, targetModel: pendingTarget.model,
@@ -180,7 +180,8 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
       return;
     }
     // 只登记意图、不记 dedup：发送边界会重试，直到新实例确实采用预算。
-    pendingSessionContextWindowBudgetReconciles.add(sessionId);
+    // 旧值与来源一起留着：重放时不能拿当下伙伴值当 `previous`（Greptile P1）。
+    pendingSessionContextWindowBudgetReconciles.set(sessionId, { previous, source });
     log.info('session context window budget rebuild deferred to the send boundary', {
       sessionId, previous, next: latestBudget,
     });
@@ -204,10 +205,11 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     sessionId: string,
     before?: () => void,
   ): Promise<void> => {
-    if (!pendingSessionContextWindowBudgetReconciles.has(sessionId)) return;
+    const pending = pendingSessionContextWindowBudgetReconciles.get(sessionId);
+    if (!pending) return;
     before?.();
     await reconcileSessionContextWindowBudgetUnderLock(
-      sessionId, appliedContextWindowBudgets.get(sessionId) ?? null,
+      sessionId, pending.previous, pending.source,
     );
   };
 

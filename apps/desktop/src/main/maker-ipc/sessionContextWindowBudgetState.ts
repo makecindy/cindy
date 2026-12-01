@@ -13,6 +13,16 @@
 export const appliedContextWindowBudgets = new Map<string, number | null>();
 
 /**
+ * 一条待生效的预算重建意图：登记时的「上一值 + 来源」必须一起留着。
+ * 发送边界重放时若用当下的伙伴值当 `previous`，首次设置伙伴默认会被比成「没变」
+ * 而跳过重建（Greptile P1）。
+ */
+export interface PendingContextWindowBudgetReconcile {
+  previous: number | null;
+  source: 'session' | 'bot';
+}
+
+/**
  * 已登记、但还没真正落到活实例的预算重建意图。
  *
  * 只在这条集合里重放（发送边界），而不是「dedup 缺失就重放」：任务启动时
@@ -20,4 +30,5 @@ export const appliedContextWindowBudgets = new Map<string, number | null>();
  * 还没有条目，靠「缺失」判断会误判窗口变化，把刚配置好的实例再关一次
  * （首条直发多等一次冷启动；Greptile P2，2026-10-24）。
  */
-export const pendingSessionContextWindowBudgetReconciles = new Set<string>();
+export const pendingSessionContextWindowBudgetReconciles =
+  new Map<string, PendingContextWindowBudgetReconcile>();

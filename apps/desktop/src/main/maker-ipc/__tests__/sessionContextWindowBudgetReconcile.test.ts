@@ -145,7 +145,7 @@ describe('session context window budget reconciler', () => {
     // 任务启动时 create opts 已带上偏好预算（applySessionContextWindowBudgetToCreateOpts），
     // 此时 dedup 还没有条目 —— 若按「dedup 缺失」重放，首条直发会把刚配置好的实例再关一次
     // （Greptile P2，2026-10-24）。执行真实的 replay 函数，而不是断言源码文本。
-    if (intentPending) pending.add('task-1');
+    if (intentPending) pending.set('task-1', { previous: null, source: 'session' });
     h.applyRuntimeSetModelChange.mockImplementation(async () => ({ status: 'applied' as const }));
     const { replayPendingSessionContextWindowBudgetUnderLock: replay } = reconcileWith({});
 
@@ -153,6 +153,25 @@ describe('session context window budget reconciler', () => {
     await replay('task-1', before);
     expect(h.applyRuntimeSetModelChange).toHaveBeenCalledTimes(expectedReconciles);
     expect(before).toHaveBeenCalledTimes(expectedReconciles);
+  });
+
+  it('replays with the intent\u2019s own previous value, not the buddy value saved since', async () => {
+    // 回合中登记了意图（旧任务级 300K），之后伙伴默认被改成 50K 并落库。
+    // 发送边界重放若用当下伙伴值当 previous，两边都成 50K → 判「没变」→ 跳过重建，
+    // 活实例永远停在旧窗口（Greptile P1）。
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { replayPendingSessionContextWindowBudgetUnderLock: replay } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      readBotContextWindowBudget: async () => 50_000,
+      readStoredSessionContextWindowBudget: async () => 50_000,
+    });
+    pending.set('task-1', { previous: 300_000, source: 'session' });
+
+    await replay('task-1');
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ previous: 300_000, next: 50_000 }),
+    );
   });
 
   it('skips plugin-engine tasks without coercing them into claude-code', async () => {

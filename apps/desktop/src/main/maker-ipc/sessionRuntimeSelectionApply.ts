@@ -173,7 +173,7 @@ export interface SessionRuntimeSelectionPorts {
   markRemoteSettingPersistedInsideHandler: typeof import('../device-link/dispatch.desktop.js').markRemoteSettingPersistedInsideHandler;
   getDesktopProviderService: () => Pick<ReturnType<typeof import('../maker-host/createDesktopProviderService.js').getDesktopProviderService>, 'listProviders'>;
   resolveConfiguredContextWindow: typeof import('../maker-host/model-context-settings.js').resolveConfiguredContextWindow;
-  readStoredSessionContextWindowBudget: typeof import('../maker-host/model-context-settings.js').readStoredSessionContextWindowBudget;
+  readEffectiveStoredContextWindowBudget: typeof import('../maker-host/model-context-settings.js').readEffectiveStoredContextWindowBudget;
   listSshCodexProviders: typeof import('../maker-host/index.js').listSshCodexProviders;
   getCodexProxyAuthInjectionState: typeof import('../maker-host/codex-proxy-host.desktop.js').getCodexProxyAuthInjectionState;
   recordSessionContextSnapshot: typeof import('../sessionSpendBroadcaster.js').recordSessionContextSnapshot;
@@ -248,7 +248,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       markRemoteSettingPersistedInsideHandler,
       getDesktopProviderService,
       resolveConfiguredContextWindow,
-      readStoredSessionContextWindowBudget,
+      readEffectiveStoredContextWindowBudget,
       listSshCodexProviders,
       getCodexProxyAuthInjectionState,
       recordSessionContextSnapshot,
@@ -908,7 +908,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       // 是含预算的窗口；用不带预算的目录默认大窗去比，占用再高也显得有余量，缩窗
       // 交接 / 二次确认就被整条绕过（Greptile P1，2026-09-22）。上游新增的
       // piConfigurationRefresh 预演路径同样共用这个值。
-      const sessionContextWindowBudget = await readStoredSessionContextWindowBudget(sessionId);
+      const sessionContextWindowBudget = await readEffectiveStoredContextWindowBudget(sessionId);
       const piConfigurationRefresh = runtimeAgentKind === 'pi' && internalOptions.refreshPiConfiguration === true;
       let piPreview = runtimeAgentKind === 'pi' && (runtimeRouteChanged || piConfigurationRefresh) && liveSessionBeforeRouteChange
         ? await liveSessionBeforeRouteChange.previewModelSwitch?.(model, {
