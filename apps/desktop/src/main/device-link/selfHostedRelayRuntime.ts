@@ -1107,7 +1107,7 @@ async function joinAsTenant(link: RelayJoinLink, relayName: string, abort: Abort
   try {
     const request = createAgentNetTenantRequest(networkId, seed, {
       name,
-        accountName: (authManager.getCurrentMembershipDisplayName() ?? normalizeAgentNetReportedName(deviceName(), 'Cindy')).trim().slice(0, 64) || 'Cindy',
+      accountName: (authManager.getCurrentMembershipDisplayName() ?? normalizeAgentNetReportedName(deviceName(), 'Cindy')).trim().slice(0, 64) || 'Cindy',
       inviteCode: link.tenantCode,
       pairingSecret: link.pairSecret,
     });
