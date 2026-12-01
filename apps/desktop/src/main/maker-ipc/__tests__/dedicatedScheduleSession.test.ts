@@ -116,7 +116,12 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     createWorktree?: () => Promise<CreateWorktreeResp>;
   } = {}) {
     const broadcastCreated = vi.fn();
-    const discardWorktree = vi.fn().mockResolvedValue(undefined);
+    const discardedWorktrees = new Set<string>();
+    const discardWorktree = vi.fn(async (sessionId: string, worktreePath: string) => {
+      const db = drizzle(sqlite!, { schema });
+      const row = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, sessionId)).get();
+      if (!row) discardedWorktrees.add(worktreePath);
+    });
     const removeEmptyDialogueDir = vi.fn();
     let seq = 0;
 
@@ -156,7 +161,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       createId: () => `dedicated-${++seq}`,
     });
 
-    return { provision, broadcastCreated, discardWorktree, removeEmptyDialogueDir };
+    return { provision, broadcastCreated, discardWorktree, discardedWorktrees, removeEmptyDialogueDir };
   }
 
   it('waits for checkout before publishing a schedulable session and inherits permissionMode without escalation', async () => {
@@ -331,7 +336,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     await expect(h.provision({ sourceSessionId: 'src-group' })).rejects.toThrow('[UNSUPPORTED_CAPABILITY]');
   });
 
-  it('provisions synchronously when baseRef is specified and rolls back both worktree and row', async () => {
+  it('removes the unsent row before the worktree guard checks for references', async () => {
     await seedSourceSession('src-base', { permissionMode: 'auto' });
     const h = makeHarness();
 
@@ -351,8 +356,25 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     await res.rollback();
     expect(h.discardWorktree).toHaveBeenCalledWith(res.sessionId, '/repo/.cindy-worktrees/pr-follow');
+    expect(h.discardedWorktrees.has('/repo/.cindy-worktrees/pr-follow')).toBe(true);
     const [after] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
     expect(after).toBeUndefined();
+  });
+
+  it('preserves the worktree when rollback cannot remove a task that has been used', async () => {
+    await seedSourceSession('src-used');
+    const harness = makeHarness();
+    const result = await harness.provision({ sourceSessionId: 'src-used', useWorktree: true });
+    const db = drizzle(sqlite!, { schema });
+    const usedAt = Date.now();
+    await db.update(sessions).set({ userSendAt: usedAt }).where(eq(sessions.id, result.sessionId));
+
+    await result.rollback();
+
+    const row = await db.select().from(sessions).where(eq(sessions.id, result.sessionId)).get();
+    expect(row?.userSendAt).toBe(usedAt);
+    expect(row?.worktreePath).toBe(result.worktreePath);
+    expect(harness.discardWorktree).not.toHaveBeenCalled();
   });
 
   it('opens a fresh dialogue session for a dialogue source under useWorktree="auto" and cleans up on rollback', async () => {

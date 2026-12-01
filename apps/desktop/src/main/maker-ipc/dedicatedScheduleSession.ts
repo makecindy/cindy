@@ -241,10 +241,17 @@ export function createDedicatedScheduleSessionProvisioner(
 
     let allocatedDialogueDir: string | undefined;
     const rollback = async () => {
+      try {
+        await deleteRow(sessionId, db);
+        const remaining = await db.select({ id: sessions.id }).from(sessions)
+          .where(eq(sessions.id, sessionId)).get();
+        if (remaining) return;
+      } catch {
+        return;
+      }
       if (worktreePath) {
         await ports.discardWorktree(sessionId, worktreePath).catch(() => undefined);
       }
-      await deleteRow(sessionId, db).catch(() => undefined);
       if (allocatedDialogueDir) {
         cleanupDialogueDir(sessionId, allocatedDialogueDir);
       }
