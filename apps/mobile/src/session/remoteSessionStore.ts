@@ -6520,7 +6520,7 @@ function linkedTaskStatus(sessionId: string, deviceId: string | undefined, sessi
   const sameDevice = sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources);
   if (phase === 'needs-interaction' || (sameDevice && remoteSessionStore.getVisiblePendingInteractions(sessionId).length)) return 'needs-action';
   if (phase === 'running' || remoteSessionStore.isSessionRunning(sessionId, deviceId)) return 'running';
-  if (phase === 'error' || (sameDevice && remoteSessionStore.getSessionRunStatus(sessionId).hasTerminalError)) return 'error';
+  if (phase === 'error' || (session && sameDevice && remoteSessionStore.getSessionRunStatus(sessionId).hasTerminalError)) return 'error';
   return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
 }
 

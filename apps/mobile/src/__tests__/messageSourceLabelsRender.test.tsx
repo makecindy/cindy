@@ -5,6 +5,7 @@
  */
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { Platform } from "react-native";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 // This suite renders zh-CN only. Keep the real i18n initializer, Chinese catalog
 // and English fallback without collecting the ten unused locale catalogs.
@@ -78,13 +79,14 @@ const viewportHarness = vi.hoisted(() => ({
 vi.mock("react-native", async () => {
   const React = await import("react");
   // onLongPress 映射到 contextmenu,便于测试长按显示来源 ID。
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLongPress, onPress, disabled, selectable, style, nativeRef }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
       "div",
       {
         ref: nativeRef,
         "data-testid": testID,
+        "data-native-text": nativeText,
         "data-min-height": layoutStyle.minHeight,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
@@ -122,7 +124,7 @@ vi.mock("react-native", async () => {
   }
   return {
     View: view,
-    Text: view,
+    Text: (props: any) => view({ ...props, nativeText: true }),
     Pressable: view,
     ScrollView: view,
     Modal: () => null,
@@ -1608,8 +1610,27 @@ it('keeps the ordinary session task link and message bubble when the companion c
   }
 });
 
-// Component regression (companion task letter + started tasks, mirrors PC BotStartedTasks):
-// real MessageRenderer + companionProcessItems + remoteSessionStore.
+it('keeps the Android companion task title in the selectable paragraph and opens the link', () => {
+  const previous = Platform.OS;
+  Platform.OS = 'android';
+  const onOpenSessionLink = vi.fn();
+  const url = 'cindy://session/example';
+  const mounted = mount([{ ...msg('answer', `查看[排查任务](${url})后继续`, null), role: 'assistant' }], {
+    companion: true, onOpenSessionLink,
+  });
+  try {
+    const link = [...mounted.host.querySelectorAll<HTMLElement>('[data-native-text]')].find(span =>
+      !span.childElementCount && span.textContent?.includes('排查任务'));
+    // Android embeds a child View as an object placeholder in the parent TextView's selection.
+    expect(link?.parentElement?.hasAttribute('data-native-text')).toBe(true);
+    act(() => link!.click());
+    expect(onOpenSessionLink).toHaveBeenCalledWith(url);
+  } finally {
+    mounted.unmount();
+    Platform.OS = previous;
+  }
+});
+
 it('renders companion task letters as a collapsible left-aligned pill instead of a user bubble', () => {
   const onOpenOriginSession = vi.fn();
   const letter = msg(
@@ -1724,6 +1745,9 @@ it('renders companion started tasks in the reply footer and standalone card with
     const footerRow = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTaskRow"]');
     act(() => footerRow!.click());
     expect(onOpenOriginSession).toHaveBeenCalledWith('task-live');
+    act(() => remoteSessionStore.applySessionPatch('dev-1', 'task-live', { status: 'archived' }));
+    expect(footerRow?.textContent).toContain('旧标题');
+    expect(footer?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
 
     const card = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksCard"]');
     expect(card?.textContent).toContain('交出的任务');

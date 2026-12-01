@@ -7636,13 +7636,15 @@ function MarkdownSessionLinkSpan({
 }) {
   const link = useMarkdownSessionLink({ inline, session, sessionLinkTitles, onOpenSessionLink });
   const companion = useContext(CompanionChatContext).active;
-  if (companion && !session.messageClientId) {
+  const taskReference = companion && !session.messageClientId;
+  // Android's selection menu reads the paragraph text; an inline View contributes only a placeholder.
+  if (taskReference && Platform.OS !== 'android') {
     return <CompanionTaskLinkSpan title={link.title} onPress={link.onPress}
       nativeSpan={SpanText === MarkdownSelectableSpan} baseStyle={baseStyle} styles={styles} />;
   }
   return (
     <SpanText onPress={link.onPress}
-      style={clickableInlineStyle(styles, link.onPress, baseStyle, styles.sessionLinkChipText)}>
+      style={clickableInlineStyle(styles, link.onPress, baseStyle, taskReference ? styles.taskReference : styles.sessionLinkChipText)}>
       {link.text}
     </SpanText>
   );
