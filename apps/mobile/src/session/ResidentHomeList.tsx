@@ -89,9 +89,12 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   // when the user returns Home while a detail screen is still mounted, that
   // detail entry must stay hidden instead of covering the home list with stale
   // content at the sidebar frame.
+  // A home entry is only live while the route is actually Home; a detail entry
+  // only while a detail pane is on screen. Testing the entry's origin alone
+  // would keep a retained list visible on settings and other plain routes.
   const visible = entry
     ? entry.kind === 'home'
-      ? rootHome || persistent
+      ? homeRoute && (rootHome || persistent)
       : persistent && isPaneDetailRoute(segments)
     : false;
   const reduceMotion = useReduceMotionEnabled();
