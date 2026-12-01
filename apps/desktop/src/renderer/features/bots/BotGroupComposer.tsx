@@ -130,6 +130,7 @@ import { useBotGroupVoiceInput } from './useBotGroupVoiceInput';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { isVoiceInputShortcutMatch } from '@/voice-input/shortcut';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { botGroupInputElement, type BotGroupInitialPaste, type BotGroupTextInput } from './botGroupTextInput';
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
@@ -762,6 +763,7 @@ export function BotGroupComposer({
     }
     if (voice.isBusy) {
       if (event.key === 'Escape') {
+        if (hasOpenLightboxLayer()) return;
         event.preventDefault();
         event.stopPropagation();
         void voice.cancel();

@@ -38,6 +38,8 @@ import { BotAvatar } from './BotAvatar';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { chatErrorKey } from './chatError';
 import { refreshBotGroups } from './botGroupStore';
+import { unpinBotGroup } from './teammatesSectionPrefs';
+import { toast } from '@/lib/toast';
 import { chatGroupMembership, groupAssistantComputerOptions } from '@cindy/maker-shared/botGroupPresentation';
 import { BOT_GROUP_SETTINGS_PAGE_PARAM, BOT_GROUP_SETTINGS_PARAM, botGroupPathBasename } from './botGroupPresentation';
 
@@ -171,7 +173,11 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
     const owner = getDataOwnerGeneration();
     try {
       const result = await api().manage({ groupId: group.id, action });
-      if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return false;
+      if (!isDataOwnerGenerationCurrent(owner)) return false;
+      if (result.ok && action.type === 'archive' && action.archived && !unpinBotGroup(owner.dataOwnerId, group.id)) {
+        toast.error(t('bots.list.pinFailed'));
+      }
+      if (!mounted.current) return false;
       if (!result.ok) { setError(t(chatErrorKey(result.errorCode))); if (result.errorCode === 'REVISION_CONFLICT' && action.type !== 'hide') refreshBotGroups(); return false; }
       refreshBotGroups();
       if (exit) navigate('/bots');
