@@ -96,6 +96,29 @@ describe('SlashCommandDecoration', () => {
     expect(getEditedSlashCommandEnd(state, 1)).toBeUndefined();
   });
 
+  it('preserves a valid edited skill range when the command roster refreshes', () => {
+    const plugin = createSlashCommandPlugin();
+    let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans prose'))), plugins: [plugin] });
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('writing-plans')]));
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3, 9)));
+    state = state.apply(state.tr.insertText('ex'));
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('executing-plans')]));
+    const end = getEditedSlashCommandEnd(state, 1);
+    expect(end).toBe(11);
+    state = state.apply(replaceSlashCommandRunWithText(state.tr, schema, 1, end!, 'executing-plans'));
+    expect(state.doc.textContent).toBe('/executing-plans  prose');
+  });
+
+  it('invalidates the edited range when a roster refresh also crosses its boundary', () => {
+    const plugin = createSlashCommandPlugin();
+    let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans prose'))), plugins: [plugin] });
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('writing-plans')]));
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3, 9)));
+    state = state.apply(state.tr.insertText('ex'));
+    state = state.apply(state.tr.delete(5, 14).setMeta('slashCommandDecoration', [command('executing-plans')]));
+    expect(getEditedSlashCommandEnd(state, 1)).toBeUndefined();
+  });
+
   it('does not track a range containing an inserted inline reference', () => {
     const plugin = createSlashCommandPlugin();
     let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans'))), plugins: [plugin] });
