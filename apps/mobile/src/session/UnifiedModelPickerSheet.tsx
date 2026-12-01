@@ -1147,6 +1147,14 @@ export function UnifiedModelPickerSheet(
       t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
     modelQuota: pluginEngineModelQuota,
   };
+  const mergedFavoriteRow = (item: MobileModelFavorite, entry: UnifiedModelEntry, deviceId?: string) => {
+    const merged = sourceRoutes.mergedOf(entry.providerId, entry.capabilities[item.agent]?.wireModelId ?? entry.modelId, deviceId);
+    if (!merged) return null;
+    const mergedEntry = resolveStoredModelEntry(entries, merged.providerId, merged.modelId);
+    return mergedEntry && sourceRoutes.hit(mergedEntry.providerId, mergedEntry.modelId)
+      ? makeRow(mergedEntry, item)
+      : null;
+  };
   // 收藏和本机收藏排在同一节里:位置编在 providerId 里的,到那台电脑的目录里找模型,
   // 点开即在那台运行。那台电脑离线(包括只因任务的 Agent 在那台、靠缓存留在列表里)或没开放远程调用时
   // 先不显示,收藏本身保留。分享来的模型用同一套规则:键必须对上当前这条分享的成员身份。
@@ -1168,7 +1176,7 @@ export function UnifiedModelPickerSheet(
         ? [
             {
               kind: "model",
-              row: makeRemoteRow(directory, entry, {
+              row: mergedFavoriteRow(item, entry, directory.catalog.deviceId) ?? makeRemoteRow(directory, entry, {
                 ...item,
                 providerId: source.providerId,
               }),
@@ -1188,7 +1196,7 @@ export function UnifiedModelPickerSheet(
         ? [
             {
               kind: "model",
-              row: makeRemoteRow(directory, entry, {
+              row: mergedFavoriteRow(item, entry, directory.catalog.deviceId) ?? makeRemoteRow(directory, entry, {
                 ...item,
                 providerId: share.providerId,
               }),
@@ -1197,7 +1205,7 @@ export function UnifiedModelPickerSheet(
         : [];
     }
     const entry = resolveStoredModelEntry(entries, item.providerId, item.modelId);
-    return entry ? [{ kind: "model", row: makeRow(entry, item) }] : [];
+    return entry ? [{ kind: "model", row: mergedFavoriteRow(item, entry) ?? makeRow(entry, item) }] : [];
   });
   const rowProviderName = (row: UnifiedMobileRow) => {
     const device = row.remoteDevice;
@@ -2474,7 +2482,9 @@ export function UnifiedModelPickerSheet(
                         ? {
                             ...config,
                             providerId: item.providerId,
-                            modelId: row.entry.enginePreferenceId ?? row.entry.modelId,
+                            modelId: item.providerId === favoriteSource
+                              ? row.entry.enginePreferenceId ?? row.entry.modelId
+                              : item.modelId,
                             uid: item.uid,
                           }
                         : item,

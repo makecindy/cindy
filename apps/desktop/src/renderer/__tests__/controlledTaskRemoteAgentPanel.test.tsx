@@ -862,12 +862,14 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     expect(readDevices).toHaveBeenCalledTimes(2);
     const railKeys = Array.from(document.querySelectorAll('[data-rail-item]')).map((el) => el.getAttribute('data-rail-item'));
     expect(railKeys).toContain('model-groups');
-    expect(railKeys).toContain('provider:sroute:auto:openai');
-    expect(railKeys).not.toContain('provider:openai-1');
-    expect(railKeys).not.toContain('provider:openai-2');
-    expect(railKeys).not.toContain('provider:openai-3');
-    expect(railKeys.some((key) => key?.startsWith('remote:'))).toBe(false);
+    expect(railKeys).not.toContain('provider:sroute:auto:openai');
+    expect(railKeys).toEqual(expect.arrayContaining(['provider:openai-1', 'provider:openai-2', 'provider:openai-3']));
+    expect(railKeys.some((key) => key?.startsWith('remote:') && key.endsWith(':openai-peer'))).toBe(true);
 
+    fireEvent.click(document.querySelector('[data-rail-item="model-groups"]')!);
+    const mergedTab = document.querySelector('[data-picker-sub-tab="sroute:auto:openai"]');
+    expect(mergedTab).not.toBeNull();
+    fireEvent.click(mergedTab!);
     const row = within(list()).getByText('GPT-6.2-Astra').closest('[data-unified-anchor]') as HTMLElement;
     await act(async () => {
       fireEvent.click(row);

@@ -75,7 +75,8 @@ export interface MixedBalanceInput {
   /** 一个供应商的账号：`deviceId` 为 null 是被控电脑自己，否则是自己的另一台电脑。读不到时为 undefined。 */
   poolOf(deviceId: string | null, providerId: string): BalancePool | undefined;
   /** 被控电脑选路时读到的这个来源的余额(%)；`accountId` 给了只看那个账号。读不到为 null。 */
-  routeLeftOf(deviceId: string | null, providerId: string, accountId?: string): number | null;
+  routeLeftOf(deviceId: string | null, providerId: string, accountId?: string, modelId?: string): number | null;
+  expandedRouteId?: string;
   /** 一个来源是不是别人分享来的(账号读不到，也不算「快过期」：不是用户自己的)。 */
   isShare(deviceId: string): boolean;
   /** 成员怎么称呼：供应商的名字，不在被控电脑上时带上它在哪。 */
@@ -135,8 +136,9 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
     model: PluginQuotaModelRef | null = defaultModel,
   ): Cell => {
     const fallback = (): number | null => {
-      if (!picked) return input.routeLeftOf(deviceId, providerId);
-      const values = [...picked].filter(([, off]) => !off).map(([id]) => input.routeLeftOf(deviceId, providerId, id));
+      const modelId = model?.id ?? undefined;
+      if (!picked) return input.routeLeftOf(deviceId, providerId, undefined, modelId);
+      const values = [...picked].filter(([, off]) => !off).map(([id]) => input.routeLeftOf(deviceId, providerId, id, modelId));
       const known = values.filter((value): value is number => value !== null);
       // 同一个成员读到几份时取最紧的一份：有的额度只管某个模型。
       return known.length > 0 ? Math.min(...known) : null;
@@ -166,6 +168,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
   const computeMembers = (
     sources: readonly HostSourceRouteMember[],
     model: PluginQuotaModelRef | null,
+    expanded?: HostExpandedRoute,
   ): { members: MixedBalanceMember[]; expiring: ExpiringQuota[] } => {
     const cells = new Map<string, { deviceId: string | null; providerId: string; sources: HostSourceRoute['sources']; picked: Map<string, boolean> }>();
     for (const source of sources) {
@@ -180,7 +183,11 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
     const expiring: ExpiringQuota[] = [];
     const members = [...cells].map(([key, cell]): MixedBalanceMember => {
       const off = cell.sources.every((source) => source.off === true);
-      const read = providerCell(cell.deviceId, cell.providerId, cell.picked.size > 0 ? cell.picked : undefined, model);
+      const member = expanded?.candidates.find((candidate) => !candidate.off
+        && (candidate.agentDeviceId ?? null) === cell.deviceId && candidate.providerId === cell.providerId
+        && (cell.picked.size === 0 || (candidate.accountId && cell.picked.has(candidate.accountId))));
+      const read = providerCell(cell.deviceId, cell.providerId, cell.picked.size > 0 ? cell.picked : undefined,
+        member ? { id: member.model, displayName: expanded?.name } : model);
       if (!off) expiring.push(...read.expiring);
       return { key, name: input.memberName(cell.deviceId, cell.providerId), left: read.left, off };
     });
@@ -199,7 +206,8 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
   const sourceRouteById = new Map(sourceRoutes.map((route) => [route.id, route]));
   const bySourceRoute = new Map<string, MobileMixedBalance>();
   for (const route of sourceRoutes) {
-    const { members, expiring } = computeMembers(route.sources, defaultModel);
+    const expanded = payload?.expandedRoutes.find((item) => item.id === input.expandedRouteId && item.parent.id === route.id);
+    const { members, expiring } = computeMembers(route.sources, defaultModel, expanded);
     const balance = settle(mixedBalanceKeyOfSourceRoute(route.id), route.name, members, expiring);
     if (balance) bySourceRoute.set(route.id, balance);
   }
@@ -213,12 +221,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
       if (candidate.mergedRouteId) {
         const owner = sourceRouteById.get(candidate.mergedRouteId);
         const expanded = owner
-          ? payload?.expandedRoutes.find((item) =>
-            item.parent.id === owner.id
-            && (candidate.mergedModel
-              ? (item.parent.model ?? item.id) === candidate.mergedModel
-              : item.candidates.some((entry) => entry.model === candidate.model)),
-          )
+          ? expandedForCandidate(payload?.expandedRoutes ?? [], candidate)
           : undefined;
         if (owner && expanded && expanded.candidates.length > 0) {
           const filtered = filterSourcesForExpanded(owner.sources, expanded);
@@ -229,6 +232,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
           const { members: scopedMembers, expiring: scopedExpiring } = computeMembers(
             filtered.length > 0 ? filtered : owner.sources,
             scopedModel,
+            expanded,
           );
           const left = averageRemainingPercent(scopedMembers.filter((member) => !member.off).map((member) => member.left));
           if (!off) expiring.push(...scopedExpiring);
@@ -271,31 +275,48 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
 
 /**
  * 读不到账号、要靠被控电脑选路时的读数来写余额的成员，分别在哪几条路由里：只为这些路由向被控电脑问一次(useHostRouteQuota)，
- * 账号都读得到的路由不问。合并整个供应商的路由只挑刚好覆盖这些成员的几条展开出来的路由，不把几十个模型逐个问一遍。
+ * 账号都读得到的路由不问。自定义路由引用的合并模型按模型逐条试算，总览只补读还没有样本的成员。
  */
 export function routeQuotaProbes(
   payload: HostModelGroupsPayload | null | undefined,
   readable: (deviceId: string | null, providerId: string) => boolean,
 ): string[] {
-  const probes: string[] = [];
+  const probes = new Set<string>();
+  const userRoutes = payload?.userRoutes ?? [];
   for (const route of (payload?.sourceRoutes ?? []).filter((item) => !item.hidden)) {
     const wanted = new Set(route.sources
       .filter((source) => !source.off && !readable(source.agentDeviceId ?? null, source.providerId))
       .map((source) => `${source.agentDeviceId ?? ''}\u0000${source.providerId}`));
-    for (const child of payload?.expandedRoutes ?? []) {
+    const children = (payload?.expandedRoutes ?? []).filter((child) => !child.hidden && child.parent.id === route.id);
+    const referenced = new Set(userRoutes.flatMap((userRoute) => userRoute.candidates.flatMap((candidate) => {
+      if (candidate.off || candidate.mergedRouteId !== route.id) return [];
+      const child = expandedForCandidate(children, candidate);
+      return child ? [child] : [];
+    })));
+    const matchesUnreadable = (child: HostExpandedRoute) => child.candidates.filter((member) => !member.off
+      && wanted.has(`${member.agentDeviceId ?? ''}\u0000${member.providerId}`));
+    const sampled = [...referenced].filter((child) => matchesUnreadable(child).length > 0);
+    for (const child of sampled) probes.add(child.id);
+    for (const child of [...sampled, ...children]) {
       if (wanted.size === 0) break;
-      if (child.parent.id !== route.id) continue;
-      const hit = child.candidates.filter((candidate) => wanted.has(`${candidate.agentDeviceId ?? ''}\u0000${candidate.providerId}`));
+      const hit = matchesUnreadable(child);
       if (hit.length === 0) continue;
       for (const candidate of hit) wanted.delete(`${candidate.agentDeviceId ?? ''}\u0000${candidate.providerId}`);
-      probes.push(child.id);
+      probes.add(child.id);
     }
   }
-  for (const route of payload?.userRoutes ?? []) {
+  for (const route of userRoutes) {
     if (route.candidates.some((candidate) => !candidate.off && !candidate.mergedRouteId
-      && !readable(candidate.agentDeviceId ?? null, candidate.providerId))) probes.push(route.id);
+      && !readable(candidate.agentDeviceId ?? null, candidate.providerId))) probes.add(route.id);
   }
-  return probes;
+  return [...probes];
+}
+
+function expandedForCandidate(routes: readonly HostExpandedRoute[], candidate: HostUserRouteCandidate): HostExpandedRoute | undefined {
+  return routes.find((route) => !route.hidden && route.parent.id === candidate.mergedRouteId
+    && (candidate.mergedModel
+      ? (route.parent.model ?? route.id) === candidate.mergedModel
+      : route.candidates.some((member) => member.model === candidate.model)));
 }
 
 /** 要读账号池的一处：`deviceId` 为 null 是被控电脑自己。 */
@@ -308,6 +329,7 @@ export interface SessionMixedBalanceScope {
   localPickedAccounts?: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
   targets: BalancePoolTarget[];
   model?: PluginQuotaModelRef | null;
+  expandedRouteId?: string;
   title?: string | null;
 }
 
@@ -343,7 +365,10 @@ export function sessionMixedBalanceScope(
   if (sourceRouteId) {
     const sourceRoute = payload.sourceRoutes.find((route) => route.id === sourceRouteId && !route.hidden);
     if (!sourceRoute) return standaloneScope();
-    const expanded = binding.parentId ? payload.expandedRoutes.find((route) => route.id === binding.selection.id) : undefined;
+    const expanded = payload.expandedRoutes.find((route) => !route.hidden && route.parent.id === sourceRouteId
+      && (binding.parentId ? route.id === binding.selection.id : route.candidates.some((candidate) =>
+        candidate.model === session.model && candidate.providerId === session.providerId
+          && (candidate.agentDeviceId ?? null) === (session.agentDeviceId ?? null))));
     if (expanded && expanded.candidates.length > 0) {
       const effectiveModelId = expanded.candidates[0]?.model || session.model || null;
       const scopedModel: PluginQuotaModelRef = effectiveModelId
@@ -398,6 +423,7 @@ export function sessionMixedBalanceScope(
         localProviderIds: [],
         targets: scopedRoute.sources.map((source) => ({ deviceId: source.agentDeviceId ?? null, providerId: source.providerId })),
         model: scopedModel,
+        expandedRouteId: expanded.id,
         title,
       };
     }
@@ -418,15 +444,11 @@ export function sessionMixedBalanceScope(
   // 自己排的路由里引用了合并的供应商的那几行，连同被引用的那几条及对应展开模型一起带上。
   const sourceRouteIds = new Set(userRoute.candidates.flatMap((candidate) => candidate.mergedRouteId ?? []));
   const sourceRoutes = payload.sourceRoutes.filter((route) => !route.hidden && sourceRouteIds.has(route.id));
-  const referencedExpanded = payload.expandedRoutes.filter((route) =>
-    sourceRouteIds.has(route.parent.id)
-    && userRoute.candidates.some((candidate) =>
-      candidate.mergedRouteId === route.parent.id
-      && (candidate.mergedModel
-        ? (route.parent.model ?? route.id) === candidate.mergedModel
-        : route.candidates.some((entry) => entry.model === candidate.model)),
-    ),
-  );
+  const referencedExpanded = [...new Set(userRoute.candidates.flatMap((candidate) => {
+    if (!candidate.mergedRouteId || !sourceRouteIds.has(candidate.mergedRouteId)) return [];
+    const route = expandedForCandidate(payload.expandedRoutes, candidate);
+    return route ? [route] : [];
+  }))];
   const expandedRoutes = referencedExpanded.length > 0
     ? referencedExpanded
     : payload.expandedRoutes.filter((route) => sourceRouteIds.has(route.parent.id));
@@ -454,11 +476,11 @@ export function sessionMixedBalanceScope(
 const record = (value: unknown): Record<string, unknown> | null =>
   (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim().slice(0, 256) : '');
-export const routeQuotaReadingKey = (deviceId: string | null, providerId: string, accountId?: string) =>
-  `${deviceId ?? ''}\u0000${providerId}\u0000${accountId ?? ''}`;
+export const routeQuotaReadingKey = (deviceId: string | null, providerId: string, accountId?: string, modelId?: string) =>
+  `${deviceId ?? ''}\u0000${providerId}\u0000${accountId ?? ''}${modelId ? `\u0000${modelId}` : ''}`;
 
 /**
- * 一次选路试算里每个来源的余额(%)，按不可信数据解析：键是(电脑、供应商、账号)，另按(电脑、供应商)各留一份最紧的。
+ * 模型余额保留试算返回的模型 ID；总览另存不区分模型的最紧读数。
  * 已过重置时刻的读数不算。
  */
 export function parseRouteQuotaReadings(raw: unknown, nowMs: number, into: Map<string, number> = new Map()): Map<string, number> {
@@ -475,7 +497,10 @@ export function parseRouteQuotaReadings(raw: unknown, nowMs: number, into: Map<s
     const left = Math.max(0, Math.min(100, Math.round(100 - used)));
     const deviceId = text(entry?.agentDeviceId) || null;
     const accountId = text(entry?.accountId) || undefined;
-    for (const key of new Set([routeQuotaReadingKey(deviceId, providerId, accountId), routeQuotaReadingKey(deviceId, providerId)])) {
+    const modelId = text(entry?.model) || undefined;
+    const keys = [routeQuotaReadingKey(deviceId, providerId, accountId), routeQuotaReadingKey(deviceId, providerId)];
+    if (modelId) keys.push(routeQuotaReadingKey(deviceId, providerId, accountId, modelId), routeQuotaReadingKey(deviceId, providerId, undefined, modelId));
+    for (const key of new Set(keys)) {
       // 同一个成员读到几份时取最紧的一份：有的额度只管某个模型。
       into.set(key, Math.min(into.get(key) ?? 100, left));
     }

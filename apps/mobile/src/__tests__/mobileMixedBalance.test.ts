@@ -17,6 +17,7 @@ import {
   mixedBalanceKeyOfUserRoute,
   parseRouteQuotaReadings,
   routeQuotaProbes,
+  routeQuotaReadingKey,
   sessionMixedBalanceScope,
   type BalancePool,
   type MixedBalanceInput,
@@ -45,7 +46,7 @@ function build(
     payload,
     localProviderIds,
     poolOf: (deviceId, providerId) => pools[`${deviceId ?? ''}/${providerId}`],
-    routeLeftOf: (deviceId, providerId, accountId) => readings[`${deviceId ?? ''}/${providerId}/${accountId ?? ''}`] ?? null,
+    routeLeftOf: (deviceId, providerId, accountId, modelId) => readings[routeQuotaReadingKey(deviceId, providerId, accountId, modelId)] ?? null,
     isShare: (deviceId) => deviceId.startsWith('share:'),
     memberName: (deviceId, providerId) => (deviceId ? `${providerId}@${deviceId}` : providerId),
     candidateName: (candidate) => `${candidate.model} · ${candidate.providerId}`,
@@ -102,7 +103,7 @@ describe('手机上的混合余额', () => {
       '/anthropic': { accounts: [{ id: 'default', identity: 'me@x.dev', usage: soon }] },
       // 分享来的即使给了账号池也不看：账号不是用户自己的。
       [`${SHARE}/anthropic`]: { accounts: [{ id: 'default', usage: soon }] },
-    }, { [`${SHARE}/anthropic/`]: 30 });
+    }, { [routeQuotaReadingKey(SHARE, 'anthropic')]: 30 });
     const balance = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
     // 本机 60%、分享 30%，连不上的那台电脑没有数、不算进平均。
     expect(balance?.left).toBe(45);
@@ -193,6 +194,30 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
       '\u0000openai\u0000': 45,
     });
     expect(parseRouteQuotaReadings({ outcome: 'missing' }, NOW).size).toBe(0);
+  });
+
+  it('分别读取路由引用的模型，同一分享的两个模型保留各自的余额', () => {
+    const payload = payloadOf({
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', sources: [{ providerId: 'anthropic', agentDeviceId: SHARE }] }],
+      expandedRoutes: ['opus', 'sonnet'].map((model) => ({
+        id: 'expanded:' + model, name: model, parent: { id: 'auto:anthropic', name: 'Anthropic', model },
+        candidates: [{ agentKind: 'cc', providerId: 'anthropic', agentDeviceId: SHARE, model }],
+      })),
+      userRoutes: [{ id: 'daily', name: '日常', candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', agentDeviceId: SHARE, model: 'sonnet', mergedRouteId: 'auto:anthropic', mergedModel: 'sonnet' },
+        { agentKind: 'cc', providerId: 'anthropic', agentDeviceId: SHARE, model: 'opus' },
+      ] }],
+    });
+    expect(routeQuotaProbes(payload, () => false)).toEqual(['expanded:sonnet', 'daily']);
+    const readings = parseRouteQuotaReadings({ trace: [
+      { providerId: 'anthropic', agentDeviceId: SHARE, model: 'opus', quota: { usedPercent: 20 } },
+      { providerId: 'anthropic', agentDeviceId: SHARE, model: 'sonnet', quota: { usedPercent: 80 } },
+    ] }, NOW);
+    const balances = build(payload, {}, Object.fromEntries(readings));
+    expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'))?.left).toBe(20);
+    expect(balances.get(mixedBalanceKeyOfUserRoute('daily'))).toMatchObject({
+      left: 50, members: [{ left: 20 }, { left: 80 }],
+    });
   });
 });
 

@@ -79,7 +79,7 @@ export function useMobileMixedBalances(options: MobileMixedBalanceOptions): Read
       payload,
       localProviderIds: localKey ? localKey.split('\u0001') : [],
       poolOf,
-      routeLeftOf: (target, providerId, accountId) => readings.get(readingKey(target, providerId, accountId)) ?? null,
+      routeLeftOf: (target, providerId, accountId, modelId) => readings.get(readingKey(target, providerId, accountId, modelId)) ?? null,
       isShare: isProviderShareAgentDeviceId,
       memberName,
       candidateName,

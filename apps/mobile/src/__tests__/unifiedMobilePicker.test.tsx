@@ -131,18 +131,26 @@ it('keeps a merged member listed as its own source and tells a routed row from a
     capabilities:{codex:{wireModelId:'codex/model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,contextWindow:200000}}});
   test.entriesFor=(providers)=>providers.map((provider:any)=>entry(provider.id));
   const onAttach=vi.fn();
+  const onSelect=vi.fn(async()=>true);
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true}];
   await mount(undefined,{existingSessionRoute:false,
     providers:[{id:'account',name:'Provider',agents:['codex'],routing:{codex:{}},connected:true,models:{codex:[{id:'codex/model',name:'Model',efforts:[]}]}}],
-    unified:{scope:'user-device',agents:['codex'],loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),
+    unified:{scope:'user-device',agents:['codex'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
       modelGroups:{rows:[],onSelect:vi.fn(async()=>true),onAttach,sourceRoutesPayload:{groups:[],
         sourceRoutes:[{id:'auto:account',name:'Account',sources:[{providerId:'account'}]}],
         expandedRoutes:[{id:'src:model',name:'Model',parent:{id:'auto:account',name:'Account'},candidates:[{agentKind:'codex',providerId:'account',model:'codex/model'}]}]}}}});
   expect(test.view.filters.map((f:any)=>[f.id,!!f.routeBlock])).toEqual([['all',false],['sroute:auto:account',true],['account',false]]);
-  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['sroute:auto:account','account']);
-  await act(async()=>test.view.onSelect(test.view.groups[1].rows[0]));
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['favorites','sroute:auto:account','account']);
+  await act(async()=>test.view.onSelect(test.view.groups[2].rows[0]));
   expect(onAttach).toHaveBeenLastCalledWith(null);
-  await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.onSelect(test.view.groups[1].rows[0]));
   expect(onAttach).toHaveBeenLastCalledWith('src:model');
+  await act(async()=>test.view.subTabs.onSelect('favorites'));
+  const favorite=test.view.groups.find((group:any)=>group.key==='favorites').rows[0];
+  await act(async()=>test.view.onSelect(favorite));
+  expect(onSelect).toHaveBeenLastCalledWith({providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true},{deviceId:null});
+  expect(onAttach).toHaveBeenLastCalledWith('src:model');
+  expect(test.prefs.favorites[0].providerId).toBe('account');
 });
 it('edits a favorite only through explicit editing and save, without changing the current task',async()=>{
   test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:false}];

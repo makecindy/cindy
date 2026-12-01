@@ -87,7 +87,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
 
   /** 其他电脑与分享来的位置各自允许远程调用的供应商与插件引擎，按账号缓存。 */
   let remoteCatalogs: { scope: string; at: number; provisional: boolean; value: Map<string, ProviderView[]>; pluginEngines: Map<string, PluginEngineView[]> } | null = null;
-  let remoteReading: { scope: string; promise: Promise<void> } | null = null;
+  let remoteReading: { scope: string; promise: Promise<void>; invalidated: boolean } | null = null;
   let lastLocal: { scope: string; views: ProviderView[]; pluginEngines: readonly PluginEngineView[] } | null = null;
   let refreshing: Promise<void> | null = null;
   let refreshedAt = 0;
@@ -145,7 +145,8 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
    * away while keeping the previous snapshot as transient-timeout fallback.
    */
   function invalidateRemoteCatalogs(): void {
-    if (remoteCatalogs) remoteCatalogs = { ...remoteCatalogs, at: 0, provisional: true };
+    if (remoteCatalogs) remoteCatalogs = { ...remoteCatalogs, at: -Infinity, provisional: true };
+    if (remoteReading?.scope === ports.scope()) remoteReading.invalidated = true;
     refreshedAt = 0;
   }
 
@@ -164,9 +165,9 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), MODEL_GROUP_REMOTE_WAIT_MS); }),
       ]).finally(() => clearTimeout(timer));
     };
-    const promise: Promise<void> = (async () => {
+    const promise: Promise<void> = Promise.resolve().then(async () => {
       const { status, locations } = await ports.locations!();
-      if (scope !== ports.scope()) return;
+      if (scope !== ports.scope() || remoteReading?.promise !== promise || remoteReading.invalidated) return;
       const prev = remoteCatalogs?.scope === scope ? remoteCatalogs : null;
       const nextProviders = new Map<string, ProviderView[]>();
       const nextPlugins = new Map<string, PluginEngineView[]>();
@@ -196,7 +197,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
           nextPlugins.set(agentDeviceId, prev.pluginEngines.get(agentDeviceId)!);
         }
       }));
-      if (scope !== ports.scope()) return;
+      if (scope !== ports.scope() || remoteReading?.promise !== promise || remoteReading.invalidated) return;
       // 同账号设备名单读取降级(status === 'degraded')时仅分享来自本机，保留上次已读到的其他电脑条目。
       if (status === 'degraded' && prev) {
         for (const [id, views] of prev.value) {
@@ -210,10 +211,15 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       const provisional = locations.length === 0 && (!prev || prev.provisional);
       remoteCatalogs = { scope, at: now(), provisional, value: nextProviders, pluginEngines: nextPlugins };
       publishCatalog();
-    })().catch(() => {
+    }).catch(() => {
       // locations() 瞬时失败时不清空已读到的远程目录；尚未读到过时保持为空以便下次重试。
-    }).finally(() => { if (remoteReading?.promise === promise) remoteReading = null; });
-    remoteReading = { scope, promise };
+    }).finally(() => {
+      if (remoteReading?.promise !== promise) return;
+      const { invalidated } = remoteReading;
+      remoteReading = null;
+      if (invalidated && scope === ports.scope()) return readRemoteCatalogs(waitForStartup);
+    });
+    remoteReading = { scope, promise, invalidated: false };
     return promise;
   }
 

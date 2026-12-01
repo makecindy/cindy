@@ -395,7 +395,7 @@ export function withMobileSourceRouteProviders(
       const merged = memberOf.get(memberKey(agentDeviceId, providerId));
       if (!merged) return null;
       const mapped = candidateRepModel.get(`${memberKey(agentDeviceId, providerId)}\u0000${modelId}`);
-      return { providerId: merged, modelId: mapped?.routeProviderId === merged ? mapped.modelId : modelId };
+      return mapped?.routeProviderId === merged ? { providerId: merged, modelId: mapped.modelId } : null;
     },
     usageMember: (providerId) => usageMembers.get(providerId) ?? null,
   };
