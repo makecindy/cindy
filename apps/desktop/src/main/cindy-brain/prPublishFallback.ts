@@ -39,12 +39,40 @@ const POSIX_SHELL_WRAPPER_RE =
   /^\s*(?:"[^"\n]*\/(?:zsh|bash|sh)"|'[^'\n]*\/(?:zsh|bash|sh)'|(?:\S*\/)?(?:zsh|bash|sh))\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(['"])([\s\S]*)\1\s*$/;
 const POWERSHELL_WRAPPER_RE =
   /^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-[a-zA-Z]+\s+)*(?:-c|-command)\s+(['"])([\s\S]*)\1\s*$/i;
-const GH_PR_CREATE_RE =
-  /^\s*(?:(?:\(|\$\(\s*)*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"'`]+)\s+)*(?:env\s+)?(?:(?:(?:\/|[A-Za-z]:\\)[^\s"']+[\\/])?gh(?:\.exe)?)\s+pr\s+create(?:\s|$)/;
-const GH_NON_PUBLISH_FLAG_RE = /(?:^|\s)(?:--help|-h|--dry-run)(?:\s|$)/;
-const GH_REPO_FLAG_RE =
-  /(?:^|\s)(?:-R|--repo)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"'`]+))/;
 const HEREDOC_START_RE = /^<<(-?)\s*(?:(['"])([^'"\n]+)\2|\\([A-Za-z0-9_.-]+)|([A-Za-z0-9_.-]+))/;
+const POSIX_SHELL_BASENAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
+const MAX_SHELL_PARSE_DEPTH = 6;
+const GH_NON_PUBLISH_FLAGS = new Set(['--help', '-h', '--dry-run']);
+const GH_PR_CREATE_VALUE_FLAGS = new Set([
+  '-a',
+  '--assignee',
+  '-B',
+  '--base',
+  '-b',
+  '--body',
+  '-F',
+  '--body-file',
+  '-H',
+  '--head',
+  '-l',
+  '--label',
+  '-m',
+  '--milestone',
+  '-p',
+  '--project',
+  '--recover',
+  '-R',
+  '--repo',
+  '-r',
+  '--reviewer',
+  '-T',
+  '--template',
+  '-t',
+  '--title',
+]);
+const SHELL_ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SHELL_REDIRECT_TOKEN_RE = /^(?:\d*(?:<<<|<<-?|<>|<&|<|>>?|>&)|&>>?)(.*)$/;
+const SHELL_CONTROL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', '{', '!']);
 
 function prKey(owner: string, repo: string, prNumber: number): string {
   return `${owner.toLowerCase()}/${repo.toLowerCase()}#${prNumber}`;
@@ -73,28 +101,264 @@ function unwrapShellCommand(raw: string): string {
   return raw;
 }
 
-interface PendingHeredoc {
-  delimiter: string;
-  stripTabs: boolean;
+interface ShellToken {
+  raw: string;
+  value: string;
+  quoted: boolean;
+}
+
+function tokenizeShellSegment(segment: string): ShellToken[] {
+  const tokens: ShellToken[] = [];
+  let i = 0;
+
+  while (i < segment.length) {
+    while (i < segment.length && /\s/.test(segment[i])) i += 1;
+    if (i >= segment.length) break;
+
+    let raw = '';
+    let value = '';
+    let quoted = false;
+    const isWindowsPath = /^[A-Za-z]:\\/.test(segment.slice(i));
+
+    while (i < segment.length && !/\s/.test(segment[i])) {
+      const ch = segment[i];
+      if (ch === "'") {
+        quoted = true;
+        raw += ch;
+        i += 1;
+        while (i < segment.length && segment[i] !== "'") {
+          raw += segment[i];
+          value += segment[i];
+          i += 1;
+        }
+        if (i < segment.length) {
+          raw += "'";
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        quoted = true;
+        raw += ch;
+        i += 1;
+        while (i < segment.length && segment[i] !== '"') {
+          if (segment[i] === '\\' && i + 1 < segment.length) {
+            const next = segment[i + 1];
+            raw += '\\' + next;
+            if (next === '"' || next === '\\' || next === '$' || next === '`') {
+              value += next;
+            } else if (next !== '\n') {
+              value += '\\' + next;
+            }
+            i += 2;
+            continue;
+          }
+          raw += segment[i];
+          value += segment[i];
+          i += 1;
+        }
+        if (i < segment.length) {
+          raw += '"';
+          i += 1;
+        }
+        continue;
+      }
+      if ((ch === '<' || ch === '>') && raw.length > 0 && !/^\d+$/.test(raw) && !SHELL_REDIRECT_TOKEN_RE.test(raw) && raw !== '&') {
+        break;
+      }
+      if (ch === '\\' && !isWindowsPath && i + 1 < segment.length) {
+        const next = segment[i + 1];
+        raw += '\\' + next;
+        if (next !== '\n') value += next;
+        i += 2;
+        continue;
+      }
+      raw += ch;
+      value += ch;
+      i += 1;
+    }
+
+    if (raw) tokens.push({ raw, value, quoted });
+  }
+
+  return tokens;
+}
+
+function stripShellRedirections(tokens: ShellToken[]): ShellToken[] {
+  const out: ShellToken[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const match = SHELL_REDIRECT_TOKEN_RE.exec(tokens[i].raw);
+    if (match) {
+      if (!match[1]) i += 1;
+      continue;
+    }
+    out.push(tokens[i]);
+  }
+  return out;
+}
+
+function skipShellPrefixTokens(tokens: ShellToken[]): number {
+  let idx = 0;
+  while (idx < tokens.length && !tokens[idx].quoted && SHELL_CONTROL_KEYWORDS.has(tokens[idx].raw)) {
+    idx += 1;
+  }
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (SHELL_ENV_ASSIGNMENT_RE.test(tok.raw)) {
+      idx += 1;
+      continue;
+    }
+    if (!tok.quoted && (tok.value === 'command' || tok.value === 'exec')) {
+      idx += 1;
+      while (idx < tokens.length && !tokens[idx].quoted && /^-[a-zA-Z]+$/.test(tokens[idx].value)) {
+        idx += 1;
+      }
+      if (idx < tokens.length && !tokens[idx].quoted && tokens[idx].value === '--') idx += 1;
+      continue;
+    }
+    if (!tok.quoted && tok.value === 'env') {
+      idx += 1;
+      while (idx < tokens.length) {
+        const arg = tokens[idx];
+        if (SHELL_ENV_ASSIGNMENT_RE.test(arg.raw)) {
+          idx += 1;
+          continue;
+        }
+        if (!arg.quoted && (arg.value === '-u' || arg.value === '-C')) {
+          idx += 2;
+          continue;
+        }
+        if (!arg.quoted && /^-[i0v]+$/.test(arg.value)) {
+          idx += 1;
+          continue;
+        }
+        if (!arg.quoted && arg.value === '--') {
+          idx += 1;
+          break;
+        }
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+  return idx;
+}
+
+function commandBasename(cmd: string): string {
+  const normalized = cmd.replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  return (slash === -1 ? normalized : normalized.slice(slash + 1)).toLowerCase();
 }
 
 /**
- * Split a shell script into top-level executable command segments while ignoring
- * separators and text inside quotes, comments, and heredoc bodies.
+ * Determine whether a command segment invokes a POSIX shell that executes
+ * commands from stdin (so an attached stdin heredoc like `bash -euo pipefail <<'BASH'`
+ * should be recursively parsed as executable script, unlike `cat <<'EOF'`,
+ * `bash -n <<'EOF'`, `bash -c ... <<'EOF'`, or `bash script.sh <<'EOF'`).
  */
-function extractExecutableSegments(script: string): string[] {
+function isShellStdinHeredocSegment(segment: string): boolean {
+  const tokens = stripShellRedirections(tokenizeShellSegment(segment));
+  const start = skipShellPrefixTokens(tokens);
+  if (start >= tokens.length) return false;
+  if (!POSIX_SHELL_BASENAMES.has(commandBasename(tokens[start].value))) return false;
+
+  let forceStdin = false;
+  let endOfOptions = false;
+  for (let i = start + 1; i < tokens.length; i += 1) {
+    const arg = tokens[i].value;
+    if (!endOfOptions) {
+      if (arg === '--' || arg === '-') {
+        endOfOptions = true;
+        continue;
+      }
+      if (
+        arg === '--help' ||
+        arg === '--version' ||
+        arg === '--noexec' ||
+        arg === '--dump-strings' ||
+        arg === '--dump-po-strings'
+      ) {
+        return false;
+      }
+      if (arg === '--rcfile' || arg === '--init-file') {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('--')) continue;
+      if (/^[-+][a-zA-Z]+$/.test(arg)) {
+        const flags = arg.slice(1);
+        if (arg[0] === '-') {
+          if (flags.includes('c') || flags.includes('n') || flags.includes('D')) return false;
+          if (flags.includes('s')) forceStdin = true;
+        }
+        if (flags.endsWith('o') || flags.endsWith('O')) {
+          if (arg[0] === '-' && tokens[i + 1]?.value === 'noexec') return false;
+          i += 1;
+        }
+        continue;
+      }
+    }
+    if (forceStdin || arg === '/dev/stdin') return true;
+    return false;
+  }
+  return true;
+}
+
+interface PendingHeredoc {
+  delimiter: string;
+  stripTabs: boolean;
+  isStdin: boolean;
+  executable: boolean;
+  lines: string[];
+}
+
+/**
+ * Split a shell script into executable command segments while ignoring inert
+ * quotes, comments, and data heredoc bodies, and recursively descending into
+ * executable shell stdin heredocs (`bash -euo pipefail <<'BASH'`) and command
+ * substitutions (`$(...)` / `"$(...)"`).
+ */
+function parseExecutableSegments(
+  script: string,
+  startIndex = 0,
+  stopOnCloseParen = false,
+  depth = 0,
+): { segments: string[]; nextIndex: number; closed: boolean } {
   const segments: string[] = [];
   const pendingHeredocs: PendingHeredoc[] = [];
+  const currentSegmentHeredocs: PendingHeredoc[] = [];
+  const parenStack: Array<'subshell' | 'other'> = [];
   let activeHeredoc: PendingHeredoc | null = null;
   let current = '';
   let quote: "'" | '"' | null = null;
   let inComment = false;
-  let i = 0;
+  let i = startIndex;
 
   const flush = () => {
     const trimmed = current.trim();
-    if (trimmed) segments.push(trimmed);
     current = '';
+    if (currentSegmentHeredocs.length > 0) {
+      if (trimmed && depth < MAX_SHELL_PARSE_DEPTH && isShellStdinHeredocSegment(trimmed)) {
+        for (let idx = currentSegmentHeredocs.length - 1; idx >= 0; idx -= 1) {
+          if (currentSegmentHeredocs[idx].isStdin) {
+            currentSegmentHeredocs[idx].executable = true;
+            break;
+          }
+        }
+      }
+      currentSegmentHeredocs.length = 0;
+    }
+    if (trimmed) {
+      if (depth < MAX_SHELL_PARSE_DEPTH) {
+        const unwrapped = unwrapShellCommand(trimmed);
+        if (unwrapped !== trimmed) {
+          segments.push(...parseExecutableSegments(unwrapped, 0, false, depth + 1).segments);
+          return;
+        }
+      }
+      segments.push(trimmed);
+    }
   };
 
   while (i < script.length) {
@@ -105,7 +369,13 @@ function extractExecutableSegments(script: string): string[] {
       const candidate = activeHeredoc.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
       i = nl === -1 ? script.length : nl + 1;
       if (candidate === activeHeredoc.delimiter) {
+        if (activeHeredoc.executable && depth < MAX_SHELL_PARSE_DEPTH) {
+          const body = activeHeredoc.lines.join('\n');
+          segments.push(...parseExecutableSegments(body, 0, false, depth + 1).segments);
+        }
         activeHeredoc = pendingHeredocs.shift() ?? null;
+      } else if (activeHeredoc.executable) {
+        activeHeredoc.lines.push(candidate);
       }
       continue;
     }
@@ -137,6 +407,16 @@ function extractExecutableSegments(script: string): string[] {
         i += 2;
         continue;
       }
+      if (ch === '$' && script[i + 1] === '(' && depth < MAX_SHELL_PARSE_DEPTH) {
+        const sub = parseExecutableSegments(script, i + 2, true, depth + 1);
+        i = sub.nextIndex;
+        if (!sub.closed) {
+          return { segments, nextIndex: i, closed: false };
+        }
+        segments.push(...sub.segments);
+        current += '$(...)';
+        continue;
+      }
       current += ch;
       if (ch === '"') quote = null;
       i += 1;
@@ -149,8 +429,23 @@ function extractExecutableSegments(script: string): string[] {
         i += 2;
         continue;
       }
+      if (script[i + 1] === '\r' && script[i + 2] === '\n') {
+        i += 3;
+        continue;
+      }
       current += ch + script[i + 1];
       i += 2;
+      continue;
+    }
+
+    if (ch === '$' && script[i + 1] === '(' && depth < MAX_SHELL_PARSE_DEPTH) {
+      const sub = parseExecutableSegments(script, i + 2, true, depth + 1);
+      i = sub.nextIndex;
+      if (!sub.closed) {
+        return { segments, nextIndex: i, closed: false };
+      }
+      segments.push(...sub.segments);
+      current += '$(...)';
       continue;
     }
 
@@ -167,13 +462,56 @@ function extractExecutableSegments(script: string): string[] {
       continue;
     }
 
+    if (ch === '(') {
+      const trimmed = current.trim();
+      if (trimmed === '' || trimmed === '!') {
+        current = '';
+        parenStack.push('subshell');
+      } else {
+        parenStack.push('other');
+        current += ch;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === ')') {
+      if (parenStack.length === 0) {
+        if (stopOnCloseParen) {
+          flush();
+          return { segments, nextIndex: i + 1, closed: true };
+        }
+        flush();
+        i += 1;
+        continue;
+      }
+      const kind = parenStack.pop();
+      if (kind === 'subshell') {
+        flush();
+      } else {
+        current += ch;
+      }
+      i += 1;
+      continue;
+    }
+
     // Detect heredoc operator `<<EOF` / `<<'EOF'` / `<<-"EOF"` (not `<<<` here-string).
     if (ch === '<' && script[i + 1] === '<' && script[i + 2] !== '<') {
       const m = HEREDOC_START_RE.exec(script.slice(i));
       if (m) {
         const delimiter = m[3] ?? m[4] ?? m[5] ?? '';
         if (delimiter) {
-          pendingHeredocs.push({ delimiter, stripTabs: m[1] === '-' });
+          const fdMatch = /(?:^|\s)(\d+)$/.exec(current);
+          const isStdin = !fdMatch || Number(fdMatch[1]) === 0;
+          const pending: PendingHeredoc = {
+            delimiter,
+            stripTabs: m[1] === '-',
+            isStdin,
+            executable: false,
+            lines: [],
+          };
+          pendingHeredocs.push(pending);
+          currentSegmentHeredocs.push(pending);
         }
         current += m[0];
         i += m[0].length;
@@ -213,31 +551,81 @@ function extractExecutableSegments(script: string): string[] {
     i += 1;
   }
 
+  if (stopOnCloseParen) {
+    return { segments, nextIndex: i, closed: false };
+  }
+
   // Unclosed quote or unterminated heredoc: treat conservatively by not flushing partial quoted tail.
   if (quote === null && !activeHeredoc) {
     flush();
   }
-  return segments;
+  return { segments, nextIndex: i, closed: true };
+}
+
+function extractExecutableSegments(script: string): string[] {
+  return parseExecutableSegments(script).segments;
+}
+
+function parseGhPrCreateSegment(segment: string): { targetRepo: string | null } | null {
+  if (!segment.includes('gh')) return null;
+  // Strip simple PowerShell assignment like `$pr = gh pr create --fill`
+  const cleaned = segment.replace(/^\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*/, '');
+  const tokens = stripShellRedirections(tokenizeShellSegment(cleaned));
+  const start = skipShellPrefixTokens(tokens);
+  if (start + 2 >= tokens.length) return null;
+
+  const bin = commandBasename(tokens[start].value);
+  if (bin !== 'gh' && bin !== 'gh.exe') return null;
+  if (tokens[start + 1].value !== 'pr' || tokens[start + 2].value !== 'create') return null;
+
+  let targetRepo: string | null = null;
+  let endOfOptions = false;
+  for (let i = start + 3; i < tokens.length; i += 1) {
+    const arg = tokens[i].value;
+    if (!endOfOptions && arg === '--') {
+      endOfOptions = true;
+      continue;
+    }
+    if (!endOfOptions) {
+      if (GH_NON_PUBLISH_FLAGS.has(arg)) return null;
+      if (arg === '-R' || arg === '--repo') {
+        if (i + 1 < tokens.length) {
+          targetRepo = normalizeGithubRepoSpec(tokens[i + 1].value);
+          i += 1;
+        }
+        continue;
+      }
+      if (arg.startsWith('--repo=')) {
+        targetRepo = normalizeGithubRepoSpec(arg.slice('--repo='.length));
+        continue;
+      }
+      if (arg.startsWith('-R=')) {
+        targetRepo = normalizeGithubRepoSpec(arg.slice('-R='.length));
+        continue;
+      }
+      if (arg.startsWith('-R') && arg.length > 2) {
+        targetRepo = normalizeGithubRepoSpec(arg.slice(2));
+        continue;
+      }
+      if (GH_PR_CREATE_VALUE_FLAGS.has(arg)) {
+        i += 1;
+        continue;
+      }
+    }
+  }
+  return { targetRepo };
 }
 
 /**
  * Determine whether a shell command executes `gh pr create` (excluding `--help`,
- * `--dry-run`, and text inside quotes, comments, or heredoc bodies).
+ * `--dry-run`, and inert text inside quotes, comments, or data heredoc bodies).
  */
 function parseGhPrCreateCommand(command: string): { targetRepo: string | null } | null {
   if (!command || !command.includes('gh')) return null;
   const script = unwrapShellCommand(command);
   for (const segment of extractExecutableSegments(script)) {
-    if (!segment.includes('gh')) continue;
-    // Strip simple shell/PowerShell assignment like `PR_URL=$(gh pr create ...)` or `$url = gh pr create ...`
-    const normalized = segment
-      .replace(/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=\$\(\s*/, '')
-      .replace(/^\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*/, '');
-    if (GH_PR_CREATE_RE.test(normalized) && !GH_NON_PUBLISH_FLAG_RE.test(normalized)) {
-      const repoMatch = GH_REPO_FLAG_RE.exec(normalized);
-      const rawRepo = repoMatch ? (repoMatch[1] ?? repoMatch[2] ?? repoMatch[3] ?? '') : '';
-      return { targetRepo: rawRepo ? normalizeGithubRepoSpec(rawRepo) : null };
-    }
+    const parsed = parseGhPrCreateSegment(segment);
+    if (parsed) return parsed;
   }
   return null;
 }
