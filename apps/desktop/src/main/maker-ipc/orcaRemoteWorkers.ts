@@ -947,13 +947,9 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       getSessionQueueSnapshot: async (sessionId) =>
         (await isRemoteWorker(sessionId))
           ? {
-              pendingQueue: [],
-              steeringClientIds: [],
-              consumingClientIds: [],
-              inspectionMessages: [],
-              isWorking: runtime.isTurnRunning(sessionId),
-              willQueue: runtime.isTurnRunning(sessionId),
-              queuePaused: false,
+              ok: false,
+              errorCode: 'UNSUPPORTED_CAPABILITY',
+              message: 'Lead 无法查看或修改远端 Worker 的待发队列。请在执行设备上打开已获授权的原任务，查看或处理待发消息。',
             }
           : base.getSessionQueueSnapshot(sessionId),
       ensureWorkerQueueRestored: async (sessionId) =>

@@ -16,6 +16,7 @@ import { errorPayload, okPayload } from './_payload.js';
  * NOT_ORCA_MESSAGE 仅在操作调用方自身队列(省略 worker_id)时出现:目标条目不是协同消息。
  */
 export type QueuedMessageControlErrorCode =
+  | 'UNSUPPORTED_CAPABILITY'
   | 'WORKER_NOT_FOUND'
   | 'QUEUED_MESSAGE_NOT_FOUND'
   | 'NOT_LEAD_MESSAGE'
