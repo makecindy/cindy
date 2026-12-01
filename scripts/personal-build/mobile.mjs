@@ -13,6 +13,36 @@ const check = (ok, message) => { if (!ok) throw Error(message); };
 const reportPath = file => path.join(path.dirname(path.resolve(file)), 'mobile', 'delivery.json');
 const stamp = () => new Date().toISOString();
 
+/** Personal identity is independent of Release optimization or signing/distribution. */
+export function personalMobileBuildEnv(baseEnv, regionsFile) {
+  const env = {...baseEnv,
+    CINDY_USE_LOCAL_REGION_CONFIG:'1', CINDY_SELF_HOST_REGIONS_FILE:regionsFile,
+    EXPO_NO_DOTENV:'1', NODE_ENV:'production', BABEL_ENV:'production',
+    EXPO_PUBLIC_CINDY_PERSONAL_BUILD:'1'};
+  for (const key of ['EXPO_PUBLIC_APP_VARIANT','EXPO_PUBLIC_BETA_DEV','EXPO_PUBLIC_UI_MOCK','EXPO_PUBLIC_MOCK',
+    'EXPO_PUBLIC_CINDY_MOBILE_VISUAL_MOCK','EXPO_PUBLIC_XDT_OTA_SELFHOST','CINDY_MOBILE_OTA_NATIVE',
+    'EAS_PROJECT_ID','EAS_OWNER','EXPO_PUBLIC_EAS_PROJECT_ID']) delete env[key];
+  return env;
+}
+
+/** Optional local ONNX Runtime pod fallback when the upstream archive host is unreachable. */
+export function appendLocalOnnxPodFallback(mobileDir) {
+  const vendorPods = path.join(mobileDir, 'vendor-pods');
+  const podfile = path.join(mobileDir, 'ios', 'Podfile');
+  const required = [
+    path.join(vendorPods, 'onnxruntime-c', 'onnxruntime-c.podspec'),
+    path.join(vendorPods, 'onnxruntime-objc', 'onnxruntime-objc.podspec'),
+  ];
+  if (!fs.existsSync(podfile) || !required.every(file => fs.existsSync(file))) return false;
+  const content = fs.readFileSync(podfile, 'utf8');
+  if (content.includes('../vendor-pods/onnxruntime-c') && content.includes('../vendor-pods/onnxruntime-objc')) return false;
+  fs.appendFileSync(podfile,
+    "\n# Local fallback for the pinned onnxruntime archive when its upstream URL is unavailable.\n" +
+    "pod 'onnxruntime-c', :path => '../vendor-pods/onnxruntime-c'\n" +
+    "pod 'onnxruntime-objc', :path => '../vendor-pods/onnxruntime-objc'\n");
+  return true;
+}
+
 export function mobileConfig(value, base, region) {
   const m = structuredClone(value);
   check(m && typeof m === 'object' && !Array.isArray(m), 'mobile must be an object');
@@ -23,11 +53,12 @@ export function mobileConfig(value, base, region) {
   if (Object.hasOwn(m, 'exportProvisioningProfiles')) {
     const profiles = m.exportProvisioningProfiles;
     const bundles = [m.bundleId, ...['CindyNotificationService', 'CindyHomeWidgets', 'expo-sharing-extension'].map(suffix => `${m.bundleId}.${suffix}`)];
+    if (profiles && Object.hasOwn(profiles, `${m.bundleId}.CindyNotificationContent`)) bundles.push(`${m.bundleId}.CindyNotificationContent`);
     check(m.distribution === 'ad-hoc' && profiles && typeof profiles === 'object' && !Array.isArray(profiles) &&
       Object.keys(profiles).length === bundles.length && bundles.every(bundle => Object.hasOwn(profiles, bundle) &&
         typeof profiles[bundle] === 'string' && profiles[bundle].trim().length > 0 && profiles[bundle].length <= 200 &&
         !/[\x00-\x1f\x7f]/.test(profiles[bundle])),
-      'mobile.exportProvisioningProfiles requires ad-hoc and a profile name or UUID for exactly the main app and three extensions');
+      'mobile.exportProvisioningProfiles requires ad-hoc and profiles for the main app, three standard extensions and optionally CindyNotificationContent');
   }
   check(/^[A-Z0-9]{10}$/.test(m.teamId), 'Invalid mobile.teamId');
   check(!Object.hasOwn(m, 'signingCertificateSha1'), 'Legacy mobile.signingCertificateSha1: migrate the trusted certificate to signingCertificateSha256 and prepare a new build (docs/dev-rules/advanced/personal-build.md)');
@@ -94,12 +125,9 @@ export async function buildMobile(file) {
     check(regions[m.region], 'Missing mobile region configuration');
     regions[m.region].iosBundleId = m.bundleId;
     const regionsFile = path.join(work, 'regions.json'); durableWrite(regionsFile, regions);
-    const env = withUserGemPodOnPath({env:{...mobileClientBundleProcessEnv({authRegion:m.region}),
-      CINDY_USE_LOCAL_REGION_CONFIG:'1', CINDY_SELF_HOST_REGIONS_FILE:regionsFile,
-      EXPO_NO_DOTENV:'1', NODE_ENV:'production', BABEL_ENV:'production'}});
-    for (const key of ['EXPO_PUBLIC_APP_VARIANT','EXPO_PUBLIC_BETA_DEV','EXPO_PUBLIC_UI_MOCK','EXPO_PUBLIC_MOCK',
-      'EXPO_PUBLIC_CINDY_MOBILE_VISUAL_MOCK','EXPO_PUBLIC_XDT_OTA_SELFHOST','CINDY_MOBILE_OTA_NATIVE',
-      'EAS_PROJECT_ID','EAS_OWNER','EXPO_PUBLIC_EAS_PROJECT_ID']) delete env[key];
+    const env = withUserGemPodOnPath({env: personalMobileBuildEnv(
+      mobileClientBundleProcessEnv({authRegion:m.region}), regionsFile,
+    )});
     const log = fs.openSync(d.log, 'a');
     const exec = (cmd, args, cwd = mobile) => {
       const result = spawnSync(cmd, args, {cwd, env, stdio:['ignore', log, log]});
@@ -108,13 +136,20 @@ export async function buildMobile(file) {
     try {
       exec('pnpm', ['install', '--frozen-lockfile'], r.directory);
       exec('pnpm', ['exec', 'expo', 'prebuild', '--platform', 'ios', '--clean', '--no-install']);
+      appendLocalOnnxPodFallback(mobile);
+      // Freeze the generated target before signing; profile keys or exported contents must
+      // not decide whether a required extension may disappear. Older source reports stay valid.
+      durableWrite(d.request, {...read(d.request), notificationContent:
+        fs.existsSync(path.join(mobile, 'ios', 'CindyNotificationContent', 'Info.plist'))});
       exec('python3', [path.join(here, 'mobile-ios.py'), 'configure', d.request]);
+      const adHoc = m.distribution === 'ad-hoc';
+      const options = path.join(work, 'ExportOptions.plist');
+      if (adHoc) exec('python3', [path.join(here, 'mobile-ios.py'), 'export-options', d.request, options]);
       exec('pod', ['install'], path.join(mobile, 'ios'));
       const workspaces = fs.readdirSync(path.join(mobile, 'ios')).filter(n => n.endsWith('.xcworkspace'));
       check(workspaces.length === 1, 'Expected one generated iOS workspace');
       const scheme = workspaces[0].slice(0, -12), derived = path.join(work, 'DerivedData');
       const archive = path.join(work, 'Cindy.xcarchive');
-      const adHoc = m.distribution === 'ad-hoc';
       exec('xcodebuild', ['-workspace', path.join(mobile, 'ios', workspaces[0]), '-scheme', scheme,
         '-configuration', 'Release', '-destination', `platform=iOS,id=${m.hardwareUdid}`, '-derivedDataPath', derived,
         '-allowProvisioningUpdates', `DEVELOPMENT_TEAM=${m.teamId}`, 'CODE_SIGN_STYLE=Automatic',
@@ -125,8 +160,7 @@ export async function buildMobile(file) {
         'CLANG_ENABLE_EXPLICIT_MODULES=NO', `CURRENT_PROJECT_VERSION=${build}`, '-quiet',
         ...(adHoc ? ['-archivePath', archive, 'archive'] : ['build'])]);
       if (adHoc) {
-        const options = path.join(work, 'ExportOptions.plist'), exported = path.join(work, 'export');
-        exec('python3', [path.join(here, 'mobile-ios.py'), 'export-options', d.request, options]);
+        const exported = path.join(work, 'export');
         exec('xcodebuild', ['-exportArchive', '-archivePath', archive, '-exportPath', exported,
           '-exportOptionsPlist', options, ...(m.exportProvisioningProfiles ? [] : ['-allowProvisioningUpdates'])]);
         exec('python3', [path.join(here, 'mobile-ios.py'), 'extract-export', d.request, exported]);
