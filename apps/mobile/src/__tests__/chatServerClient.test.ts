@@ -510,8 +510,7 @@ describe('direct Chat Server client', () => {
   });
   it.each(['Account B', ''])('keeps direct owner labels from account %s', ownerName => {
     const human = { ...snapshot().members[0], name: 'Nickname A' };
-    // Account B's companion: its owner is not in the direct room.
-    const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerActorId: id(13), ownerName };
+    const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerName };
     const source = { ...snapshot(), room: { ...room(), kind: 'direct' }, members: [human, bot] };
     const messages = [{ ...message(20), authorId: bot.id, author: { kind: 'bot', name: bot.name } }];
     const label = ownerName ? 'Companion X (Account B)' : 'Companion X';

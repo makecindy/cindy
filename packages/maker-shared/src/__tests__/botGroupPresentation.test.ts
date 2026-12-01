@@ -15,6 +15,7 @@ import {
   botGroupExecutionFailureBatches,
   botGroupSidebarPlanPreview,
   chatGroupHumanDisplayName,
+  chatGroupMentionRoster,
   chatGroupMemberName,
   chatGroupMembership,
   groupAssistantComputerOptions,
@@ -37,7 +38,7 @@ import {
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
-import { resolveBotGroupMentions } from '../botGroupMentions.js';
+import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '../botGroupMentions.js';
 import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
@@ -685,6 +686,24 @@ describe('companion labels as the signed-in account reads them', () => {
       .toEqual(['蓝杉', '青禾', 'Cindy', '青禾 (Ann)']);
     expect([mine, myNamesake, namesakeOfCindy].map(member => chatGroupMemberName(member, alone, 'me', { everyNamesake: true })))
       .toEqual(['蓝杉', '青禾 (Chris)', 'Cindy (Chris)']);
+  });
+
+  it('keeps the owner on my own companion in a direct room, which projects no members', () => {
+    expect(chatGroupMemberName({ ...mine, ownerName: 'Chris' }, [], 'me')).toBe('蓝杉 (Chris)');
+  });
+
+  it('lets the composer read an old 「伙伴名 (主人)」 draft as my own companion, alone with the group Cindy', () => {
+    const view = (member: typeof namesakeOfCindy | typeof groupCindy, alone: readonly typeof member[]) => ({
+      botId: member.id, actorId: member.id, actorKind: 'bot', isOwned: 'ownerActorId' in member && member.ownerActorId === 'me',
+      ownerName: 'ownerActorId' in member ? 'Chris' : '', name: chatGroupMemberName(member, alone, 'me'), avatar: '', avatarColor: '', status: 'active',
+    }) as BotGroupMemberView;
+    const alone = [me, namesakeOfCindy, groupCindy];
+    const roster = chatGroupMentionRoster([view(namesakeOfCindy, alone), view(groupCindy, alone)]);
+    expect(roster.map(member => member.name)).toEqual(['Cindy', 'Cindy']);
+    const input = { members: roster, allLabels: [] };
+    expect(ambiguousBotGroupMentionLabels('@Cindy (Chris) 请检查', input)).toEqual([]);
+    expect(resolveBotGroupMentions('@Cindy (Chris) 请检查', input).botIds).toEqual(['cindy-namesake']);
+    expect(ambiguousBotGroupMentionLabels('@Cindy 请检查', input)).toEqual(['Cindy']);
   });
 
   it('keeps every @ spelling pointing at one companion', () => {

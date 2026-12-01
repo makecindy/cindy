@@ -486,6 +486,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     recent?: Execution[] | (() => Promise<Execution[]>),
     onLegacy?: () => void,
     includeLocalDiagnostics = true,
+    nameOf: (member: Member, members: readonly Member[]) => string = memberName,
   ): Promise<BotGroupExecutionFailureView[]> {
     const sources = new Set(sourceIds);
     let rows: unknown[] = [];
@@ -514,7 +515,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const cachedCode = failureCodes.get(failureKey);
       const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
       return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
-        botName: member ? memberName(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
+        botName: member ? nameOf(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
         // Older servers may normalize a newly introduced category to RUNTIME_ERROR.
         code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
         ...(localDiagnostic ? { localDiagnostic } : {}) }];
@@ -1003,6 +1004,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             undefined,
             () => { coverage = 'recent-executions'; },
             false,
+            // Named as in this turn's participants, so a failed companion is not taken for a namesake.
+            agentMemberName,
           )).map(({ localDiagnostic: _omitted, ...publicFailure }) => publicFailure);
           return { coverage, sourceMessageIds, failures };
         } catch (error) {

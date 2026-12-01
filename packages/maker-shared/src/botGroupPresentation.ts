@@ -76,11 +76,16 @@ export function chatGroupHumanDisplayName(member: {
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
-export function chatGroupMentionRoster(members: readonly BotGroupMemberView[], conversationKind?: 'direct'): BotGroupMemberView[] {
+export function chatGroupMentionRoster(
+  members: readonly BotGroupMemberView[], conversationKind?: 'direct',
+): Array<BotGroupMemberView & { aliases?: string[] }> {
   const roster = conversationKind === 'direct' ? members.filter(member => !member.isSelf) : members;
   return roster.map(member => {
     const name = chatGroupHumanDisplayName(member);
-    return name === member.name ? member : { ...member, name, displayName: member.name };
+    // One's own companion used to read 「伙伴名 (主人)」; a draft or message typed that way still names it.
+    const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
+    const legacy = owner && !member.name.endsWith(` (${owner})`) ? { aliases: [`${member.name} (${owner})`] } : {};
+    return name === member.name ? { ...member, ...legacy } : { ...member, name, displayName: member.name, ...legacy };
   });
 }
 
@@ -94,8 +99,8 @@ export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readon
 
 /**
  * Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged.
- * A companion someone else brought reads 「伙伴名 (主人)」. Given `selfId`, the viewer's own companions
- * read plainly (bot-group-chat.md「群里显示什么」): alone in a group nobody else reads them, and with
+ * A companion someone else brought reads 「伙伴名 (主人)」. Given `selfId`, in a group the viewer has
+ * joined (not a direct room, which projects no members), the viewer's own companions read plainly (bot-group-chat.md「群里显示什么」): alone in a group nobody else reads them, and with
  * other people only a namesake (a person, the group's Cindy or someone else's companion) keeps the
  * owner, since an @ written with the plain name is read by everyone. `everyNamesake` keeps namesakes
  * apart even when alone, for the member names a companion reads and @s by. Without `selfId` every
@@ -108,7 +113,9 @@ export function chatGroupMemberName(
   const owner = chatGroupOwnerName(member, members);
   if (member.kind !== 'bot' || !owner) return member.name;
   const labelled = `${member.name} (${owner})`;
-  if (!selfId || member.ownerActorId !== selfId) return labelled;
+  // Only a group the viewer sits in reads its own companions plainly; a direct room keeps the owner.
+  if (!selfId || member.ownerActorId !== selfId
+    || !members.some(other => other.id === selfId && other.kind === 'human' && other.state === 'joined')) return labelled;
   const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
   if (!othersHere && !options.everyNamesake) return member.name;
   // The viewer's other companions share this suffix, so it could not tell them apart anyway.

@@ -630,7 +630,7 @@ describe('Chat Server result delivery and refresh', () => {
   });
   // #6907: direct rooms share the adapter but must keep account owner labels, including empty legacy values.
   it.each(['Account B', ''])('keeps direct owner labels from account %s', async ownerName => {
-    const bot = { id: botId, kind: 'bot', name: 'Companion X', state: 'joined', role: 'member', ownerActorId: '30000000-0000-4000-8000-000000000009', ownerName };
+    const bot = { id: botId, kind: 'bot', name: 'Companion X', state: 'joined', role: 'member', ownerActorId: selfId, ownerName };
     const members = [bot, { id: selfId, kind: 'human', name: 'Nickname A', state: 'joined', role: 'member', ownerActorId: selfId }];
     const messages = [{ id: execution.source_message_id, seq: '1', authorId: botId, author: { kind: 'bot', name: 'Companion X' },
       content: [{ type: 'text', text: 'Example reply' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null }];
