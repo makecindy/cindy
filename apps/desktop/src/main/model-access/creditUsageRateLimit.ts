@@ -11,6 +11,11 @@ export function isCreditUsageRateLimited(error: unknown): boolean {
     || (typeof row.retryAt === 'number' && Number.isFinite(row.retryAt) && row.retryAt > Date.now());
 }
 
+/** True when a credit-usage read was short-circuited locally by a shared Retry-After deadline before any HTTP hop. */
+export function isCreditUsageTransportGated(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as { transportGated?: unknown }).transportGated === true);
+}
+
 /**
  * The three credit-usage readers share only server-provided retry deadlines,
  * never amounts, authorization results or retries. Each physical hop, including
@@ -56,10 +61,10 @@ export function createCreditUsageRateLimitFetch(fetch: ServerFetch, scope: () =>
         lastBase = base;
         const entry = deadlines.get(JSON.stringify([captured.owner, base]));
         if (entry !== undefined && entry.retryAt > Date.now()) {
-          if (entry.statusCode === 503) {
-            throw new ServerApiError('INTERNAL_ERROR', 503, 'Credit usage is temporarily unavailable', entry.retryAt, base);
-          }
-          throw new ServerApiError('RATE_LIMITED', 429, 'Credit usage is temporarily rate limited', entry.retryAt, base);
+          const gated = entry.statusCode === 503
+            ? new ServerApiError('INTERNAL_ERROR', 503, 'Credit usage is temporarily unavailable', entry.retryAt, base)
+            : new ServerApiError('RATE_LIMITED', 429, 'Credit usage is temporarily rate limited', entry.retryAt, base);
+          throw Object.assign(gated, { transportGated: true as const });
         }
       }, onRetryAfter(retryAt, base, statusCode) {
         rememberDeadline(retryAt, base, statusCode);

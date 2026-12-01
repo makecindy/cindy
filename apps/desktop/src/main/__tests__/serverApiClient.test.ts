@@ -48,7 +48,7 @@ vi.mock('../logger', () => ({
 
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop';
 import { createServerApiClient } from '../serverApiClient.js';
-import { createCreditUsageRateLimitFetch } from '../model-access/creditUsageRateLimit.js';
+import { createCreditUsageRateLimitFetch, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 
 function creditHarness() {
   const state = { owner: 'member-a', generation: 1, enabled: true, endpoint: 'https://credit-a.example.test' };
@@ -206,10 +206,14 @@ describe('serverApiFetch', () => {
         status: 503,
         headers: { 'Retry-After': '90' },
       }));
-      await expect(h.read()).rejects.toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
+      const physical = await h.read().catch((err: unknown) => err);
+      expect(physical).toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
+      expect(isCreditUsageTransportGated(physical)).toBe(false);
 
       // Same account + endpoint is blocked locally with 503 before Retry-After expires.
-      await expect(h.read()).rejects.toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
+      const gated = await h.read().catch((err: unknown) => err);
+      expect(gated).toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
+      expect(isCreditUsageTransportGated(gated)).toBe(true);
       expect(h.transport).toHaveBeenCalledTimes(1);
 
       // Switching endpoint bypasses the old endpoint's 503 deadline immediately.

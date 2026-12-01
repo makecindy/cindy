@@ -63,7 +63,7 @@ import {
   triggerXaiSubscriptionUsageRefresh,
 } from '../maker-ipc/usage.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { isCreditUsageRateLimited } from '../model-access/creditUsageRateLimit.js';
+import { isCreditUsageRateLimited, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 import { observeClaudeAccountUsage, readClaudeAccountUsageRevision, readClaudeAccountUsageSnapshot, triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
@@ -814,19 +814,28 @@ export class QuotaOverviewService {
 
   private recordBalanceFailure(accountKey: string, error: unknown): number {
     const nowMs = Date.now();
-    const previous = this.balanceBackoff?.accountKey === accountKey ? this.balanceBackoff.failures : 0;
-    const failures = previous + 1;
+    const existing = this.balanceBackoff?.accountKey === accountKey ? this.balanceBackoff : null;
+    const serverRetryAt =
+      error && typeof error === 'object' && typeof (error as { retryAt?: unknown }).retryAt === 'number'
+      && Number.isFinite((error as { retryAt: number }).retryAt)
+        ? (error as { retryAt: number }).retryAt
+        : 0;
+    // A read rejected locally by the shared Retry-After gate never hit the server;
+    // keep waiting for its deadline without escalating the exponential failure counter.
+    if (isCreditUsageTransportGated(error)) {
+      const retryAtMs = Math.max(existing?.retryAtMs ?? 0, serverRetryAt);
+      if (retryAtMs > nowMs) {
+        this.balanceBackoff = { accountKey, failures: existing?.failures ?? 0, retryAtMs };
+      }
+      return retryAtMs;
+    }
+    const failures = (existing?.failures ?? 0) + 1;
     const baseDelay = Math.min(
       BALANCE_BACKOFF_MAX_MS,
       BALANCE_BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 10),
     );
     const jitterUnit = Math.min(Math.max(Math.random(), 0), 1);
     const localRetryAtMs = nowMs + baseDelay + Math.round(baseDelay * BALANCE_BACKOFF_JITTER_RATIO * jitterUnit);
-    const serverRetryAt =
-      error && typeof error === 'object' && typeof (error as { retryAt?: unknown }).retryAt === 'number'
-      && Number.isFinite((error as { retryAt: number }).retryAt)
-        ? (error as { retryAt: number }).retryAt
-        : 0;
     const retryAtMs = Math.max(localRetryAtMs, serverRetryAt);
     this.balanceBackoff = { accountKey, failures, retryAtMs };
     return retryAtMs;

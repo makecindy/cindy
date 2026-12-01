@@ -283,6 +283,81 @@ it('respects a server Retry-After longer than local balance backoff', async () =
   }
 });
 
+// Unit, PR #14306 Codex review: repeated explicit refreshes rejected locally by the shared
+// Retry-After gate never hit the server and must not escalate local exponential backoff.
+it('does not escalate balance backoff on transport-gated manual refreshes or shared deadlines', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); // 30s -> 60s -> 120s ...
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+  const triggerUsageRebuild = async () => {
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(400);
+  };
+  const release = overview.acquire();
+  try {
+    // 1. Initial physical 503 with 45s Retry-After sets failures=1 and retryAt=+45s.
+    const deadline = Date.now() + 45_000;
+    mocks.balanceFetch.mockRejectedValueOnce(
+      Object.assign(new Error('请求失败 (503)'), { statusCode: 503, retryAt: deadline }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+
+    // 2. Five repeated manual refreshes during the 45s window are transport-gated before HTTP.
+    mocks.balanceFetch.mockRejectedValue(
+      Object.assign(new Error('Credit usage is temporarily unavailable'), {
+        statusCode: 503, retryAt: deadline, transportGated: true,
+      }),
+    );
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      overview.refresh(true);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(6);
+
+    // 3. Ordinary rebuild right after the 45s Retry-After expires must immediately retry
+    // (previously the 5 gated refreshes escalated retryAtMs up to the 10-minute cap).
+    mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('14'));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(7);
+    expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(1);
+
+    // 4. Symmetric path: first encounter is transport-gated by another reader's 15s Retry-After.
+    // Wait only the 15s server deadline, and keep failure count at 0 until a physical failure occurs.
+    const sharedDeadline = Date.now() + 10 * 60_000 + 15_000;
+    mocks.balanceFetch.mockRejectedValueOnce(
+      Object.assign(new Error('Credit usage is temporarily unavailable'), {
+        statusCode: 503, retryAt: sharedDeadline, transportGated: true,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(8);
+
+    // Blocked at +10s, probes at +15s (not +30s). If that physical probe fails, next backoff is 30s (step 1).
+    await vi.advanceTimersByTimeAsync(10_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(8);
+
+    mocks.balanceFetch.mockRejectedValueOnce(Object.assign(new Error('请求失败 (503)'), { statusCode: 503 }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(9);
+
+    mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('13'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await triggerUsageRebuild();
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(10);
+  } finally {
+    release();
+    randomSpy.mockRestore();
+  }
+});
+
 // Unit: concurrent callers for the same account share one in-flight read and one backoff step.
 it('coalesces concurrent balance reads and increments backoff only once per failed attempt', async () => {
   const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); // 30s for 1st failure, 60s for 2nd
