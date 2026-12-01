@@ -43,7 +43,12 @@ import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 
 import { ImageLightbox, imageSourceSnapshotFields } from './ImageLightbox';
 import { ImageGalleryContext, ImageGalleryScopeContext, type GalleryImage } from './ImageGalleryContext';
-import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollectionContext';
+import {
+  AttachmentCollectionContext,
+  type AttachmentCollectionItem,
+  type PreviewLeaveGuard,
+  type PreviewLeaveOutcome,
+} from './AttachmentCollectionContext';
 import { ChatSessionFileProvider, type ChatSessionFileContextValue, useChatSessionFile } from './ChatSessionFileContext';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { ToolPayloadLightbox, type ToolPayloadMode } from './ToolPayloadLightbox';
@@ -114,6 +119,9 @@ export function FileChangedBadge({ onClick }: { onClick(): void }) {
 export function FilePreviewLightboxProvider({ children }: { children?: ReactNode }) {
   const { workingDir } = useChatSessionFile();
   const [preview, setPreview] = useState<FilePreviewRequest | null>(null);
+  const previewRef = useRef<FilePreviewRequest | null>(null);
+  previewRef.current = preview;
+  const imageLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
   const [changed, setChanged] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   // 变化代次:每检测到一次新的文件变化 +1。
@@ -122,11 +130,30 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   const changeGen = useRef(0);
   const refreshGen = useRef(0);
 
-  const open = useCallback((request: FilePreviewRequest) => {
+  const applyPreview = useCallback((request: FilePreviewRequest) => {
     setPreview(request);
     setChanged(false);
     setRefreshToken(0);
   }, []);
+  const open = useCallback(
+    (request: FilePreviewRequest) => {
+      const apply = () => applyPreview(request);
+      // Switching away from an image unmounts ImageLightbox. Settle its
+      // annotation leave guard first so unsaved strokes are not silently lost.
+      if (previewRef.current?.kind === 'image' && request.kind !== 'image') {
+        const guard = imageLeaveGuardRef.current;
+        if (guard) {
+          void guard(apply).then((outcome: PreviewLeaveOutcome) => {
+            if (outcome === 'applied') return;
+            // Cancelled or busy leaves keep the image viewer mounted.
+          });
+          return;
+        }
+      }
+      apply();
+    },
+    [applyPreview],
+  );
 
   const close = useCallback(() => {
     setPreview(null);
@@ -219,6 +246,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
                 <ImageLightbox
                   {...imageSourceSnapshotFields(preview)}
                   onClose={close}
+                  leaveGuardRef={imageLeaveGuardRef}
                   onSourceChangeCancelled={(displayed) =>
                     setPreview((current) =>
                       current?.kind === 'image'

@@ -22,6 +22,7 @@
  * - 保存成功后提交笔迹基线再结算待处理换图；锁定挂载后解锁建立的父级所有权
  *   在再次锁定、writer 消失时仍保留。
  * - 工具栏直接发送在途时共享换源守卫；历史窗口裁剪不会静默卸载带未保存标注的浮窗。
+ * - 仅提交实际发送的笔迹快照；文件预览宿主切换类型前先结算图片离开守卫。
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -1087,7 +1088,7 @@ describe('ImageLightbox annotate mode', () => {
   // - 现有覆盖缺口：既有集合测试只覆盖删除无关附件和固定集合换源，未覆盖集合增长后
   //   接受新源时重新选择快照。
   // - 最小失败输入：A/B 集合打开 A -> 追加 C 并请求 C；修复前计数仍为 1/2，上一项不可用。
-  // - tier：unit；复用现有 jsdom 文件，单独运行 7.21s 墙钟。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
   it('reselects the collection snapshot after an accepted appended source', async () => {
     function Host() {
       const [source, setSource] = useState(SRC);
@@ -1229,7 +1230,7 @@ describe('ImageLightbox annotate mode', () => {
   //   没有守住保存成功后基线应已提交。
   // - 最小失败输入：画一笔 -> 关闭选择保存并挂起 -> 宿主请求 B -> 保存完成；
   //   修复前再次出现 alertdialog 并要求放弃/保存。
-  // - tier：unit；复用现有 jsdom 文件，单独运行 7.21s 墙钟。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
   it('settles a pending source request after an independent close save completes', async () => {
     let resolveSave: (() => void) | undefined;
     const onSave = vi.fn(
@@ -1294,7 +1295,7 @@ describe('ImageLightbox annotate mode', () => {
   //   直接 sendToChat 且不设置 confirmPendingRef 的入口。
   // - 最小失败输入：A 画笔迹 -> 直接发送到对话并挂起 cacheMediaForSession -> 请求 B；
   //   修复前再次弹出保存确认，选择保存会重复发送 A。
-  // - tier：unit；复用现有 jsdom 文件，单独运行 7.21s 墙钟。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
   it('waits for a direct in-flight send before settling a source request', async () => {
     const HTTP_SRC = 'https://example.test/a.png';
     let resolveCache: ((meta: {
@@ -1364,6 +1365,102 @@ describe('ImageLightbox annotate mode', () => {
           mimeType: 'image/png',
           url: HTTP_SRC,
         });
+      });
+      await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
+      expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：发送在途期间新增的笔迹不被误记为已发送；缓存完成后，
+  //   待处理换源仍要求保存/放弃这份后续改动，而不是静默切图丢失用户操作。
+  // - Bug／规则依据：#11952 round 35 review PRRT_kwDOTgdRUs6-CvVE；
+  //   docs/design-rules/attachment-preview.md「笔迹一经提交就写回待发附件草稿」。
+  // - 现有覆盖缺口：直接发送用例只覆盖发送后无后续编辑的快路径，未覆盖异步发送期间
+  //   继续落笔时把完成时 strokesRef 全量提交为基线。
+  // - 最小失败输入：画第一笔 -> 直接发送并挂起缓存 -> 画第二笔 -> 请求 B -> 缓存完成；
+  //   修复前直接切到 B 且第二笔无确认。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
+  it('keeps strokes drawn after a send started unsaved', async () => {
+    const HTTP_SRC = 'https://example.test/a.png';
+    let resolveCache: ((meta: {
+      name: string;
+      ext: string;
+      size: number;
+      mimeType: string;
+      url: string;
+    }) => void) | undefined;
+    const cacheMediaForSession = vi.fn(
+      () =>
+        new Promise<{
+          name: string;
+          ext: string;
+          size: number;
+          mimeType: string;
+          url: string;
+        }>((resolve) => {
+          resolveCache = resolve;
+        }),
+    );
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { cacheMediaForSession },
+    });
+    try {
+      function Host() {
+        const [source, setSource] = useState(HTTP_SRC);
+        return (
+          <ConfirmDialogProvider>
+            <ChatSessionFileProvider
+              value={{ sessionId: 'task', workingDir: '/repo', origin: { kind: 'local' } }}
+            >
+              <button type="button" onClick={() => setSource(NEXT_SRC)}>
+                open next
+              </button>
+              <ImageLightbox
+                src={source}
+                onClose={vi.fn()}
+                onSourceChangeCancelled={(displayed) => setSource(displayed.src)}
+              />
+            </ChatSessionFileProvider>
+          </ConfirmDialogProvider>
+        );
+      }
+      render(<Host />);
+      loadImage(lightboxImage());
+      openAnnotate();
+      drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: label('chat.media.sendToChat') }),
+        );
+      });
+      await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
+      drawStroke({ x: 80, y: 20 }, { x: 120, y: 60 });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'open next' }));
+      });
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+
+      await act(async () => {
+        resolveCache?.({
+          name: 'a.png',
+          ext: '.png',
+          size: 1,
+          mimeType: 'image/png',
+          url: HTTP_SRC,
+        });
+      });
+      const pendingDialog = await screen.findByRole('alertdialog');
+      await act(async () => {
+        fireEvent.click(
+          within(pendingDialog).getByRole('button', {
+            name: label('chat.media.annotateDiscardConfirmAction'),
+          }),
+        );
       });
       await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
       expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
@@ -1448,7 +1545,7 @@ describe('ImageLightbox annotate mode', () => {
   //   在实时集合项存在时覆盖父级所有权标志。
   // - 最小失败输入：A/B 集合初始页画一笔 -> 宿主与集合移除 annotationEdit 并锁只读
   //   -> 点击关闭；修复前 onClose 不调用。
-  // - tier：unit；复用现有 jsdom 文件，单独运行 7.21s 墙钟。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
   it('keeps parent draft ownership on the initial collection page through a lock', async () => {
     const onDraftChange = vi.fn();
     const onClose = vi.fn();
@@ -1553,7 +1650,7 @@ describe('ImageLightbox annotate mode', () => {
   // - 现有覆盖缺口：既有解锁测试只覆盖绘制与快捷键写回，未覆盖解锁后再锁定的关闭路径。
   // - 最小失败输入：锁定挂载 -> 解锁并画一笔 -> 再次锁定且移除 writer -> 点击关闭；
   //   修复前 onClose 不调用。
-  // - tier：unit；复用现有 jsdom 文件，单独运行 7.21s 墙钟。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
   it('keeps parent draft ownership established after a locked mount', async () => {
     const onDraftChange = vi.fn();
     const onClose = vi.fn();
@@ -1755,7 +1852,7 @@ describe('ImageLightbox annotate mode', () => {
   // - 现有覆盖缺口：既有 independent close save 用例只覆盖初始页，没有集合翻页后的内部 ImageLightbox。
   // - 最小失败输入：A→B 标注保存挂起 -> 宿主请求 C -> B 保存完成；修复前 close 清空请求，
   //   或再次对已保存笔迹弹确认。
-  // - tier：unit；复用现有 jsdom 文件，单独运行 7.21s 墙钟。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.27s 墙钟。
   it('settles a host source request after a non-initial collection save completes', async () => {
     let resolveSave: (() => void) | undefined;
     const saveB = vi.fn(

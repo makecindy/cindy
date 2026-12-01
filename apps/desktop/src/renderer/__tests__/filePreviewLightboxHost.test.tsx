@@ -13,6 +13,7 @@
  *   4. 远程会话里点「文件已变更」但只取回历史副本(stale)时,提示不能被这次刷新
  *      吃掉 —— 用户还得能再点一次。
  *   5. 刷新在途时又来一次编辑 → 这次刷新取回的是上一个版本,提示不能被清掉。
+ *   6. 图片预览切到文稿/diff 前先结算图片离开守卫,避免非模态背景操作丢失未保存标注。
  *
  * 走的都是生产入口:真实的 AgentActionRow(点文件 chip)、真实的 FilePreviewLightboxHost、
  * 真实的 TextLightbox / ToolPayloadLightbox。CodeMirror / Markdown 渲染引擎是 jsdom 里
@@ -46,7 +47,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { AgentActionRow } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
-import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
+import {
+  FilePreviewLightboxProvider,
+  useFilePreviewLightbox,
+} from '@/components/chat/FilePreviewLightboxHost';
 import { i18n } from '@/i18n';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
@@ -62,7 +66,44 @@ vi.mock('@/components/markdown/PlaintextEditor', async () => {
   };
 });
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => <div /> }));
-vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null }));
+const imageGuardState = vi.hoisted(() => ({
+  calls: 0,
+  resolve: null as null | (() => void),
+}));
+vi.mock('@/components/chat/ImageLightbox', () => {
+  const React = require('react');
+  return {
+    ImageLightbox: ({ leaveGuardRef }: { leaveGuardRef?: { current: unknown } }) => {
+      React.useEffect(() => {
+        if (!leaveGuardRef) return;
+        leaveGuardRef.current = (leave: () => void) =>
+          new Promise((resolve) => {
+            imageGuardState.calls += 1;
+            imageGuardState.resolve = () => {
+              leave();
+              resolve('applied');
+            };
+          });
+        return () => {
+          leaveGuardRef.current = null;
+        };
+      }, [leaveGuardRef]);
+      return React.createElement('div', { 'data-image-lightbox': '' });
+    },
+    imageSourceSnapshotFields: (request: Record<string, unknown>) => ({
+      src: request.src,
+      sessionId: request.sessionId,
+      filename: request.filename,
+      galleryId: request.galleryId ?? null,
+      galleryTarget: request.galleryTarget ?? null,
+      galleryOccurrence: request.galleryOccurrence ?? null,
+      enableGallery: request.enableGallery ?? false,
+      annotationFallbackSrc: request.annotationFallbackSrc ?? null,
+      autoAnnotate: request.autoAnnotate ?? false,
+      annotationDisabled: request.annotationDisabled ?? false,
+    }),
+  };
+});
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => [] }));
 vi.mock('@/components/chat/useFileChipContextMenu', () => ({
   useFileChipContextMenu: () => ({
@@ -332,4 +373,81 @@ it('keeps the changed prompt when a new edit lands while the refresh is in fligh
   fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
   await waitFor(() => expect(screen.getByText('v3')).toBeTruthy());
   expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：从真实 FilePreviewLightboxProvider 打开图片后再请求文稿/diff，
+//   当前图片的离开守卫先结算；守卫挂起时文稿预览不能出现，应用后才切换预览类型。
+// - Bug／规则依据：#11952 round 35 review PRRT_kwDOTgdRUs6-CvU_；图片非模态化后
+//   背景 Edit/diff 与 Read 文档入口可达，直接切 kind 会卸载图片并丢失未保存标注。
+// - 现有覆盖缺口：既有宿主测试只覆盖工具行卸载后文稿/diff 存活，没有跨预览类型的
+//   未保存标注守卫。
+// - 最小失败输入：image 预览 + 待应用的 document 请求；修复前 setPreview 立即切类型。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('settles the image leave guard before switching preview kind', async () => {
+  imageGuardState.calls = 0;
+  imageGuardState.resolve = null;
+  function Controls() {
+    const preview = useFilePreviewLightbox();
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() =>
+            preview?.open({
+              kind: 'image',
+              src: 'cindy-media://blobs/a.png',
+              sessionId: SESSION_ID,
+              file: {
+                sessionId: SESSION_ID,
+                workingDir: WORKDIR,
+                origin: LOCAL_FILE_ORIGIN,
+              },
+              images: null,
+              scope: null,
+              attachments: null,
+            })
+          }
+        >
+          open image
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            preview?.open({
+              kind: 'document',
+              sessionId: SESSION_ID,
+              filePath: FILE_PATH,
+              fileName: 'notes.txt',
+            })
+          }
+        >
+          open document
+        </button>
+      </>
+    );
+  }
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+    >
+      <FilePreviewLightboxProvider>
+        <Controls />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'open image' }));
+  await waitFor(() => expect(document.querySelector('[data-image-lightbox]')).toBeTruthy());
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'open document' }));
+  });
+  expect(imageGuardState.calls).toBe(1);
+  expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+  expect(document.querySelector('[data-image-lightbox]')).toBeTruthy();
+
+  await act(async () => {
+    imageGuardState.resolve?.();
+  });
+  await waitFor(() => expect(document.querySelector('[data-text-lightbox-overlay]')).toBeTruthy());
 });

@@ -408,6 +408,8 @@ interface ImageLightboxProps {
   initialItemId?: string;
   /** Called when a source-retarget leave is rejected; hosts must restore their request to the displayed source snapshot. */
   onSourceChangeCancelled?: (displayed: ImageSourceSnapshot) => void;
+  /** External preview hosts settle this guard before unmounting the image viewer. */
+  leaveGuardRef?: { current: PreviewLeaveGuard | null };
   /**
    * Internal collection bridge: non-initial collection pages share the outer
    * host-source settlement state so a pending retarget suppresses close and is
@@ -422,6 +424,7 @@ export type ImageSourceSnapshot = Omit<
   ImageLightboxProps,
   | 'onClose'
   | 'onSourceChangeCancelled'
+  | 'leaveGuardRef'
   | 'initialItemId'
   | 'pendingSourceRef'
   | 'onLeaveSettled'
@@ -430,6 +433,7 @@ export type ImageSourceSnapshot = Omit<
 function sourceSnapshotFromProps({
   onClose,
   onSourceChangeCancelled,
+  leaveGuardRef,
   initialItemId,
   pendingSourceRef,
   onLeaveSettled,
@@ -437,6 +441,7 @@ function sourceSnapshotFromProps({
 }: ImageLightboxProps): ImageSourceSnapshot {
   void onClose;
   void onSourceChangeCancelled;
+  void leaveGuardRef;
   void initialItemId;
   void pendingSourceRef;
   void onLeaveSettled;
@@ -578,7 +583,6 @@ function useGalleryImageSrc(item: GalleryImage): { src: string; revision: number
 
 /** The mounted content owns unsaved annotation state; every source switch goes through it. */
 type ImageLightboxContentProps = Omit<ImageLightboxProps, 'onSourceChangeCancelled'> & {
-  leaveGuardRef?: { current: PreviewLeaveGuard | null };
   onLeaveSettled?: () => void;
   pendingSourceRef?: { current: ImageSourceSnapshot | null };
   /** The parent attachment already owns committed strokes through onDraftChange. */
@@ -617,7 +621,10 @@ export function ImageLightbox(props: ImageLightboxProps) {
     settleSourceRef.current?.();
     onLeaveSettledRef.current?.();
   }, []);
-  const contentLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
+  const ownContentLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
+  // An external preview host owns the same leave guard when it needs to settle
+  // annotation changes before switching viewer kind.
+  const contentLeaveGuardRef = props.leaveGuardRef ?? ownContentLeaveGuardRef;
   const collectionLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
   const liveCollection = useContext(AttachmentCollectionContext);
   const liveCollectionRef = useRef(liveCollection);
@@ -745,6 +752,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
     onClose: props.onClose,
     onLeaveSettled: requestSettleAfterLeave,
     pendingSourceRef,
+    leaveGuardRef: contentLeaveGuardRef,
     draftOwnedByParent:
       draftOwnedByParentRef.current || Boolean(acceptedAnnotationEdit?.onDraftChange),
     annotationDisabled,
@@ -1153,6 +1161,11 @@ function ImageLightboxContent({
     const baseline = baselineStrokesRef.current;
     return current.length !== baseline.length || current.some((s, i) => s !== baseline[i]);
   };
+  const sameStrokeSnapshot = (
+    current: readonly AnnotationStroke[],
+    snapshot: readonly AnnotationStroke[],
+  ): boolean =>
+    current.length === snapshot.length && current.every((s, i) => s === snapshot[i]);
 
   const confirmDialog = useOptionalConfirmDialog();
   /**
@@ -1985,7 +1998,9 @@ function ImageLightboxContent({
     annotationOperationInFlightRef.current = true;
     setMenuPos(null);
     try {
-      const strokes = strokesRef.current;
+      // Freeze the exact strokes sent to the composer; later edits during the
+      // async cache write must not be implied in this save's baseline.
+      const strokes = [...strokesRef.current];
       let attached: AttachedFile;
       if (
         strokes.length > 0 &&
@@ -2107,9 +2122,11 @@ function ImageLightboxContent({
       );
       toast.success(t('chat.media.sentToChat'));
       if (!mountedRef.current) return false;
-      // The sent strokes are now the committed baseline; settling a pending
-      // source must not ask to save/send the same annotation a second time.
-      baselineStrokesRef.current = [...strokesRef.current];
+      // Only the exact sent snapshot is committed. Strokes drawn while the
+      // cache write was in flight remain unsaved and keep the leave guard.
+      if (sameStrokeSnapshot(strokesRef.current, strokes)) {
+        baselineStrokesRef.current = strokes;
+      }
       afterSave();
       return true;
     } catch (err) {
@@ -2136,12 +2153,16 @@ function ImageLightboxContent({
       return false;
     annotationOperationInFlightRef.current = true;
     try {
+      // Freeze the exact stroke set handed to onSave; edits made while an async
+      // save is in flight must still be treated as unsaved.
+      const savedStrokes = [...strokesRef.current];
       await writer.onSave({
-        strokes: strokesRef.current.map((stroke) => ({ points: [...stroke.points] })),
+        strokes: savedStrokes.map((stroke) => ({ points: [...stroke.points] })),
       });
       if (!mountedRef.current) return false;
-      // A successful save commits this exact stroke set before the leave settles.
-      baselineStrokesRef.current = [...strokesRef.current];
+      if (sameStrokeSnapshot(strokesRef.current, savedStrokes)) {
+        baselineStrokesRef.current = savedStrokes;
+      }
       afterSave();
       return true;
     } catch (err) {
