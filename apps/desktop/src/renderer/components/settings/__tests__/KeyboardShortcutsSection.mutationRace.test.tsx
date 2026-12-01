@@ -42,6 +42,8 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutGlobalFailures: () => [],
   getAppShortcutOverrides: mocks.getOverrides,
   getAppShortcutPlatform: () => 'darwin',
+  getAppShortcutLinuxX11: () => false,
+  getWaylandGlobalShortcutsStatus: () => ({ isWayland: false, portalAvailable: false, triggers: {} }),
   subscribeAppShortcuts: () => () => {},
 }));
 

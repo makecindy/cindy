@@ -25,6 +25,15 @@ import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import {
+  getAppShortcutLinuxX11,
+  getWaylandGlobalShortcutsStatus,
+  subscribeAppShortcuts,
+} from '@/lib/appShortcutStore';
+import {
+  EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  type WaylandGlobalShortcutsStatus,
+} from '../../../shared/waylandGlobalShortcuts';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
 import { SettingsSidebar } from './SettingsSidebar';
@@ -351,6 +360,14 @@ function SettingsViewContent() {
       ),
     [canAccessBilling, canAccessUsage, isMac],
   );
+  const waylandGlobalShortcutsJson = useSyncExternalStore(subscribeAppShortcuts, () =>
+    JSON.stringify(
+      typeof getWaylandGlobalShortcutsStatus === 'function'
+        ? getWaylandGlobalShortcutsStatus()
+        : EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+    ),
+  );
+  const waylandGlobalShortcuts = JSON.parse(waylandGlobalShortcutsJson) as WaylandGlobalShortcutsStatus;
   const searchContext = useMemo<SettingsSearchContext>(() => ({
     locale,
     wallpaperMotionAvailable,
@@ -358,8 +375,14 @@ function SettingsViewContent() {
     mode,
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
+    linuxX11: getAppShortcutLinuxX11(),
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     voiceRefinementEnabled,
+    voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
+    waylandGlobalShortcuts: {
+      isWayland: waylandGlobalShortcuts.isWayland,
+      portalAvailable: waylandGlobalShortcuts.portalAvailable,
+    },
     speakerFilter: speakerFilterStatus ? {
       supported: speakerFilterStatus.supported, enrolled: speakerFilterStatus.enrolled,
     } : undefined,
@@ -376,7 +399,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));

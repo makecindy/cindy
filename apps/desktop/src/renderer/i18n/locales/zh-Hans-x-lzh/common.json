@@ -3205,7 +3205,7 @@
       "shortcut": {
         "label": "快捷键",
         "hint": "支持组合键、F1-F24 单键，亦可按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Linux 首版暂不支持全域语音输入快捷键。请改用应用内之语音输入钮。",
+        "linuxUnsupported": "Wayland 会话暂不支持全域语音输入快捷键。可于登录时择 X11（Xorg）会话，或改用应用内之语音输入钮。",
         "ariaLabel": "设快捷键",
         "recording": "按新快捷键",
         "none": "未设",
@@ -3220,7 +3220,9 @@
           "recordingFailed": "未能始录快捷键：{{error}}",
           "listenerUnavailable": "未能启快捷键监听器，请重启 Cindy 后再试",
           "pendingInputMonitoring": "快捷键已存，授监听权柄后生效"
-        }
+        },
+        "waylandPortalUnavailable": "当前 Wayland 桌面未具系统全域快捷键接口（GlobalShortcuts），未能注全域语音快捷键。可于登录时易为 X11（Xorg），或改用应用内之语音输入钮。",
+        "waylandPortalAvailable": "借系统全域快捷键接口（GlobalShortcuts）按住而言。于 Wayland 下，所识之文将录于剪贴板，请按 Ctrl+V 粘贴。"
       },
       "permissions": {
         "granted": "已授",
@@ -8858,7 +8860,10 @@
           "label": "遣讯捷径",
           "description": "于通例规制中择 Enter 或合键遣讯"
         }
-      }
+      },
+      "waylandPortalConfigure": "配置系统快捷键",
+      "waylandUnsupportedBadge": "暂不支持",
+      "waylandScreenshotUnavailable": "Wayland 暂不支持框选截图，可于登录时选 X11（Xorg）。"
     },
     "ghosts": {
       "title": "法器",
@@ -16454,7 +16459,8 @@
       "inputFailed": "输入未成",
       "transcriptKept": "所识之文已存",
       "permissionRequired": "需授权",
-      "error": "声入未成"
+      "error": "声入未成",
+      "copiedToClipboard": "已录于剪贴板"
     },
     "hint": "再按快捷键以输入",
     "placeholder": "洗耳恭听…",
@@ -16465,7 +16471,8 @@
       "unconfirmed": "未能确知是否已自动输入。君可录其文，再手自输入。",
       "permission": "须开辅助功能权柄，方能将声文自动输入此应用。授权后可再试。",
       "appNotAllowed": "{{app}} 未获准控制此应用，未能自动输入。可于「System & App Protection Override」为 {{app}} 添此应用，或复制文字后手动粘贴。",
-      "failed": "未能自动输入。君可录其文，再手自输入。"
+      "failed": "未能自动输入。君可录其文，再手自输入。",
+      "copiedToClipboard": "请按 Ctrl+V 粘贴于当前应用。"
     },
     "permissionPrompts": {
       "microphone": {

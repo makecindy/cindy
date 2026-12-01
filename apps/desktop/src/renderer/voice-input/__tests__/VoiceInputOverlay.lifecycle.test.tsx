@@ -175,4 +175,38 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
     expect(h.api.closeGlobalOverlay).toHaveBeenCalledOnce();
   });
+
+  // 依据：大项 B v2 — 通用 Wayland 语音识别完成后复制到剪贴板，浮窗必须呈现中性
+  // 「已复制到剪贴板」状态并明确提示按 Ctrl+V 粘贴，随后自动收起。
+  // 覆盖缺口：已有浮窗生命周期测试只覆盖 ok:true 与错误失败，未覆盖 copiedToClipboard 兜底态。
+  // 最小失败输入：pasteIntoFocusedTarget 返回 `{ ok: false, errorCode: 'copiedToClipboard', error: '...' }`。
+  // tier: unit/jsdom。
+  it('shows the clipboard-copied Ctrl+V prompt and auto-closes on Wayland clipboard fallback', async () => {
+    const h = mount();
+    h.api.pasteIntoFocusedTarget.mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'copiedToClipboard',
+      error: 'Copied to clipboard. Press Ctrl+V to paste.',
+    });
+    await act(async () => h.command('start'));
+    await act(async () => {
+      h.receive(draft('run-1', 'hello wayland'));
+    });
+    const submitPromise = act(async () => {
+      h.command('submit');
+      h.receive({ type: 'state', runId: 'run-1', state: 'done' });
+    });
+    await submitPromise;
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.api.showGlobalOverlay).toHaveBeenCalledOnce();
+    expect(h.getByText('voiceInputOverlay.status.copiedToClipboard')).toBeTruthy();
+    expect(h.getByText('voiceInputOverlay.pasteErrors.copiedToClipboard')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalledTimes(2);
+  });
 });

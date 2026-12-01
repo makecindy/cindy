@@ -3205,7 +3205,7 @@
       "shortcut": {
         "label": "단축키",
         "hint": "조합 키, F1-F24 단일 키, 또는 왼쪽/오른쪽 Command, Option, Control, Fn 길게 누르기를 사용할 수 있습니다.",
-        "linuxUnsupported": "Linux 첫 버전에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 대신 앱 내부의 음성 입력 버튼을 사용하세요.",
+        "linuxUnsupported": "Wayland 세션에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 로그인할 때 X11(Xorg) 세션을 선택하거나 앱 내부의 음성 입력 버튼을 사용하세요.",
         "ariaLabel": "단축키 설정",
         "recording": "새 단축키를 누르세요",
         "none": "설정 안 됨",
@@ -3220,7 +3220,9 @@
           "recordingFailed": "단축키 기록을 시작할 수 없습니다: {{error}}",
           "listenerUnavailable": "단축키 감지를 시작할 수 없습니다. Cindy를 재시작한 후 다시 시도하세요",
           "pendingInputMonitoring": "단축키를 저장했습니다. 단축키 감지 권한을 허용하면 적용됩니다"
-        }
+        },
+        "waylandPortalUnavailable": "이 Wayland 데스크톱은 GlobalShortcuts 포털을 제공하지 않아 전역 음성 단축키를 사용할 수 없습니다. 로그인 시 X11 (Xorg) 데스크톱을 선택하거나 앱 내 음성 입력 버튼을 사용하세요.",
+        "waylandPortalAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Wayland에서는 인식된 텍스트가 클립보드에 복사되므로 Ctrl+V로 붙여넣으세요."
       },
       "permissions": {
         "granted": "허용됨",
@@ -8858,7 +8860,10 @@
           "label": "메시지 전송 단축키",
           "description": "일반 설정에서 Enter 또는 조합 키 전송 방식을 선택합니다"
         }
-      }
+      },
+      "waylandPortalConfigure": "시스템 단축키 설정",
+      "waylandUnsupportedBadge": "지원되지 않음",
+      "waylandScreenshotUnavailable": "영역 스크린샷은 아직 Wayland에서 지원되지 않습니다. 사용하려면 로그인 시 X11 (Xorg) 데스크톱을 선택하세요."
     },
     "ghosts": {
       "title": "플러그인",
@@ -16454,7 +16459,8 @@
       "inputFailed": "입력 실패",
       "transcriptKept": "인식된 텍스트는 유지됨",
       "permissionRequired": "권한 필요",
-      "error": "음성 입력 실패"
+      "error": "음성 입력 실패",
+      "copiedToClipboard": "클립보드에 복사됨"
     },
     "hint": "단축키를 다시 눌러 입력",
     "placeholder": "말씀해 주세요…",
@@ -16465,7 +16471,8 @@
       "unconfirmed": "자동 입력 성공 여부를 확인할 수 없습니다. 필요한 경우 인식된 텍스트를 복사하세요.",
       "permission": "현재 앱에 음성 입력을 자동으로 넣으려면 손쉬운 사용 권한이 필요합니다. 권한을 허용한 뒤 다시 시도하세요.",
       "appNotAllowed": "{{app}}이(가) 현재 앱을 제어하도록 허용되지 않아 자동 입력하지 못했습니다. System & App Protection Override에서 {{app}}에 이 앱을 추가하거나, 텍스트를 복사해 직접 붙여넣으세요.",
-      "failed": "자동 입력에 실패했습니다. 인식된 텍스트를 복사한 뒤 수동으로 입력하세요."
+      "failed": "자동 입력에 실패했습니다. 인식된 텍스트를 복사한 뒤 수동으로 입력하세요.",
+      "copiedToClipboard": "현재 앱에 붙여넣으려면 Ctrl+V를 누르세요."
     },
     "permissionPrompts": {
       "microphone": {

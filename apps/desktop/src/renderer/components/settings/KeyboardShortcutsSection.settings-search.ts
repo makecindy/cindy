@@ -3,7 +3,7 @@ import {
   APP_SHORTCUT_DEFINITIONS,
   isAppShortcutAvailableOnPlatform,
 } from '../../../shared/appShortcuts';
-import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
+import { defineSettings, type SettingsSearchContext, type SettingsSearchModule } from './settingsSearchTypes';
 
 /** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const keyboardShortcutsSettings = defineSettings({
@@ -70,10 +70,17 @@ export const appShortcutSettings = defineSettings(Object.fromEntries(
     fallbackTargetId: 'settings-panel-shortcuts',
     titleKey: definition.labelKey,
     descriptionKey: definition.descriptionKey,
+    descriptionKeyForContext: definition.id === 'region-screenshot'
+      ? ({ platform, linuxX11, waylandGlobalShortcuts }: SettingsSearchContext) =>
+          platform === 'linux' && !linuxX11 && waylandGlobalShortcuts?.isWayland
+            ? 'settings.shortcuts.waylandScreenshotUnavailable'
+            : undefined
+      : undefined,
     aliases: definition.id === 'region-screenshot' ? ['screen capture'] : undefined,
     sectionKey: 'settings.tabs.shortcuts',
-    isVisible: ({ platform }: { platform: string }) =>
-      isAppShortcutAvailableOnPlatform(definition.id, platform),
+    isVisible: ({ platform, linuxX11, waylandGlobalShortcuts }: SettingsSearchContext) =>
+      isAppShortcutAvailableOnPlatform(definition.id, platform, linuxX11)
+      || (definition.id === 'region-screenshot' && platform === 'linux' && waylandGlobalShortcuts?.isWayland === true),
   }]),
 ));
 

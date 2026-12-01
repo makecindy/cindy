@@ -104,6 +104,7 @@ const workletUrl = getVoiceInputWorkletUrl();
 const STOP_WAIT_TIMEOUT_MS = 90_000;
 const START_READY_STOP_TIMEOUT_MS = 10_000;
 const OVERLAY_ERROR_CLOSE_MS = 8_000;
+const OVERLAY_COPIED_CLOSE_MS = 4_500;
 const OVERLAY_RETRY_ERROR_CLOSE_MS = 60_000;
 
 type StartVoiceInputResult = { ok: true; runId: string } | { ok: false; error: string; authErrorReason?: string };
@@ -116,9 +117,18 @@ type GlobalOverlayCommand = { type: 'start' | 'submit' | 'cancel' };
 type CloseOverlayOptions = { preservePasteTarget?: boolean };
 type CodexRecoveryPromptAttempt = { attemptId: number; reason: string };
 // 'retained' is not a paste failure: the dictation session itself died and the
-// recognized text was kept for copying. It reuses the paste-error layout but
-// carries the session's own error text instead of a paste hint.
-type PasteErrorCode = 'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'retained';
+// recognized text was kept for copying. 'copiedToClipboard' is the generic
+// Wayland clipboard fallback where the text is already on the clipboard and the
+// user just presses Ctrl+V. Both reuse the passive transcript layout.
+type PasteErrorCode =
+  | 'empty'
+  | 'unavailable'
+  | 'unconfirmed'
+  | 'permission'
+  | 'appNotAllowed'
+  | 'copiedToClipboard'
+  | 'failed'
+  | 'retained';
 type PermissionPromptKind = 'microphone' | 'accessibility';
 
 export function isCurrentCodexRecoveryPromptAttempt(
@@ -156,6 +166,7 @@ function normalizePasteErrorCode(errorCode: string | undefined): PasteErrorCode 
     errorCode === 'unconfirmed' ||
     errorCode === 'permission' ||
     errorCode === 'appNotAllowed' ||
+    errorCode === 'copiedToClipboard' ||
     errorCode === 'failed'
   ) {
     return errorCode;
@@ -173,6 +184,8 @@ function getPasteErrorHintKey(errorCode: PasteErrorCode | null): string {
       return 'voiceInputOverlay.pasteErrors.unconfirmed';
     case 'permission':
       return 'voiceInputOverlay.pasteErrors.permission';
+    case 'copiedToClipboard':
+      return 'voiceInputOverlay.pasteErrors.copiedToClipboard';
     case 'retained':
       // Callers render the session error instead; this is only a safety net.
       return 'voiceInputOverlay.status.transcriptKept';
@@ -1288,17 +1301,30 @@ export function VoiceInputOverlay() {
   ) => {
     if (pasteAttemptIdRef.current !== pasteAttemptId) return;
     resetOverlayInteraction();
-    log.warn('global paste failed:', message);
+    const normalizedCode = normalizePasteErrorCode(errorCode);
+    if (normalizedCode === 'copiedToClipboard') {
+      log.debug('global voice input copied to clipboard fallback:', message);
+    } else {
+      log.warn('global paste failed:', message);
+    }
     setError(null);
     setHasPasteError(true);
-    setPasteErrorCode(normalizePasteErrorCode(errorCode));
+    setPasteErrorCode(normalizedCode);
     setVoiceState('done');
     closingRef.current = false;
     const showResult = await window.electronAPI.voiceInput.showGlobalOverlay();
+    if (pasteAttemptIdRef.current !== pasteAttemptId) return;
     if (!showResult.ok) {
       log.warn('show global paste failure overlay failed:', showResult.error);
     }
-  }, [resetOverlayInteraction, setVoiceState]);
+    if (normalizedCode === 'copiedToClipboard') {
+      clearErrorCloseTimer();
+      errorCloseTimerRef.current = window.setTimeout(() => {
+        errorCloseTimerRef.current = null;
+        void closeOverlay();
+      }, OVERLAY_COPIED_CLOSE_MS);
+    }
+  }, [clearErrorCloseTimer, closeOverlay, resetOverlayInteraction, setVoiceState]);
 
   const pastePendingTextInBackground = useCallback((
     text: string,
@@ -1920,6 +1946,7 @@ export function VoiceInputOverlay() {
   const closeTooltip = t('voiceInputOverlay.closeWithShortcut', { shortcut: 'Esc' });
   const statusLabel = useMemo(() => {
     if (hasPermissionPrompt) return t('voiceInputOverlay.status.permissionRequired');
+    if (pasteErrorCode === 'copiedToClipboard') return t('voiceInputOverlay.status.copiedToClipboard');
     if (pasteErrorCode === 'retained') return t('voiceInputOverlay.status.transcriptKept');
     if (hasPasteError) return t('voiceInputOverlay.status.inputFailed');
     if (hasBlockingError) return t('voiceInputOverlay.status.error');
@@ -1965,6 +1992,8 @@ export function VoiceInputOverlay() {
         <div className="mb-2 flex items-center gap-2 text-[var(--cmd-palette-item-meta)]">
           {hasBlockingError ? (
             <VoiceInputStatusErrorIcon />
+          ) : pasteErrorCode === 'copiedToClipboard' ? (
+            <Check className="h-4 w-4 text-[var(--cmd-palette-item-text)]" aria-hidden="true" />
           ) : showProcessing ? (
             <Spinner size={16} className="text-[var(--cmd-palette-item-text)]" />
           ) : (
