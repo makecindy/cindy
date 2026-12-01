@@ -1162,6 +1162,7 @@ function ExpandedView({
           : localCall();
 
       if (action === 'mark-read') {
+        // The shared read action owns this success announcement: t('ccAgent.layout.markedAsRead', { count: processed.length }).
         await markSessionsRead(group.sessions.map((session) => session.id), deviceId, { announce: true });
         return;
       }
