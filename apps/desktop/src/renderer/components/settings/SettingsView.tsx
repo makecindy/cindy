@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getAppShortcutLinuxX11 } from '@/lib/appShortcutStore';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
 import { SettingsSidebar } from './SettingsSidebar';
@@ -358,6 +359,7 @@ function SettingsViewContent() {
     mode,
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
+    linuxX11: getAppShortcutLinuxX11(),
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,

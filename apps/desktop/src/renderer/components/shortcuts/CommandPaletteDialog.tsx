@@ -43,6 +43,7 @@ import {
 } from '../../../shared/appShortcuts';
 import {
   getAppShortcutCombos,
+  getAppShortcutLinuxX11,
   getAppShortcutPlatform,
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
@@ -110,6 +111,7 @@ function CommandPaletteContent({
   const remoteSessions = useRemoteProjectSessions();
 
   const platform = getAppShortcutPlatform();
+  const linuxX11 = getAppShortcutLinuxX11();
   const shortcutVersion = useSyncExternalStore(
     subscribeAppShortcuts,
     () =>
@@ -139,13 +141,13 @@ function CommandPaletteContent({
 
   const formatShortcut = useCallback(
     (id?: AppShortcutId): string => {
-      if (!id || !isAppShortcutAvailableOnPlatform(id, platform)) return '';
+      if (!id || !isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return '';
       const combo = getAppShortcutCombos(id)[0];
       return combo ? formatAppShortcutCombo(combo, platform) : '';
     },
     // shortcutVersion triggers refresh when bindings change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [platform, shortcutVersion],
+    [linuxX11, platform, shortcutVersion],
   );
 
   const commandsOnly = mode === 'commands' || query.trimStart().startsWith('>');

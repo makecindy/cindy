@@ -436,6 +436,14 @@ describe('settings discoverability regressions', () => {
       .not.toContain('shortcuts.close-tab-or-window');
   });
 
+  it.each([true, false])('gates Linux screenshot search on X11 (%s)', (linuxX11) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext, platform: 'linux', linuxX11,
+    });
+    const result = searchSettings(documents, '截图').some(({ entry }) => entry.id === 'shortcuts.region-screenshot');
+    expect(result).toBe(linuxX11);
+  });
+
   // #8494: the English alias returned no shortcut row.
   it.each([
     ['zh-CN', '截屏'],

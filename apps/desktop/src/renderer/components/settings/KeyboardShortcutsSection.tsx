@@ -74,6 +74,7 @@ import { isSystemReservedShortcut } from '../../../shared/keyboardReserved';
 import {
   getAppShortcutCombos,
   getAppShortcutGlobalFailures,
+  getAppShortcutLinuxX11,
   getAppShortcutOverrides,
   getAppShortcutPlatform,
   subscribeAppShortcuts,
@@ -162,6 +163,7 @@ export function KeyboardShortcutsSection({
 }) {
   const { t } = useTranslation();
   const platform = getAppShortcutPlatform();
+  const linuxX11 = getAppShortcutLinuxX11();
   // overrides 快照订阅: 改绑 / reset 后 main 广播 → appShortcutStore 通知 →
   // 这里重渲染。快照序列化做 useSyncExternalStore 的相等性判定; 全局快捷键
   // 注册失败列表同属一次广播, 一并纳入快照。
@@ -291,12 +293,18 @@ export function KeyboardShortcutsSection({
   );
 
   const platformDefs = useMemo(
-    () => APP_SHORTCUT_DEFINITIONS.filter((def) => isAppShortcutAvailableOnPlatform(def.id, platform)),
-    [platform],
+    () =>
+      APP_SHORTCUT_DEFINITIONS.filter((def) =>
+        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+      ),
+    [linuxX11, platform],
   );
 
   const hasAnyOverride = Object.keys(overrides).length > 0;
-  const customizedCount = Object.keys(overrides).length;
+  const customizedCount = useMemo(
+    () => platformDefs.filter((def) => def.id in overrides).length,
+    [overrides, platformDefs],
+  );
 
   const itemLabel = useCallback(
     (def: AppShortcutDefinition) => t(def.labelKey, { defaultValue: def.id }),
@@ -345,16 +353,18 @@ export function KeyboardShortcutsSection({
       if (voiceCombo && appShortcutCombosEqual(voiceCombo, combo)) {
         return { kind: 'error', message: t('settings.shortcuts.errors.voiceConflict') };
       }
-      // 跨 id 冲突检测：包含所有当前生效的同域快捷键，若对方可改绑则给出「一键替换」选项。
+      // 跨 id 冲突检测：包含所有当前生效的同域快捷键，若对方在当前会话可用且可改绑则给出「一键替换」选项。
       const conflictId = findInteractiveAppShortcutConflict(
         id,
         combo,
         getAppShortcutOverrides(),
         platform,
+        [],
+        linuxX11,
       );
       if (conflictId) {
         const conflictDef = getAppShortcutDefinition(conflictId);
-        if (conflictDef.rebindable) {
+        if (conflictDef.rebindable && isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11)) {
           return { kind: 'conflict', conflictId };
         }
         return {
@@ -366,7 +376,7 @@ export function KeyboardShortcutsSection({
       }
       return { kind: 'ok' };
     },
-    [itemLabel, platform, t],
+    [itemLabel, linuxX11, platform, t],
   );
 
   // 录制态: window capture 全量吞键, 合法组合 → 校验 → 写 override。
@@ -518,9 +528,9 @@ export function KeyboardShortcutsSection({
   const quickSwitchDefs = useMemo(
     () =>
       SWITCH_SESSION_SHORTCUT_IDS.map((id) => getAppShortcutDefinition(id)).filter((def) =>
-        isAppShortcutAvailableOnPlatform(def.id, platform),
+        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
       ),
-    [platform],
+    [linuxX11, platform],
   );
 
   const matchedQuickSwitchDefs = useMemo(
@@ -638,8 +648,8 @@ export function KeyboardShortcutsSection({
           ? t('settings.shortcuts.errors.globalOccupied')
           : null;
     const yieldedReason =
-      !customized && combos.length === 0 && def.yieldsToUserBindings
-        ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield)
+      !customized && combos.length === 0
+        ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11)
         : null;
     const yieldedMessage = yieldedReason
       ? yieldedReason.kind === 'voice'
