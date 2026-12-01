@@ -74,7 +74,7 @@ export type ShareGroupUnavailableReason = 'provider-off' | 'disconnected' | 'sha
 export interface ShareGroupMember {
   key: string;
   kind: 'local' | 'device' | 'share';
-  /** 电脑名；分享来的电脑不显示电脑名，见 ownerName。 */
+  /** 电脑名；分享来的电脑不显示电脑名，见 ownerName(那台读不到分享时这里为空字符串)。 */
   label: string;
   /** 同一台电脑上有几个账号时用来区分。 */
   providerName: string | null;
@@ -311,7 +311,7 @@ const UNAVAILABLE_REASONS: readonly ShareGroupUnavailableReason[] = ['provider-o
 
 /**
  * 组视图 → 组内每台电脑的状态，以及它的额度该去问谁。没有组时返回 `grouped: false`，由界面只列供应商所在电脑。
- * 状态里有、组设置里没有的条目不采用(那台刚被移出)；格式不符整份作废。
+ * 状态里有、组设置里没有的条目不采用(那台刚被移出)；格式不符整份作废，分享来的电脑的空名字不算不符。
  */
 export function parseShareGroupView(raw: unknown, hostDeviceId: string): ShareGroupView | null {
   const value = record(raw);
@@ -337,9 +337,12 @@ export function parseShareGroupView(raw: unknown, hostDeviceId: string): ShareGr
   for (const entry of value.members) {
     const status = record(entry);
     const key = text(status?.key, 512);
-    const label = text(status?.label, 256);
-    if (!status || !key || !label) return null;
+    if (!status || !key) return null;
     if (status.kind !== 'local' && status.kind !== 'device' && status.kind !== 'share') return null;
+    // 分享来的电脑不用电脑名称呼(界面用 ownerName，没有时用「分享来的电脑」)：供应商所在电脑读不到那条分享、
+    // 或到点没读完时有意回空字符串(Desktop provider-group/directory.ts)，不能因此作废整组。本账号的电脑总有名字。
+    const label = text(status.label, 256) ?? (status.kind === 'share' && typeof status.label === 'string' ? '' : null);
+    if (label === null) return null;
     if (!MEMBER_STATES.includes(status.state as ShareGroupMemberState)) return null;
     if (!targets.has(key)) continue;
     const usageLimit = record(status.usageLimit);

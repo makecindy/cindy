@@ -379,6 +379,34 @@ it('does not start another quota round when the owner pulls to refresh and leave
   expect(computer.count('quota-account')).toBe(2);
 });
 
+it('still lists the group and reads its other computers when a shared-in computer is gone from the provider computer', async () => {
+  // 那台读不到这条分享时回 `label: ''`(Desktop provider-group/directory.ts)：这一台写「分享来的电脑」，
+  // 组里其他电脑照常显示、照常读额度，不因为这一台让整组读不出来。
+  const group = groupOf(['a']);
+  const computer = host({
+    owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], [])] }),
+    view: () => ({
+      ...group,
+      config: {
+        ...group.config,
+        members: [...group.config.members, {
+          key: 'share:gone:anthropic', kind: 'share', agentDeviceId: 'share:gone', providerId: 'anthropic', limit: 4, weight: 1, paused: false,
+        }],
+      },
+      members: [...group.members, {
+        key: 'share:gone:anthropic', kind: 'share', label: '', state: 'unavailable', reason: 'share-removed', running: 0, limit: 4, weight: 1, paused: false,
+      }],
+    }),
+    'quota-account': weekQuota,
+  });
+  render(<ProviderShareDetailScreen />);
+  await waitFor(() => expect(screen.getAllByRole('progressbar')).toHaveLength(1));
+  expect(computer.received.filter((entry) => entry.command.action === 'quota-account').map((entry) => entry.deviceId)).toEqual(['a']);
+  expect(screen.getByTestId('providerShareDetail.computer.device:a:anthropic').textContent).toContain('Mac a');
+  expect(screen.getByTestId('providerShareDetail.computer.share:gone:anthropic').textContent)
+    .toContain('providerShare.manage.computers.shareComputerUnknown');
+});
+
 it('sends one write at a time: approving and declining wait while a link is being created', async () => {
   let finish: (value: unknown) => void = () => undefined;
   host({

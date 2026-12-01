@@ -177,12 +177,43 @@ describe('group view and quota', () => {
     expect(view?.members[1]).toMatchObject({ quotaExhausted: true, quotaResetAtMs: 9_000 });
   });
 
+  it('keeps a shared-in computer the provider computer cannot name, and the rest of the group', () => {
+    // 读不到那条分享(已移除)或到点没读完时，Desktop 给分享来的电脑回 `label: ''`(directory.ts resolveShare /
+    // pendingMember)：界面只用 ownerName 或「分享来的电脑」称呼它，不能因此作废整组。
+    const view = parseShareGroupView({
+      providerId: 'anthropic',
+      config: {
+        members: [
+          member('local', 'local', null, 'anthropic'),
+          member('share:gone:anthropic', 'share', 'share:gone', 'anthropic'),
+          member('share:slow:anthropic', 'share', 'share:slow', 'anthropic'),
+        ],
+      },
+      members: [
+        status('local', 'local'),
+        status('share:gone:anthropic', 'share', { label: '', state: 'unavailable', reason: 'share-removed' }),
+        status('share:slow:anthropic', 'share', { label: '', state: 'offline' }),
+      ],
+    }, 'studio');
+    expect(view?.members.map((entry) => [entry.key, entry.label, entry.ownerName, entry.state, entry.reason])).toEqual([
+      ['local', 'computer local', null, 'available', null],
+      ['share:gone:anthropic', '', null, 'unavailable', 'share-removed'],
+      ['share:slow:anthropic', '', null, 'offline', null],
+    ]);
+  });
+
   it.each([
     ['a provider without a group', { providerId: 'anthropic', config: null, members: [] }, { grouped: false, members: [] }],
     ['a state this version does not know', {
       providerId: 'anthropic',
       config: { members: [member('local', 'local', null, 'anthropic')] },
       members: [status('local', 'local', { state: 'hibernating' })],
+    }, null],
+    // 本账号的电脑总有名字(设备名，读不到时用加入时的名字或设备 ID)：没有名字是回包不符。
+    ['a computer of this account without a name', {
+      providerId: 'anthropic',
+      config: { members: [member('device:macbook:anthropic', 'device', 'macbook', 'anthropic')] },
+      members: [status('device:macbook:anthropic', 'device', { label: '' })],
     }, null],
   ])('handles %s', (_case, raw, expected) => {
     expect(parseShareGroupView(raw, 'studio')).toEqual(expected);
