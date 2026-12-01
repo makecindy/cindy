@@ -3,6 +3,7 @@ import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
+import { mergeBotStartedTasks, type MobileBotStartedTask } from './companionStartedTasks';
 import type { MobileMessageRenderItem, MobileWorkGroupItem, MobileWorkChildItem } from './messageRenderModel';
 
 function companionRowKind(item: MobileMessageRenderItem) {
@@ -179,7 +180,7 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
   };
   const lastCompleted = visible.findLastIndex(item => item.type === 'message' && item.message.turnCompleted === true);
   const liveItems = new Set(isStreaming ? visible.slice(Math.max(lastUser, lastCompleted) + 1) : []);
-  return groupTeammateProcess(visible, {
+  const grouped = groupTeammateProcess(visible, {
     children: item => item.type === 'work_group' ? item.children : undefined,
     isProgress: item => item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType
       && !addressed.has(item) && (item.message.source.agentMeta?.assistantPhase === 'commentary'
@@ -189,7 +190,7 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
     end: item => item.type === 'work_group' && item.startedAtMs !== undefined
       ? item.startedAtMs + (item.durationMs ?? 0) : time(item),
     streaming: item => item.type === 'work_group' ? item.isStreaming === true : liveItems.has(item),
-    create: (children, key, streaming, start, end) => ({ type: 'work_group', teammateJournal: true, key,
+    create: (children, key, streaming, start, end): MobileMessageRenderItem => ({ type: 'work_group', teammateJournal: true, key,
       children: collapseLegacyIdleGapCards(children as MobileWorkChildItem[], child => child.type === 'message' ? {
         clientId: child.message.source.clientId || child.message.source.id || child.message.key,
         systemCardType: child.message.systemCardType,
@@ -198,4 +199,108 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
       ...(start !== null ? { startedAtMs: start } : {}),
       ...(start !== null && end !== null ? { durationMs: Math.max(0, end - start) } : {}) }),
   });
+  return attachCompanionStartedTasks(grouped);
+}
+
+function collectItemStartedTasks(
+  item: MobileMessageRenderItem | MobileWorkChildItem,
+  out: MobileBotStartedTask[],
+): void {
+  if (item.type === 'tool_group') {
+    for (const tool of item.tools) {
+      if (tool.botStartedTask) out.push(tool.botStartedTask);
+    }
+    return;
+  }
+  if (item.type === 'work_group') {
+    for (const child of item.children) collectItemStartedTasks(child, out);
+    return;
+  }
+  if (item.type === 'subagent_group') {
+    for (const child of item.childItems) collectItemStartedTasks(child, out);
+  }
+}
+
+function isVisibleCompanionReply(
+  item: MobileMessageRenderItem,
+): item is Extract<MobileMessageRenderItem, { type: 'message' }> {
+  return item.type === 'message'
+    && item.message.kind === 'assistant'
+    && !item.message.systemCardType
+    && !item.message.companion
+    && item.message.body.trim().length > 0;
+}
+
+function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
+  if (item.type === 'pending_send' || item.type === 'fork_origin') return true;
+  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType;
+}
+
+/**
+ * Surfaces `send_to_session` receipts in a teammate chat onto the reply that announced them,
+ * or keeps a standalone `bot_started_tasks` row when the turn has no visible reply yet
+ * (mirrors Desktop `collectBotStartedTasks` + `attachBotStartedTasks`).
+ */
+export function attachCompanionStartedTasks(
+  items: readonly MobileMessageRenderItem[],
+): MobileMessageRenderItem[] {
+  const output: MobileMessageRenderItem[] = [];
+  let segment: MobileMessageRenderItem[] = [];
+  let boundaryKey: string | null = null;
+
+  const flush = () => {
+    if (segment.length === 0) return;
+    const rawTasks: MobileBotStartedTask[] = [];
+    for (const entry of segment) collectItemStartedTasks(entry, rawTasks);
+    const tasks = mergeBotStartedTasks(rawTasks);
+    if (tasks.length === 0) {
+      output.push(...segment);
+    } else {
+      let replyIndex = -1;
+      for (let index = segment.length - 1; index >= 0; index -= 1) {
+        if (isVisibleCompanionReply(segment[index]!)) {
+          replyIndex = index;
+          break;
+        }
+      }
+      if (replyIndex >= 0) {
+        const target = segment[replyIndex] as Extract<MobileMessageRenderItem, { type: 'message' }>;
+        for (let index = 0; index < segment.length; index += 1) {
+          if (index === replyIndex) {
+            output.push({
+              ...target,
+              message: { ...target.message, botStartedTasks: tasks },
+            });
+          } else {
+            output.push(segment[index]!);
+          }
+        }
+      } else {
+        output.push(...segment, {
+          type: 'bot_started_tasks',
+          key: `started-tasks-${boundaryKey ?? segment[0]!.key}`,
+          tasks,
+        });
+      }
+    }
+    segment = [];
+    boundaryKey = null;
+  };
+
+  for (const item of items) {
+    if (isStartedTaskTurnBoundary(item)) {
+      flush();
+      output.push(item);
+      boundaryKey = item.type === 'message'
+        ? (item.message.source.clientId || item.key)
+        : item.key;
+      continue;
+    }
+    segment.push(item);
+    if (isVisibleCompanionReply(item) && item.message.turnCompleted === true) {
+      flush();
+    }
+  }
+  flush();
+  return output;
 }

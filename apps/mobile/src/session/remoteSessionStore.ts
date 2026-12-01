@@ -1,4 +1,8 @@
 import { isTeammateTask } from './teammateTaskSource';
+import {
+  resolveMobileLinkedTaskStatus,
+  type MobileLinkedTaskStatus,
+} from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { historyTurnEnded, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
@@ -6511,6 +6515,49 @@ export function useRemoteSessionDetail(deviceId: string, sessionId: string): Rem
     session.id === sessionId && session.deviceLinkDeviceId === deviceId)
     ?? remoteSessionStore.getPluginSessionOnDevice(deviceId, sessionId) ?? null, [deviceId, sessionId]);
   return usePausableRemoteSessionStoreSnapshot(read, read);
+}
+
+function findLinkedSession(sessionId: string, deviceId?: string): RemoteSession | undefined {
+  return remoteSessionStore.getSessions().find((session) => (
+    session.id === sessionId && (!deviceId || session.deviceLinkDeviceId === deviceId)
+  ));
+}
+
+/** Live title of a single linked task; primitive snapshot avoids unrelated re-renders. */
+export function useLinkedSessionTitle(sessionId: string | undefined, deviceId?: string): string | null {
+  const read = useCallback(() => {
+    if (!sessionId) return null;
+    const title = findLinkedSession(sessionId, deviceId)?.title?.trim();
+    return title || null;
+  }, [deviceId, sessionId]);
+  return usePausableRemoteSessionStoreSnapshot(
+    read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE,
+  );
+}
+
+/** Live run/attention state of a single linked task, mirroring Desktop useLinkedTaskStatus. */
+export function useLinkedSessionStatus(
+  sessionId: string | undefined,
+  deviceId?: string,
+): MobileLinkedTaskStatus | null {
+  const read = useCallback(() => {
+    if (!sessionId) return null;
+    const session = findLinkedSession(sessionId, deviceId);
+    if (session?.status === 'archived' || session?.status === 'deleted') return null;
+    const live = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId);
+    const running = remoteSessionStore.isSessionRunning(sessionId, deviceId);
+    const hasPending = sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources)
+      && remoteSessionStore.getVisiblePendingInteractions(sessionId).length > 0;
+    return resolveMobileLinkedTaskStatus({
+      running,
+      livePhase: live?.phase,
+      hasPending,
+      known: session?.status === 'active',
+    });
+  }, [deviceId, sessionId]);
+  return usePausableRemoteSessionStoreSnapshot(
+    read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE,
+  );
 }
 
 /** Home rows/actions do not consume usage; session details must use useRemoteSessions. */

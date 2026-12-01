@@ -30,6 +30,13 @@ import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
 import { CompanionLearningFooter } from './CompanionLearningFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
+import {
+  CompanionStartedTasksCard,
+  CompanionStartedTasksFooter,
+  CompanionTaskLetterOpen,
+  CompanionTaskLetterPill,
+} from './CompanionTaskLinks';
+import { extractBotTaskLetterPreview } from './companionStartedTasks';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import { AgentErrorDetails } from './AgentErrorDetails';
@@ -181,6 +188,8 @@ import {
   type SentInlineToken,
 } from '@/session/sentMessageAtoms';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
+import { InlineReferenceChip } from './InlineReferenceChip';
+import { CornerDownRight } from 'lucide-react-native';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
 import { MarkdownListParagraph } from './MarkdownListParagraph';
 // Passive formatting inside a selectable iOS block stays a raw UITextView child without the share-row gesture context.
@@ -3489,6 +3498,15 @@ const RenderItemView = memo(function RenderItemView({
     case 'fork_origin':
       node = <ForkOriginMarker onOpenForkOrigin={actions.onOpenForkOrigin} />;
       break;
+    case 'bot_started_tasks':
+      node = (
+        <CompanionStartedTasksCard
+          tasks={item.tasks}
+          hostDeviceId={actions.remoteDeviceId}
+          onOpenSession={actions.onOpenOriginSession}
+        />
+      );
+      break;
     case 'pending_send':
       // 待发送气泡。actions.pendingSend 由会话页恒传;真缺失时**跳过这一项**(不渲染),
       // 而不是渲染一个点不动的气泡 —— 没有回调的气泡无法取消 / 编辑 / 重试,画出来只会
@@ -3556,11 +3574,12 @@ const RenderItemView = memo(function RenderItemView({
   // Cards still share the reply text column without repeating the portrait.
   const alignWithReplies = !!actions.companionAvatar && actions.companion
     && ((item.type === 'message' && !!item.message.companion)
+      || item.type === 'bot_started_tasks'
       || (item.type === 'work_group' && actions.companionTurnContinuation));
   const aligned = processAvatar ? (
     <View style={styles.companionAvatarRow} testID="companion.processRow">
       <View style={styles.companionProcessAvatarSlot}>{processAvatar}</View>
-      <View style={styles.companionAvatarContent}>{node}</View>
+      <View style={[styles.companionAvatarContent, styles.companionProcessContent]}>{node}</View>
     </View>
   ) : alignWithReplies ? (
     <View style={styles.companionAvatarInset}>{node}</View>
@@ -3578,7 +3597,14 @@ const RenderItemView = memo(function RenderItemView({
     ) : actions.companion && item.type === 'message' && !item.message.systemCardType
     && (item.message.kind === 'user' || item.message.kind === 'assistant')
     ? (
-      <CompanionEntering key={item.key} id={item.key} createdAt={item.message.createdAt} kind={item.message.kind === 'user' ? 'send' : 'reply'}>{aligned}</CompanionEntering>
+      <CompanionEntering
+        key={item.key}
+        id={item.key}
+        createdAt={item.message.createdAt}
+        kind={item.message.kind === 'user' && !isCompanionTaskLetterOrigin(item.message) ? 'send' : 'reply'}
+      >
+        {aligned}
+      </CompanionEntering>
     ) : (
       aligned
     );
@@ -4097,8 +4123,11 @@ function MessageBubble({
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
   }), [canCopy, canEdit, canFork, isStreamingAssistant, isUser, messageMenu.length, relativeTime, turnCost, turnTokens]);
+  const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
+  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  const letterPreview = isBotLetter ? extractBotTaskLetterPreview(displayBubbleBody) : '';
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
-    && !!companionReplyQuoteFor(item.message);
+    && !isBotLetter && !!companionReplyQuoteFor(item.message);
   const hasActions = !actions.intermediateProcess && (actionBar.items.length > 0 || canShare || !!threadEligible);
   const reserveActionSlot = !actions.intermediateProcess && !shareSelectionActive
     && !actions.companion
@@ -4246,11 +4275,11 @@ function MessageBubble({
       {turnTokens}
     </Text>
   ) : null;
-  // 附件条对齐桌面版:渲染在气泡外、文字气泡上方(用户消息右对齐);
+  // 附件条对齐桌面版:渲染在气泡外、文字气泡上方(用户消息右对齐,伙伴回信左对齐);
   // 纯图片消息(无正文)不再渲染空气泡背景。
   const attachmentStripNode = item.message.attachments?.length ? (
     <AttachmentStrip
-      align={isUser ? 'right' : 'left'}
+      align={isUser && !isBotLetter ? 'right' : 'left'}
       attachments={item.message.attachments}
       messageKey={item.message.key}
       clientId={item.message.source.clientId ?? item.message.source.id}
@@ -4283,6 +4312,7 @@ function MessageBubble({
         isUser ? styles.userBubble : styles.agentBubble,
         actions.companion && !isUser && !item.message.systemCardType && styles.companionAnswer,
         !isUser && !item.message.systemCardType && wallpaper !== 'none' && { backgroundColor: 'transparent' },
+        actions.companionTurnContinuation && !isUser && item.message.kind === 'assistant' && styles.companionContinuedAnswer,
         actions.intermediateProcess && { paddingVertical: 0 },
         hookSource && styles.hookSourceBubble,
         (isUser || hookSource) && wallpaper !== 'none' && !item.message.systemCardType && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode) },
@@ -4457,7 +4487,70 @@ function MessageBubble({
   );
 
   const dispatchRoute = item.message.kind === 'user' ? readMessageDispatchRoute(item.message.source.agentMeta) : undefined;
-  const messageNode = (
+  const companionActionsNode = hasActions && actions.companion ? (
+    <CompanionMessageActions user={isUser && !isBotLetter} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
+      onCopy={canCopy ? copyMessage : undefined}
+      actions={[
+        ...(threadEligible ? [{ id: 'thread', title: t(actions.companionThreads?.threads.has(clientId) ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
+        ...(canCopy ? [{ id: 'copy', title: copyActionLabel(copyState), image: 'doc.on.doc', disabled: copyState === 'copying' }] : []),
+        ...(canShare ? [{ id: 'share', title: t('session.shareImage.shareMessage'), image: 'square.and.arrow.up' }] : []),
+        // Desktop's teammate action bar omits fork and per-turn cost/tokens: the Bot owns its one timeline.
+        ...messageMenu.map((item) => ({ id: item.id, title: item.label, image: item.image, destructive: item.destructive, disabled: actionBusy })),
+        ...(absoluteTime ? [{ id: 'time', title: absoluteTime.slice(0, 16), disabled: true }] : []),
+      ]}
+      onAction={(id) => {
+        // Reply quotes what can be quoted; other rows (errors, system cards) keep inserting their link.
+        const quote = id === 'add-to-chat' && companionQuote ? companionReplyQuoteFor(item.message) : null;
+        if (id === 'thread') actions.companionThreads?.open(item.message);
+        else if (quote) companionQuote?.onQuote(quote);
+        else if (id === 'copy') selectControlAction(id);
+        else if (id === 'share') actions.onEnterShareSelection?.(clientId);
+        else if (messageMenu.some((item) => item.id === id)) selectMenuAction(id as MobileMessageMenuActionId);
+      }} />
+  ) : null;
+
+  const messageNode = isBotLetter ? (
+    <View
+      ref={shareableMessage ? handleShareableMessageViewChange : undefined}
+      style={[
+        styles.messageItem,
+        styles.agentMessageItem,
+        actions.companionAvatar ? styles.companionAvatarInset : null,
+      ]}
+      testID="companion.taskLetterRow"
+    >
+      <CompanionTaskLetterPill
+        senderSessionId={item.message.sessionOrigin?.senderSessionId}
+        senderTitle={item.message.sessionOrigin?.senderBotName ?? item.message.sessionOrigin?.senderSessionTitle ?? null}
+        hostDeviceId={actions.remoteDeviceId}
+        preview={letterPreview}
+        expanded={letterExpanded}
+        onToggle={() => setLetterExpanded((value) => !value)}
+      />
+      {letterExpanded ? (
+        <View style={styles.companionLetterExpanded} testID="companion.taskLetterBody">
+          {displayBubbleBody ? (
+            <MarkdownSelectableText selectable={bubbleTextSelectable} style={styles.companionLetterBody}>
+              {displayBubbleBody}
+            </MarkdownSelectableText>
+          ) : null}
+          <CompanionTaskLetterOpen
+            senderSessionId={item.message.sessionOrigin?.senderSessionId}
+            onOpenSession={actions.onOpenOriginSession}
+          />
+        </View>
+      ) : null}
+      {attachmentStripNode}
+      {letterExpanded ? companionActionsNode : null}
+      <MessageActionSheet
+        disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
+        items={messageMenu}
+        onAction={selectMenuAction}
+        onClose={() => setActionSheetOpen(false)}
+        visible={historyActive && actionSheetOpen}
+      />
+    </View>
+  ) : (
     <View
       ref={shareableMessage ? handleShareableMessageViewChange : undefined}
       style={[
@@ -4572,6 +4665,13 @@ function MessageBubble({
       ) : bubbleShown ? (
         bubble
       ) : null}
+      {actions.companion && item.message.kind === 'assistant' && item.message.botStartedTasks?.length ? (
+        <CompanionStartedTasksFooter
+          tasks={item.message.botStartedTasks}
+          hostDeviceId={actions.remoteDeviceId}
+          onOpenSession={actions.onOpenOriginSession}
+        />
+      ) : null}
       {threadEligible && actions.companionThreads ? (
         <View style={styles.companionThreadSummary}>
         <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
@@ -4596,26 +4696,8 @@ function MessageBubble({
       {item.historyConfirmation && actions.pendingSend ? (
         <OutboxHistoryConfirmationRow clientId={clientId} requested={item.historyConfirmation === 'requested'}
           onConfirm={actions.pendingSend.onRetryOutbox} onRemove={actions.pendingSend.onRemoveOutbox} />
-      ) : hasActions && actions.companion ? (
-        <CompanionMessageActions user={isUser} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
-        onCopy={canCopy ? copyMessage : undefined}
-        actions={[
-          ...(threadEligible ? [{ id: 'thread', title: t(actions.companionThreads?.threads.has(clientId) ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
-          ...(canCopy ? [{ id: 'copy', title: copyActionLabel(copyState), image: 'doc.on.doc', disabled: copyState === 'copying' }] : []),
-          ...(canShare ? [{ id: 'share', title: t('session.shareImage.shareMessage'), image: 'square.and.arrow.up' }] : []),
-          // Desktop's teammate action bar omits fork and per-turn cost/tokens: the Bot owns its one timeline.
-          ...messageMenu.map((item) => ({ id: item.id, title: item.label, image: item.image, destructive: item.destructive, disabled: actionBusy })),
-          ...(absoluteTime ? [{ id: 'time', title: absoluteTime.slice(0, 16), disabled: true }] : []),
-        ]}
-        onAction={(id) => {
-          // Reply quotes what can be quoted; other rows (errors, system cards) keep inserting their link.
-          const quote = id === 'add-to-chat' && companionQuote ? companionReplyQuoteFor(item.message) : null;
-          if (id === 'thread') actions.companionThreads?.open(item.message);
-          else if (quote) companionQuote?.onQuote(quote);
-          else if (id === 'copy') selectControlAction(id);
-          else if (id === 'share') actions.onEnterShareSelection?.(clientId);
-          else if (messageMenu.some((item) => item.id === id)) selectMenuAction(id as MobileMessageMenuActionId);
-        }} />
+      ) : companionActionsNode ? (
+        companionActionsNode
       ) : hasActions || reserveActionSlot ? (
         <View
           style={[
@@ -4701,7 +4783,7 @@ function MessageBubble({
   const companionAvatar = actions.companion && !isUser && item.message.kind === 'assistant'
     && !item.message.systemCardType ? actions.companionAvatar : undefined;
   const rowNode = companionAvatar ? (
-    <View style={styles.companionAvatarRow} testID="companion.replyRow">
+    <View style={[styles.companionAvatarRow, actions.companionTurnContinuation && styles.companionContinuedRow]} testID="companion.replyRow">
       <View style={styles.companionAvatarSlot}>
         {actions.companionTurnContinuation ? <View style={styles.companionAvatarPlaceholder} /> : companionAvatar}
       </View>
@@ -5470,7 +5552,7 @@ function TeammateProcessCard({ item, actions }: { item: MobileWorkGroupItem; act
   const title = useTeammateElapsedTitle(item.isStreaming === true, item.startedAtMs, item.durationMs);
   const attentionLabel = useContext(CompanionProgressLabelsContext).attention;
   return (
-    <TeammateProcess id={item.key} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
+    <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
     <TeammateProcessContents item={item} actions={actions} />
   </TeammateProcess>
   );
@@ -7551,14 +7633,29 @@ function MarkdownSessionLinkSpan({
   styles: ReturnType<typeof makeStyles>;
 }) {
   const link = useMarkdownSessionLink({ inline, session, sessionLinkTitles, onOpenSessionLink });
-  // handler 由上层可选注入 → 缺席时 chip 不可点,下划线也必须跟着不加
-  // (clickableInlineStyle 保证两者同源)。
+  const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+  const maxWidth = Math.min(240, width * 0.55);
   const openSessionLink = link.onPress;
-  // 发给模型的上下文范围(条数 / 是否截断)不在气泡里展示:用户无从理解也无从操作。
+  if (!session.messageClientId) {
+    if (SpanText === MarkdownSelectableSpan) {
+      return (
+        <MarkdownSelectableSpan
+          referenceChipMaxWidth={maxWidth}
+          referenceChipBorderColor={colors.border}
+          accessibilityRole={openSessionLink ? 'link' : undefined}
+          onPress={openSessionLink}
+          style={clickableInlineStyle(styles, openSessionLink, baseStyle, styles.taskReference)}
+        >{link.title}</MarkdownSelectableSpan>
+      );
+    }
+    return <InlineReferenceChip label={link.title} icon={<CornerDownRight size={iconSize.sm} color={colors.textPrimary} />}
+      maxWidth={maxWidth} onPress={openSessionLink} underline />;
+  }
   return (
     <SpanText
       onPress={openSessionLink}
-      style={clickableInlineStyle(styles, openSessionLink, baseStyle, styles.sessionLinkChipText)}
+      style={clickableInlineStyle(styles, openSessionLink, baseStyle)}
     >
       {link.text}
     </SpanText>
@@ -9696,6 +9793,28 @@ function isOwnerTypedMessage(message: NormalizedRemoteMessage | undefined): mess
 }
 
 /**
+ * Another task's reply delivered into a teammate chat (`agentMeta.origin.kind === 'session'`),
+ * folded into a single left-aligned pill instead of a right-aligned user bubble (Desktop UserMessage botLetter).
+ */
+function isCompanionTaskLetterOrigin(message: NormalizedRemoteMessage): boolean {
+  if (
+    message.kind !== 'user'
+    || !message.sessionOrigin
+    || message.sourcePlugin
+    || message.hookSource
+    || message.orcaCard
+    || message.systemCardType
+  ) {
+    return false;
+  }
+  const origin = message.source.agentMeta?.origin;
+  if (origin && typeof origin === 'object' && !Array.isArray(origin) && (origin as Record<string, unknown>).kind === 'orca') {
+    return false;
+  }
+  return true;
+}
+
+/**
  * markdown 标题的字号档:h1 / h2 / h3+ 三档(见 markdownHeading* 的比例说明)。
  * 两处渲染路径(text_run 合并树与独立 heading 块)共用,避免再次分叉成
  * 「level <= 2 一刀切」那种只有两档、且第二档比正文还小的形态。
@@ -9793,15 +9912,31 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.sm,
   },
   companionAnswer: { backgroundColor: colors.surface, borderWidth: 0, paddingHorizontal: 0 },
+  companionContinuedAnswer: { paddingTop: 0 },
   companionQuote: { alignSelf: 'stretch', marginBottom: spacing.xs },
   // Desktop BotAvatar sm (28) + gap-2.5; the task card reuses the same inset.
   companionAvatarRow: { flexDirection: 'row', alignItems: 'flex-start', gap: COMPANION_AVATAR_GAP },
+  // A continued reply shares the process row's avatar and uses the smaller within-turn gap.
+  companionContinuedRow: { marginTop: -spacing.sm },
   companionAvatarSlot: { flexShrink: 0, marginTop: 2 },
-  // Center on TeammateProcess's 44pt header, not its expanded body.
-  companionProcessAvatarSlot: { flexShrink: 0, minHeight: 44, justifyContent: 'center' },
+  companionProcessAvatarSlot: { flexShrink: 0 },
   companionAvatarPlaceholder: { width: COMPANION_AVATAR_SIZE },
   companionAvatarContent: { flex: 1, minWidth: 0 },
+  companionProcessContent: { paddingTop: 2 },
   companionAvatarInset: { paddingLeft: COMPANION_AVATAR_SIZE + COMPANION_AVATAR_GAP },
+  companionLetterExpanded: {
+    alignSelf: 'stretch',
+    borderLeftColor: colors.border,
+    borderLeftWidth: 2,
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+    paddingLeft: spacing.md,
+  },
+  companionLetterBody: {
+    color: colors.textSecondary,
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+  },
   companionTimeGroup: {
     color: colors.textTertiary,
     fontSize: typeScale.caption,
@@ -10111,15 +10246,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   markdownLink: {
     textDecorationLine: 'underline',
   },
-  // 会话深链 chip(非 selectable 原生 Text 路径):嵌套 Text 只支持背景色不支持
-  // 圆角,用 surfaceChip 底色近似 chip 观感;WebView 路径的 .xdt-session-chip
-  // 才是完整圆角版本。
-  //
-  // 下划线**不再**关掉:会话 chip 是可点的,而「下划线常显 = 可点」是聊天正文的唯一
-  // 交互信号(见 docs/design-rules/DESIGN.md「聊天正文的可点性信号」)。原先靠底色
-  // 单独表达可点,但底色同时被行内 code 等排版语义占用,读者无法据此判断可点性。
-  sessionLinkChipText: {
-    backgroundColor: colors.surfaceChip,
+  sessionLinkChipText: { backgroundColor: colors.surfaceChip },
+  taskReference: {
+    backgroundColor: colors.surfaceChip, color: colors.textPrimary,
+    fontSize: typeScale.caption, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular,
   },
   // 对齐桌面聊天 markdown:<strong> 走浏览器默认 700,与 400 正文拉开明显对比。
   markdownStrong: { fontWeight: fontWeight.bold },
@@ -10142,7 +10272,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   markdownUnderlineStrike: { textDecorationLine: 'underline line-through' },
   // 行内 code:零底色 + 等宽字体 + 文字压暗(参照 Codex 客户端)。
   // 不给底色是平台约束:RN 嵌套在 Text 内的 inline 片段只认 backgroundColor,不认
-  // borderRadius(同 sessionLinkChipText 的注释),底色在这里只能是直角方块,成段
+  // borderRadius,底色在这里只能是直角方块,成段
   // 中文里一排方块比没有底色更糟。桌面走的是 GitHub 淡底 + 6px 圆角(CSS 能实现),
   // 两端形态刻意不同 —— 取值与理由见 chatInlineCodeText。
   markdownInlineCode: {

@@ -199,6 +199,9 @@ vi.mock("@legendapp/list/react-native", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   ArrowDown: () => createElement("span", { "data-testid": "audio-fetch-icon" }),
+  CornerDownLeft: () => null,
+  CornerDownRight: () => null,
+  Terminal: () => null,
   Stethoscope: () => null,
   Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
   Database: () => null,
@@ -386,6 +389,7 @@ import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
+import { companionProcessItems } from "@/session/companionConversationPresentation";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
@@ -1580,5 +1584,126 @@ it('hides non-mismatch dispatchRoute and shows readable plugin names only on fal
     expect(fallback.host.textContent).not.toContain('acp-plugin:');
   } finally {
     fallback.unmount();
+  }
+});
+
+// Component regression (companion task letter + started tasks, mirrors PC BotStartedTasks):
+// real MessageRenderer + companionProcessItems + remoteSessionStore.
+it('renders companion task letters as a collapsible left-aligned pill instead of a user bubble', () => {
+  const onOpenOriginSession = vi.fn();
+  const letter = msg(
+    'letter-1',
+    '群聊表情头像已恢复并推回原分支。\n第二行补充细节。',
+    { origin: { kind: 'session', senderSessionId: 'dev-1::task-emoji', senderSessionTitle: '优化群聊emoji交互体验' } },
+  );
+  const mounted = mount([letter], {
+    companion: true,
+    companionAvatar: <div data-testid="avatar" />,
+    remoteDeviceId: 'dev-1',
+    onOpenOriginSession,
+  });
+  try {
+    expect(mounted.host.querySelector('[data-testid="message.userBubble"]')).toBeNull();
+    expect(mounted.host.querySelector('[data-testid="message.sessionOrigin"]')).toBeNull();
+    const row = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterRow"]');
+    const pill = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+    expect(row?.getAttribute('data-padding-left')).toBe('38');
+    expect(pill?.textContent).toContain('优化群聊emoji交互体验');
+    expect(pill?.textContent).toContain('回信');
+    expect(pill?.textContent).toContain('群聊表情头像已恢复并推回原分支。');
+    expect(mounted.host.querySelector('[data-testid="companion.taskLetterBody"]')).toBeNull();
+
+    act(() => pill!.click());
+    const body = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterBody"]');
+    expect(body?.textContent).toContain('第二行补充细节。');
+    const openBtn = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterOpen"]');
+    expect(openBtn?.textContent).toContain('打开任务');
+    act(() => openBtn!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-1::task-emoji');
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('renders companion started tasks in the reply footer and standalone card with live status', () => {
+  const onOpenOriginSession = vi.fn();
+  remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+    {
+      id: 'task-live',
+      userId: 'u',
+      title: '盘点模型配置入口的智能路由接入与切换方式',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      model: 'claude',
+      effort: 'medium',
+      permissionMode: 'default',
+      fastMode: false,
+      status: 'active',
+      agentKind: 'cc',
+      userSendAt: null,
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+      deviceLinkDeviceId: 'dev-1',
+    },
+    {
+      id: 'task-archived',
+      userId: 'u',
+      title: '历史已归档任务',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      model: 'claude',
+      effort: 'medium',
+      permissionMode: 'default',
+      fastMode: false,
+      status: 'archived',
+      agentKind: 'cc',
+      userSendAt: null,
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+      deviceLinkDeviceId: 'dev-1',
+    },
+  ]);
+  remoteSessionStore.applySessionActivity('dev-1', {
+    sessionId: 'task-live',
+    phase: 'running',
+    attention: false,
+    updatedAt: Date.now(),
+  });
+
+  const rawRows: RemoteMessage[] = [
+    msg('u1', '整理模型入口', null),
+    { ...msg('t1', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 's1', input: { name: 'send_to_session' } }, null), role: 'tool_use' },
+    { ...msg('r1', JSON.stringify({ ok: true, target_session_id: 'task-live', target_title: '旧标题', wake_kind: 'created' }), null), role: 'tool_result', toolUseId: 's1' },
+    { ...msg('a1', '已在 Cindy 项目启动任务。', { turnCompleted: true }), role: 'assistant' },
+    msg('u2', '再开一个未回复的', null),
+    { ...msg('t2', { toolName: 'send_to_session', toolUseId: 's2', input: {} }, null), role: 'tool_use' },
+    { ...msg('r2', JSON.stringify({ ok: true, target_session_id: 'task-archived', target_title: '历史已归档任务', wake_kind: 'woken' }), null), role: 'tool_result', toolUseId: 's2' },
+  ];
+  const items = companionProcessItems(buildMobileMessageRenderItems(rawRows, { isSessionStreaming: true }), true);
+  const mounted = mount([], {
+    items,
+    companion: true,
+    companionAvatar: <div data-testid="avatar" />,
+    remoteDeviceId: 'dev-1',
+    onOpenOriginSession,
+  });
+  try {
+    const footer = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksFooter"]');
+    expect(footer?.textContent).toContain('开了任务');
+    expect(footer?.textContent).toContain('盘点模型配置入口的智能路由接入与切换方式');
+    expect(footer?.textContent).toContain('运行中');
+
+    const footerRow = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTaskRow"]');
+    act(() => footerRow!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledWith('task-live');
+
+    const card = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksCard"]');
+    expect(card?.textContent).toContain('交出的任务');
+    expect(card?.textContent).toContain('历史已归档任务');
+    // Archived task keeps only the link, no status suffix (Desktop parity).
+    expect(card?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
+  } finally {
+    mounted.unmount();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', []);
   }
 });

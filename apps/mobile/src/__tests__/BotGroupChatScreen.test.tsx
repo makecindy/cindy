@@ -4892,9 +4892,9 @@ it('keeps default BotGroupQuote plain for companion DM while group timeline quot
   }), 'ready', undefined, '');
   const groupQuote = byId('botGroup.quote')!;
   const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
-  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}14`);
+  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}0A`);
   const groupAuthor = [...groupQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
-  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.groupMentionText);
+  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
 });
 
 // PR #13512 / unit: link long-press sheet previously passed missing interaction.* keys that leaked raw keys under real i18n.

@@ -5,6 +5,12 @@ import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source'
 import { formatDuration } from '@cindy/maker-shared/message-render';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { collectPluginInvocations, type PluginInvocation } from './pluginInvocations';
+import {
+  isProjectedCallTool,
+  isSendToSessionTool,
+  parseSendToSessionReceipt,
+  type MobileBotStartedTask,
+} from './companionStartedTasks';
 import { extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { placeBotTaskCardsAfterIntroduction, readBotCollaborationMeta, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { readBotDirectMessageMeta, type BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
@@ -153,6 +159,10 @@ export interface NormalizedRemoteMessage {
   /** Orca 协同卡片(Lead 派活 / Lead↔worker 互发消息);存在时由 MessageRenderer 渲染成专属卡片而非普通气泡。 */
   orcaCard?: OrcaCollabCard;
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
+  /** tool 消息专用:send_to_session 回执解析出的已开启/交出任务,供伙伴对话投影。 */
+  botStartedTask?: MobileBotStartedTask;
+  /** assistant 专用:本轮伙伴回复开启或交出的任务列表(由 companionProcessItems 挂载)。 */
+  botStartedTasks?: readonly MobileBotStartedTask[];
   /** tool 消息专用:tool_result 是否已到达(含被隐藏的 orca 空结果),驱动工具行 running/done 状态。 */
   toolSettled?: boolean;
   /** Large settled tool input is fetched only when the user asks to view it. */
@@ -383,6 +393,11 @@ export function normalizeRemoteMessages(
         continue;
       }
       const secondaryBody = toolResultContentFor(message, tool, toolResultPairing);
+      const botStartedTask = isSendToSessionTool(tool.toolName, tool.input)
+        ? parseSendToSessionReceipt(secondaryBody)
+        : isProjectedCallTool(tool.toolName, tool.input)
+          ? parseSendToSessionReceipt(secondaryBody, { requireWakeKind: true })
+          : null;
       result.push({
         key: messageNormalizeKey(message),
         source: message,
@@ -403,6 +418,7 @@ export function normalizeRemoteMessages(
         toolSettled: toolResultPairing.hasResultFor(message, tool),
         ...(toolInputProjection ? { toolInputProjection } : {}),
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
+        ...(botStartedTask ? { botStartedTask } : {}),
       });
       continue;
     }

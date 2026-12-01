@@ -57,6 +57,9 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
     const code = inline.type === 'code';
     links.push({ id, inline, text, code });
     const session = inline.type === 'link' && parseSessionDeepLinkUrl(inline.url);
+    if (session && !session.messageClientId) {
+      return `<span data-chat-link="${id}" class="doc-task-ref"><span class="doc-task-title">${escapeTableMessageText(text)}</span></span>`;
+    }
     return `<span data-chat-link="${id}"${session ? ' data-session' : ''}${code ? ' class="doc-inline-code"' : ''}>${escapeTableMessageText(text)}</span>`;
   };
   const html = blocks.map((block, blockIndex) => {
@@ -115,6 +118,11 @@ export function tableMessageCss(colors: ThemeColors, scale: number, layout: Mess
   .doc-table th{background:${colors.surfaceElevated};color:${colors.textSecondary};font-weight:${fontWeight.medium}}
   .doc-table-copy{height:${spacing.xxl + spacing.xs * 2}px;user-select:none}
   [data-chat-link][role=link]{text-decoration:underline;cursor:pointer}
+  .doc-task-ref{display:inline-flex;box-sizing:border-box;align-items:center;vertical-align:middle;max-width:min(240px,55vw);gap:4px;padding:1px 7px;border:1px solid ${colors.border};border-radius:999px;background:${colors.surfaceChip};font-size:${typeScale.caption * scale}px;line-height:${lineHeight.bodySmall * scale}px}
+  .doc-task-ref::before{content:'↳';flex:none}
+  .doc-task-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .doc-task-ref[role=link]{text-decoration:none}
+  .doc-task-ref[role=link] .doc-task-title{text-decoration:underline}
   [data-chat-link][data-session]{background:${colors.surfaceChip}}
   `;
 }
@@ -151,10 +159,11 @@ slots:[...root.querySelectorAll('[data-copy-slot]')].map(el=>({id:el.dataset.cop
 // A layout read runs before paint. Give the covered WebView a rendering frame before promotion.
 const queue=()=>{if(!pending){pending=true;requestAnimationFrame(()=>requestAnimationFrame(report));}};
 const updateLinks=()=>{root.querySelectorAll('[data-chat-link]').forEach(el=>{const state=links[el.dataset.chatLink];if(!state)return;
-if(el.textContent!==state.text){
+const label=el.querySelector('.doc-task-title')||el;
+if(label.textContent!==state.text){
   const selection=getSelection();
   if(selection?.rangeCount&&selection.getRangeAt(0).intersectsNode(el))selection.removeAllRanges();
-  el.textContent=state.text;
+  label.textContent=state.text;
 }el.classList.toggle('doc-inline-code',!!state.code);el.toggleAttribute('data-long-press',!!state.longPress);
 if(state.lit){el.setAttribute('role','link');el.tabIndex=0;}else{el.removeAttribute('role');el.removeAttribute('tabindex');}});};
 window.__cindyTableMessageUpdate=next=>{if(next.revision!==revision){revision=next.revision;}

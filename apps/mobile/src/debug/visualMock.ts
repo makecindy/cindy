@@ -966,7 +966,10 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
     { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
-    { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: 'visual-teammate-process', source: 'bot' as const, title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const } },
+    ...['visual-teammate-process', 'visual-teammate-handoff'].map(id => ({
+      ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id, source: 'bot' as const,
+      title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const },
+    })),
     ...catalog.filter((session) => statusFilter === 'all' || session.status === 'active'),
     sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.primary, {
       preview: '请检查手机版远程控制的 shared core 迁移。',
@@ -1029,7 +1032,7 @@ function visualMockSession(id: string): RemoteSession {
   if (id.startsWith('visual-entry-replay-')) return { ...visualMockSession('ui-mock-rich-answer'), id, title: id, _count: { messages: 0 } };
   if (id === 'visual-teammate-b2b') return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy · 内部通讯',
     companion: { id: 'visual-bot-b2b', role: 'canonical' } };
-  if (id === 'visual-teammate-process') return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' } };
+  if (id === 'visual-teammate-process' || id === 'visual-teammate-handoff') return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' } };
   if (id === VISUAL_MAIL_DRAFT_SESSION_ID) return { ...visualMockSession('ui-mock-rich-answer'), id, title: '回复试玩反馈' };
   if (id === VISUAL_TEAMMATE_SESSION_ID || id.startsWith(`${VISUAL_TEAMMATE_SESSION_ID}:`)
     || [...visualTeammateThreads.values()].some(
@@ -1059,6 +1062,17 @@ function sessionFromShared(
 }
 
 function visualMockMessages(sessionId: string): RemoteMessage[] {
+  if (sessionId === 'visual-teammate-handoff') {
+    const target = 'ui-mock-showcase-feedback-zh';
+    const title = '试玩反馈整理';
+    return [
+      message(sessionId, 'ask', 'user', '帮我整理这轮试玩的反馈。', -95000),
+      message(sessionId, 'work', 'tool_use', { toolName: 'send_to_session', toolUseId: 'start', input: {} }, -90000),
+      message(sessionId, 'receipt', 'tool_result', { ok: true, target_session_id: target, target_title: title, wake_kind: 'created' }, -42000, { toolUseId: 'start' }),
+      message(sessionId, 'answer', 'assistant', `已在 [${title}](cindy://session/${target}) 开始整理。整理完会把需要跟进的问题发回这里。`, -40000, { agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } }),
+      message(sessionId, 'letter', 'user', '收到了三条试玩反馈，其中两条关于操作引导。', -20000, { agentMeta: { origin: { kind: 'session', senderSessionId: target, senderSessionTitle: title } } }),
+    ];
+  }
   if (sessionId === retainedInputSession) return [
     message(sessionId, 'new-input', 'user', '先核对今天的交付时间。', -2000),
     message(sessionId, 'new-reply', 'assistant', '今天下午四点交付。', -1000),
