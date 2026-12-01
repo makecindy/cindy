@@ -6123,7 +6123,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: true, result };
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
-      const code = /\bSETUP_[A-Z_]+\b/.exec(message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
+      const code = /\b(?:SETUP|SKILL)_[A-Z0-9_]+\b/.exec(message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] setup transfer unavailable` } };
     }
   }
