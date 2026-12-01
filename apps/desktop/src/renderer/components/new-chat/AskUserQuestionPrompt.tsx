@@ -265,6 +265,22 @@ function AskUserQuestionForm({
   const { requestId, questions } = pending;
   const totalQuestions = questions.length;
   const queueIndex = pendingQuestions?.findIndex((q) => q.requestId === requestId) ?? -1;
+  const hasPendingQueue = Boolean(
+    pending.delivery === 'async' && pendingQuestions && pendingQuestions.length > 1 && onSelectQuestion,
+  );
+  const queueRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const queue = queueRef.current;
+    const chip = queue?.querySelector('[aria-selected="true"]');
+    if (!queue || !chip || queue.scrollWidth <= queue.clientWidth) return;
+    const rowBounds = queue.getBoundingClientRect();
+    const chipBounds = chip.getBoundingClientRect();
+    if (chipBounds.left < rowBounds.left) {
+      queue.scrollLeft += chipBounds.left - rowBounds.left;
+    } else if (chipBounds.right > rowBounds.right) {
+      queue.scrollLeft += chipBounds.right - rowBounds.right;
+    }
+  }, [hasPendingQueue, queueIndex, requestId, viewerState]);
   const [openPreviewSources, setOpenPreviewSources] = useState<ReadonlySet<string>>(() => new Set());
   const referencePreviewOpen = openPreviewSources.size > 0;
   const setPreviewSourceOpen = useCallback((source: string, open: boolean) => {
@@ -1645,9 +1661,6 @@ function AskUserQuestionForm({
       </div>
     ) : null;
 
-  const hasPendingQueue = Boolean(
-    pending.delivery === 'async' && pendingQuestions && pendingQuestions.length > 1 && onSelectQuestion,
-  );
   const showStepTabs = totalQuestions > 1 && !isWithdrawn;
 
   const headerChip = currentQ?.header ? (
@@ -1752,7 +1765,8 @@ function AskUserQuestionForm({
         className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/50 px-2.5 py-2"
       >
         <div
-          className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+          ref={queueRef}
+          className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain [scrollbar-color:var(--msg-scrollbar)_transparent] [scrollbar-width:thin]"
           role="tablist"
           aria-label={t('chat.askUserQuestion.pendingOverviewTitle', { count: pendingQuestions.length })}
         >
@@ -1770,8 +1784,8 @@ function AskUserQuestionForm({
                   disabled={voiceLocked || isAnimating}
                   onClick={() => onSelectQuestion(item.requestId)}
                   className={cn(
-                    'inline-flex h-7 max-w-[220px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-12 transition-colors',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                    'inline-flex h-7 max-w-[min(220px,100%)] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-12 transition-colors',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
                     'disabled:cursor-not-allowed disabled:opacity-50',
                     isSelected
                       ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)]'

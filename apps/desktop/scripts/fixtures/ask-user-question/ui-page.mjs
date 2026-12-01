@@ -42,6 +42,7 @@ export default {
     'answered-images': { about: 'Answered bubbles show pure-image answers without Skipped and combined option + note + image', viewport: { width: 800, height: 640 }, data: { question: '' } },
     'multi-step-unlabeled': { about: 'Multi-question unlabeled step pills share the header row as uniform 28px circles flush with options and input', viewport: { width: 840, height: 560 }, data: { question: '' } },
     'async-queue-multi': { about: 'Multi-card async queue overview and labeled step pills stay pinned above scroll without duplicate headers', viewport: { width: 820, height: 640 }, data: { question: '' } },
+    'async-queue-narrow': { about: 'A long pinned async queue scrolls without pushing the header or question offscreen', viewport: { width: 320, height: 600 }, data: { question: '' } },
     'history-followup': { about: 'History cards inline follow-up toggle without an orphan header row and expand clickable options cleanly', viewport: { width: 760, height: 680 }, data: { question: '' } },
   },
   async ready(page) {
@@ -204,6 +205,31 @@ export default {
       assert.ok(overview.y + overview.height <= steps.y + 1, 'queue overview sits cleanly above step tabs');
       assert.ok(steps.y + steps.height <= scrollBox.y + 1, 'queue overview and steps stay pinned above scroll region');
       assert.ok(closeAll.radius >= closeAll.height / 2 - 1, `Close all uses pill radius (${closeAll.radius} vs ${closeAll.height / 2})`);
+      return;
+    }
+    if (ui.case === 'async-queue-narrow') {
+      const overview = page.getByTestId('ask-user-pending-overview');
+      const queue = overview.getByRole('tablist');
+      const minimize = page.getByRole('button', { name: await ui.t('chat.askUserQuestion.minimizeAriaLabel') });
+      const next = minimize.locator('..').getByRole('button', { name: await ui.t('chat.askUserQuestion.next'), exact: true });
+      const question = page.getByText('若灰度期间错误率上升，是否自动回滚到上一个稳定版本？', { exact: true });
+      for (const control of [minimize, next, question, overview.getByTestId('ask-user-close-all')]) {
+        assert.ok((await control.boundingBox()).y >= 0, 'pinned queue must leave the top controls and question onscreen');
+      }
+      assert.ok(await queue.evaluate((node) => node.scrollWidth > node.clientWidth), 'remaining chips overflow the single queue row horizontally');
+      await queue.evaluate((node) => { node.scrollLeft = node.scrollWidth; });
+      await next.click();
+      const selected = queue.getByTestId('ask-user-queue-item-1');
+      assert.equal(await selected.getAttribute('aria-selected'), 'true');
+      assert.ok(await selected.evaluate((node) => {
+        const chip = node.getBoundingClientRect();
+        const row = node.parentElement.getBoundingClientRect();
+        return chip.left >= row.left - 1 && chip.right <= row.right + 1;
+      }), 'next-card navigation reveals the selected chip inside the queue');
+      const last = queue.getByRole('tab').last();
+      await last.focus();
+      await last.press('Enter');
+      assert.equal(await last.getAttribute('aria-selected'), 'true');
       return;
     }
     if (ui.case === 'history-followup') {

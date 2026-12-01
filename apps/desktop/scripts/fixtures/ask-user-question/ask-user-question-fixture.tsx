@@ -161,7 +161,7 @@ function MultiStepUnlabeledFixture() {
   );
 }
 
-function AsyncQueueMultiFixture() {
+function AsyncQueueMultiFixture({ narrow }: { narrow: boolean }) {
   const [viewerState, setViewerState] = useState<AskUserViewerState>('expanded');
   const [selectedId, setSelectedId] = useState('queue-1');
   const [draft, setDraft] = useState<AskUserDraft | null>({
@@ -191,10 +191,15 @@ function AsyncQueueMultiFixture() {
         { id: 'b1', header: '权限核对', question: '是否允许本次巡检跳过归档仓库？', options: [{ label: '跳过归档仓库' }, { label: '包含全部仓库' }] },
       ],
     },
+    ...(narrow ? Array.from({ length: 10 }, (_, index) => ({
+      requestId: `queue-${index + 3}`,
+      delivery: 'async' as const,
+      questions: [{ id: 'check', header: `发布检查清单 · 第 ${index + 3} 批`, question: '是否通过当前批次的发布检查？' }],
+    })) : []),
   ];
   const activePending = pendingList.find((item) => item.requestId === selectedId) ?? pendingList[0]!;
   return (
-    <main className="mx-auto w-full max-w-[760px] min-w-0 p-4">
+    <main className={`mx-auto w-full max-w-[760px] min-w-0 p-4 ${narrow ? 'fixed inset-x-0 bottom-0' : ''}`}>
       <AskUserQuestionPrompt
         sessionId="question-evidence"
         workingDir="/project"
@@ -281,7 +286,7 @@ void mountPage({
         : { status: 'unique', candidates: [href.startsWith('/') ? href : '/project/' + href], kind: 'file' },
     ])),
   },
-  render: (ctx) => ctx.case === 'multi-step-unlabeled' ? <MultiStepUnlabeledFixture /> : ctx.case === 'async-queue-multi' ? <AsyncQueueMultiFixture /> : ctx.case === 'history-followup' ? <HistoryFollowUpFixture /> : ctx.case === 'input-plan' ? <main className="w-full p-4"><PlanActionCard requestId="plan" onRespond={forbid('respond plan')} /></main> : ctx.case === 'unanswered' ? <main className="p-4"><AskUserQuestionBubble message={{
+  render: (ctx) => ctx.case === 'multi-step-unlabeled' ? <MultiStepUnlabeledFixture /> : ctx.case.startsWith('async-queue-') ? <AsyncQueueMultiFixture narrow={ctx.case === 'async-queue-narrow'} /> : ctx.case === 'history-followup' ? <HistoryFollowUpFixture /> : ctx.case === 'input-plan' ? <main className="w-full p-4"><PlanActionCard requestId="plan" onRespond={forbid('respond plan')} /></main> : ctx.case === 'unanswered' ? <main className="p-4"><AskUserQuestionBubble message={{
     clientId: 'question-history', role: 'ask_user', content: '', timestamp: Date.now(),
     askUserStatus: 'expired', askUserQuestions: [{ question: String(ctx.data.question) }],
   } as ChatMessage} /></main> : ctx.case === 'answered-images' ? <main className="mx-auto flex w-full max-w-[720px] flex-col gap-3 p-4">
