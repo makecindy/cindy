@@ -2222,4 +2222,56 @@ describe('remote connection pool with a real host', () => {
     await start(pool);
     expect(a.getUsageSnapshot()).toEqual(usage);
   });
+
+  // 生产入口：真实 startRemoteAgentSession ↔ createRemoteAgentHost 经 /mcp/cindy_exec 启动后台命令。
+  // 2026-11-30 事故回归：后台工作命令自然退出后自动通过 backgroundContinuation 唤醒会话，
+  // 且用户调用 abort() 后停止前启动的旧作业不再误唤醒。
+  it('auto-wakes the session when a cindy_exec background job exits and suppresses pre-abort jobs after abort()', async () => {
+    const sessionId = randomUUID();
+    const dispatched: Array<{ sessionId: string; clientId: string; message: string }> = [];
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId,
+      workingDir: project,
+      model: 'm1',
+    } as StartSessionOptions, {
+      ...deps(undefined),
+      backgroundContinuation: {
+        dispatch: async (input) => {
+          input.assertDispatchCurrent?.();
+          dispatched.push({ sessionId: input.sessionId, clientId: input.clientId, message: input.message });
+          return { ok: true, queuedMessageId: input.clientId };
+        },
+      },
+    });
+    opened.push(handle);
+    const events = watch(handle);
+    const goFile = path.join(project, 'bg.go');
+    fs.rmSync(goFile, { force: true });
+
+    const startedText = await ask(handle, events, 'bg');
+    const firstId = /ID: (bash_[0-9a-f]+)/.exec(startedText)?.[1];
+    expect(firstId).toBeTruthy();
+    expect(startedText).toContain('notified automatically when it finishes');
+
+    fs.writeFileSync(goFile, 'go');
+    await vi.waitFor(() => {
+      expect(dispatched).toHaveLength(1);
+    }, { timeout: 5_000 });
+    expect(dispatched[0]).toMatchObject({ sessionId });
+    expect(dispatched[0]!.message).toContain(firstId!);
+    expect(dispatched[0]!.message).toContain('exit code 0');
+
+    // Start a second background job, then abort before it finishes: it must NOT wake the session.
+    fs.rmSync(goFile, { force: true });
+    const secondText = await ask(handle, events, 'bg');
+    const secondId = /ID: (bash_[0-9a-f]+)/.exec(secondText)?.[1];
+    expect(secondId).toBeTruthy();
+    await handle.abort();
+    fs.writeFileSync(goFile, 'go');
+    await vi.waitFor(async () => {
+      const output = await ask(handle, events, `read ${secondId}`);
+      expect(output).toContain('<status>completed</status>');
+    }, { timeout: 5_000 });
+    expect(dispatched).toHaveLength(1);
+  });
 });

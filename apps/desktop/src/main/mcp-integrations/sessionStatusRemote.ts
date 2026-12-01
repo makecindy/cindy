@@ -4,6 +4,7 @@ import {
 } from '@cindy/device-link';
 import type { ArchiveSessionsDeps, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../localDb/archiveBusyGuard.js';
 
 type Failure = { errorCode: string; message: string };
 export { failure as remoteSessionMutationFailure };
@@ -42,6 +43,10 @@ function failure(code: string, message: string, beforeSend = false): Failure {
     case 'INVALID_PARAMS':
       return { errorCode: 'INVALID_ARGS', message: '目标电脑拒绝了任务状态参数。' };
     case 'PRECONDITION_FAILED':
+      if (message.includes(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`)
+          || (code === 'PRECONDITION_FAILED' && message.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE))) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务仍在运行或准备运行，无法归档。' };
+      }
       if (message.includes('[PRECONDITION_FAILED] 已删除的任务不能恢复或归档') ||
           message.includes('[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls')) {
         return { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除或由专属生命周期管理，不能通过此工具恢复或归档。' };

@@ -47,11 +47,11 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { applyWorktreeIncludeFile, listChangedWorktreeIncludeFiles } from './includePatternsEngine';
 import { hasKeepSentinel } from './safety';
 import {
-  inspectWorktreeDirtyState,
   isIncompleteCheckoutWorktreeDirty,
   isWorktreeDirty,
   listNonReproducibleIgnoredFiles,
 } from './dirty';
+import { hasActiveGitOperation } from './conflictSnapshot';
 import { listRecycleRecords } from './recycleJournal';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
@@ -1545,11 +1545,11 @@ export async function getRemovalPreview(
   } catch {
     return { hasWorktree: false, dirty: false };
   }
-  const { dirty, unmerged } = await inspectWorktreeDirtyState(worktreePath);
+  const dirty = await isWorktreeDirty(worktreePath)
+    || await hasActiveGitOperation(worktreePath).catch(() => true);
   return {
     hasWorktree: true,
     dirty,
-    ...(unmerged ? { unmerged: true as const } : {}),
     ...(meta.quarantinePath ? {} : { canDiscardChanges: true as const }),
   };
 }

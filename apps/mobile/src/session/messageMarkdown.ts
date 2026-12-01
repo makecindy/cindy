@@ -601,6 +601,52 @@ export function parseMobileMarkdownDocument(
   };
 }
 
+// Message rows remount whenever a task reopens or a row scrolls back into the draw window
+// (production lists do not recycle rows). Settled bodies keep their text, so reuse their
+// parsed blocks process-wide instead of parsing the same Markdown on every mount. Parse
+// results are never mutated after creation; bounded by entries and source length.
+const PARSED_DOCUMENT_CACHE_MAX_ENTRIES = 400;
+const PARSED_DOCUMENT_CACHE_MAX_UTF16 = 600_000;
+const PARSED_DOCUMENT_MAX_ENTRY_UTF16 = 120_000;
+const parsedDocumentCache = new Map<string, MobileMarkdownParseResult>();
+let parsedDocumentCacheUtf16 = 0;
+
+/** A settled body's earlier parse result, or undefined. Refreshes its recency. */
+export function cachedMobileMarkdownDocument(input: string): MobileMarkdownParseResult | undefined {
+  const cached = parsedDocumentCache.get(input);
+  if (!cached) return undefined;
+  parsedDocumentCache.delete(input);
+  parsedDocumentCache.set(input, cached);
+  return cached;
+}
+
+/** Keep a settled body's parse result for later mounts. Streaming text should not be stored. */
+export function rememberMobileMarkdownDocument(input: string, result: MobileMarkdownParseResult): void {
+  if (input.length === 0 || input.length > PARSED_DOCUMENT_MAX_ENTRY_UTF16) return;
+  const existing = parsedDocumentCache.get(input);
+  if (existing) {
+    parsedDocumentCache.delete(input);
+  } else {
+    parsedDocumentCacheUtf16 += input.length;
+  }
+  parsedDocumentCache.set(input, result);
+  while (
+    parsedDocumentCache.size > PARSED_DOCUMENT_CACHE_MAX_ENTRIES
+    || parsedDocumentCacheUtf16 > PARSED_DOCUMENT_CACHE_MAX_UTF16
+  ) {
+    const oldest = parsedDocumentCache.keys().next().value;
+    if (oldest === undefined) break;
+    parsedDocumentCache.delete(oldest);
+    parsedDocumentCacheUtf16 -= oldest.length;
+  }
+}
+
+/** Account switch / sign-out and tests: drop every cached body. */
+export function clearMobileMarkdownDocumentCache(): void {
+  parsedDocumentCache.clear();
+  parsedDocumentCacheUtf16 = 0;
+}
+
 /**
  * Reparse only the suffix of an append-only Markdown stream when a previously
  * parsed document exposes a safe block boundary. Any non-append edit falls
