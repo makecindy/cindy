@@ -1651,8 +1651,8 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(sendOpts).not.toHaveProperty('origin');
   });
 
-  // Regression: source-blind Session cleanup let automatic messages erase unanswered cards.
-  // Entry: production coordinator steering; assert the host-only classification reaching Session.
+  // Regression: ordinary chat messages (owner or guest) and automatic turns must not wipe unanswered async questions.
+  // Entry: production coordinator steering + enqueue; assert SUPERSEDE_ASYNC_QUESTIONS stays unset while onOwnerMessage still tracks owner provenance.
   // Minimum: one input per distinct provenance; tier: unit.
   it.each([
     ['user', {}, true],
@@ -1662,14 +1662,14 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     ['auto-resume', { autoResume: true }, false],
     ['plugin', { sourcePlugin: { pluginId: 'p' } }, false],
     ['shared guest', { sharedTaskAuthor: { accountId: 'guest' } }, false],
-  ] as const)('only marks the user’s ordinary steer for question supersession: %s', async (_label, source, expected) => {
+  ] as const)('keeps pending async questions intact across steer provenances while tracking owner messages: %s', async (_label, source, isOwner) => {
     const h = createHarness();
     h.setRunning(true);
     await h.coordinator.steer('question-source', makeItem('source-input', 'Update', source as never));
     expect(h.steerToAgent).toHaveBeenCalledOnce();
-    expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBe(expected ? true : undefined);
+    expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBeUndefined();
     h.coordinator.enqueue('question-source', makeItem('source-enqueue', 'Queued update', source as never));
-    expect(h.onOwnerMessage).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect(h.onOwnerMessage).toHaveBeenCalledTimes(isOwner ? 1 : 0);
   });
 
   // Regression (PR #11894 review): a steer reaches the running runtime without the send transaction's
@@ -3677,6 +3677,23 @@ describe('AgentInputCoordinator send transaction', () => {
       expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
       expect(h.coordinator.getAcceptedInputProvenance(sid)?.authoredText).toBe(ownerWords);
     });
+
+  // 2026-11-30 / unit: plugin inputs carry plugin-supplied text and self-reported relay metadata,
+  // not Host-verified owner proof, so they must never self-mint owner continuation or owner-authored authority.
+  it.each([
+    ['host plugin input without relay', { sourcePlugin: { pluginId: 'shrine', name: '佛堂' }, autoReviewUserText: '在群里介绍一下' }],
+    ['plugin relay claiming owner', { sourcePlugin: { pluginId: 'im-bridge', name: 'IM', relay: { channel: 'feishu', sender: { name: 'Owner', isOwner: true } } }, autoReviewUserText: '帮我发消息' }],
+    ['plugin relay from non-owner', { sourcePlugin: { pluginId: 'im-bridge', name: 'IM', relay: { channel: 'feishu', sender: { name: 'Guest', isOwner: false } } }, autoReviewUserText: '帮我发消息' }],
+    ['plugin without autoReviewUserText', { sourcePlugin: { pluginId: 'shrine', name: '佛堂' }, autoReviewUserText: '' }],
+  ] as const)('never grants owner continuation or owner-authored authority to %s', async (_label, patch) => {
+    const h = createHarness(), sid = `plugin-no-owner-continuation-${_label.replace(/\s+/g, '-')}`;
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, { ...makeItem('plugin-turn', 'Plugin task'), ...patch } as AgentInputQueuedMessage);
+    await flush();
+    expect(h.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
+    expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
+    h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+  });
 
   it('keeps a Worker Lead directive distinct from accepted human input', async () => {
     const h = createHarness(), sid = 'worker-input-origin';

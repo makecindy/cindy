@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "No messages yet",
     "empty": "No group chats yet. Tap + to put a few buddies together.",
-    "running": "A buddy is working"
+    "running": "A buddy is working",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "You: {{text}}",
+    "task": "[Task] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Buddies that run on a cloud computer can join, but they can’t reply in group chats yet.",
@@ -260,7 +263,16 @@
       "failed": "Failed",
       "cancelled": "Cancelled",
       "timed-out": "Timed out"
-    }
+    },
+    "live": {
+      "running": "In progress",
+      "waiting": "Waiting for a reply",
+      "idle": "Idle",
+      "failed": "Failed"
+    },
+    "askedBy": "Asked by {{requester}}",
+    "untitled": "Untitled task",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "These files are on your computer. Open them there.",

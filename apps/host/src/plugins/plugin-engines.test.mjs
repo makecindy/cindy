@@ -22,7 +22,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
 
-import { DeviceLinkClient, PROTOCOL_VERSION, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { DeviceLinkClient, PLUGIN_ENGINES_CHANGED_CHANNEL, PROTOCOL_VERSION, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostAgentGraph } from '../agent/runtime.ts';
 import { createHostMcpRuntime } from '../agent/mcp-runtime.ts';
@@ -427,6 +427,7 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   await pluginEngines.setPrefs({ key: engineKey, name: 'Host DeepSeek', models: { ids: ['demo-mini'], disabled: true } });
   await pluginEngines.setRemoteUse({ key: engineKey, enabled: true });
   assert.ok(pushed.some(p => p.channel === PLUGIN_ENGINES_PUSH.CHANGED));
+  assert.ok(pushed.some(p => p.channel === PLUGIN_ENGINES_CHANGED_CHANNEL && JSON.stringify(p.payload) === '{}'));
 
   const localList = pluginEngines.list();
   assert.equal(localList.length, 1);

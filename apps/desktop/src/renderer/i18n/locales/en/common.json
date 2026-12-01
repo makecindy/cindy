@@ -2522,7 +2522,7 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "When AI needs the screen, this computer won't turn off its display or lock. A privacy screen covers it and AI keeps working behind it. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. With no tasks running, the display sleeps and locks as usual. After a remote session ends, the privacy screen protects this computer too.",
+        "hint": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. After a remote session ends, the privacy screen protects this computer too.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
         "previewStarting": "Preparing the privacy screen. Let go of the mouse and keyboard. Once the screen is covered, press a key to test locking.",
@@ -2533,11 +2533,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Show privacy screen after",
-          "hint": "How long nobody touches the keyboard or mouse while AI is working. Defaults to the system's display-off time.",
+          "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "System"
         },
-        "hintWindows": "When AI needs the screen, this computer won’t turn off its display or lock. A privacy screen covers it and AI keeps working behind it. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. With no tasks running, the display turns off and locks as usual. After a remote session ends, the privacy screen protects this computer too.",
-        "hintLinux": "When AI needs the screen, this computer won’t turn off its display or lock. A privacy screen covers it and AI keeps working behind it. Pressing a key or clicking locks it right away; unlock with your password. With no tasks running, the display turns off and locks as usual. After a remote session ends, the privacy screen protects this computer too.",
+        "hintWindows": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
         "saveFailed": "Could not save the privacy screen setting."
@@ -7694,9 +7694,6 @@
         "agentUnsupportedOnChannelModeHint": "After switching Agent, send /new; if permission issues persist, send /permission.",
         "permissionModeUnsupportedOnChannelHint": "The current Agent cannot run on this channel in this permission mode, so messages cannot be processed. Send /permission to choose a supported mode.",
         "modelLabel": "Model Configuration",
-        "automatic": "Automatic · Uses an available recommended model",
-        "fixed": "Model pinned",
-        "useAutomatic": "Use automatic selection",
         "automaticUnavailable": "No model is available. Connect or enable a model in model settings.",
         "loading": "Loading new conversation configuration…",
         "loadFailed": "Failed to load new conversation configuration",
@@ -7752,7 +7749,8 @@
           "wechat": "Scan a QR code to connect your WeChat",
           "personal": "Use a bot you create"
         },
-        "companionDedicated": "Buddy’s own: {{names}}"
+        "companionDedicated": "Buddy’s own: {{names}}",
+        "companionBot": "Buddy’s bot"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7773,9 +7771,14 @@
         "personalSetupHint": {
           "telegram": "Create a bot with BotFather, then enter its token and your user ID.",
           "discord": "Create a bot in the Discord Developer Portal, then enter its token.",
-          "feishu": "Create an app on the Feishu or Lark open platform, then enter its App ID and App Secret."
+          "feishu": "Create an app on the Feishu or Lark open platform, then enter its App ID and App Secret.",
+          "wechat": "Scan a QR code to connect your personal WeChat.",
+          "wecom": "Create a smart bot in the WeCom admin console, then enter its Bot ID and Secret.",
+          "dingtalk": "Create a bot app on the DingTalk Open Platform, then enter its Client ID and Client Secret."
         },
-        "officialHint": "No app setup required — connects directly to your Cindy account."
+        "officialHint": "No app setup required — connects directly to your Cindy account.",
+        "added": "Added",
+        "personalOnlyOne": "For now, each app can connect only one bot of your own. To add more, add them for a buddy under Messaging platforms."
       },
       "rows": {
         "model": "Model",
@@ -7808,7 +7811,14 @@
         "projectModel": "Model and permissions",
         "projectModelHint": "Managed in Projects and models",
         "projectModelFollow": "Follows “{{name}}”",
-        "groupReplyHint": "Choose whether the bot replies only when mentioned or to all group messages"
+        "groupReplyHint": "Choose whether the bot replies only when mentioned or to all group messages",
+        "permission": "Permissions",
+        "projectDefaultModel": "Project default",
+        "followProjectField": "{{field}} · Same as project",
+        "defaultsProjectHint": "New tasks go in “{{name}}” and use its model and permissions from Projects and models. To use something else in a group or DM, change it below.",
+        "defaultsDialogueHint": "New tasks go in the bot’s own conversation folder and use the model and permissions here. To use something else in a group or DM, change it below.",
+        "groupPermission": "Permissions for group tasks",
+        "groupPermissionHint": "Used when someone @mentions the bot to start a topic or sends /new in a group"
       },
       "chats": {
         "title": "Group chats",
@@ -7852,7 +7862,8 @@
           "hintFollowProject": "Follows the project “{{project}}” in Projects and models. Changing the model or reasoning effort here applies to this group only.",
           "hintProjectUnavailable": "The model set for “{{project}}” in Projects and models isn’t available right now. Choose another one there, or pick one for this group here.",
           "hintFixed": "This group has its own model. Tasks in this group whose model hasn’t been changed switch on their next message; new tasks use this model.",
-          "reset": "Follow the default model again"
+          "followDefault": "Follow “New conversation” settings",
+          "followProject": "Follow project “{{project}}”"
         },
         "permission": {
           "label": "Permissions",
@@ -7897,12 +7908,33 @@
         },
         "statusCustom": "Own settings",
         "shownHint": "Showing {{shown}} of {{total}}. Type a name to filter.",
-        "fieldsNote": "Project, model and permission changes apply when the next task starts in this group; tasks in progress aren’t moved."
+        "fieldsNote": "Project, model and permission changes apply when the next task starts in this group; tasks in progress aren’t moved.",
+        "dm": {
+          "name": "Direct messages",
+          "kind": "All DMs"
+        }
       },
       "companionBots": {
         "title": "Buddy-specific bots",
         "description": "Configured individually in buddy settings. Existing setups keep working after upgrades.",
         "manage": "Manage"
+      },
+      "sections": {
+        "defaults": "Defaults for new tasks",
+        "defaultsHint": "Used when a message starts a new task.",
+        "chats": "Groups and DMs",
+        "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
+        "more": "More settings",
+        "connection": "Connection"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Open a bot to choose what happens when a message arrives.",
+        "add": "Add a bot",
+        "emptyTitle": "No bots yet",
+        "emptyDescription": "Connect one now. You can add more later.",
+        "addTitle": "Add a bot",
+        "officialBadge": "Official"
       }
     },
     "shortcuts": {
@@ -9445,8 +9477,7 @@
           "workdirClear": "Reset to default folder",
           "followAuxiliary": "Follow system auxiliary model · {{model}}",
           "followAuxiliaryUnset": "Follow system auxiliary model",
-          "remoteQuickAnswerHint": "This model doesn’t run on this computer. Quick answers are sent from this computer, so they use the system auxiliary model.",
-          "restoreModel": "Reset model"
+          "remoteQuickAnswerHint": "This model doesn’t run on this computer. Quick answers are sent from this computer, so they use the system auxiliary model."
         },
         "toolsTitle": "Tools",
         "toolCount_one": "{{count}} tool",
@@ -12481,7 +12512,6 @@
       "unavailableTitle": "This Group Chat Is No Longer Available",
       "unavailableDescription": "It may have been deleted. Go back to Buddies to open another group chat or buddy.",
       "sidebar": {
-        "threadReply": "Thread reply",
         "title": "Group Chats",
         "empty": "No messages yet",
         "preview": "{{name}}: {{text}}",
@@ -15408,6 +15438,13 @@
         "preparing": "Preparing…",
         "failed": "Switch failed",
         "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
+      },
+      "follow": {
+        "current": "Currently {{model}}",
+        "automatic": "Automatic",
+        "badgeDefault": "Default",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Following"
       }
     },
     "permissionSelector": {
@@ -16310,7 +16347,23 @@
         "choice": "Choose one of the listed options.",
         "tooShort": "Enter at least {{count}} characters.",
         "tooLong": "Enter no more than {{count}} characters."
-      }
+      },
+      "pendingOverviewTitle": "Pending questions ({{count}})",
+      "questionStepsAria": "Question steps",
+      "answeredByCollaborator": "Answered by another member",
+      "answeredByCollaboratorNamed": "Answered by {{name}}",
+      "partiallyAnswered": "Partially answered ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Answer as follow-up",
+      "cancelFollowUp": "Cancel",
+      "sendFollowUp": "Send follow-up",
+      "followUpDisclaimer": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies.",
+      "answeredByOwner": "Answered by owner",
+      "closeAll": "Close all",
+      "jumpToSourceImages": "View related images",
+      "jumpToSourceContext": "Jump to original question",
+      "followedUpBelow": "Followed up below",
+      "followUpSending": "Sending follow-up…",
+      "addFollowUp": "Add follow-up"
     },
     "planReviewBubble": {
       "title": "Plan review",
@@ -17632,6 +17685,21 @@
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
+    },
+    "forkRecovery": {
+      "choose": "Choose another provider to continue",
+      "continue": "Start from chat history",
+      "handoffDescription": "A new task will use chat history up to this point and the provider you select. The task and files stay on the task computer. The handoff has a size limit and may omit older content; native reasoning and tool state are not preserved.",
+      "selectModel": "Select a model and provider",
+      "pendingTitle": "Checking the new task",
+      "pendingDescription": "The creation result is not confirmed. Check the same request to find the task without creating another copy. If you choose another provider, the original request may still complete.",
+      "check": "Check result",
+      "retry": "Retry fork",
+      "update": "Update Cindy on the task computer",
+      "unavailableTitle": "This history is unavailable",
+      "unavailableDescription": "The computer holding this native history is unavailable or cannot fork it. Chat records remain on the task computer. Retry, or choose another provider to continue from those records.",
+      "nativeSuccess": "New task created from native history",
+      "handoffSuccess": "New task created with a chat-history handoff"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -21250,8 +21318,8 @@
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteEngineMissingOnDevice": "No engine is available on {{deviceName}}. Install an engine on that computer, restart {{appName}}, and try again.",
-      "remotePiSelectionInvalid": "The selected Pi version is unavailable on the remote computer. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
-      "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
+      "remotePiSelectionInvalid": "The selected Pi version is unavailable on the remote computer. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
+      "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
@@ -24320,6 +24388,8 @@
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
+      "mergedUnavailable": "Combined provider unavailable",
+      "coveredByMerged": "Already part of combined {{name}}; counted once",
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
@@ -24392,8 +24462,7 @@
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
-      "keptOriginalShort": "Kept your model",
-      "latest": "The path the latest task took"
+      "keptOriginalShort": "Kept your model"
     },
     "switchOffer": {
       "action": "Continue with {{model}}",

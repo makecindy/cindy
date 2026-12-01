@@ -9,7 +9,7 @@ import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
 import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, latestBotGroupMessage, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 // The app's `@/i18n` sets up this default instance; importing it here would pull React bindings into a plain client.
 import i18next from 'i18next';
@@ -227,8 +227,11 @@ export function chatRejection(error: unknown, status: number, code: string): Rec
 // A recognized 引用回复 card renders as the quote; an unknown revision keeps its readable fallback.
 // A task card is the message's task only on a teammate's own message (bot-group-chat.md §10).
 const taskCardOf = (message: ChatMessage) => message.author.kind === 'bot' ? message.content.map(readBotGroupTaskCard).find(Boolean) ?? null : null;
+// The live card (revision 2) is drawn as a card, never as its fallback line (bot-group-chat.md「群里显示什么」第 3 条).
+const liveTaskCardOf = (message: ChatMessage) => message.author.kind === 'bot' ? message.content.map(readBotGroupLiveTaskCard).find(Boolean) ?? null : null;
 const bodyBlocks = (message: ChatMessage) => message.deleted || readImportedBotGroupRuntimeFailureCode(message) ? []
-  : message.content.filter(block => !readBotGroupProcessCard(block) && !readBotGroupQuoteCard(block) && !(message.author.kind === 'bot' && readBotGroupTaskCard(block)));
+  : message.content.filter(block => !readBotGroupProcessCard(block) && !readBotGroupQuoteCard(block)
+    && !(message.author.kind === 'bot' && (readBotGroupTaskCard(block) || readBotGroupLiveTaskCard(block))));
 // Media blocks are the message's attachments; only the list preview falls back to their names.
 const contentText = (message: ChatMessage) => readBotGroupThreadShareCard(message) ? '' : bodyBlocks(message)
   .flatMap(block => block.type === 'media' ? [] : [block.text ?? block.fallback ?? '']).join('\n');
@@ -251,13 +254,6 @@ function joinedMemberName(message: ChatMessage): string | undefined {
   return joined && typeof joined.data?.displayName === 'string' && joined.data.displayName.trim() ? joined.data.displayName : undefined;
 }
 
-function sharedReplyPreview(message: ChatMessage, members: ChatMember[], selfId?: string): string | undefined {
-  if (!readBotGroupThreadShareCard(message)) return;
-  const member = members.find(member => member.id === message.authorId);
-  return i18next.t(message.authorId === selfId ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther',
-    { name: member ? memberName(member, members) : message.author.name });
-}
-
 /**
  * What this account sees of a room's messages: the group Cindy's computer notices speak only to their
  * requester, who gets an unbound one as a card above the composer (bot-group-chat.md 第 9 节).
@@ -273,23 +269,46 @@ function chatShownSnapshot(snapshot: ChatSnapshot, selfId: string): ChatSnapshot
   return messages.length === snapshot.messages.length ? snapshot : { ...snapshot, messages };
 }
 
+/**
+ * A room row's line, always naming who spoke in a group (「你：」「名字：」); a task card reads as
+ * 「[任务] 标题」. Cached rows resolve their copy at render time, even after an offline language change.
+ */
+function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[], ownerMembers: ChatMember[],
+  joinedName: string | undefined, selfId?: string): string | { fallback: string; translations: Record<string, string> } {
+  const member = members.find(candidate => candidate.id === last.authorId);
+  const name = joinedName ?? (member ? memberName(member, ownerMembers) : last.author.name).trim();
+  const taskTitle = !contentText(last).trim() ? botGroupListTaskTitle(last) : undefined;
+  const body = mobileMarkdownPreviewText(taskTitle ?? (botGroupMessageSummaryText({ content: contentText(last), deleted: last.deleted }) || mediaNames(last))).slice(0, 160);
+  const line = (lng?: string) => {
+    if (joinedName !== undefined) return i18next.t('groupChat.notice.memberJoined', { name: joinedName, lng });
+    if (readBotGroupThreadShareCard(last)) {
+      return i18next.t(last.authorId === selfId ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther', { name, lng });
+    }
+    const text = taskTitle !== undefined ? i18next.t('groupChat.list.task', { text: body, lng }) : body;
+    if (last.origin === 'system') return text;
+    if (last.authorId === selfId) return i18next.t('groupChat.list.previewYou', { text, lng });
+    // A direct chat has one other person; a group always says who.
+    return room.kind === 'direct' || !name ? text : i18next.t('groupChat.list.preview', { name, text, lng });
+  };
+  if (!i18next.isInitialized) return body;
+  return { fallback: line(DEFAULT_LOCALE), translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, line(lng)])) };
+}
+
 /** Empty device identity means a server-owned conversation, never a fictitious computer. */
-export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: TeammateActivity): HostedRemoteCollectionItem {
+/**
+ * `mainChat`: the newest main-chat page (`rowMainChat`), used only when the snapshot's newest 100
+ * messages are all topic replies or other things not said to the group, so the row never reads as empty.
+ */
+export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: TeammateActivity, mainChat?: readonly ChatMessage[]): HostedRemoteCollectionItem {
   const snapshot = serverSnapshot && selfId ? chatShownSnapshot(serverSnapshot, selfId) : serverSnapshot;
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
-  const last = latestBotGroupMessage(snapshot?.messages ?? []);
+  // The row quotes the newest thing said to the group (bot-group-chat.md「群里显示什么」), never topic replies or task progress.
+  const last = botGroupListMessage(snapshot?.messages ?? [])
+    ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
   const joinedName = last && joinedMemberName(last);
-  // Cached rows resolve their copy at render time, even after an offline language change.
-  const joinedPreview = joinedName && i18next.isInitialized ? {
-    fallback: i18next.t('groupChat.notice.memberJoined', { name: joinedName, lng: DEFAULT_LOCALE }),
-    translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng,
-      i18next.t('groupChat.notice.memberJoined', { name: joinedName, lng })])),
-  } : undefined;
   const ownerMembers = room.kind === 'direct' ? [] : members;
   const subtitle = members.map(member => memberName(member, ownerMembers)).join(' · ');
-  const preview = joinedPreview ?? (last
-    ? mobileMarkdownPreviewText(sharedReplyPreview(last, members, selfId) || botGroupMessageSummaryText({ content: contentText(last), task: taskCardOf(last) ?? undefined, deleted: last.deleted }) || mediaNames(last)).slice(0, 160) || subtitle
-    : '');
+  const preview = last ? chatRowPreview(last, room, members, ownerMembers, joinedName, selfId) : '';
   const externalBadge = room.kind !== 'direct' && room.external === true ? (i18next.isInitialized ? {
     fallback: i18next.t('groupChat.externalBadge', { lng: DEFAULT_LOCALE }),
     translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })])),
@@ -433,15 +452,24 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
       content: '', mentions: { all: false, botIds: [] }, noticeCode: runtimeFailureCode === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed',
       runtimeFailureCode, planId: null, files: [], attachments: [], createdAt: Date.parse(message.createdAt) };
     const member = active.find(candidate => candidate.id === message.authorId);
+    // The server's 回复失败／超时 line is a notice, never the teammate speaking (same as Desktop's projection).
+    const groupNotice = message.origin === 'integration' ? message.content.find(block => block.namespace === 'cindy.group-notice' && block.schemaRevision === 1) : undefined;
+    const groupNoticeCode = groupNotice?.data?.noticeCode;
+    if (groupNoticeCode === 'member-failed' || groupNoticeCode === 'member-timeout' || groupNoticeCode === 'plan-failed') return {
+      id: message.id, sequence: index + 1, serverSequence: chatCursor(message.seq), kind: 'notice', authorKind: 'system', isSelf: false,
+      authorBotId: message.authorId, authorName: member ? memberName(member, ownerMembers) : message.author.name,
+      content: contentText(message), threadRootId: message.threadRootId, replyCount: 0, reactions: [], mentions: { all: false, botIds: [] },
+      noticeCode: groupNoticeCode, planId: null, files: [], attachments: [], createdAt: Date.parse(message.createdAt) };
     const joinedName = joinedMemberName(message);
     const planCard = planCardOf(message);
     const quote = message.origin === 'system' || planCard ? null : readBotGroupQuote(message.content);
     const task = message.origin === 'system' || planCard ? null : taskCardOf(message);
+    const liveTask = message.origin === 'system' || planCard ? null : liveTaskCardOf(message);
     const process = !message.deleted && message.origin !== 'system' && message.author.kind === 'bot' ? message.content.map(readBotGroupProcessCard).find(Boolean) : null;
     return { id: message.id, sequence: index + 1, serverSequence: chatCursor(message.seq), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : message.origin === 'system' ? 'notice' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}),
       ...(noticeReason === 'unbound' && assistantNotice?.requesterId === selfId && page.snapshot.assistantComputers && !room.assistant_device_id ? { canChooseAssistantDevice: true as const } : {}),
       ...(message.maskAttribution ? { maskAttribution: message.maskAttribution } : {}),
-      ...(task ? { task } : {}), ...(process ? { process } : {}), threadRootId: message.threadRootId, replyCount: message.replyCount, reactions: message.reactions,
+      ...(task ? { task } : {}), ...(liveTask ? { liveTask } : {}), ...(process ? { process } : {}), threadRootId: message.threadRootId, replyCount: message.replyCount, reactions: message.reactions,
       authorKind: message.origin === 'system' ? 'system' : message.author.kind === 'human' ? 'user' : 'bot',
       authorBotId: message.authorId, authorName: requester ? memberName(requester, ownerMembers) : joinedName !== undefined ? joinedName
         : member ? memberName(member, ownerMembers) : message.author.name,
@@ -765,6 +793,12 @@ export interface ThreadBackfill {
 export function createChatServerClient(request: ChatRequest, personalList = createConversationListState(),
   openHistory?: (human: string) => Promise<ChatHistory>, inviteShares?: ChatInviteShares, account: ChatAccountIdentity = {}) {
   const threadFailures = new Map<string, { attempts: number; at: number }>();
+  /**
+   * Newest main-chat page per room for its list row, read only while the snapshot holds nothing said
+   * to the group (a busy topic filled its newest 100 messages). A later main-chat message lands in the
+   * snapshot itself, so the entry is dropped once the snapshot has one again (bot-group-chat.md「群里显示什么」第 2 条).
+   */
+  const rowMainChats = new Map<string, Promise<ChatMessage[]>>();
   const retryDelays = [30_000, 60_000, 120_000, 240_000, 480_000];
   let historyCache: Promise<ChatHistory> | undefined;
   const cache = () => openHistory ? historyCache ??= identity().then(openHistory).catch(error => { historyCache = undefined; throw error; }) : undefined;
@@ -1191,6 +1225,18 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       return stored ? stored.message<ChatMessage>(room, id) : request<ChatMessage>(`/conversations/${room}/messages/${id}`);
     },
     /** Read-only roster state; independent of message heads because an approval can arrive silently. */
+    async rowMainChat(roomId: string, snapshot: ChatSnapshot): Promise<ChatMessage[] | undefined> {
+      const room = chatId(roomId);
+      if (!snapshot.messages.length || botGroupListMessage(snapshot.messages)) { rowMainChats.delete(room); return undefined; }
+      let entry = rowMainChats.get(room);
+      if (!entry) {
+        // No threadRootId: the server returns main-chat messages only.
+        entry = messagePage(room, 'limit=20').catch(() => { rowMainChats.delete(room); return [] as ChatMessage[]; });
+        rowMainChats.set(room, entry);
+        if (rowMainChats.size > 64) rowMainChats.delete(rowMainChats.keys().next().value!);
+      }
+      return entry;
+    },
     async rosterActivity(roomId: string, snapshot: ChatSnapshot): Promise<TeammateActivity | undefined> {
       const room = chatId(roomId);
       const results = await Promise.allSettled([
@@ -1202,7 +1248,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const executions = results[0].status === 'fulfilled' ? results[0].value : [];
       let plans = results[1].status === 'fulfilled' ? results[1].value : [];
       if (!Array.isArray(executions) || !Array.isArray(plans)) return undefined;
-      const last = latestBotGroupMessage(snapshot.messages);
+      const last = botGroupListMessage(snapshot.messages);
       const lastMessageAt = last ? Date.parse(last.createdAt) : 0;
       // Closed plans may no longer be in the server's default window. Only a
       // failure inside teammateChatActivity's alert time window needs this read.

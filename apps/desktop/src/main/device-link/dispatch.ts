@@ -174,7 +174,13 @@ import { createToolResultLiveLimiter } from './toolResultLiveLimit';
 import { normalizeSessionProviderId } from '../maker-host/session-provider-store.js';
 import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-store.desktop';
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
-import { PLUGIN_OAUTH_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_OAUTH_CHANNEL,
+  PROVIDER_GROUP_CHANGED_CHANNEL,
+  PROVIDER_GROUP_REMOTE_CHANNEL,
+} from '@cindy/device-link';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import type { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import type { dispatchLocalInvoke } from './invoke-registry';
@@ -1268,6 +1274,44 @@ function projectInvokeResultForTunnel(
       ...(row.persistentSession === true ? { persistentSession: true } : {}),
     }));
   }
+  // Opt-in directory summary projection before tunnel serialization: thousands of automations
+  // with multi-KB prompts / preRunHooks can otherwise exceed MAX_TRANSPORT_MESSAGE_BYTES (4 MiB).
+  // Calls without `{ summaryOnly: true }` keep the full list contract unchanged.
+  if (channel === 'maker:schedule:list'
+    && scheduleOptions && typeof scheduleOptions === 'object'
+    && (scheduleOptions as { summaryOnly?: unknown }).summaryOnly === true
+    && Array.isArray(result)) {
+    return result.map((row) => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      ...(row.executionMode === 'agent' || row.executionMode === 'script'
+        ? { executionMode: row.executionMode } : {}),
+      ...(row.source === 'user' || row.source === 'project' || row.source === 'bot'
+        ? { source: row.source } : {}),
+      ...(typeof row.projectConfigId === 'string' ? { projectConfigId: row.projectConfigId } : {}),
+      ...(row.kind === 'cron' ? { kind: row.kind } : {}),
+      ...(typeof row.cronExpr === 'string' ? { cronExpr: row.cronExpr } : {}),
+      ...(typeof row.timezone === 'string' ? { timezone: row.timezone } : {}),
+      ...(typeof row.recurring === 'boolean' ? { recurring: row.recurring } : {}),
+      ...(typeof row.manual === 'boolean' ? { manual: row.manual } : {}),
+      ...(typeof row.intervalMs === 'number' ? { intervalMs: row.intervalMs } : {}),
+      ...(typeof row.agentKind === 'string' ? { agentKind: row.agentKind } : {}),
+      ...(row.workspaceKind === 'project' || row.workspaceKind === 'dialogue'
+        ? { workspaceKind: row.workspaceKind } : {}),
+      ...(typeof row.workingDir === 'string' ? { workingDir: row.workingDir } : {}),
+      ...(typeof row.targetSessionId === 'string' ? { targetSessionId: row.targetSessionId } : {}),
+      ...(row.persistentSession === true ? { persistentSession: true } : {}),
+      ...(row.silentWhenIdle === true ? { silentWhenIdle: true } : {}),
+      ...(row.createdAt !== undefined ? { createdAt: row.createdAt } : {}),
+      ...(row.updatedAt !== undefined ? { updatedAt: row.updatedAt } : {}),
+      ...(row.lastFiredAt !== undefined ? { lastFiredAt: row.lastFiredAt } : {}),
+      ...(row.lastFinishedAt !== undefined ? { lastFinishedAt: row.lastFinishedAt } : {}),
+      ...(row.nextFireAt !== undefined ? { nextFireAt: row.nextFireAt } : {}),
+      ...(row.expireAt !== undefined ? { expireAt: row.expireAt } : {}),
+      summaryOnly: true as const,
+    }));
+  }
   if (channel !== 'maker:provider:list') {
     // New hosts stamp every allowed object-form read. Keeping the original
     // object spread here preserves existing fields and never adds private
@@ -1555,10 +1599,14 @@ const acceptedLinkControllers = new Map<string, {
   background: boolean;
   catalogInvalidations: boolean;
   pendingCatalog?: LatestStatePushStage;
+  pendingPluginCatalog?: LatestStatePushStage;
 }>();
 
 function clearAcceptedControllerLinks(): void {
-  for (const link of acceptedLinkControllers.values()) link.pendingCatalog?.dispose();
+  for (const link of acceptedLinkControllers.values()) {
+    link.pendingCatalog?.dispose();
+    link.pendingPluginCatalog?.dispose();
+  }
   acceptedLinkControllers.clear();
 }
 
@@ -1672,6 +1720,7 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilit
       previous.generation !== generation || previous.background !== background ||
       previous.catalogInvalidations !== catalogInvalidations) {
     previous?.pendingCatalog?.dispose();
+    previous?.pendingPluginCatalog?.dispose();
     acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations });
   }
 }
@@ -1809,7 +1858,8 @@ const SESSION_ACTIVITY_WINDOW_SOFT_CAP = Math.floor(MAX_TRANSPORT_REASSEMBLIES /
 function canSendSessionState(dst: string): boolean {
   return !!activeClient && canUsePeerDataPath(activeClient, dst)
     && activeClient.canSendPush?.(dst) !== false
-    && activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP;
+    && (typeof activeClient.getReliableSendQueueDepth !== 'function'
+      || activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP);
 }
 
 /** Authorization can yield while another channel fills the same peer's window. */
@@ -2373,12 +2423,17 @@ function wakePeerPushStages(dst?: string): void {
   if (dst !== undefined) {
     scheduleEventPushStages.get(dst)?.nudge();
     latestStatePushStages.get(dst)?.nudge();
-    acceptedLinkControllers.get(dst)?.pendingCatalog?.nudge();
+    const link = acceptedLinkControllers.get(dst);
+    link?.pendingCatalog?.nudge();
+    link?.pendingPluginCatalog?.nudge();
     return;
   }
   for (const stage of scheduleEventPushStages.values()) stage.nudge();
   for (const stage of latestStatePushStages.values()) stage.nudge();
-  for (const link of acceptedLinkControllers.values()) link.pendingCatalog?.nudge();
+  for (const link of acceptedLinkControllers.values()) {
+    link.pendingCatalog?.nudge();
+    link.pendingPluginCatalog?.nudge();
+  }
 }
 
 function stageScheduleEventPush(
@@ -2732,6 +2787,10 @@ function listMessagePayload(dst: string, sessionId: string, payload: unknown): u
 
 const BACKGROUND_CATALOG_CHANNELS = new Set([
   'maker:provider:changed', 'maker:agents:changed', CONTROLLED_MODEL_CATALOG_CHANGED,
+  PLUGIN_ENGINES_CHANGED_CHANNEL, CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+]);
+const PLUGIN_CATALOG_INVALIDATION_CHANNELS = new Set<string>([
+  PLUGIN_ENGINES_CHANGED_CHANNEL, CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
 ]);
 
 function isCatalogPeerAllowed(dst: string, settings: DeviceLinkSettings): boolean {
@@ -2795,9 +2854,75 @@ function sendCatalogInvalidation(
     );
     link.pendingCatalog = stage;
   }
-  // There are four possible catalog keys per link. Coalesce only signals that
+  // Bounded catalog keys per link. Coalesce only signals that
   // have not entered the transport and share its existing write-progress wakeup.
   link.pendingCatalog.enqueue(channel, { channel, payload });
+}
+
+const MAX_PENDING_PLUGIN_CATALOG_KEYS = 8;
+
+/**
+ * Retains the last unsent plugin engine invalidation on a background link across
+ * send-window backpressure without touching `link.pendingCatalog` (Orca's built-in
+ * approval-proof gate).
+ */
+function sendPluginCatalogInvalidation(
+  client: PeerLinks,
+  dst: string,
+  channel: string,
+  ownerStamp?: PushOwnerStamp,
+  payload: unknown = {},
+  coalesceKey: string = channel,
+): void {
+  const linkCurrent = captureInboundController(dst);
+  const link = acceptedLinkControllers.get(dst);
+  if (!link) {
+    sendPushBestEffort(dst, channel, payload, ownerStamp, () =>
+      linkCurrent() && isCatalogPeerAllowed(dst, readDeviceLinkSettings()) && canUsePeerDataPath(client, dst));
+    return;
+  }
+  const send = (nextChannel: string, nextPayload: unknown) => {
+    sendSessionState(dst, nextChannel, nextPayload, ownerStamp);
+    observeRemoteSendPush(nextChannel, nextPayload);
+  };
+  if (!link.pendingPluginCatalog?.size && canSendSessionState(dst)) {
+    try {
+      send(channel, payload);
+      return;
+    } catch {
+      // Fall through to bounded pending stage on hard socket limit.
+    }
+  }
+  if (!link.pendingPluginCatalog || !makerEventBatchOwnerStampEquals(link.pendingPluginCatalog.ownerStamp, ownerStamp)) {
+    link.pendingPluginCatalog?.dispose();
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    const current = () => linkCurrent() && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      && isCatalogPeerAllowed(dst, readDeviceLinkSettings());
+    const stage = new LatestStatePushStage(
+      ownerStamp,
+      () => {
+        if (current()) return canSendSessionState(dst);
+        stage.dispose();
+        if (link.pendingPluginCatalog === stage) link.pendingPluginCatalog = undefined;
+        return false;
+      },
+      async (item, isCurrent) => {
+        if (isCurrent()) send(item.channel, item.payload);
+      },
+      (item, error) => {
+        reportPushFailure(dst, item.channel, error);
+      },
+      () => client.hasReliableSendProgress?.(dst) !== false,
+    );
+    link.pendingPluginCatalog = stage;
+  }
+  // Keep per-link queued keys bounded: if too many distinct routed sources queue up
+  // under sustained backpressure, collapse to a single host-wide `{}` invalidation.
+  if (link.pendingPluginCatalog.size >= MAX_PENDING_PLUGIN_CATALOG_KEYS) {
+    link.pendingPluginCatalog.enqueue(channel, { channel, payload: {} });
+    return;
+  }
+  link.pendingPluginCatalog.enqueue(coalesceKey, { channel, payload });
 }
 
 function forwardProviderGroupChange(
@@ -2819,7 +2944,10 @@ function forwardProviderGroupChange(
 }
 
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
-  if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || BACKGROUND_CATALOG_CHANNELS.has(channel)) {
+  if (
+    channel === PROVIDER_GROUP_CHANGED_CHANNEL
+    || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
+  ) {
     invalidateSharedProviderCatalogCache();
   }
   releaseSharedTaskWatchesOnWorkdirChange(channel, payload);
@@ -2837,9 +2965,15 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       return;
     }
   }
-  const catalogSource = channel === CONTROLLED_MODEL_CATALOG_CHANGED
+  const catalogSource = (channel === CONTROLLED_MODEL_CATALOG_CHANGED || channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)
     ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
-  let remotePayload = catalogSource === undefined ? payload : {};
+  let remotePayload = channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+    ? {}
+    : channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
+      ? (typeof catalogSource === 'string' && catalogSource && !isScopedPeer(catalogSource)
+        ? { sourceDeviceId: catalogSource }
+        : {})
+      : catalogSource === undefined ? payload : {};
   if (
     channel === 'local-db:messages:created' &&
     payload &&
@@ -2890,9 +3024,23 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   // over their already-accepted same-account link; no payload or new link.
   if (backgroundCatalogChange) {
     const settings = readDeviceLinkSettings();
+    const isPluginOnlyInvalidation = PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel);
     for (const [dst, link] of acceptedLinkControllers) {
-      if (!link.background || dst === catalogSource) continue;
+      if (dst === catalogSource) continue;
       const subscriptionIndex = dsts.indexOf(dst);
+      if (isPluginOnlyInvalidation) {
+        // Plugin engine invalidations are not part of Orca's built-in approval-proof
+        // catalog gate: every accepted peer (background-only or subscribed, including
+        // Mobile and Web) retains the last unsent invalidation in `link.pendingPluginCatalog`.
+        if (!link.background && subscriptionIndex < 0) continue;
+        if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);
+        const linkCurrent = captureInboundController(dst);
+        if (!isCatalogPeerAllowed(dst, settings) || !linkCurrent()) continue;
+        const coalesceKey = catalogSource ? `${channel}:${catalogSource}` : channel;
+        sendPluginCatalogInvalidation(activeClient, dst, channel, ownerStamp, remotePayload, coalesceKey);
+        continue;
+      }
+      if (!link.background) continue;
       if (subscriptionIndex >= 0 && !link.catalogInvalidations) continue;
       // A subscriber that relies on proof needs the same delivery guarantee.
       if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);
@@ -3323,7 +3471,9 @@ function deactivateControllerState(
     return false;
   }
   let changed = false;
-  acceptedLinkControllers.get(deviceId)?.pendingCatalog?.dispose();
+  const prevLink = acceptedLinkControllers.get(deviceId);
+  prevLink?.pendingCatalog?.dispose();
+  prevLink?.pendingPluginCatalog?.dispose();
   changed = acceptedLinkControllers.delete(deviceId) || changed;
   stopFilePeers?.(deviceId);
   if (transientSignalingLoss) remoteDesktop?.signalingLost(deviceId);
@@ -3610,8 +3760,11 @@ function handleLinkOpen(
     if (!guestAccess || !sanitizeControllerCapabilities(payload?.capabilities).includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
       logProviderShareDenial(src, 'link-open', guestAccess ? 'missing-relay-capability' : undefined);
       // A newly allocated M can see link-open before its delegated lease is
-      // installed. Lack of a lease is never a durable guest revocation.
-      client.closeLink(src, guestAccess ? 'revoked' : 'transport-timeout', 'inbound');
+      // installed. Lack of a lease is never a durable guest revocation; use
+      // 'user' rather than 'transport-timeout' so the peer fails fast with
+      // LINK_NOT_OPEN instead of hanging until timeout, tripping the
+      // responsiveness breaker, or triggering transport-timeout reopen storms.
+      client.closeLink(src, guestAccess ? 'revoked' : 'user', 'inbound');
       return;
     }
     try {
@@ -3765,6 +3918,23 @@ async function handleInvoke(
       fingerprint,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'admission failure invoke-result could not be queued');
+    }
+    if (
+      isProviderSharePeer(src)
+      && !admissionFailure.ok
+      && admissionFailure.error.code === 'ACCESS_REVOKED'
+      && acceptedLinkControllers.has(src)
+      && !providerShareGuestAccess(src)
+    ) {
+      // A delegated lease expired or was invalidated while the inbound link stayed open.
+      // Close the stale inbound link with 'user' so the guest tears down its link
+      // without triggering transport-timeout reopen loops or durable revocation epochs.
+      deactivateController(src, 'provider-share-access-lost');
+      try {
+        client.closeLink(src, 'user', 'inbound');
+      } catch (error) {
+        log.warn(`closeLink failed after provider-share admission refusal for ${shortId(src)}: ${String(error)}`);
+      }
     }
     return;
   }

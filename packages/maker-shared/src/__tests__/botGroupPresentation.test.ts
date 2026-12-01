@@ -24,7 +24,8 @@ import {
   hasUnreadBotGroupMessages,
   botGroupActivityAt,
   collapseBotGroupMemberJoined,
-  latestBotGroupMessage,
+  botGroupListMessage,
+  botGroupListTaskTitle,
   botGroupCodeRefLabel,
   describeBotGroupThreadRootFallback,
   extractBotGroupThreadCodeRefsFromMessages,
@@ -59,16 +60,37 @@ describe('group list activity', () => {
     expect(botGroupActivityAt({ createdAt: 20, lastMessage: { createdAt: NaN } })).toBe(20);
   });
 
-  it('selects topics and shared notices by exact server position without mutating the snapshot', () => {
-    const main = { seq: '9007199254740992', deleted: false, threadRootId: null };
-    const topic = { ...main, seq: '9007199254740993', threadRootId: 'root' };
-    const joined = { ...main, seq: '9007199254740994', origin: 'system' };
-    const deleted = { ...main, seq: '9007199254740995', deleted: true };
-    const messages = Object.freeze([main, deleted, topic]);
-    expect(latestBotGroupMessage(messages)).toBe(topic);
-    expect(latestBotGroupMessage([joined, ...messages])).toBe(joined);
-    expect(latestBotGroupMessage([deleted])).toBeUndefined();
-    expect(latestBotGroupMessage([])).toBeUndefined();
+  // Rule: bot-group-chat.md「群里显示什么」第 1–2 条. Regression: a teammate's English task reply inside a
+  // topic became an external group's row (2026-12-01). Each row below is newer than the human message and
+  // must not replace it; the reader sees what was said to the group.
+  it('quotes the newest thing said to the group, never topic replies, task progress or private notices', () => {
+    const human = { seq: '9007199254740992', deleted: false, threadRootId: null, author: { kind: 'human' },
+      content: [{ type: 'text', text: '周五前能合吗' }] };
+    const at = (seq: number, extra: object) => ({ ...human, seq: String(9007199254740992n + BigInt(seq)), author: { kind: 'bot' }, ...extra });
+    const notSaid = {
+      topicReply: at(1, { threadRootId: 'card', content: [{ type: 'text', text: "Bobo hasn't answered about the Firebase setup yet" }] }),
+      workRecordOnly: at(2, { content: [{ type: 'card', namespace: 'cindy.work-record', schemaRevision: 1, fallback: '',
+        data: { groupId: 'g', executionId: 'e', sessionId: 's', clientId: 'c' } }] }),
+      capabilityNotice: at(3, { content: [{ type: 'card', namespace: 'cindy.capability-notice', schemaRevision: 1, fallback: '附件下载失败',
+        data: { code: 'ATTACHMENTS_DOWNLOAD_FAILED' } }] }),
+      assistantNotice: at(4, { origin: 'bot', content: [{ type: 'card', namespace: 'cindy.group-assistant', schemaRevision: 1, fallback: 'x',
+        data: { type: 'executor_unavailable', requesterId: 'someone-else' } }] }),
+      replyFailed: at(5, { origin: 'integration', content: [{ type: 'card', namespace: 'cindy.group-notice', schemaRevision: 1,
+        fallback: '阿布 没有回复成功', data: { noticeCode: 'member-failed' } }] }),
+      deleted: at(6, { deleted: true }),
+    };
+    for (const [name, message] of Object.entries(notSaid)) {
+      expect(botGroupListMessage(Object.freeze([human, message])), name).toBe(human);
+    }
+    const task = at(7, { content: [{ type: 'card', namespace: 'cindy.task', schemaRevision: 2, fallback: '[任务] 修登录 · 进行中 · English progress',
+      data: { taskId: 'task-1', deviceId: null, title: '修登录', state: 'running', requesterName: '小满', botName: '阿布' } }] });
+    const joined = at(8, { origin: 'system', author: { kind: 'system' }, content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1,
+      fallback: '', data: { type: 'member.joined', actorId: 'a', displayName: 'Taylor' } }] });
+    expect(botGroupListMessage([human, task, notSaid.topicReply])).toBe(task);
+    expect(botGroupListTaskTitle(task)).toBe('修登录');
+    expect(botGroupListMessage([task, joined, notSaid.replyFailed])).toBe(joined);
+    expect(botGroupListMessage(Object.values(notSaid))).toBeUndefined();
+    expect(botGroupListMessage([])).toBeUndefined();
   });
 });
 

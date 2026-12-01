@@ -470,7 +470,7 @@ describe('replicated official relay', () => {
     const guestUplink = await guest.connect(); set.uplinks.push(guestUplink);
     const closed = once(guestUplink, 'close');
     expect((await call('/provider-shares/members/' + approved.body.memberId + '/pause', 'POST', {}, true)).status).toBe(200);
-    expect(await closed).toEqual([4410]);
+    expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
 
@@ -527,14 +527,14 @@ describe('replicated official relay', () => {
     const first = await connectGuest();
     const closedUnlink = once(first.uplink, 'close');
     expect((await call('/provider-shares/linked/v1-cluster-share/remove', 'POST', {}, 'Bearer unit-owner', host)).body).toEqual({ removed: true });
-    expect(await closedUnlink).toEqual([4410]);
+    expect(await closedUnlink).toEqual([4410, expect.any(String), undefined]);
     await expect(first.guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     // 2. Re-link then switch host device on the non-owning replica also closes the previous host's guest immediately.
     expect((await call('/provider-shares/linked', 'POST', { shareId: 'v1-cluster-share' }, 'Bearer unit-owner', host)).status).toBe(200);
     const again = await connectGuest();
     const closedHandoff = once(again.uplink, 'close');
     expect((await call('/provider-shares/linked', 'POST', { shareId: 'v1-cluster-share' }, 'Bearer unit-second', second)).status).toBe(200);
-    expect(await closedHandoff).toEqual([4410]);
+    expect(await closedHandoff).toEqual([4410, expect.any(String), undefined]);
     await expect(again.guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
 });

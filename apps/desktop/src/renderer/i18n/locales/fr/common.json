@@ -1986,7 +1986,7 @@
         "write": "Cindy n'a pas pu enregistrer la clé d'hôte approuvée : {{reason}}. Connexion refusée.",
         "mismatch": "La clé d'hôte de {{host}} a changé ({{fingerprint}}) et ne correspond plus à l'empreinte précédemment approuvée par Cindy. Le serveur a peut-être été réinstallé, ou il peut s'agir d'une attaque de l'homme du milieu. Connexion refusée.",
         "file": "Fichier des clés d'hôte approuvées :\n{{filePath}}",
-        "repair": "Cindy ne lit pas ~/.ssh/known_hosts. L'ancienne empreinte est enregistrée dans :\n{{filePath}}\nLa clé de l'entrée est \"{{host}}\".\nSi vous avez vérifié que ce changement est fiable, quittez Cindy, supprimez uniquement cette entrée en conservant le fichier et tous les autres hôtes, puis reconnectez-vous. La nouvelle empreinte sera enregistrée lors de la première connexion. Ne supprimez pas le fichier entier.",
+        "repair": "Cindy ne lit pas ~/.ssh/known_hosts. L'ancienne empreinte est enregistrée dans :\n{{filePath}}\nLa clé de l'entrée est « {{host}} ».\nSi vous avez vérifié que ce changement est fiable, quittez Cindy, supprimez uniquement cette entrée en conservant le fichier et tous les autres hôtes, puis reconnectez-vous. La nouvelle empreinte sera enregistrée lors de la première connexion. Ne supprimez pas le fichier entier.",
         "verifyChange": "Vérifiez ce changement auprès de l'administrateur du serveur avant de mettre à jour le registre des clés d'hôte approuvées."
       },
       "footnote": "Phase A : gestion des connexions SSH uniquement. L'exécution d'Agents sur la machine distante arrivera dans une prochaine mise à jour.",
@@ -2560,7 +2560,7 @@
       "macRestartNote": "Sous macOS, redémarrez l'application pour appliquer les modifications.",
       "awayGuard": {
         "label": "Utiliser l'écran de confidentialité au lieu du verrouillage",
-        "hint": "Quand l'IA a besoin de l'écran, cet ordinateur ne l'éteint pas et ne se verrouille pas. Un écran de confidentialité le masque et l'IA continue de travailler derrière. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Touch ID ou votre mot de passe. Sans tâche en cours d'exécution, l'écran s'éteint et se verrouille comme d'habitude. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hint": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Touch ID ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "permission": "Autorisez Cindy dans Réglages Système > Confidentialité et sécurité > Accessibilité pour qu'elle verrouille l'écran dès que quelqu'un touche ce Mac. En attendant, l'écran se met en veille et se verrouille comme d'habitude.",
         "preview": "Essayer maintenant",
         "previewStarting": "Préparation de l’écran de confidentialité. Relâchez la souris et le clavier. Une fois l’écran masqué, appuyez sur une touche pour tester le verrouillage.",
@@ -2571,11 +2571,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Afficher l'écran de confidentialité après",
-          "hint": "Durée sans toucher au clavier ni à la souris pendant que l'IA travaille. Par défaut, le délai d'extinction de l'écran du système.",
+          "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
           "system": "Système"
         },
-        "hintWindows": "Quand l'IA a besoin de l'écran, cet ordinateur ne l'éteint pas et ne se verrouille pas. Un écran de confidentialité le masque et l'IA continue de travailler derrière. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Windows Hello ou votre mot de passe. Sans tâche en cours d'exécution, l'écran s'éteint et se verrouille comme d'habitude. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
-        "hintLinux": "Quand l'IA a besoin de l'écran, cet ordinateur ne l'éteint pas et ne se verrouille pas. Un écran de confidentialité le masque et l'IA continue de travailler derrière. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. Sans tâche en cours d'exécution, l'écran s'éteint et se verrouille comme d'habitude. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hintWindows": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Windows Hello ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hintLinux": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",
         "checkFailed": "Cindy n’a pas pu vérifier les autorisations de l’écran de confidentialité sur cet ordinateur.",
         "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité."
@@ -3870,8 +3870,8 @@
         "formatStructure": "Le fichier contient un seul objet JSON, sans Base64, lien d'import ni enveloppe supplémentaire. Les champs ci-dessous décrivent un fournisseur personnalisé avec clé API. Les noms de champs sont sensibles à la casse ; le JSON n'accepte pas les commentaires.",
         "formatIdentity": "Obligatoire. Mettez kind à \"custom\" et name au nom du fournisseur à afficher.",
         "formatAuth": "Obligatoire. Dans cet exemple, mettez method à \"apiKey\" et remplacez apiKey par la clé de votre fournisseur.",
-        "formatEndpoint": "Obligatoire pour chaque endpoint. protocol accepte \"openai-chat\", \"openai-responses\", \"anthropic-messages\" et \"google-generative-ai\". Mettez dans baseUrl l'URL HTTP(S) complète de l'endpoint ; HTTPS est recommandé.",
-        "formatTargets": "Tableau de moteurs facultatif : \"claude-code\", \"codex\" ou \"pi\". Omettez-le pour associer les moteurs selon le protocole, ou indiquez-les explicitement. Claude Code prend aussi en charge les protocoles OpenAI et Google. L'exemple n'active que Pi.",
+        "formatEndpoint": "Obligatoire pour chaque endpoint. protocol accepte « openai-chat », « openai-responses », « anthropic-messages » et « google-generative-ai ». Mettez dans baseUrl l'URL HTTP(S) complète de l'endpoint ; HTTPS est recommandé.",
+        "formatTargets": "Tableau de moteurs facultatif : « claude-code », \"codex\" ou \"pi\". Omettez-le pour associer les moteurs selon le protocole, ou indiquez-les explicitement. Claude Code prend aussi en charge les protocoles OpenAI et Google. L'exemple n'active que Pi.",
         "formatModels": "Facultatif. Utilisez des chaînes d'ID de modèle ou des objets avec id (name est facultatif). Omettez la liste ou laissez-la vide pour récupérer les modèles après confirmation. Une liste non vide désactive la récupération automatique.",
         "formatMetadata": "Champs de modèle facultatifs : group est le groupe du modèle, contextWindow la longueur de contexte et maxOutputTokens la limite de sortie (tous deux en jetons). Les nombres de l'exemple sont indicatifs ; utilisez les capacités réelles du modèle.",
         "formatEffort": "Champs de modèle facultatifs : efforts liste les niveaux d'effort de raisonnement pris en charge ; defaultEffort désigne celui utilisé par défaut. Retirez ces deux champs en cas de doute.",
@@ -7761,9 +7761,6 @@
         "agentUnsupportedOnChannelModeHint": "Après avoir changé d'Agent, envoyez /new ; si les problèmes d'autorisation persistent, envoyez /permission.",
         "permissionModeUnsupportedOnChannelHint": "L'Agent actuel ne peut pas s'exécuter sur ce canal avec ce mode d'autorisation : les messages ne peuvent donc pas être traités. Envoyez /permission pour choisir un mode pris en charge.",
         "modelLabel": "Configuration du modèle",
-        "automatic": "Automatique · Utilise un modèle recommandé disponible",
-        "fixed": "Modèle épinglé",
-        "useAutomatic": "Utiliser la sélection automatique",
         "automaticUnavailable": "Aucun modèle disponible. Connectez ou activez un modèle dans les paramètres des modèles.",
         "loading": "Chargement de la configuration des nouvelles conversations…",
         "loadFailed": "Échec du chargement de la configuration des nouvelles conversations",
@@ -7820,7 +7817,8 @@
           "wechat": "Connectez votre WeChat personnel avec un code QR",
           "personal": "Utilisez un bot que vous créez"
         },
-        "companionDedicated": "Propre au compagnon : {{names}}"
+        "companionDedicated": "Propre au compagnon : {{names}}",
+        "companionBot": "Bot d’un ami"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7841,9 +7839,14 @@
         "personalSetupHint": {
           "telegram": "Créez un bot avec BotFather, puis saisissez son jeton et votre ID utilisateur.",
           "discord": "Créez un bot dans le Discord Developer Portal, puis saisissez son jeton.",
-          "feishu": "Créez une application sur la plateforme Feishu ou Lark, puis saisissez son App ID et son App Secret."
+          "feishu": "Créez une application sur la plateforme Feishu ou Lark, puis saisissez son App ID et son App Secret.",
+          "wechat": "Scannez un code QR pour connecter votre WeChat personnel.",
+          "wecom": "Créez un bot intelligent dans la console WeCom, puis saisissez son Bot ID et son Secret.",
+          "dingtalk": "Créez une appli bot sur la DingTalk Open Platform, puis saisissez son Client ID et son Client Secret."
         },
-        "officialHint": "Aucune application à créer — connecté directement à votre compte Cindy."
+        "officialHint": "Aucune application à créer — connecté directement à votre compte Cindy.",
+        "added": "Ajouté",
+        "personalOnlyOne": "Pour l’instant, chaque application ne peut connecter qu’un seul bot à vous. Pour en ajouter d’autres, ajoutez-les à un ami dans Plateformes de messagerie."
       },
       "rows": {
         "model": "Modèle",
@@ -7876,7 +7879,14 @@
         "projectModel": "Modèle et autorisations",
         "projectModelHint": "Géré dans Projets et modèles",
         "projectModelFollow": "Suit « {{name}} »",
-        "groupReplyHint": "Choisissez si le bot répond en groupe uniquement lorsqu’il est mentionné ou à tous les messages"
+        "groupReplyHint": "Choisissez si le bot répond en groupe uniquement lorsqu’il est mentionné ou à tous les messages",
+        "permission": "Autorisations",
+        "projectDefaultModel": "Par défaut du projet",
+        "followProjectField": "{{field}} · Comme le projet",
+        "defaultsProjectHint": "Les nouvelles tâches vont dans « {{name}} » et utilisent son modèle et ses autorisations de Projets et modèles. Pour un groupe ou un message privé, modifiez-les ci-dessous.",
+        "defaultsDialogueHint": "Les nouvelles tâches vont dans le dossier de conversation du bot et utilisent le modèle et les autorisations d’ici. Pour un groupe ou un message privé, modifiez-les ci-dessous.",
+        "groupPermission": "Autorisations des tâches de groupe",
+        "groupPermissionHint": "Utilisées quand quelqu’un mentionne le bot dans un groupe ou envoie /new"
       },
       "chats": {
         "title": "Conversations de groupe",
@@ -7922,7 +7932,8 @@
           "hintFollowProject": "Suit le projet « {{project}} » dans Projets et modèles. Changer ici le modèle ou l’effort de raisonnement ne concerne que ce groupe.",
           "hintProjectUnavailable": "Le modèle défini pour « {{project}} » dans Projets et modèles n’est pas disponible pour le moment. Choisissez-en un autre là-bas, ou un pour ce groupe ici.",
           "hintFixed": "Ce groupe a son propre modèle. Les tâches de ce groupe dont le modèle n’a pas été modifié basculent à leur prochain message ; les nouvelles tâches utilisent ce modèle.",
-          "reset": "Revenir au modèle par défaut"
+          "followDefault": "Suivre les réglages des nouvelles conversations",
+          "followProject": "Suivre le projet « {{project}} »"
         },
         "permission": {
           "label": "Autorisations",
@@ -7969,12 +7980,33 @@
         "shownHint": "{{shown}} sur {{total}} affichés. Tapez un nom pour filtrer.",
         "fieldsNote": "Les changements de projet, de modèle et d’autorisations s’appliquent à la prochaine tâche créée dans ce groupe ; les tâches en cours ne sont pas déplacées.",
         "channelCount_many": "{{count}} canaux",
-        "membersCount_many": "{{count}} ouverts aux membres"
+        "membersCount_many": "{{count}} ouverts aux membres",
+        "dm": {
+          "name": "Messages privés",
+          "kind": "Tous les messages privés"
+        }
       },
       "companionBots": {
         "title": "Bots dédiés aux compagnons",
         "description": "Configurés individuellement dans les paramètres du compagnon. Les configurations existantes continuent de fonctionner après mise à jour.",
         "manage": "Gérer"
+      },
+      "sections": {
+        "defaults": "Par défaut pour les nouvelles tâches",
+        "defaultsHint": "Utilisé quand un message démarre une nouvelle tâche.",
+        "chats": "Groupes et messages privés",
+        "chatsHint": "Ouvrez une ligne pour lui donner son propre projet, modèle et autorisations. Le reste suit les valeurs par défaut ci-dessus.",
+        "more": "Plus de réglages",
+        "connection": "Connexion"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Ouvrez un bot pour choisir ce qui se passe à la réception d’un message.",
+        "add": "Ajouter un bot",
+        "emptyTitle": "Aucun bot pour l’instant",
+        "emptyDescription": "Connectez-en un maintenant. Vous pourrez en ajouter d’autres plus tard.",
+        "addTitle": "Ajouter un bot",
+        "officialBadge": "Officiel"
       }
     },
     "shortcuts": {
@@ -9522,8 +9554,7 @@
           "workdirClear": "Revenir au dossier par défaut",
           "followAuxiliary": "Suivre le modèle auxiliaire du système · {{model}}",
           "followAuxiliaryUnset": "Suivre le modèle auxiliaire du système",
-          "remoteQuickAnswerHint": "Ce modèle ne s’exécute pas sur cet ordinateur. Les réponses rapides sont envoyées depuis cet ordinateur et utilisent donc le modèle auxiliaire du système.",
-          "restoreModel": "Réinitialiser le modèle"
+          "remoteQuickAnswerHint": "Ce modèle ne s’exécute pas sur cet ordinateur. Les réponses rapides sont envoyées depuis cet ordinateur et utilisent donc le modèle auxiliaire du système."
         },
         "toolsTitle": "Outils",
         "toolCount_one": "{{count}} outil",
@@ -12579,7 +12610,6 @@
       "unavailableTitle": "Cette conversation de groupe n'est plus disponible",
       "unavailableDescription": "Elle a peut-être été supprimée. Revenez à Amis pour ouvrir une autre conversation de groupe ou un autre ami.",
       "sidebar": {
-        "threadReply": "Réponse dans le fil",
         "title": "Conversations de groupe",
         "empty": "Aucun message",
         "preview": "{{name}} : {{text}}",
@@ -15534,6 +15564,13 @@
         "preparing": "Préparation…",
         "failed": "Échec du changement",
         "usingPrevious": "Ce message utilise {{actual}} ; {{target}} n’est pas encore prêt."
+      },
+      "follow": {
+        "current": "Actuellement {{model}}",
+        "automatic": "Automatique",
+        "badgeDefault": "Défaut",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Suivi"
       }
     },
     "permissionSelector": {
@@ -16409,7 +16446,23 @@
         "choice": "Choisissez une des options proposées.",
         "tooShort": "Saisissez au moins {{count}} caractères.",
         "tooLong": "Saisissez au maximum {{count}} caractères."
-      }
+      },
+      "pendingOverviewTitle": "Questions en attente ({{count}})",
+      "questionStepsAria": "Liste des questions",
+      "answeredByCollaborator": "Répondu par un autre membre",
+      "answeredByCollaboratorNamed": "Répondu par {{name}}",
+      "partiallyAnswered": "Partiellement répondu ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Répondre plus tard",
+      "cancelFollowUp": "Annuler",
+      "sendFollowUp": "Envoyer la réponse",
+      "followUpDisclaimer": "Cette question a expiré. Votre réponse sera envoyée comme un nouveau message avec la question d’origine afin que l’Agent vérifie si elle s’applique encore.",
+      "answeredByOwner": "Répondu par le propriétaire",
+      "closeAll": "Tout fermer",
+      "jumpToSourceImages": "Voir les images associées",
+      "jumpToSourceContext": "Aller à la question d'origine",
+      "followedUpBelow": "Complété plus bas",
+      "followUpSending": "Envoi du complément…",
+      "addFollowUp": "Compléter encore"
     },
     "planReviewBubble": {
       "title": "Revue du plan",
@@ -17803,6 +17856,21 @@
       "signingIn": "La connexion au compte avec abonnement utilisé par cette tâche est en cours. Réessayez une fois la connexion terminée.",
       "unavailable": "Le compte avec abonnement affecté à cette tâche ne peut pas être utilisé pour cette demande. Vérifiez le compte dans les paramètres du fournisseur de modèles sur l’ordinateur d’exécution, ou choisissez une autre source de modèles.",
       "legacy": "Le compte avec abonnement affecté à cette tâche est indisponible. Vérifiez sa connexion et son utilisation sur l’ordinateur d’exécution, ou choisissez une autre source de modèles. Le compte n’est pas changé automatiquement."
+    },
+    "forkRecovery": {
+      "choose": "Continuer avec un autre fournisseur",
+      "continue": "Créer une tâche depuis le chat",
+      "handoffDescription": "La nouvelle tâche utilise le chat jusqu’à ce point et le fournisseur choisi. La tâche et les fichiers restent sur l’ordinateur de la tâche. Le transfert est limité et peut omettre du contenu ancien ; les états natifs de raisonnement et des outils ne sont pas conservés.",
+      "selectModel": "Choisir un modèle et un fournisseur",
+      "pendingTitle": "Vérification de la nouvelle tâche",
+      "pendingDescription": "Le résultat n’est pas confirmé. Vérifiez la même demande pour retrouver la tâche sans créer de doublon. Avec un autre fournisseur, la demande initiale peut encore aboutir.",
+      "check": "Vérifier le résultat",
+      "retry": "Réessayer la bifurcation",
+      "update": "Mettre à jour Cindy sur l’ordinateur de la tâche",
+      "unavailableTitle": "Cet historique est indisponible",
+      "unavailableDescription": "L’ordinateur qui conserve cet historique natif est indisponible ou ne peut pas le bifurquer. Le chat reste sur l’ordinateur de la tâche. Réessayez ou choisissez un autre fournisseur.",
+      "nativeSuccess": "Nouvelle tâche créée depuis l’historique natif",
+      "handoffSuccess": "Nouvelle tâche créée avec transfert du chat"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -21462,8 +21530,8 @@
       "piStartupCloudFile": "Un fichier d’instructions uniquement dans le cloud peut retarder le démarrage de Pi : {{path}}. Téléchargez ce fichier dans le Finder, attendez qu’il soit disponible en local, puis réessayez. Le délai dépassé peut avoir une autre cause.",
       "remoteEngineMissing": "Aucun moteur n’est disponible sur l’ordinateur distant. Installez un moteur sur cet ordinateur, redémarrez Cindy, puis réessayez.",
       "remoteEngineMissingOnDevice": "Aucun moteur n’est disponible sur {{deviceName}}. Installez un moteur sur cet ordinateur, redémarrez {{appName}}, puis réessayez.",
-      "remotePiSelectionInvalid": "La version de Pi sélectionnée est indisponible sur l’ordinateur distant. Rétablissez une version de Pi fonctionnelle sur cet ordinateur. Dans l’application de bureau, utilisez Paramètres → À propos → Gérer la version de Pi. Redémarrez {{appName}}, puis réessayez.",
-      "remotePiSelectionInvalidOnDevice": "La version de Pi sélectionnée est indisponible sur {{deviceName}}. Rétablissez une version de Pi fonctionnelle sur cet ordinateur. Dans l’application de bureau, utilisez Paramètres → À propos → Gérer la version de Pi. Redémarrez {{appName}}, puis réessayez.",
+      "remotePiSelectionInvalid": "La version de Pi sélectionnée est indisponible sur l’ordinateur distant. Rétablissez une version de Pi fonctionnelle sur cet ordinateur. Dans l’application de bureau, utilisez Paramètres → À propos → Gérer la version de Pi. Redémarrez {{appName}}, puis réessayez. Pour un ordinateur dans le cloud, ouvrez sa carte de gestion des versions de Pi.",
+      "remotePiSelectionInvalidOnDevice": "La version de Pi sélectionnée est indisponible sur {{deviceName}}. Rétablissez une version de Pi fonctionnelle sur cet ordinateur. Dans l’application de bureau, utilisez Paramètres → À propos → Gérer la version de Pi. Redémarrez {{appName}}, puis réessayez. Pour un ordinateur dans le cloud, ouvrez sa carte de gestion des versions de Pi.",
       "remoteCapabilityUnavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
       "scheduleRemoteAgentLocationUnsupported": "Cet appareil ne peut pas encore exécuter l’Agent d’une tâche planifiée sur un autre appareil.",
       "scheduleDesktopNotificationUnsupported": "Cet appareil ne prend pas encore en charge les notifications de bureau",
@@ -24563,6 +24631,8 @@
       "chooseModel": "Choisir un modèle",
       "editSource": "Modifier la source",
       "duplicateSource": "Cette combinaison de source, de modèle et de moteur existe déjà dans cet itinéraire.",
+      "mergedUnavailable": "Fournisseur regroupé indisponible",
+      "coveredByMerged": "Fait déjà partie de {{name}} regroupé ; compté une seule fois",
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
       "useSource": "Autoriser cette route à utiliser {{name}}",
@@ -24635,8 +24705,7 @@
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",
       "keptOriginal": "Rien n'y était disponible : la tâche a gardé le modèle que vous aviez choisi.",
-      "keptOriginalShort": "Votre modèle a été conservé",
-      "latest": "Le chemin suivi par la dernière tâche"
+      "keptOriginalShort": "Votre modèle a été conservé"
     },
     "switchOffer": {
       "action": "Continuer avec {{model}}",
