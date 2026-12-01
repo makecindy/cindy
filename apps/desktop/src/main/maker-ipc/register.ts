@@ -789,6 +789,7 @@ import {
   builtInSkillDescriptorsAsync,
 } from '../maker-host/built-in-skills.js';
 import { isCindySkillEnabled, readDisabledSkillPaths, skillActivationKey } from '../skillhub/activationPreferences.js';
+import { withHostSuppressedSkillPaths } from '../maker-host/capability-routing.js';
 import { canGrantUnqualifiedClaudeLearnInvocation } from '../learn-host/invocationGrant.js';
 import { createCindyLearnInvocationCapture } from '../learn-host/captureInvocation.js';
 import { ensurePiManagerInstalled } from '../maker-host/pi-manager-client.js';
@@ -8735,7 +8736,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const readActivation = async () => {
           descriptors = await measureTraceOperation('maker:list-agent-skills:identity',
             () => builtInSkillDescriptorsAsync(app.getPath('userData'), app.getPath('appData')));
-          const paths = readDisabledSkillPaths(descriptors);
+          const userDisabledPaths = readDisabledSkillPaths(descriptors);
+          const paths = kind === 'claude-code' || kind === 'codex'
+            ? await withHostSuppressedSkillPaths(userDisabledPaths)
+            : userDisabledPaths;
           disabled = new Set(paths);
           return paths;
         };
@@ -16057,7 +16061,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const selection = peekModelGroupSessionBinding(taskId)?.selection;
         return selection?.type === 'route' ? selection.id : undefined;
       },
-      setModel: async (taskId, route, assertUnchanged, permissionMode) => {
+      setModel: async (taskId, route, assertUnchanged, permissionMode, options) => {
         const outcome = await applyPluginTaskModelRoute(
           {
             readTaskRow: async (id) => {
@@ -16121,6 +16125,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, pickedKey)) {
             agentSwitchPending.markModelGroupPick(taskId, pickedKey);
           }
+        } else if (options?.detachModelGroup && peekModelGroupSessionBinding(taskId)) {
+          // An unchanged model does not pass through the runtime's own user-selection detach.
+          assertCurrent();
+          unbindModelGroupSession(taskId);
         }
         return outcome;
       },

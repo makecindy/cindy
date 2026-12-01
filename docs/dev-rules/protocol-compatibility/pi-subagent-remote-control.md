@@ -23,3 +23,11 @@
 远程控制、精确停止、恢复、账号切换和资料占用拒绝；
 `apps/desktop/src/main/maker-ipc/__tests__/stopAgentTaskHandler.test.ts`
 验证共用控制逻辑的运行者归属；桌面侧栏生产入口的旧 Host 降级用例验证提示与忙态。
+
+## 子代理对话记录的刷新
+
+`local-db:subagent-runs:detail` 可在 Claude Code 子代理的详情上返回不透明的
+`transcriptRevision`。已有消息原地补全时，父任务的历史版本会改变，即使 run 的
+`updatedAt` 和消息行号相同。桌面和手机可在版本相同时复用已读正文，版本改变后
+从第一页重读。手机先读完已经开始的分页，再检查版本。旧控制端忽略该字段，旧 Host
+省略它时新控制端沿用原有的分页与刷新逻辑。字段随现有详情返回，中转透明传递。

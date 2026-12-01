@@ -10,10 +10,14 @@ import {
   type SubagentRun,
   type SubagentRunDetail,
   type SubagentRunStatus,
+  type SubagentTranscriptEntry,
 } from '@cindy/maker-shared/subagent-workspace';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { normalizeSubagentObservation } from '@cindy/maker-shared/subagent-observation';
 import {
+  isSubagentResultError,
   normalizeAgentTaskUpdate,
+  reportedSubagentActivity,
   subagentSpawnResultIndicatesRunning,
   type AgentTaskUpdate,
 } from '@cindy/maker-shared/agent-task';
@@ -21,6 +25,8 @@ import { and, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql, type S
 
 import { getDbClient } from './client/current.js';
 import { messages, sessions, subagentRunAliases, subagentRuns } from './schema.js';
+
+import { persistSubagentTranscript } from './subagentTranscriptStore.js';
 
 const MAX_ALIAS_COUNT = 128;
 const MAX_PROVIDER_RUN_IDS = 64;
@@ -185,6 +191,7 @@ function parseCapabilities(raw: string): SubagentCapabilities {
       ? value.parentContext
       : 'unknown';
   return {
+    ...(reportedSubagentActivity(value.reportedActivity) ? { reportedActivity: reportedSubagentActivity(value.reportedActivity) } : {}),
     viewActivity: value.viewActivity === true,
     viewReturnedResult: value.viewReturnedResult === true,
     viewFullTranscript: value.viewFullTranscript === true,
@@ -336,6 +343,7 @@ function isPiDurableAuthority(update: AgentTaskUpdate): boolean {
 function capabilitiesForUpdate(
   update: AgentTaskUpdate,
   data: unknown,
+  children: string[],
   existing?: SubagentRunRow,
 ): SubagentCapabilities {
   if (update.provider === 'pi' && update.taskType === 'pi_subagent_diagnostic') {
@@ -347,6 +355,11 @@ function capabilitiesForUpdate(
     ? parseCapabilities(existing.capabilities)
     : { ...initialCapabilities(update) };
   if (!data || typeof data !== 'object' || Array.isArray(data)) return current;
+  if (update.provider === 'acp' && update.reportedActivity) current.reportedActivity = update.reportedActivity;
+  const entries = (data as Record<string, unknown>).subagentTranscript;
+  if (update.provider === 'codex' && Array.isArray(entries) && entries.some(entry => children.includes(entry?.childId))) {
+    current.viewFullTranscript = true;
+  }
   const context = (data as Record<string, unknown>).subagentParentContext;
   return context === 'none' || context === 'snapshot' || context === 'live'
     ? { ...current, parentContext: context }
@@ -389,7 +402,8 @@ function appendActivity(
   created: boolean,
   resumed = false,
 ): SubagentActivityEntry[] {
-  const summary = boundedText(update.summary ?? update.description, TEXT_LIMITS.activitySummary);
+  const toolDetail = update.provider === 'codex' ? update.lastToolSummary : undefined;
+  const summary = boundedText(update.summary ?? toolDetail ?? update.description, TEXT_LIMITS.activitySummary);
   const lastToolName = boundedText(update.lastToolName, TEXT_LIMITS.lastToolName);
   const kind = activityKind(status, created, resumed);
   const previous = current.at(-1);
@@ -453,7 +467,7 @@ function rowToRun(row: SubagentRunRow, localArtifacts = true): SubagentRun {
       ? parseCapabilities(row.capabilities)
       : {
           ...parseCapabilities(row.capabilities),
-          viewFullTranscript: false,
+          viewFullTranscript: row.provider === 'codex' && parseCapabilities(row.capabilities).viewFullTranscript,
           resume: false,
           steer: false,
           stop: false,
@@ -469,6 +483,7 @@ async function matchingRow(
   provider: SubagentProvider,
   incomingAliases: string[],
   clearedAt: number | null,
+  parentToolUseId: string | undefined,
 ): Promise<SubagentRunRow | undefined> {
   if (incomingAliases.length === 0) return undefined;
   const db = getDbClient().drizzle;
@@ -476,7 +491,12 @@ async function matchingRow(
     eq(subagentRuns.sessionId, sessionId),
     eq(subagentRuns.provider, provider),
     ...rewindBoundary(),
-    isNull(subagentRuns.deletedAt),
+    // A late frame for a deleted launch must find its tombstone, while a
+    // different parent tool may legitimately reuse one of the native aliases.
+    provider === 'acp' || provider === 'codex'
+      ? or(isNull(subagentRuns.deletedAt), parentToolUseId
+          ? eq(subagentRuns.parentToolUseId, parentToolUseId) : isNull(subagentRuns.parentToolUseId))
+      : isNull(subagentRuns.deletedAt),
     ...clearBoundary(clearedAt),
   ];
   const [indexed] = await db
@@ -606,7 +626,8 @@ export async function persistSubagentTaskUpdate(
     incomingProviderRunIds,
     MAX_INDEXED_ALIAS_COUNT,
   );
-  const existing = await matchingRow(sessionId, update.provider, lookupAliases, session.clearedAt);
+  const existing = await matchingRow(sessionId, update.provider, lookupAliases, session.clearedAt, observation.parentToolUseId);
+  if (existing?.deletedAt != null) return null;
   // An observation older than the clear boundary belongs to history the user
   // just dismissed: it must not rebuild a cleared row, and must not reopen one
   // that already finished. Runs are the exception, not events — a durable
@@ -661,12 +682,12 @@ export async function persistSubagentTaskUpdate(
         activity: JSON.stringify(activity),
         updatedAt: Math.max(existing.updatedAt, updatedAt),
       })
-      .where(eq(subagentRuns.id, existing.id));
+      .where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
     return { runId: existing.id, created: false, firstForSession: false };
   }
   const existingProviderRunIds = existing ? parseStringArray(existing.providerRunIds) : [];
   const isPiDurable = update.provider === 'pi' && update.taskType === 'pi_subagent';
-  const resumed = Boolean(
+  const resumed = Boolean(update.provider === 'acp' && observation.kind === 'spawn' && update.status === 'running' && existing && terminal(existing.status)) || Boolean(
     isPiDurable
     && existing
     && terminal(existing.status)
@@ -686,9 +707,16 @@ export async function persistSubagentTaskUpdate(
     incomingIdentityAliases,
     MAX_ALIAS_COUNT,
   );
+  // Descendants in a tracker snapshot have already been attached through a
+  // native spawn. They extend this run only after its launch id resolved. A
+  // receiver id from a wait/control call never participates in the lookup.
+  const trackerChildren = source === 'codex' && existing?.parentToolUseId === observation.parentToolUseId &&
+    existing && update.provider === 'codex' ? (data as Record<string, unknown>).subagentTranscriptChildren : undefined;
   const providerRunIds = mergeUnique(
     existingProviderRunIds,
-    incomingProviderRunIds,
+    Array.isArray(trackerChildren)
+      ? [...incomingProviderRunIds, ...trackerChildren.filter((id): id is string => typeof id === 'string')]
+      : incomingProviderRunIds,
     MAX_PROVIDER_RUN_IDS,
   );
   let activity = appendActivity(
@@ -732,7 +760,7 @@ export async function persistSubagentTaskUpdate(
     costUsd: isPiDurable
       ? boundedCost(update.usage?.costUsd) ?? (resumed ? null : existing?.costUsd ?? null)
       : existing?.costUsd ?? null,
-    capabilities: JSON.stringify(capabilitiesForUpdate(update, data, existing)),
+    capabilities: JSON.stringify(capabilitiesForUpdate(update, data, providerRunIds, existing)),
     activity: JSON.stringify(activity),
     ...(isPiDurable
       ? returnedResultValues(data, terminal(status), existing, resumed)
@@ -750,7 +778,8 @@ export async function persistSubagentTaskUpdate(
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
-    await db.update(subagentRuns).set(values).where(eq(subagentRuns.id, existing.id));
+    await db.update(subagentRuns).set(values).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
+    if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
     return { runId: existing.id, created: false, firstForSession: false };
   }
 
@@ -779,6 +808,7 @@ export async function persistSubagentTaskUpdate(
     mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
     now,
   );
+  if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
   return { runId: id, created: true, firstForSession: !visibleBefore };
 }
 
@@ -939,7 +969,7 @@ function decodeCursor(raw: string | undefined): SubagentListCursor | null {
 
 export async function listSubagentRuns(
   sessionId: string,
-  options: { cursor?: string; limit?: number; provider?: SubagentProvider } = {},
+  options: { cursor?: string; limit?: number; providers?: SubagentProvider[] } = {},
 ): Promise<{ runs: SubagentRun[]; nextCursor?: string } | null> {
   const session = await readableSession(sessionId);
   if (!session) return null;
@@ -954,7 +984,7 @@ export async function listSubagentRuns(
     eq(subagentRuns.sessionId, sessionId),
     ...rewindBoundary(),
     isNull(subagentRuns.deletedAt),
-    ...(options.provider ? [eq(subagentRuns.provider, options.provider)] : []),
+    ...(options.providers ? [inArray(subagentRuns.provider, options.providers)] : []),
   ];
   baseConditions.push(...clearBoundary(session.clearedAt));
   const visibleRows: SubagentRunRow[] = [];
@@ -1140,4 +1170,61 @@ export async function getSubagentRunDetail(
     ...(returnedResult ? { returnedResult } : {}),
     ...(returnedResultTruncated ? { returnedResultTruncated: true } : {}),
   };
+}
+
+/** Use the launching message's native thread even after a harness switch. */
+export async function getCodexSubagentParentThread(run: SubagentRunDetail): Promise<string | undefined> {
+  if (!run.parentToolUseId) return;
+  const [parent] = await getDbClient().drizzle.select({
+    sdkId: sessions.sdkSessionId, kind: sessions.agentKind, meta: messages.agentMeta,
+  }).from(messages).innerJoin(sessions, eq(messages.sessionId, sessions.id))
+    .where(and(eq(sessions.id, run.parentSessionId), isNull(sessions.remoteHostId), eq(messages.toolUseId, run.parentToolUseId),
+      eq(messages.role, 'tool_use'), isNull(messages.rewindAt)))
+    .orderBy(desc(messages.createdAt)).limit(1);
+  if (!parent) return;
+  let metadata;
+  try { metadata = JSON.parse(parent.meta ?? '{}'); } catch { /* historical message */ }
+  const id = metadata?.sdkSessionId ?? metadata?.threadId ?? (parent.kind === 'codex' ? parent.sdkId : undefined);
+  return typeof id === 'string' ? id : undefined;
+}
+
+/** Claude already persists each public child event under the spawning tool id.
+ * rowid is append ordered even when several frames arrive in one millisecond. */
+export async function readClaudeSubagentTranscript(run: SubagentRunDetail, cursor?: string, limit = 50) {
+  const session = await readableSession(run.parentSessionId);
+  if (!session || !run.parentToolUseId) return { supported: false, entries: [] };
+  const after = Number(cursor ?? 0);
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error('Invalid transcript cursor');
+  const index = sql<number>`messages.rowid`;
+  const rows = await getDbClient().drizzle.select({
+    index, id: messages.id, role: messages.role, content: messages.content, toolId: messages.toolUseId, time: messages.createdAt,
+  }).from(messages).where(and(
+    eq(messages.sessionId, run.parentSessionId), isNull(messages.rewindAt),
+    ...(session.clearedAt !== null ? [gt(messages.createdAt, session.clearedAt)] : []),
+    or(isNull(messages.agentKind), eq(messages.agentKind, 'cc')),
+    inArray(messages.role, ['assistant', 'user', 'tool_use', 'tool_result']),
+    sql`(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) = ${run.parentToolUseId}`,
+    gt(index, after),
+  )).orderBy(index).limit(limit + 1);
+  const page = rows.slice(0, limit);
+  const tailCursor = String(page.at(-1)?.index ?? after);
+  const entries: SubagentTranscriptEntry[] = page.flatMap((row): SubagentTranscriptEntry[] => {
+    let content;
+    try { content = JSON.parse(row.content); } catch { content = row.content; }
+    const base = { id: row.id, sequence: row.index, occurredAt: row.time };
+    if (row.role === 'tool_use') {
+      const tool = parseMessageToolUse({ role: row.role, content, toolUseId: row.toolId });
+      if (!tool) return [];
+      return [{ ...base, role: 'tool', toolName: tool.toolName, content: tool.toolName,
+        toolCallId: row.toolId ?? undefined, toolPhase: 'start', toolInputJson: truncateUtf8(JSON.stringify(tool.input ?? {}), 16384).value }];
+    }
+    const text = typeof content === 'string' ? content : Array.isArray(content)
+      ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n')
+      : content?.text ?? content?.content ?? '';
+    if (typeof text !== 'string') return [];
+    if (row.role === 'tool_result') return [{ ...base, role: 'tool', toolCallId: row.toolId ?? undefined, toolPhase: 'end',
+      content: truncateUtf8(text, 16384).value, isError: content?.isError === true || isSubagentResultError(text) }];
+    return [{ ...base, role: row.role === 'user' ? 'parent' : 'subagent', content: text }];
+  });
+  return { supported: true, entries, tailCursor, ...(rows.length > limit ? { nextCursor: tailCursor } : {}) };
 }

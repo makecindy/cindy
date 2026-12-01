@@ -1,6 +1,7 @@
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useWallpaper } from '@/theme/wallpaper';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
@@ -3974,6 +3975,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setCapabilities(cachedCapabilities);
       setCapabilitiesLoading(false);
     } else {
+      setCapabilities(null);
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
@@ -3986,7 +3988,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
           // state 只经当前代际 commit 的订阅通知更新；revision 前旧请求晚到不会覆盖新快照。
-          commitAgentCapabilities(deviceId, currentAgentKind, generation, normalized);
+          commitAgentCapabilities(deviceId, currentAgentKind, generation, normalized, result);
         } else {
           if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return;
           if (!cachedCapabilities) setCapabilities(null);
@@ -4080,7 +4082,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (alternateCapabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
-          commitAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, generation, normalized);
+          commitAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, generation, normalized, result);
         } else {
           if (!isAgentCapabilitiesGenerationCurrent(modelCapabilitiesDeviceId, generation)) return;
           if (!cached) setAlternateCapabilities(null);
@@ -6788,6 +6790,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, () => { void loadEarlierMessages(); });
   // Task links and notifications carry no teammate resource; the cached roster row supplies name and avatar.
   const companionDisplay = useCompanionDisplayResource(deviceId, sessionId, companionResource, companionChat);
+  const companionWallpaperTargetKey =
+    companionChat && companionDisplay?.ref.id
+      ? companionWallpaperKey(
+          companionDisplay.ref.id,
+          deviceId,
+          Boolean(
+            cloudHomeActor ||
+              (cloudHome.supported &&
+                cloudHome.actors.some(
+                  (actor) => actor.kind === 'bot' && actor.externalId === companionDisplay.ref.id,
+                )),
+          ),
+        )
+      : null;
+  useFocusedCompanionWallpaper(companionWallpaperTargetKey);
   const [companionSettingsRequest, setCompanionSettingsRequest] = useState<{ sessionId: string; page: 'memory' | 'capabilities'; sequence: number;
   }>();
   const openCompanionSettings = useCallback((page: 'memory' | 'capabilities') => setCompanionSettingsRequest((previous) => ({ sessionId, page, sequence: (previous?.sequence ?? 0) + 1 })), [sessionId]);

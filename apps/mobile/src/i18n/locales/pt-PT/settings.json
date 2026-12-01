@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Passeio escarlate",
         "cindy-neon": "Silhueta néon",
         "cindy-prism": "Fragmentos de prisma"
-      }
+      },
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Aplica-se a toda a aplicação com este amigo. A seguir a imagem de fundo da aplicação: {{name}}.",
+      "companionHint": "Aplica-se a toda a aplicação com este amigo. Escolha Seguir aplicação para repor a imagem de fundo da aplicação."
     },
     "userBubble": {
       "title": "Cor do meu balão de mensagem",
