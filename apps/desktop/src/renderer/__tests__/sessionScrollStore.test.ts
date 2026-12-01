@@ -5,8 +5,10 @@ import {
   markSessionAutomaticHistoryLoadCompleted,
   readSessionScroll,
   resetSessionAutomaticHistoryLoadCompletion,
+  resetSessionScrollToLatest,
   restoreSessionAutomaticHistoryLoadAttempts,
   saveSessionScroll,
+  updateRenderWindowFloor,
   type SessionScrollSnapshot,
 } from '../lib/sessionScrollStore';
 import {
@@ -126,5 +128,46 @@ describe('session automatic history load memory', () => {
 
     expect(readSessionScroll(SESSION_A)).toBeUndefined();
     expect(restoreSessionAutomaticHistoryLoadAttempts(SESSION_A, MAX_AUTO_LOAD_ATTEMPTS)).toBe(0);
+  });
+
+  it('resets a non-bottom scroll snapshot to latest while preserving active floors and auto-fill memory', () => {
+    saveSessionScroll(SESSION_A, {
+      windowAnchorKey: 'msg-old',
+      viewportTopKey: 'msg-old',
+      offset: 80,
+      isNearBottom: false,
+      anchoredForwardCount: 15,
+    });
+    updateRenderWindowFloor(SESSION_A, 'floor-1', 'pane-1');
+    markSessionAutomaticHistoryLoadCompleted(SESSION_A);
+
+    resetSessionScrollToLatest(SESSION_A);
+
+    expect(readSessionScroll(SESSION_A)).toEqual({
+      windowAnchorKey: null,
+      viewportTopKey: '',
+      offset: 0,
+      isNearBottom: true,
+      windowFloorClientId: 'floor-1',
+      renderFloorsByView: { 'pane-1': 'floor-1' },
+    });
+    expect(restoreSessionAutomaticHistoryLoadAttempts(SESSION_A, MAX_AUTO_LOAD_ATTEMPTS)).toBe(
+      MAX_AUTO_LOAD_ATTEMPTS,
+    );
+
+    clearSessionScroll(SESSION_A);
+    saveSessionScroll(SESSION_A, {
+      windowAnchorKey: 'msg-old',
+      viewportTopKey: 'msg-old',
+      offset: 40,
+      isNearBottom: false,
+    });
+    markSessionAutomaticHistoryLoadCompleted(SESSION_A);
+
+    resetSessionScrollToLatest(SESSION_A);
+    expect(readSessionScroll(SESSION_A)).toBeUndefined();
+    expect(restoreSessionAutomaticHistoryLoadAttempts(SESSION_A, MAX_AUTO_LOAD_ATTEMPTS)).toBe(
+      MAX_AUTO_LOAD_ATTEMPTS,
+    );
   });
 });

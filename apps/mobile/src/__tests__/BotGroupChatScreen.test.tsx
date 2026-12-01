@@ -1773,20 +1773,22 @@ describe('group composer', () => {
     ] }));
     await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
-    await type('引用回复');
+    expect(h.row.value).toBe('@咪咪 ');
+    expect(h.row.selection).toEqual({ start: 4, end: 4 });
+    await type(h.row.value + '引用回复');
     h.chat.act.mockRejectedValueOnce(new Error('QUOTE_UNAVAILABLE'));
     await click('botGroup.composer.send');
-    expect(h.row.value).toBe('引用回复');
+    expect(h.row.value).toBe('@咪咪 引用回复');
     expect(byId('botGroup.cancelReply')).not.toBeNull();
     // PR #8009: replacing the cancel control must remove only the quote, not the draft.
     await click('botGroup.cancelReply');
     expect(byId('botGroup.quote')).toBeNull();
-    expect(h.row.value).toBe('引用回复');
+    expect(h.row.value).toBe('@咪咪 引用回复');
     await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
-      text: '引用回复', quote: { messageId: originalId }, clientId: 'uuid-1',
+      text: '@咪咪 引用回复', mentions: { all: false, botIds: ['mimi'] }, quote: { messageId: originalId }, clientId: 'uuid-1',
     }));
     expect(byId('botGroup.cancelReply')).toBeNull();
     expect(h.row.value).toBe('');
@@ -1814,6 +1816,7 @@ describe('group composer', () => {
     h.inputFocused = focused; h.keyboardVisible = keyboard;
     await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
+    expect(h.row.value).toBe('@咪咪 ');
     expect(h.inputBlur).toHaveBeenCalledTimes(blurs);
     expect(h.inputFocus).toHaveBeenCalledTimes(1);
   });
@@ -2509,17 +2512,17 @@ describe('group settings', () => {
     expect(byId('botGroup.mention.original')?.textContent).toContain('Original was edited');
   });
 
-  // Unit regression: the settings sheet used to search only literal text. Find the
-  // current member by a middle syllable or initials and restore everyone after clearing.
-  it('searches member names by pinyin in the mobile members tab', async () => {
+  // Unit regression: original names used to match only literal text when a group
+  // nickname was set. Search by part of the pinyin, full pinyin, initials and Han text.
+  it('searches original names by pinyin and shows the group nickname in the mobile members tab', async () => {
     const data = group({ serverBacked: true });
-    data.members[0] = { ...data.members[0], actorKind: 'human', name: '徐紫旋', isSelf: true };
+    data.members[0] = { ...data.members[0], actorKind: 'human', name: '小周', displayName: '周雨旎', isSelf: true };
     await openSettings(data);
     await click('botGroup.settings.tab.members');
-    for (const query of ['zi', 'ZX', '紫']) {
+    for (const query of ['ni', 'zhouyuni', 'ZYN', '旎']) {
       await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(query));
-      expect(byId('botGroup.settings.members')?.textContent).toContain('徐紫旋');
-      expect(byId(`botGroup.settings.member.${data.members[1].botId}`)).toBeNull();
+      expect(byId(`botGroup.settings.member.${data.members[0].botId}`)?.textContent ?? '', query).toContain('小周');
+      expect(byId(`botGroup.settings.member.${data.members[1].botId}`), query).toBeNull();
     }
     await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(''));
     expect(byId(`botGroup.settings.member.${data.members[1].botId}`)).not.toBeNull();

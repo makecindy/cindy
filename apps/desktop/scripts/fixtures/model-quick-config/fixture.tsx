@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelSelector } from '../../../src/renderer/components/new-chat/ModelSelector';
 import type { Effort, ProviderView } from '@cindy/model-providers';
@@ -43,11 +43,30 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
     effort: (data.effort ?? 'medium') as Effort, fast: false as boolean | 'ultrafast', engine: (data.engine ?? 'codex') as Engine,
   });
   const remote = typeof data.device === 'string';
+  // Per-model effort / speed presets, as the composer keeps them: tuning a row that is not in use
+  // only changes that row's preset, it does not switch the task to it.
+  const memory = useRef(new Map<string, { effort?: Effort; fast?: boolean | 'ultrafast' }>());
+  const [memoryVersion, setMemoryVersion] = useState(0);
+  const modelMemory = useMemo(() => {
+    const key = (agent: string, providerId: string, modelId: string) => `${agent}\n${providerId}\n${modelId}`;
+    const edit = (id: string, patch: { effort?: Effort; fast?: boolean | 'ultrafast' }) => {
+      memory.current.set(id, { ...memory.current.get(id), ...patch });
+      setMemoryVersion((value) => value + 1);
+    };
+    return {
+      getEffort: (agent: string, providerId: string, modelId: string) => memory.current.get(key(agent, providerId, modelId))?.effort,
+      setEffort: (agent: string, providerId: string, modelId: string, effort: Effort) => edit(key(agent, providerId, modelId), { effort }),
+      getFast: (agent: string, providerId: string, modelId: string) => memory.current.get(key(agent, providerId, modelId))?.fast,
+      setFast: (agent: string, providerId: string, modelId: string, fast: boolean | 'ultrafast') => edit(key(agent, providerId, modelId), { fast }),
+    };
+    // A new accessor object per edit re-renders the panel with the new preset.
+  }, [memoryVersion]);
   return (
     <main className="flex h-screen items-end justify-end p-6">
-      <div data-quick-trigger>
-        <ModelSelector
+      <div data-quick-trigger className="flex h-[30px] items-center">
+        <ModelSelector purpose="chat"
           useMorphPopover
+          showEffortShortcut
           modelId={current.modelId} currentProviderId={current.providerId} effort={current.effort}
           fastMode={current.fast} vendorKey={current.engine}
           onModelChange={() => {}}
@@ -59,6 +78,7 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
             return true;
           }}
           onNavigateToProviders={() => {}}
+          modelMemory={modelMemory}
           {...(remote ? { deviceId: 'studio' } : {})}
           quickConfig={{ device: remote ? { deviceId: 'studio', name: String(data.device) } : null }}
           providersOverride={providers(data.long === true)} providersOverrideState={ready}

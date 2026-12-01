@@ -140,6 +140,21 @@ describe('companion task visibility refresh', () => {
     } });
     expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
   });
+  // Unit: an actor change can return NOT_FOUND while the phone is still awaiting its own delete.
+  it('keeps the deletion settings mounted until the Host responds', async () => {
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Test buddy' } });
+    await render();
+    const finish = result.beginDeletion?.();
+    h.get.mockRejectedValue(Object.assign(new Error('[NOT_FOUND] resource missing'), { code: 'IPC_ERROR' }));
+    await act(async () => result.retry());
+    expect(h.router.replace).not.toHaveBeenCalled();
+    expect(result.resource?.display.title).toBe('Test buddy');
+    expect(result.ready).toBe(false);
+    expect(result.canCompose).toBe(false);
+    expect(result.error).toBeNull();
+    await act(async () => finish?.());
+    expect(h.router.replace).toHaveBeenCalledOnce();
+  });
   it('retains recovery for a transient connection failure', async () => {
     h.get.mockRejectedValue(new Error('NOT_CONNECTED'));
     await render();

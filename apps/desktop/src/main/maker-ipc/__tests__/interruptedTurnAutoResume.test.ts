@@ -30,36 +30,36 @@ describe('runtime fallback rebuild ownership', () => {
   });
 });
 
-// Basis: pre-send subscription failover / native-session recovery closes the
-// old runtime with 'runtime-refresh' (or inside rehydrateCloseSuppression) while
-// an auto-resume retry is already in sendToAgent. Gap: previously only
-// continuation-only unexpected closes and runtime-fallback callbacks were
-// preserved, so pre-send rebuilds tore down autoResumeBookkeeping and failed
-// the active scheduler run. Tier: unit.
+// Basis: pre-send subscription/plugin failover and native-session recovery close
+// the old runtime inside both rehydrateCloseSuppression and the auto-resume
+// send lease while the retry is already in sendToAgent. Gap: previously either
+// pre-send rebuilds tore down autoResumeBookkeeping and failed the active
+// scheduler run, or without the send-scope lease an unrelated close could
+// inherit preservation. Tier: unit.
 describe('pre-send auto-resume rebuild ownership', () => {
   it.each([
-    { closeReason: 'runtime-refresh', isRehydrateCloseSuppressed: true, expected: true },
-    { closeReason: 'runtime-refresh', isRehydrateCloseSuppressed: false, expected: true },
-    { closeReason: 'requested', isRehydrateCloseSuppressed: true, expected: true },
-    { closeReason: 'agent-switch', isRehydrateCloseSuppressed: true, expected: true },
-    { closeReason: 'unexpected', isRehydrateCloseSuppressed: true, expected: true },
-    { closeReason: 'requested', isRehydrateCloseSuppressed: false, expected: false },
-    { closeReason: 'agent-switch', isRehydrateCloseSuppressed: false, expected: false },
-    { closeReason: 'unexpected', isRehydrateCloseSuppressed: false, expected: false },
-    { closeReason: 'deleted', isRehydrateCloseSuppressed: true, expected: false },
-    { closeReason: 'account-boundary', isRehydrateCloseSuppressed: true, expected: false },
-    { closeReason: 'app-quit', isRehydrateCloseSuppressed: true, expected: false },
-  ])('returns $expected for closeReason=$closeReason (suppressed=$isRehydrateCloseSuppressed)', ({ closeReason, isRehydrateCloseSuppressed, expected }) => {
-    expect(shouldPreservePreSendAutoResumeRebuild({
+    { closeReason: 'runtime-refresh', expected: true },
+    { closeReason: 'requested', expected: true },
+    { closeReason: 'agent-switch', expected: true },
+    { closeReason: 'unexpected', expected: true },
+    { closeReason: 'deleted', expected: false },
+    { closeReason: 'account-boundary', expected: false },
+    { closeReason: 'app-quit', expected: false },
+  ])('returns $expected for closeReason=$closeReason only when all fences hold', ({ closeReason, expected }) => {
+    const allFences = {
       closeReason,
-      isRehydrateCloseSuppressed,
+      isRehydrateCloseSuppressed: true,
+      isPreSendAutoResumeRebuild: true,
       hasInFlightPreSendAutoResume: true,
-    })).toBe(expected);
-    expect(shouldPreservePreSendAutoResumeRebuild({
-      closeReason,
-      isRehydrateCloseSuppressed,
-      hasInFlightPreSendAutoResume: false,
-    })).toBe(false);
+    };
+    expect(shouldPreservePreSendAutoResumeRebuild(allFences)).toBe(expected);
+    for (const missing of [
+      { isRehydrateCloseSuppressed: false },
+      { isPreSendAutoResumeRebuild: false },
+      { hasInFlightPreSendAutoResume: false },
+    ]) {
+      expect(shouldPreservePreSendAutoResumeRebuild({ ...allFences, ...missing })).toBe(false);
+    }
   });
 });
 

@@ -9,8 +9,8 @@
    - Registered in `REMOTE_INVOKE_ALLOWLIST` (same-account controllers only; explicitly excluded from `SHARED_TASK_INVOKE_ALLOWLIST` and `PROVIDER_SHARE_INVOKE_ALLOWLIST`).
    - Request payload is a single tagged object (`RemoteVoiceCallRequest`) with `op` in:
      - `probe`: `{ op: 'probe', botId, sessionId }`
-     - `get-settings`: `{ op: 'get-settings', botId }` (returns desktop-hosted available realtime models—including Cindy AI `cindy/realtime`, `cindy/realtime-pro`, and local BYOK models—with system voices, current/previous selection, and resolved default; zero secrets)
-     - `set-settings`: `{ op: 'set-settings', botId, selection: RemoteVoiceCallSelection | null }` (validates companion ownership and desktop connection eligibility before persisting and returning refreshed settings)
+     - `get-settings`: `{ op: 'get-settings', botId }` (returns desktop-hosted available realtime models—including Cindy AI `cindy/realtime`, `cindy/realtime-pro`, and local BYOK models—with system voices, current/previous selection including optional OpenAI Realtime `speed`, and resolved default; zero secrets)
+     - `set-settings`: `{ op: 'set-settings', botId, selection: RemoteVoiceCallSelection | null }` (validates companion ownership, optional OpenAI Realtime `speed` within `0.25–1.5`, and desktop connection eligibility before persisting and returning refreshed settings; older mobile clients omitting `speed` stay compatible and use Desktop's default)
      - `start`: `{ op: 'start', callId, botId, sessionId, locale? }`
      - `audio`: `{ op: 'audio', callId, inputGeneration, pcmBase64 }` (base64 PCM16 mono 16 kHz, bounded to `REMOTE_VOICE_CALL_AUDIO_MAX_BYTES = 32_000`)
      - `set-muted`: `{ op: 'set-muted', callId, muted }`

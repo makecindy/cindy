@@ -59,7 +59,7 @@ export default {
       return;
     }
     if (ui.case.endsWith('speed')) {
-      // Regression #6559: the portaled speed menu painted behind the editor.
+      // Regression #6559: the portaled speed control painted behind the editor.
       // Existing speed tests lacked the modal; jsdom cannot check hit testing.
       // Tier: Electron UI integration, with the actual form/picker and a fixture save boundary.
       const openConfiguration = async () => {
@@ -71,20 +71,21 @@ export default {
         await row.locator('[data-row-customize]').click();
       };
       await openConfiguration();
-      const speed = page.getByRole('button', { name: await ui.t('newChat.modelSelector.speed.label'), exact: true });
+      const speedGroup = page.getByTestId('unified-model-config-flyout')
+        .getByRole('radiogroup', { name: await ui.t('newChat.modelSelector.speed.label'), exact: true });
+      const option = async (mode) => speedGroup.getByRole('radio', { name: await ui.t(`newChat.modelSelector.speed.${mode}`), exact: true });
       for (const [mode, saved] of [['fast', 'true'], ['ultrafast', 'ultrafast'], ['standard', 'false']]) {
-        await speed.click();
-        const choice = page.getByRole('menuitemradio', { name: await ui.t(`newChat.modelSelector.speed.${mode}`), exact: true });
+        const choice = await option(mode);
         await choice.waitFor();
         const reachable = await choice.evaluate(element => {
           const rect = element.getBoundingClientRect();
           return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
         });
         await ui.capture(`${mode}-menu`);
-        assert.ok(reachable, 'Speed menu is covered by the automation editor');
+        assert.ok(reachable, 'Speed control is covered by the automation editor');
         await choice.click();
-        assert.equal(await speed.getAttribute('title'), await ui.t(`newChat.modelSelector.speed.${mode}`));
-        await speed.press('Escape');
+        await page.waitForFunction((node) => node.getAttribute('aria-checked') === 'true', await choice.elementHandle());
+        await page.keyboard.press('Escape');
         await page.keyboard.press('Escape');
         await page.getByRole('button', { name: await ui.t('scheduler.editor.promptDialog.saveAria'), exact: true }).click();
         const reopen = page.getByTestId('reopen-editor');
@@ -92,9 +93,25 @@ export default {
         assert.equal(await reopen.getAttribute('data-saved-speed'), saved);
         await reopen.click();
         await openConfiguration();
-        assert.equal(await speed.getAttribute('title'), await ui.t(`newChat.modelSelector.speed.${mode}`));
+        assert.equal(await (await option(mode)).getAttribute('aria-checked'), 'true');
         await ui.capture(`${mode}-saved`);
       }
+      // The row-end level mark opens the same slider + speed control inside the modal editor.
+      await page.keyboard.press('Escape');
+      const quickRow = page.locator('[data-unified-anchor]').filter({ has: page.getByText('GPT-6.1-Sol', { exact: true }) });
+      await quickRow.hover();
+      await quickRow.locator('[data-row-quick-config]').click();
+      const quickMenu = page.locator('[data-row-quick-menu] [data-effort-quick-menu]');
+      await quickMenu.waitFor();
+      const fast = quickMenu.getByRole('radio', { name: await ui.t('newChat.modelSelector.speed.fast'), exact: true });
+      const fastReachable = await fast.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      });
+      assert.ok(fastReachable, 'Row quick menu is covered by the automation editor');
+      await fast.click();
+      await page.waitForFunction((node) => node.getAttribute('aria-checked') === 'true', await fast.elementHandle());
+      await ui.capture('row-quick-menu');
       return;
     }
     const trigger = page.getByTestId('automation-model').getByRole('button');

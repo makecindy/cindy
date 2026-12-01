@@ -718,6 +718,10 @@
       "idleMinutes": "Reclaim idle sessions after (minutes)",
       "idleHint": "When a session has been idle this long, this computer stops its agent and frees the slot. The next message reconnects to the same conversation. Running sessions are never reclaimed. Enter 0 to never reclaim.",
       "idleInvalid": "Enter a whole number from 0 to {{max}}.",
+      "guestHomeRetentionEnabled": "Auto-delete expired guest data",
+      "guestHomeRetentionDays": "Keep guest data for (days)",
+      "guestHomeRetentionHint": "Automatically removes expired guest task records and caches under this computer’s guest-homes directory after this many days. Running tasks are never removed. Only applies to this computer and is not synced across computer groups. Unchecked or -1 disables cleanup.",
+      "guestHomeRetentionInvalid": "Enter a whole number from 1 to {{max}}.",
       "usage": "{{used}} / {{total}} sessions held by {{devices}} devices; the busiest device holds {{largest}}.",
       "applyHint": "Changes apply immediately. Lowering a limit only blocks new sessions; existing sessions continue. Group relays count toward the directly connected device.",
       "save": "Save",
@@ -4288,6 +4292,7 @@
         "disableModel": "Disable This Model",
         "paymentRequired": "Paid",
         "paymentUnlock": "Pay to unlock",
+        "upstreamApplicationRequired": "Access needed",
         "enableModel": "Enable This Model",
         "capabilityGroupHint": "Not shown in the model picker. The switch decides whether the relevant feature can use the model.",
         "accessWriteFailed": "Couldn’t save the change. Try again.",
@@ -4753,6 +4758,7 @@
         "source": "Provided by a plugin",
         "declaredName": "Name in the plugin: {{name}}",
         "note": "This provider comes from an installed plugin and runs tasks on the plugin’s own engine. Sign-in and connection are managed in the plugin. If you turn off or uninstall the plugin, it disappears from this list.",
+        "noteAccounts": "This provider comes from an installed plugin and runs tasks on the plugin’s own engine. Sign in and manage its accounts under Subscription accounts below. If you turn off or uninstall the plugin, it disappears from this list.",
         "openPlugin": "Open plugin",
         "resetName": "Restore name from plugin",
         "suspendedBanner": "This provider is disabled, so new tasks and automations no longer use it, and your other computers and people you share with can’t use it either. The plugin itself is unaffected. To only keep it out of the model picker, hide it instead.",
@@ -7688,9 +7694,6 @@
         "agentUnsupportedOnChannelModeHint": "After switching Agent, send /new; if permission issues persist, send /permission.",
         "permissionModeUnsupportedOnChannelHint": "The current Agent cannot run on this channel in this permission mode, so messages cannot be processed. Send /permission to choose a supported mode.",
         "modelLabel": "Model Configuration",
-        "automatic": "Automatic · Uses an available recommended model",
-        "fixed": "Model pinned",
-        "useAutomatic": "Use automatic selection",
         "automaticUnavailable": "No model is available. Connect or enable a model in model settings.",
         "loading": "Loading new conversation configuration…",
         "loadFailed": "Failed to load new conversation configuration",
@@ -7846,7 +7849,8 @@
           "hintFollowProject": "Follows the project “{{project}}” in Projects and models. Changing the model or reasoning effort here applies to this group only.",
           "hintProjectUnavailable": "The model set for “{{project}}” in Projects and models isn’t available right now. Choose another one there, or pick one for this group here.",
           "hintFixed": "This group has its own model. Tasks in this group whose model hasn’t been changed switch on their next message; new tasks use this model.",
-          "reset": "Follow the default model again"
+          "followDefault": "Follow “New conversation” settings",
+          "followProject": "Follow project “{{project}}”"
         },
         "permission": {
           "label": "Permissions",
@@ -9439,8 +9443,7 @@
           "workdirClear": "Reset to default folder",
           "followAuxiliary": "Follow system auxiliary model · {{model}}",
           "followAuxiliaryUnset": "Follow system auxiliary model",
-          "remoteQuickAnswerHint": "This model doesn’t run on this computer. Quick answers are sent from this computer, so they use the system auxiliary model.",
-          "restoreModel": "Reset model"
+          "remoteQuickAnswerHint": "This model doesn’t run on this computer. Quick answers are sent from this computer, so they use the system auxiliary model."
         },
         "toolsTitle": "Tools",
         "toolCount_one": "{{count}} tool",
@@ -10656,6 +10659,17 @@
         "verifying": "Verifying files",
         "switching": "Switching location",
         "cleaning": "Cleaning up backup"
+      }
+    },
+    "databaseMigration": {
+      "title": "Upgrading local database",
+      "progressLabel": "Local database upgrade progress",
+      "safetyHint": "Backing up your local data before upgrading. Keep Cindy open until it finishes.",
+      "stepCount": "Step {{current}} of {{total}}",
+      "phase": {
+        "backingUp": "Backing up local database",
+        "migrating": "Upgrading database structure",
+        "finalizing": "Cleaning up old backups"
       }
     }
   },
@@ -12275,7 +12289,6 @@
       "defaultModel": "Default model",
       "defaultModelHint": "For buddies, independently of new-task model choices. Each buddy can choose another model.",
       "title": "Buddies",
-      "description": "Settings shared by all buddies. Anything about one buddy lives on their own page.",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
       "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
@@ -12597,6 +12610,12 @@
           "NETWORK_ERROR": "{{name}} could not reply: the network connection failed.\nCheck your network or proxy, then send your message again.",
           "RUNTIME_TIMEOUT": "{{name}} did not reply before the timeout.\nSend your message again, or choose another available model.",
           "RUNTIME_ERROR": "{{name}} could not reply this time.\nSend your message again. If it still fails, check the logs and report the issue."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "View error details",
+          "hide": "Hide error details",
+          "copy": "Copy",
+          "copied": "Copied"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} could not run this tool: group authorization has expired or does not allow this action. The buddy’s owner can make the request again in this group.",
@@ -15225,6 +15244,15 @@
         "description": "Subscribe to a paid plan or top up your balance to use this model.",
         "action": "View Billing Options"
       },
+      "upstreamApplication": {
+        "badge": "Access needed",
+        "unlock": "Request access",
+        "title": "Request access first",
+        "description": "This provider requires you to request access yourself. Your admin can’t do it for you. You can use this model once your request is approved.",
+        "descriptionNoLink": "This provider requires you to request access yourself. Your admin can’t do it for you. Ask your admin how to apply; you can use this model once your request is approved.",
+        "action": "Request access",
+        "dismiss": "Got it"
+      },
       "hidden": "Hidden",
       "modelListAria": "Model list",
       "subscriptionDirectDisabled": {
@@ -15329,6 +15357,7 @@
         "railFavorites": "Favorites",
         "railRecent": "Recent",
         "railAll": "All",
+        "brandTabs": "Filter by maker",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Loading models from that computer…",
         "remoteFavoriteUnavailable": "{{source}} · Can't read that computer's models right now",
@@ -15349,7 +15378,6 @@
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
-        "fastTip": "Fast · priority speed · uses more quota",
         "effortEndFast": "Faster",
         "effortEndSmart": "Smarter",
         "railSameEngine": "{{agent}} only",
@@ -15374,10 +15402,16 @@
         "unavailableOn": "{{provider}} on “{{device}}” isn’t available right now."
       },
       "preparation": {
-        "pending": "Next message",
         "preparing": "Preparing…",
         "failed": "Switch failed",
         "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
+      },
+      "follow": {
+        "current": "Currently {{model}}",
+        "automatic": "Automatic",
+        "badgeDefault": "Default",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Following"
       }
     },
     "permissionSelector": {
@@ -16275,6 +16309,10 @@
       "close": "Close",
       "customAnswer": "Type something else…",
       "answerPlaceholder": "Type your answer…",
+      "addImage": "Add image",
+      "dropImagesHint": "Drop to attach images",
+      "imageOnlyRejection": "Question cards only support image files (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "You can attach up to {{max}} images",
       "validation": {
         "required": "Complete this required field.",
         "choice": "Choose one of the listed options.",
@@ -16446,6 +16484,7 @@
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this task. Task result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
+      "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new task.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
@@ -16468,6 +16507,7 @@
       "codexUsageLimit": "The connected Codex account has reached its usage limit. Wait for the limit to reset, or switch to another available account before retrying.",
       "gatewayQuotaExhausted": "Your Cindy AI balance is used up. Add funds to continue.",
       "viewBalance": "View balance",
+      "pluginEngineSignIn": "Sign in",
       "viewBalanceTitle": "Open Usage and billing to check your balance and add funds",
       "credentialSwitchBusy": "Another Codex task is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those tasks finish.",
       "accountBoundaryPending": "Cindy is still switching account state, so this task can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
@@ -16587,6 +16627,7 @@
       "actionScheduled": "Authorization expired for this action. The next run is still scheduled.",
       "actionExpired": "Task authorization expired for this action. Check the latest automation run.",
       "modelRebuildRetry": "The instruction was not sent. Open the automation on your computer and choose “Run now” to retry.",
+      "modelOverloaded": "The selected model service was temporarily at capacity, so an automatic run could not finish.",
       "actionRecovered": "Authorization expired for this action. A later run of the same automation succeeded.",
       "text": "An automatic run failed.",
       "prCheck_dns": "{{device}} could not resolve {{host}}. Check the network or DNS on that device if this persists. Consecutive failures: {{failures}}. Scheduled checks can retry at or after {{retry}}.",
@@ -17599,6 +17640,21 @@
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
+    },
+    "forkRecovery": {
+      "choose": "Choose another provider to continue",
+      "continue": "Start from chat history",
+      "handoffDescription": "A new task will use chat history up to this point and the provider you select. The task and files stay on the task computer. The handoff has a size limit and may omit older content; native reasoning and tool state are not preserved.",
+      "selectModel": "Select a model and provider",
+      "pendingTitle": "Checking the new task",
+      "pendingDescription": "The creation result is not confirmed. Check the same request to find the task without creating another copy. If you choose another provider, the original request may still complete.",
+      "check": "Check result",
+      "retry": "Retry fork",
+      "update": "Update Cindy on the task computer",
+      "unavailableTitle": "This history is unavailable",
+      "unavailableDescription": "The computer holding this native history is unavailable or cannot fork it. Chat records remain on the task computer. Retry, or choose another provider to continue from those records.",
+      "nativeSuccess": "New task created from native history",
+      "handoffSuccess": "New task created with a chat-history handoff"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -19013,6 +19069,8 @@
         "label": "Search criteria",
         "active": "{{count}} filters",
         "reset": "Reset",
+        "pinnedOnly": "Pinned only",
+        "removePinned": "Remove pinned filter",
         "allProjects": "All projects"
       },
       "match": {
@@ -23993,6 +24051,10 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
+    "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
+    "pluginLoginUnsupported": "The plugin does not support this sign-in method.",
+    "pluginLoginInvalidSecret": "The plugin could not use this key. Check the key and try again.",
     "existing": {
       "menu": "More ways to add an account",
       "connect": "Connect an existing login…",
@@ -24281,6 +24343,8 @@
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
+      "mergedUnavailable": "Combined provider unavailable",
+      "coveredByMerged": "Already part of combined {{name}}; counted once",
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
@@ -24332,13 +24396,17 @@
       "mapTitle": "How new tasks pick a model",
       "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
-      "columnComputers": "Computers",
       "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
+      "fold": {
+        "collapse": "Hide what is behind {{name}} ({{count}})",
+        "expand": "Show what is behind {{name}} ({{count}})",
+        "collapseAll": "Collapse all",
+        "expandAll": "Expand all"
+      },
       "openRoute": "Open route “{{name}}”",
       "openProvider": "Open {{name}} in Model providers",
       "balance": {
-        "average": "{{percent}}% left on average",
         "left": "Quota left",
         "payg": "Pay as you go",
         "paygNote": "Pay as you go, no subscription quota",
@@ -24349,8 +24417,7 @@
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
-      "keptOriginalShort": "Kept your model",
-      "latest": "The path the latest task took"
+      "keptOriginalShort": "Kept your model"
     },
     "switchOffer": {
       "action": "Continue with {{model}}",
@@ -24416,6 +24483,16 @@
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Task resumed after a long break; re-selected source by route"
+    },
+    "balance": {
+      "current": "In use",
+      "sources": "All sources",
+      "expiringShort": "Expiring",
+      "expiringTitle_one": "{{count}} quota expiring unused",
+      "expiringTitle_other": "{{count}} quotas expiring unused",
+      "expiringMore_one": "{{count}} more",
+      "expiringMore_other": "{{count}} more",
+      "expiringHint": "Unused quota is lost at reset. Use it now."
     }
   },
   "projectSettings": {
