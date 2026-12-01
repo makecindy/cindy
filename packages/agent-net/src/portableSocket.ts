@@ -1024,7 +1024,21 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const peerRedialed = previous && !outbound && now - previous.since >= REDIAL_TAKEOVER_MS;
     const retired = previous && previous.outbound !== outbound && outbound !== preferredOutbound && !peerRedialed;
     const peer: Peer = { deviceId, key: channel.remoteId, channel, outbound, since: now };
-    if (!retired) {
+    let closed = false;
+    channel.onClose(() => {
+      closed = true;
+      const key = this.sessionKeys.get(deviceId), attached = key === undefined ? undefined : this.sessions.get(key);
+      if (attached?.peer === peer) attached.session.dispose('DEVICE_OFFLINE');
+      if (this.peers.get(deviceId) !== peer) return;
+      this.peers.delete(deviceId); this.presence(deviceId, false); this.options.onPathChanged?.(deviceId, null);
+      // A connection that lasted starts the backoff over; one that keeps dropping right away does not.
+      if (performance.now() - peer.since >= REDIAL_MAX_MS) this.redialSteps.delete(deviceId);
+      this.scheduleRedial(deviceId);
+    });
+    // A completed asynchronous dial can close before its result is admitted.
+    // Do not replace a live peer or flush pending RPCs into its silent send().
+    // It may still hold authenticated bytes that can reply on the live peer.
+    if (!retired && !closed) {
       this.peers.set(deviceId, peer); previous?.channel.close();
       const savedPreference = this.peerPathPreferences.get(deviceId);
       if (savedPreference) channel.setPathPreference?.(savedPreference);
@@ -1044,15 +1058,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         this.fromPeer(peer, frame);
       }); } catch { channel.close(); }
     });
-    channel.onClose(() => {
-      const key = this.sessionKeys.get(deviceId), attached = key === undefined ? undefined : this.sessions.get(key);
-      if (attached?.peer === peer) attached.session.dispose('DEVICE_OFFLINE');
-      if (this.peers.get(deviceId) !== peer) return;
-      this.peers.delete(deviceId); this.presence(deviceId, false); this.options.onPathChanged?.(deviceId, null);
-      // A connection that lasted starts the backoff over; one that keeps dropping right away does not.
-      if (performance.now() - peer.since >= REDIAL_MAX_MS) this.redialSteps.delete(deviceId);
-      this.scheduleRedial(deviceId);
-    });
+    if (closed) return;
     if (retired) {
       // The preferred handshake can finish before this other one. Its peer
       // may already have written link-open here: read those authenticated bytes

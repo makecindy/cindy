@@ -1270,9 +1270,38 @@ it('measures both direct and relay RTTs and symmetrically switches a live peer b
 // Integration tier: real signed loopback multicast LAN beacons + Noise UDP,
 // while the relay is stopped before either node opens. Bind both discovery and
 // transport to loopback so the result does not depend on a runner's VPN/LAN route.
-it('rediscovers certified peers on the LAN after both nodes restart without any server', async () => {
+// Coverage gap: a completed dial may close before its asynchronous result is
+// admitted. Hold that result, queue the first real link-open, close the channels,
+// then establish the next authenticated LAN connection. Pending RPC must survive
+// without replay or a longer request deadline. Before the admission guard this
+// produces the same 4000ms link-accept timeout (client.ts:2827) on real WASM/UDP.
+it.each(['normal', 'closed-before-admission'] as const)('rediscovers certified peers on the LAN after both nodes restart without any server (%s)', async mode => {
   const f = await network(true), directory = await f.a.directory();
   f.host.stop(); f.controller.stop(); await f.relay.close();
+  const incoming = new Map<string, () => void>();
+  const outgoing = new Map<string, { channel: PeerChannel; admit(): void }>();
+  let holdAdmission = true;
+  if (mode === 'closed-before-admission') {
+    const open = AgentNetSocket.openWithBindings;
+    const intercepted = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(function (options) {
+      return open.call(AgentNetSocket, { ...options, bindings: { ...options.bindings,
+        createTransport: async request => {
+          const transport = await options.bindings.createTransport({ ...request,
+            onIncoming(channel) {
+              if (holdAdmission) incoming.set(options.client.identity.deviceId, () => request.onIncoming(channel));
+              else request.onIncoming(channel);
+            },
+          });
+          return { ...transport, async connect(entry) {
+            const channel = await transport.connect(entry);
+            if (!holdAdmission) return channel;
+            return new Promise<PeerChannel>(resolve => outgoing.set(options.client.identity.deviceId, { channel, admit: () => resolve(channel) }));
+          } };
+        },
+      } });
+    });
+    cleanup.push(() => intercepted.mockRestore());
+  }
   const opened: AgentNetSocket[] = [];
   const makeOffline = (api: AgentNetClient, remoteControlEnabled: boolean) => {
     const client = new DeviceLinkClient({ getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'local',
@@ -1286,8 +1315,23 @@ it('rediscovers certified peers on the LAN after both nodes restart without any 
   };
   const host = makeOffline(f.a, true), guest = makeOffline(f.b, false); serve(host);
   await Promise.all([host.waitUntilOnline(3000), guest.waitUntilOnline(3000)]);
+  let opening: Promise<unknown> | undefined;
+  if (mode === 'closed-before-admission') {
+    await vi.waitFor(() => expect(outgoing.size).toBe(2), { timeout: 8000 });
+    opening = guest.openLink('a-host', openPayload);
+    // Both handshakes completed, but their connections closed before the
+    // asynchronous connect result was admitted by the application socket.
+    outgoing.get('b-controller')!.channel.close({ drain: false });
+    outgoing.get('a-host')!.channel.close({ drain: false });
+    outgoing.get('a-host')!.admit();
+    outgoing.get('b-controller')!.admit();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    for (const admit of incoming.values()) admit();
+    holdAdmission = false;
+    await opened.find(socket => socket.deviceId === 'a-host')!.dial('b-controller');
+  }
   await vi.waitFor(() => expect(opened.some((s) => s.pathTo('a-host') === 'direct')).toBe(true), { timeout: 8000 });
-  await guest.openLink('a-host', openPayload);
+  await (opening ?? guest.openLink('a-host', openPayload));
   expect(await guest.invoke('a-host', { channel: 'test:echo', args: ['cold-start-offline'] })).toMatchObject({ ok: true, result: 'cold-start-offline' });
 });
 

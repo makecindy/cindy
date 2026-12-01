@@ -18,7 +18,7 @@ import { AGENT_NET_SESSION_V2, ChannelEvents, type PeerChannel, type RosterEntry
 // A simultaneous dial can replace an admitted channel while its first link-open
 // is still in flight. Exercise real frame admission, routing and reply handling;
 // an already-established-channel test cannot expose this controlled ordering.
-it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'revoked', 'rotated', 'stale-presence', 'replacement-closed', 'guest-restart', 'preferred-inbound-restart'] as const)(
+it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'closed-dial', 'revoked', 'rotated', 'stale-presence', 'replacement-closed', 'guest-restart', 'preferred-inbound-restart'] as const)(
   'handles %s frames during simultaneous-dial channel replacement', async mode => {
     const sameDirection = mode === 'guest-restart' || mode === 'preferred-inbound-restart';
     const preferredInboundFirst = mode === 'preferred-inbound-first';
@@ -70,6 +70,10 @@ it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'r
       } }));
       // The preferred outgoing handshake is already in progress when the
       // incoming nonpreferred connection is admitted first.
+      if (mode === 'closed-dial') {
+        preferred.deliver({ ...request, id: 'closed-channel-open' });
+        preferred.finish();
+      }
       const preferredDial = sameDirection ? undefined : socket.dial(remote.deviceId);
       // The other handshake can finish first while the remote has already
       // written its first request on the other channel. CoreChannel keeps
@@ -97,7 +101,10 @@ it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'r
         expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: 'restarted-open' }));
         expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
       }
-      else if (mode === 'before') expect(old.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
+      else if (mode === 'before' || mode === 'closed-dial') {
+        expect(old.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
+        if (mode === 'closed-dial') expect(old.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: 'closed-channel-open' }));
+      }
       else if (mode === 'in-flight' || mode === 'preferred-first' || preferredInboundFirst) {
         expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
         if (mode !== 'in-flight') {
