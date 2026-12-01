@@ -12,7 +12,7 @@ import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
 import { Companions, resolveCompanion } from './companions';
 import { HomeDevices } from './homeDevices';
-import { homeTask } from './homeList';
+import { readHomeDisplay, homeTask, cachedHomeTitle } from './homeList';
 import { modelBrand, providerBrand } from './modelBrand';
 import { messageMedia } from './media';
 import { openCache } from './cache';
@@ -71,12 +71,13 @@ export class Workspace {
       }
       if (!allowed.has(this.home.scope)) this.home.scope = '';
       patch.homeIndex = (this.state.homeIndex || []).filter(row => allowed.has(row.host));
+      if (this.state.unsyncedHosts?.length) patch.unsyncedHosts = this.state.unsyncedHosts.filter(id => allowed.has(id));
       for (const host of devices) {
         if (!owner || this.home.peers.get(host.id)?.loaded) continue;
         Promise.all([this.cache.read([owner, host.id, '', 'tasks']), this.cache.draftTasks?.(owner, host.id)])
           .then(([rows, drafts]) => {
             if (!rows || this.session?.id !== owner || this.state.devices !== devices || this.home.peers.get(host.id)?.loaded) return;
-            this.putHomeRows(host.id, rows.map(row => ({ ...row, localDraft: drafts ? drafts.has(row.id) : row.localDraft })));
+            this.putHomeRows(host.id, rows.map(row => ({ ...row, title: cachedHomeTitle(row), localDraft: drafts ? drafts.has(row.id) : row.localDraft })));
           }).catch(() => {});
       }
     }
@@ -175,6 +176,10 @@ export class Workspace {
     this.sending = delivery;
     try { return await delivery; } finally { if (this.sending === delivery) this.sending = null; }
   }
+  visibleHomePr(host,id,on) { this.home?.visiblePr(host,id,on); }
+  async refreshHome() { await this.home?.sync(true); }
+  voiceDictionary() { return this.home.voiceDictionary(); }
+  homeProject(host, id) { return this.home.projectEditor(host, id); }
   taskActions() { return new TaskActions(this); }
   addReference(task, id) {
     const url = this.messageLink(task,id);
@@ -405,7 +410,21 @@ export class Workspace {
         display[key] = this.homePreferences.getSync(this.session.id + '/' + key, display[key]);
       }
     } catch (e) { return { ...companionDisplayDefaults, error: e.message }; }
+    display.homeDisplay = this.readHomeOptions();
     return display;
+  }
+  readHomeOptions() {
+    try { return readHomeDisplay(this.homePreferences?.getSync(this.session.id + '/list-display', '')); }
+    catch { return readHomeDisplay(); }
+  }
+  changeHomeDisplay(options) {
+    if (!this.session || !this.homePreferences) return;
+    const owner = this.session.id;
+    const serialized = JSON.stringify(options);
+    const homeDisplay = readHomeDisplay(serialized);
+    this.homePreferences.putSync(owner + '/list-display', JSON.stringify(homeDisplay));
+    this.show({ homeDisplay });
+    this.homePreferences.flush().catch(e => { if (this.session?.id === owner) this.report(e); });
   }
   setCompanionDisplay(key, value) {
     const owner = this.session?.id;
@@ -720,6 +739,8 @@ export class Workspace {
   }
   loadCompanionCall(key, visible = true) { return this.companions?.loadCall(key, visible); }
   async companionAvatar(row, visible) { return await this.companions?.avatars.load(row, visible) || ''; }
+  createHomeCompanion(host, kind, name, members, portrait, requestId) { return this.companions.createOn(host, kind, name, members, portrait, requestId); }
+  seenCompanionMessage(id, key, thread) { this.companions?.seenMessage(id, key, thread); }
   async openCompanion(key, fromRoom) {
     const roster = this.companions;
     const lookup = () => roster.rows().find(row => row.key === key);

@@ -2127,6 +2127,262 @@
     {
       "name": "goal_resume",
       "value": "恢复目标"
+    },
+    {
+      "name": "settings_language_hint",
+      "value": "此设置用于界面和 AI 状态提示。其他回复仍使用当前任务的语言。"
+    },
+    {
+      "name": "settings_prompt_hint",
+      "value": "在回复后显示下一条输入建议。仅对这台设备生效。"
+    },
+    {
+      "name": "home_opt_inbox",
+      "value": "收件箱"
+    },
+    {
+      "name": "home_opt_inbox_inbox",
+      "value": "待处理"
+    },
+    {
+      "name": "home_opt_inbox_working",
+      "value": "进行中"
+    },
+    {
+      "name": "home_opt_inbox_snoozed",
+      "value": "稍后处理"
+    },
+    {
+      "name": "home_opt_inbox_archived",
+      "value": "已归档"
+    },
+    {
+      "name": "home_opt_list",
+      "value": "列表"
+    },
+    {
+      "name": "home_opt_text",
+      "value": "文本"
+    },
+    {
+      "name": "home_opt_layout",
+      "value": "显示方式"
+    },
+    {
+      "name": "home_opt_project_order",
+      "value": "项目排序"
+    },
+    {
+      "name": "home_opt_activity",
+      "value": "跟随任务"
+    },
+    {
+      "name": "home_opt_custom",
+      "value": "手动"
+    },
+    {
+      "name": "home_opt_info",
+      "value": "任务信息"
+    },
+    {
+      "name": "home_opt_harness",
+      "value": "引擎图标"
+    },
+    {
+      "name": "home_opt_time",
+      "value": "时间"
+    },
+    {
+      "name": "home_opt_project",
+      "value": "项目图标和名称"
+    },
+    {
+      "name": "home_opt_buddy",
+      "value": "伙伴头像"
+    },
+    {
+      "name": "home_opt_pr",
+      "value": "PR 状态"
+    },
+    {
+      "name": "home_opt_tokens",
+      "value": "Token 数"
+    },
+    {
+      "name": "home_opt_cost",
+      "value": "费用"
+    },
+    {
+      "name": "home_opt_filters",
+      "value": "筛选"
+    },
+    {
+      "name": "home_opt_engines",
+      "value": "引擎"
+    },
+    {
+      "name": "home_opt_days",
+      "value": "最近活动"
+    },
+    {
+      "name": "home_opt_reset",
+      "value": "重置筛选"
+    },
+    {
+      "name": "home_opt_priority",
+      "value": "优先级"
+    },
+    {
+      "name": "home_opt_automation",
+      "value": "隐藏自动化任务"
+    },
+    {
+      "name": "home_opt_buddies",
+      "value": "隐藏伙伴任务"
+    },
+    {
+      "name": "home_opt_projects",
+      "value": "项目"
+    },
+    {
+      "name": "home_opt_external",
+      "value": "外部"
+    },
+    {
+      "name": "home_opt_add_buddy",
+      "value": "添加伙伴"
+    },
+    {
+      "name": "home_opt_add_group",
+      "value": "创建群聊"
+    },
+    {
+      "name": "home_opt_name",
+      "value": "名称"
+    },
+    {
+      "name": "home_opt_members",
+      "value": "成员"
+    },
+    {
+      "name": "home_opt_up",
+      "value": "上移"
+    },
+    {
+      "name": "home_opt_down",
+      "value": "下移"
+    },
+    {
+      "name": "home_opt_tasks",
+      "value": "任务列表"
+    },
+    {
+      "name": "home_opt_all",
+      "value": "全部"
+    },
+    {
+      "name": "home_opt_cc",
+      "value": "Claude Code"
+    },
+    {
+      "name": "home_opt_pi",
+      "value": "Pi"
+    },
+    {
+      "name": "home_opt_codex",
+      "value": "Codex"
+    },
+    {
+      "name": "home_opt_1",
+      "value": "1 天"
+    },
+    {
+      "name": "home_opt_3",
+      "value": "3 天"
+    },
+    {
+      "name": "home_opt_7",
+      "value": "7 天"
+    },
+    {
+      "name": "home_opt_30",
+      "value": "30 天"
+    },
+    {
+      "name": "home_opt_0",
+      "value": "全部"
+    },
+    {
+      "name": "home_opt_network",
+      "value": "部分电脑暂未同步，请检查连接后刷新。"
+    },
+    {
+      "name": "home_opt_running",
+      "value": "进行中"
+    },
+    {
+      "name": "home_opt_done",
+      "value": "已完成"
+    },
+    {
+      "name": "home_opt_unread",
+      "value": "未读"
+    },
+    {
+      "name": "settings_dictionary",
+      "value": "语音词典"
+    },
+    {
+      "name": "settings_dictionary_hint",
+      "value": "手机仅供查看，增删词条请到电脑操作"
+    },
+    {
+      "name": "settings_dictionary_open",
+      "value": "查看词典"
+    },
+    {
+      "name": "settings_dictionary_count",
+      "value": "%d 个词条"
+    },
+    {
+      "name": "settings_dictionary_aliases",
+      "value": "常被听成：%s"
+    },
+    {
+      "name": "settings_dictionary_separator",
+      "value": "、"
+    },
+    {
+      "name": "settings_dictionary_unavailable",
+      "value": "在电脑上登录同一账号，即可同步词典"
+    },
+    {
+      "name": "buddy_time_justnow",
+      "value": "刚刚"
+    },
+    {
+      "name": "buddy_time_minutes",
+      "value": "%d 分钟"
+    },
+    {
+      "name": "buddy_time_hours",
+      "value": "%d 小时"
+    },
+    {
+      "name": "buddy_time_days",
+      "value": "%d 天"
+    },
+    {
+      "name": "buddy_time_weeks",
+      "value": "%d 周"
+    },
+    {
+      "name": "buddy_time_months",
+      "value": "%d 月"
+    },
+    {
+      "name": "buddy_time_years",
+      "value": "%d 年"
     }
   ]
 }

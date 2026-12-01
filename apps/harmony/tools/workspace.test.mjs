@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { Workspace } from './workspace'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions } from './homeList';",
+  stdin: { contents: "export { Workspace } from './workspace'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -800,10 +800,14 @@ test('restore companion display choices independently per account on the task ho
   assert.deepEqual(await restart(), [true, true]);
   app.setCompanionDisplay('showCollapsedCompanionAvatars', false);
   assert.deepEqual(await restart(), [true, false]);
+  const options = { ...app.state.homeDisplay, days: 7, engines: ['codex'], fields: ['time', 'tokens'] };
+  app.changeHomeDisplay(options);
   owner = 'second';
   assert.deepEqual(await restart(), [false, true]);
+  assert.equal(app.state.homeDisplay.days, 0);
   owner = 'first';
   assert.deepEqual(await restart(), [true, false]);
+  assert.deepEqual(app.state.homeDisplay, options);
 });
 
 // Tier 1: two computers can contain identical task IDs and project paths. Run the
@@ -856,6 +860,11 @@ test('group home tasks by computer and apply row actions only to their owning pe
   assert.deepEqual(app.state.homeIndex.filter(row => row.id === 'solo' && row.title === 'Shared chat').map(row => row.host).sort(), ['a','b']);
   const rowB = () => app.state.homeIndex.find(row => row.host === 'b' && row.id === 'same');
   assert.equal(rowB().rightStatus, 'running');
+  app.home.push('b', 'usage:session-tokens-changed', { sessionId: 'same', totalTokens: 1200 });
+  app.home.push('b', 'usage:session-spend-changed', { sessionId: 'same', totalMoney: { amount: 3, currency: 'USD', approximate: false, kind: 'actual-cost' } });
+  assert.match(rowB().tokenLabel, /1.2/i);
+  assert.match(rowB().costLabel, /3/);
+  assert.equal(app.state.homeIndex.find(row => row.host === 'a' && row.id === 'same').tokenLabel, '');
   await until(() => rowB()?.scheduled);
   assert.equal(rowB().scheduled, true);
   assert.equal(app.state.homeIndex.find(row => row.host === 'b' && row.id === 'solo').scheduleStopped, true);
@@ -2308,4 +2317,114 @@ test('scope slash, resource and plugin completion to the active task without per
   assert.equal(actions.pluginTrigger('try'),'try $');
   assert.match((await actions.palette('try $ar'))[0].id,/^\$art try\s*$/);
   ws.version++;await assert.rejects(actions.palette('/'));
+});
+
+// Tier 1. The simulator can open the creation forms, but writing to its live account would
+// create permanent buddies. Run both owning Host actions and a visible group read through Workspace.
+test('home actions use the advertised owner and acknowledge only visible group messages', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-create-and-read');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.available = host => host === 'one';
+  const hub = app.companions = new Companions(app);
+  const created = [];
+  const peer = { id: 'one', opened: true, canCreateBuddy: true, canCreateGroup: true,
+    bots: { rows: [{ id: 'b', key: 'b', title: 'Buddy', host: 'one' }] }, groups: { rows: [] },
+    async call(channel, [request]) {
+      if (channel === 'maker:remote-resources:get') return { ref: request.ref,
+        blocks: [{ id: 'create', primitive: 'form', data: { actionId: 'add' } }], actions: [{ id: 'add' }] };
+      created.push(request);
+      const group = request.collectionId === 'bot-groups';
+      return { effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: request.collectionId,
+        kind: group ? 'bot-group' : 'bot', id: group ? 'g' : 'b' } } }] };
+    } };
+  peer.bots.refresh = peer.groups.refresh = async () => {};
+  hub.refresh = async () => { hub.groups.rows.set('g', { id: 'g', key: 'server-room', host: '', group: true }); };
+  app.home.peers.set(peer.id, peer);
+  await app.createHomeCompanion('one', 'bot', ' New ', [], 'portrait', 'fixed-draft-request-id');
+  assert.deepEqual(created[0].input, { name: 'New', avatarImageBase64: 'portrait', requestId: 'fixed-draft-request-id' });
+  assert.equal(created[0].actionId, 'add');
+  assert.equal(await app.createHomeCompanion('one', 'group', 'Group', ['b'], '', ''), 'server-room');
+  assert.deepEqual(created[1].input, { name: 'Group', botIds: ['b'] });
+  await assert.rejects(app.createHomeCompanion('one', 'group', 'Group', ['other-host-buddy'], '', ''));
+  await assert.rejects(app.createHomeCompanion('other', 'bot', 'New', [], 'photo', 'attempt'));
+  assert.equal(created.length, 2);
+  const group = { id: 'g', key: 'room', title: 'Room', group: true, unread: 3,
+    unreadByThread: new Map([['main', ['5','6']], ['side', ['9']]]) };
+  hub.groups.rows.set('g', group);
+  hub.open = { id: 'g', key: group.key, group: true, messages: new Map([['five',{seq:'5'}],['six',{seq:'6'}]]) };
+  hub.publish = () => {};
+  let reply;
+  const receipts = [];
+  hub.api = async (path, body) => { receipts.push([path, body.readSeq]); return new Promise(resolve => { reply = resolve; }); };
+  app.seenCompanionMessage('five', 'stale-room', '');
+  app.seenCompanionMessage('five', 'room', 'side');
+  assert.equal(hub.open.readTimer, undefined);
+  app.seenCompanionMessage('five', 'room', '');
+  app.seenCompanionMessage('six', 'room', '');
+  t.after(() => clearTimeout(hub.open?.readTimer));
+  await until(() => !!reply);
+  assert.equal(group.unread, 3);
+  reply({readSeq: '6'});
+  await until(() => group.unread === 1);
+  assert.deepEqual(receipts, [['/conversations/g/read', '6']]);
+  assert.deepEqual(group.unreadByThread.get('side'), ['9']);
+});
+
+// Tier 1. Cross-device project names can collide and a pinned task must appear only once when
+// the same filtered directory switches into inbox mode. Android's model tests don't cover this adapter.
+test('compose home filters and keep the pinned task separate from buddy inbox activity', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-display');
+  const now = Date.UTC(2026, 0, 10);
+  const task = { ...homeTask({ id: 'one', title: '[Schedule] Daily', source: 'scheduler', workingDir: '/common',
+    agentKind: 'codex', updatedAt: new Date(now).toISOString(), pinnedAt: new Date(now).toISOString(),
+    tags: [{ id: 'plain', name: 'Custom', color: 'none' }] }), host: 'a' };
+  assert.deepEqual([task.title, task.scheduled, task.tags[0].id], ['Daily', true, 'plain']);
+  const options = readHomeDisplay(JSON.stringify({ projects: [JSON.stringify(['a','/common'])], days: 3, engines: ['codex'] }));
+  assert.equal(matchesHomeDisplay(task, options, now), true);
+  assert.equal(matchesHomeDisplay({ ...task, host: 'b' }, options, now), false);
+  assert.equal(matchesHomeDisplay({ ...task, agentKind: 'pi' }, options, now), false);
+  assert.equal(matchesHomeDisplay(task, options, now + 4 * 86_400_000), false);
+  const group = { key: 'group', badge: 'unread' };
+  const sections = inboxGroups([task, { ...task, id: 'two', pinnedAt: '', running: true }], now, [group, { key: 'quiet', badge: 'idle' }]);
+  assert.deepEqual(sections.map(s => [s.key,s.total]), [['pinned',1],['inbox-inbox',1],['inbox-working',1],['inbox-snoozed',0],['inbox-archived',0]]);
+  assert.deepEqual(sections[1].buddies,[group]);
+});
+
+// Tier 1. Scope the on-demand settings read and cached fallback to the account and computer.
+// A response arriving after an account switch must never write the previous dictionary or show its words.
+test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#dictionary');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'account-a' };
+  app.state.devices = [{id:'computer'}];
+  let online = true, release;
+  app.available = () => online;
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, val) => saved.set(JSON.stringify(key), val) };
+  const calls = [];
+  const peer = { id: 'computer', call: async (channel,args) => {
+    calls.push([channel,args]); return { ok: true, entries: [{text:'First', frequency:1, aliases:[]}] };
+  } };
+  app.home.peers.set('computer',peer);
+  assert.deepEqual((await app.voiceDictionary()).rows.map(r => r.text), ['First']);
+  assert.deepEqual(calls,[['device-link:voice:dictionary:get',[]]]);
+  online = false;
+  assert.deepEqual((await app.voiceDictionary()).rows.map(r => r.text), ['First']);
+  online = true;
+  peer.call = () => new Promise(resolve => { release = resolve; });
+  const late = app.voiceDictionary();
+  await until(() => !!release);
+  app.session = { id: 'account-b' };
+  release({ ok:true, entries:[{text:'Late',aliases:[]}] });
+  assert.deepEqual(await late, { rows:[], available:false });
+  online = false;
+  assert.deepEqual(await app.voiceDictionary(), { rows:[], available:false });
+  assert.equal(saved.size,1);
 });

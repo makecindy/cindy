@@ -127,6 +127,8 @@ export struct OptionRow {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop label: ResourceStr = '';
   @Prop value: ResourceStr = '';
+  @Prop settingsRow: boolean = false;
+  @Prop selectValue: boolean = false;
   @Prop showReminder: boolean = false;
   @Prop leadingIcon?: Resource = undefined;
   @Prop leadingImage?: Resource = undefined;
@@ -139,17 +141,16 @@ export struct OptionRow {
       Row({ space: 12 }) {
         if (this.leadingIcon) { SymbolGlyph(this.leadingIcon).fontSize(18).fontColor([$r('app.color.ink')]) }
         else if (this.leadingImage) { Image(this.leadingImage).width(18).height(18).objectFit(ImageFit.Contain).fillColor($r('app.color.ink')) }
-        Text(this.label).fontSize(15 * this.uiScale).fontColor($r('app.color.ink'))
-        Blank()
-        Text(this.value).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '60%' })
+        Text(this.label).fontSize((this.settingsRow ? 16 : 15) * this.uiScale).lineHeight(22 * this.uiScale).fontWeight(this.settingsRow ? FontWeight.Medium : FontWeight.Regular).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).fontColor($r('app.color.ink'))
+        Text(this.value).fontSize((this.settingsRow ? 16 : 14) * this.uiScale).lineHeight(22 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '60%' })
         if (this.showReminder) { FilterReminderDot() }
         if (this.checked === undefined) {
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([$r('app.color.faint')])
+          SymbolGlyph(this.selectValue ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right')).fontSize(12).fontColor([$r('app.color.faint')])
         } else if (this.checked) {
           SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.ink')])
         }
-      }.width('100%').padding({ left: 12, right: 12 })
-    }.id(this.control).height(48).width('100%').borderRadius(8).backgroundColor($r('app.color.panel')).onClick(this.action)
+      }.width('100%').padding({ left: this.settingsRow ? 16 : 12, right: this.settingsRow ? 16 : 12 })
+    }.id(this.control).constraintSize({ minHeight: this.settingsRow ? 52 : 48 }).width('100%').borderRadius(8).backgroundColor(this.settingsRow ? Color.Transparent : $r('app.color.panel')).onClick(this.action)
   }
 }
 

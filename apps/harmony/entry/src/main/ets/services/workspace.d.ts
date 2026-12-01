@@ -9,8 +9,10 @@ export interface TrackedMention { botId: string; label: string; start: number }
 export interface RoomPending { tracked?: TrackedMention[]; signature?: string; text: string; mentionIds: string[]; files: Attachment[]; quoteId: string }
 export interface RunMetrics { samples?: number[]; latest?: number; average?: number; peak?: number; output?: number; since: number; tokens: number; rate?: number; until: number }
 export interface WorkLine { id: string; title: string; tool: boolean; settled: boolean }
-export interface Row { agentType?:string; duration?:string; rewindable?: boolean; depth?: number; seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
-export interface Companion { group?: boolean; recentCall?: boolean; faces?: Companion[]; preview?: string; subtitle?: string; searchText?: string; key: string; id: string; host: string; title: string; avatar: string; avatarImage?: string; cloudImage?: string; preset?: string; actor?: string }
+export interface RowTag { id:string; name:string; color:string }
+export interface Row { prLabel?:string; tokenLabel?:string; costLabel?:string; projectSettings?:boolean; projectName?:string; projectIcon?:string; remoteHostId?:string; tags?:RowTag[]; botId?:string; teammate?:boolean; agentType?:string; duration?:string; rewindable?: boolean; depth?: number; seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
+export interface CreationHost { id:string; bot:boolean; group:boolean }
+export interface Companion { mentioned?:boolean; badge?:string; phase?:string; unreadHint?:boolean; updated?:number; external?:boolean; unread?:number; active?:boolean; failed?:boolean; group?: boolean; recentCall?: boolean; faces?: Companion[]; preview?: string; subtitle?: string; searchText?: string; key: string; id: string; host: string; title: string; avatar: string; avatarImage?: string; cloudImage?: string; preset?: string; actor?: string }
 export interface GroupMember extends Companion { role?: string }
 export interface GroupProfile { writable?: boolean; attachments?: boolean; running?: boolean; title: string; topic?: string; description?: string; members: GroupMember[] }
 export interface PreferenceOption extends Row { brand?: PickerBrand; sectionBrand?: PickerBrand; provider?: string; model?: string; activeSource?: boolean; effortNames?: Record<string, string>; supportsFast?: boolean }
@@ -45,15 +47,19 @@ export interface ViewState { goalTitle?:string; goalStatus?:string; collabActive
   taskDirectory?: string; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
-  companionsCollapsed: boolean; showCollapsedCompanionAvatars: boolean;
-  companions?: Companion[]; companionError?: boolean; taskCompanion?: Companion; cloudCompanion?: Companion; cloudProfile?: GroupProfile; cloudMessages?: Row[]; cloudOlder?: boolean; cloudLoading?: boolean; cloudError?: boolean;
+  unsyncedHosts?:string[]; homeDisplay?:import('./homeList').HomeDisplay; companionsCollapsed: boolean; showCollapsedCompanionAvatars: boolean;
+  creationHosts?:CreationHost[]; companions?: Companion[]; companionError?: boolean; taskCompanion?: Companion; cloudCompanion?: Companion; cloudProfile?: GroupProfile; cloudMessages?: Row[]; cloudOlder?: boolean; cloudLoading?: boolean; cloudError?: boolean;
   liveHosts?: string[]; uploadPending?: boolean; legacyPicker?: boolean; homeIndex?: Row[]; attachments: Attachment[]; transfer: string; voice: string; pushEnabled: boolean; pushPreview?: boolean; selfName?: string; pushStatus: string; pushDetail?: string; shareLabel: string;
   ssoWaiting: boolean; ssoMethods: Row[]; verification: string; accounts: Row[]; account: string; accountEmail?: string; accountAvatar?: string; relay: string; devices: Row[]; tasks: Row[]; messages: Row[];
   linked: boolean; moreTasks: boolean; hasOlder: boolean; paused: boolean; running: boolean;
   retryable: boolean; activity: string; draft: string; delivery: string; pendingLabel?: string; agent?: string; model?: string; provider?: string; permission?: string; modelInfo?: PreferenceOption; effort?: string; fastMode?: boolean; voicePreview?: string; voiceCaret?: number; pendingUploads?: PendingUpload[]; pickingFiles?: boolean; waitingToCreate?: boolean; failedFile?: string; shareVersion?: number; shareFiles?: string[]; shareText?: string; cards: Card[];
   device: string; task: string; live: string; error: string;
 }
+export interface VoiceTerm { key: string; text: string; aliases: string[] }
+export interface DictionaryView { rows: VoiceTerm[]; available: boolean }
 export class Workspace {
+  refreshHome():Promise<void>;
+  voiceDictionary(): Promise<DictionaryView>;
   loadComposerModel(): void;
   constructor(changed: (state: ViewState) => void, taskHome?: boolean);
   acceptPrompt(): boolean;
@@ -75,7 +81,10 @@ export class Workspace {
   openDevice(id: string): Promise<void>;
   loadCompanionCall(key: string, visible: boolean): Promise<void> | undefined;
   companionAvatar(row: Companion, visible: () => boolean): Promise<string>;
+  changeHomeDisplay(options: import('./homeList').HomeDisplay):void;
   setCompanionDisplay(key: 'companionsCollapsed' | 'showCollapsedCompanionAvatars', enabled: boolean): void;
+  createHomeCompanion(host:string,kind:string,name:string,members:string[],portrait:string,requestId:string):Promise<string>;
+  seenCompanionMessage(id:string,key:string,thread:string):void;
   openCompanion(key: string): Promise<void>;
   refreshCompanions(): Promise<void>;
   retryGroupProfile(): Promise<void>;
@@ -105,6 +114,8 @@ export class Workspace {
   taskDesktop(): DesktopViewer;
   addReference(task: string, id: string): void;
   answerCards(): import('./richCards').TaskAnswerCards | undefined;
+  visibleHomePr(host:string,id:string,on:boolean):void;
+  homeProject(host: string, id:string): import('./taskActions').ProjectEditor;
   taskActions(): import('./taskActions').TaskActions;
   searchTask(query: string): string[];
   toggleWork(id: string): void;

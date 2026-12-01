@@ -209,34 +209,20 @@ export class TaskActions extends TaskInputActions {
       .map(m => ({id:m.memberId,title:m.displayName || m.memberId})) };
   }
   async project() {
-    const project = homeTask(this.row).project;
-    if (!project || this.row.workspaceKind === 'dialogue') throw unavailable();
-    const key = this.row.remoteHostId ? 'remote:' + encodeURIComponent(this.row.remoteHostId) + ':' + project : 'local:' + project;
-    const snap = parseHostProjectAliasesSnapshot(await this.call(PROJECT_ALIASES_GET_CHANNEL, []));
-    if (!snap?.settingsSupported || snap.ownerStamp?.dataOwnerId !== this.ws.session?.id) throw unavailable();
-    const comparison = projectAliasComparisonKey(key, snap.platform);
-    const name = snap.aliases.find(row => projectAliasComparisonKey(row.projectKey, snap.platform) === comparison)?.alias || '';
-    const icon = resolveProjectIcon(snap,key) || '';
-    const directories = resolveProjectDirectories(snap,key) || [];
-    this.projectInfo = { key, snap, name, icon, directories };
-    return { name, icon, defaultName:project.split(/[\\/]/).filter(Boolean).pop() || project, directories,
-      icons:PROJECT_EMOJIS, allowDirectories:(snap.settingsVersion || 0) >= 2, allowAddDirectory:(snap.settingsVersion || 0) >= 6 };
+    const path = this.row.workspaceKind === 'dialogue' ? '' : homeTask(this.row).project;
+    this.projectEditor = new ProjectSettings(path, this.row.remoteHostId, this.ws.session?.id,
+      (ch, args) => this.call(ch, args), async key => {
+        const mark = await projectMark((ch,args) => this.call(ch,args),key,this.ws.session.id);
+        this.guard();
+        this.ws.show({ taskMark:mark });
+        this.ws.home?.peers?.get(this.host)?.refreshProjects?.();
+      });
+    return this.projectEditor.project();
   }
   async saveProject(name, icon, directories) {
-    const info = this.projectInfo;
-    if (!info || (icon && icon !== info.icon && !validProjectIcon(icon))) throw unavailable();
-    const value = {};
-    if (name.trim() !== info.name) value.name = name.trim();
-    if (icon !== info.icon) value.icon = icon || null;
-    if (JSON.stringify(info.directories) !== JSON.stringify(directories)) {
-      if ((info.snap.settingsVersion || 0) < 6 && directories.some(d => !info.directories.some(old => old.path === d.path))) throw unavailable();
-      value.directories = parseProjectDirectories(directories);
-      if (!value.directories) throw unavailable();
-    }
-    if (!Object.keys(value).length) return;
-    await this.call(PROJECT_SETTINGS_SET_CHANNEL, [{ projectKey:info.key, field:'profile', value, ...info.snap.ownerStamp }]);
-    const mark = await projectMark((ch,args) => this.call(ch,args),info.key,this.ws.session.id);
-    this.guard(); this.ws.show({ taskMark:mark });
+    this.guard();
+    if (!this.projectEditor) throw unavailable();
+    return this.projectEditor.saveProject(name, icon, directories);
   }
   async modes() {
     const caps = await this.capabilities();
@@ -531,5 +517,43 @@ export class TaskActions extends TaskInputActions {
         estimated:row.money.kind === 'value-estimate', cost:formatRemoteMoney(row.money)
       })), plan:account?.plan || '', accountOnly:!!account?.accountOnly, contextRows:context?.rows || [], limits};
 
+  }
+}
+
+export class ProjectSettings {
+  constructor(path, remote, owner, call, changed) {
+    this.path = path;
+    this.key = remote ? 'remote:' + encodeURIComponent(remote) + ':' + path : 'local:' + path;
+    this.owner = owner;
+    this.call = call;
+    this.changed = changed;
+  }
+  async project() {
+    const { path: project, key } = this;
+    if (!project) throw unavailable();
+    const snap = parseHostProjectAliasesSnapshot(await this.call(PROJECT_ALIASES_GET_CHANNEL, []));
+    if (!snap?.settingsSupported || snap.ownerStamp?.dataOwnerId !== this.owner) throw unavailable();
+    const comparison = projectAliasComparisonKey(key, snap.platform);
+    const name = snap.aliases.find(row => projectAliasComparisonKey(row.projectKey, snap.platform) === comparison)?.alias || '';
+    const icon = resolveProjectIcon(snap,key) || '';
+    const directories = resolveProjectDirectories(snap,key) || [];
+    this.projectInfo = { key, snap, name, icon, directories };
+    return { name, icon, defaultName:project.split(/[\\/]/).filter(Boolean).pop() || project, directories,
+      icons:PROJECT_EMOJIS, allowDirectories:(snap.settingsVersion || 0) >= 2, allowAddDirectory:(snap.settingsVersion || 0) >= 6 };
+  }
+  async saveProject(name, icon, directories) {
+    const info = this.projectInfo;
+    if (!info || (icon && icon !== info.icon && !validProjectIcon(icon))) throw unavailable();
+    const value = {};
+    if (name.trim() !== info.name) value.name = name.trim();
+    if (icon !== info.icon) value.icon = icon || null;
+    if (JSON.stringify(info.directories) !== JSON.stringify(directories)) {
+      if ((info.snap.settingsVersion || 0) < 6 && directories.some(d => !info.directories.some(old => old.path === d.path))) throw unavailable();
+      value.directories = parseProjectDirectories(directories);
+      if (!value.directories) throw unavailable();
+    }
+    if (!Object.keys(value).length) return;
+    await this.call(PROJECT_SETTINGS_SET_CHANNEL, [{ projectKey:info.key, field:'profile', value, ...info.snap.ownerStamp }]);
+    await this.changed(info.key);
   }
 }

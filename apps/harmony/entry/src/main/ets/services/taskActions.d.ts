@@ -16,6 +16,10 @@ export interface GoalLimits { maxTurns:number|null; budgetTokens:number|null; no
 export interface SessionUsage { breakdown:CostLine[]; cost: string; context: string; provider: string; plan: string; accountOnly: boolean; contextRows:UsageLine[]; limits: UsageLine[] }
 export interface GoalState extends GoalLimits { title:string; state:string; turns:number; tokens:number; reason:string }
 export interface CollaborationState { active: boolean; canAdd:boolean; agents: string[]; roles:TaskOption[]; custom:boolean; devices:TaskOption[]; workers:TaskOption[] }
+export interface ProjectEditor {
+  project(): Promise<ProjectProfile>;
+  saveProject(name: string, icon: string, directories: ProjectDir[]): Promise<void>;
+}
 export class TaskActions {
   pluginTrigger(text:string):string;
   paletteKind(text:string):string;

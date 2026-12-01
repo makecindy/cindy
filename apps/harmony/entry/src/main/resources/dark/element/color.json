@@ -139,6 +139,18 @@
     {
       "name": "tag_white",
       "value": "#ffffff"
+    },
+    {
+      "name": "buddy_unread",
+      "value": "#417CDD"
+    },
+    {
+      "name": "buddy_external",
+      "value": "#93C5FD"
+    },
+    {
+      "name": "buddy_external_surface",
+      "value": "#2493C5FD"
     }
   ]
 }

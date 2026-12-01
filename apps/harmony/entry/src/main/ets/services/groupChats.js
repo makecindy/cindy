@@ -19,6 +19,10 @@ export async function hostGroups(call, peer, locale) {
   if (peer.hasGroups === undefined) {
     const manifest = await call('maker:remote-resources:manifest', [{ client: client(locale) }]);
     peer.hasGroups = hasBotGroupCollection(manifest);
+    const allows = (collection, kind, action) => manifest?.collections?.some(c => c.id === collection &&
+      c.resourceKind === kind && c.actions?.some(a => a.id === action && !a.disabled)) === true;
+    peer.canCreateBuddy = allows('teammates', 'bot', 'open-create');
+    peer.canCreateGroup = allows('bot-groups', 'bot-group', 'create');
   }
   if (!peer.hasGroups) return [];
   const result = await call('maker:remote-resources:list', [{ collectionId: 'bot-groups', limit: 200, client: client(locale) }]);
@@ -29,6 +33,8 @@ export async function hostGroups(call, peer, locale) {
       title: resolveRemoteText(display.title, locale), searchText: display.subtitle ? resolveRemoteText(display.subtitle, locale) : '',
       preview: display.preview ? singleLinePreview(resolveRemoteText(display.preview, locale)) : '',
       memberLinks: botGroupMemberLinks({ links: links || [] }, locale).slice(0, 5),
+      external: display.badges?.some(b => b.tone === 'external'), phase: display.teammateActivity?.phase,
+      unreadHint: Number.isFinite(display.lastReadAt) && Number(display.timestamp) > display.lastReadAt,
       localGroup: Number.isFinite(display.lastReadAt), updated: Number(display.timestamp) || 0 }];
   });
 }
@@ -60,6 +66,31 @@ export function cloudMessageBody(message) {
       (message.author?.kind === 'bot' && readBotGroupTaskCard(block)?.title);
     return typeof value === 'string' && value.trim() ? [value] : [];
   }).join('\n').trim();
+}
+
+// Keep only unread sequence numbers, grouped by thread. The content stays with the conversation.
+export function unreadSequences(snapshot, self) {
+  if (!Array.isArray(snapshot.reads)) return;
+  const reads = new Map(snapshot.reads.map(read => [read.thread_key, read]));
+  const main = reads.get('main');
+  const unread = new Map();
+  if (main?.muted || snapshot.room.archived || snapshot.room.dissolved_at) return unread;
+  for (const message of snapshot.messages) {
+    const key = message.threadRootId || 'main', read = reads.get(key);
+    if (!chatCursor(message.seq) || message.deleted || message.authorId === self ||
+      ['system','import'].includes(message.origin) || read?.muted ||
+      (message.threadRootId && !read?.following && !message.mentions?.includes(self))) continue;
+    if (BigInt(message.seq) <= BigInt(chatCursor(read?.read_seq) ? read.read_seq : '0')) continue;
+    if (!unread.has(key)) unread.set(key, []);
+    unread.get(key).push(message.seq);
+  }
+  return unread;
+}
+export const unreadCount = threads => threads && [...threads.values()].reduce((count, seqs) => count + seqs.length, 0);
+
+export function hasUnreadMention(row) {
+  return !!row.mentionedSeqs?.size && !!row.unreadByThread &&
+    [...row.unreadByThread.values()].some(sequences => sequences.some(seq => row.mentionedSeqs.has(seq)));
 }
 
 export class ServerGroups {
@@ -100,7 +131,7 @@ export class ServerGroups {
       for (const room of pending) {
         const previous = this.rows.get(room.id);
         const row = { key: groupKey('', room.id), host: '', id: room.id, group: true, avatar: '',
-          updated: botGroupActivityAt({ createdAt: Date.parse(room.created_at) }), ...previous, title: room.name };
+          updated: botGroupActivityAt({ createdAt: Date.parse(room.created_at) }), ...previous, title: room.name, external: room.external ?? previous?.external ?? false };
         if (!previous?.profile || room.head === undefined || room.head !== previous?.head || room.revision !== previous?.revision) {
           try {
             const snapshot = await api('/conversations/' + room.id + '/snapshot');
@@ -113,6 +144,11 @@ export class ServerGroups {
               key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members), role: m.role,
               ...portraitFields(m.name, m.groupAvatar ?? m.avatar ?? m.defaultAvatarUrl),
             }));
+            row.unreadByThread = unreadSequences(snapshot, this.self);
+            row.unread = unreadCount(row.unreadByThread);
+            row.mentionedSeqs = new Set(snapshot.messages.filter(m => m?.mentions?.includes(this.self)).map(m => m.seq));
+            row.mentioned = hasUnreadMention(row);
+            row.external = snapshot.room.external === true || room.external === true;
             row.profile = { title: snapshot.room.name ?? room.name, topic: snapshot.room.topic,
               description: snapshot.room.description, writable: !snapshot.room.archived && !snapshot.room.dissolved_at, attachments: true, members: roster };
             row.memberNames = new Map(roster.map(member => [member.id, member.title]));

@@ -1,6 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { TaskActions, TaskOption, ProjectDir, ProjectProfile, GoalState, SharingState, SessionUsage, UsageLine, CollaborationState, CostLine, GoalLimits, PrList, PrItem, ResetOffer, WorkerDirectories, QueuedRow } from '../services/taskActions';
+import { TaskActions, ProjectEditor, TaskOption, ProjectDir, ProjectProfile, GoalState, SharingState, SessionUsage, UsageLine, CollaborationState, CostLine, GoalLimits, PrList, PrItem, ResetOffer, WorkerDirectories, QueuedRow } from '../services/taskActions';
 import { RunMetrics } from '../services/workspace';
 import { OptionRow, ChoiceRow, PillAction, IconAction } from './Controls';
 import { usageLabel } from './TaskUsageCard';
@@ -14,6 +14,7 @@ export struct TaskActionPanel {
   @Prop draft: string = '';
   @Prop metrics?: RunMetrics = undefined;
   session?: TaskActions;
+  projectEditor?: ProjectEditor;
   @Prop @Watch('queueChanged') queued:QueuedRow[] = [];
   @Prop running:boolean = false;
   @State private queueId:string = '';
@@ -73,7 +74,7 @@ export struct TaskActionPanel {
   private async load(): Promise<void> {
     const generation = ++this.generation;
     const session = this.session;
-    if (!session) return;
+    if (!session && !this.projectEditor) return;
     this.addingWorker = false; this.workerDevice = ''; this.workerPath = ''; this.folder = undefined;
     this.tagEditor = ''; this.manageTags = false; this.reset = undefined;
     this.busy = true; this.failure = ''; this.loadFailed = false; this.rows = []; this.profile = undefined; this.goal = undefined;
@@ -82,15 +83,18 @@ export struct TaskActionPanel {
     this.role = ''; this.customRole = false; this.prompt = ''; this.advanced = false; this.limitsTouched = false;
     this.limits = {maxTurns:null,budgetTokens:null,noProgressLimit:3}; this.refs = undefined; this.legacyRefs = false; this.archivedRefs = false;
     try {
+      if (this.kind === 'x-project') {
+        const profile = await (this.projectEditor || session!).project();
+        if (generation === this.generation) { this.profile = profile; this.name = profile.name; this.icon = profile.icon; this.dirs = profile.directories; }
+        return;
+      }
+      if (!session) return;
       if (['x-sides', 'x-move', 'x-tags'].includes(this.kind)) {
         const rows = this.kind === 'x-sides' ? await session.sides() : this.kind === 'x-move' ? await session.moves() :
           await session.tags();
         if (generation === this.generation) this.rows = rows;
       } else if (this.kind === 'x-queue') {
         await session.refreshQueue();
-      } else if (this.kind === 'x-project') {
-        const profile = await session.project();
-        if (generation === this.generation) { this.profile = profile; this.name = profile.name; this.icon = profile.icon; this.dirs = profile.directories; }
       } else if (this.kind === 'x-share') {
         const state = await session.sharing('state');
         if (generation === this.generation) this.sharing = state;
@@ -179,7 +183,7 @@ export struct TaskActionPanel {
       }
     }
     PillAction({ label:$r('app.string.save'), prominent:true, onTap:() => this.run(async () => {
-      await this.session!.saveProject(this.name,this.icon,this.dirs); this.close();
+      await (this.projectEditor || this.session!).saveProject(this.name,this.icon,this.dirs); this.close();
     }) })
   }
   private async loadModels(agent:string):Promise<void> {

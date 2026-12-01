@@ -35,7 +35,10 @@ function applyTextSizes(ui: TextSizeChoice, message: TextSizeChoice): void {
   AppStorage.setOrCreate('messageTypeScale', typeScale(message === 'interface' ? ui : message));
 }
 
-export type InterfaceLanguage = 'system' | 'zh-CN' | 'en-US';
+export type InterfaceLanguage = 'system' | 'zh-CN' | 'zh-TW' | 'en-US' | 'ja' | 'ko' | 'es' | 'fr' | 'de' | 'pt-PT' | 'pt-BR' | 'lzh';
+export const interfaceLanguages: InterfaceLanguage[] = [
+  'system', 'zh-CN', 'zh-TW', 'en-US', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'lzh'
+];
 
 function store(context: common.UIAbilityContext): preferences.Preferences {
   return preferences.getPreferencesSync(context, { name: 'interface_preferences' });
@@ -59,7 +62,7 @@ function updateLocale(context: common.UIAbilityContext, value: InterfaceLanguage
     languageOverrideInProcess = true;
   }
   appliedLanguage = locale;
-  AppStorage.setOrCreate('interfaceLocale', locale);
+  AppStorage.setOrCreate('interfaceLocale', locale === 'lzh' ? 'zh-Hant-x-lzh' : locale);
 }
 
 export function followSystemLanguage(context: common.UIAbilityContext): void {
@@ -82,7 +85,7 @@ export function restoreInterface(context: common.UIAbilityContext): void {
   } catch { /* Start with system settings if local preferences are unavailable. */ }
   applyTextSizes(uiSize, messageSize);
   const selectedMode: DisplayMode = mode === 'light' || mode === 'dark' ? mode : 'system';
-  const selectedLanguage: InterfaceLanguage = language === 'en-US' || language === 'zh-CN' ? language : 'system';
+  const selectedLanguage: InterfaceLanguage = interfaceLanguages.find((choice: InterfaceLanguage) => choice === language) || 'system';
   AppStorage.setOrCreate('displayMode', selectedMode);
   AppStorage.setOrCreate('interfaceLanguage', selectedLanguage);
   context.getApplicationContext().setColorMode(colorMode(selectedMode));

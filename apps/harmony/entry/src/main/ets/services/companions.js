@@ -3,12 +3,13 @@
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import { CompanionAvatars, portraitFields, publicAvatar } from './companionAvatar';
-import { isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
+import { BOT_GROUP_CLIENT_PRIMITIVES, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
+import { feedbackText } from './interfaceFeedback';
 import { request } from './platform';
 
 import { serverMessage, compareRoomRows, conversationRows } from './companionTimeline';
 import { RoomActions } from './roomActions';
-import { ServerGroups, chatId, chatCursor, cloudMessageBody, singleLinePreview, lostRoom } from './groupChats';
+import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, lostRoom } from './groupChats';
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
 const descriptor = locale => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-link', 'status'], locale });
@@ -33,6 +34,8 @@ export async function hostCompanions(call, host, locale) {
     return [{ key: rowKey(host, ref.id), host, id: ref.id, title, revision, sessionId: target?.kind === 'session' ? target.sessionId : undefined,
       avatar: avatar?.kind === 'emoji' ? avatar.value : avatar?.fallbackText || Array.from(title)[0] || 'C',
       usesGlyph: avatar?.kind === 'emoji', avatarImage: avatar?.kind === 'media' && isManagedBotAvatarUrl(avatar.value) ? avatar.value : undefined,
+      phase: display.teammateActivity?.phase,
+      unreadHint: Number.isFinite(display.lastReadAt) && Number(display.timestamp) > display.lastReadAt,
       preset: portraitFields(title, avatar?.value).preset, preview: singleLinePreview(text(display.preview, locale)), subtitle: singleLinePreview(text(display.subtitle, locale)), updated: Number(display.timestamp) || 0 }];
   });
 }
@@ -53,7 +56,7 @@ export class Companions {
   rows() {
     const homes = new Map(this.actors.map(a => [a.externalId, a]));
     const rows = new Map();
-    for (const { profile, memberNames, ...row } of this.groups.rows.values()) {
+    for (const { profile, memberNames, unreadByThread, mentionedSeqs, ...row } of this.groups.rows.values()) {
       if (!this.groups.personal.hidden(row.id)) rows.set(row.key, row);
     }
     const listedGroups = new Set(this.groups.known);
@@ -85,7 +88,8 @@ export class Companions {
       if (!hosted) rows.set(key, { key, host, id, title: actor.name, actor: actor.id,
         updated: direct?.updated || 0, preview: direct?.preview || '', ...portraitFields(actor.name, actor.avatar) });
     }
-    return [...rows.values()].sort((a, b) => b.updated - a.updated || a.key.localeCompare(b.key));
+    return [...rows.values()].map(row => ({...row, badge:resolveTeammateStatus({online:row.host ? this.app.available(row.host) : true,
+      quietOffline:!!row.actor, activities:row.phase ? [{phase:row.phase}] : [], unread:!!(row.unread || row.unreadHint), working:row.running})})).sort((a, b) => b.updated - a.updated || a.key.localeCompare(b.key));
   }
   loadCall(key, visible = true) {
     if (!visible) { this.visibleBuddies.delete(key); return; }
@@ -242,7 +246,9 @@ export class Companions {
     const selected = room && rows.find(row => row.key === room.key);
     if (room && !selected &&
         !(room.moving && this.actors.some(a => a.id === room.actor && a.homeDeviceId === room.moving))) this.close();
-    this.app.show({ companions: rows, cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
+    const creationHosts = [...this.app.home.peers.values()].filter(p => p.opened && this.app.available(p.id) && (p.canCreateGroup || p.canCreateBuddy))
+      .map(p => ({id:p.id, bot:!!p.canCreateBuddy, group:!!p.canCreateGroup}));
+    this.app.show({ creationHosts, companions: rows, cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
       [...this.app.home.peers.values()].some(peer => peer.bots?.error || peer.groups?.error) });
     // The cloud directory may arrive before Device Link confirms this same buddy on its host.
     if (room?.waitingForHost && selected && !selected.actor && !selected.group && !room.moving && this.app.available(selected.host)) {
@@ -251,6 +257,7 @@ export class Companions {
     }
   }
   close() {
+    if (this.open) clearTimeout(this.open.readTimer);
     clearTimeout(this.open?.timer);
     if (this.open?.transfer) { this.open.transfer.cancelled = true; this.open.transfer.abort?.(); }
     this.open = null;
@@ -277,7 +284,7 @@ export class Companions {
     const main = this.open;
     const root = main?.messages.get(id);
     if (!main?.group || main.host || main.thread || !root?.interactive || !chatId(id)) return;
-    const room = { ...main, messages: new Map(), parent: main, thread: id, draft: undefined, gap: undefined, refreshRequested: false, loadedOlder: false, before: null, loading: false };
+    const room = { ...main, messages: new Map(), parent: main, thread: id, reading: false, readTimer: undefined, seen: undefined, draft: undefined, gap: undefined, refreshRequested: false, loadedOlder: false, before: null, loading: false };
     this.open = room;
     this.app.show({ cloudThread: id, cloudRoot: root, cloudMessages: [], cloudPending: undefined, cloudOlder: false, cloudLoading: true, cloudError: false });
     await this.loadRoom(room);
@@ -295,6 +302,72 @@ export class Companions {
     const rows = [...room.messages.values()];
     if (!room.host || !room.group) rows.sort((a,b) => compareRoomRows(a,b,!room.group));
     this.app.show({ cloudMessages: conversationRows(rows, this.app.locale, room.group && !room.thread, !room.group), cloudOlder: !!room.before });
+  }
+  async createOn(host, kind, name, members, portrait, requestId) {
+    const app = this.app, peer = app.home.peers.get(host);
+    if (!peer?.call || !app.available(host) || !name.trim()) throw new Error(feedbackText('action_unavailable'));
+    let result;
+    if (kind === 'bot' && peer.canCreateBuddy) {
+      const client = {...descriptor(app.locale), primitives:['status','session-link','markdown','form','action','list','search']};
+      const ref = {collectionId:collection, kind:'bot', id:'create'};
+      const form = await peer.call('maker:remote-resources:get', [{client,ref}]);
+      const block = form?.blocks?.find(b => b.id === 'create' && b.primitive === 'form');
+      const action = form?.actions?.find(a => a.id === block?.data?.actionId && !a.disabled);
+      if (form?.ref?.id !== ref.id || form.ref.collectionId !== ref.collectionId || !action || !portrait || !requestId) throw new Error(feedbackText('action_unavailable'));
+      result = await peer.call('maker:remote-resources:invoke',[{client, collectionId:collection, resourceRef:ref,
+        actionId:action.id, input:{name:name.trim(), avatarImageBase64:portrait, requestId}}]);
+    } else if (kind === 'group' && peer.canCreateGroup && Array.isArray(members) && members.length <= 6 && members.every(id => peer.bots?.rows.some(b => b.id === id))) {
+      result = await peer.call('maker:remote-resources:invoke',[{client:{...descriptor(app.locale),primitives:BOT_GROUP_CLIENT_PRIMITIVES},
+        collectionId:'bot-groups', actionId:'create', input:{name:name.trim(), botIds:members}}]);
+    } else throw new Error(feedbackText('action_unavailable'));
+    if (result?.ok === false || result?.error) {
+      throw Object.assign(new Error(feedbackText('action_unavailable')), { code: 'CREATE_REJECTED' });
+    }
+    const id = result?.effects?.find(e => e.kind === 'navigate' && e.target?.kind === 'resource' &&
+      e.target.ref?.collectionId === (kind === 'group' ? 'bot-groups' : collection) && e.target.ref.kind === (kind === 'group' ? 'bot-group' : 'bot'))?.target.ref.id;
+    if (!id) throw new Error(feedbackText('action_unavailable'));
+    await (kind === 'group' ? peer.groups : peer.bots)?.refresh();
+    if (app.companions !== this) return '';
+    const findCreated = () => this.rows().find(row => row.id === id &&
+      (row.host === host || (kind === 'group' && !row.host)))?.key || '';
+    const key = findCreated();
+    if (key || kind !== 'group') return key;
+    // The Host may have created a Chat Server group before it appears in the Host collection.
+    // The write already succeeded. Re-read the authorized directory without repeating the action.
+    await this.refresh();
+    return app.companions === this ? findCreated() : '';
+  }
+  seenMessage(id, key, thread) {
+    const room = this.open, row = room?.messages.get(id);
+    if (!room?.group || room.host || room.key !== key || (room.thread || '') !== thread || !row || !chatCursor(row.seq)) return;
+    const directory = this.groups.rows.get(room.id);
+    const threadKey = thread || 'main';
+    if (!directory?.unreadByThread?.get(threadKey)?.some(seq => BigInt(seq) <= BigInt(row.seq))) return;
+    if (!room.seen || BigInt(row.seq) > BigInt(room.seen)) room.seen = row.seq;
+    if (room.readTimer || room.reading) return;
+    const ack = async () => {
+      room.readTimer = undefined;
+      if (this.app.companions !== this || this.open !== room) return;
+      const seq = room.seen; room.seen = undefined; room.reading = true;
+      try {
+        const receipt = await this.api('/conversations/' + room.id + '/read', {
+          operationId:'read-' + threadKey + ':' + seq, readSeq:seq, ...(thread ? {threadRootId:thread} : {}) });
+        if (this.app.companions !== this || !chatCursor(receipt?.readSeq)) return;
+        const latest = this.groups.rows.get(room.id);
+        if (latest?.unreadByThread) {
+          const pending = latest.unreadByThread.get(threadKey) || [];
+          latest.unreadByThread.set(threadKey,pending.filter(n => BigInt(n) > BigInt(receipt.readSeq)));
+          latest.unread = unreadCount(latest.unreadByThread);
+          latest.mentioned = hasUnreadMention(latest);
+          this.publish();
+        }
+      } catch { /* A later visible row can retry; an unconfirmed read stays unread. */ }
+      finally {
+        room.reading = false;
+        if (room.seen && this.open === room) room.readTimer = setTimeout(ack,250);
+      }
+    };
+    room.readTimer = setTimeout(ack,250);
   }
   async readRoom(older = false) {
     const room = this.open;

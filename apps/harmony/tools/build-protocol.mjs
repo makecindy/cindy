@@ -60,7 +60,7 @@ await build({
       export { isLocalOnlyProviderForAgent } from './packages/model-providers/src/provider-identity.ts';
       export { isSubscriptionDirectRoute } from './packages/model-providers/src/classification.ts';
       export { isSubagentResultError, normalizeAgentTaskTerminalStatus } from './packages/maker-shared/src/agentTask.ts';
-      export { sessionPrUrl, parseSessionPrUrl, prNumberLabel } from './packages/maker-shared/src/sessionPrRefs.ts';
+      export { remotePrStatuses, prStatusQuery, sessionPrUrl, parseSessionPrUrl, prNumberLabel } from './packages/maker-shared/src/sessionPrRefs.ts';
       export { createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH } from './packages/maker-shared/src/orcaTeam.ts';
       export { formatRemoteMoney, resolveSessionTotalMoney, normalizeRemoteMoney } from './apps/mobile/src/session/remoteMoney.ts';
       export { readSentPastedTextRanges, readSentSlashCommandRanges } from './apps/mobile/src/session/sentMessageAtoms.ts';
@@ -80,7 +80,9 @@ await build({
       export { HomeDeviceSyncLimiter } from './apps/mobile/src/session/homeDeviceSync.ts';
       export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
-      export { buildSessionScheduleIndex } from './packages/maker-shared/src/sessionList.ts';
+      export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
+      export { taskInboxSection, taskSnoozeUntil, teammateInboxSection, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
+      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
       export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';
       export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';
@@ -111,7 +113,8 @@ await build({
       export { classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
       export { getFileVisualKind } from './packages/maker-shared/src/filePresentation.ts';
       export { isPayloadDesktopLocalMediaUrl } from './packages/maker-shared/src/payloadSummary.ts';
-      export { DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot } from './apps/mobile/src/session/mobileVoiceDictionarySnapshot.ts';
+      export { DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './packages/device-link/src/remoteResources.ts';
       export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl } from './config/endpoint.json';
     `,

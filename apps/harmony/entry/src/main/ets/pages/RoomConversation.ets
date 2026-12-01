@@ -283,7 +283,10 @@ export struct RoomConversation {
               if (this.more) { PillAction({ label: $r('app.string.older'), available: !this.loading, onTap: () => this.run(() => this.workspace!.cloudHistory(true)) }) }
             }
           }
-          LazyForEach(this.history, (r: Item) => { ListItem() { this.message(r) } }, (r: Item) => this.history.key(r))
+          LazyForEach(this.history, (r: Item) => { ListItem() { this.message(r) }
+            .onVisibleAreaChange([0.5], (visible:boolean, ratio:number) => {
+              if (this.active && visible && ratio >= 0.5) this.workspace?.seenCompanionMessage(r.id, this.buddy.key, this.root?.id || '');
+            }) }, (r: Item) => this.history.key(r))
         }.id('companion-history').width('100%').height('100%').maintainVisibleContentPosition(true)
           .onAreaChange((_old: Area, area: Area) => {
             this.historyPosition.resize(this.scroll, this.rows.length, Number(area.height), true);

@@ -2127,6 +2127,262 @@
     {
       "name": "goal_resume",
       "value": "Resume goal"
+    },
+    {
+      "name": "settings_language_hint",
+      "value": "Sets the language of the interface and AI status reports. Other replies follow the task language."
+    },
+    {
+      "name": "settings_prompt_hint",
+      "value": "Suggest what to say next after a reply. Applies only to this device."
+    },
+    {
+      "name": "home_opt_inbox",
+      "value": "Inbox"
+    },
+    {
+      "name": "home_opt_inbox_inbox",
+      "value": "Pending"
+    },
+    {
+      "name": "home_opt_inbox_working",
+      "value": "Working"
+    },
+    {
+      "name": "home_opt_inbox_snoozed",
+      "value": "Snoozed"
+    },
+    {
+      "name": "home_opt_inbox_archived",
+      "value": "Archived"
+    },
+    {
+      "name": "home_opt_list",
+      "value": "List"
+    },
+    {
+      "name": "home_opt_text",
+      "value": "Text"
+    },
+    {
+      "name": "home_opt_layout",
+      "value": "Display"
+    },
+    {
+      "name": "home_opt_project_order",
+      "value": "Project sorting"
+    },
+    {
+      "name": "home_opt_activity",
+      "value": "Follow tasks"
+    },
+    {
+      "name": "home_opt_custom",
+      "value": "Manual"
+    },
+    {
+      "name": "home_opt_info",
+      "value": "Session info"
+    },
+    {
+      "name": "home_opt_harness",
+      "value": "Harness icon"
+    },
+    {
+      "name": "home_opt_time",
+      "value": "Time"
+    },
+    {
+      "name": "home_opt_project",
+      "value": "Project icon and name"
+    },
+    {
+      "name": "home_opt_buddy",
+      "value": "Buddy avatar"
+    },
+    {
+      "name": "home_opt_pr",
+      "value": "PR status"
+    },
+    {
+      "name": "home_opt_tokens",
+      "value": "Tokens"
+    },
+    {
+      "name": "home_opt_cost",
+      "value": "Cost"
+    },
+    {
+      "name": "home_opt_filters",
+      "value": "Filters"
+    },
+    {
+      "name": "home_opt_engines",
+      "value": "Harness"
+    },
+    {
+      "name": "home_opt_days",
+      "value": "Last activity"
+    },
+    {
+      "name": "home_opt_reset",
+      "value": "Reset filters"
+    },
+    {
+      "name": "home_opt_priority",
+      "value": "Priority"
+    },
+    {
+      "name": "home_opt_automation",
+      "value": "Hide automation tasks"
+    },
+    {
+      "name": "home_opt_buddies",
+      "value": "Hide buddy tasks"
+    },
+    {
+      "name": "home_opt_projects",
+      "value": "Projects"
+    },
+    {
+      "name": "home_opt_external",
+      "value": "External"
+    },
+    {
+      "name": "home_opt_add_buddy",
+      "value": "Add buddy"
+    },
+    {
+      "name": "home_opt_add_group",
+      "value": "Create group"
+    },
+    {
+      "name": "home_opt_name",
+      "value": "Name"
+    },
+    {
+      "name": "home_opt_members",
+      "value": "Members"
+    },
+    {
+      "name": "home_opt_up",
+      "value": "Move up"
+    },
+    {
+      "name": "home_opt_down",
+      "value": "Move down"
+    },
+    {
+      "name": "home_opt_tasks",
+      "value": "Task list"
+    },
+    {
+      "name": "home_opt_all",
+      "value": "All"
+    },
+    {
+      "name": "home_opt_cc",
+      "value": "Claude Code"
+    },
+    {
+      "name": "home_opt_pi",
+      "value": "Pi"
+    },
+    {
+      "name": "home_opt_codex",
+      "value": "Codex"
+    },
+    {
+      "name": "home_opt_1",
+      "value": "1 day"
+    },
+    {
+      "name": "home_opt_3",
+      "value": "3 days"
+    },
+    {
+      "name": "home_opt_7",
+      "value": "7 days"
+    },
+    {
+      "name": "home_opt_30",
+      "value": "30 days"
+    },
+    {
+      "name": "home_opt_0",
+      "value": "All"
+    },
+    {
+      "name": "home_opt_network",
+      "value": "Some computers haven’t synced. Check the connection and refresh."
+    },
+    {
+      "name": "home_opt_running",
+      "value": "Working"
+    },
+    {
+      "name": "home_opt_done",
+      "value": "Completed"
+    },
+    {
+      "name": "home_opt_unread",
+      "value": "Unread"
+    },
+    {
+      "name": "settings_dictionary",
+      "value": "Voice dictionary"
+    },
+    {
+      "name": "settings_dictionary_hint",
+      "value": "View on your phone; add or remove entries on a computer."
+    },
+    {
+      "name": "settings_dictionary_open",
+      "value": "View dictionary"
+    },
+    {
+      "name": "settings_dictionary_count",
+      "value": "%d terms"
+    },
+    {
+      "name": "settings_dictionary_aliases",
+      "value": "Often misheard as: %s"
+    },
+    {
+      "name": "settings_dictionary_separator",
+      "value": ", "
+    },
+    {
+      "name": "settings_dictionary_unavailable",
+      "value": "Sign in to the same account on a computer to sync your dictionary."
+    },
+    {
+      "name": "buddy_time_justnow",
+      "value": "Just now"
+    },
+    {
+      "name": "buddy_time_minutes",
+      "value": "%d min"
+    },
+    {
+      "name": "buddy_time_hours",
+      "value": "%d hr"
+    },
+    {
+      "name": "buddy_time_days",
+      "value": "%d d"
+    },
+    {
+      "name": "buddy_time_weeks",
+      "value": "%d wk"
+    },
+    {
+      "name": "buddy_time_months",
+      "value": "%d mo"
+    },
+    {
+      "name": "buddy_time_years",
+      "value": "%d yr"
     }
   ]
 }
