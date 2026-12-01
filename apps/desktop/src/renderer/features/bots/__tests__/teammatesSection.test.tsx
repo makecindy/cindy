@@ -69,10 +69,11 @@ const mocks = vi.hoisted(() => ({
   updateBuddySets: vi.fn(),
   retryBuddySets: vi.fn(),
   retrySaveBuddySets: vi.fn(),
+  cancelBuddySetChange: vi.fn(),
 }));
 vi.mock('../useBuddySets', () => ({
   useBuddySets: () => [mocks.buddySets, mocks.updateBuddySets, mocks.buddySetsStatus,
-    mocks.retryBuddySets, mocks.buddySetsSaveFailed, mocks.retrySaveBuddySets],
+    mocks.retryBuddySets, mocks.buddySetsSaveFailed, mocks.retrySaveBuddySets, mocks.cancelBuddySetChange],
 }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => mocks.cloud }));
 vi.mock('@/lib/toast', async importOriginal => {
@@ -196,6 +197,7 @@ beforeEach(() => {
   mocks.updateBuddySets.mockReset();
   mocks.retryBuddySets.mockReset();
   mocks.retrySaveBuddySets.mockReset();
+  mocks.cancelBuddySetChange.mockReset();
   mocks.buddySets = { version: 1, sets: [] };
   mocks.buddySetsStatus = 'ready';
   mocks.buddySetsSaveFailed = false;
@@ -1604,6 +1606,40 @@ describe('buddy-set persistence feedback', () => {
     expect(finalState.sets[0]?.name).toBe('Revised name');
     expect((secondChange as unknown as { requestId?: string }).requestId)
       .toBe((firstChange as unknown as { requestId?: string }).requestId);
+  });
+
+  /**
+   * 测试价值(本轮新增取消命名表单请求用例)
+   * - 生产入口与可观察结果:TeammatesSection 的 BuddySetNameDialog 在保存失败后按 Cancel 或 Esc 关闭时,
+   *   以该命名请求的 requestId 调用 useBuddySets 的撤销入口,弹窗关闭且不把已取消意图留待重放。
+   * - Bug／规则依据:PR #11701 的 P2 review thread r4756082633;DESIGN.md §4「表单拥有请求」契约。
+   * - 现有覆盖缺口:已有用例只覆盖保存失败时保留草稿与同名请求重提交,未覆盖取消/Esc。
+   * - 最小失败输入:新建名称保存失败 → 分别点击 Cancel 或按 Esc。
+   * - tier:unit(jsdom,真实组件 + hook 替身),纯同步、无真实等待。
+   * - 实测耗时:沿用本文件既有定向单测,不另开文件。
+   */
+  it.each(['cancel', 'escape'] as const)('drops the pending naming intent on %s', async (mode) => {
+    mocks.updateBuddySets.mockReturnValue(false);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+    const change = mocks.updateBuddySets.mock.calls[0]![0] as unknown as { requestId?: string };
+    expect(change.requestId).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    if (mode === 'cancel') {
+      fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.cancel/ }));
+    } else {
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      });
+    }
+    expect(mocks.cancelBuddySetChange).toHaveBeenCalledOnce();
+    expect(mocks.cancelBuddySetChange).toHaveBeenCalledWith(change.requestId);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });
 

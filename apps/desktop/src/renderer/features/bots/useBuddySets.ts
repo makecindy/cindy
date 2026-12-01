@@ -18,6 +18,7 @@ export type BuddySetsChange = ((current: BuddySetsState) => BuddySetsState) & {
   requestId?: string;
 };
 export type BuddySetsUpdate = (change: BuddySetsChange) => boolean;
+export type BuddySetsCancel = (requestId: string) => void;
 export type BuddySetsHookResult = [
   BuddySetsState,
   BuddySetsUpdate,
@@ -25,6 +26,7 @@ export type BuddySetsHookResult = [
   () => void,
   boolean,
   () => void,
+  BuddySetsCancel,
 ];
 
 interface Snapshot {
@@ -33,13 +35,15 @@ interface Snapshot {
   saveFailed: boolean;
 }
 
+interface PendingIntent {
+  change: BuddySetsChange;
+  requestId?: string;
+}
+
 interface PendingSave {
   ownerId: string;
-  /** Full composite to replay after a confirmed read. */
-  change: BuddySetsChange;
-  /** Everything before the current request's replaceable intent. */
-  prefix: BuddySetsChange | null;
-  requestId?: string;
+  /** Ordered, replayable intents; one named request owns at most one intent. */
+  intents: PendingIntent[];
 }
 
 function readSnapshot(ownerId: string | null): Snapshot {
@@ -51,29 +55,38 @@ function readSnapshot(ownerId: string | null): Snapshot {
   };
 }
 
-function composeChange(first: BuddySetsChange, second: BuddySetsChange): BuddySetsChange {
-  return (current) => second(first(current));
+function composePending(intents: readonly PendingIntent[]): BuddySetsChange {
+  return (current) => intents.reduce((state, intent) => intent.change(state), current);
 }
 
-/** One pending slot per owner; a resubmitted request replaces only its own intent. */
+/** One pending slot per owner; a named request replaces its own intent in place. */
 function mergePending(prior: PendingSave | null, ownerId: string, change: BuddySetsChange): PendingSave {
   if (!prior || prior.ownerId !== ownerId) {
-    return { ownerId, change, prefix: null, requestId: change.requestId };
+    return { ownerId, intents: [{ change, requestId: change.requestId }] };
   }
-  if (change.requestId && prior.requestId === change.requestId) {
-    const next = prior.prefix ? composeChange(prior.prefix, change) : change;
-    return { ownerId, change: next, prefix: prior.prefix, requestId: change.requestId };
+  if (change.requestId) {
+    const index = prior.intents.findIndex((intent) => intent.requestId === change.requestId);
+    if (index >= 0) {
+      return {
+        ownerId,
+        intents: prior.intents.map((intent, i) => i === index
+          ? { change, requestId: change.requestId }
+          : intent),
+      };
+    }
   }
-  const next = composeChange(prior.change, change);
-  return { ownerId, change: next, prefix: prior.change, requestId: change.requestId };
+  return {
+    ownerId,
+    intents: [...prior.intents, { change, requestId: change.requestId }],
+  };
 }
 
 /**
  * 本机、按账号的「伙伴集」展示偏好。切换账号重新读取,不入伙伴资料、不跨电脑同步。
  * 存储记录是唯一 owner:每次保存前重读一次,storage 事件负责同步其它窗口;
  * 未确认读成功或写入未提交时都不把乐观状态当成已保存(engineering-conventions.md §8.2)。
- * 一个账号只保留一份待重放修改;同一命名请求的重提交替换该请求的最新意图,
- * 其它待提交修改保留在前缀里,避免旧草稿名覆盖用户编辑或重复生成集。
+ * 一个账号只保留一份有序的待重放意图:同一命名请求只替换自己的意图,
+ * 取消命名请求只撤销该请求的意图,其它待提交修改仍按原顺序重放。
  */
 export function useBuddySets(): BuddySetsHookResult {
   const { dataOwnerId } = useAuth();
@@ -83,11 +96,12 @@ export function useBuddySets(): BuddySetsHookResult {
   const attemptSave = useCallback((ownerId: string | null, change: BuddySetsChange, replay = false): boolean => {
     if (!ownerId) return false;
     const prior = pendingSave.current?.ownerId === ownerId ? pendingSave.current : null;
-    // Replay already carries the full pending composite and its single-owner metadata.
+    // Replay already owns the full ordered intent list; the change argument is
+    // only a fallback when an older caller retries without a pending slot.
     const pending = replay
-      ? prior ?? { ownerId, change, prefix: null, requestId: change.requestId }
+      ? prior ?? { ownerId, intents: [{ change, requestId: change.requestId }] }
       : mergePending(prior, ownerId, change);
-    const composite = pending.change;
+    const composite = composePending(pending.intents);
     // Another window may have written since this hook last rendered: apply the
     // whole composite to the record on disk, never to a stale React snapshot.
     const stored = readBuddySetsResult(ownerId);
@@ -118,7 +132,7 @@ export function useBuddySets(): BuddySetsHookResult {
     // A successful read retry is also a save retry: replay the same composite
     // intent against the freshest record instead of restoring the old snapshot.
     if (next.status === 'ready' && pending) {
-      attemptSave(pending.ownerId, pending.change, true);
+      attemptSave(pending.ownerId, composePending(pending.intents), true);
     }
   }, [attemptSave, dataOwnerId]);
 
@@ -142,12 +156,25 @@ export function useBuddySets(): BuddySetsHookResult {
   const retrySave = useCallback(() => {
     const pending = pendingSave.current;
     if (!pending || pending.ownerId !== dataOwnerId) return;
-    attemptSave(pending.ownerId, pending.change, true);
+    attemptSave(pending.ownerId, composePending(pending.intents), true);
   }, [attemptSave, dataOwnerId]);
+
+  const cancel = useCallback<BuddySetsCancel>((requestId) => {
+    if (!dataOwnerId || !requestId) return;
+    const pending = pendingSave.current;
+    if (!pending || pending.ownerId !== dataOwnerId) return;
+    const intents = pending.intents.filter((intent) => intent.requestId !== requestId);
+    if (intents.length === pending.intents.length) return;
+    pendingSave.current = intents.length > 0 ? { ownerId: pending.ownerId, intents } : null;
+    // Dismissal never replays or writes; it only drops the canceled intent and
+    // refreshes the visible state from the authoritative stored record.
+    const next = readSnapshot(dataOwnerId);
+    setSnapshot({ ...next, saveFailed: pendingSave.current !== null });
+  }, [dataOwnerId]);
 
   // Without an account there is no owner-scoped store; never persist or surface
   // another account's containers. A failed read is not an empty record.
   const safeState = dataOwnerId && snapshot.status === 'ready' ? snapshot.state : emptyBuddySets();
   const saveFailed = snapshot.saveFailed && pendingSave.current?.ownerId === dataOwnerId;
-  return [safeState, update, snapshot.status, retry, saveFailed, retrySave];
+  return [safeState, update, snapshot.status, retry, saveFailed, retrySave, cancel];
 }

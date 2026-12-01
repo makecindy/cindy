@@ -24,7 +24,7 @@ import { useBuddySets, type BuddySetsChange } from '../useBuddySets';
 
 type BuddySetsStatus = 'ready' | 'error' | 'unavailable';
 type Change = (current: BuddySetsState) => BuddySetsState;
-type HookResult = readonly [BuddySetsState, (change: Change) => void, BuddySetsStatus, () => void, boolean, () => void];
+type HookResult = readonly [BuddySetsState, (change: Change) => void, BuddySetsStatus, () => void, boolean, () => void, (requestId: string) => void];
 
 const tuple = (result: { current: unknown }): HookResult => result.current as unknown as HookResult;
 const authority = (ownerId: string) => ({
@@ -207,6 +207,48 @@ describe('desktop buddy-set hook', () => {
     expect(tuple(view.result)[2]).toBe('ready');
     expect(tuple(view.result)[4]).toBe(false);
     expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-existing', 'set-new']);
+  });
+
+  /**
+   * 测试价值(本轮新增取消命名请求后的待重放意图用例)
+   * - 生产入口与可观察结果:useBuddySets 在一个账号的待重放意图里按 requestId 撤销命名请求,
+   *   显式重试只提交剩余的成员变更,不创建已取消的集;saveFailed 随剩余意图归零。
+   * - Bug／规则依据:PR #11701 的 P2 review thread r4756082633;DESIGN.md §4「表单拥有请求」契约。
+   * - 现有覆盖缺口:已有用例只覆盖同名请求替换和其它前缀保留,没有覆盖取消后 storage 重放或后续提交。
+   * - 最小失败输入:写盘失败时先提交无 requestId 的成员变更,再提交带 requestId 的建集变更,随后 cancel(requestId) 并重试。
+   * - tier:unit(jsdom,真实 hook + localStorage),纯同步、无真实等待。
+   * - 实测耗时:沿用本文件既有定向单测,不另开文件。
+   */
+  it('drops only the canceled named intent and keeps other pending changes', () => {
+    const original = createBuddySet(emptyBuddySets(), 'set-existing', 'Existing');
+    const key = buddySetsStorageKey('owner-a');
+    __testing.setOwnerAuthorityReader(authority);
+    localStorage.setItem(key, serializeBuddySets(original));
+    __testing.setOwnerAuthorityReader(null);
+    const originalSetItem = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key) throw new Error('disk full');
+      return originalSetItem.call(this, name, value);
+    });
+    const view = renderHook(() => useBuddySets());
+
+    const membership: BuddySetsChange = (current) => assignBuddyToSet(current, 'buddy-1', 'set-existing');
+    const createDraft: BuddySetsChange = (current) => createBuddySet(current, 'set-draft', 'Draft');
+    createDraft.requestId = 'draft-1';
+
+    act(() => tuple(view.result)[1](membership));
+    act(() => tuple(view.result)[1](createDraft));
+    expect(tuple(view.result)[4]).toBe(true);
+
+    act(() => tuple(view.result)[6]('draft-1'));
+    expect(tuple(view.result)[4]).toBe(true);
+
+    setItem.mockRestore();
+    act(() => tuple(view.result)[5]());
+    const stored = readBuddySets('owner-a');
+    expect(stored.sets.map((set) => set.buddySetId)).toEqual(['set-existing']);
+    expect(stored.sets[0]?.buddyIds).toEqual(['buddy-1']);
+    expect(tuple(view.result)[4]).toBe(false);
   });
 
   it('never persists or reports a failure for an account-less session', () => {

@@ -23,6 +23,7 @@ import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -155,18 +156,18 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                       {buddies.length === 0 ? (
                         <DropdownMenuItem disabled>{copy.addBuddy}</DropdownMenuItem>
                       ) : buddies.map((buddy) => {
-                        const ownerId = buddySetIdForBuddy(buddySets, buddy.id);
+                        const checked = buddySetIdForBuddy(buddySets, buddy.id) === set.buddySetId;
                         return (
-                          <DropdownMenuItem
+                          <DropdownMenuCheckboxItem
                             key={buddy.id}
                             textValue={buddy.name}
-                            onSelect={() => onChange((current) => ownerId === set.buddySetId
+                            checked={checked}
+                            onCheckedChange={() => onChange((current) => checked
                               ? removeBuddyFromSet(current, buddy.id)
                               : assignBuddyToSet(current, buddy.id, set.buddySetId))}
                           >
-                            <span className="mr-2 w-3">{ownerId === set.buddySetId ? '✓' : ''}</span>
                             {buddy.name}
-                          </DropdownMenuItem>
+                          </DropdownMenuCheckboxItem>
                         );
                       })}
                     </DropdownMenuSubContent>
