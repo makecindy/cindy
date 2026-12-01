@@ -566,15 +566,20 @@ export function MobileDownloadDialog({
                         !hasLinkedMobile && 'max-w-[260px]',
                       )}
                     >
+                      {/* 已连过设备时码同样是登录码：说清楚扫码能直接登录，而不是只能下载。 */}
                       {hasLinkedMobile
-                        ? t('sidebar.mobileDownload.scanAnother')
+                        ? loginQrPayload
+                          ? t('sidebar.mobileDownload.scanAnotherToLogin')
+                          : t('sidebar.mobileDownload.scanAnother')
                         : loginQrPayload
                           ? t('sidebar.mobileDownload.scanToLogin')
                           : t('sidebar.mobileDownload.scanToOpen')}
                     </p>
                     {hasLinkedMobile ? (
                       <p className="mt-1 text-12 leading-[1.5] text-[var(--confirm-desc)]">
-                        {t('sidebar.mobileDownload.scanAnotherHint')}
+                        {loginQrPayload
+                          ? t('sidebar.mobileDownload.scanToLogin')
+                          : t('sidebar.mobileDownload.scanAnotherHint')}
                       </p>
                     ) : null}
                     {handoffExpired ? (

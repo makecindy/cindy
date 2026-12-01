@@ -55,8 +55,8 @@ export interface ModelGroupTurnCurrentRoute {
 export interface ModelGroupTurnContext {
   hasImages?: boolean;
   autoResume?: boolean;
-  /** Restrict same-account remote sends to sources open for remote invocation. */
-  remoteInvocableOnly?: boolean;
+  /** 本轮由定时任务触发：传给候选解析以遵循定时账单暂停约束。 */
+  scheduled?: boolean;
   /** 如伙伴 profile 里配了 modelGroup，可作为会话无显式绑定时的托管来源。 */
   overrideSelection?: ModelGroupSelection | null;
 }
@@ -175,12 +175,13 @@ export async function evaluateModelGroupBeforeSend(
     route,
     {
       ...(turn.hasImages ? { hasImages: true } : {}),
+      ...(turn.scheduled ? { scheduled: true } : {}),
       ...(current.effort ? { effort: current.effort } : {}),
       ...(current.fastMode ? { fastMode: current.fastMode } : {}),
       // 任务记着「按自己的推理强度」(新建时在底栏调过)：换来源也沿用任务此刻的档位，不退回来源 / 路由的。
       ...(bindingActive && storedBinding.taskEffort && current.effort ? { taskEffort: true as const } : {}),
     },
-    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey, ...(turn.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}) },
+    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
   );
 
   // 用全量候选先跑一次只读 trace，精确判定当前来源是否不可用或已满额。

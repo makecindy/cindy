@@ -15,6 +15,7 @@ import {
 import { listSnapshotRefs, releaseSnapshotRef, SNAPSHOT_REF_PREFIX } from './contentSnapshot';
 import { gitExec } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { runWithLowPriorityGit } from './gitPriority';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { recycleManagedWorktree } from './managedRecycle';
 import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
@@ -28,7 +29,8 @@ const log = createLogger('worktreeRecycleMaintenance');
 let maintenance: WorktreeRecycleMaintenance | null = null;
 const MAX_ATTEMPTS = 8;
 const EVENT_COALESCE_MS = 100;
-const STARTUP_DELAY_MS = 30_000;
+export const WORKTREE_RECYCLE_STARTUP_DELAY_MS = 60_000;
+const STARTUP_DELAY_MS = WORKTREE_RECYCLE_STARTUP_DELAY_MS;
 const SNAPSHOT_CLEANUP_BUDGET_MS = 5_000;
 const SNAPSHOT_GIT_TIMEOUT_MS = 1_000;
 const MIGRATION_PROBE_GIT_TIMEOUT_MS = 5_000;
@@ -63,6 +65,26 @@ function candidateForSparseOrSubmoduleRetry(record: WorktreeRecycleRecord): bool
     && !record.snapshot
     && recyclePolicy(record).state === 'paused'
     && record.reason === 'recycle-failed';
+}
+
+/**
+ * Older clients ran fallback `fs.rm` through Electron's ASAR-patched `node:fs/promises`,
+ * leaving `.asar` residue (such as `default_app.asar`) paused in `removing` with `ENOTEMPTY`.
+ * Grant one fresh failure budget now that removal uses physical `original-fs`.
+ */
+function grantsAsarRemovalRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.asarRmRetry
+    && record.phase === 'removing'
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'ENOTEMPTY';
+}
+
+function candidateForConflictSnapshotRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.conflictSnapshotRetry
+    && record.phase === 'pending'
+    && !record.snapshot
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'unmerged-conflict';
 }
 
 async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolean> {
@@ -191,7 +213,7 @@ export class WorktreeRecycleMaintenance {
     if (this.running) { this.dirty = true; return this.running; }
     this.clearTimer();
     this.dirty = false;
-    this.running = this.runPass().catch((error) => {
+    this.running = runWithLowPriorityGit(() => this.runPass()).catch((error) => {
       log.warn('worktree retry postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
       if (++this.scanFailures <= MAX_ATTEMPTS) this.schedule(Date.now() + retryDelay(this.scanFailures));
     }).finally(() => {
@@ -354,6 +376,65 @@ export class WorktreeRecycleMaintenance {
     return granted;
   }
 
+  private async unpauseAsarRemovalRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!grantsAsarRemovalRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !grantsAsarRemovalRetry(record)) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.asarRmRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree physical removal retry postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
+  /**
+   * Unpause historical `unmerged-conflict` pauses once on startup now that recovery snapshots
+   * capture and restore unresolved merge/rebase/cherry-pick state losslessly. A conflict that
+   * still cannot be captured safely pauses again with `conflictSnapshotRetry` spent.
+   */
+  private async unpauseConflictSnapshotRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!candidateForConflictSnapshotRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForConflictSnapshotRetry(record)) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.conflictSnapshotRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree conflict-snapshot recovery postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
   private async releaseObsoleteSnapshots(): Promise<void> {
     try {
       const db = getDbClient();
@@ -382,6 +463,8 @@ export class WorktreeRecycleMaintenance {
       if (await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
       if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseAsarRemovalRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseConflictSnapshotRecords(records)) records = await listRecycleRecords();
     }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
     const wakeIds = new Set(this.wakeIds);
@@ -785,16 +868,18 @@ export async function releaseObsoleteRecoverySnapshots(
       // Leave this batch for the next sweep if its locks or journal are unavailable.
     }
   }
-  for (const [baseRepo, candidates] of byRepo) {
-    if (!canContinue() || performance.now() >= deadlineAtMs) break;
-    let existing: Map<string, string>;
-    try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
-    for (const candidate of candidates) {
-      if (++scanned % 128 === 0) await setImmediate();
-      if (!canContinue() || performance.now() >= deadlineAtMs) return released;
-      if (existing.get(candidate.ref) === candidate.commit && await releaseSnapshotRef(baseRepo, candidate, gitOptions)) released++;
+  await runWithLowPriorityGit(async () => {
+    for (const [baseRepo, candidates] of byRepo) {
+      if (!canContinue() || performance.now() >= deadlineAtMs) break;
+      let existing: Map<string, string>;
+      try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
+      for (const candidate of candidates) {
+        if (++scanned % 128 === 0) await setImmediate();
+        if (!canContinue() || performance.now() >= deadlineAtMs) return;
+        if (existing.get(candidate.ref) === candidate.commit && await releaseSnapshotRef(baseRepo, candidate, gitOptions)) released++;
+      }
     }
-  }
+  });
   return released;
 }
 

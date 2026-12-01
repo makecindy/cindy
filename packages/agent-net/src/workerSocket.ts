@@ -50,6 +50,8 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
     restrictPeers?(rule: PeerRule): void;
     /** Change a peer's local path preference (`auto` / `direct` / `relay`). */
     setPeerPathPreference?(deviceId: string, preference: PathPreference): void;
+    /** Trigger a bounded, single-flight directory + delegation refresh on this socket. */
+    refreshDirectory?(): void;
   };
 export function workerClient(client: AgentNetClient) {
   return { base: client.base, identity: client.identity, certificate: client.certificate, rootPublicKey: client.rootPublicKey,
@@ -252,6 +254,15 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a relayed request timeout');
     }
     this.worker.postMessage({ type: 'relay-stalled', ...(deviceId ? { deviceId } : {}) });
+  }
+  private lastDirectoryRefreshAt = -Infinity;
+  /** Trigger a bounded, single-flight directory + delegation refresh on this worker socket. */
+  refreshDirectory(): void {
+    if (this.closed) return;
+    const now = performance.now();
+    if (now - this.lastDirectoryRefreshAt < 1_500) return;
+    this.lastDirectoryRefreshAt = now;
+    this.worker.postMessage({ type: 'refresh-directory' });
   }
   private readonly probing = new WeakSet<WebSocket>();
   /** Relay connections open now. The socket stays open without one (direct peers keep working); `relay` reports the change. */
@@ -498,8 +509,8 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (message.type === 'relay-replaced') { this.options.onRelayReplaced?.(); return; }
     if (message.type === 'relay-closed') {
       // The worker ended this relay connection itself (a frame it refused): the only record of why, it reconnects by itself.
-      if (typeof message.reason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.reason)) {
-        this.options.log?.warn(`agent-net relay connection was ended by this device (${message.reason}); reconnecting`);
+      if (typeof message.localReason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.localReason)) {
+        this.options.log?.warn(`agent-net relay connection was ended by this device (${message.localReason}); reconnecting`);
       }
       return;
     }
@@ -514,13 +525,17 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       this.delegations = Array.isArray(message.delegations) ? message.delegations.filter((d: unknown): d is Delegation =>
         verifyDelegation(this.client.rootPublicKey, d) && d.networkId === this.client.certificate.networkId
         && delegationVisibleTo(d, this.client.identity, this.client.delegation)) : [];
-      this.options.onDelegations?.(this.delegations); return;
+      this.options.onDelegations?.(this.delegations);
+      this.emit('delegations', this.delegations);
+      return;
     }
     if (message.type === 'directory') {
       const directory = message.directory as DeviceView[];
       this.directory = new Map(directory.map((view) => [view.certificate.deviceId, view.certificate]));
       for (const view of directory) { this.known.add(view.certificate.deviceId); this.lastCertificates.set(view.certificate.deviceId, view.certificate); }
-      if (!message.cached) this.options.onDirectory?.(directory); return;
+      if (!message.cached) this.options.onDirectory?.(directory);
+      this.emit('directory', directory);
+      return;
     }
     if (message.type === 'status') {
       this.setRemoteQueued(message.queued);

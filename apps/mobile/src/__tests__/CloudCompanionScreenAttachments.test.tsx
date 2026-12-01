@@ -17,7 +17,7 @@ vi.mock('react-native', async () => {
   return { View: view, ScrollView: view, ActivityIndicator: view, Platform: { OS: 'ios', select: (o: any) => o.ios ?? o.default },
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 } };
 });
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useRouter: () => ({}), useNavigation: () => ({ getState: () => h.navState }) }));
+vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useRouter: () => ({}), useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {} }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('react-native-safe-area-context', async () => ({ SafeAreaView: (await import('react-native')).View }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));

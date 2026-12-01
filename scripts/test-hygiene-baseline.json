@@ -671,12 +671,6 @@
     "apps/desktop/src/renderer/__tests__/rewindDraftAttachments.test.ts": {
       "sourceReads": 3
     },
-    "apps/desktop/src/renderer/__tests__/rolePillWorkerCountSummary.test.ts": {
-      "sourceReads": 1
-    },
-    "apps/desktop/src/renderer/__tests__/rolePillWorkerErrorIndicator.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/renderer/__tests__/scheduleDefaultModel.test.ts": {
       "resetModules": 1
     },
@@ -844,9 +838,6 @@
     },
     "apps/desktop/src/renderer/voice-input/__tests__/VoiceInputSection.recordingGate.test.ts": {
       "sourceReads": 9
-    },
-    "apps/mobile/src/__tests__/agentCapabilitiesCache.test.ts": {
-      "resetModules": 1
     },
     "apps/mobile/src/__tests__/cacheWriteNotice.test.ts": {
       "resetModules": 1

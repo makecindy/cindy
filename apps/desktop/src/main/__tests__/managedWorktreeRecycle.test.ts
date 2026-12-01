@@ -13,7 +13,20 @@ const snapshot = vi.hoisted(() => vi.fn());
 const baselineMatches = vi.hoisted(() => vi.fn());
 const query = vi.hoisted(() => vi.fn());
 const git = vi.hoisted(() => vi.fn());
+const physicalRm = vi.hoisted(() => vi.fn());
 
+vi.mock('original-fs', async () => {
+  const actual = await vi.importActual<typeof import('node:fs') & { default?: typeof import('node:fs') }>('node:fs');
+  const base = actual.default ?? actual;
+  const promises = {
+    ...base.promises,
+    rm: (...args: Parameters<typeof actual.promises.rm>) => {
+      physicalRm(...args);
+      return fs.rm(...args);
+    },
+  };
+  return { ...base, promises, default: { ...base, promises } };
+});
 vi.mock('electron', () => ({ app: { getPath: (name: string) => name === 'appData' ? path.join(state.root, 'app-data') : (state.userData || state.root) } }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.userData || state.root, getAppDataDir: () => path.join(state.root, 'app-data') }));
 vi.mock('../worktree/worktreeStore', () => ({
@@ -81,6 +94,7 @@ describe('shared worktree recycling', () => {
     state.refs = [{ id: meta.sessionId, status: 'archived', source: 'desktop', workingDir: meta.path, worktreePath: meta.path, currentDatabase: true }];
     removable = true;
     query.mockReset().mockImplementation(async () => state.refs);
+    physicalRm.mockReset();
     snapshot.mockReset().mockResolvedValue({ head: 'actual-head', tree: 'file-tree', indexTree: 'index-tree', commit: 'saved-commit', ref: 'saved-ref', untracked: true });
     baselineMatches.mockReset().mockResolvedValue(true);
     unmergedDiscardCapture.mockReset().mockResolvedValue({ head: 'actual-head', headRef: 'refs/heads/cindy/one', indexHash: 'idx-hash', tree: 'unmerged-tree' });
@@ -165,7 +179,7 @@ describe('shared worktree recycling', () => {
 
   it('saves new files in the Git snapshot, writes no archive, and drops registration after deletion', async () => {
     expect(await recycle()).toBe(true);
-    expect(snapshot).toHaveBeenCalledWith(meta.path, expect.any(String), { includeUntracked: true });
+    expect(snapshot).toHaveBeenCalledWith(meta.path, expect.any(String), { includeUntracked: true, captureConflictState: true });
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(state.registry.has(meta.sessionId)).toBe(false);
     const record = await readRecycleRecord(meta.path);
@@ -661,5 +675,49 @@ describe('shared worktree recycling', () => {
     expect(git).not.toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
     // Synthetic recovery ref is still released because the surviving branch anchors HEAD.
     expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
+  });
+
+  it('removes fallback residual directories including .asar archives via physical original-fs', async () => {
+    const asarDir = path.join(meta.path, 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'Resources');
+    await fs.mkdir(asarDir, { recursive: true });
+    await fs.writeFile(path.join(asarDir, 'default_app.asar'), 'physical-asar-bytes');
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args.includes('remove')) {
+        await fs.rm(path.join(meta.path, '.git'), { force: true });
+        throw new Error('git worktree remove failed');
+      }
+      return originalGit(args);
+    });
+    expect(await recycle()).toBe(true);
+    expect(physicalRm).toHaveBeenCalledWith(meta.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+    expect(state.registry.has(meta.sessionId)).toBe(false);
+  });
+
+  it('never treats a snapshot with conflictTree as clean even when tree matches HEAD', async () => {
+    const headSha = 'a'.repeat(40);
+    const treeSha = 'b'.repeat(40);
+    const conflictTreeSha = 'e'.repeat(40);
+    const commitSha = 'c'.repeat(40);
+    const recoveryRef = 'refs/cindy/worktree-recovery/test/conflict-op';
+    snapshot.mockResolvedValue({
+      head: headSha, headRef: 'refs/heads/cindy/one', tree: treeSha, indexTree: treeSha,
+      conflictTree: conflictTreeSha, commit: commitSha, ref: recoveryRef, indexHash: 'd'.repeat(64), untracked: true,
+    });
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes(`${headSha}^{tree}`)) return { stdout: `${treeSha}\n` };
+      if (args[0] === 'for-each-ref' && args.includes('--contains')) return { stdout: 'refs/heads/cindy/one\nrefs/heads/main\n' };
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: `worktree ${meta.baseRepo}\nbranch refs/heads/main\n` };
+      return originalGit(args);
+    });
+
+    expect(await recycle()).toBe(true);
+    expect(git).not.toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(releaseSnapshot).not.toHaveBeenCalled();
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.snapshot).toMatchObject({ commit: commitSha, ref: recoveryRef, conflictTree: conflictTreeSha });
   });
 });

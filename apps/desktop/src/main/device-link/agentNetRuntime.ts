@@ -5,7 +5,7 @@ import { app } from 'electron';
 import { currentLinkTraffic } from './linkTraffic.desktop.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { AgentNetWorkerSocket, type AgentNetAppSocket, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
-import { DeviceLinkRegistrationRemovedError, isScopedPeer } from '@cindy/device-link';
+import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import { CERT_LIFETIME_MS, agentNetStunServer, type DeviceView } from '@cindy/agent-net-protocol';
@@ -121,6 +121,7 @@ export function agentNetListedPhones(): readonly string[] {
 }
 const relayListeners = new Set<() => void>();
 const pathListeners = new Set<() => void>();
+const delegationListeners = new Set<(socket: AgentNetAppSocket | null) => void>();
 /** Agent-Net 握手和路径状态变化，供远程连接拓扑刷新。 */
 export function onAgentNetPathChange(listener: () => void): () => void {
   pathListeners.add(listener);
@@ -131,6 +132,18 @@ function pathChanged(): void {
     try { listener(); } catch (error) { agentNetLog.error('agent-net path listener threw', error); }
   }
 }
+/** 目录里的 delegations 更新（或承载它的连接关闭/切换），事件驱动唤醒等待授权落地的调用方。 */
+export function onAgentNetDelegationsChange(listener: (socket: AgentNetAppSocket | null) => void): () => void {
+  delegationListeners.add(listener);
+  return () => { delegationListeners.delete(listener); };
+}
+function delegationsChanged(socket: AgentNetAppSocket | null): void {
+  for (const listener of [...delegationListeners]) {
+    try { listener(socket); } catch (error) { agentNetLog.error('agent-net delegation listener threw', error); }
+  }
+}
+/** 触发主连接有界、单飞的目录与委托刷新（受 workerSocket 冷却保护）。 */
+export function refreshCurrentAgentNetDirectory(): void { current?.refreshDirectory?.(); }
 /**
  * Agent-Net 主连接经中转的数据报现在怎么走：中转的 UDP 端口还是 WebSocket，以及这条路最近一次的往返毫秒数
  * （UDP 是登记到确认，WebSocket 是心跳）。没连着中转、不是 Agent-Net 主连接时为 null。远程连接页写在中转点上。
@@ -175,6 +188,14 @@ const scopedSockets = new Set<AgentNetAppSocket>();
  */
 let scopedSessionRoute: (peer: string) => AgentNetAppSocket | 'primary' | null = () => null;
 export function setAgentNetScopedSessionRoute(route: (peer: string) => AgentNetAppSocket | 'primary' | null): void { scopedSessionRoute = route; }
+let pendingScopedSocket: {
+  isConnecting(peer: string): boolean;
+  wait(peer: string, maxWaitMs: number): Promise<AgentNetAppSocket | null>;
+} | null = null;
+export function setAgentNetPendingScopedSocket(hooks: {
+  isConnecting(peer: string): boolean;
+  wait(peer: string, maxWaitMs: number): Promise<AgentNetAppSocket | null>;
+} | null): void { pendingScopedSocket = hooks; }
 function sessionSocket(peer: string): AgentNetAppSocket | null {
   if (!isScopedPeer(peer)) return current;
   let route: AgentNetAppSocket | 'primary' | null;
@@ -241,29 +262,99 @@ export function agentNetPeerRoute(peer: string): { path: 'direct' | 'relay' | nu
   const socket = sessionSocket(peer);
   return { path: socket?.pathTo(peer) ?? null, rttMs: socket?.peerSnapshot(peer)?.rttMs ?? null };
 }
+const SCOPED_TARGET_WAIT_MS = 4_000;
+const SCOPED_DIRECTORY_REFRESH_DELAY_MS = 400;
+
+function waitScopedPeerTarget(peer: string, socket: AgentNetAppSocket, deadline: number): Promise<boolean> {
+  if (sessionSocket(peer) !== socket) return Promise.resolve(false);
+  if (socket.scopedPeerTarget(peer)) return Promise.resolve(true);
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const cleanups: Array<() => void> = [];
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearTimeout(refreshTimer);
+      for (const cleanup of cleanups) {
+        try { cleanup(); } catch { /* Best-effort listener teardown. */ }
+      }
+      resolve(ok);
+    };
+    const check = () => {
+      if (sessionSocket(peer) !== socket) { finish(false); return; }
+      if (socket.scopedPeerTarget(peer)) finish(true);
+    };
+    cleanups.push(onAgentNetDelegationsChange(check));
+    if (typeof socket.on === 'function' && typeof socket.removeListener === 'function') {
+      socket.on('delegations', check);
+      socket.on('directory', check);
+      socket.once('close', check);
+      cleanups.push(() => {
+        socket.removeListener('delegations', check);
+        socket.removeListener('directory', check);
+        socket.removeListener('close', check);
+      });
+    }
+    const refreshDelay = Math.min(SCOPED_DIRECTORY_REFRESH_DELAY_MS, remaining);
+    if (typeof socket.refreshDirectory === 'function' && refreshDelay < remaining) {
+      refreshTimer = setTimeout(() => {
+        if (done || sessionSocket(peer) !== socket || socket.scopedPeerTarget(peer)) return;
+        try { socket.refreshDirectory?.(); } catch { /* Best-effort directory sync. */ }
+      }, Math.ceil(refreshDelay));
+      refreshTimer.unref?.();
+    }
+    timer = setTimeout(() => finish(sessionSocket(peer) === socket && !!socket.scopedPeerTarget(peer)), Math.ceil(remaining));
+    timer.unref?.();
+    check();
+  });
+}
+
 /**
  * 第一次建链之前先连上对方电脑，让会话赶在第一条消息之前建好（PortableSocket.connectSession）：受邀者第一次用分享，
  * 或同账号的电脑此刻在线、连接还没建。
+ * 跨账号对端只在真正的专用分享连接上事件驱动等待目录与委托落地，并按需触发有界目录刷新；未迁移旧分享或旧执行机
+ * 落到主连接时立即返回 false，不拖慢首包。
  */
 export async function connectAgentNetSessionPeer(peer: string): Promise<boolean> {
-  const socket = sessionSocket(peer);
-  if (!socket?.connectSession) return false;
-  if (isScopedPeer(peer) && !socket.scopedPeerTarget(peer)) {
-    const deadline = performance.now() + 1500;
-    while (performance.now() < deadline && sessionSocket(peer) === socket && !socket.scopedPeerTarget(peer)) {
-      await new Promise<void>((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
-    }
-    if (sessionSocket(peer) !== socket) return false;
+  if (!isScopedPeer(peer)) {
+    const socket = sessionSocket(peer);
+    return socket?.connectSession ? socket.connectSession(peer) : false;
+  }
+  const deadline = performance.now() + SCOPED_TARGET_WAIT_MS;
+  let socket = sessionSocket(peer);
+  if (socket && socket === current) return false;
+  if (!socket) {
+    if (!pendingScopedSocket?.isConnecting(peer)) return false;
+    const waited = await pendingScopedSocket.wait(peer, Math.max(0, deadline - performance.now()));
+    socket = waited && sessionSocket(peer) === waited ? waited : sessionSocket(peer);
+    if (!socket || socket === current) return false;
+  }
+  if (!socket.connectSession) return false;
+  if (!socket.scopedPeerTarget(peer)) {
+    const ready = await waitScopedPeerTarget(peer, socket, deadline);
+    if (!ready || sessionSocket(peer) !== socket) return false;
   }
   return socket.connectSession(peer);
 }
 /**
  * 这个对端在本机 Agent-Net 上的状态（AgentNetSessionLinksOptions.agentNetPeer）。同步，用 worker 最近一次报的状态；
- * 本机关着 Agent-Net、同账号的它不在本账号的 Agent-Net 目录里、跨账号的它没有能开会话的连接时为 null。
+ * 本机关着 Agent-Net、同账号的它不在本账号的 Agent-Net 目录里、跨账号的它没有能开会话的专用分享连接时为 null。
  */
 export function agentNetPeerState(peer: string): 'online' | 'offline' | null {
-  // 跨账号：这个资源有能开会话的连接（它登记的分享连接，或还没登记时的主连接）且开着 Agent-Net。
-  if (isScopedPeer(peer)) { try { return isAgentNetActive() && sessionSocket(peer) ? 'online' : null; } catch { return null; } }
+  // 跨账号：只在有专用分享连接（或正在建立该分享连接）且开着 Agent-Net 时报告 online；落到主连接说明不是可拨号的分享目标。
+  if (isScopedPeer(peer)) {
+    try {
+      if (!isAgentNetActive()) return null;
+      const socket = sessionSocket(peer);
+      if (socket && socket !== current) return 'online';
+      return !socket && pendingScopedSocket?.isConnecting(peer) ? 'online' : null;
+    } catch { return null; }
+  }
   if (!current) return null;
   try {
     if (!isAgentNetActive() || !current.knowsPeer(peer)) return null;
@@ -341,7 +432,7 @@ export function createAgentNetTenantRequest(networkUuid: string, seed: string, i
   } });
   const bootstrap = ensureOwnerAgentNetBootstrap(networkUuid, input.name);
   return signTenantJoinRequest({ requestId: randomUUID(), inviteCode: input.inviteCode, bootstrap,
-    accountName: input.accountName, deviceName: deviceName().trim().slice(0, 64) || 'Cindy' }, input.pairingSecret);
+    accountName: input.accountName, deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy') }, input.pairingSecret);
 }
 export function isAgentNetActive(): boolean {
   if (isAppSessionBoundaryPending()) return false;
@@ -629,9 +720,11 @@ export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCur
       onDelegationRequests: requests => approver?.update(requests),
       onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); } });
     try { assertCurrent(); } catch (error) { socket.close(); throw error; }
-    socket.once('close', () => { approver?.close(); scopedSockets.delete(socket); });
+    socket.on('delegations', () => delegationsChanged(socket));
+    socket.once('close', () => { approver?.close(); scopedSockets.delete(socket); delegationsChanged(socket); });
     peerConnectedAt.set(socket, connectedAt);
     scopedSockets.add(socket);
+    delegationsChanged(socket);
     // 跨账号也跟着「Agent-Net (Beta)」开关：开关一变，分享连接整批重建（agentNetSelectionKey），这里按打开时的开关决定。
     if (sessionConfig && readDeviceLinkSettings().agentNetEnabled === true) socket.useSessions?.(sessionConfigFor(socket, sessionConfig, true));
     return socket;
@@ -798,7 +891,9 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   // 经中转的数据报在 UDP 与 WebSocket 之间切换：远程连接页马上刷新中转点上写的走法（不等 5 秒轮询）。
   socket.on('relay-route', () => { if (current === socket) relayChanged(); });
   socket.on('peer-routes-changed', () => { if (current === socket) pathChanged(); });
+  socket.on('delegations', () => { if (current === socket) delegationsChanged(socket); });
   relayChanged();
+  delegationsChanged(socket);
   // 打开期间结论可能又变了（列表读完、本机刚删了设备）：以现在的为准。
   const live = liveMembers();
   if (live) socket.restrictPeers?.(live.rule());
@@ -823,6 +918,6 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     renewal.unref();
   };
   if (!relay) scheduleRenewal(api.certificate.expiresAt);
-  socket.once('close', () => { if (renewal) clearTimeout(renewal); if (current === socket) { previousSocket = socket; current = null; relayChanged(); } });
+  socket.once('close', () => { if (renewal) clearTimeout(renewal); if (current === socket) { previousSocket = socket; current = null; relayChanged(); delegationsChanged(null); } });
   return socket;
 }
