@@ -783,6 +783,81 @@ describe('TeamPluginDetail', () => {
     expect(api.departments).toHaveBeenCalledTimes(2);
   });
 
+  // Greptile r4750926581 / r4750926590 (#14405): each remote list has one owner holding data, a
+  // running read and a failure. Minimal failing inputs on the previous code: (1) maintainers and
+  // departments both fail; on recovery the departments answer first and a second signal arrives —
+  // the maintainer read still running was asked again and its answer dropped; (2) the editor's
+  // retry succeeded but the page kept its own failure and read again on the next signal; (3) the
+  // page recovered the list but the picker kept its own failure and hid the tree. Tier: jsdom.
+  describe('one owner per remote list', () => {
+    const tech = [{ id: 'd-tech', name: '技术部', parentId: null, sortOrder: 1 }];
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    let offline = true;
+    beforeEach(() => {
+      offline = true;
+      api.departments.mockImplementation(async () => {
+        if (offline) throw new Error('[NETWORK_UNREACHABLE] offline');
+        return tech;
+      });
+    });
+    const openPicker = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: `${team}.edit` }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.audience.add' }));
+      return screen.findByRole('dialog', { name: `${pickerCopy}.title` });
+    };
+
+    it('does not ask a running maintainer read again when another section recovers first', async () => {
+      let answer!: (value: PluginMaintainer[]) => void;
+      api.maintainers.mockRejectedValueOnce(new Error('[NETWORK_UNREACHABLE] offline'))
+        .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      mount(plugin({ visibilityAudience: { type: 'matchAny', departmentIds: ['d-tech'] } }));
+      const section = await screen.findByRole('region', { name: `${team}.maintainers` });
+      await waitFor(() => expect(within(section).getByText(`${copy}.loadFailed`)).toBeTruthy());
+      await settle();
+      offline = false;
+      act(() => { window.dispatchEvent(new Event('online')); });
+      // The departments answer first; the maintainer read is still running.
+      expect(await screen.findByText('技术部')).toBeTruthy();
+      expect(api.maintainers).toHaveBeenCalledTimes(2);
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      await settle();
+      expect(api.maintainers).toHaveBeenCalledTimes(2);
+      await act(async () => answer(people));
+      expect(await screen.findByRole('list', { name: `${team}.maintainers` })).toBeTruthy();
+      expect(api.departments).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not read departments again after the editor retry succeeded', async () => {
+      mount(plugin({ visibilityAudience: { type: 'matchAny', departmentIds: ['d-tech'] } }));
+      const picker = await openPicker();
+      const retry = await within(picker).findByRole('button', { name: `${pickerCopy}.retry` });
+      expect(api.departments).toHaveBeenCalledTimes(1);
+      offline = false;
+      fireEvent.click(retry);
+      await waitFor(() => expect(within(picker).queryByRole('button', { name: `${pickerCopy}.retry` })).toBeNull());
+      expect(within(picker).getAllByText('技术部').length).toBeGreaterThan(0);
+      expect(api.departments).toHaveBeenCalledTimes(2);
+      await settle();
+      const reads = api.departments.mock.calls.length;
+      act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('focus')); });
+      await settle();
+      expect(api.departments.mock.calls.length).toBe(reads);
+    });
+
+    it('shows the department tree in the open picker once the page recovers the list', async () => {
+      mount(plugin({ visibilityAudience: { type: 'matchAny', departmentIds: ['d-tech'] } }));
+      const picker = await openPicker();
+      expect(await within(picker).findByRole('button', { name: `${pickerCopy}.retry` })).toBeTruthy();
+      offline = false;
+      act(() => { window.dispatchEvent(new Event('online')); });
+      await waitFor(() => expect(within(picker).queryByRole('button', { name: `${pickerCopy}.retry` })).toBeNull());
+      expect(within(picker).getAllByText('技术部').length).toBeGreaterThan(0);
+      await settle();
+      expect(api.departments).toHaveBeenCalledTimes(2);
+    });
+  });
+
   // A failed maintainer search is not "nobody matched": it says the search failed.
   it('says a failed maintainer search failed instead of showing no members', async () => {
     api.searchColleagues.mockRejectedValue(new Error('[NETWORK_UNREACHABLE] offline'));
