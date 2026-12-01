@@ -1,11 +1,43 @@
 import type { FeishuChatMembersPage } from './outbound.js';
 
+// List and quote prefixes affect both fence boundaries and whether indentation
+// means code. Use CommonMark source positions without reserializing the reply.
+async function markdownCodeBlocks(text: string) {
+  const blocks: Array<{ start: number; end: number }> = [];
+  if (!/ {4}|\t|`{3}|~{3}/.test(text)) return blocks;
+  const { fromMarkdown } = await import('mdast-util-from-markdown');
+  const pending = fromMarkdown(text).children.slice();
+  // Visit right-to-left so the next source range is at the end of the stack.
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.type === 'code') {
+      const { start, end } = node.position!;
+      blocks.push({ start: start.offset!, end: end.offset! });
+    } else if ('children' in node) {
+      for (const child of node.children) pending.push(child);
+    }
+  }
+  return blocks;
+}
+
 // Consume code, existing tags and link destinations before looking for names.
-function mentionCandidates(text: string, format: 'text' | 'markdown') {
-  const tokens = /^(?: {4}|\t)[^\n]*|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>])(\*{1,3}|_{1,3})?@(?=[\p{L}\p{N}_])/gimu;
+async function mentionCandidates(text: string, format: 'text' | 'markdown') {
+  const blocks = format === 'markdown' ? await markdownCodeBlocks(text) : [];
+  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>])(\*{1,3}|_{1,3})?@(?=[\p{L}\p{N}_])/gimu;
   const candidates: Array<{ start: number; emphasis: string }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
+    while (blocks.length && blocks[blocks.length - 1].end <= match.index) blocks.pop();
+    const block = blocks.at(-1);
+    if (block && block.start <= match.index) {
+      tokens.lastIndex = block.end;
+      continue;
+    }
+    if (format === 'text' && /^\s/.test(match[0])) {
+      const newline = text.indexOf('\n', tokens.lastIndex);
+      tokens.lastIndex = newline < 0 ? text.length : newline + 1;
+      continue;
+    }
     if (match[1]) {
       // Outside code, a backslash escapes one punctuation character. Consume
       // only that character so the rest of a delimiter run can still open code.
@@ -43,7 +75,13 @@ export async function resolveOutboundMentions(
   format: 'text' | 'markdown',
   readPage: (token?: string) => Promise<FeishuChatMembersPage>,
 ): Promise<string> {
-  const candidates = mentionCandidates(text, format);
+  let candidates;
+  try {
+    candidates = await mentionCandidates(text, format);
+  } catch {
+    // Cannot establish protected spans: keep the original message deliverable.
+    return text;
+  }
   if (!candidates.length) return text;
   const aliases = new Map<string, string | null>();
   const tokens = new Set<string>();

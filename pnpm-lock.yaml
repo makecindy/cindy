@@ -1356,6 +1356,9 @@ importers:
       discord.js:
         specifier: ^14.16.0
         version: 14.27.0
+      mdast-util-from-markdown:
+        specifier: 2.0.3
+        version: 2.0.3
     devDependencies:
       '@eslint/js':
         specifier: ^9.0.0

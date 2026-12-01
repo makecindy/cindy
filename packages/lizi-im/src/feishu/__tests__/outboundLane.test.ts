@@ -38,7 +38,7 @@ const larkMocks = vi.hoisted(() => {
     },
   );
   const patch = vi.fn(
-    async (): Promise<{ code?: number; msg?: string; data?: object }> => ({ data: {} }),
+    async (_payload: { data: { content: string } }): Promise<{ code?: number; msg?: string; data?: object }> => ({ data: {} }),
   );
   const getMessage = vi.fn(
     function (
@@ -107,7 +107,9 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 }));
 
 import * as outbound from '../outbound.js';
-import { start } from '../streamingText.js';
+import { FEISHU_CARD_REQUEST_MAX_BYTES, start } from '../streamingText.js';
+import { buildReplyCardV2 } from '../cards.js';
+import { messages } from '../messages.js';
 import { createFeishuScope, runInScope } from '../moduleScope.js';
 
 const creds = { appId: 'cli_test', appSecret: 'secret', service: 'feishu' as const };
@@ -205,6 +207,47 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.request).not.toHaveBeenCalled();
     expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ content: expect.stringContaining('@Alex') }),
+    }));
+  });
+
+  // #14337: real finalizer + synthetic member at the serialized 30 KB cut.
+  it('keeps a generated mention whole when splitting a long single-line final card', async () => {
+    const envelope = buildReplyCardV2({ text: 'x', imageMap: null, partNote: messages.streaming.partNote(98, 99) });
+    const overhead = Buffer.byteLength(JSON.stringify({ content: JSON.stringify(envelope) })) - 1;
+    const prefix = 'x'.repeat(FEISHU_CARD_REQUEST_MAX_BYTES - overhead - 8) + ' ';
+    const suffix = ' end'.repeat(30);
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const handle = await start('g/oc_here');
+    await handle.finalize(prefix + '@Alex' + suffix);
+    expect(larkMocks.patch).toHaveBeenCalledTimes(1);
+    expect(larkMocks.create).toHaveBeenCalledTimes(2);
+    const payloads = [larkMocks.patch.mock.calls[0][0].data, larkMocks.create.mock.calls[1][0].data];
+    const parts = payloads.map(({ content }) => {
+      expect(Buffer.byteLength(JSON.stringify({ content }))).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+      return JSON.parse(content).body.elements[0].content as string;
+    });
+    const mention = '<at id="ou_a"></at>';
+    expect(parts.join('')).toBe(prefix + mention + suffix);
+    expect(parts.filter(part => part.includes(mention))).toHaveLength(1);
+  });
+
+  it.each([
+    '> ```js\n> const ticks = "```";\n> @Alex\n> ```',
+    '- ```js\n  const ticks = "```";\n  @Alex\n  ```',
+    '>     @Alex',
+  ])('protects code inside a Markdown container: %s', async code => {
+    await outbound.replyMarkdownText('om_here', code, 'g/oc_here');
+    expect(larkMocks.request).not.toHaveBeenCalled();
+  });
+
+  it('resolves a nested list mention while leaving an indented code sample literal', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const code = '    - @Alex';
+    const list = '- 分工\n    - ';
+    await outbound.replyMarkdownText('om_here', code + '\n\n' + list + '@Alex 请处理', 'g/oc_here');
+    const expected = code + '\n\n' + list + '<at id="ou_a"></at> 请处理';
+    expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(expected)) }),
     }));
   });
 

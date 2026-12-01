@@ -162,6 +162,14 @@ function countPipes(text: string, from: number, to: number): number {
 /** 在字符偏移 p 处下刀(单行超限的兜底), 不拆代理对。 */
 function cutAtChar(text: string, lines: readonly LineInfo[], p: number): Cut {
   let at = p;
+  // A generated Feishu mention is a single Markdown element. Round a cut
+  // inside it up to the end; the fits search can still choose its start.
+  const mentionStart = text.lastIndexOf('<at id="', at - 1);
+  if (mentionStart >= 0 && mentionStart < at) {
+    const mention = /<at id="ou_[\w-]+"><\/at>/y;
+    mention.lastIndex = mentionStart;
+    if (mention.test(text) && at < mention.lastIndex) at = mention.lastIndex;
+  }
   const code = text.charCodeAt(at);
   if (code >= 0xdc00 && code <= 0xdfff) at -= 1;
   let owner = lines[0];
