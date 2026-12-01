@@ -95,12 +95,11 @@ export class StallDiagnostics {
     this.armFlush();
   }
 
-  record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode', fields: Record<string, unknown>): void {
+  record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode' | 'heartbeat' | 'heartbeat-summary', fields: Record<string, unknown>): void {
     try {
       this.armFlush();
       const key = stage === 'admission' ? `${stage}:${fields.reason}`
-        : stage === 'request' ? `${stage}:${fields.outcome}`
-          : stage === 'execution' || stage === 'send' ? `${stage}:${fields.outcome}` : stage;
+        : ['request', 'execution', 'send', 'heartbeat'].includes(stage) ? `${stage}:${fields.outcome}` : stage;
       const count = this.samples.get(key) ?? 0;
       this.samples.set(key, count + 1);
       if (count >= 4) { this.omitted.set(key, (this.omitted.get(key) ?? 0) + 1); return; }
@@ -148,5 +147,73 @@ export class StallDiagnostics {
     }
     this.samples.clear();
     this.omitted.clear();
+  }
+}
+
+const MAX_PENDING_PING_TIMESTAMPS = 8;
+
+/** One socket's ordered relay ping/pong samples. Never used for liveness or retries. */
+export class RelayHeartbeatMeasurements {
+  lastRelayRttMs: number | null = null;
+  private readonly sentAt: number[] = [];
+  // The server replies in order. Each evicted timestamp still has a pong on the wire.
+  private untrackedPongs = 0;
+  private readonly samples: number[] = [];
+  private overdue = 0;
+  private dropped = 0;
+  private readonly summaryTimer: ReturnType<typeof setInterval>;
+
+  constructor(private readonly diagnostics: StallDiagnostics) {
+    this.summaryTimer = setInterval(() => this.flushSummary(), 5 * 60_000);
+  }
+
+  stop(): void {
+    clearInterval(this.summaryTimer);
+  }
+
+  sentPing(now: number): void {
+    const oldest = this.sentAt[0];
+    if (oldest !== undefined) {
+      this.overdue++;
+      this.diagnostics.record('heartbeat', {
+        outcome: 'overdue', oldestTrackedAgeMs: Math.round(now - oldest),
+        pending: this.sentAt.length + this.untrackedPongs, untracked: this.untrackedPongs,
+      });
+    }
+    if (this.sentAt.length === MAX_PENDING_PING_TIMESTAMPS) {
+      this.sentAt.shift();
+      this.untrackedPongs++;
+      this.dropped++;
+    }
+    this.sentAt.push(now);
+  }
+
+  receivedPong(now: number): void {
+    if (this.untrackedPongs > 0) {
+      this.untrackedPongs--;
+      return;
+    }
+    const oldest = this.sentAt.shift();
+    if (oldest === undefined) return;
+    const rttMs = Math.max(0, Math.round(now - oldest));
+    this.lastRelayRttMs = rttMs;
+    this.samples.push(rttMs);
+    if (rttMs >= 3_000) {
+      this.diagnostics.record('heartbeat', { outcome: 'slow', rttMs, pending: this.sentAt.length });
+    }
+  }
+
+  private flushSummary(): void {
+    const count = this.samples.length;
+    if (count) {
+      this.samples.sort((a, b) => a - b);
+      const medianMs = (this.samples[Math.floor((count - 1) / 2)] + this.samples[Math.floor(count / 2)]) / 2;
+      this.diagnostics.record('heartbeat-summary', {
+        samples: count, medianMs, maxMs: this.samples[count - 1], overdue: this.overdue, dropped: this.dropped,
+      });
+    }
+    this.samples.length = 0;
+    this.overdue = 0;
+    this.dropped = 0;
   }
 }
