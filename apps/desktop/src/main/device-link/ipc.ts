@@ -161,6 +161,7 @@ import {
   MAX_CACHED_SESSIONS_PER_DEVICE,
   MAX_CACHED_TEXT_CHARS,
   sessionListActivityTime,
+  type CoerceSessionWorkBudget,
 } from '../../shared/mirrorCacheSessionList.js';
 import {
   getMirrorCache,
@@ -1458,11 +1459,16 @@ const MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET: StructuralBudget = {
 };
 
 /**
- * 单次 putSessionList IPC 允许同步序列化的总扫描字节预算。
+ * 单次 putSessionList IPC 允许同步解析、结构遍历与序列化的总扫描工作预算。
  * 设为输出上限的 2 倍(8MB):既能让 8 台 500 条真实会话(~4.4MB)的直调输入完整扫描,
- * 又在受损 Renderer 通过 V8 structuredClone 共享引用发送 64×500 膨胀载荷时把同步序列化封顶在 ~8MB。
+ * 又在受损 Renderer 通过 V8 structuredClone 共享引用发送 64×500 膨胀载荷(含前置清洗或结构拒绝)时
+ * 将同步 CPU 与序列化总量封顶在 ~8MB 内。
  */
 const MIRROR_CACHE_MAX_SESSION_LIST_SCAN_BYTES = 2 * MIRROR_CACHE_MAX_TOTAL_BYTES;
+/** 单个结构节点与无效/被拒条目的最小扫描工作折算，避免零预算遍历 64×500 病态载荷。 */
+const MIRROR_CACHE_SCAN_NODE_WORK_BYTES = 64;
+const MIRROR_CACHE_MIN_SESSION_SCAN_WORK_BYTES = 64;
+const MIRROR_CACHE_MIN_REJECTED_WORK_BYTES = 256;
 
 interface SessionListScanState {
   remainingScanBytes: number;
@@ -1471,16 +1477,60 @@ interface SessionListScanState {
   scanBudgetReached: boolean;
 }
 
+interface StructuralBudgetResult {
+  readonly ok: boolean;
+  readonly nodes: number;
+  readonly chars: number;
+}
+
 /**
- * 结构体量预检:不序列化,只走一遍计数。深度或节点数超限即判不合格。
+ * 预扣累计扫描预算(用于 `JSON.parse` / `sanitizeSourceName` / `cachedProjectAliases` 等前置工作):
+ * 剩余预算不足以覆盖本次预估开销时立刻标记达顶并返回 `false`，由调用方跳过后续同步工作。
+ */
+function reserveScanBudget(scanState: SessionListScanState, units: number): boolean {
+  if (units <= 0) return scanState.remainingScanBytes > 0;
+  if (units > scanState.remainingScanBytes) {
+    scanState.remainingScanBytes = 0;
+    scanState.scanBudgetReached = true;
+    return false;
+  }
+  scanState.remainingScanBytes -= units;
+  return true;
+}
+
+/**
+ * 记账已发生的扫描/拒绝/序列化工作量:即使条目最终被结构或体积校验拒绝也照样扣减,
+ * 防止受损 Renderer 通过共享引用零成本遍历或绕过前置工作核算。
+ */
+function chargeScanBudget(scanState: SessionListScanState, units: number): void {
+  if (units <= 0) return;
+  scanState.remainingScanBytes = Math.max(0, scanState.remainingScanBytes - units);
+}
+
+function structuralWorkBytes(
+  result: StructuralBudgetResult,
+  budget: StructuralBudget,
+  minBytes: number,
+): number {
+  const estimated = Math.max(
+    result.chars,
+    result.nodes * MIRROR_CACHE_SCAN_NODE_WORK_BYTES,
+    minBytes,
+  );
+  // 单条工作量封顶在单条预算内:单条携带数 MB 标量的病态项只被隔离丢弃,不会一口气打光 8MB 预算连坐同设备合法条目。
+  return Math.min(budget.maxChars, estimated);
+}
+
+/**
+ * 结构体量预检:不序列化,只走一遍计数。深度、节点数或标量字符数超限即判不合格,并返回已遍历计数供调用方计入预算。
  *
  * 顺序很重要 —— 先做这一步再 `JSON.stringify`:对病态嵌套 / 超宽对象直接序列化,本身就是
  * 那个「一次调用拖住 main 进程」的攻击面(review: codex P1)。
  */
-function withinStructuralBudget(
+function measureStructuralBudget(
   value: unknown,
   budget: StructuralBudget = DEFAULT_ITEM_STRUCTURAL_BUDGET,
-): boolean {
+): StructuralBudgetResult {
   let nodes = 0;
   // 标量字符预算:一条里塞一个超大字符串(或超长键名)时,结构预检只把它算作**一个节点**,
   // 于是随后的 JSON.stringify 要先把整份分配 + 走完才撞上 512KB 上限 —— 那时内存已经吃进去了
@@ -1513,7 +1563,15 @@ function withinStructuralBudget(
     }
     return true;
   };
-  return walk(value, 0);
+  const ok = walk(value, 0);
+  return { ok, nodes, chars };
+}
+
+function withinStructuralBudget(
+  value: unknown,
+  budget: StructuralBudget = DEFAULT_ITEM_STRUCTURAL_BUDGET,
+): boolean {
+  return measureStructuralBudget(value, budget).ok;
 }
 
 /**
@@ -1788,46 +1846,61 @@ export async function handleMirrorCacheGetSessionList(
 function sanitizeInboundProjectAliases(
   raw: unknown,
   scanState: SessionListScanState,
-): CachedProjectAliases | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+): { projectAliases?: CachedProjectAliases; chargedBytes: number } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { chargedBytes: 0 };
   const source = raw as { platform?: unknown; aliases?: unknown };
   if (
     typeof source.platform !== 'string'
     || source.platform.length > 64
     || !Array.isArray(source.aliases)
   ) {
-    return undefined;
+    return { chargedBytes: 0 };
   }
-  if (!withinStructuralBudget(source.aliases, MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET)) {
-    scanState.droppedAliases += 1;
-    return undefined;
-  }
-  const parsed = cachedProjectAliases({ platform: source.platform, aliases: source.aliases });
-  if (!parsed) return undefined;
   if (scanState.remainingScanBytes <= 0) {
     scanState.scanBudgetReached = true;
-    return undefined;
+    return { chargedBytes: 0 };
   }
+  const structural = measureStructuralBudget(
+    source.aliases,
+    MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET,
+  );
+  const structuralWork = structuralWorkBytes(
+    structural,
+    MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET,
+    MIRROR_CACHE_MIN_REJECTED_WORK_BYTES,
+  );
+  if (!structural.ok) {
+    chargeScanBudget(scanState, structuralWork);
+    scanState.droppedAliases += 1;
+    return { chargedBytes: structuralWork };
+  }
+  if (!reserveScanBudget(scanState, structuralWork)) {
+    return { chargedBytes: 0 };
+  }
+  const parsed = cachedProjectAliases({ platform: source.platform, aliases: source.aliases });
+  if (!parsed) return { chargedBytes: structuralWork };
   let bytes: number;
   try {
     bytes = Buffer.byteLength(JSON.stringify(parsed) ?? '', 'utf8');
   } catch {
-    scanState.remainingScanBytes -= MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES;
+    const extra = Math.max(0, MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES - structuralWork);
+    chargeScanBudget(scanState, extra);
     scanState.droppedAliases += 1;
-    return undefined;
+    return { chargedBytes: structuralWork + extra };
   }
-  scanState.remainingScanBytes -= bytes;
+  const extra = Math.max(0, bytes - structuralWork);
+  chargeScanBudget(scanState, extra);
   if (bytes > MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES) {
     scanState.droppedAliases += 1;
-    return undefined;
+    return { chargedBytes: structuralWork + extra };
   }
-  return parsed;
+  return { projectAliases: parsed, chargedBytes: Math.max(structuralWork, bytes) };
 }
 
 /**
  * 单设备入站会话的有界筛选与活跃度收敛:
  *  1. 先按 MIRROR_CACHE_MAX_INBOUND_SESSIONS_PER_DEVICE 截断扫描(不触碰超限元素),
- *     并与整次 IPC 共享扫描字节预算(防 64×500 共享引用序列化放大);
+ *     并与整次 IPC 共享扫描工作预算(覆盖前置 JSON 解析/名字清洗、结构拒绝分支与序列化,防 64×500 共享引用放大);
  *  2. 逐条白名单投影并做单条结构/字节预算,病态或超大单条只丢自身、不连坐整台设备;
  *  3. 按 id 去重并按活跃度降序收敛到 MAX_CACHED_SESSIONS_PER_DEVICE,同时确保整台设备
  *     序列化体积不超 MIRROR_CACHE_MAX_ITEM_BYTES,避免合法大设备在进入 store 缩容前被整台丢弃。
@@ -1837,7 +1910,13 @@ function boundedDeviceSessions(
   baseDeviceBytes: number,
   scanState: SessionListScanState,
 ): { sessions: Record<string, unknown>[]; sessionsBytes: number } {
-  const byId = new Map<string, { session: Record<string, unknown>; bytes: number }>();
+  const byId = new Map<
+    string,
+    { session: Record<string, unknown>; bytes: number; activityAt: number }
+  >();
+  const workBudget: CoerceSessionWorkBudget = {
+    consume: (units) => reserveScanBudget(scanState, units),
+  };
   for (
     const rawSession of rawSessions.slice(0, MIRROR_CACHE_MAX_INBOUND_SESSIONS_PER_DEVICE)
   ) {
@@ -1845,29 +1924,56 @@ function boundedDeviceSessions(
       scanState.scanBudgetReached = true;
       break;
     }
-    const session = coerceCachedSession(rawSession);
-    if (!session) continue;
-    if (!withinStructuralBudget(session, MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET)) {
+    const session = coerceCachedSession(rawSession, workBudget);
+    if (!session) {
+      if (scanState.scanBudgetReached) break;
+      chargeScanBudget(scanState, MIRROR_CACHE_MIN_SESSION_SCAN_WORK_BYTES);
+      continue;
+    }
+    const structural = measureStructuralBudget(session, MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET);
+    if (!structural.ok) {
+      chargeScanBudget(
+        scanState,
+        structuralWorkBytes(
+          structural,
+          MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET,
+          MIRROR_CACHE_MIN_REJECTED_WORK_BYTES,
+        ),
+      );
       scanState.droppedSessions += 1;
       continue;
+    }
+    // 结构校验通过时同样按已遍历节点/键名字符预扣工作预算(对齐 sanitizeInboundProjectAliases)，
+    // 防止含大量 undefined 属性的宽对象经 JSON.stringify 折叠成几十字节后绕过 8MB 扫描上限。
+    const structuralWork = structuralWorkBytes(
+      structural,
+      MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET,
+      MIRROR_CACHE_MIN_SESSION_SCAN_WORK_BYTES,
+    );
+    if (!reserveScanBudget(scanState, structuralWork)) {
+      break;
     }
     let bytes: number;
     try {
       bytes = Buffer.byteLength(JSON.stringify(session) ?? '', 'utf8');
     } catch {
-      scanState.remainingScanBytes -= MIRROR_CACHE_MAX_SESSION_BYTES;
+      chargeScanBudget(scanState, Math.max(0, MIRROR_CACHE_MAX_SESSION_BYTES - structuralWork));
       scanState.droppedSessions += 1;
       continue;
     }
-    scanState.remainingScanBytes -= bytes;
+    chargeScanBudget(scanState, Math.max(0, bytes - structuralWork));
     if (bytes > MIRROR_CACHE_MAX_SESSION_BYTES) {
       scanState.droppedSessions += 1;
       continue;
     }
-    byId.set(session.id as string, { session, bytes });
+    byId.set(session.id as string, {
+      session,
+      bytes,
+      activityAt: sessionListActivityTime(session),
+    });
   }
   const sorted = [...byId.values()]
-    .sort((a, b) => sessionListActivityTime(b.session) - sessionListActivityTime(a.session))
+    .sort((a, b) => b.activityAt - a.activityAt)
     .slice(0, MAX_CACHED_SESSIONS_PER_DEVICE);
   const maxSessionArrayBytes = Math.max(0, MIRROR_CACHE_MAX_ITEM_BYTES - baseDeviceBytes);
   const sessions: Record<string, unknown>[] = [];
@@ -1894,12 +2000,12 @@ export async function handleMirrorCachePutSessionList(
   expectedAccountCounter?: unknown,
 ): Promise<{ ok: true }> {
   if (!Array.isArray(devices)) throwIpcError('INVALID_PARAMS', 'devices must be an array');
-  // 先把外层数组截断,再在单遍显式循环里逐台按活跃度、扫描字节与总输出字节预算收敛。
+  // 先把外层数组截断,再在单遍显式循环里逐台按活跃度、扫描工作量与总输出字节预算收敛。
   // 顺序很重要:遍历前必须先 slice —— 否则超长 devices 数组会让 main 同步遍历全量并分配新数组,
   // 截断之后才是「设备数不多但某台带着几十万个 session」这一层(review: codex P1)。
-  // 逐台**只挑需要的四个字段**,不做对象展开,同时共享总扫描预算(8MB)与总输出预算(4MB)并在达顶时
-  // 早停 + 聚合告警,既消除 500 条合法会话(~540KB)被 512KB 单项预检整台丢弃的缺陷,又防止恶意
-  // Renderer 借共享引用在 64×500 规模上放大主进程同步序列化或日志写入。
+  // 逐台**只挑需要的四个字段**,不做对象展开,同时共享总扫描工作预算(8MB,覆盖前置清洗/解析、
+  // 结构拒绝分支与序列化)与总输出预算(4MB)并在达顶时早停 + 聚合告警,既消除 500 条合法会话(~540KB)
+  // 被 512KB 单项预检整台丢弃的缺陷,又防止恶意 Renderer 借共享引用在 64×500 规模上放大 CPU 或日志写入。
   const boundedDevices: Array<{
     deviceId: string | undefined;
     deviceName: string | undefined;
@@ -1930,10 +2036,12 @@ export async function handleMirrorCachePutSessionList(
       typeof source.deviceId === 'string' && isCacheIdWithinLimit(source.deviceId, 'deviceId')
         ? source.deviceId
         : undefined;
-    const projectAliases =
+    const aliasResult =
       deviceId !== undefined
         ? sanitizeInboundProjectAliases(source.projectAliases, scanState)
-        : undefined;
+        : { chargedBytes: 0 };
+    if (scanState.scanBudgetReached) break;
+    const projectAliases = aliasResult.projectAliases;
     const header: {
       deviceId: string | undefined;
       deviceName: string | undefined;
@@ -1949,7 +2057,7 @@ export async function handleMirrorCachePutSessionList(
       sessions: [],
     };
     const baseBytes = Buffer.byteLength(JSON.stringify(header) ?? '', 'utf8');
-    scanState.remainingScanBytes -= baseBytes;
+    chargeScanBudget(scanState, Math.max(0, baseBytes - aliasResult.chargedBytes));
     if (totalBytes + baseBytes > MIRROR_CACHE_MAX_TOTAL_BYTES) {
       payloadBudgetReached = true;
       break;

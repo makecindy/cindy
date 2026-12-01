@@ -26,26 +26,25 @@ export const MAX_CACHED_TEXT_CHARS = 240;
  * 避免对不可信输入做大字符串 `JSON.parse` 或 `sanitizeSourceName` 的 `Array.from` 分配。
  */
 const MAX_COERCED_JSON_STRING_CHARS = 8 * 1024;
+/** `JSON.parse` 相对普通字节计数的预估工作倍率与最小折算，防止 64×500 共享字符串或短非法 JSON 异常放大主进程 CPU。 */
+const COERCE_JSON_PARSE_WORK_MULTIPLIER = 2;
+const COERCE_MIN_JSON_PARSE_WORK_UNITS = 1024;
+/**
+ * `sanitizeSourceName` 对输入逐码点执行 `Array.from` + `.join` + 正则归一，单字符同步开销
+ * 显著高于普通字节计数；按 4× 折算计入扫描预算，确保共享 3×8KB 名字载荷无法放大主进程 CPU。
+ */
+const COERCE_NAME_SANITIZE_WORK_MULTIPLIER = 4;
 
-const CREATED_BY_TEXT_KEYS = [
-  'sessionId',
-  'title',
-  'deviceId',
-  'deviceName',
-  'botId',
-  'botName',
-] as const;
+export interface CoerceSessionWorkBudget {
+  /**
+   * 在执行同步 `JSON.parse` 或 `sanitizeSourceName` 清洗前预扣累计工作预算。
+   * 返回 `false` 表示累计预算已耗尽，应立刻跳过解析并返回 `null`。
+   */
+  consume(units: number): boolean;
+}
 
-function isBoundedCreatedByInput(raw: unknown): boolean {
-  if (typeof raw === 'string') return raw.length <= MAX_COERCED_JSON_STRING_CHARS;
-  if (!isRecord(raw)) return false;
-  for (const key of CREATED_BY_TEXT_KEYS) {
-    const value = raw[key];
-    if (typeof value === 'string' && value.length > MAX_COERCED_JSON_STRING_CHARS) {
-      return false;
-    }
-  }
-  return true;
+function isBoundedOptionalString(value: unknown): boolean {
+  return typeof value !== 'string' || value.length <= MAX_COERCED_JSON_STRING_CHARS;
 }
 
 /**
@@ -132,7 +131,10 @@ export function sessionListActivityTime(
   );
 }
 
-export function coerceCachedSession(input: unknown): Record<string, unknown> | null {
+export function coerceCachedSession(
+  input: unknown,
+  workBudget?: CoerceSessionWorkBudget,
+): Record<string, unknown> | null {
   if (!isRecord(input)) return null;
   if (typeof input.id !== 'string' || !input.id) return null;
   const status = input.status;
@@ -160,17 +162,72 @@ export function coerceCachedSession(input: unknown): Record<string, unknown> | n
       ...(typeof companion.routineId === 'string' ? { routineId: companion.routineId } : {}),
     };
   }
-  if (
-    (typeof input.orcaRemoteLead === 'string'
-      && input.orcaRemoteLead.length <= MAX_COERCED_JSON_STRING_CHARS)
-    || isRecord(input.orcaRemoteLead)
-  ) {
-    const orcaRemoteLead = parseOrcaRemoteLead(input.orcaRemoteLead);
+  const rawLead = input.orcaRemoteLead;
+  if (typeof rawLead === 'string') {
+    if (rawLead.length <= MAX_COERCED_JSON_STRING_CHARS) {
+      const workUnits = Math.max(
+        rawLead.length * COERCE_JSON_PARSE_WORK_MULTIPLIER,
+        COERCE_MIN_JSON_PARSE_WORK_UNITS,
+      );
+      if (workBudget && !workBudget.consume(workUnits)) return null;
+      const orcaRemoteLead = parseOrcaRemoteLead(rawLead);
+      if (orcaRemoteLead) out.orcaRemoteLead = orcaRemoteLead;
+    }
+  } else if (isRecord(rawLead)) {
+    const orcaRemoteLead = parseOrcaRemoteLead(rawLead);
     if (orcaRemoteLead) out.orcaRemoteLead = orcaRemoteLead;
   }
-  if (isBoundedCreatedByInput(input.createdBySession)) {
-    const createdBySession = parseSessionCreatedBy(input.createdBySession);
-    if (createdBySession) out.createdBySession = createdBySession;
+  const rawCreatedBy = input.createdBySession;
+  if (typeof rawCreatedBy === 'string') {
+    if (rawCreatedBy.length <= MAX_COERCED_JSON_STRING_CHARS) {
+      const workUnits = Math.max(
+        rawCreatedBy.length * COERCE_NAME_SANITIZE_WORK_MULTIPLIER,
+        COERCE_MIN_JSON_PARSE_WORK_UNITS,
+      );
+      if (workBudget && !workBudget.consume(workUnits)) return null;
+      const createdBySession = parseSessionCreatedBy(rawCreatedBy);
+      if (createdBySession) out.createdBySession = createdBySession;
+    }
+  } else if (isRecord(rawCreatedBy)) {
+    // 一次性读取固定字段到局部快照，同时消除 getter TOCTOU 并把清洗开销计入前置预算。
+    const kind = rawCreatedBy.kind;
+    const sessionId = rawCreatedBy.sessionId;
+    if (kind === 'session' && typeof sessionId === 'string') {
+      const title = rawCreatedBy.title;
+      const deviceId = rawCreatedBy.deviceId;
+      const deviceName = rawCreatedBy.deviceName;
+      const botId = rawCreatedBy.botId;
+      const botName = rawCreatedBy.botName;
+      if (
+        sessionId.length <= MAX_COERCED_JSON_STRING_CHARS
+        && isBoundedOptionalString(title)
+        && isBoundedOptionalString(deviceId)
+        && isBoundedOptionalString(deviceName)
+        && isBoundedOptionalString(botId)
+        && isBoundedOptionalString(botName)
+      ) {
+        const idChars =
+          sessionId.length
+          + (typeof deviceId === 'string' ? deviceId.length : 0)
+          + (typeof botId === 'string' ? botId.length : 0);
+        const nameChars =
+          (typeof title === 'string' ? title.length : 0)
+          + (typeof deviceName === 'string' ? deviceName.length : 0)
+          + (typeof botName === 'string' ? botName.length : 0);
+        const workUnits = idChars + nameChars * COERCE_NAME_SANITIZE_WORK_MULTIPLIER;
+        if (workBudget && workUnits > 0 && !workBudget.consume(workUnits)) return null;
+        const createdBySession = parseSessionCreatedBy({
+          kind,
+          sessionId,
+          title,
+          deviceId,
+          deviceName,
+          botId,
+          botName,
+        });
+        if (createdBySession) out.createdBySession = createdBySession;
+      }
+    }
   }
   return out;
 }
