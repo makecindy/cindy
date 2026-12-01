@@ -7,12 +7,12 @@
  * 才发生，次数与间隔见 useMobileMixedBalances.ts。Agent 在另一台电脑上运行、又没绑路由的任务不算：账号是那台电脑的，
  * 菜单已经按那台读到的单个账号显示(与 Desktop 相同)。
  */
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { getCachedDeviceProviders } from '@/device-link/deviceProvidersCache';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { useHostModelGroupsPayload } from './hostModelGroups';
 import {
-  buildMobileMixedBalances,
+  buildMobileMixedBalanceSnapshot,
   routeQuotaProbes,
   routeQuotaReadingKey,
   sessionMixedBalanceScope,
@@ -21,7 +21,7 @@ import {
 import { getCachedPluginEngines, isPluginEngineProviderId } from './pluginEngines';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import type { RemoteSession } from './types';
-import { balancePoolKey, useBalancePools, useHostRouteQuota } from './useMobileMixedBalances';
+import { balancePoolKey, useBalancePools, useMixedBalanceSnapshot } from './useMobileMixedBalances';
 
 export function useSessionMixedBalance(
   session: RemoteSession,
@@ -42,9 +42,8 @@ export function useSessionMixedBalance(
   const readable = (target: string | null, providerId: string) =>
     !(target && isProviderShareAgentDeviceId(target)) && (pools.get(balancePoolKey(target, providerId))?.accounts.length ?? 0) > 0;
   const probes = visible && scope && settled ? routeQuotaProbes(scope.payload, readable) : [];
-  const readings = useHostRouteQuota(deviceId, probes, visible);
-  return useMemo(() => {
-    if (!visible || !scope) return null;
+  const calculate = useCallback((nowMs: number, readings: ReadonlyMap<string, number>) => {
+    if (!scope) return { value: null, nextResetAtMs: null };
     // 名字只用手头已有的那台电脑的供应商目录，不为取名字另读一次。
     const cachedProviders = getCachedDeviceProviders(deviceId)?.providers;
     const nameOf = (target: string | null, providerId: string) => {
@@ -62,7 +61,7 @@ export function useSessionMixedBalance(
     const scopedModel = scope.model
       ? (standaloneModelName && !scope.model.displayName ? { ...scope.model, displayName: standaloneModelName } : scope.model)
       : null;
-    const balance = buildMobileMixedBalances({
+    const { balances, nextResetAtMs } = buildMobileMixedBalanceSnapshot({
       payload: scope.payload,
       localProviderIds: scope.localProviderIds,
       ...(scope.localPickedAccounts ? { localPickedAccounts: scope.localPickedAccounts } : {}),
@@ -74,11 +73,13 @@ export function useSessionMixedBalance(
       memberName: nameOf,
       candidateName: (candidate) => `${candidate.model} · ${nameOf(candidate.agentDeviceId ?? null, candidate.providerId)}`,
       accountName: labels.account,
-      nowMs: Date.now(),
-    }).get(scope.key) ?? null;
-    if (!balance) return null;
+      nowMs,
+    });
+    const balance = balances.get(scope.key);
+    if (!balance) return { value: null, nextResetAtMs };
     const title = scope.title ?? (standaloneModelName && balance.name !== standaloneModelName ? `${standaloneModelName} · ${balance.name}` : balance.name);
-    return title === balance.name ? balance : { ...balance, name: title };
+    return { value: title === balance.name ? balance : { ...balance, name: title }, nextResetAtMs };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, scope, pools, readings, deviceId, session.model, session.providerId]);
+  }, [scope, pools, deviceId, session.model, session.providerId]);
+  return useMixedBalanceSnapshot(deviceId, probes, visible && !!scope, calculate);
 }

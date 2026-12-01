@@ -34,7 +34,7 @@ vi.mock('@/session/UnifiedModelPickerView', () => ({ UnifiedModelPickerView: (p:
 vi.mock('@/session/useMobileMixedBalances', async () => {
   const real = await vi.importActual<typeof import('@/session/mobileMixedBalance')>('@/session/mobileMixedBalance');
   return { useMobileMixedBalances: (options: any) => (options.visible ? real.buildMobileMixedBalances({
-    ...options, poolOf: (device: string | null, id: string) => test.balancePools[`${device ?? ''}/${id}`],
+    ...options, nowMs: test.now, poolOf: (device: string | null, id: string) => test.balancePools[`${device ?? ''}/${id}`],
     routeLeftOf: () => null, isShare: () => false,
   }) : new Map()) };
 });

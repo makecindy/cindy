@@ -624,7 +624,6 @@ export function UnifiedModelPickerSheet(
     memberName: mixedMemberName,
     candidateName: (candidate) => `${candidate.model} · ${mixedMemberName(candidate.agentDeviceId ?? null, candidate.providerId)}`,
     accountName: (index) => t("models.unified.accountFallback", { index }),
-    nowMs: now,
   });
   const shownMergedSourceId = sourceRoutes.shownAs(
     p.selectedProviderId,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type { GhostHarnessUsage } from "@cindy/plugin-protocol";
 import type { ProviderView } from "@cindy/model-providers/registry";
@@ -485,6 +485,9 @@ export function useMobileModelQuotas(
     ]),
   );
   const stored = state?.binding === binding ? state.values : undefined;
+  /** Accounts of one provider for mixed balances; null device means the task's own computer. */
+  const balancePoolOf = useCallback((targetDeviceId: string | null, providerId: string) =>
+    balancePoolOfValue(stored?.[quotaKey(targetDeviceId ?? deviceId, providerId)], now), [stored, deviceId, now]);
   return {
     quotas,
     pluginEngineQuotas,
@@ -493,9 +496,7 @@ export function useMobileModelQuotas(
       quotas[quotaKey(targetDeviceId, providerId)],
     /** The first read of this set of accounts has returned (or there is nothing to read). */
     poolsReady: sources === "[]" || stored !== undefined,
-    /** Accounts of one provider for mixed balances; `targetDeviceId` null is the task's own computer. */
-    balancePoolOf: (targetDeviceId: string | null, providerId: string) =>
-      balancePoolOfValue(stored?.[quotaKey(targetDeviceId ?? deviceId, providerId)], now),
+    balancePoolOf,
   };
 }
 

@@ -8,7 +8,7 @@
  * 手机上「本机」是任务所在的那台被控电脑：路由、账号池都是它的。这里只有计算，数据由调用方给：
  *   - 路由与成员：`model-groups:get` 带回来的那一份(sourceRouteProviders.ts)；
  *   - 账号：被控电脑和自己另外几台电脑的账号池(useMobileModelQuotas 已经在读的那一份)；
- *   - 读不到账号的成员(别人分享来的、插件引擎、此刻连不上的电脑)：被控电脑选路时读到的那一份(useHostRouteQuota)。
+ *   - 读不到账号的成员(别人分享来的、插件引擎、此刻连不上的电脑)：被控电脑选路时读到的那一份(useMixedBalanceSnapshot)。
  * 与 Desktop 的差别(读不到的数据)：被控电脑上建的「电脑组」手机读不到成员，按它自己的账号池算；别人分享带来的不记名额度
  * 手机不读，写选路时读到的那一份。
  */
@@ -19,6 +19,7 @@ import {
   type BalanceAccountUsage,
   type ExpiringQuota,
 } from '@cindy/maker-shared/mixed-balance';
+import { nextCodexBucketStaleAtMs } from '@cindy/maker-shared/codex-usage-buckets';
 import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import {
   MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX,
@@ -294,8 +295,44 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
   return out;
 }
 
+/** 与余额计算看同一批账号；取下一次窗口过期或 Codex 重新选桶的时刻。 */
+export function buildMobileMixedBalanceSnapshot(input: MixedBalanceInput) {
+  const { nowMs } = input;
+  let nextResetAtMs: number | null = null;
+  const consider = (at: number) => {
+    if (Number.isFinite(at) && at > nowMs && (nextResetAtMs === null || at < nextResetAtMs)) nextResetAtMs = at;
+  };
+  const seen = new Set<BalanceAccountUsage>();
+  const balances = buildMobileMixedBalances({
+    ...input,
+    poolOf: (deviceId, providerId) => {
+      const pool = input.poolOf(deviceId, providerId);
+      for (const { usage } of pool?.accounts ?? []) {
+        if (!usage || seen.has(usage)) continue;
+        seen.add(usage);
+        const { claude, codex, plugin } = usage;
+        for (const window of [claude?.fiveHour, claude?.sevenDay, ...(Array.isArray(claude?.scoped) ? claude.scoped : [])]) {
+          if (typeof window?.resetsAt === 'number') consider(window.resetsAt * 1000);
+        }
+        for (const bucket of Object.values(codex?.buckets ?? {})) {
+          for (const window of [bucket?.primary, bucket?.secondary]) {
+            if (typeof window?.resetsAt === 'number') consider(window.resetsAt * 1000);
+          }
+        }
+        const staleAt = nextCodexBucketStaleAtMs(codex?.buckets, nowMs);
+        if (staleAt !== null) consider(staleAt + 1); // 桶在宽限结束后的第一毫秒移出匹配。
+        for (const window of Array.isArray(plugin?.windows) ? plugin.windows : []) {
+          if (typeof window?.resetsAt === 'number') consider(window.resetsAt);
+        }
+      }
+      return pool;
+    },
+  });
+  return { balances, nextResetAtMs };
+}
+
 /**
- * 读不到账号、要靠被控电脑选路时的读数来写余额的成员，分别在哪几条路由里：只为这些路由向被控电脑问一次(useHostRouteQuota)，
+ * 读不到账号、要靠被控电脑选路时的读数来写余额的成员，分别在哪几条路由里：只为这些路由向被控电脑问一次(useMixedBalanceSnapshot)，
  * 账号都读得到的路由不问。自定义路由引用的合并模型按模型逐条试算，总览只补读还没有样本的成员。
  */
 export function routeQuotaProbes(

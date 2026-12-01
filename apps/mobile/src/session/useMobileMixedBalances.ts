@@ -6,12 +6,12 @@
  * 用被控电脑已有的选路试算(`model-groups:resolve`，只看不选、只取它手头已有的额度，不让它为此去采集)；同一组路由只读一次，
  * 不轮询、失败不重试(读不到的成员不算进平均，与 Desktop 读不到时相同)。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState } from 'react-native';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { subscribeRemoteSubscriptionAccountsChanged, useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
-  buildMobileMixedBalances,
+  buildMobileMixedBalanceSnapshot,
   currentRouteQuotaReadings,
   parseRouteQuotaReadings,
   routeQuotaProbes,
@@ -28,18 +28,21 @@ import type { HostModelGroupsPayload } from './sourceRouteProviders';
 const NO_BALANCES: ReadonlyMap<string, MobileMixedBalance> = new Map();
 const NO_READINGS: ReadonlyMap<string, number> = new Map();
 
-/** 这几条路由在被控电脑选路时各来源的余额；`routeIds` 为空或界面看不见时不读。 */
-export function useHostRouteQuota(deviceId: string, routeIds: readonly string[], visible: boolean): ReadonlyMap<string, number> {
+/** 两种读数共用同一时间快照；窗口到期只重算，不向电脑再发请求。 */
+export function useMixedBalanceSnapshot<T>(
+  deviceId: string, routeIds: readonly string[], visible: boolean,
+  calculate: (nowMs: number, readings: ReadonlyMap<string, number>) => { value: T; nextResetAtMs: number | null },
+): T | null {
   const { invoke, status, connectionEpoch } = useDeviceLink();
   const key = routeIds.join('\u0001');
   const binding = `${deviceId}\u0002${key}`;
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   useEffect(() => {
-    if (!visible || !key) return;
+    if (!visible) return;
     setForeground(AppState.currentState === 'active');
     const sub = AppState.addEventListener('change', (next) => setForeground(next === 'active'));
     return () => sub.remove();
-  }, [key, visible]);
+  }, [visible]);
   const [state, setState] = useState<{ binding: string; samples: RouteQuotaSamples } | null>(null);
   useEffect(() => {
     if (!visible || !key || !deviceId || status !== 'online' || !foreground || AppState.currentState !== 'active') return;
@@ -64,17 +67,22 @@ export function useHostRouteQuota(deviceId: string, routeIds: readonly string[],
   }, [binding, deviceId, key, visible, foreground, status, connectionEpoch, invoke]);
   const [expiryTick, setExpiryTick] = useState(0);
   const samples = state?.binding === binding ? state.samples : null;
-  const current = useMemo(() => visible && foreground && samples
-    ? currentRouteQuotaReadings(samples, Date.now()) : null,
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  [visible, foreground, samples, expiryTick]);
+  const current = useMemo(() => {
+    if (!visible || !foreground || AppState.currentState !== 'active') return null;
+    const nowMs = Date.now();
+    const fallback = samples && currentRouteQuotaReadings(samples, nowMs);
+    const { value, nextResetAtMs } = calculate(nowMs, fallback?.readings ?? NO_READINGS);
+    const next = Math.min(nextResetAtMs ?? Infinity, fallback?.nextResetAtMs ?? Infinity);
+    return { value, next };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, foreground, samples, calculate, expiryTick]);
   useEffect(() => {
-    if (current?.nextResetAtMs == null) return;
+    if (!current || !Number.isFinite(current.next)) return;
     const timer = setTimeout(() => setExpiryTick((tick) => tick + 1),
-      Math.min(Math.max(Math.ceil(current.nextResetAtMs - Date.now()), 0), 2_147_483_647));
+      Math.min(Math.max(Math.ceil(current.next - Date.now()), 0), 2_147_483_647));
     return () => clearTimeout(timer);
   }, [current]);
-  return current?.readings ?? NO_READINGS;
+  return current?.value ?? null;
 }
 
 export interface MobileMixedBalanceOptions extends Pick<MixedBalanceInput, 'memberName' | 'candidateName' | 'accountName'> {
@@ -86,21 +94,17 @@ export interface MobileMixedBalanceOptions extends Pick<MixedBalanceInput, 'memb
   /** 账号池读完第一遍了没有：没读完就不去问选路时的读数(否则每个成员都像是读不到)。 */
   poolsReady: boolean;
   poolOf(deviceId: string | null, providerId: string): BalancePool | undefined;
-  nowMs: number;
 }
 
 /** 被控电脑上每条路由、每个多账号供应商的混合余额(键见 mobileMixedBalance.ts 的 mixedBalanceKeyOf*)。 */
 export function useMobileMixedBalances(options: MobileMixedBalanceOptions): ReadonlyMap<string, MobileMixedBalance> {
-  const { deviceId, visible, payload, localProviderIds, poolsReady, poolOf, memberName, candidateName, accountName, nowMs } = options;
+  const { deviceId, visible, payload, localProviderIds, poolsReady, poolOf, memberName, candidateName, accountName } = options;
   const probes = visible && poolsReady
     ? routeQuotaProbes(payload, (target, providerId) => !(target && isProviderShareAgentDeviceId(target)) && (poolOf(target, providerId)?.accounts.length ?? 0) > 0)
     : [];
-  const readings = useHostRouteQuota(deviceId, probes, visible);
   const localKey = localProviderIds.join('\u0001');
-  // 调用方每次渲染给的函数都是新的；它们读的数据随 nowMs(显示时钟与读取完成时都会变)更新，按 nowMs 重算即可。
-  return useMemo(() => {
-    if (!visible || !payload && !localKey) return NO_BALANCES;
-    return buildMobileMixedBalances({
+  const calculate = useCallback((nowMs: number, readings: ReadonlyMap<string, number>) => {
+    const { balances, nextResetAtMs } = buildMobileMixedBalanceSnapshot({
       payload,
       localProviderIds: localKey ? localKey.split('\u0001') : [],
       poolOf,
@@ -111,8 +115,10 @@ export function useMobileMixedBalances(options: MobileMixedBalanceOptions): Read
       accountName,
       nowMs,
     });
+    return { value: balances, nextResetAtMs };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, payload, localKey, readings, nowMs, poolsReady]);
+  }, [payload, localKey, poolOf, poolsReady]);
+  return useMixedBalanceSnapshot(deviceId, probes, visible && (!!payload || !!localKey), calculate) ?? NO_BALANCES;
 }
 
 const NO_POOLS: ReadonlyMap<string, BalancePool> = new Map();
