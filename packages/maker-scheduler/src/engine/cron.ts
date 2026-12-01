@@ -39,7 +39,7 @@ export function parseCron(expr: string): ParsedCron {
   }
   const [mi, h, dom, mo, dow] = parts;
   const dowField = parseField(dow, RANGES.dayOfWeek, /* allowDowSeven */ true);
-  return {
+  const cron: ParsedCron = {
     minute: parseField(mi, RANGES.minute),
     hour: parseField(h, RANGES.hour),
     dayOfMonth: parseField(dom, RANGES.dayOfMonth),
@@ -49,6 +49,16 @@ export function parseCron(expr: string): ParsedCron {
     dowRestricted: dow !== '*',
     expr: trimmed,
   };
+  // Two restricted day fields are ORed, so a weekday can match even when the
+  // requested date never occurs. Otherwise, test the earliest day against a
+  // leap year's month lengths to reject impossible dates without scanning.
+  const canMatchByWeekday = cron.domRestricted && cron.dowRestricted;
+  if (!canMatchByWeekday && cron.month.every(month =>
+    cron.dayOfMonth[0] > new Date(Date.UTC(2000, month, 0)).getUTCDate()
+  )) {
+    throw new Error(`Invalid cron expression (no matching calendar day): ${expr}`);
+  }
+  return cron;
 }
 
 function parseField(token: string, range: FieldRange, allowDowSeven = false): number[] {
@@ -95,7 +105,7 @@ function parseField(token: string, range: FieldRange, allowDowSeven = false): nu
       // "N/S" expands as "N,N+S,N+2S,...,max"
       hi = stepPart !== undefined ? effectiveMax : v;
     }
-    if (lo < range.min || hi > effectiveMax) {
+    if (lo < range.min || lo > effectiveMax || hi > effectiveMax) {
       throw new Error(`Field "${part}" out of range [${range.min}, ${effectiveMax}]`);
     }
     for (let v = lo; v <= hi; v += step) {
@@ -322,6 +332,9 @@ export function nextRun(expr: string, fromMs: number, tz: string): number {
       continue;
     }
 
+    // A slot reached by walking already passed through fromWallClock. Resolve
+    // an exact match at the initial minute too, so a repeated time fires once.
+    if (cur === startMs) return Math.max(cur, fromWallClock(w.y, w.mo, w.d, w.h, w.mi, tz));
     return cur;
   }
   throw new Error(`Could not find next run within iteration limit for "${expr}"`);

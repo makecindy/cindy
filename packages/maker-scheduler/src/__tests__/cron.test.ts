@@ -36,8 +36,9 @@ describe('parseCron', () => {
     expect(parseCron('0 0 * * 5/2').dayOfWeek).toEqual([0, 5]);
   });
 
-  it('rejects out-of-range minute', () => {
+  it('rejects out-of-range minutes, including a stepped segment after a valid minute', () => {
     expect(() => parseCron('60 * * * *')).toThrow();
+    expect(() => parseCron('1,60/2 * * * *')).toThrow(/out of range/);
   });
 
   it('rejects wrong field count', () => {
@@ -80,6 +81,19 @@ describe('nextRun', () => {
     const from = Date.UTC(2026, 1, 28, 0, 0, 0);
     const next = nextRun('30 14 27 2 *', from, 'UTC');
     expect(next).toBe(Date.UTC(2027, 1, 27, 14, 30, 0));
+  });
+
+  it('rejects a day absent from every selected month before the wall-clock search', () => {
+    expect(() => nextRun('0 0 31 2,4 *', Date.UTC(2026, 0, 1), 'UTC'))
+      .toThrow(/no matching calendar day/);
+  });
+
+  it.each([
+    ['0 0 29 2 *', Date.UTC(2028, 1, 29)],
+    ['0 0 31 2,3,4 *', Date.UTC(2026, 2, 31)],
+    ['0 0 31 2 1', Date.UTC(2026, 1, 2)],
+  ] as const)('finds a slot for %s when a leap year, another month or a weekday can match', (expr, expected) => {
+    expect(nextRun(expr, Date.UTC(2026, 0, 1), 'UTC')).toBe(expected);
   });
 
   it('every 30 minutes — from 14:45 wraps to 15:00 (regression: not 16:00)', () => {
@@ -208,6 +222,14 @@ describe('nextRun', () => {
     const next = nextRun('45 1 * * *', from, 'America/New_York');
     expect(next).toBe(Date.UTC(2026, 10, 1, 6, 45, 0));
     expect(next).toBeGreaterThan(from);
+  });
+
+  it('DST fall-back overlap: a directly matching minute fires only in the later occurrence', () => {
+    const expr = '45 1 * * *';
+    const tz = 'America/New_York';
+    const fire = nextRun(expr, Date.UTC(2026, 10, 1, 5, 44), tz);
+    expect(fire).toBe(Date.UTC(2026, 10, 1, 6, 45));
+    expect(nextRun(expr, fire, tz)).toBe(Date.UTC(2026, 10, 2, 6, 45));
   });
 
   it('DST fall-back overlap: minute-wrap branch also stays in the future', () => {
