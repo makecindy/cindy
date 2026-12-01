@@ -187,10 +187,10 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); resetPeerOfficialStu
 // Reported 4410: guest logs alone cannot distinguish denied membership from
 // failed signing/commit. Unit, real Main approver/policy; worker and HTTP replaced.
 // Minimal input: one authenticated CSR, then allow, deny, or a failed grant commit.
-it.each(['issued', 'denied', 'failed'] as const)('diagnoses host authorization and grant issuance (%s)', async outcome => {
+it.each(['issued', 'denied', 'failed', 'network', 'timeout'] as const)('diagnoses host authorization and grant issuance (%s)', async outcome => {
   const host = generateIdentity('PRIVATE_HOST'), guest = generateIdentity('PRIVATE_GUEST');
   const { bootstrap } = createPrivateNetwork('Unit sharing diagnostics', host);
-  const api = new AgentNetClient('https://unit.example.test', host, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
+  const api = new AgentNetClient('https://unit.example.test', host, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: outboundFetch });
   const requestedAt = Date.now();
   const request: DelegationRequest = { id: randomUUID(), kind: 'shared-task', resourceId: 'PRIVATE_RESOURCE',
     networkId: bootstrap.networkId, hostDeviceId: host.deviceId, guestDeviceId: guest.deviceId,
@@ -199,7 +199,11 @@ it.each(['issued', 'denied', 'failed'] as const)('diagnoses host authorization a
     scope: { memberId: 'PRIVATE_MEMBER', memberVersion: 2, guestSubject: 'PRIVATE_ACCOUNT' } };
   const grant = createDelegation(host, bootstrap.ownerCertificate, { ...request, guest, id: request.id });
   const commit = vi.spyOn(api, 'acceptDelegationRequest');
-  if (outcome === 'failed') commit.mockRejectedValue(new TypeError('PRIVATE_URL', { cause: { code: 'ECONNRESET' } }));
+  if (outcome === 'network') vi.mocked(outboundFetch).mockRejectedValue(new TypeError('PRIVATE_URL'));
+  else if (outcome === 'timeout') vi.mocked(outboundFetch).mockImplementation(async (_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new DOMException('PRIVATE_URL', 'AbortError')), { once: true });
+  }));
+  else if (outcome === 'failed') commit.mockRejectedValue(new TypeError('PRIVATE_URL', { cause: { code: 'ECONNRESET' } }));
   else commit.mockResolvedValue(grant);
   const uninstall = installAgentNetSharingPolicy(async () => outcome !== 'denied');
   vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
@@ -209,19 +213,23 @@ it.each(['issued', 'denied', 'failed'] as const)('diagnoses host authorization a
   const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValue(socket as unknown as AgentNetWorkerSocket);
   vi.useFakeTimers();
   try {
-    await openScopedAgentNetAppSocket(api, () => {});
+    const closed = vi.fn();
+    await openScopedAgentNetAppSocket(api, () => {}, closed);
+    open.mock.calls[0][0].onRelayClosed!(4410, 'access unavailable');
+    expect(closed).toHaveBeenCalledWith(4410, 'access unavailable');
     open.mock.calls[0][0].onDelegationRequests!([request]);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(outcome === 'timeout' ? 21_000 : 1000);
     const records = state.diagnostics.mock.calls.map(([line]) => String(line))
       .filter(line => line.startsWith('agent-net sharing diagnostic ')).map(line => JSON.parse(line.slice('agent-net sharing diagnostic '.length)));
     expect(records).toContainEqual(expect.objectContaining({ stage: 'authorize', outcome: outcome === 'denied' ? 'denied' : 'ok', memberVersion: 2 }));
     expect(records).toContainEqual(expect.objectContaining({ stage: 'issue', outcome: outcome === 'issued' ? 'ok' : 'failed',
-      ...(outcome === 'failed' ? { code: 'ECONNRESET' } : {}) }));
+      ...(outcome === 'failed' ? { code: 'ECONNRESET' } : outcome === 'network' ? { code: 'AGENT_NET_NETWORK_ERROR' }
+        : outcome === 'timeout' ? { code: 'AGENT_NET_REQUEST_TIMEOUT' } : {}) }));
     if (outcome === 'denied') expect(commit).not.toHaveBeenCalled();
     expect(JSON.stringify(records)).not.toContain('PRIVATE_');
     expect(JSON.stringify(records)).not.toContain(request.id);
     expect(new Set(records.map(row => row.request)).size).toBe(1);
-  } finally { socket.close(); uninstall(); }
+  } finally { socket.close(); uninstall(); vi.mocked(outboundFetch).mockReset(); }
 });
 // A still-valid cached certificate skips enrollment, so a failed first relay connection must also reveal confirmed removal.
 it.each([true, false])('routes confirmed removal on a cached desktop identity (encrypted only=%s)', async (onlyEncrypted) => {

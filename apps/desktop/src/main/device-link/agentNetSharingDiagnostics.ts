@@ -7,6 +7,9 @@ const ref = (value: string) => createHash('sha256').update(value).digest('hex').
 const ERROR_CODES = new Set([
   'AGENT_NET_OWNER_CHANGED', 'AGENT_NET_SHARING_CLOSED', 'AGENT_NET_SHARING_HOST_UNAVAILABLE',
   'AGENT_NET_RENEW_TIMEOUT', 'AGENT_NET_SOCKET_CLOSED', 'AGENT_NET_IDENTITY_CHANGED',
+  'AGENT_NET_NETWORK_ERROR', 'AGENT_NET_REQUEST_TIMEOUT', 'AGENT_NET_REQUEST_FAILED',
+  'AGENT_NET_WORKER_START_TIMEOUT', 'AGENT_NET_WORKER_FAILED', 'AGENT_NET_WORKER_EXITED',
+  'AGENT_NET_CLOSED_4410', 'AGENT_NET_CLOSED_4408',
   'AGENT_NET_SHARING_ABORTED', 'AGENT_NET_SHARING_REQUEST_CHANGED', 'AGENT_NET_SHARING_FAILED',
   'UNTRUSTED_AGENT_NET_SHARING_TRANSPORT', 'UNTRUSTED_DELEGATION_REQUEST',
   'SHARING_AUTHORIZATION_DENIED', 'SHARING_AUTHORIZATION_FAILED', 'INVALID_AGENT_NET_IDENTITY_CARD',
@@ -21,6 +24,7 @@ export interface AgentNetSharingDiagnostic {
   stage: 'acquire' | 'connect' | 'renew' | 'replace' | 'authorize' | 'issue' | 'relay-close' | 'close';
   outcome: 'started' | 'ok' | 'denied' | 'failed' | 'closed';
   grant?: Pick<Delegation, 'id' | 'expiresAt'>;
+  activeGrant?: Pick<Delegation, 'id' | 'expiresAt'>;
   requestId?: string;
   requestExpiresAt?: number;
   memberVersion?: number;
@@ -68,6 +72,7 @@ export function createAgentNetSharingDiagnostics(context: {
       ...(event.requestId ? { request: ref(event.requestId) } : {}),
       ...(event.requestExpiresAt !== undefined ? { requestRemainingMs: Math.round(event.requestExpiresAt - now) } : {}),
       ...(event.grant ? { grant: ref(event.grant.id), remainingMs: Math.round(event.grant.expiresAt - now) } : {}),
+      ...(event.activeGrant ? { activeGrant: ref(event.activeGrant.id), activeRemainingMs: Math.round(event.activeGrant.expiresAt - now) } : {}),
       ...(event.memberVersion !== undefined ? { memberVersion: event.memberVersion } : {}),
       ...(event.startedAt !== undefined ? { elapsedMs: Math.max(0, now - event.startedAt) } : {}),
       ...(event.closeCode !== undefined ? { closeCode: event.closeCode } : {}),

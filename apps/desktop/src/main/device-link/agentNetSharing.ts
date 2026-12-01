@@ -864,7 +864,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
         createWebSocket: async () => {
           guard();
           let api = member;
-          const startedAt = Date.now();
+          let startedAt = Date.now();
           let stage: 'acquire' | 'connect' = lease ? 'acquire' : 'connect';
           diagnostic({ stage, outcome: 'started' });
           try {
@@ -875,37 +875,41 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
                 createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
             }
             if (!api) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
-            stage = 'connect';
+            stage = 'connect'; startedAt = Date.now();
           } catch (error) {
             diagnostic({ stage, outcome: 'failed', error, startedAt }); throw error;
           }
+          // The close callback must exist before open: the relay can refuse the
+          // initial handshake. This holder also follows successful replacements.
+          const live = { api };
           let socket: Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
-          try { socket = await openScopedAgentNetAppSocket(api, guard); guard(); }
+          try { socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, serverReason) => {
+            diagnostic({ stage: 'relay-close', outcome: 'closed', grant: live.api.delegation, closeCode, serverReason });
+          }); guard(); }
           catch (error) { diagnostic({ stage, outcome: 'failed', error, grant: api.delegation, startedAt }); throw error; }
           diagnostic({ stage, outcome: 'ok', grant: api.delegation, startedAt });
-          const live = { api, socket }; state.sockets.set(key, live);
-          socket.on('relay-closed', (closeCode: number, serverReason: string) => {
-            diagnostic({ stage: 'relay-close', outcome: 'closed', grant: live.api.delegation, closeCode, serverReason });
-          });
+          state.sockets.set(key, Object.assign(live, { socket }));
           let renewal: ReturnType<typeof setTimeout> | undefined, ended = false;
           const schedule = (retry = false) => {
             if (ended || !lease || !identity || !live.api.delegation) return;
             renewal = setTimeout(() => { void renew(); }, retry ? 5000 : Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000)); renewal.unref();
           };
           const renew = async () => {
-            const startedAt = Date.now();
+            let startedAt = Date.now(), grant = live.api.delegation;
             let stage: 'renew' | 'replace' = 'renew';
             try {
               guard(); if (ended || state.sockets.get(key) !== live || !lease || !identity) return;
               diagnostic({ stage, outcome: 'started', grant: live.api.delegation });
               const delegation = await lease.acquire(); guard(); if (ended || state.sockets.get(key) !== live) return;
+              grant = delegation;
               diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt });
-              stage = 'replace';
+              stage = 'replace'; startedAt = Date.now();
               const next = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, live.api.transport);
               await socket.replaceClient(next); guard(); live.api = next;
               diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt }); schedule();
             } catch (error) { if (!ended && state.sockets.get(key) === live) {
-              diagnostic({ stage, outcome: 'failed', grant: live.api.delegation, error, startedAt, retryMs: 5000 }); schedule(true);
+              diagnostic({ stage, outcome: 'failed', grant, activeGrant: stage === 'replace' ? live.api.delegation : undefined,
+                error, startedAt, retryMs: 5000 }); schedule(true);
             } }
           };
           schedule(); socket.once('close', (closeCode: number) => {

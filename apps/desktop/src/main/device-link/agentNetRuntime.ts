@@ -4,7 +4,7 @@ import { createPrivateKey, randomUUID } from 'node:crypto';
 import { app } from 'electron';
 import { currentLinkTraffic } from './linkTraffic.desktop.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
-import { AgentNetWorkerSocket, type AgentNetAppSocket, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
+import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOptions, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
 import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
@@ -726,7 +726,8 @@ function agentNetNative(): { binding: string } | undefined {
 }
 /** Resource-only sockets do not replace the main topology/presence connection.
  * DeviceLink's routing owner closes them on resource/account disposal. */
-export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCurrent: () => void): Promise<AgentNetAppSocket> {
+export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCurrent: () => void,
+  onRelayClosed?: AgentNetSocketOptions['onRelayClosed']): Promise<AgentNetAppSocket> {
   assertCurrent();
   const module = await loadCore(); assertCurrent();
   const workerFile = [path.join(process.resourcesPath ?? '', 'agent-net', 'node-worker.mjs'),
@@ -738,7 +739,7 @@ export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCur
   try {
     const socket = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent, module, log: agentNetLog,
       observeUdpTraffic: read => currentLinkTraffic().track('agent-net', read), native: agentNetNative(),
-      userId: authManager.getCurrentUserId() ?? '', scoped: true,
+      userId: authManager.getCurrentUserId() ?? '', scoped: true, onRelayClosed,
       onDelegationRequests: requests => approver?.update(requests),
       onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); } });
     try { assertCurrent(); } catch (error) { socket.close(); throw error; }

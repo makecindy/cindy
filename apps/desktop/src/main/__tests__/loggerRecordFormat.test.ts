@@ -91,6 +91,7 @@ describe('main 日志的记录边界（写侧）', () => {
       for (let index = 0; index < 12; index++) {
         diagnostic({ stage: 'renew', outcome: 'started', grant });
         diagnostic({ stage: 'renew', outcome: 'failed', grant, retryMs: 5000,
+          activeGrant: { id: 'PRIVATE_ACTIVE_GRANT', expiresAt: grant.expiresAt },
           error: { code: 'PRIVATE_CODE', message: 'PRIVATE_TOKEN\n[2026-01-01] forged', status: 503 } });
       }
       diagnostic({ stage: 'relay-close', outcome: 'closed', grant, closeCode: 4410, serverReason: 'access unavailable' });
@@ -109,6 +110,8 @@ describe('main 日志的记录边界（写侧）', () => {
         .map(row => JSON.parse(row.msg.slice('agent-net sharing diagnostic '.length)));
       expect(rows.map(row => row.stage)).toEqual(['renew', 'renew', 'relay-close', 'replace']);
       expect(rows[1]).toMatchObject({ outcome: 'failed', code: 'OTHER', status: 503, retryMs: 5000 });
+      expect(rows[1].activeGrant).toMatch(/^[a-f0-9]{16}$/);
+      expect(rows[1].activeRemainingMs).toBeTypeOf('number');
       expect(rows[2]).toMatchObject({ closeCode: 4410, serverReason: 'access unavailable', failures: 12, suppressed: 11 });
       expect(rows.every(row => /^[a-f0-9]{16}$/.test(row.resource) && /^[a-f0-9]{16}$/.test(row.grant))).toBe(true);
       expect(JSON.stringify(rows)).not.toContain('PRIVATE_');

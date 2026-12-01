@@ -133,6 +133,30 @@ it.each(['access unavailable', 'PRIVATE_TOKEN user@example.test'])('reports only
   expect(JSON.stringify(infos)).not.toContain('PRIVATE_TOKEN');
 });
 
+// Unit, real network close while open() is pending: late listeners miss this
+// initial rejection. The construction-time callback must precede the rejection.
+it('reports an initial relay refusal through the callback before the worker becomes ready', async () => {
+  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  cleanup.push(() => { for (const peer of relay.clients) peer.terminate(); relay.close(); });
+  await once(relay, 'listening');
+  relay.once('connection', server => server.close(4410, 'access unavailable'));
+  const base = `http://127.0.0.1:${(relay.address() as net.AddressInfo).port}`;
+  const client = { base, path: (value: string) => value, identity: { deviceId: 'unit-device' }, transport: {
+    createWebSocket: (url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options),
+  } } as unknown as AgentNetClient;
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', message => {
+  if (message.type === 'init') parentPort.postMessage({ type: 'ws-open', id: 1, url: message.client.base.replace(/^http/, 'ws') + '/ws', headers: {} });
+  if (message.type === 'ws-event' && message.event === 'close') parentPort.postMessage({ type: 'failed', code: 'AGENT_NET_CLOSED_' + message.value });
+});
+`));
+  const onRelayClosed = vi.fn();
+  const opened = AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user', onRelayClosed });
+  await expect(opened).rejects.toThrow('AGENT_NET_CLOSED_4410');
+  expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4410, 'access unavailable');
+});
+
 it('drops a relay connection whose pings are never answered, so the worker reconnects it (2026-11-13)', async () => {
   const { server, warnings } = await openAgainstRelay({ autoPong: false });
   await new Promise<void>((resolve) => { server.on('close', () => resolve()); });

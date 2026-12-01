@@ -367,6 +367,7 @@ Agent 工具按 `product-rules/agent-user-parity.md` 执行；摄像头、麦克
 `device-link` 的 INFO 记录以 `agent-net sharing diagnostic ` 开头，复用正常日志收集通道。
 排查时先按 `resource` 关联两端，再用房主的 `request`／`grant` 与访客的 `grant` 对齐同一租约；
 这些标识均为 SHA-256 的前 16 个十六进制字符，不能用它们发起业务请求。
+续租可以复用同一 grant id，要结合记录时间和剩余有效期区分新旧凭证。
 
 | 阶段 | 可判断的问题 |
 |---|---|
@@ -376,6 +377,8 @@ Agent 工具按 `product-rules/agent-user-parity.md` 执行；摄像头、麦克
 | `relay-close` / `close` | 中转原始关闭码与固定原因类别，以及应用连接最终关闭时的租约剩余时间 |
 
 `remainingMs` 和 `requestRemainingMs` 是记录时的剩余有效期，负数表示已过期；`elapsedMs` 是阶段耗时。
+`replace:failed` 的 `grant` 是本次尝试切换的新租约，`activeGrant`／`activeRemainingMs` 另记仍在使用的旧租约，
+避免把房主已签发的新租约误判成没有续上。关闭回调在 socket 打开前安装，首次握手拒绝也能关联资源与租约。
 失败只记录固定错误类别和 HTTP 状态，未知错误记为 `OTHER`，未知关闭说明记为 `other`，不记录错误原文、
 令牌、密钥、地址、账号或对话。相同访客失败一分钟内合并，后续失败、关闭或恢复记录带上 `failures`／`suppressed`。
 房主请求由既有队列与单次重试限流；诊断不增加 HTTP、轮询或重连。

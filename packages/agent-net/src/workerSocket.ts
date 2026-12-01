@@ -596,6 +596,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
             const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
               ? text : text ? 'other' : 'empty';
             this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code} reason=${category}`);
+            this.options.onRelayClosed?.(code, category);
             this.emit('relay-closed', code, category);
           }
           relay('close', code);
