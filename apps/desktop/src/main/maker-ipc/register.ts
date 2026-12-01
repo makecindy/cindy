@@ -936,6 +936,7 @@ import {
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
   getSelectedNewMakerModelGroup,
+  getSelectedNewMakerPermissionMode,
   getGroupAssistantPluginSelection,
   GroupCindyRemoteEngineError,
   getWorkerPermissionModeFromCreationPrefs,
@@ -15054,25 +15055,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         const prepared = group && !group.deviceId ? await modelGroupSessionStart.prepare(group.id, {
           keptModelName: draftSource?.model ?? '',
+          throwOnResolveError: true,
           context: { effort: draftSource?.effort || undefined, fastMode: route?.fastMode || undefined },
+        }).catch(() => {
+          assertOwner();
+          throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
         }) : null;
         assertOwner();
         const { row } = await (async () => {
           const picked = prepared?.route;
-          if (group && !group.deviceId && !picked) {
+          if (prepared && !picked) {
             // A saved share is a possible source of the route. It must not trigger the
             // unrelated local-model fallback when every candidate in that route is unavailable.
             log.warn('group-cindy: selected model route unavailable', {
-              reasons: [...new Set(prepared?.unavailable?.trace.map(entry => entry.why) ?? [])],
+              reasons: [...new Set(prepared.unavailable?.trace.map(entry => entry.why) ?? [])],
             });
             throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
           }
           if (picked) {
             const engine = picked.agentKind === 'cc' ? 'claude-code' : picked.agentKind;
+            const target = { ...picked, permissionMode: getSelectedNewMakerPermissionMode(ownerScope) };
             const tuning = engine === 'acp'
               ? (picked.agentDeviceId
-                ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, picked)
-                : admitPluginEngineSwitchTarget(picked, listPluginEngineViews()))
+                ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, target)
+                : admitPluginEngineSwitchTarget(target, listPluginEngineViews()))
               : { effort: picked.effort, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(engine).permissionMode) };
             return openSession({ assertCurrent: assertOwner, body: {
               title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,

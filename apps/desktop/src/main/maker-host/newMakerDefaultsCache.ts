@@ -41,6 +41,7 @@ export interface NewMakerDraftSnapshot {
   providerModelMemory?: ProviderModelMemorySnapshot;
   selectedRoute?: ModelRoute;
   selectedModelGroup?: ModelGroupSelection;
+  permissionMode?: string;
   selectedPluginEngine?: NewTaskPluginEngineSelection;
   lastByVendor: Partial<Record<VendorKey, VendorPrefsSnapshot>>;
   /** 每个 vendor 是否由用户在 New Maker picker 明确选过模型；旧 renderer 缺省不提供。 */
@@ -117,6 +118,7 @@ export function syncNewMakerDraftCache(
     } : undefined),
     selectedRoute: route && route.harness !== 'acp' ? route : undefined,
     selectedModelGroup: sanitizeModelGroupSelection(p.selectedModelGroup) ?? undefined,
+    permissionMode: isPluginEnginePermissionModeId(p.permissionMode) ? p.permissionMode : undefined,
     ...(record(p.providerModelMemory) ? { providerModelMemory: p.providerModelMemory } : {}),
     lastByVendor: p.lastByVendor!,
     ...(record(p.modelChosenByVendor) ? { modelChosenByVendor: p.modelChosenByVendor } : {}),
@@ -383,6 +385,10 @@ export function getRemoteNewMakerDefaultsByVendor(): {
 /** Read only the active owner’s current selection; never reuse another account’s mirror. */
 export function getSelectedNewMakerRoute(ownerScope: string): ModelRoute | undefined {
   return selectedRouteOwner === ownerScope ? cache?.selectedRoute : undefined;
+}
+
+export function getSelectedNewMakerPermissionMode(ownerScope: string): string | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.permissionMode : undefined;
 }
 
 export function getSelectedNewMakerModelGroup(ownerScope: string): ModelGroupSelection | undefined {

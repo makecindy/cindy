@@ -47,6 +47,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     const { value } = ports(routed());
     const start = createModelGroupSessionStart({ ...value, resolve: async () => { throw new Error('catalog read failed'); } });
     await expect(start.prepare('daily', { keptModelName: 'gpt-saved' })).resolves.toBeNull();
+    await expect(start.prepare('daily', { keptModelName: 'gpt-saved', throwOnResolveError: true })).rejects.toThrow('catalog read failed');
   });
 
   it('gives the entry the picked source and settles only at dispatch, under that message, once', async () => {
