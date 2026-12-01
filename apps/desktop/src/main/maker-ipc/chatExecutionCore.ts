@@ -1125,11 +1125,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           });
         }
         const notice = attachmentNotice(missingAttachments.length > 0, next < candidates.length);
-        // Attribute the budget refusal only when all submitted images came from history.
-        const images = attachments.filter(file => file.category === 'image');
-        const explicitMedia = new Set([source, quotedMessage].flatMap(m => m?.content.map(block => block.mediaId) ?? []));
-        if (ordinary && source && images.length && images.every(file => !explicitMedia.has(file.id))) {
-          run.historyImageBatch = { sourceSeq: source.seq, media: images.map(file => file.id) };
+        if (ordinary && source) {
+          const explicitMedia = new Set([source, quotedMessage].flatMap(m => m?.content.map(block => block.mediaId) ?? []));
+          const media = attachments.filter(file => file.category === 'image' && !explicitMedia.has(file.id)).map(file => file.id);
+          if (media.length) run.historyImageBatch = { sourceSeq: source.seq, media };
         }
         for (const candidate of candidates.slice(next)) missingAttachments.push(candidate.name);
         // Ordinary lanes retire attempted history after successful settlement. Plans keep retry semantics.

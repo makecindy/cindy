@@ -940,6 +940,25 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[3].attachments).toEqual([]);
   });
 
+  // #14372 (unit): explicit media must not hide the history portion of a rejected batch.
+  it('isolates only background images from a rejected mixed request', async () => {
+    const old = post('background', { media: ['old.png'] });
+    const quoted = post('original', { media: ['quoted.png'] });
+    const request = quoting(post('@Nova compare', { mentions: [bots[0].id], media: ['current.png'] }),
+      quoted, { count: 1, name: 'quoted.png' });
+    trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const first = inputs('nova')[0];
+    const explicit = [request.content.find(block => block.type === 'media')!.mediaId, quoted.content[1].mediaId];
+    expect(first.attachments?.map(file => file.id)).toEqual([...explicit, old.content[1].mediaId]);
+    await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed',
+      `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[1].attachments?.map(file => file.id)).toEqual(explicit);
+    await settle('nova', 'hello');
+  });
+
   // #14372 (unit): a second refused batch must not re-enable the first on an independent request.
   it('keeps both rejected history batches isolated when a newer unread image also fails', async () => {
     const requests = [];
