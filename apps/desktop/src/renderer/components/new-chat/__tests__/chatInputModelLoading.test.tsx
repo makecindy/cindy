@@ -368,6 +368,36 @@ it('hands a disconnected automatic route to the host and gates a subsequent manu
   expect(send().disabled).toBe(true);
 });
 
+// #14546 review, unit: the default steer action cannot recover a disconnected
+// source, but both mouse paths to queue must still work without changing that default.
+it('queues a disconnected managed turn from the mouse menu and modifier click when steer is default', async () => {
+  localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
+  _resetComposerFollowUpPreferenceForTests();
+  const onSend = vi.fn().mockResolvedValue(true);
+  const route = { agentKind: 'codex' as const, model: 'retired', providerId: 'removed', effort: null, fastMode: false };
+  try {
+    render(<ChatInput {...props} deviceLinkDeviceId={null} runtimeEffective={route} initialModel={route.model}
+      initialProviderId={route.providerId} allowManagedSourceSwitch isStreaming onQueueSteer={vi.fn()} onSend={onSend} />);
+    await act(async () => { h.editor!.commands.setContent('<p>Queue this</p>'); });
+    const trigger = () => screen.getByRole('button', { name: 'newChat.sendButton.steer' });
+    await act(async () => { fireEvent.click(trigger()); });
+    expect(onSend).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.contextMenu(trigger()); });
+    expect((screen.getByRole('menuitem', { name: /followUp.options.steer/ }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /followUp.options.queue/ })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await act(async () => { h.editor!.commands.setContent('<p>Another queued turn</p>'); });
+    await act(async () => { fireEvent.click(trigger(), { ctrlKey: true }); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    for (const call of onSend.mock.calls) {
+      expect(call[6]).toMatchObject({ deliveryMode: 'queue', managedSourceRecovery: true });
+    }
+  } finally {
+    localStorage.removeItem(COMPOSER_FOLLOW_UP_STORAGE_KEY);
+    _resetComposerFollowUpPreferenceForTests();
+  }
+});
+
 it.each([false, undefined])('keeps disconnected ordinary sessions blocked without a host recovery offer (%s)', async (allowBaselineRecovery) => {
   const onSend = vi.fn();
   const route = { agentKind: 'codex' as const, model: 'retired-model', providerId: 'removed', effort: null, fastMode: false };

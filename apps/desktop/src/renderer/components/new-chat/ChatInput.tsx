@@ -2335,8 +2335,6 @@ export function ChatInput({
   const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
   const canRecoverManagedSource = unchangedHostSelection && allowManagedSourceSwitch &&
     !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
-  const defaultSendCanRecoverSource = canAttemptBaselineRecovery ||
-    (canRecoverManagedSource && defaultDeliveryMode !== 'steer');
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、
   // 且提供当前模型 → 用它;否则只在“提供当前模型”的来源里取原生默认。providerModelMemory
@@ -9528,7 +9526,8 @@ export function ChatInput({
       serializeEditorContent(editor).text, slashCommandsReady ? mergedCommands : null,
     ).kind === 'start';
   const [voiceReleaseToSendActive, setVoiceReleaseToSendActive] = useState(false);
-  const sendButtonDisabled = queueEditActive
+  const sourceGateApplies = !makeNeedsNoModel && !canAttemptBaselineRecovery && (noConnectedSource || selectedSourceDisconnected);
+  const commonSendDisabled = queueEditActive
     ? Boolean(
         disabled || sendBlocked || waitingForFolders ||
           sendDispatchInFlight ||
@@ -9537,10 +9536,6 @@ export function ChatInput({
       )
     : Boolean(
     disabled || sendBlocked || sessionModelLoading || waitingForFolders ||
-    // 空態:当前 agent 无已连接来源 → Send 禁用(设计 Q7NYAD「send 置灰」),引导用户先去连接来源。
-    (!makeNeedsNoModel && !defaultSendCanRecoverSource && noConnectedSource) ||
-    // 会话显式选中的来源已断开 → Send 禁用(trigger 同步显示「已断开」错误态说明原因)。
-    (!makeNeedsNoModel && !defaultSendCanRecoverSource && selectedSourceDisconnected) ||
     // device-link 模型目录仍在读取或真实失败 → 禁止旧快照继续发送；旧端明确
     // unsupported 已由 remoteModelListStatus 归并为 ready，不会误伤兼容回退。
     remoteModelListBlocked ||
@@ -9551,6 +9546,9 @@ export function ChatInput({
     (voiceBusyOnCurrentComposer &&
       (voiceInput.state === 'submitting' || voiceInput.state === 'refining')),
   );
+  const modeBlocked = (mode: MessageDeliveryMode) => !queueEditActive && sourceGateApplies &&
+    !(canRecoverManagedSource && mode === 'queue');
+  const sendButtonDisabled = commonSendDisabled || modeBlocked(defaultDeliveryMode);
   // Send / Stop 双槽语义 (voice busy = voiceInput.isBusy = listening|submitting|refining,
   // 判定为何用 isBusy 而不是 isListening 见下方第三段):
   // - 主槽 (最右, 永远占位, sendButtonRef 钉在这里):
@@ -9603,7 +9601,7 @@ export function ChatInput({
     !mainSlotIsVoice &&
     !voiceBusyOnCurrentComposer &&
     !voiceReleaseToSendActive &&
-    !sendButtonDisabled;
+    !commonSendDisabled && (!modeBlocked(runningDeliveryMode) || !modeBlocked(alternateDeliveryMode));
   // Enter 是发送键时,修饰键+Enter 与修饰键+点击按另一种方式发这一条。
   const modifierSendsAlternate = composerSendShortcutPreference === 'enter';
   // Automatic actions must observe the same gates as the current Send button
@@ -10629,6 +10627,7 @@ export function ChatInput({
                         settle motion (DESIGN.md §14.4「Desktop composer send / stop」). */}
                     <SendDeliveryTip
                       enabled={deliveryChoiceAvailable}
+                      disabledMode={modeBlocked('steer') ? 'steer' : undefined}
                       defaultMode={runningDeliveryMode}
                       modifierSendsAlternate={modifierSendsAlternate}
                       platform={window.electronAPI?.platform}
@@ -10656,7 +10655,7 @@ export function ChatInput({
                                         shortcut: composerSendShortcutLabel,
                                       })
                                     : t('settings.composer.sendShortcut.hint')
-                                  : selectedSourceDisconnected && !defaultSendCanRecoverSource
+                                  : selectedSourceDisconnected && modeBlocked(defaultDeliveryMode)
                                     ? t('newChat.sourceDisconnected.sendBlocked')
                                     // Keep Tip mounted while the action is disabled: removing it
                                     // remounts the button, losing focus and motion.
@@ -10680,7 +10679,7 @@ export function ChatInput({
                                 ? false
                                 : mainSlotIsVoice
                                 ? voiceConversationDisabled || composerEditorLocked || !editor || voiceInput.isBusy
-                                : sendButtonDisabled
+                                : sendButtonDisabled && !deliveryChoiceAvailable
                             }
                             highlighted={!mainSlotIsStop && voiceReleaseToSendActive}
                             action={queueEditActive ? 'save' : mainSlotIsVoice ? 'voice' : 'send'}
@@ -10707,8 +10706,8 @@ export function ChatInput({
                                 modifierSendsAlternate &&
                                 hasComposerModifier(event, window.electronAPI?.platform)
                               ) {
-                                void handleClickSend(alternateDeliveryMode);
-                              } else void handleDefaultSend();
+                                if (!modeBlocked(alternateDeliveryMode)) void handleClickSend(alternateDeliveryMode);
+                              } else if (!sendButtonDisabled) void handleDefaultSend();
                             }}
                           />
                         </span>
