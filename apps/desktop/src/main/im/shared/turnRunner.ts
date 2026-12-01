@@ -136,6 +136,7 @@ import { isSilencedSchedulerTurn } from '../../scheduler-host/silent-output';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { isRelayedChannelTurnSource, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
+import { isOwnerDmCanonical, shouldTranspondStrayTurn } from './strayTurnRelay';
 import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
 import {
   cancelPending,
@@ -461,6 +462,8 @@ interface SessionState {
    * 桌面输入等其它来源不回传；在该轮终态清除，避免沿用到下一轮。
    */
   relayedTurn: boolean;
+  /** iMessage owner DM: a canonical companion task whose cross-task callbacks still belong here. */
+  ownerDm: boolean;
   replyRequesterIsOwner?: boolean;
   replyMediaRelease?: () => void;
 }
@@ -2970,6 +2973,13 @@ export function createTurnRunner(
       pendingTranspondTokenRate: null,
       pendingTranspondFinals: 0,
       relayedTurn: false,
+      // Only iMessage needs the lane lookup; calling another channel's
+      // companionLane here would touch transport state that is not ready yet.
+      ownerDm: channel === 'imessage' && isOwnerDmCanonical({
+        channel,
+        botLane: target.botOwned?.lane ?? null,
+        laneKind: adapter.companionLane?.(userId)?.kind ?? null,
+      }),
     };
     sessionStates.set(row.id, state);
 
@@ -3424,11 +3434,14 @@ export function createTurnRunner(
         // 收口(含 silent-stop 自动续跑)。伙伴 channel 专线只服务这个渠道, 同样回传;
         // 伙伴主任务与桌面共用, 不回传。
         const channelOwned = ownsChannelOutput(state);
-        if (
-          state.scheduledTranspond !== null ||
-          (event.turnOrigin?.kind === 'scheduler' && (channelOwned || state.attached)) ||
-          (channelOwned && state.relayedTurn)
-        ) {
+        if (shouldTranspondStrayTurn({
+          scheduled: state.scheduledTranspond !== null,
+          relayedTurn: state.relayedTurn,
+          channelOwned,
+          attached: state.attached,
+          ownerDm: state.ownerDm,
+          scheduler: event.turnOrigin?.kind === 'scheduler',
+        })) {
           transpondScheduledEvent(state, event);
         }
         // done / 终止型 error 同时是"session 空闲了"的信号 — 触发排队消息派发。
@@ -5680,6 +5693,7 @@ export function createTurnRunner(
         pendingTranspondTokenRate: null,
         pendingTranspondFinals: 0,
         relayedTurn: isRelayedChannelTurnSource(source),
+        ownerDm: false,
       };
       sessionStates.set(session.id, state);
       state.unsubscribers.push(session.onEvent(handleEventFor(session.id, userId)));
