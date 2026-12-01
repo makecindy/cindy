@@ -2665,6 +2665,27 @@ describe('root reference links and images', () => {
     expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
     expect(JSON.stringify(parseMobileMarkdown(source))).toContain('[s]:');
   });
+  it.each(['---', '* * *', '_ _ _'])('accepts a root definition immediately after a thematic break: %s', separator => {
+    const source = '[site][s]\n\n' + separator + '\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(full.ranges.at(-1)).toEqual({ startLine: 2, endLineExclusive: 3 });
+    const previous = parseMobileMarkdownIncremental(source.slice(0, -1));
+    expect(parseMobileMarkdownIncremental(source, previous).blocks).toEqual(parseMobileMarkdown(source));
+  });
+  it.each(['<div>', '<pre>', '<!-- open'])('ends list-owned HTML before a root definition on outdent: %s', opener => {
+    const source = '[site][s]\n\n- item\n  ' + opener + '\n  [s]: https://example.com/\n[s]: https://example.org/';
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.org/' }] });
+    expect(full.ranges.at(-1)).toEqual({ startLine: 3, endLineExclusive: 5 });
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
+      const fresh = parseMobileMarkdownDocument(previous.source);
+      expect(previous.blocks).toEqual(fresh.blocks);
+      expect(previous.ranges).toEqual(fresh.ranges);
+    }
+  });
   it.each(['<![CDATA[\n<!--\n]]>', '<?pi\n<!--\n?>', '<pre>\n<!--\n</pre>', '<![CDATA[ <!-- ]]>', '<![CDATA[\n> content\n> <!--\n]]>', '<![CDATA[\n| first | second |\n| <!-- | value |\n]]>'])('does not let literal comments in raw markup hide outside definitions: %s', raw => {
     const source = '[site][s]\n\n'+raw+definitions;
     expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});

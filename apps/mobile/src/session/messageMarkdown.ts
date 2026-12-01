@@ -102,6 +102,7 @@ const documentReferences = new WeakMap<MobileMarkdownParseResult, {
   active: boolean;
 }>();
 const REFERENCE_DEFINITION_CANDIDATE = /^ {0,3}\[(?!\^)[^\n]*\]:/m;
+const REFERENCE_THEMATIC_BREAK = /^ {0,3}(?:-(?:[\t ]*-){2,}|\*(?:[\t ]*\*){2,}|_(?:[\t ]*_){2,})[\t ]*$/;
 const REFERENCE_CONTAINER_PROBE_DEPTH = 8;
 
 export interface ParseMobileMarkdownOptions {
@@ -345,7 +346,7 @@ export function parseMobileMarkdownDocument(
   let referenceHtmlBlock = false;
   let referenceBlockComment = false;
   let containerParagraphEnd = -1;
-  let listCommentIndent: number | undefined;
+  let listHtmlIndent: number | undefined;
 
   const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean, contentIndent?: number) => {
     // Lazy paragraph continuation still belongs to the Markdown container,
@@ -364,7 +365,7 @@ export function parseMobileMarkdownDocument(
       if (block?.type === 'paragraph') {
         if (endsInReferenceHtml(lines, range.startLine)) {
           if (openedContainerComment && contentIndent === undefined) inHtmlComment = false;
-          if (openedContainerComment && contentIndent !== undefined) listCommentIndent = contentIndent;
+          if (openedContainerComment && contentIndent !== undefined) listHtmlIndent = contentIndent;
         } else if (nextIsDefinition) {
           containerParagraphEnd = endLine;
         }
@@ -420,7 +421,6 @@ export function parseMobileMarkdownDocument(
     const nextComment = advanceReferenceCommentState(line, inComment, initialEnd);
     if (!nextComment) {
       referenceBlockComment = false;
-      listCommentIndent = undefined;
     }
     return nextComment;
   };
@@ -467,10 +467,16 @@ export function parseMobileMarkdownDocument(
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
-    if (listCommentIndent !== undefined && line.trim() && leadingIndentColumns(line) < listCommentIndent) {
-      flushParagraph(index);
-      listCommentIndent = undefined;
-      inHtmlComment = false;
+    if (listHtmlIndent !== undefined) {
+      if (!inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) {
+        listHtmlIndent = undefined;
+      } else if (line.trim() && leadingIndentColumns(line) < listHtmlIndent) {
+        // Outdent ends the list's HTML, not a literal HTML block at the root.
+        flushParagraph(index);
+        listHtmlIndent = undefined;
+        inHtmlComment = referenceBlockComment = referenceHtmlBlock = false;
+        referenceHtmlEnd = undefined;
+      }
     }
     if (code) {
       advanceReferenceHtmlAcrossFence(line);
@@ -620,6 +626,12 @@ export function parseMobileMarkdownDocument(
     const lineStartsInComment = inHtmlComment;
     const rawHtmlEnd = hasReferenceContext && !inHtmlComment && !referenceHtmlBlock
       ? referenceLineHtmlEnd ?? referenceRawHtmlEnd(line) : undefined;
+    const opensInterruptingHtml = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
+      && (rawHtmlEnd || REFERENCE_BLOCK_HTML_PREFIX_RE.test(line) || /^ {0,3}<!--/.test(line));
+    if (opensInterruptingHtml && referenceListColumns.length) {
+      const indent = leadingIndentColumns(line);
+      listHtmlIndent = referenceListColumns.filter(column => column <= indent).at(-1);
+    }
     if (hasReferenceContext && !inHtmlComment && !referenceHtmlBlock && !rawHtmlEnd
       && startsReferenceHtmlBlock(line, paragraph.length === 0)) referenceHtmlBlock = true;
     if (hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
@@ -627,6 +639,12 @@ export function parseMobileMarkdownDocument(
     const wasBlockComment = referenceBlockComment;
     inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd);
     const closesBlockComment = wasBlockComment && !inHtmlComment;
+    // Keep the existing rendering of separators; only end reference collection
+    // before a valid root definition on the next physical line.
+    const endsAtThematicBreak = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
+      && REFERENCE_THEMATIC_BREAK.test(line)
+      && !(referenceListColumns[0] !== undefined && leadingIndentColumns(line) >= referenceListColumns[0])
+      && readMarkdownReferenceDefinition(lines[index + 1] ?? '') !== null;
 
     const heading = line.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/);
     if (heading) {
@@ -713,11 +731,11 @@ export function parseMobileMarkdownDocument(
       const markerColumn = leadingIndentColumns(padding[0].slice(0, -padding[2].length).replace(/\S/g, ' '));
       const contentColumn = paddedColumn - markerColumn > 4 ? markerColumn + 1 : paddedColumn;
       while (referenceListColumns.length && referenceListColumns.at(-1)! > indent) referenceListColumns.pop();
-      referenceListColumns.push(contentColumn);
+      if (!endsAtThematicBreak) referenceListColumns.push(contentColumn);
       const marker = list[2];
       const task = list[3].match(/^\[([ xX])\]\s+(.+)$/);
       const itemText = task ? task[2] : list[3];
-      rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
+      if (!endsAtThematicBreak) rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
       pushBlock({
         type: 'list_item',
         key: `li:${lineNumber(index)}:${blockNumber()}`,
@@ -739,7 +757,7 @@ export function parseMobileMarkdownDocument(
     paragraph.push(line);
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.
-    if (closesBlockComment || rawHtmlEnd?.test(line)) flushParagraph(index + 1);
+    if (closesBlockComment || rawHtmlEnd?.test(line) || endsAtThematicBreak) flushParagraph(index + 1);
   }
 
   if (code) {
