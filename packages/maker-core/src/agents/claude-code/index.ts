@@ -3539,7 +3539,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       nextRequestPriceVariant: 'standard',
     };
     const runtimeState: RuntimeState = newRuntimeState();
-    const beginNewTurn = (priceVariant: 'standard' | 'priority' = mutableFastMode ? 'priority' : 'standard'): void => {
+    const beginNewTurn = (
+      priceVariant: 'standard' | 'priority' = mutableFastMode ? 'priority' : 'standard',
+      inputMessageUuid?: string,
+    ): void => {
       // usageTracker.beginTurn() 只清 usage 桶；translator 的 turnState 也要在新 turn
       // 开始时清掉，避免上一轮 abnormal/abort 没走 result 时污染下一轮状态。
       turnState.subagentTasks?.clear();
@@ -3563,6 +3566,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.lastAssistantMsgHadSubstance = true;
       // 代际前进: 迟到的被打断 result 据此被 translator 识别为已被本 send 接管。
       turnState.generation += 1;
+      turnState.inputMessageUuid = turnState.interruptRequested && turnState.inputMessageUuid === inputMessageUuid
+        ? undefined : inputMessageUuid;
       // interruptRequested **刻意不在这里清**: watchdog / tool-loop guard 先置
       // turnInFlight=false 再 q.interrupt(), 用户立刻 send 会让 beginNewTurn 抢在
       // 被打断的 ResultMessage(error_during_execution) drain 之前执行 —— 在此清掉
@@ -7543,7 +7548,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
         // 兜底重置 currentTurn —— 上一 turn 异常 / abort 时 endTurn 可能没跑,
         // 防止 currentTurn 残留累加到下一 turn (lastApi / contextWindow / cost 跨 turn 保留)
-        beginNewTurn(mutableFastMode ? 'priority' : 'standard');
+        beginNewTurn(mutableFastMode ? 'priority' : 'standard', sendOpts?.messageUuid);
         lastExplicitSendGeneration = turnState.generation;
         if (hasPendingBashContinuation()) {
           pendingBashContinuationBehindTurn = true;

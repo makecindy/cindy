@@ -887,6 +887,34 @@ describe('Claude Code translator is_error result guard', () => {
     expect(ctx.turn.interruptRequested).toBe(false);
   });
 
+  it.each([
+    { label: 'current input', receipt: { user_message_uuid: 'new-input' }, settles: true },
+    { label: 'batched current input', receipt: { user_message_uuid: 'steer', user_message_uuids: ['new-input', 'steer'] }, settles: true },
+    { label: 'interrupted input', receipt: { user_message_uuid: 'old-input' }, settles: false },
+    { label: 'unattributed result', receipt: {}, settles: false },
+  ])('routes $label after Stop without inferring ownership from message_start', async ({ receipt, settles }) => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = {
+      ...createCtx(new UsageTracker()), onTurnEnd: vi.fn(),
+      turn: { ...createTurnState(), interruptRequested: true, generation: 1, inputMessageUuid: 'new-input' },
+    };
+
+    translateSdkMessage({ type: 'stream_event', event: { type: 'message_start', message: {} } }, queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true, result: 'Upstream unavailable', ...receipt }, queue, ctx);
+
+    const events = await drain(queue);
+    if (!settles) {
+      expect(events.map(event => event.type)).toEqual(['status']);
+      expect(ctx.onTurnEnd).not.toHaveBeenCalled();
+      return;
+    }
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      message: expect.stringContaining('Upstream unavailable'), isTerminal: true,
+    });
+    expect(events.at(-1)?.type).toBe('done');
+    expect(ctx.onTurnEnd).toHaveBeenCalledOnce();
+  });
+
   it('does not affect a normal non-error turn (Done/done, no error)', async () => {
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();

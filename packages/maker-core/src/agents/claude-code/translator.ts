@@ -121,6 +121,7 @@ export interface TurnState {
    * 的 abort() 与 watchdog 超时回调, interrupt 之前打。
    */
   interruptRequested: boolean;
+  inputMessageUuid?: string;
   /**
    * send 代际计数(index.ts 的 beginNewTurn 自增)。interrupt 置位时把当时代际
    * 快照进 interruptGeneration —— handleResult 收到被打断的 is_error result 时,
@@ -607,6 +608,7 @@ function resetTurnState(turn: TurnState): void {
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
   turn.interruptRequested = false;
+  turn.inputMessageUuid = undefined;
   turn.lastAssistantMsgHadSubstance = true;
   turn.lastAssistantRequestId = undefined;
   // generation / interruptGeneration 刻意不清: 代际跨 turn 单调递增(见字段注释)。
@@ -2363,6 +2365,8 @@ function handleStreamEvent(
 
 function handleResult(
   msg: {
+    user_message_uuid?: unknown;
+    user_message_uuids?: unknown;
     stop_reason?: string;
     is_error?: boolean;
     duration_ms?: number;
@@ -2388,16 +2392,22 @@ function handleResult(
   // 消费清除;被打断 turn 的 usage 尾巴随之丢失(可接受: 打断路径自身已推过
   // 带 reason 的 terminal error, 记账以新 turn 为准)。
   if (
-    msg.is_error &&
     ctx.turn.interruptRequested &&
     ctx.turn.generation !== ctx.turn.interruptGeneration
   ) {
-    ctx.turn.interruptRequested = false;
-    ctx.log.debug('dropping stale interrupted result (superseded by a newer send)', {
-      generation: ctx.turn.generation,
-      interruptGeneration: ctx.turn.interruptGeneration,
-    });
-    return;
+    const inputUuid = ctx.turn.inputMessageUuid;
+    const belongsToCurrentInput = inputUuid && (msg.user_message_uuid === inputUuid ||
+      (Array.isArray(msg.user_message_uuids) && msg.user_message_uuids.includes(inputUuid)));
+    if (belongsToCurrentInput) {
+      ctx.turn.interruptRequested = false;
+    } else if (msg.is_error) {
+      ctx.turn.interruptRequested = false;
+      ctx.log.debug('dropping stale interrupted result (superseded by a newer send)', {
+        generation: ctx.turn.generation,
+        interruptGeneration: ctx.turn.interruptGeneration,
+      });
+      return;
+    }
   }
   const finalText = (typeof msg.result === 'string' && msg.result.length > 0)
     ? msg.result

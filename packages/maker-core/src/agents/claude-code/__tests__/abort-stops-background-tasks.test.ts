@@ -2101,6 +2101,24 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await handle.close().catch(() => undefined);
   });
 
+  it('releases the reused Query when the next send fails before Stop drained a result', async () => {
+    const { handle, stream, events } = await startSessionWithStream();
+    try {
+      await handle.send({ type: 'user', content: 'first turn' }, { messageUuid: 'first-input' });
+      await handle.abort();
+      await handle.send({ type: 'user', content: 'next turn' }, { messageUuid: 'next-input' });
+      stream.emit({ ...interruptedTurnResult(), user_message_uuid: 'next-input', result: 'Upstream unavailable' });
+      await waitFor(() => events.some(event => event.type === 'done'), 'next send settled');
+      expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+        isTerminal: true, message: expect.stringContaining('Upstream unavailable'),
+      });
+      expect(handle.isTurnRunning?.()).toBe(false);
+    } finally {
+      stream.end();
+      await handle.close();
+    }
+  });
+
   it('keeps the wake latch across task_updated patches that omit task_type', async () => {
     const { handle, stream, events, fakeQuery } = await startSessionWithStream();
 
