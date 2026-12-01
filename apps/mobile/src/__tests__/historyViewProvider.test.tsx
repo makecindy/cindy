@@ -797,7 +797,8 @@ describe('Provider device roster reads', () => {
     const names: (string | undefined)[] = [];
     function Picker({ index }: { index: number }) {
       const transport = useMobileMakerTransport('controlled');
-      names[index] = useHostModelGroupsState('controlled', transport, true).payload?.groups[0]?.name;
+      const groups = useHostModelGroupsState('controlled', transport, true);
+      names[index] = groups.unsupported ? 'unsupported' : groups.payload?.groups[0]?.name;
       return null;
     }
     let unsubscribe: (() => void) | undefined;
@@ -818,8 +819,12 @@ describe('Provider device roster reads', () => {
         capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
       }));
       let name = 'First';
-      client.invoke.mockImplementation(async (_id, { channel }) => ({ ok: true, result:
-        channel === 'model-groups:get' ? { routes: [{ id: 'group', name }] } : { providers: [{ id: name }] } }));
+      let groupRead = Promise.resolve();
+      client.invoke.mockImplementation(async (_id, { channel }) => {
+        if (channel !== 'model-groups:get') return { ok: true, result: { providers: [{ id: name }] } };
+        await groupRead;
+        return { ok: true, result: { routes: [{ id: 'group', name }] } };
+      });
       const push = (channel: string, src = 'controlled') => client.frame({ v: 1, kind: 'push', src, dst: 'mobile',
         payload: { channel, payload: {} } } as Parameters<typeof client.frame>[0]);
       await act(async () => { render(createElement('div', null, createElement(Picker, { index: 0 }), createElement(Picker, { index: 1 }))); });
@@ -828,6 +833,8 @@ describe('Provider device roster reads', () => {
       unsubscribe = subscribeDeviceProviders('controlled', summary);
       client.invoke.mockClear();
       name = 'Updated';
+      let finishRead!: () => void;
+      groupRead = new Promise(resolve => { finishRead = resolve; });
       const scopedGeneration = getDeviceProvidersGen(scoped);
       await act(async () => {
         push(PROVIDER_GROUP_CHANGED_CHANNEL, scoped);
@@ -836,6 +843,8 @@ describe('Provider device roster reads', () => {
         await vi.advanceTimersByTimeAsync(50);
       });
       expect(getDeviceProvidersGen(scoped)).toBe(scopedGeneration);
+      expect(names).toEqual(['First', 'First']);
+      await act(async () => { finishRead(); });
       expect(names).toEqual(['Updated', 'Updated']);
       expect(summary).toHaveBeenCalledExactlyOnceWith({ providers: [{ id: 'Updated' }] });
       expect(client.invoke.mock.calls.map(([id, { channel }]) => [id, channel]).sort()).toEqual([
@@ -853,11 +862,21 @@ describe('Provider device roster reads', () => {
         push('maker:provider:changed');
         await vi.advanceTimersByTimeAsync(500);
       });
-      expect(cachedHostModelGroups('controlled')).toBeNull();
+      expect(cachedHostModelGroups('controlled')?.[0]?.name).toBe('Updated');
       expect(client.invoke).not.toHaveBeenCalled();
       expect(catalogShareVersion).toBe(before);
+      client.invoke.mockResolvedValueOnce({ ok: true, result: null });
+      await act(async () => { render(createElement(Picker, { index: 0 })); });
+      expect(names[0]).toBe('unsupported');
+      expect(client.invoke.mock.calls.map(([, { channel }]) => channel)).toEqual(['model-groups:get']);
       await act(async () => { push('maker:model-catalog:changed'); });
       expect(catalogShareVersion).toBe(before + 1);
+      await act(async () => { push(PROVIDER_GROUP_CHANGED_CHANNEL); });
+      expect(names[0]).toBe('unsupported');
+      await act(async () => client.presenceChanged({ deviceId: 'controlled', deviceName: 'Host', platform: 'darwin',
+        appVersion: 'test', online: true, remoteControlEnabled: false, busy: false, lastSeenAt: 1 }));
+      expect(names[0]).toBeUndefined();
+      expect(cachedHostModelGroups('controlled')).toBeNull();
     } finally {
       unsubscribe?.();
       catalogEnabled = false;
@@ -1771,28 +1790,35 @@ describe('pending catalog recovery', () => {
     vi.useFakeTimers();
     try {
       const client = transport.clients[0];
+      const deviceId = recovery === 'foreground' ? 'background-catalog' : 'unresponsive-catalog';
       client.openLink.mockResolvedValue(accepted(supported));
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
       await act(async () => {
         if (recovery === 'foreground') {
           networkEvents.state = 'background'; networkEvents.app('background');
-        } else unresponsiveDevicesStore.markUnresponsive('host');
-        client.frame({ v: 1, kind: 'push', src: 'host', dst: 'mobile',
+        } else unresponsiveDevicesStore.markUnresponsive(deviceId);
+        client.frame({ v: 1, kind: 'push', src: deviceId, dst: 'mobile',
           payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
         await vi.advanceTimersByTimeAsync(60000);
       });
       expect(client.invoke).not.toHaveBeenCalled();
+      expect(getDeviceFetchEpoch(deviceId)).toBeUndefined();
       await act(async () => {
         if (recovery === 'foreground') {
           networkEvents.state = 'active'; networkEvents.app('active');
-        } else unresponsiveDevicesStore.clearUnresponsive('host');
+        } else unresponsiveDevicesStore.clearUnresponsive(deviceId);
         await vi.advanceTimersByTimeAsync(50);
       });
       // A refresh must request the same filtered catalog and full provider logos as the picker.
-      expect(client.invoke).toHaveBeenCalledWith('host', expect.objectContaining({
+      expect(client.invoke).toHaveBeenCalledWith(deviceId, expect.objectContaining({
         channel: 'maker:provider:list',
         args: [{ capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1]) }],
       }), undefined, expect.objectContaining({ preSend: expect.any(Function) }));
-      expect(client.invoke).toHaveBeenCalledWith('host', expect.objectContaining({ channel: 'maker:get-capabilities' }), undefined, expect.objectContaining({ preSend: expect.any(Function) }));
+      expect(client.invoke).toHaveBeenCalledWith(deviceId, expect.objectContaining({ channel: 'maker:get-capabilities' }), undefined, expect.objectContaining({ preSend: expect.any(Function) }));
+      expect(getDeviceFetchEpoch(deviceId)).toBe(context.connectionEpoch);
     } finally { unresponsiveDevicesStore.clearAll(); vi.useRealTimers(); }
   });
 });

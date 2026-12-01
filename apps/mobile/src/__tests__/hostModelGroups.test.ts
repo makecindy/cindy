@@ -18,6 +18,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   applyHostModelGroupResult,
@@ -26,7 +27,7 @@ import {
   buildHostModelGroupRouteNote,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
-  invalidateHostModelGroups,
+  markHostModelGroupsStale,
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
   parseHostModelGroupSwitchOffer,
@@ -98,27 +99,87 @@ describe('the host computer\'s model groups over device-link', () => {
     setMobileAuthOwner('account-a');
     resetHostModelGroupsCacheForTests();
     const result = (id: string) => ({ routes: [{ id, name: id }] });
-    let settle!: (value: unknown) => void;
-    const listModelGroups = vi.fn().mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }))
-      .mockResolvedValue(result('new'));
+    let settleOld!: (value: unknown) => void;
+    let settleNew!: (value: unknown) => void;
+    const listModelGroups = vi.fn().mockResolvedValueOnce(result('shown'))
+      .mockImplementationOnce(() => new Promise(resolve => { settleOld = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { settleNew = resolve; }));
     try {
       await readHostModelGroups('other', { listModelGroups: async () => result('other') });
+      await readHostModelGroups('desk', { listModelGroups });
+      markHostModelGroupsStale('desk');
       const old = readHostModelGroups('desk', { listModelGroups });
-      invalidateHostModelGroups('desk');
+      markHostModelGroupsStale('desk');
       const next = readHostModelGroups('desk', { listModelGroups });
-      invalidateHostModelGroups('desk');
+      markHostModelGroupsStale('desk');
       const another = readHostModelGroups('desk', { listModelGroups });
-      expect(listModelGroups).toHaveBeenCalledTimes(1);
-      settle(result('obsolete'));
-      expect(await old).toBe(false);
-      await Promise.all([next, another]);
       expect(listModelGroups).toHaveBeenCalledTimes(2);
+      settleOld(result('obsolete'));
+      expect(await old).toBe(false);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('shown');
+      settleNew(result('new'));
+      await Promise.all([next, another]);
       expect(cachedHostModelGroups('desk')?.[0].id).toBe('new');
-      invalidateHostModelGroups('desk');
-      expect(cachedHostModelGroups('desk')).toBeNull();
+      markHostModelGroupsStale('desk');
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('new');
       expect(cachedHostModelGroups('other')?.[0].id).toBe('other');
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+    } finally {
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  // P0-3 / unit: a transient failure is not a successful TTL read. Two concurrent
+  // picker reads must share the failure, then a new read can recover without a second push.
+  it('retains the displayed groups on a failed refresh and allows an immediate single-flight retry', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const listModelGroups = vi.fn().mockResolvedValueOnce({ routes: [{ id: 'shown', name: 'Shown' }] })
+      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce({ routes: [{ id: 'next', name: 'Next' }] });
+    const read = () => readHostModelGroups('desk', { listModelGroups });
+    try {
+      await read();
+      const shown = cachedHostModelGroupsPayload('desk');
+      markHostModelGroupsStale('desk');
+      expect(await Promise.all([read(), read()])).toEqual([false, false]);
+      expect(cachedHostModelGroupsPayload('desk')).toBe(shown);
+      expect(await Promise.all([read(), read()])).toEqual([true, true]);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('next');
+      expect(await read()).toBe(false);
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+    } finally {
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  // P0-3 / unit: an idle picker can have a snapshot without scheduled catalog work.
+  // Forgetting that peer must retire both an in-flight read and a caller waiting behind it.
+  it('cannot restore a forgotten host from an in-flight read or a queued reread', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const refresh = createDeviceCatalogRefresh({ readProviders: vi.fn(), readCapabilities: vi.fn(), connectionEpoch: () => 1 });
+    const result = { routes: [{ id: 'shown', name: 'Shown' }] };
+    let finish!: (value: unknown) => void;
+    const listModelGroups = vi.fn().mockResolvedValueOnce(result)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue(result);
+    const read = () => readHostModelGroups('desk', { listModelGroups });
+    try {
+      await read();
+      refresh.notify('desk', 'groups');
+      const old = read();
+      refresh.notify('desk', 'groups');
+      const queued = read();
+      refresh.cancel('desk');
+      expect(cachedHostModelGroups('desk')).toBeNull();
+      finish(result);
+      expect(await Promise.all([old, queued])).toEqual([false, false]);
+      expect(cachedHostModelGroups('desk')).toBeNull();
       expect(listModelGroups).toHaveBeenCalledTimes(2);
     } finally {
+      refresh.dispose();
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();
     }

@@ -8,7 +8,9 @@ import {
   getAgentCapabilitiesGeneration, hasAgentCapabilitiesConsumers, markAgentCapabilitiesStaleForDevice,
 } from '@/session/agentCapabilitiesCache';
 import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
-import { hasHostModelGroupsConsumers, invalidateHostModelGroups, refreshObservedHostModelGroups } from '@/session/hostModelGroups';
+import {
+  evictHostModelGroups, hasHostModelGroupsConsumers, markHostModelGroupsStale, refreshObservedHostModelGroups,
+} from '@/session/hostModelGroups';
 
 const catalogAgents = ['claude-code', 'codex', 'pi'] as const;
 type CatalogChange = 'catalog' | 'observed' | 'groups';
@@ -27,11 +29,12 @@ export function createDeviceCatalogRefresh(options: {
   const devices = new Map<string, CatalogWork>();
   const forget = (id: string) => {
     const work = devices.get(id);
-    if (!work) return;
-    devices.delete(id);
-    invalidateDeviceProvidersForRefresh(id);
-    if (work.touchedCapabilities) evictAgentCapabilitiesForDevice(id);
-    invalidateHostModelGroups(id);
+    if (work) {
+      devices.delete(id);
+      invalidateDeviceProvidersForRefresh(id);
+      if (work.touchedCapabilities) evictAgentCapabilitiesForDevice(id);
+    }
+    evictHostModelGroups(id);
   };
   const scheduler = new PeerRecoveryScheduler(async (id) => {
     const work = devices.get(id);
@@ -93,7 +96,7 @@ export function createDeviceCatalogRefresh(options: {
       if (disposed) return;
       invalidateDeviceProvidersForRefresh(id);
       if (kind === 'groups') {
-        invalidateHostModelGroups(id);
+        markHostModelGroupsStale(id);
         if (!hasDeviceProvidersConsumers(id) && !hasHostModelGroupsConsumers(id)) return;
       } else {
         markAgentCapabilitiesStaleForDevice(id);
