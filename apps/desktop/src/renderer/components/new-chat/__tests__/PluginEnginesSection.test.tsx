@@ -208,22 +208,24 @@ const agy = engine('agy-plugin:agy', 'Antigravity', {
 });
 const levelOf = (row: HTMLElement) => row.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort') ?? null;
 
+function draftPickerElement(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines'], subscriptionTaskId?: string) {
+  return React.createElement(ModelSelectorContent, { purpose: 'chat',
+    modelId: 'claude-opus-5',
+    effort: 'high',
+    onModelChange: vi.fn(),
+    onEffortChange: vi.fn(),
+    currentProviderId: 'anthropic',
+    onProviderChange: vi.fn(),
+    onUnifiedSelect: vi.fn(),
+    vendorKey: 'cc',
+    remoteAgent: undefined,
+    ...(subscriptionTaskId ? { subscriptionTaskId } : {}),
+    ...(pluginEngines ? { pluginEngines } : {}),
+  });
+}
+
 function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines'], subscriptionTaskId?: string) {
-  return render(
-    React.createElement(ModelSelectorContent, { purpose: 'chat',
-      modelId: 'claude-opus-5',
-      effort: 'high',
-      onModelChange: vi.fn(),
-      onEffortChange: vi.fn(),
-      currentProviderId: 'anthropic',
-      onProviderChange: vi.fn(),
-      onUnifiedSelect: vi.fn(),
-      vendorKey: 'cc',
-      remoteAgent: undefined,
-      ...(subscriptionTaskId ? { subscriptionTaskId } : {}),
-      ...(pluginEngines ? { pluginEngines } : {}),
-    }),
-  );
+  return render(draftPickerElement(pluginEngines, subscriptionTaskId));
 }
 
 afterEach(() => {
@@ -1214,6 +1216,82 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
+  // #14178 review, unit/jsdom: another computer's engine arrives while the picker is open.
+  // The preview must not change the tree the picker lives in: a remount loses the scroll
+  // position, the keyboard focus and the open menus.
+  it('keeps the picker mounted when another computer’s engine arrives', async () => {
+    const reporting = engine('quota-mount:dsh', 'Mount Pool', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [{ id: 'model', displayName: 'Mount Model' }],
+    });
+    const previous = window.electronAPI;
+    const command = vi.fn(async (input: { providerId: string }) => ({
+      providerId: input.providerId, configured: true, accounts: [],
+    }));
+    const invoke = vi.fn(async (_device: string, _channel: string, args: { providerId: string }[]) => ({
+      providerId: args[0]?.providerId, configured: true, accounts: [],
+    }));
+    window.electronAPI = {
+      ...previous,
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      deviceLink: { ...previous?.deviceLink, invoke, onRemotePush: () => () => {}, onStatusChanged: () => () => {} },
+    } as unknown as typeof window.electronAPI;
+    try {
+      const { rerender } = render(draftPickerElement({ engines: [reporting], active: null, onSelect: vi.fn() }));
+      const row = (await screen.findAllByRole('option', { name: /Mount Model/ }))[0]!;
+      const favorite = within(row).getByRole('button', { name: 'Add favorite' });
+      favorite.focus();
+      expect(document.activeElement).toBe(favorite);
+      rerender(draftPickerElement({
+        engines: [reporting, { ...reporting, key: 'quota-mount:dsh-2', deviceId: 'other-computer' }],
+        active: null,
+        onSelect: vi.fn(),
+      }));
+      await screen.findAllByRole('option', { name: /Mount Model/ });
+      expect(document.activeElement).toBe(favorite);
+    } finally {
+      window.electronAPI = previous;
+    }
+  });
+
+  // #14178 review, unit/jsdom: an unrelated account change is not this plugin’s change.
+  // The pool of a plugin engine is named by its own event; another pool’s event must not
+  // make every plugin preview read its pool again.
+  it('does not read a plugin pool again when another pool changes', async () => {
+    const reporting = engine('quota-scope:dsh', 'Scope Pool', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [{ id: 'model', displayName: 'Scope Model' }],
+    });
+    const previous = window.electronAPI;
+    const listeners: ((event: { providerId: string }) => void)[] = [];
+    const command = vi.fn(async (input: { providerId: string }) => ({
+      providerId: input.providerId, configured: true, accounts: [
+        { id: 'default', paused: false, status: 'ready', running: 0, limit: 1, usage: { plugin: { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 64, windowMinutes: 10080 }] } } },
+      ],
+    }));
+    window.electronAPI = {
+      ...previous,
+      subscriptionAccounts: {
+        command,
+        onChanged: (listener: (event: { providerId: string }) => void) => { listeners.push(listener); return () => {}; },
+      },
+    } as unknown as typeof window.electronAPI;
+    try {
+      renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      expect(await screen.findByLabelText(/Weekly · 64%/)).toBeTruthy();
+      const pluginReads = () => command.mock.calls.filter(([input]) => input.providerId === reporting.providerId);
+      expect(pluginReads()).toHaveLength(1);
+      act(() => listeners.forEach((listener) => listener({ providerId: 'openai' })));
+      expect(pluginReads()).toHaveLength(1);
+      act(() => listeners.forEach((listener) => listener({ providerId: reporting.providerId })));
+      expect(pluginReads()).toHaveLength(2);
+    } finally {
+      window.electronAPI = previous;
+    }
+  });
+
   // #14178, unit/jsdom: a configured empty or ambiguous pool must not display the CLI default's quota.
   it.each([
     { name: 'no accounts', accounts: [] },
@@ -1278,7 +1356,7 @@ describe('a task running on a plugin engine', () => {
       models: [{ id: 'model', displayName: 'Remote Model' }],
     });
     const previous = window.electronAPI;
-    const invoke = vi.fn(async (_device: string, _channel: string) => ({
+    const invoke = vi.fn(async () => ({
       providerId: reporting.providerId, configured: true,
       accounts: [{ id: 'remote', paused: false, status: 'ready', running: 0, limit: 1,
         usage: { plugin: { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 81, windowMinutes: 10080 }] } } }],
