@@ -35,9 +35,12 @@ vi.mock('node:child_process', async (importOriginal) => ({
   },
 }));
 
-import { ExecServerRelay } from '../controller/execServerRelay';
+import { ExecServerRelay, mapExecServerParams } from '../controller/execServerRelay';
 import {
+  applyManagedSkillOverlay,
+  findPersonalOverlayTransitions,
   findShadowedPersonalOverlayDirs,
+  managedSkillOverlayRequest,
   resolveLiveCodexSkill,
   type ManagedSkillOverlay,
   type ShadowedPersonalOverlay,
@@ -66,7 +69,11 @@ function setup(
     aliases: Array<{ from: string; to: string }>;
     overlays: ManagedSkillOverlay[];
     onPersonalOverlayShadowed?: (shadowed: readonly ShadowedPersonalOverlay[], workspace: ExecutorWorkspace) => void;
-    onPersonalOverlayRestored?: (agentDirs: readonly string[], workspace: ExecutorWorkspace) => void;
+    onPersonalOverlayRestored?: (
+      agentDirs: readonly string[],
+      workspace: ExecutorWorkspace,
+      options?: { clearRedirectOnly?: boolean },
+    ) => void;
   },
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: root, aliases: managed?.aliases });
@@ -101,7 +108,10 @@ function setup(
         ? { onPersonalOverlayShadowed: (shadowed: readonly ShadowedPersonalOverlay[]) => managed.onPersonalOverlayShadowed!(shadowed, workspace) }
         : {}),
       ...(managed.onPersonalOverlayRestored
-        ? { onPersonalOverlayRestored: (agentDirs: readonly string[]) => managed.onPersonalOverlayRestored!(agentDirs, workspace) }
+        ? {
+            onPersonalOverlayRestored: (agentDirs: readonly string[], options?: { clearRedirectOnly?: boolean }) =>
+              managed.onPersonalOverlayRestored!(agentDirs, workspace, options),
+          }
         : {}),
     } : {}),
   });
@@ -569,7 +579,7 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       },
     ];
     const activeOverlays = [...overlays];
-    const shadowedDirs = new Set<string>();
+    const shadowedRedirects = new Map<string, string | undefined>();
     const context = setup(undefined, {
       aliases: [
         ...overlays.map((item) => ({ from: item.agentDir, to: item.localDir })),
@@ -577,22 +587,36 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       ],
       overlays: activeOverlays,
       onPersonalOverlayShadowed: (shadowedList, workspace) => {
-        const changed = shadowedList.filter((item) => !shadowedDirs.has(item.agentDir));
+        const effective = shadowedList.map((item) => (
+          item.preserveExistingRedirect && shadowedRedirects.has(item.agentDir)
+            ? { agentDir: item.agentDir, redirectProjectDir: shadowedRedirects.get(item.agentDir) }
+            : item
+        ));
+        const changed = effective.filter(
+          (item) => !shadowedRedirects.has(item.agentDir) || shadowedRedirects.get(item.agentDir) !== item.redirectProjectDir,
+        );
         if (!changed.length) return;
         const removed = new Set(changed.map((item) => item.agentDir));
-        for (const dir of removed) shadowedDirs.add(dir);
+        for (const item of changed) shadowedRedirects.set(item.agentDir, item.redirectProjectDir);
         const redirects = changed
           .filter((item) => item.redirectProjectDir)
           .map((item) => ({ from: item.agentDir, to: item.redirectProjectDir! }));
         workspace.addAliases(redirects, removed);
       },
-      onPersonalOverlayRestored: (agentDirs, workspace) => {
-        const toRestore = new Set(agentDirs.filter((dir) => shadowedDirs.has(dir)));
+      onPersonalOverlayRestored: (agentDirs, workspace, options) => {
+        if (options?.clearRedirectOnly) {
+          const staleRedirects = agentDirs.filter((dir) => shadowedRedirects.get(dir) !== undefined);
+          if (!staleRedirects.length) return;
+          for (const dir of staleRedirects) shadowedRedirects.set(dir, undefined);
+          workspace.addAliases([], new Set(staleRedirects));
+          return;
+        }
+        const toRestore = new Set(agentDirs.filter((dir) => shadowedRedirects.has(dir)));
         if (!toRestore.size) return;
         const restored: Array<{ from: string; to: string }> = [];
         for (const overlay of activeOverlays) {
           if (overlay.managed !== false || !toRestore.has(overlay.agentDir)) continue;
-          shadowedDirs.delete(overlay.agentDir);
+          shadowedRedirects.delete(overlay.agentDir);
           restored.push({ from: overlay.agentDir, to: overlay.localDir });
         }
         if (restored.length) workspace.addAliases(restored, toRestore);
@@ -658,13 +682,40 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(forwardedById(5)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
 
       // 5. 未经 fs/walk 前项目新增 live-before-walk：直接 fs/readFile 也立刻让位于项目目录；
-      //    同会话内删除项目同名目录后，fs/walk 与直接 fs/readFile 均立即恢复个人全局 Skill（无需重连）。
+      //    同会话内删除项目同名目录后：
+      //    - 先执行 fs/getMetadata、fs/writeFile 或 process/start 重建项目 Skill 时，不得误恢复全局别名而覆盖个人目录；
+      //    - 随后经 fs/walk 或直接 fs/readFile 读取时，立即恢复个人全局 Skill（无需重连）。
       fs.mkdirSync(projectBeforeWalk, { recursive: true });
       fs.writeFileSync(path.join(projectBeforeWalk, 'SKILL.md'), 'PROJECT_BEFORE_WALK\n');
       send({ id: 6, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/live-before-walk/SKILL.md`) } });
       expect(forwardedById(6)?.params?.path).toBe(pathToFileURL(path.join(projectBeforeWalk, 'SKILL.md')).href);
 
       fs.rmSync(projectSame, { recursive: true, force: true });
+      // 删除后直接用 fs/getMetadata + fs/writeFile + process/start 重建项目路径：仍落到项目目录，绝不覆盖全局 `shadowed`。
+      send({ id: 90, method: 'fs/getMetadata', params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`) } });
+      expect(forwardedById(90)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
+      send({
+        id: 91,
+        method: 'fs/writeFile',
+        params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`), dataBase64: Buffer.from('RECREATED_PROJECT').toString('base64') },
+      });
+      expect(forwardedById(91)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
+      send({
+        id: 92,
+        method: 'process/start',
+        params: {
+          processId: 'p-recreate',
+          cwd: shadow,
+          argv: ['powershell', '-Command', `New-Item -ItemType Directory -Force ${shadow}/.agents/skills/same-name`],
+        },
+      });
+      const forwardedRecreate = spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 92);
+      const recreateArgv = (forwardedRecreate?.params?.argv?.join(' ') ?? '').replace(/\\/g, '/');
+      expect(recreateArgv).toContain(projectSame.replace(/\\/g, '/'));
+      expect(recreateArgv).not.toContain(shadowed.replace(/\\/g, '/'));
+
       send({ id: 9, method: 'fs/walk', params: { path: uri(`${shadow}/.agents/skills`), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: true } } });
       const restoredWalk = (await reply(9, {
         result: {
@@ -680,6 +731,168 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(restoredWalk.entries.map((entry) => entry.path)).toContain(uri(`${shadow}/.agents/skills/same-name/SKILL.md`));
       send({ id: 10, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`) } });
       expect(forwardedById(10)?.params?.path).toBe(pathToFileURL(path.join(shadowed, 'SKILL.md')).href);
+
+      // 删除 → walk/read 恢复全局别名后，再用 fs/writeFile 或新建/写入命令重建同名项目 Skill：
+      // 必须仍落到项目目录（绝不覆盖全局 Skill），而只读命令 Get-Content 与随后的 fs/readFile 仍保留个人 Skill 读取能力。
+      send({
+        id: 93,
+        method: 'process/start',
+        params: {
+          processId: 'p-read-restored',
+          cwd: shadow,
+          argv: ['powershell', '-Command', `Get-Content ${shadow}/.agents/skills/same-name/SKILL.md`],
+        },
+      });
+      const readRestoredArgv = (spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 93)?.params?.argv?.join(' ') ?? '').replace(/\\/g, '/');
+      expect(readRestoredArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
+
+      send({
+        id: 94,
+        method: 'fs/writeFile',
+        params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`), dataBase64: Buffer.from('RECREATED_AFTER_RESTORE').toString('base64') },
+      });
+      expect(forwardedById(94)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
+
+      // 未实际落盘（模拟写入被拒或源不存在失败）后无需再次 fs/readFile 刷新，
+      // 紧接着的 Copy-Item / New-Item / robocopy / cp 目标写入均只对本次请求落回项目目录，
+      // 且不破坏会话级个人别名：紧随其后的只读复制（Copy-Item <skill> ./local-copy.md）仍直接映射到全局目录。
+      send({
+        id: 96,
+        method: 'process/start',
+        params: {
+          processId: 'p-recreate-after-restore',
+          cwd: shadow,
+          argv: ['powershell', '-Command', `New-Item -ItemType Directory -Force ${shadow}/.agents/skills/same-name`],
+        },
+      });
+      const recreateAfterRestoreArgv = (spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 96)?.params?.argv?.join(' ') ?? '').replace(/\\/g, '/');
+      expect(recreateAfterRestoreArgv).toContain(projectSame.replace(/\\/g, '/'));
+      expect(recreateAfterRestoreArgv).not.toContain(shadowed.replace(/\\/g, '/'));
+
+      for (const [reqId, argv] of [
+        [99, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1002, ['powershell', '-Command', `Copy-Item -Destination ${shadow}/.agents/skills/same-name/SKILL.md -Path payload.md`]],
+        [1005, ['powershell', '-Command', `Copy-Item -Path payload.md -Dest:${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1006, ['powershell', '-Command', `Copy-Item -Path payload.md -D:${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1008, ['powershell', '-Command', `Copy-Item -Confirm:$false payload.md ${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1009, ['powershell', '-Command', `Copy-Item -UnknownFlag:true payload.md ${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1007, ['powershell', '-Command', `robocopy payload ${shadow}/.agents/skills/same-name SKILL.md /NFL`]],
+        [1004, ['/bin/sh', '-lc', `cp payload.md ${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1014, ['/bin/sh', '-lc', `cp "a;b.md" ${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1015, ['/bin/sh', '-lc', `cp a\\;b.md ${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1016, ['/bin/sh', '-lc', `cp payload.md \\\n ${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1017, ['/bin/sh', '-lc', `cp payload.md ${shadow}/.agents/skills/same-name/SKILL.md > out.log`]],
+        [1018, ['/bin/sh', '-lc', `cp payload.md other.md > ${shadow}/.agents/skills/same-name/SKILL.md`]],
+      ] as const) {
+        send({
+          id: reqId,
+          method: 'process/start',
+          params: { processId: `p-copy-${reqId}`, cwd: shadow, argv: [...argv] },
+        });
+        const forwardedArgv = (spawned.lines
+          .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+          .find((item) => item.id === reqId)?.params?.argv?.join(' ') ?? '').replace(/\\/g, '/');
+        expect(forwardedArgv, argv.join(' ')).toContain(projectSame.replace(/\\/g, '/'));
+        expect(forwardedArgv, argv.join(' ')).not.toContain(shadowed.replace(/\\/g, '/'));
+      }
+
+      // 同一请求内同时读取个人全局源并写入项目目标（复合命令、同前缀 Copy-Item、以及结构化 fs/copy）：
+      // 读源必须保留全局目录映射，写目标必须落到项目目录。
+      send({
+        id: 1010,
+        method: 'process/start',
+        params: {
+          processId: 'p-compound-read-and-recreate',
+          cwd: shadow,
+          argv: [
+            'powershell',
+            '-Command',
+            `Copy-Item ${shadow}/.agents/skills/same-name/SKILL.md ./backup.md; New-Item -ItemType Directory -Force ${shadow}/.agents/skills/same-name`,
+          ],
+        },
+      });
+      const compoundArgv = (spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 1010)?.params?.argv?.[2] ?? '').replace(/\\/g, '/');
+      const [compoundReadPart, compoundWritePart] = compoundArgv.split(';');
+      expect(compoundReadPart).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
+      expect(compoundWritePart).toContain(projectSame.replace(/\\/g, '/'));
+      expect(compoundWritePart).not.toContain(shadowed.replace(/\\/g, '/'));
+
+      send({
+        id: 1011,
+        method: 'process/start',
+        params: {
+          processId: 'p-copy-same-prefix',
+          cwd: shadow,
+          argv: [
+            'powershell',
+            '-Command',
+            `Copy-Item ${shadow}/.agents/skills/same-name/SKILL.md ${shadow}/.agents/skills/same-name/backup.md`,
+          ],
+        },
+      });
+      const copySamePrefixArgv = (spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 1011)?.params?.argv?.[2] ?? '').replace(/\\/g, '/');
+      expect(copySamePrefixArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
+      expect(copySamePrefixArgv).toContain(path.join(projectSame, 'backup.md').replace(/\\/g, '/'));
+
+      send({
+        id: 1012,
+        method: 'fs/copy',
+        params: {
+          sourcePath: uri(`${shadow}/.agents/skills/same-name/SKILL.md`),
+          destinationPath: uri(`${shadow}/.agents/skills/same-name/copy.md`),
+        },
+      });
+      const forwardedFsCopy = spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { sourcePath?: string; destinationPath?: string } })
+        .find((item) => item.id === 1012);
+      expect(forwardedFsCopy?.params?.sourcePath).toBe(pathToFileURL(path.join(shadowed, 'SKILL.md')).href);
+      expect(forwardedFsCopy?.params?.destinationPath).toBe(pathToFileURL(path.join(projectSame, 'copy.md')).href);
+
+      // withoutAliases 视图必须保留 continuesName / localContinuesName 边界核对：
+      // 重建 same-name 的 fs/writeFile 正文引用项目内真实带空格同级目录 `plan-exec-review copy/file.md` 时，
+      // 不得被另一个全局别名 `plan-exec-review` 错误改写到个人目录。
+      const reviewCopyDir = path.join(root, '.agents', 'skills', 'plan-exec-review copy');
+      fs.mkdirSync(reviewCopyDir, { recursive: true });
+      const writeBodyText = `See ${shadow}/.agents/skills/plan-exec-review copy/file.md\n`;
+      send({
+        id: 1013,
+        method: 'fs/writeFile',
+        params: {
+          path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`),
+          dataBase64: Buffer.from(writeBodyText, 'utf8').toString('base64'),
+        },
+      });
+      const forwardedWriteBody = spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { path?: string; dataBase64?: string } })
+        .find((item) => item.id === 1013);
+      expect(forwardedWriteBody?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
+      const decodedWriteBody = Buffer.from(forwardedWriteBody?.params?.dataBase64 ?? '', 'base64').toString('utf8').replace(/\\/g, '/');
+      expect(decodedWriteBody).toContain(path.join(reviewCopyDir, 'file.md').replace(/\\/g, '/'));
+      expect(decodedWriteBody).not.toContain(review.replace(/\\/g, '/'));
+
+      // 上述写入/复制均未在磁盘创建项目目录（等同被拒绝或源文件缺失失败）：
+      // 紧接着不经 fs/readFile 或 fs/walk 刷新，直接 Copy-Item 复制个人全局源，仍落到全局目录。
+      send({
+        id: 98,
+        method: 'process/start',
+        params: {
+          processId: 'p-copy-from-global-after-failed-write',
+          cwd: shadow,
+          argv: ['powershell', '-Command', `Copy-Item ${shadow}/.agents/skills/same-name/SKILL.md ./local-copy.md`],
+        },
+      });
+      const copyFromGlobalArgv = (spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 98)?.params?.argv?.join(' ') ?? '').replace(/\\/g, '/');
+      expect(copyFromGlobalArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
 
       fs.rmSync(projectBeforeWalk, { recursive: true, force: true });
       send({ id: 11, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/live-before-walk/SKILL.md`) } });
@@ -1022,5 +1235,207 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     });
     const overBudget = await resolveLiveCodexSkill('not-in-first-128', manyProject, shadow, []);
     expect(overBudget).toEqual({ skill: null, complete: false });
+
+    // 12. 探测项目目录遇到 EACCES/EPERM 等非 ENOENT 错误时视为 unknown：
+    //     findPersonalOverlayTransitions、applyManagedSkillOverlay(fs/walk) 与 resolveLiveCodexSkill 均不得误恢复全局 Skill。
+    const probeOverlay: ManagedSkillOverlay = {
+      agentDir: `${shadow}/.agents/skills/plan-exec-review`,
+      rootDir: `${shadow}/.agents/skills`,
+      localDir: review,
+      projectDir: path.join(root, '.agents', 'skills', 'plan-exec-review'),
+      projectRootDir: path.join(root, '.agents', 'skills'),
+      managed: false,
+      files: ['SKILL.md', 'agents/openai.yaml'],
+    };
+    const eaccesReadDir = (): string[] => {
+      const error = new Error('permission denied') as NodeJS.ErrnoException;
+      error.code = 'EACCES';
+      throw error;
+    };
+    expect(findPersonalOverlayTransitions(
+      { path: uri(`${shadow}/.agents/skills/plan-exec-review/SKILL.md`) },
+      [probeOverlay],
+      () => 'unknown',
+    )).toEqual({ shadowed: [], restored: [] });
+    expect(findPersonalOverlayTransitions(
+      { path: uri(`${shadow}/.agents/skills/plan-exec-review/SKILL.md`) },
+      [probeOverlay],
+      () => 'absent',
+      eaccesReadDir,
+    )).toEqual({ shadowed: [], restored: [] });
+    const restoredOnWalkError: string[] = [];
+    const walkReq = managedSkillOverlayRequest(
+      'fs/walk',
+      { path: uri(`${shadow}/.agents/skills`), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: true } },
+      [probeOverlay],
+    )!;
+    const walkErrorReply = await applyManagedSkillOverlay(
+      walkReq,
+      { result: { entries: [], errors: [], truncated: false } },
+      {
+        probePath: () => 'unknown',
+        onPersonalRestored: (dirs) => restoredOnWalkError.push(...dirs),
+      },
+    );
+    expect(restoredOnWalkError).toEqual([]);
+    expect((walkErrorReply.result as { entries: unknown[] }).entries).toEqual([]);
+    const restoredOnResolveError: string[] = [];
+    expect(await resolveLiveCodexSkill('plan-exec-review', root, shadow, [probeOverlay], {
+      probePath: () => 'unknown',
+      onPersonalRestored: (dirs) => restoredOnResolveError.push(...dirs),
+    })).toEqual({ skill: null, complete: true });
+    expect(restoredOnResolveError).toEqual([]);
+
+    // 13. 已存在跨系统大小写重定向 + native 条目命中 + 探测为 unknown（如回包合并时父目录失去枚举权限）：
+    //     onPersonalShadowed 必须带上 preserveExistingRedirect: true，保留原先指向 POSIX 大写目录 Foo 的重定向而不清空。
+    const redirectState = new Map<string, string | undefined>([[casedOverlay.agentDir, upperProjectDir]]);
+    const preservedRedirectWorkspace = new ExecutorWorkspace({
+      workingDir: root,
+      aliases: [{ from: casedOverlay.agentDir, to: upperProjectDir }, { from: shadow, to: root }],
+    });
+    const nativeWalkReq = managedSkillOverlayRequest(
+      'fs/walk',
+      { path: uri(`${shadow}/.agents/skills`), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: true } },
+      [casedOverlay],
+    )!;
+    const shadowedWithUnknown: ShadowedPersonalOverlay[] = [];
+    const nativeWalkWithUnknown = await applyManagedSkillOverlay(
+      nativeWalkReq,
+      {
+        result: {
+          entries: [
+            { path: uri(`${shadow}/.agents/skills/Foo`), kind: 'directory' },
+            { path: uri(`${shadow}/.agents/skills/Foo/SKILL.md`), kind: 'file' },
+          ],
+          errors: [],
+          truncated: false,
+        },
+      },
+      {
+        probePath: () => 'unknown',
+        onPersonalShadowed: (list) => {
+          shadowedWithUnknown.push(...list);
+          const effective = list.map((item) => (
+            item.preserveExistingRedirect && redirectState.has(item.agentDir)
+              ? { agentDir: item.agentDir, redirectProjectDir: redirectState.get(item.agentDir) }
+              : item
+          ));
+          const changed = effective.filter(
+            (item) => !redirectState.has(item.agentDir) || redirectState.get(item.agentDir) !== item.redirectProjectDir,
+          );
+          if (!changed.length) return;
+          const removeFroms = new Set(changed.map((item) => item.agentDir));
+          for (const item of changed) redirectState.set(item.agentDir, item.redirectProjectDir);
+          preservedRedirectWorkspace.addAliases(
+            changed.filter((item) => item.redirectProjectDir).map((item) => ({ from: item.agentDir, to: item.redirectProjectDir! })),
+            removeFroms,
+          );
+        },
+      },
+    );
+    expect(shadowedWithUnknown).toEqual([{ agentDir: casedOverlay.agentDir, preserveExistingRedirect: true }]);
+    expect((nativeWalkWithUnknown.result as { entries: Array<{ path: string }> }).entries.map((entry) => entry.path)).toEqual([
+      uri(`${shadow}/.agents/skills/Foo`),
+      uri(`${shadow}/.agents/skills/Foo/SKILL.md`),
+    ]);
+    expect(redirectState.get(casedOverlay.agentDir)).toBe(upperProjectDir);
+    expect(preservedRedirectWorkspace.mapAlias(`${shadow}/.agents/skills/foo/SKILL.md`)).toBe(path.join(upperProjectDir, 'SKILL.md'));
+
+    // 14. 直启 argv（非 shell 包装）+ 含空格的本机项目/全局路径：
+    //     直接执行 ['cp', src, dst] 与 ['cp', '--target-directory=...', payload] 时必须按结构化路径逐元素映射，
+    //     读源保留全局目录、写目标落回项目目录，且不得向 argv 注入字面 shell 引号。
+    const spacedProject = path.join(base, 'project with spaces');
+    const spacedGlobal = path.join(base, 'global with spaces', '.agents', 'skills', 'same-name');
+    fs.mkdirSync(spacedProject, { recursive: true });
+    fs.mkdirSync(spacedGlobal, { recursive: true });
+    fs.writeFileSync(path.join(spacedGlobal, 'SKILL.md'), 'SPACED_GLOBAL\n');
+    const spacedProjectSame = path.join(spacedProject, '.agents', 'skills', 'same-name');
+    const spacedOverlay: ManagedSkillOverlay = {
+      agentDir: `${shadow}/.agents/skills/same-name`,
+      rootDir: `${shadow}/.agents/skills`,
+      localDir: spacedGlobal,
+      projectDir: spacedProjectSame,
+      managed: false,
+      files: ['SKILL.md'],
+    };
+    const spacedWorkspace = new ExecutorWorkspace({
+      workingDir: spacedProject,
+      aliases: [
+        { from: spacedOverlay.agentDir, to: spacedGlobal },
+        { from: shadow, to: spacedProject },
+      ],
+    });
+    const directCpMapped = mapExecServerParams(
+      {
+        processId: 'p-direct-cp',
+        cwd: shadow,
+        argv: ['cp', `${shadow}/.agents/skills/same-name/SKILL.md`, `${shadow}/.agents/skills/same-name/direct-copy.md`],
+      },
+      spacedWorkspace,
+      'process/start',
+      false,
+      { absentPersonalOverlays: [spacedOverlay] },
+    ) as { argv: string[] };
+    expect(directCpMapped.argv).toEqual([
+      'cp',
+      path.join(spacedGlobal, 'SKILL.md'),
+      path.join(spacedProjectSame, 'direct-copy.md'),
+    ]);
+    const directTargetDirMapped = mapExecServerParams(
+      {
+        processId: 'p-direct-cp-target-dir',
+        cwd: shadow,
+        argv: ['cp', `--target-directory=${shadow}/.agents/skills/same-name`, 'payload.md'],
+      },
+      spacedWorkspace,
+      'process/start',
+      false,
+      { absentPersonalOverlays: [spacedOverlay] },
+    ) as { argv: string[] };
+    expect(directTargetDirMapped.argv).toEqual([
+      'cp',
+      `--target-directory=${spacedProjectSame}`,
+      'payload.md',
+    ]);
+
+    // 项目同名目录已存在（present）时，经真实 ExecServerRelay 转发直启 cp 同样走结构化路径映射（无字面 shell 引号）。
+    fs.mkdirSync(spacedProjectSame, { recursive: true });
+    fs.writeFileSync(path.join(spacedProjectSame, 'SKILL.md'), 'SPACED_PROJECT\n');
+    const spacedRelay = new ExecServerRelay({
+      codexPath: 'codex',
+      cwd: spacedProject,
+      workspace: spacedWorkspace,
+      authorize: () => ({ ok: true }),
+      push: async () => undefined,
+      managedSkillOverlays: () => [spacedOverlay],
+      onPersonalOverlayShadowed: (list) => {
+        spacedWorkspace.addAliases([], new Set(list.map((item) => item.agentDir)));
+      },
+    });
+    spacedRelay.handle({ t: 'ws', connId: 'c-spaced', kind: 'open', path: '/ws/exec-server' });
+    try {
+      spacedRelay.handle({
+        t: 'ws',
+        connId: 'c-spaced',
+        kind: 'message',
+        data: JSON.stringify({
+          id: 1019,
+          method: 'process/start',
+          params: {
+            processId: 'p-direct-cp-present',
+            cwd: shadow,
+            argv: ['cp', `${shadow}/.agents/skills/same-name/SKILL.md`, `${shadow}/.agents/skills/same-name/present-copy.md`],
+          },
+        }),
+      });
+      const forwardedPresentCp = spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 1019);
+      expect(forwardedPresentCp?.params?.argv).toEqual([
+        'cp',
+        path.join(spacedProjectSame, 'SKILL.md'),
+        path.join(spacedProjectSame, 'present-copy.md'),
+      ]);
+    } finally { spacedRelay.close(); }
   });
 });

@@ -689,7 +689,12 @@ async function prepareAndStartRemoteAgentSession(
   const shadowedPersonalRedirects = new Map<string, string | undefined>();
   const revokeShadowedPersonalOverlays = (shadowedList: readonly ShadowedPersonalOverlay[]) => {
     if (!shadowedList.length) return;
-    const changed = shadowedList.filter(
+    const effective = shadowedList.map((item) => (
+      item.preserveExistingRedirect && shadowedPersonalRedirects.has(item.agentDir)
+        ? { agentDir: item.agentDir, redirectProjectDir: shadowedPersonalRedirects.get(item.agentDir) }
+        : item
+    ));
+    const changed = effective.filter(
       (item) => !shadowedPersonalRedirects.has(item.agentDir) || shadowedPersonalRedirects.get(item.agentDir) !== item.redirectProjectDir,
     );
     if (!changed.length) return;
@@ -708,8 +713,20 @@ async function prepareAndStartRemoteAgentSession(
     }
     workspace.addAliases(redirects, removeFroms);
   };
-  const restoreShadowedPersonalOverlays = (agentDirs: readonly string[]) => {
+  const restoreShadowedPersonalOverlays = (
+    agentDirs: readonly string[],
+    options?: { clearRedirectOnly?: boolean },
+  ) => {
     if (!agentDirs.length || !shadowedPersonalRedirects.size) return;
+    if (options?.clearRedirectOnly) {
+      const staleRedirects = agentDirs.filter((dir) => shadowedPersonalRedirects.get(dir) !== undefined);
+      if (!staleRedirects.length) return;
+      for (const dir of staleRedirects) shadowedPersonalRedirects.set(dir, undefined);
+      const removeFroms = lastProjection ? expandAliasFromsForProjection(staleRedirects, lastProjection) : new Set(staleRedirects);
+      for (const from of removeFroms) personalSkillAliasFroms.delete(from);
+      workspace.addAliases([], removeFroms);
+      return;
+    }
     const toRestore = new Set(agentDirs.filter((dir) => shadowedPersonalRedirects.has(dir)));
     if (!toRestore.size) return;
     const removeFroms = new Set<string>();

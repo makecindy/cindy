@@ -64,6 +64,8 @@ export interface ManagedSkillOverlay {
 export interface ShadowedPersonalOverlay {
   agentDir: string;
   redirectProjectDir?: string;
+  /** 本次未能探测到磁盘真实拼写（如 EACCES/unknown）但已有原生碰撞证据：上层若已记录有效重定向则予以保留，不清空。 */
+  preserveExistingRedirect?: boolean;
 }
 
 /** 要补齐结果的一条请求(按对方路径记，回包投影成对方路径后处理)。 */
@@ -71,11 +73,32 @@ export type ManagedSkillOverlayRequest =
   | { method: 'fs/getMetadata' | 'fs/canonicalize'; uri: string; path: string; linkTarget?: string }
   | { method: 'fs/walk'; uri: string; path: string; options: WalkOptions; overlays: ManagedSkillOverlay[] };
 
+/** 探测项目目录是否存在的三态结果：明确存在、明确不存在（ENOENT/ENOTDIR）、未知（如 EACCES/EPERM 等权限或 I/O 错误）。 */
+export type PathProbeStatus = 'present' | 'absent' | 'unknown';
+export type PathProbe = (localPath: string) => PathProbeStatus;
+export type ProjectDirProbeResult =
+  | { status: 'present'; actualDir: string }
+  | { status: 'absent' }
+  | { status: 'unknown' };
+
+export function probeLocalPathSync(localPath: string): PathProbeStatus {
+  try {
+    fs.lstatSync(localPath);
+    return 'present';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'absent' : 'unknown';
+  }
+}
+
 export interface ApplyManagedSkillOverlayOptions {
   /** 实时发现项目里已存在同名目录的个人全局 Skill，上层据此先撤销个人别名（必要时重定向到项目真实大小写）再回包。 */
   onPersonalShadowed?(shadowed: ShadowedPersonalOverlay[]): void;
-  /** 实时确认项目同名目录已不存在的个人全局 Skill，上层据此恢复个人别名，避免同会话内永久失效。 */
+  /** 实时确认项目同名目录已明确不存在（ENOENT/ENOTDIR）的个人全局 Skill，上层据此恢复个人别名，避免同会话内永久失效。 */
   onPersonalRestored?(agentDirs: string[]): void;
+  /** 可选磁盘探测注入（默认使用 `probeLocalPathSync` / `fs.readdirSync`，便于单测覆盖 EACCES 等错误态）。 */
+  probePath?: PathProbe;
+  readDir?: (dir: string) => string[];
 }
 
 export interface ResolvedLiveCodexSkill {
@@ -97,6 +120,8 @@ export interface ResolveLiveCodexSkillOptions {
   authorizeRead?(localPath: string): boolean;
   onPersonalShadowed?(shadowed: ShadowedPersonalOverlay[]): void;
   onPersonalRestored?(agentDirs: string[]): void;
+  probePath?: PathProbe;
+  readDir?: (dir: string) => string[];
 }
 
 interface WalkOptions {
@@ -179,11 +204,11 @@ function collectAllStrings(value: unknown, out: string[]): void {
   }
 }
 
-function stringMentionsOverlayDir(raw: string, dirUriPath: string): boolean {
+function findOverlayDirMentionIndex(raw: string, dirUriPath: string): number {
   const caseInsensitive = isWindowsUriPath(dirUriPath);
   if (raw.startsWith('file://')) {
     const parsed = uriPath(raw);
-    return parsed !== null && (sameUriPath(parsed, dirUriPath) || isStrictlyInside(parsed, dirUriPath));
+    return parsed !== null && (sameUriPath(parsed, dirUriPath) || isStrictlyInside(parsed, dirUriPath)) ? 0 : -1;
   }
   const needle = dirUriPath.replace(/^\/([A-Za-z]:)/, '$1');
   const normalized = raw.replace(/\\/g, '/');
@@ -192,42 +217,428 @@ function stringMentionsOverlayDir(raw: string, dirUriPath: string): boolean {
   let fromIndex = 0;
   for (;;) {
     const index = haystack.indexOf(target, fromIndex);
-    if (index < 0) return false;
+    if (index < 0) return -1;
     const before = index > 0 ? normalized[index - 1] : undefined;
     const after = normalized[index + target.length];
     const beforeOk = before === undefined || !/[A-Za-z0-9._/-]/.test(before);
     const afterOk = after === undefined || !/[A-Za-z0-9._-]/.test(after);
-    if (beforeOk && afterOk) return true;
+    if (beforeOk && afterOk) return index;
     fromIndex = index + 1;
   }
 }
 
+function stringMentionsOverlayDir(raw: string, dirUriPath: string): boolean {
+  return findOverlayDirMentionIndex(raw, dirUriPath) >= 0;
+}
+
+const SHELL_WRAPPER_PREFIX = /^(?:\s*(?:sudo\s+|env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*|(?:[^\s"'`]*[\\/])?(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-[A-Za-z]+\s+)*-(?:c|command)\s+|(?:[^\s"'`]*[\\/])?cmd(?:\.exe)?\s+\/c\s+|(?:[^\s"'`]*[\\/])?(?:ba|z|da|k)?sh\s+-[A-Za-z]*c\s+))+/i;
+const MUTATING_SHELL_VERBS = /^["']?(?:mkdir|md|touch|rm|rmdir|del|erase|mv|move|tee|install|chmod|chown|ln|mklink|new-item|ni|set-content|add-content|ac|out-file|remove-item|ri|rename-item|rni|move-item|mi|clear-content|clc)\b/i;
+const COPY_SHELL_VERBS = /^["']?(?:cp|copy|copy-item|cpi|xcopy|robocopy)\b/i;
+const PS_NON_DEST_COLON_PARAMS = new Set([
+  'path', 'literalpath', 'lp', 'filter', 'include', 'exclude', 'credential',
+  'fromsession', 'tosession', 'confirm', 'whatif', 'force', 'recurse',
+  'container', 'passthru', 'verbose', 'debug', 'erroraction', 'ea',
+  'warningaction', 'wa', 'informationaction', 'ia',
+]);
+
+function stripWrappingQuotes(value: string): string {
+  if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
 /**
- * 解析项目里实际存在的同名目录路径。当运行端为 Windows 虚拟路径而控制端为区分大小写的 POSIX 时，
- * 逐级大小写不敏感查找并返回项目实际拼写路径（如 `Foo`），用于把旧的小写虚拟 URI 定向到真实项目目录。
+ * 在复制命令的参数数组中识别写入目标所在下标集合：
+ * - 显式命名目标（`-Destination`/`-Dest`/`-t`/`--target-directory`）压制位置回退；
+ * - 已知 PowerShell 开关贴值（如 `-Confirm:$false`）按非目标消费；
+ * - 未知冒号贴值（如 `-D:<path>`）按 fail-closed 纳入候选，但绝不压制真实位置目标；
+ * - `robocopy` / `xcopy` 取第 2 位置参数作为目标目录（忽略尾部文件筛选如 `SKILL.md`）。
  */
-function resolveShadowingProjectDir(
+function findCopyDestinationArgIndices(verb: string, rawTokens: readonly string[]): Set<number> {
+  const isRobocopy = verb === 'robocopy';
+  const isXcopy = verb === 'xcopy';
+  const namedDestIndices: number[] = [];
+  const fallbackIndices: number[] = [];
+  const positionalIndices: number[] = [];
+  let hasExplicitSource = false;
+  for (let index = 0; index < rawTokens.length; index += 1) {
+    const token = stripWrappingQuotes(rawTokens[index]);
+    if (/^--target-directory=.+$/i.test(token)) {
+      namedDestIndices.push(index);
+      continue;
+    }
+    if (/^(?:-des[a-z]*|-t|--target-directory)$/i.test(token)) {
+      if (index + 1 < rawTokens.length) {
+        namedDestIndices.push(index + 1);
+        index += 1;
+      }
+      continue;
+    }
+    if (/^(?:-path|-literalpath|-lp)$/i.test(token)) {
+      hasExplicitSource = true;
+      if (index + 1 < rawTokens.length) index += 1;
+      continue;
+    }
+    if (/^(?:-filter|-include|-exclude|-credential|-fromsession|-tosession|-s|--suffix|--backup|-erroraction|-ea|-warningaction|-wa)$/i.test(token)) {
+      if (index + 1 < rawTokens.length) index += 1;
+      continue;
+    }
+    const psColon = /^-([A-Za-z][A-Za-z0-9]*):(.*)$/.exec(token);
+    if (psColon) {
+      const paramName = psColon[1].toLowerCase();
+      const attachedVal = psColon[2];
+      if (paramName === 'path' || paramName === 'literalpath' || paramName === 'lp') {
+        hasExplicitSource = true;
+      } else if (/^des[a-z]*$/.test(paramName)) {
+        if (attachedVal) namedDestIndices.push(index);
+        else if (index + 1 < rawTokens.length) {
+          namedDestIndices.push(index + 1);
+          index += 1;
+        }
+      } else if (!PS_NON_DEST_COLON_PARAMS.has(paramName)) {
+        if (attachedVal) fallbackIndices.push(index);
+        else if (index + 1 < rawTokens.length) {
+          fallbackIndices.push(index + 1);
+          index += 1;
+        }
+      }
+      continue;
+    }
+    if (isRobocopy && /^\/[^/]/.test(token)) {
+      if (/^\/(?:xd|xf)$/i.test(token) && index + 1 < rawTokens.length) index += 1;
+      continue;
+    }
+    if (token.startsWith('-') || /^\/[A-Za-z?-]{1,2}$/.test(token)) continue;
+    positionalIndices.push(index);
+  }
+  const result = new Set<number>([...namedDestIndices, ...fallbackIndices]);
+  if (!namedDestIndices.length) {
+    if (isRobocopy || isXcopy) {
+      if (positionalIndices.length >= 2) result.add(positionalIndices[1]);
+    } else if (hasExplicitSource ? positionalIndices.length >= 1 : positionalIndices.length >= 2) {
+      result.add(positionalIndices[positionalIndices.length - 1]);
+    }
+  }
+  return result;
+}
+
+interface CommandTokenSpan {
+  start: number;
+  end: number;
+  text: string;
+}
+
+function tokenizeCommandSpans(text: string, baseOffset: number): CommandTokenSpan[] {
+  const spans: CommandTokenSpan[] = [];
+  const pattern = /(?:\\[^\r\n]|`[^\r\n]|[^\s"'\\`]|"(?:\\[\s\S]|`[\s\S]|[^"\\`])*"|'[^']*')+/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    spans.push({ start: baseOffset + match.index, end: baseOffset + match.index + match[0].length, text: match[0] });
+  }
+  return spans;
+}
+
+/** 按 shell 引号（单/双引号）与反斜杠/反引号转义语义切分命令子语句，避免引号内 `;`/`|`/`&` 破坏命令动词归属。 */
+function splitShellCommandSegments(raw: string): Array<{ text: string; isSeparator: boolean }> {
+  const result: Array<{ text: string; isSeparator: boolean }> = [];
+  let quote: "'" | '"' | null = null;
+  let start = 0;
+  const pushText = (end: number) => {
+    if (end > start) result.push({ text: raw.slice(start, end), isSeparator: false });
+  };
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if ((ch === '\\' || ch === '`') && index + 1 < raw.length) {
+        index += 1;
+      } else if (ch === '"') {
+        quote = null;
+      }
+      continue;
+    }
+    if ((ch === '\\' || ch === '`') && index + 1 < raw.length) {
+      // 保留 shell 续行语义（`\<LF>` / `\<CRLF>` / `` `<LF> `` / `` `<CRLF> `` 不切分子语句）。
+      if (raw[index + 1] === '\r' && raw[index + 2] === '\n') index += 2;
+      else index += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '\r' && raw[index + 1] === '\n') {
+      pushText(index);
+      result.push({ text: '\r\n', isSeparator: true });
+      index += 1;
+      start = index + 1;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r' || ch === ';') {
+      pushText(index);
+      result.push({ text: ch, isSeparator: true });
+      start = index + 1;
+      continue;
+    }
+    if ((ch === '&' && raw[index + 1] === '&') || (ch === '|' && raw[index + 1] === '|')) {
+      pushText(index);
+      result.push({ text: raw.slice(index, index + 2), isSeparator: true });
+      index += 1;
+      start = index + 1;
+      continue;
+    }
+    if (ch === '|') {
+      pushText(index);
+      result.push({ text: '|', isSeparator: true });
+      start = index + 1;
+    }
+  }
+  pushText(raw.length);
+  return result;
+}
+
+/** 查找未处于引号/转义内的首个输出重定向符（`>` / `>>`，含前置 fd 如 `1>` / `2>`）的起止偏移。 */
+function findUnquotedRedirectionRange(segment: string): { opStart: number; opEnd: number } | null {
+  let quote: "'" | '"' | null = null;
+  for (let index = 0; index < segment.length; index += 1) {
+    const ch = segment[index];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if ((ch === '\\' || ch === '`') && index + 1 < segment.length) index += 1;
+      else if (ch === '"') quote = null;
+      continue;
+    }
+    if ((ch === '\\' || ch === '`') && index + 1 < segment.length) {
+      if (segment[index + 1] === '\r' && segment[index + 2] === '\n') index += 2;
+      else index += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '>') {
+      let opStart = index;
+      while (opStart > 0 && /[0-9]/.test(segment[opStart - 1])) opStart -= 1;
+      if (opStart > 0 && !/[\s;|&]/.test(segment[opStart - 1])) opStart = index;
+      const opEnd = segment[index + 1] === '>' ? index + 2 : index + 1;
+      return { opStart, opEnd };
+    }
+  }
+  return null;
+}
+
+function mapDirectArgValue(part: string, mapPath: (value: string) => string): string {
+  const mapped = mapPath(part);
+  if (mapped !== part) return mapped;
+  const attached = /^(--?[A-Za-z][A-Za-z0-9-]*[=:])(.+)$/.exec(part);
+  if (attached) return attached[1] + mapPath(attached[2]);
+  return part;
+}
+
+function overlayAliasFroms(overlay: ManagedSkillOverlay): string[] {
+  return [overlay.agentDir, ...(overlay.aliasDirs ?? [])];
+}
+
+function absentOverlaysMentionedIn(
+  text: string,
+  absentPersonal: readonly ManagedSkillOverlay[],
+): ManagedSkillOverlay[] {
+  const matched: ManagedSkillOverlay[] = [];
+  for (const overlay of absentPersonal) {
+    const candidateDirs = overlayAliasFroms(overlay).map(toUriPath);
+    if (candidateDirs.some((dir) => findOverlayDirMentionIndex(text, dir) >= 0)) matched.push(overlay);
+  }
+  return matched;
+}
+
+function excludeFromSetForOverlays(overlays: readonly ManagedSkillOverlay[]): Set<string> {
+  const out = new Set<string>();
+  for (const overlay of overlays) {
+    for (const dir of overlayAliasFroms(overlay)) out.add(dir);
+  }
+  return out;
+}
+
+/**
+ * 按子语句与操作数位置映射一条 shell 命令字符串：
+ * - 仅对实际执行写/建/删、输出重定向目标或复制写入目标的子语句/操作数去除对应 `absent` 个人全局别名（落回项目路径）；
+ * - 同一请求中其余只读子语句或只读复制源（如先 `Copy-Item <skill> ./bak; New-Item <skill>` 或 `Copy-Item <skill>/a <skill>/b`）
+ *   仍沿用正常 `mapRead`（保留个人全局 Skill 读取映射）。
+ */
+export function mapShellCommandForAbsentPersonalOverlays(
+  rawCommand: string,
+  absentPersonal: readonly ManagedSkillOverlay[],
+  mapRead: (text: string) => string,
+  mapWithout: (text: string, excludeFrom: ReadonlySet<string>) => string,
+): string {
+  if (!absentPersonal.length || !rawCommand) return mapRead(rawCommand);
+  const mapSingleCommandPart = (part: string): string => {
+    if (!part) return part;
+    const prefixMatch = SHELL_WRAPPER_PREFIX.exec(part);
+    const bodyStart = prefixMatch ? prefixMatch[0].length : 0;
+    const body = part.slice(bodyStart);
+    const leadingWs = /^\s*/.exec(body)?.[0].length ?? 0;
+    const trimmedStart = bodyStart + leadingWs;
+    const trimmed = part.slice(trimmedStart);
+
+    // 1. 显式创建/写入/删除动词：该子语句中提及的 absent 个人 Skill 均走项目路径。
+    if (MUTATING_SHELL_VERBS.test(trimmed)) {
+      const mentioned = absentOverlaysMentionedIn(part, absentPersonal);
+      return mentioned.length ? mapWithout(part, excludeFromSetForOverlays(mentioned)) : mapRead(part);
+    }
+
+    // 2. 复制动词（cp / copy / Copy-Item / cpi / xcopy / robocopy）：仅对写入目标操作数去除个人别名，源操作数保留全局读取。
+    const copyVerbMatch = COPY_SHELL_VERBS.exec(trimmed);
+    if (copyVerbMatch) {
+      const verb = copyVerbMatch[0].replace(/^["']/, '').toLowerCase();
+      const argsStart = trimmedStart + copyVerbMatch[0].length;
+      const argSpans = tokenizeCommandSpans(part.slice(argsStart), argsStart);
+      const destIndices = findCopyDestinationArgIndices(verb, argSpans.map((span) => span.text));
+      const destOverrides = new Map<number, Set<string>>();
+      for (const idx of destIndices) {
+        const span = argSpans[idx];
+        if (!span) continue;
+        const mentioned = absentOverlaysMentionedIn(span.text, absentPersonal);
+        if (mentioned.length) destOverrides.set(idx, excludeFromSetForOverlays(mentioned));
+      }
+      if (!destOverrides.size) return mapRead(part);
+      let cursor = 0;
+      let out = '';
+      for (let idx = 0; idx < argSpans.length; idx += 1) {
+        const exclude = destOverrides.get(idx);
+        if (!exclude) continue;
+        const span = argSpans[idx];
+        if (span.start > cursor) out += mapRead(part.slice(cursor, span.start));
+        out += mapWithout(part.slice(span.start, span.end), exclude);
+        cursor = span.end;
+      }
+      if (cursor < part.length) out += mapRead(part.slice(cursor));
+      return out;
+    }
+
+    return mapRead(part);
+  };
+  const parts = splitShellCommandSegments(rawCommand);
+  return parts.map(({ text: part, isSeparator }) => {
+    if (isSeparator || !part) return part;
+    // 先剥离未加引号的输出重定向（`>` / `>>`），避免重定向目标混入复制命令的位置操作数，
+    // 同时重定向右侧指向 absent 个人 Skill 时也独立映射回项目路径。
+    const redir = findUnquotedRedirectionRange(part);
+    if (redir) {
+      const left = part.slice(0, redir.opStart);
+      const op = part.slice(redir.opStart, redir.opEnd);
+      const right = part.slice(redir.opEnd);
+      const mappedLeft = mapSingleCommandPart(left);
+      const mentionedRight = absentOverlaysMentionedIn(right, absentPersonal);
+      const mappedRight = mentionedRight.length
+        ? mapWithout(right, excludeFromSetForOverlays(mentionedRight))
+        : mapRead(right);
+      return mappedLeft + op + mappedRight;
+    }
+    return mapSingleCommandPart(part);
+  }).join('');
+}
+
+/**
+ * 映射 `process/start` 的完整 `argv`：
+ * - 直启命令（如 `['cp', src, dst]`、`['mkdir', '-p', dir]`、`['robocopy', src, dst, 'SKILL.md']`）无论项目目录
+ *   是否已存在，均使用结构化路径映射 `mapArg` / `mapArgWithout`（绝不向直启 argv 注入字面 shell 引号）；
+ * - Shell 包装命令（如 `['powershell', '-Command', '...']`、`['/bin/sh', '-lc', '...']`）按子语句与操作数位置
+ *   使用 `mapShellRead` / `mapShellWithout`。
+ */
+export function mapArgvForAbsentPersonalOverlays(
+  argv: readonly unknown[],
+  absentPersonal: readonly ManagedSkillOverlay[],
+  mapArg: (value: string) => string,
+  mapArgWithout: (value: string, excludeFrom: ReadonlySet<string>) => string,
+  mapShellRead: (text: string) => string,
+  mapShellWithout: (text: string, excludeFrom: ReadonlySet<string>) => string,
+): unknown[] {
+  if (!argv.length) return [];
+  const first = typeof argv[0] === 'string' ? argv[0] : '';
+  const baseVerb = path.basename(first).replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+
+  // 直接以写/建/删命令启动（不经 shell 包装）：按结构化路径映射，不注入 shell 引号。
+  if (MUTATING_SHELL_VERBS.test(baseVerb)) {
+    return argv.map((part, index) => {
+      if (typeof part !== 'string') return part;
+      if (index === 0) return mapArg(part);
+      const mentioned = absentPersonal.length ? absentOverlaysMentionedIn(part, absentPersonal) : [];
+      return mentioned.length
+        ? mapDirectArgValue(part, (value) => mapArgWithout(value, excludeFromSetForOverlays(mentioned)))
+        : mapDirectArgValue(part, mapArg);
+    });
+  }
+
+  // 直接以复制命令启动（不经 shell 包装）：仅对目标操作数下标去除 absent 个人别名，全部按结构化路径映射（无 shell 引号）。
+  if (COPY_SHELL_VERBS.test(baseVerb)) {
+    const rawArgs = argv.slice(1).map((item) => (typeof item === 'string' ? item : ''));
+    const destIndices = absentPersonal.length ? findCopyDestinationArgIndices(baseVerb, rawArgs) : new Set<number>();
+    return argv.map((part, index) => {
+      if (typeof part !== 'string') return part;
+      if (index === 0) return mapArg(part);
+      if (destIndices.has(index - 1)) {
+        const mentioned = absentOverlaysMentionedIn(part, absentPersonal);
+        if (mentioned.length) {
+          return mapDirectArgValue(part, (value) => mapArgWithout(value, excludeFromSetForOverlays(mentioned)));
+        }
+      }
+      return mapDirectArgValue(part, mapArg);
+    });
+  }
+
+  // Shell 包装或通用命令：逐参数按子语句与操作数位置映射。
+  return argv.map((part, index) => {
+    if (typeof part !== 'string') return part;
+    if (index === 0) return mapArg(part);
+    return absentPersonal.length
+      ? mapShellCommandForAbsentPersonalOverlays(part, absentPersonal, mapShellRead, mapShellWithout)
+      : mapShellRead(part);
+  });
+}
+
+/**
+ * 探测项目里实际存在的同名目录路径，严格区分三态：
+ * - `present`：目标存在（Windows 虚拟路径 + POSIX 控制端时会逐级大小写不敏感解析出真实拼写，如 `Foo`）；
+ * - `absent`：明确不存在（仅 `ENOENT` / `ENOTDIR`）；
+ * - `unknown`：探测因权限/I/O 错误（如 `EACCES` / `EPERM`）无法确认，上层必须保留当前映射，绝不误判为已删除并恢复全局 Skill。
+ */
+function probeShadowingProjectDir(
   overlay: ManagedSkillOverlay,
-  pathExists: (localPath: string) => boolean,
-): string | null {
-  if (!overlay.projectDir) return null;
-  if (pathExists(overlay.projectDir)) return overlay.projectDir;
-  if (!isWindowsUriPath(toUriPath(overlay.agentDir)) || !overlay.projectRootDir) return null;
+  pathProbe: PathProbe = probeLocalPathSync,
+  readDir: (dir: string) => string[] = fs.readdirSync,
+): ProjectDirProbeResult {
+  if (!overlay.projectDir) return { status: 'absent' };
+  const direct = pathProbe(overlay.projectDir);
+  if (direct === 'present') return { status: 'present', actualDir: overlay.projectDir };
+  if (direct === 'unknown') return { status: 'unknown' };
+  if (!isWindowsUriPath(toUriPath(overlay.agentDir)) || !overlay.projectRootDir) return { status: 'absent' };
   const rel = path.relative(overlay.projectRootDir, overlay.projectDir);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { status: 'absent' };
   let current = overlay.projectRootDir;
   for (const segment of rel.split(path.sep).filter(Boolean)) {
     let entries: string[];
     try {
-      entries = fs.readdirSync(current);
-    } catch {
-      return null;
+      entries = readDir(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? { status: 'absent' } : { status: 'unknown' };
     }
     const matched = entries.find((name) => name.toLowerCase() === segment.toLowerCase());
-    if (!matched) return null;
+    if (!matched) return { status: 'absent' };
     current = path.join(current, matched);
   }
-  return pathExists(current) ? current : null;
+  const finalStatus = pathProbe(current);
+  if (finalStatus === 'present') return { status: 'present', actualDir: current };
+  return finalStatus === 'unknown' ? { status: 'unknown' } : { status: 'absent' };
 }
 
 function buildShadowedEntry(overlay: ManagedSkillOverlay, actualProjectDir: string | null): ShadowedPersonalOverlay {
@@ -238,13 +649,16 @@ function buildShadowedEntry(overlay: ManagedSkillOverlay, actualProjectDir: stri
 
 /**
  * 转发 `fs/*` 与 `process/start` 请求前，检查参数（URI、路径、命令 argv、历史 `previousMirrorRoots`）是否
- * 指向某个个人全局 Skill：若项目里现已存在同名目录则返回应立刻让位的条目（跨系统大小写不同时带回项目
- * 真实目录），若项目同名目录已不存在则返回可恢复个人别名的 `agentDir`，避免同会话内永久失效。
+ * 指向某个个人全局 Skill：
+ * - 项目同名目录明确存在（`present`）→ 放入 `shadowed` 立即让位（跨系统大小写不同时带回真实目录）；
+ * - 项目同名目录明确不存在（`absent`）→ 放入 `restored`（仅读操作才恢复全局别名，写/命令不误恢复）；
+ * - 探测出错（`unknown`，如父目录 EACCES）→ 两者均不触发，保留当前映射状态。
  */
 export function findPersonalOverlayTransitions(
   params: unknown,
   overlays: readonly ManagedSkillOverlay[],
-  pathExists: (localPath: string) => boolean,
+  pathProbe: PathProbe = probeLocalPathSync,
+  readDir: (dir: string) => string[] = fs.readdirSync,
 ): { shadowed: ShadowedPersonalOverlay[]; restored: string[] } {
   const personal = overlays.filter((overlay) => overlay.managed === false && overlay.projectDir);
   if (!personal.length) return { shadowed: [], restored: [] };
@@ -257,9 +671,9 @@ export function findPersonalOverlayTransitions(
     const candidateDirs = [overlay.agentDir, ...(overlay.aliasDirs ?? [])].map(toUriPath);
     const mentioned = strings.some((text) => candidateDirs.some((dir) => stringMentionsOverlayDir(text, dir)));
     if (!mentioned) continue;
-    const actualProjectDir = resolveShadowingProjectDir(overlay, pathExists);
-    if (actualProjectDir) shadowed.push(buildShadowedEntry(overlay, actualProjectDir));
-    else restored.push(overlay.agentDir);
+    const probe = probeShadowingProjectDir(overlay, pathProbe, readDir);
+    if (probe.status === 'present') shadowed.push(buildShadowedEntry(overlay, probe.actualDir));
+    else if (probe.status === 'absent') restored.push(overlay.agentDir);
   }
   return { shadowed, restored };
 }
@@ -269,7 +683,7 @@ export function findShadowedPersonalOverlayDirs(
   overlays: readonly ManagedSkillOverlay[],
   pathExists: (localPath: string) => boolean,
 ): ShadowedPersonalOverlay[] {
-  return findPersonalOverlayTransitions(params, overlays, pathExists).shadowed;
+  return findPersonalOverlayTransitions(params, overlays, (localPath) => pathExists(localPath) ? 'present' : 'absent').shadowed;
 }
 
 /**
@@ -439,8 +853,8 @@ export async function applyManagedSkillOverlay(
   });
   const nativePathList = native.map(entryPath).filter((pathname): pathname is string => pathname !== null);
   const nativeKeys = new Set(nativePathList.map(normalizeUriPathForCompare));
-  // 个人全局 Skill 不覆盖实时项目里已存在的同名目录；发现被覆盖时同步通知上层撤销个人别名并保留项目大小写重定向，
-  // 项目同名目录已删除或改名时通知上层恢复个人别名，确保同会话内无需重连即可恢复。
+  // 个人全局 Skill 不覆盖实时项目里已存在的同名目录；发现被覆盖时同步通知上层撤销个人别名并保留项目大小写重定向；
+  // 仅当项目同名目录明确不存在（ENOENT/ENOTDIR）时才合入并恢复个人别名，探测错误（如 EACCES）保留当前状态。
   const effectiveOverlays: ManagedSkillOverlay[] = [];
   const shadowedPersonal: ShadowedPersonalOverlay[] = [];
   const restoredPersonal: string[] = [];
@@ -450,10 +864,15 @@ export async function applyManagedSkillOverlay(
       continue;
     }
     const dir = toUriPath(overlay.agentDir);
-    const actualProjectDir = resolveShadowingProjectDir(overlay, fs.existsSync);
-    if (actualProjectDir || nativePathList.some((pathname) => sameUriPath(pathname, dir) || isStrictlyInside(pathname, dir))) {
-      shadowedPersonal.push(buildShadowedEntry(overlay, actualProjectDir));
-    } else {
+    const inNative = nativePathList.some((pathname) => sameUriPath(pathname, dir) || isStrictlyInside(pathname, dir));
+    const probe = probeShadowingProjectDir(overlay, options?.probePath, options?.readDir);
+    if (inNative || probe.status === 'present') {
+      shadowedPersonal.push(
+        probe.status === 'present'
+          ? buildShadowedEntry(overlay, probe.actualDir)
+          : { agentDir: overlay.agentDir, preserveExistingRedirect: true },
+      );
+    } else if (probe.status === 'absent') {
       effectiveOverlays.push(overlay);
       restoredPersonal.push(overlay.agentDir);
     }
@@ -654,8 +1073,17 @@ export async function resolveLiveCodexSkill(
     for (const item of personalOverlayRelMap) {
       if (!item.relLower) continue;
       if (item.relLower === projLower || projLower.startsWith(`${item.relLower}/`) || item.relLower.startsWith(`${projLower}/`)) {
-        const redirect = item.relLower === projLower ? actualLocalDir : resolveShadowingProjectDir(item.overlay, fs.existsSync);
-        shadowedMap.set(item.overlay.agentDir, buildShadowedEntry(item.overlay, redirect));
+        if (item.relLower === projLower) {
+          shadowedMap.set(item.overlay.agentDir, buildShadowedEntry(item.overlay, actualLocalDir));
+        } else {
+          const probe = probeShadowingProjectDir(item.overlay, options?.probePath, options?.readDir);
+          shadowedMap.set(
+            item.overlay.agentDir,
+            probe.status === 'present'
+              ? buildShadowedEntry(item.overlay, probe.actualDir)
+              : { agentDir: item.overlay.agentDir, preserveExistingRedirect: true },
+          );
+        }
       }
     }
   };
@@ -762,16 +1190,17 @@ export async function resolveLiveCodexSkill(
     }
   }
 
-  // 检查剩余个人 overlay 是否有跨系统大小写或空目录碰撞，并立刻通知撤销；项目目录已移除的则恢复个人别名。
+  // 检查剩余个人 overlay 是否有跨系统大小写或空目录碰撞，并立刻通知撤销；
+  // 仅当项目目录明确不存在（ENOENT/ENOTDIR）时才恢复个人别名，探测出错（如 EACCES）保留当前状态。
   const activePersonal: ManagedSkillOverlay[] = [];
   const restoredPersonal: string[] = [];
   for (const item of personalOverlayRelMap) {
     if (signal?.aborted) return { skill: null, complete: false };
     if (shadowedMap.has(item.overlay.agentDir)) continue;
-    const actualProjectDir = resolveShadowingProjectDir(item.overlay, fs.existsSync);
-    if (actualProjectDir) {
-      shadowedMap.set(item.overlay.agentDir, buildShadowedEntry(item.overlay, actualProjectDir));
-    } else {
+    const probe = probeShadowingProjectDir(item.overlay, options?.probePath, options?.readDir);
+    if (probe.status === 'present') {
+      shadowedMap.set(item.overlay.agentDir, buildShadowedEntry(item.overlay, probe.actualDir));
+    } else if (probe.status === 'absent') {
       activePersonal.push(item.overlay);
       restoredPersonal.push(item.overlay.agentDir);
     }
