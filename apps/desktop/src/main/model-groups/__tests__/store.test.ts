@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ProviderView } from '@cindy/model-providers';
 
 const paths = vi.hoisted(() => ({ file: '' }));
 
@@ -25,6 +26,18 @@ import { createModelGroupRuntime } from '../runtimeCore.js';
 import { readModelGroupsConfig, writeModelGroupsConfig } from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
+
+const providerView = (id: string, modelId: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  name: id,
+  source: 'builtin',
+  agents: ['codex'],
+  auth: { method: 'api-key' },
+  connected: true,
+  routing: { codex: {} },
+  models: { codex: [{ id: modelId, name: modelId, contextWindow: 200_000, efforts: ['low', 'medium', 'high'] }] },
+  ...extra,
+}) as unknown as ProviderView;
 
 const REMOTE_AGY = (providerId: string): PluginEngineView => ({
   key: providerId.slice('acp-plugin:'.length),
@@ -44,6 +57,92 @@ afterEach(() => {
 });
 
 describe('model groups store', () => {
+  // 测试价值
+  // - 生产入口与可观察结果：createModelGroupRuntime().refreshAutoModelGroupRoutes / readModelGroupsConfig；模型发现完成后自动合成路由能看到新型号。
+  // - Bug／规则依据：模型发现广播只刷新 renderer，运行时本地目录仍命中旧 TTL，导致智能路由继续使用旧型号，手动刷新后才恢复。
+  // - 现有覆盖缺口：已有 runtime 测试覆盖远程目录和账号变化，没有覆盖供应商模型变更对本地目录 TTL 的失效。
+  // - 最小失败输入：两条 OpenAI 来源先暴露旧型号，缓存后改成新型号，再触发模型目录失效。
+  // - tier：unit（内存依赖注入与临时配置文件）。
+  it('reloads newly discovered local models after model catalog invalidation', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    let modelId = 'gpt-old';
+    const localViews = vi.fn(async () => [
+      providerView('openai', modelId),
+      providerView('byok-openai', modelId, { source: 'organization', logoKind: 'openai-spectrum' }),
+    ]);
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews,
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => 100_000,
+    });
+
+    await runtime.refreshAutoModelGroupRoutes();
+    expect(readModelGroupsConfig().sourceRoutes?.some((route) => route.id === 'auto:openai')).toBe(true);
+    expect(readModelGroupsConfig().routes.some((route) => route.parent?.id === 'auto:openai' && route.parent.model === 'gpt-old')).toBe(true);
+
+    modelId = 'gpt-new';
+    runtime.invalidateLocalCatalog();
+    await runtime.refreshAutoModelGroupRoutes();
+    expect(readModelGroupsConfig().routes.some((route) => route.parent?.id === 'auto:openai' && route.parent.model === 'gpt-new')).toBe(true);
+    expect(localViews).toHaveBeenCalledTimes(2);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createModelGroupRuntime().refreshAutoModelGroupRoutes；账号预热期间收到模型发现通知后，返回配置必须已经读取新型号。
+  // - Bug 依据：旧刷新正在等待 warmLocalAccounts 时，失效只清零 refreshedAt，旧刷新结束会重新写入 TTL，后续读取仍看到旧目录。
+  // - 现有覆盖缺口：已有测试只覆盖空闲期间的失效，没有覆盖本地目录刷新进行中的失效。
+  // - 最小失败输入：本地目录先返回 gpt-old，账号预热挂起期间切换到 gpt-new 并触发失效。
+  // - tier：unit（可控 Promise 与临时配置文件）。
+  it('refreshes again when invalidated while local accounts are warming', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    let modelId = 'gpt-old';
+    let warmCall = 0;
+    let releaseWarm: (() => void) | undefined;
+    let markWarmStarted: (() => void) | undefined;
+    const warmStarted = new Promise<void>((resolve) => { markWarmStarted = resolve; });
+    const localViews = vi.fn(async () => [
+      providerView('openai', modelId),
+      providerView('byok-openai', modelId, { source: 'organization', logoKind: 'openai-spectrum' }),
+    ]);
+    const warmLocalAccounts = vi.fn(async () => {
+      if (warmCall++ > 0) return;
+      markWarmStarted?.();
+      await new Promise<void>((resolve) => { releaseWarm = resolve; });
+    });
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews,
+      warmLocalAccounts,
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => 100_000,
+    });
+
+    const firstRefresh = runtime.refreshAutoModelGroupRoutes();
+    await warmStarted;
+    expect(localViews).toHaveBeenCalledTimes(1);
+
+    modelId = 'gpt-new';
+    runtime.invalidateLocalCatalog();
+    releaseWarm?.();
+    await firstRefresh;
+
+    expect(localViews).toHaveBeenCalledTimes(2);
+    expect(readModelGroupsConfig().routes.some((route) => route.parent?.id === 'auto:openai' && route.parent.model === 'gpt-new')).toBe(true);
+  });
+
   it('keeps one mode\'s auto switch off once the user turns it off, and clears it when turned back on', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     const save = (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => writeModelGroupsConfig(change(readModelGroupsConfig()));
@@ -70,6 +169,20 @@ describe('model groups store', () => {
     writeModelGroupsConfig({ routes: [], autoExceptions: { 'auto:openai': [vision] } });
     expect(readModelGroupsConfig().autoExceptions).toEqual({ 'auto:openai': [vision] });
     expect(JSON.parse(fs.readFileSync(paths.file, 'utf8')).autoExceptions).toEqual({ 'auto:openai': [vision] });
+  });
+
+  // 2026-11-29 用户裁决：用户在自动合成的路由下单独定的模型显示／不显示(autoModelShown)。与上面的例外同一类风险：
+  // 新加的字段写盘时被漏掉，或只改路由的旧写入把它清空。失效后果：在路由下关掉的模型一保存、或别处改一次路由就又出现在
+  // 选择器里(打开的又消失)。最小输入：只有一条自动路由定了一个关、一个开，随后一次不带这个字段的写入。
+  it('keeps what the user set to show or hide on an automatic provider route on disk, also across a write that does not carry it', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const shown = { 'auto:openai': { 'gpt-5.5': false, 'gpt-6-luna': true } };
+    writeModelGroupsConfig({ routes: [], autoModelShown: shown });
+    expect(JSON.parse(fs.readFileSync(paths.file, 'utf8')).autoModelShown).toEqual(shown);
+    writeModelGroupsConfig({ routes: [] }, ['autoModelShown']);
+    expect(readModelGroupsConfig().autoModelShown).toEqual(shown);
+    writeModelGroupsConfig({ routes: [], autoModelShown: {} });
+    expect(readModelGroupsConfig().autoModelShown).toBeUndefined();
   });
 
   // 测试价值

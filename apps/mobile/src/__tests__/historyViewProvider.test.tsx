@@ -318,7 +318,7 @@ const wireLayout = new Function(
   'params', 'sessionId', 'remoteSessionStore', 'readRouteParam',
   'resolveSessionLinkDeviceId', 'useRemoteSessionLinkTarget', 'useRemoteSessionDetail',
   productionBindings('src/session/SessionTaskLayout.tsx', 'SessionTaskLayout', [
-    'linkedDeviceId', 'listedSession', 'deviceId', 'session',
+    'linkedDeviceId', 'listedSession', 'explicitlyLinked', 'pageLink', 'deviceId', 'session',
   ]) + '\nreturn { deviceId, session };',
 );
 const subscribePage = new Function(
@@ -542,6 +542,15 @@ describe('Provider device roster reads', () => {
       for (let i = 0; i < 3; i += 1) await act(async () => { await Promise.resolve(); });
       const before = catalogShareVersion;
       const client = transport.clients[0];
+      const reads = client.invoke.mock.calls.length;
+      // A Mobile controller has no group invalidation capability. Even a
+      // delivered unknown channel must not refresh its task/agent mirrors.
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: 'controlled', dst: 'mobile',
+          payload: { channel: 'provider-group:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+      });
+      expect(catalogShareVersion).toBe(before);
+      expect(client.invoke.mock.calls.length).toBe(reads);
       await act(async () => {
         client.frame({ v: 1, kind: 'push', src: 'controlled', dst: 'mobile',
           payload: { channel: 'maker:model-catalog:changed', payload: {} } } as Parameters<typeof client.frame>[0]);

@@ -23,6 +23,21 @@
 removal …」与 `selfHostedRelayRuntime.test.ts`「turns Agent-Net off with the removed note …」驱动真实主连接工厂与设置 IPC，修复前前两格
 照样打开连接、开关不变。
 
+## 手机开着 Agent-Net 被拒：签「没开」、写明原因、可重新加入（2026-11-30）
+
+现场：iPhone 开着 Agent-Net 被中转拒绝身份（加密连接连上 0.14 秒即以 1006 关闭），按规则改走 Device Link，签名声明却仍说「开着」：
+Lizi 与 XDMacS 对它每个 Device Link 请求都回「Encrypted transport required」，XDMBP 丢掉它的建链（等满 15 秒），HomeMini 的任务读
+不出；开关照旧开着，界面和手机日志都看不出被拒。现在被拒状态集中在 `agentNetRefusal.ts`：签名声明说「没开」，服务的回答写进手机诊断
+日志，开关下写明并给「重新加入 Agent-Net」，重试走「重新加入」的同一组请求后只重启本机主连接。约定与回归见
+[设备移除协议记录](protocol-compatibility/agent-net-device-removal.md)。
+
+故障半径三问：① 证据是服务对本机身份的明确拒绝（握手 401/403、关闭码 4401/4403/4410、`DEVICE_REVOKED` 等，已有判定不变），只说明
+本机这张证书不被接受，不涉及其它设备或连接；② 声明只改本机签出的「开没开」，不改任何对端的判定；重试只在本机的人点按钮时发一轮
+「重新加入」请求、不重试不轮询，接回后只 `restartConnection` 本机主连接一次（被拒时它在线跑在 Device Link 上），别的账号分享来的连接、
+其它对端不动，接不回就不重启；「仅使用加密连接」与自建中转照旧，不显示；③ 手机 `agentNetRuntime.test.ts`「verifies a failed initial relay
+handshake once via directory」驱动真实 `openMobileAgentNetSocket` 与真实签名声明（修复前被拒两行声明为 `true`），`deviceRejoin.test.ts`
+「brings the main connection back after 「重新加入」 …」驱动真实 `DeviceLinkClient`（修复前在线连接重试后不再建连）。
+
 ## 建连限流的服务端重试期限（2026-11-26，#13041）
 
 分享传输建连（`agentNetSharing.ts` 的 scoped 连接工厂申请租约）收到 429 时，`AgentNetSharingError`
@@ -128,6 +143,12 @@ readiness，不能因为尚未过启动画面而向控制端报“没有 handler
 - **手机来源页保留分享行**：分享者电脑离线、或刚上线还在连接供应商时，分享来的供应商读成未连接、没有模型。
   Mobile 来源页仍在原位置列出这条分享（`RemoteAgentCatalog.shareSource`），离线时打开后显示「对方电脑不在线」
   说明，与 Desktop 选择器保留分享条目一致。
+- **瞬时离线与后台重同步保留有界缓存（2026-12-01）**：远控电脑短暂离线（`action === 'disconnect'`／
+  `onPeerLinkReset({ offline: true })`、Mobile `markOfflineDeviceMirrors`）或收到目录变化推送重拉期间，
+  只使新鲜缓存失效并递增代际，在原主机信任期内保留模块级有界展示快照（`displayCache`，受同一
+  `MetadataSnapshotExpiry` 约束，旧端未返回预算时从请求开始计 30 分钟）；已挂载与新打开的选择器继续
+  展示并允许使用已缓存模型。已知传输目标离线时跳过目录读取，恢复在线后由重连、打开选择器或回到前台触发静默重读。
+  明确关闭远控、撤权、设备移除、切号登出、预算到期与永久错误仍立即清空新鲜缓存与展示快照。
 - **清单变化推送不清空显示**：分享者上线/离线时被控电脑推一次分享清单变化。Mobile 仍立即作废缓存并重读，但屏幕
   上已有的分享行留到这次重读有结果（最多 12 秒，`SHARE_CHANGE_DISPLAY_HOLD_MS`）；重读失败或超时退回作废后的
   状态，不留无界旧清单。此前这一来回（Android 实测约 2 秒）会让分享消失再出现。

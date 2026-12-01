@@ -66,7 +66,7 @@ function getLegacyMakeTitleKey(
  * {@link getSessionDisplayTitle} 的说明)。
  */
 export function isEmptyDraftSession(session: Session): boolean {
-  return isDefaultDraftSessionTitle(session.title) && (session._count?.messages ?? 0) === 0;
+  return session.source !== 'plugin-page' && isDefaultDraftSessionTitle(session.title) && (session._count?.messages ?? 0) === 0;
 }
 
 /**
@@ -93,6 +93,7 @@ export function getSessionDisplayTitle(
   unnamedLabel: string,
   translate?: TranslateSessionTitle,
 ): string {
+  if (session.source === 'plugin-page') return session.title;
   if (isDefaultDraftSessionTitle(session.title)) return unnamedLabel;
   if (isCindyMakeFamilySource(session.source)) {
     const key = getLegacyMakeTitleKey(session, translate);

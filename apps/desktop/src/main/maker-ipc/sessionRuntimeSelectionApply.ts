@@ -1,3 +1,4 @@
+import type { SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 /**
  * Applying a task's runtime selection (model, provider, effort, fast mode, thinking): the desktop's
  * `handleSetModel`, moved verbatim out of register.ts so the Node Host runs the same steps.
@@ -82,6 +83,7 @@ export type InternalRuntimeSelectionOptions = {
   /** Internal calls from the send / switch transaction already own the route lock. */
   sessionLockHeld?: boolean;
   applyingUserSelectionOnSend?: boolean;
+  modelChoiceCommit?: SessionModelChoiceCommit;
   deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
   nextInputChars?: number;
   /** Reassess the current Pi route after its catalog descriptor or budget changed. */
@@ -253,6 +255,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     } = bindPorts();
     if (typeof sessionId !== 'string' || typeof model !== 'string') {
       throwIpcError('INVALID_PARAMS', 'sessionId + model required');
+    }
+    if (agentSwitchPending.restore) {
+      const owner = captureSessionRuntimeControlOwnerEpoch();
+      await agentSwitchPending.restore(sessionId);
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) return { deferred: false, superseded: true };
     }
     const requestedModelId = model;
     const normalizedWireArgs =
@@ -716,7 +723,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
         };
-        agentSwitchPending.set(sessionId, intent);
+        await agentSwitchPending.set(sessionId, intent);
         agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
         wakeSessionInputAfterCredentialSwitch(sessionId);
         const response = { deferred: true, superseded: false, pendingUntilSend: true };
@@ -1092,9 +1099,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           runtimeAgentKind !== 'pi' &&
           confirmedContextWindow !== targetContextWindow
         ) {
+          // 确认窗口与核实目标不一致(目标未知,或目录刷新后已变化)时,重放同一条确认永远不会成功。
+          // 用可操作的窗口错误码,发送边界才能停止重放并要求重新确认 (#6509);原始差异保留在消息与日志里。
           throwIpcError(
-            isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : 'INVALID_PARAMS',
-            'confirmedContextWindow does not match the verified target window',
+            'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
+            `confirmed context window ${confirmedContextWindow} does not match the verified target window ${targetContextWindow ?? 'unknown'} for model "${model}"`,
           );
         }
         // A remote Pi confirmation may name the smaller window verified by the
@@ -1363,7 +1372,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           });
         }
         if (!internalOptions.applyingUserSelectionOnSend) {
-          agentSwitchPending.clear(sessionId);
+          await agentSwitchPending.clear(sessionId);
           broadcastSessionPatched(sessionId, {
             agentSwitchIntent: null,
             agentSwitchIntentCanceled: true,
@@ -1450,7 +1459,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 ...(target.effort !== null && isSupportedRuntimeEffort(target.effort) ? { effort: target.effort } : {}),
                 fastMode: target.fastMode,
                 ...(modelWindowRebuilt && targetContextWindow ? { contextWindow: targetContextWindow } : {}),
-              });
+              }, internalOptions.modelChoiceCommit);
             },
           }, {
             sessionId,
@@ -1581,7 +1590,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           // effective projection and prevent Device Link's lock-free write-back.
           if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
           const generation = recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
-          agentSwitchPending.clear(sessionId);
+          await agentSwitchPending.clear(sessionId);
           broadcastSessionPatched(sessionId, {
             agentSwitchIntent: projectDeferredCredentialSwitchIntent(getPendingCredentialSwitchTarget(sessionId)),
           });
@@ -1773,7 +1782,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           try {
             assertRuntimeOwnerCurrent();
             assertSharedTaskCurrent.admit();
-            await persistSessionFields(sessionId, patch);
+            await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
+              ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
             persistedRoute = true;
           } catch (persistenceError) {
             // The live route and host stores are applied before SQLite so the
@@ -1832,7 +1842,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           }
         }
         if (!internalOptions.applyingUserSelectionOnSend) {
-          agentSwitchPending.clear(sessionId);
+          await agentSwitchPending.clear(sessionId);
           broadcastSessionPatched(sessionId, {
             agentSwitchIntent: null,
             agentSwitchIntentCanceled: true,

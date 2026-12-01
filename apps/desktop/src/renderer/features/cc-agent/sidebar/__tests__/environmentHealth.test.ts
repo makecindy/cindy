@@ -88,10 +88,129 @@ describe('buildEnvironmentHealthAlerts', () => {
           errorMsg: 'app restarted',
           firedAt: 500,
         },
+        {
+          runId: 'r-overload',
+          scheduleId: 's-5',
+          scheduleName: 'PR #14128',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.',
+          firedAt: 600,
+          finishedAt: 620,
+        },
+        {
+          runId: 'r-overload-529',
+          scheduleId: 's-6',
+          scheduleName: 'PR #14094',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: API Error: 529 {"type":"overloaded_error"}',
+          firedAt: 610,
+          finishedAt: 630,
+        },
       ],
     });
 
     expect(alerts).toEqual([]);
+  });
+
+  it('excludes superseded auto-resume failures after clean session progress while keeping precheck, error-tail, and auth blockers', () => {
+    const alerts = buildEnvironmentHealthAlerts({
+      scheduleRuns: [
+        {
+          runId: 'r-superseded-turn',
+          scheduleId: 's-superseded-turn',
+          scheduleName: 'PR #14139',
+          scheduleStatus: 'active',
+          sessionId: 'sess-clean-turn',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: upstream 503',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-superseded-user',
+          scheduleId: 's-superseded-user',
+          scheduleName: 'PR #575',
+          scheduleStatus: 'active',
+          sessionId: 'sess-user-sent',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: upstream 503',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-still-errored',
+          scheduleId: 's-error-tail',
+          scheduleName: 'PR #9001',
+          scheduleStatus: 'active',
+          sessionId: 'sess-error-tail',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: upstream 503',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-auth-expired',
+          scheduleId: 's-auth',
+          scheduleName: 'PR #9002',
+          scheduleStatus: 'active',
+          sessionId: 'sess-clean-turn',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'scheduled task auto-resume failed: TASK_ACTION_AUTHORIZATION_EXPIRED',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-precheck-capacity',
+          scheduleId: 's-precheck',
+          scheduleName: 'Precheck Capacity Text',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'precheck',
+          preRunBlocked: true,
+          errorMsg: 'Selected model is at capacity',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+      ],
+      scheduleSessions: [
+        {
+          id: 'sess-clean-turn',
+          userSendAt: 170,
+          activeTurnStartedAt: 203,
+          lastTurnEndedAt: 290,
+          hasErrorTail: false,
+        },
+        {
+          id: 'sess-user-sent',
+          userSendAt: 250,
+          activeTurnStartedAt: 251,
+          lastTurnEndedAt: 260,
+          hasErrorTail: false,
+        },
+        {
+          id: 'sess-error-tail',
+          userSendAt: 170,
+          activeTurnStartedAt: 203,
+          lastTurnEndedAt: 290,
+          hasErrorTail: true,
+        },
+      ],
+    });
+
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      kind: 'automation-stalled',
+      titleParams: { count: 3 },
+      descriptionParams: { names: 'PR #9002、PR #9001 +1' },
+    });
   });
 
   it('keeps an earlier real failure visible when a later run is only interrupted by app restart, and marks automation alerts dismiss-on-action', () => {
@@ -276,6 +395,17 @@ describe('buildEnvironmentHealthAlerts', () => {
       action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
     });
     expect(shouldDismissEnvironmentHealthAlertOnAction(singleConflict[0])).toBe(false);
+
+    const singleSubmodule = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: 'a2', generation: 'g1', name: 'epic-turing', path: '/wt/a2', state: 'paused', failures: 1, reason: 'submodule' },
+      ],
+    });
+    expect(singleSubmodule).toHaveLength(1);
+    expect(singleSubmodule[0]).toMatchObject({
+      kind: 'worktree-recycle',
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc',
+    });
 
     const multi = buildEnvironmentHealthAlerts({
       worktreeRecycles: [

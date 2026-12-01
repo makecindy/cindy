@@ -1,3 +1,4 @@
+import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
 /**
  * 另一台电脑的模型组(model-groups.md §6.3)：远程控制那台电脑、或在本机选择器「其他电脑」那一段时，
  * 列出那台电脑自己的模式，选路、提交记录、记绑定与写说明都由那台电脑做。
@@ -319,12 +320,13 @@ export async function resolveDeviceModelGroup(
   selection: ModelGroupSelection,
   context?: ModelGroupResolveRequest['context'],
   location?: ModelGroupResolveRequest['location'],
-  options?: { remoteInvocableOnly?: boolean; sshHostId?: string },
+  options?: { remoteInvocableOnly?: boolean; sshHostId?: string; existingSession?: true },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     const request: ModelGroupResolveRequest = {
       selection: modelGroupSelectionForOwner(selection),
       ...(context ? { context } : {}),
+      ...(options?.existingSession ? { existingSession: true as const } : {}),
       ...(location ? { location } : {}),
       ...(options?.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}),
       ...(options?.sshHostId ? { sshHostId: options.sshHostId } : {}),
@@ -348,11 +350,11 @@ export async function bindDeviceModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
+  options: { taskEffort?: boolean } = {},
 ): Promise<void> {
-  if (result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
   const route = !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
   if (!route) return;
-  await invoke(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{
+  const binding = await invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{
     sessionId,
     selection: modelGroupSelectionForOwner(selection),
     route: {
@@ -360,7 +362,22 @@ export async function bindDeviceModelGroupSession(
       ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
+    ...(options.taskEffort ? { taskEffort: true } : {}),
   }]).catch((err: unknown) => log.warn('device model group binding failed', err));
+  if (!binding?.deferred && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
+}
+
+export async function stageDeviceSessionModelGroup(
+  deviceId: string, sessionId: string,
+  selection: ModelGroupSelection,
+  deferSelection: ModelGroupDeferredChoice,
+): Promise<boolean> {
+  try {
+    const response = await invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{ sessionId, selection: modelGroupSelectionForOwner(selection), deferSelection }]);
+    return response?.deferred === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function unbindDeviceModelGroupSession(deviceId: string, sessionId: string): Promise<boolean> {

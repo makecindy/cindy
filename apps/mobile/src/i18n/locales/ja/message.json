@@ -19,6 +19,89 @@
       "accepted": "仲間に引き継ぎました",
       "failed": "引き継ぎできませんでした。発言は保持されています。",
       "completed": "結果を受信しました"
+    },
+    "startCall": "音声通話を開始",
+    "inCallWith": "{{name}} と通話中",
+    "transcriptEmpty": "話し始めると、会話の文字起こしがここにリアルタイム表示されます。",
+    "transcriptLiveSpeaker": "あなた · 認識中…",
+    "status": {
+      "connecting": "接続中…",
+      "microphone": "マイクを起動中…",
+      "listening": "聞き取り中",
+      "thinking": "考え中…",
+      "preparing": "応答を準備中…",
+      "speaking": "応答中",
+      "muted": "マイクはミュート中",
+      "paused": "通話一時停止中",
+      "reconnectingShort": "再接続中…",
+      "error": "通話が切断されました"
+    },
+    "hint": {
+      "speakNow": "そのまま話しかけてください",
+      "muted": "ミュート中 — マイクをタップして解除"
+    },
+    "actions": {
+      "mute": "ミュート",
+      "unmute": "ミュート解除",
+      "interrupt": "割り込む",
+      "end": "通話を終了",
+      "reconnect": "再接続",
+      "dismiss": "閉じる",
+      "showTranscript": "通話記録を表示",
+      "hideTranscript": "通話記録を閉じる",
+      "openConversation": "会話を開く"
+    },
+    "notice": {
+      "reconnecting": "音声接続が切断されました。自動再接続中（{{attempt}}/{{max}}）…",
+      "pausedInBackground": "バックグラウンド移行により通話を一時停止しました。再接続で再開できます。",
+      "speakerFiltered": "他の人の声を除外しました"
+    },
+    "exit": {
+      "countdown": "終了の挨拶を検知しました。{{seconds}} 秒後に通話を終了します",
+      "cancel": "通話を続ける"
+    },
+    "error": {
+      "unsupportedNative": "リアルタイム音声通話を利用するには、アプリを最新ビルドにアップデートしてください。",
+      "unsupportedHost": "PC 版 {{appName}} のバージョンが古いため利用できません。アップデートして再試行してください。",
+      "permission": "マイクの権限が必要です。端末の設定で許可してから再試行してください。",
+      "microphone": "マイクの起動または収音に失敗しました。オーディオ機器を確認して再試行してください。",
+      "busy": "別の音声通話が進行中です。先に終了してから開始してください。",
+      "modelUnavailable": "PC 側で利用可能なリアルタイム音声モデルが設定されていません。PC の仲間の音声設定を確認してください。",
+      "hostOffline": "PC がオフラインまたは未接続です。接続回復後に再試行してください。",
+      "invalidCompanion": "この会話では仲間との音声通話を利用できません。",
+      "connection": "音声接続が切断されました。「再接続」をタップしてください。"
+    },
+    "settings": {
+      "title": "音声通話設定",
+      "open": "音声通話設定を開く",
+      "refresh": "音声モデルを更新",
+      "close": "音声通話設定を閉じる",
+      "cindyProvider": "Cindy AI",
+      "cindyStandard": "リアルタイム音声 · Cindy AI",
+      "cindyPro": "リアルタイム音声 Pro · Cindy AI",
+      "cindyStandardHint": "標準プラン · 高速応答・低コスト",
+      "cindyProHint": "Pro プラン · 理解力が高く、標準より単価が高くなります（実使用量で課金）",
+      "byokBadge": "独自 API キー（BYOK）",
+      "modelSection": "リアルタイム音声モデル",
+      "protocolSection": "リアルタイム API プロトコル",
+      "voiceSection": "通話ボイス",
+      "followDefault": "PC のデフォルトを使用",
+      "followDefaultHint": "デフォルト: {{model}}",
+      "defaultNone": "利用可能なモデルなし",
+      "modelUnavailable": "保存済みのモデルは現在利用できません。別のモデルを選んでください。",
+      "noModelsHint": "「{{device}}」の設定で Cindy AI を有効にするか、OpenAI / Alibaba Cloud Model Studio / Zhipu GLM などの独自 API キーを追加してください。",
+      "byokDesktopHint": "Cindy AI とローカルの独自 API キー（BYOK）に対応しています。新しいプロバイダーは「{{device}}」のモデルプロバイダー設定から追加してください。",
+      "customVoiceActive": "選択中のカスタムボイス",
+      "manualVoice": "ボイス ID を手入力",
+      "manualVoicePlaceholder": "ボイス ID を入力（例: marin）",
+      "applyVoice": "保存",
+      "scopeFootnote": "モデルとボイスはこのバディ専用に保存され、モバイルとデスクトップで同期されます。",
+      "nextCallHint": "進行中の通話には影響せず、変更は次の音声通話から適用されます。",
+      "offline": "「{{device}}」はオフラインです。再接続後に音声設定を変更できます。",
+      "hostUpgrade": "「{{device}}」の Cindy はモバイルからの音声設定変更に未対応です。デスクトップ版を更新してください。",
+      "loadFailed": "音声設定を読み込めませんでした。再試行してください。",
+      "saveFailed": "保存できませんでした。再試行してください。",
+      "retry": "再試行"
     }
   },
   "piSubagentControl": {
@@ -495,7 +578,42 @@
     "downloadVideo": "動画をダウンロード",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",
-    "incomplete": "一部の内容を表示できませんでした。"
+    "incomplete": "一部の内容を表示できませんでした。",
+    "run": "実行",
+    "calling": "処理中…",
+    "callDone": "送信済み",
+    "callUnavailable": "このボタンの操作は使えません。アシスタントに確認を依頼してください。",
+    "callFailed": "うまくいきませんでした。入力内容は残っています。もう一度お試しください。",
+    "callNeedsDesktopUpdate": "このボタンを使うには、このタスクを実行しているコンピューターの Cindy を更新してください。",
+    "resultTooLarge": "実行しましたが、結果が大きすぎてここに表示できません。",
+    "addRow": "行を追加",
+    "removeRow": "この行を削除",
+    "step": {
+      "done": "完了",
+      "current": "進行中",
+      "pending": "未着手",
+      "failed": "不承認"
+    },
+    "expand": "全画面で表示",
+    "close": "閉じる",
+    "showMore": "すべて表示",
+    "showLess": "折りたたむ",
+    "annotate": {
+      "select": "選択",
+      "pan": "表示を移動",
+      "point": "点",
+      "box": "範囲",
+      "brush": "ブラシ",
+      "arrow": "矢印",
+      "undo": "元に戻す",
+      "redo": "やり直す",
+      "remove": "注釈を削除",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小",
+      "fit": "ウィンドウに合わせる",
+      "imageUnavailable": "この画像は表示できません。"
+    },
+    "open": "リンクを開く"
   },
   "usageCost": {
     "title": "費用の内訳",

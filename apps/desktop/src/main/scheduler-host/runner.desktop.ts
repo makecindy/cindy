@@ -17,6 +17,7 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
     super(deps, {
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
+      remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),
       shouldApplyExclusiveProviderRerouteLive: (...args) => shouldApplyExclusiveProviderRerouteLive(...args),
       createMessage: (...args) => createMessage(...args),
       rewindPersistedUserMessageAfterClear: (...args) => rewindPersistedUserMessageAfterClear(...args),

@@ -425,6 +425,14 @@ Git worktree，不改变供应商、模型与 Worker 创建权限偏好。
 
 自动输入经 `cindy_orca` 发起写操作时，需通过与 `cindy_helper` 共用的 Host 行动授权；主人私聊或经 Chat Server 核验的群内主人请求沿用普通权限流程，不增加行动确认卡。Lead 身份与协作开关只决定原有范围，不新增用户同意。普通用户任务的协作归属校验保持不变。普通 Lead 收到当前 active team 的 Worker 回报后，可继续该 team 的协作；Host 核验来源 Worker 与 team 的归属，并在执行前复查 team 仍然有效，不把回报视作向无关任务行动的授权。
 
+跨电脑的 `create_worker` 进入 Auto 审批时，桌面和云端从本轮 `get_workspace_info` 与
+`list_available_models` 的权威回包核实设备和模型来源。两项事实只适用于同账号、同一个 Lead
+的当前已接纳输入，设备 ID、引擎、模型 ID 和供应商 ID 必须精确匹配。执行电脑声明本机内置模型
+目录会广播变更时，该目录可提供来源事实。缓存或不完整的设备目录、未声明能力的执行端、其他电脑的
+供应商、分享与插件引擎目录沿用原审批输入。
+切号、输入或权限代次变化、已知的链路与目录变更使旧事实失效。审批仍依据用户意图和动作风险，
+创建时仍由执行电脑复核准入。送审只附两项布尔值，无额外远程请求。
+
 本节记录当前系统必须持续满足的运行时不变量。它们不是远期规划，而是 Lead / Worker 协同时已经依赖的行为契约。
 
 #### Lead 派单与执行通道
@@ -849,6 +857,30 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
 3a. **focus 切换不等待 worker 冷启动（状态：不变量）**<br>
    `switch_focus` 是纯 UI focus 操作：`setWorkerFocus` 成功并广播 `ORCA_WORKER_CHANGED` 后必须立即返回，不得同步 `await` 冷会话的 resume / `bootstrapSession`（Pi 冷启实测 2~3s，会阻塞面板切换）。idle worker 的 runtime 预热转后台，并与发送/派活路径共享同一套 per-session 去重 + `sendToSession` 锁：并发 focus / 派活只 bootstrap 一次；发送先取得锁完成懒恢复时，后台 resume 在锁内重查 live 并跳过；预热失败只告警，不改变 `switch_focus` 结果。worker 历史来自 DB，展示不需要 live runtime。后台预热必须可取消：关闭协同 / 归档 / 显式 idle 在释放 runtime 前先取消未落地的唤醒；冷启动前与 `bootstrapSession` 返回后都要复核会话仍为 active，失效则关掉刚拉起的 runtime，不得把已归档 worker 留在运行态。实现指针：`register.ts` 的 `resumeOrcaWorkerSessionIfMissing` / `disableOrcaInternal` / `orcaWorkerResumeScheduler.ts`、`orcaTeamService.ts` 的 `cancelWorkerResume`。
 
+3b. **Worker 上限只约束新建，发送与唤醒不得排到用户直发前面（状态：不变量，2026-11-14）**<br>
+   起因：团队满载（达到 hard limit）时，用户发给既有 Worker 的请求仍必须成功，而 Lead 派单、唤醒与预热会与
+   用户直发争用同一条会话。三条约束：
+   - **上限只约束新建**：`workerHardLimit` / `workerSoftLimit` 只在 `orcaWorkerCreationService` 的创建闸里判定
+     （`register.ts` 只是把设置投影给界面）。桌面直发、steer、手机远程、运行设备 agent、`send_to_worker` 派发、
+     唤醒与预热都不查上限——既有 Worker 的交互不受满载影响，也就不该被静默排队或丢弃。
+   - **预热只让路，不抢占**：用户直发、Lead 派发、系统动作共用同一把 per-session 发送锁与同一个
+     durable 队列（不变量 3a），彼此按队列 FIFO 串行，实现不给任何一方抢占权。预热 / 唤醒
+     （`orcaWorkerResumeScheduler`）只是加速，因此**在该会话已有发送处理中或等锁时跳过本次预热**
+     （`hasActiveSend`）；跳过一次预热只少一次加速，那次发送自己会 lazy resume，不丢东西。
+     注意反过来不成立：预热已经拿到锁、正在冷启动时，后到的发送**排在它后面等它启动完**，不会插队。
+     这是有意的——中途抢占会丢掉一个正在构建的 runtime，发送还得从头 bootstrap 一次，只是把等待
+     搬到别处并多一次失败面；因此不变量表述为「跳过尚未开始的预热」，而不是「发送优先于预热」。
+   - **满载要给出路**：单条 `create_worker` 与批量 `create_workers` 撞硬上限时，payload 的 `user_report`
+     说明上限、已占用、剩余与「既有 Worker 不受影响」，`suggestions` 给出提高上限 / 复用 Worker /
+     归档释放三件事（两处共用 `hardLimitSuggestions`），协同提示词要求逐字转告，不要只报错误码。
+   实现指针：`orcaWorkerCreationService.ts`、`orcaWorkerResumeScheduler.ts` 的 `request`、
+   `sendToSessionLock.ts` 的 `hasSendToSessionLock`；让路依赖有两个装配点，必须都注入
+   `hasActiveSend`：desktop `register.ts` 与 host `apps/host/src/agent/orca.ts`（远程 / 手机控制走
+   host 派发层，那边漏接等于不变量在该面不成立）；`packages/lizi-mcps/src/xdt-helper/create_worker.ts`
+   的 `hardLimitUserReport`；回归见 `workerLimitScope.contract.test.ts`（扫描桌面 main 与
+   `apps/host/src/agent`）、`orcaWorkerResumeScheduler.test.ts`（含两处装配点的 `hasActiveSend` 契约）、
+   `createWorkerTool.test.ts`。
+
 4. **worker 状态变更必须广播给 renderer（状态：不变量）**
    创建 worker、`enableOrca` 创建首个 worker、任意真实 worker turn 开始后的 running、idle、archive、terminal done/error 都必须广播 `ORCA_WORKER_CHANGED`。worker DB `status` 跟随真实 turn 生命周期：Lead 派活或用户直接对话 worker 时，只有真实 turn 开始才置 `running`，**产品** terminal 才置 `done/error`（auto-resume 仍 pending/deferred 的 vendor 终态不是产品终态，见消息派发与 auto-bridge 5a）；`switch_focus` / resume / restore 只能恢复可访问性，不能凭空置 `running`。实现指针：`orcaLifecycleService.ts` 的 `createWorker` / `enableTeam`、`orcaWorkerCreationService.ts` 的 `createWorkerInTeam`、`orcaTeamService.ts` 的 `dispatchWorkerTask` / `handleWorkerTurnStarted` / `handleWorkerTerminalTurn`、`register.ts` 的 status event adapter、`useWorkers.ts` 的 `useWorkers`。
 
@@ -874,9 +906,12 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    自己的任务提醒：仅任务提醒为 `error` 时显示红色描边与 ERR 徽章；关闭错误后即使运行状态
    仍为 `error`，列表及头像也同步清除错误表达。没有错误时，
    Worker 有未处理交互（AskUserQuestion / 权限 / 计划审阅 / 插件设置 / 代输入）或任务为
-   `awaiting` 时，在头像右上显示蓝点，切到 Worker 再切走也保留，直到交互处理完且任务
+   `awaiting` 时显示蓝点，切到 Worker 再切走也保留，直到交互处理完且任务
    awaiting 消失；完成未读绿点仍只在未选中时显示。优先级为
    出错 > 等待确认 > 完成未读。折叠入口也提示被隐藏 Worker 的错误或等待确认，不汇总完成。
+   下拉列表和平铺标签把蓝点、绿点放在行尾，远程供应商的小天线始终显示在左侧 Agent 图标上。
+   鼠标悬停或键盘焦点进入行或标签时，行尾改为显示操作按钮；悬停标签打开的详情仍显示提醒点。
+   见 [`WorkerAttentionDot` 和 `WorkerSummary`](../../apps/desktop/src/renderer/features/cc-agent/RolePillDropdown.tsx)。
    「运行设备」Worker、远程 Worker 或远程 Lead 下的 Worker 无法读取本机任务提醒，
    保留运行状态为 `error` 的既有表达；远程供应商不改变任务所在电脑，不属于这一兜底范围。
    `orcaWorkerTaskAttention.ts` 统一为列表、协同 tab、Lead 行及 Dock 派生任务提醒；列表

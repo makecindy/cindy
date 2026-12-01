@@ -25,6 +25,12 @@
 
 const STATIC_CLAUDE_BEHAVIOR_FLAGS: Readonly<Record<string, string>> = {
   CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS: '1',
+  // 计划工具(TaskCreate/TaskUpdate/TaskList/TaskGet)在 CLI 内按模型白名单开启:
+  // 网关模型(qwen/deepseek/…)以及 claude-opus-5、*-latest 等较新的 Claude 模型都
+  // 不在名单里,计划面板因此静默收不到步骤(#11024、#9871)。宿主显式 opt-in 后仍由
+  // 工具自身的可用性判断决定是否暴露,已原生支持的模型不受影响。值用 '1' 与相邻
+  // 行为开关一致(CLI 已按布尔真值解析)。
+  CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
 };
 
 /**

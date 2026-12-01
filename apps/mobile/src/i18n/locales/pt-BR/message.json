@@ -19,6 +19,89 @@
       "accepted": "Transferido para seu amigo",
       "failed": "Não foi possível transferir. Suas palavras foram mantidas.",
       "completed": "Resultado recebido"
+    },
+    "startCall": "Iniciar chamada de voz",
+    "inCallWith": "Em chamada com {{name}}",
+    "transcriptEmpty": "Comece a falar — a transcrição ao vivo aparecerá aqui.",
+    "transcriptLiveSpeaker": "Você · Ouvindo…",
+    "status": {
+      "connecting": "Conectando…",
+      "microphone": "Iniciando microfone…",
+      "listening": "Ouvindo",
+      "thinking": "Pensando…",
+      "preparing": "Preparando resposta…",
+      "speaking": "Falando",
+      "muted": "Microfone silenciado",
+      "paused": "Chamada pausada",
+      "reconnectingShort": "Reconectando…",
+      "error": "Chamada desconectada"
+    },
+    "hint": {
+      "speakNow": "Fale quando quiser",
+      "muted": "Silenciado — toque no microfone para falar"
+    },
+    "actions": {
+      "mute": "Silenciar",
+      "unmute": "Ativar som",
+      "interrupt": "Interromper",
+      "end": "Encerrar",
+      "reconnect": "Reconectar",
+      "dismiss": "Fechar",
+      "showTranscript": "Ver transcrição",
+      "hideTranscript": "Ocultar transcrição",
+      "openConversation": "Abrir conversa"
+    },
+    "notice": {
+      "reconnecting": "Conexão de voz perdida — reconectando ({{attempt}}/{{max}})…",
+      "pausedInBackground": "Chamada pausada em segundo plano. Toque em Reconectar para continuar.",
+      "speakerFiltered": "Outra voz ignorada"
+    },
+    "exit": {
+      "countdown": "Despedida detectada — encerrando chamada em {{seconds}} s",
+      "cancel": "Continuar chamada"
+    },
+    "error": {
+      "unsupportedNative": "Atualize o app para a versão mais recente instalada para usar chamadas de voz em tempo real.",
+      "unsupportedHost": "O {{appName}} no seu computador está desatualizado para chamadas de voz móveis. Atualize-o e tente novamente.",
+      "permission": "Permissão de microfone necessária. Ative nos ajustes do sistema e tente novamente.",
+      "microphone": "Não foi possível iniciar o microfone. Verifique o dispositivo de áudio e tente novamente.",
+      "busy": "Já existe outra chamada de voz ativa. Encerre-a primeiro.",
+      "modelUnavailable": "Nenhum modelo de voz em tempo real está disponível no computador. Verifique os ajustes de voz no desktop.",
+      "hostOffline": "Seu computador está offline ou desconectado. Reconecte e tente novamente.",
+      "invalidCompanion": "Chamadas de voz não estão disponíveis nesta conversa.",
+      "connection": "Conexão de voz perdida. Toque em Reconectar para tentar novamente."
+    },
+    "settings": {
+      "title": "Configurações de chamada de voz",
+      "open": "Abrir configurações de chamada de voz",
+      "refresh": "Atualizar modelos de voz",
+      "close": "Fechar configurações de chamada de voz",
+      "cindyProvider": "Cindy AI",
+      "cindyStandard": "Voz em tempo real · Cindy AI",
+      "cindyPro": "Voz em tempo real Pro · Cindy AI",
+      "cindyStandardHint": "Nível padrão · resposta rápida e menor custo",
+      "cindyProHint": "Nível Pro · compreensão mais forte, tarifa mais alta cobrada conforme o uso",
+      "byokBadge": "Chave de API própria (BYOK)",
+      "modelSection": "Modelo de voz em tempo real",
+      "protocolSection": "Protocolo da API em tempo real",
+      "voiceSection": "Voz da chamada",
+      "followDefault": "Usar padrão do computador",
+      "followDefaultHint": "Padrão: {{model}}",
+      "defaultNone": "Nenhum modelo disponível",
+      "modelUnavailable": "O modelo salvo não está disponível no momento. Escolha outro.",
+      "noModelsHint": "Ative o Cindy AI ou adicione um provedor BYOK (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) nas configurações em “{{device}}”.",
+      "byokDesktopHint": "Compatível com Cindy AI e provedores BYOK locais; adicione novas chaves de API em Provedores de modelos em “{{device}}”.",
+      "customVoiceActive": "Voz personalizada ativa",
+      "manualVoice": "Inserir ID da voz manualmente",
+      "manualVoicePlaceholder": "Digite o ID da voz, ex.: marin",
+      "applyVoice": "Salvar",
+      "scopeFootnote": "Modelo e voz são salvos apenas para este parceiro e sincronizados entre celular e computador.",
+      "nextCallHint": "As alterações valem na próxima chamada de voz sem interromper a atual.",
+      "offline": "“{{device}}” está offline. Reconecte para alterar as configurações de voz.",
+      "hostUpgrade": "O Cindy em “{{device}}” ainda não oferece suporte a configurações de voz pelo celular. Atualize o app para computador.",
+      "loadFailed": "Não foi possível carregar as configurações de voz. Tente novamente.",
+      "saveFailed": "Não foi possível salvar. Tente novamente.",
+      "retry": "Tentar novamente"
     }
   },
   "piSubagentControl": {
@@ -496,7 +579,42 @@
     "downloadVideo": "Baixar vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
-    "incomplete": "Parte do conteúdo não pôde ser exibida."
+    "incomplete": "Parte do conteúdo não pôde ser exibida.",
+    "run": "Executar",
+    "calling": "Processando…",
+    "callDone": "Enviado",
+    "callUnavailable": "A ação deste botão não está disponível. Peça ao assistente para verificá-la.",
+    "callFailed": "Não deu certo. O que você preencheu foi mantido; tente de novo.",
+    "callNeedsDesktopUpdate": "Atualize o Cindy no computador que executa esta tarefa para usar este botão.",
+    "resultTooLarge": "Concluído, mas o resultado é grande demais para aparecer aqui.",
+    "addRow": "Adicionar linha",
+    "removeRow": "Remover linha",
+    "step": {
+      "done": "concluído",
+      "current": "em andamento",
+      "pending": "não iniciado",
+      "failed": "recusado"
+    },
+    "expand": "Ver em tela cheia",
+    "close": "Fechar",
+    "showMore": "Ver tudo",
+    "showLess": "Ver menos",
+    "annotate": {
+      "select": "Selecionar",
+      "pan": "Mover visualização",
+      "point": "Ponto",
+      "box": "Caixa",
+      "brush": "Pincel",
+      "arrow": "Seta",
+      "undo": "Desfazer",
+      "redo": "Refazer",
+      "remove": "Excluir marcação",
+      "zoomIn": "Ampliar",
+      "zoomOut": "Reduzir",
+      "fit": "Ajustar à tela",
+      "imageUnavailable": "Esta imagem não está disponível."
+    },
+    "open": "Abrir link"
   },
   "usageCost": {
     "title": "Detalhes dos custos",
