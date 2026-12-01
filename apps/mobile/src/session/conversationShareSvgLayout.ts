@@ -20,6 +20,7 @@ import {
   type MobileMarkdownInline,
 } from "@/session/messageMarkdown";
 import {
+  conversationShareBubbleKind,
   CONVERSATION_SHARE_PADDING_X,
   CONVERSATION_SHARE_PADDING_Y,
   type ConversationShareAvatarPreset,
@@ -149,7 +150,8 @@ export function buildConversationShareSvgLayout({
       gaps.push({ color: colors.textTertiary, y: cursorY + 12 });
       cursorY += 28;
     }
-    const user = message.kind === "user";
+    const bubbleKind = conversationShareBubbleKind(message);
+    const user = bubbleKind === "user";
     const author = message.author;
     const hasAuthorColumn = Boolean(author);
     const columnInset = hasAuthorColumn ? AVATAR_SIZE + AVATAR_GAP : 0;
@@ -212,7 +214,7 @@ export function buildConversationShareSvgLayout({
       summarizeMessageBubblePresentation({
         attachmentCount: message.attachments?.length ?? 0,
         body: message.body,
-        kind: message.kind,
+        kind: bubbleKind,
         secondaryBody: message.secondaryBody,
       }).density === "compact";
     const paddingY = user ? (compact ? spacing.sm : spacing.md) : spacing.xs;

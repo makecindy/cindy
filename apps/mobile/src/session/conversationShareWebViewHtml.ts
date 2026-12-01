@@ -58,6 +58,12 @@ export interface ConversationShareMessage {
   richValues?: Readonly<Record<number, RichValues>>;
 }
 
+/** In a group, only the viewer's messages use the right-hand bubble. */
+export function conversationShareBubbleKind(message: ConversationShareMessage): ConversationShareMessage["kind"] {
+  if (message.author) return message.ownUserBubble ? "user" : "assistant";
+  return message.kind;
+}
+
 export interface ConversationShareImage {
   uri: string;
   width: number;
@@ -277,18 +283,19 @@ function buildMessageHtml(
     message.images,
   );
   // 与聊天气泡同一套疏密档:短消息上下更紧凑,带附件 / 补充说明时间距更大。
+  const bubbleKind = conversationShareBubbleKind(message);
   const density = summarizeMessageBubblePresentation({
     attachmentCount: message.attachments?.length ?? 0,
     body: message.body,
-    kind: message.kind,
+    kind: bubbleKind,
     secondaryBody: message.secondaryBody,
   }).density;
   const ownBubbleClass =
-    message.kind === "user" && message.ownUserBubble ? " share-bubble-own" : "";
+    bubbleKind === "user" && message.ownUserBubble ? " share-bubble-own" : "";
   const bubbleHtml =
     bodyHtml || secondaryHtml
       ? [
-          `<div class="share-bubble share-bubble-${message.kind} share-bubble-${density}${ownBubbleClass}">`,
+          `<div class="share-bubble share-bubble-${bubbleKind} share-bubble-${density}${ownBubbleClass}">`,
           bodyHtml ? `<div class="share-bubble-body">${bodyHtml}</div>` : "",
           secondaryHtml
             ? `<div class="share-secondary">${secondaryHtml}</div>`
@@ -297,7 +304,7 @@ function buildMessageHtml(
         ].join("")
       : "";
   return [
-    `<article class="share-message share-message-${message.kind}" data-share-message-id="${escapeAttribute(message.clientId)}">`,
+    `<article class="share-message share-message-${bubbleKind}" data-share-message-id="${escapeAttribute(message.clientId)}">`,
     attachmentsHtml,
     bubbleHtml,
     "</article>",

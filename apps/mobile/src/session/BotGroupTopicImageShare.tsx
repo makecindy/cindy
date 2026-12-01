@@ -142,7 +142,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
         if (author.avatarUri) publicAvatars.add(author.avatarUri);
         projected.push({
           clientId: message.id,
-          kind: isSelf ? 'user' : 'assistant',
+          kind: speaker.authorKind === 'bot' ? 'assistant' : 'user',
           ownUserBubble: isSelf,
           author,
           body: source?.content ?? message.content,
