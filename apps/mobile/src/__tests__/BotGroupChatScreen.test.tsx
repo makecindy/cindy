@@ -2724,6 +2724,31 @@ describe('group settings', () => {
       .toBe('Cindy (Quinn Example), groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
   });
 
+  // Unit: Mobile Members tab shares the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
+  // other AI/buddies -> human members) with Desktop and restores it after clearing search.
+  it('orders server group members by role and AI identity in the Mobile Members tab', async () => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
+    data.members = [
+      { botId: 'h1', actorId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'other-bot', actorId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'admin', actorId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'my-bot', actorId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'cindy', actorId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'owner', actorId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'h2', actorId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    ];
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    const renderedIds = () => Array.from(byId('botGroup.settings.members')!.querySelectorAll('[data-testid^="botGroup.settings.member."]'))
+      .map(el => el.getAttribute('data-testid')!.replace('botGroup.settings.member.', ''));
+    const expected = ['owner', 'admin', 'cindy', 'my-bot', 'other-bot', 'h1', 'h2'];
+    expect(renderedIds()).toEqual(expected);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText('c'));
+    expect(renderedIds()).toEqual(['owner', 'cindy']);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(''));
+    expect(renderedIds()).toEqual(expected);
+  });
+
   // Unit regression from iOS acceptance: timeline activity is topic-scoped and direct settings
   // metadata has no executions. Group-wide exit confirmation must retain the live activity.
   it.each([true, false])('keeps whole-group activity in settings with an idle permission snapshot (direct=%s)', async direct => {
