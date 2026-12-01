@@ -21,25 +21,47 @@ const SELECT_GIT = `
 let developerToolsCheck: {
   developerDir: string | undefined;
   expiresAt: number;
-  available: Promise<boolean>;
+  result: Promise<'available' | 'missing' | 'unknown'>;
 } | undefined;
 
-function hasDeveloperTools(env: NodeJS.ProcessEnv): Promise<boolean> {
+/** The check could not determine availability; callers must preserve prior state. */
+export class MacGitProbeUncertainError extends Error {
+  constructor() {
+    super('Unable to determine Apple developer tools availability');
+    this.name = 'MacGitProbeUncertainError';
+  }
+}
+
+function checkDeveloperTools(env: NodeJS.ProcessEnv): Promise<'available' | 'missing' | 'unknown'> {
   const developerDir = env.DEVELOPER_DIR;
   const now = performance.now();
   if (developerToolsCheck && developerToolsCheck.developerDir === developerDir && developerToolsCheck.expiresAt > now) {
-    return developerToolsCheck.available;
+    return developerToolsCheck.result;
   }
 
   // xcode-select -p only reads the selection. Even git --version can launch
   // Apple's installer if invoked through the stub without developer tools.
-  const available = new Promise<boolean>((resolve) => {
-    execFile('/usr/bin/xcode-select', ['-p'], { env, timeout: 1_000 }, (error, stdout) => {
-      resolve(!error && stdout.trim().length > 0);
-    });
+  const result = new Promise<'available' | 'missing' | 'unknown'>((resolve) => {
+    try {
+      execFile('/usr/bin/xcode-select', ['-p'], {
+        env: { ...env, LANG: 'C', LC_ALL: 'C' }, timeout: 1_000,
+      }, (error, stdout, stderr) => {
+        if (!error && stdout.trim()) resolve('available');
+        else if (error?.code === 2 && !error.killed && !error.signal &&
+          /unable to get active developer directory/i.test(stderr)) resolve('missing');
+        else resolve('unknown');
+      });
+    } catch {
+      resolve('unknown');
+    }
   });
-  developerToolsCheck = { developerDir, expiresAt: now + DEVELOPER_TOOLS_CACHE_MS, available };
-  return available;
+  const entry = { developerDir, expiresAt: now + DEVELOPER_TOOLS_CACHE_MS, result };
+  developerToolsCheck = entry;
+  // Share in-flight checks, but retry transient failures on the next probe.
+  void result.then((value) => {
+    if (value === 'unknown' && developerToolsCheck === entry) developerToolsCheck = undefined;
+  });
+  return result;
 }
 
 /** Return null if starting the selected Git could open the installer. */
@@ -67,6 +89,10 @@ export async function resolveMacGitProbe(
   signal.throwIfAborted();
   if (!selection) return undefined; // Preserve spawn's normal missing-Git error.
   const [index, kind] = selection.split(' ');
-  if (kind === 'apple' && !(await hasDeveloperTools(env))) return null;
+  if (kind === 'apple') {
+    const tools = await checkDeveloperTools(env);
+    if (tools === 'missing') return null;
+    if (tools === 'unknown') throw new MacGitProbeUncertainError();
+  }
   return candidates[Number(index)];
 }
