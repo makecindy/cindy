@@ -182,7 +182,7 @@ function isDeliveryProseItem(it: RenderItem): boolean {
   );
 }
 
-function isAssistantAnswerCandidate(it: RenderItem): it is MessageRenderItem {
+export function isAssistantAnswerCandidate(it: RenderItem): it is MessageRenderItem {
   return (
     it.type === 'message' &&
     it.message.role === 'assistant' &&

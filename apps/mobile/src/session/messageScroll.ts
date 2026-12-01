@@ -4,11 +4,30 @@ import {
   isNearMessageListBottom,
   type MessageScrollMetrics,
 } from '@cindy/maker-shared/message-window';
+import {
+  DEFAULT_TURN_TOP_PADDING_PX,
+  evaluateMobileTurnTopAnchor,
+  findLatestTurnReplyKey,
+  shouldResetTurnTopOverride,
+  type MobileTurnTopAnchorDecision,
+  type MobileTurnTopAnchorInput,
+  type TurnReplyCandidate,
+  type TurnReplyItemKind,
+} from '@cindy/maker-shared/turn-top-anchor';
 import type {
   MobileMessageRenderItem,
   MobileWorkChildItem,
 } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
+
+export {
+  DEFAULT_TURN_TOP_PADDING_PX,
+  evaluateMobileTurnTopAnchor,
+  findLatestTurnReplyKey,
+  shouldResetTurnTopOverride,
+  type MobileTurnTopAnchorDecision,
+  type MobileTurnTopAnchorInput,
+};
 
 export {
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
@@ -347,4 +366,77 @@ function findClientIdInRenderItem(
 
 function mobileMessageClientId(message: NormalizedRemoteMessage): string {
   return message.source.clientId || message.source.id || message.key;
+}
+
+export interface MobileTurnReplyLike {
+  key?: string;
+  type?: string;
+  message?: {
+    role?: string;
+    content?: unknown;
+  } | null;
+}
+
+export function findMobileLatestTurnReply(
+  items: readonly MobileTurnReplyLike[],
+): { key: string; index: number; textLength: number; lineCount: number } | null {
+  const candidates: TurnReplyCandidate[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
+    let kind: TurnReplyItemKind = 'other';
+    let hasContent = false;
+    if (item.type === 'message' && item.message?.role === 'user') {
+      kind = 'user';
+    } else if (
+      item.type === 'message'
+      && item.message?.role === 'assistant'
+      && typeof item.message.content === 'string'
+      && item.message.content.trim().length > 0
+    ) {
+      kind = 'assistant';
+      hasContent = true;
+    }
+    candidates.push({ key, kind, hasContent });
+  }
+
+  const replyKey = findLatestTurnReplyKey(candidates);
+  if (!replyKey) return null;
+
+  const index = candidates.findIndex((c) => c.key === replyKey);
+  if (index < 0) return null;
+
+  const item = items[index];
+  const content = typeof item.message?.content === 'string' ? item.message.content : '';
+  const textLength = content.length;
+  const lineCount = content ? content.split('\n').length : 0;
+
+  return {
+    key: replyKey,
+    index,
+    textLength,
+    lineCount,
+  };
+}
+
+export function doesMobileReplyOverflowViewport(input: {
+  textLength: number;
+  lineCount: number;
+  viewportHeight: number;
+  contentHeight: number;
+  replyGrowthDeltaPx?: number;
+}): boolean {
+  if (input.viewportHeight <= 0 || input.contentHeight <= input.viewportHeight) {
+    return false;
+  }
+  if (
+    typeof input.replyGrowthDeltaPx === 'number'
+    && Number.isFinite(input.replyGrowthDeltaPx)
+    && input.replyGrowthDeltaPx > Math.max(240, input.viewportHeight - 80)
+  ) {
+    return true;
+  }
+  const estimatedLines = Math.max(input.lineCount, Math.ceil(input.textLength / 22));
+  const estimatedHeight = estimatedLines * 22;
+  return estimatedHeight > input.viewportHeight - 80;
 }

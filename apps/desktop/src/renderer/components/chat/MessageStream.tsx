@@ -71,6 +71,11 @@ import {
 } from './messageWorkGroups';
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
+import {
+  computePinnedScrollTop,
+  shouldResetTurnTopOverride,
+} from '@cindy/maker-shared/turn-top-anchor';
+import { selectLatestTurnReplyKeyFromRenderItems } from './turnTopAnchorDesktop';
 import { useTranslation } from 'react-i18next';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
 import {
@@ -3445,6 +3450,16 @@ export function MessageStream({
   );
   const allRenderItemsRef = useRef(allRenderItems);
   allRenderItemsRef.current = allRenderItems;
+  const latestTurnReplyKey = useMemo(
+    () => selectLatestTurnReplyKeyFromRenderItems(allRenderItems),
+    [allRenderItems],
+  );
+  const latestTurnReplyKeyRef = useRef<string | null>(null);
+  const explicitBottomOverrideKeyRef = useRef<string | null>(null);
+  if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
+    explicitBottomOverrideKeyRef.current = null;
+  }
+  latestTurnReplyKeyRef.current = latestTurnReplyKey;
   const refreshHiddenChildViewportAnchor = useCallback(() => {
     const snapshot = lastViewportTopRef.current;
     const clientId = snapshot?.messageClientId;
@@ -3995,6 +4010,9 @@ export function MessageStream({
       if (!el) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (distanceFromBottom <= REPIN_AT_BOTTOM_PX) {
+        if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+          explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+        }
         isNearBottomRef.current = true;
         setIsNearBottom(true);
         setUnreadKeys(NO_UNREAD_KEYS);
@@ -4373,6 +4391,9 @@ export function MessageStream({
     restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
     if (isNearBottomRef.current) return;
+    if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+      explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    }
     if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
     setIsNearBottom(true);
@@ -4803,6 +4824,44 @@ export function MessageStream({
     const el = scrollRef.current;
     if (!el) return;
     if (scrollbarDragStartTopRef.current != null) return;
+
+    const latestReplyKey = latestTurnReplyKeyRef.current;
+    const allowTopAnchor =
+      Boolean(latestReplyKey) &&
+      explicitBottomOverrideKeyRef.current !== latestReplyKey &&
+      el.clientHeight > 0;
+    let anchorTopInContent: number | null = null;
+    if (allowTopAnchor && itemsRef.current) {
+      const targetEl = findRenderItemElement(itemsRef.current, latestReplyKey!);
+      if (targetEl && targetEl.getBoundingClientRect().height > 0) {
+        anchorTopInContent =
+          targetEl.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      }
+    }
+    const pinned = computePinnedScrollTop({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      anchorTopInContent,
+      allowTopAnchor,
+    });
+
+    if (pinned.anchoredAtTop) {
+      const generation = beginProgrammaticScroll();
+      suppressScrollbarActivation(el);
+      el.scrollTop = pinned.scrollTop;
+      isNearBottomRef.current = false;
+      setIsNearBottom(false);
+      if (fromLayout) reconcileMessageViewport();
+      else syncMessageViewport();
+      refreshViewportAnchor();
+      requestAnimationFrame(() => {
+        if (finishProgrammaticScroll(generation) === false && !isNearBottomRef.current) {
+          refreshViewportAnchor();
+        }
+      });
+      return;
+    }
+
     const generation = beginProgrammaticScroll();
     suppressScrollbarActivation(el);
     if (messageViewportRef.current) {
@@ -4823,6 +4882,7 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    explicitBottomOverrideKeyRef.current = null;
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -4853,6 +4913,9 @@ export function MessageStream({
   const scrollToBottomSmooth = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+      explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    }
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     cancelFocusJump({ consumeDeferredDelete: true });
@@ -5503,6 +5566,11 @@ export function MessageStream({
         bumpSendFollowCancelGeneration(sessionId);
       }
       if (effectiveNearBottom !== isNearBottomRef.current) {
+        if (effectiveNearBottom) {
+          if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+            explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+          }
+        }
         isNearBottomRef.current = effectiveNearBottom;
         setIsNearBottom(effectiveNearBottom);
         if (effectiveNearBottom) {
