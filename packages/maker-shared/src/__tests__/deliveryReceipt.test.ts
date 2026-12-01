@@ -7,7 +7,12 @@
  * - tier：unit。纯函数，无 IO。
  */
 import { describe, expect, it } from 'vitest';
-import { buildDeliveryReceipt, judgeCommandOutcome, resolveDeliveryReceiptPath } from '../deliveryReceipt.js';
+import {
+  buildDeliveryReceipt,
+  judgeCommandOutcome,
+  projectReceiptChangeSets,
+  resolveDeliveryReceiptPath,
+} from '../deliveryReceipt.js';
 
 describe('buildDeliveryReceipt', () => {
   it('keeps the changed file and the failed command exit code', () => {
@@ -260,6 +265,42 @@ describe('buildDeliveryReceipt', () => {
     expect(archived.verification.items).toEqual([
       { command: 'pnpm test', outcome: 'failed', failed: true },
     ]);
+  });
+
+  it('does not let an undone truncated change set hide a later deliverable', () => {
+    const projected = projectReceiptChangeSets([
+      {
+        createdAt: 1,
+        cwd: '/repo',
+        workspaceState: 'undone',
+        state: 'complete',
+        incompleteReasons: [],
+        fileCount: 51,
+        files: Array.from({ length: 50 }, (_, index) => ({
+          path: `old-${index}.txt`,
+          status: 'modified',
+        })),
+      },
+      {
+        createdAt: 2,
+        cwd: '/repo',
+        workspaceState: 'applied',
+        state: 'complete',
+        incompleteReasons: [],
+        fileCount: 1,
+        files: [{ path: 'out/report.csv', status: 'added' }],
+      },
+    ]);
+    expect(projected.fileHistoryTruncated).toBe(false);
+    expect(projected.unlistedChangeCount).toBe(0);
+    const receipt = buildDeliveryReceipt({
+      title: 'Report',
+      workingDir: '/repo',
+      ...projected,
+    });
+    expect(receipt.outputs.items.map((file) => file.name)).toEqual(['report.csv']);
+    expect(receipt.changes.omitted).toBe(0);
+    expect(receipt.changes.items.map((file) => file.path)).toEqual(['/repo/out/report.csv']);
   });
 
   it('does not keep an output when the file history was truncated', () => {

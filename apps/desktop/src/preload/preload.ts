@@ -6276,10 +6276,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
         repo: string;
         prNumber: number;
       }>,
-      options?: { refresh?: boolean },
+      options?: { refresh?: boolean; waitForFresh?: boolean },
     ): Promise<unknown> =>
-      options?.refresh
-        ? ipcRenderer.invoke('git-context:pr-status', queries, { refresh: true })
+      options?.refresh || options?.waitForFresh
+        ? ipcRenderer.invoke('git-context:pr-status', queries, {
+            ...(options.refresh ? { refresh: true } : {}),
+            ...(options.waitForFresh ? { waitForFresh: true } : {}),
+          })
         : ipcRenderer.invoke('git-context:pr-status', queries),
     /** 订阅 HEAD 分支变化。payload: { workdir, head }。 */
     onChanged: fanOutGitContextChanged,

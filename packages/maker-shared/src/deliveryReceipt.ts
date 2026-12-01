@@ -22,6 +22,58 @@ export interface DeliveryReceiptCommandMessage {
   toolUseId?: string | null;
 }
 
+export interface ReceiptChangeSetInput {
+  createdAt: number;
+  cwd?: string | null;
+  /** undone 的变更集不再描述当前工作区。 */
+  workspaceState?: string | null;
+  state?: string | null;
+  incompleteReasons?: readonly unknown[];
+  fileCount: number;
+  files: ReadonlyArray<{
+    path: string;
+    oldPath?: string | null;
+    status?: string;
+  }>;
+}
+
+/**
+ * 只从仍生效的变更集累计截断和遗漏。已撤销的轮次即使清单被截断，
+ * 也不能把后面仍然有效的成品清掉，或在改动列表里多报「还有 N 项」。
+ */
+export function projectReceiptChangeSets(sets: readonly ReceiptChangeSetInput[]): {
+  changedFiles: DeliveryReceiptFileInput[];
+  unlistedChangeCount: number;
+  captureIncomplete: boolean;
+  fileHistoryTruncated: boolean;
+} {
+  const changedFiles: DeliveryReceiptFileInput[] = [];
+  let unlistedChangeCount = 0;
+  let captureIncomplete = false;
+  let fileHistoryTruncated = false;
+  for (const set of [...sets].sort((a, b) => a.createdAt - b.createdAt)) {
+    const applied = set.workspaceState !== 'undone';
+    const hiddenFiles = Math.max(0, set.fileCount - set.files.length);
+    if (applied) {
+      unlistedChangeCount += hiddenFiles;
+      if (hiddenFiles > 0) fileHistoryTruncated = true;
+      if (set.state === 'partial' || (set.incompleteReasons?.length ?? 0) > 0 || hiddenFiles > 0) {
+        captureIncomplete = true;
+      }
+    }
+    for (const file of set.files) {
+      changedFiles.push({
+        path: file.path,
+        oldPath: file.oldPath,
+        status: file.status,
+        applied,
+        cwd: set.cwd,
+      });
+    }
+  }
+  return { changedFiles, unlistedChangeCount, captureIncomplete, fileHistoryTruncated };
+}
+
 export interface DeliveryReceiptFileInput {
   path: string;
   status?: string;

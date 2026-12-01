@@ -1,8 +1,8 @@
 import { prStatusQuery, type PrStatusResult } from '@cindy/maker-shared';
 import {
   buildDeliveryReceipt,
+  projectReceiptChangeSets,
   type DeliveryReceipt,
-  type DeliveryReceiptFileInput,
   type DeliveryReceiptInput,
   type DeliveryReceiptPullRequest,
 } from '@cindy/maker-shared/delivery-receipt';
@@ -50,26 +50,12 @@ async function readReceiptFacts(session: Session, stillCurrent: () => boolean): 
     }).catch(() => null),
     window.electronAPI.gitContext.listPrRefs(session.id).catch(() => null),
   ]);
-  const changedFiles: DeliveryReceiptFileInput[] = [];
-  let unlistedChangeCount = 0;
-  let captureIncomplete = false;
-  let fileHistoryTruncated = false;
-  for (const set of [...sets].sort((a, b) => a.createdAt - b.createdAt)) {
-    const hiddenFiles = Math.max(0, set.fileCount - set.files.length);
-    unlistedChangeCount += hiddenFiles;
-    if (hiddenFiles > 0) fileHistoryTruncated = true;
-    if (set.state === 'partial' || set.incompleteReasons.length > 0 || hiddenFiles > 0) captureIncomplete = true;
-    const applied = set.workspaceState !== 'undone';
-    for (const file of set.files) {
-      changedFiles.push({
-        path: file.path,
-        oldPath: file.oldPath,
-        status: file.status,
-        applied,
-        cwd: set.cwd,
-      });
-    }
-  }
+  const {
+    changedFiles,
+    unlistedChangeCount,
+    captureIncomplete,
+    fileHistoryTruncated,
+  } = projectReceiptChangeSets(Array.isArray(sets) ? sets : []);
   if (!refs) {
     return {
       title: session.title,
@@ -89,7 +75,7 @@ async function readReceiptFacts(session: Session, stillCurrent: () => boolean): 
   if (activeRefs.length > 0) {
     if (!stillCurrent()) return null;
     const statuses: PrStatusResult[] | null = await window.electronAPI.gitContext
-      .getPrStatuses(activeRefs.map(prStatusQuery))
+      .getPrStatuses(activeRefs.map(prStatusQuery), { waitForFresh: true })
       .catch(() => null);
     pullRequests = activeRefs.map((ref, index): DeliveryReceiptPullRequest => {
       const status = statuses?.[index];
