@@ -43,9 +43,14 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
   const { t, i18n } = useTranslation(); const { colors } = useTheme();
   const showReplyTargets = useCompanionReplyTargetPreference();
   const saveButtonStyle = useNativeGlassButtonStyle();
-  const modelSave = p.page === 'models' && p.panel?.action && !p.loading && !p.deleted && !p.confirmation
-    ? <Button onPress={() => p.onSubmit(p.panel!)} testID="companionProfile.models.save"
-        modifiers={[...saveButtonStyle, disabled(p.busy || !p.dirty || !p.online || p.conflict)]}>
+  const isModelPage = p.page === 'models';
+  const headerSavePanel = (isModelPage || p.page === 'profile' || p.page === 'memory' || p.page === 'permissions'
+    || (p.page === 'editor' && p.panel?.id === 'avatar')) && p.panel?.action && !p.loading && !p.deleted && !p.confirmation
+    ? p.panel : undefined;
+  const headerSave = headerSavePanel
+    ? <Button onPress={() => p.onSubmit(headerSavePanel)} testID={`companionProfile.${headerSavePanel.id}.save`}
+        modifiers={[...saveButtonStyle, disabled(p.busy || !p.dirty || !p.online || p.conflict
+          || (!isModelPage && !!headerSavePanel.action?.disabled))]}>
         <Text modifiers={[frame({ minWidth: 44, minHeight: 44 }), contentShape(shapes.rectangle())]}>{t('devices.common.save')}</Text>
       </Button>
     : undefined;
@@ -65,7 +70,7 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
   const panel = (target?: ProfilePanel) => target?.action ? <>
     {['capability', 'follow-up', 'project', 'automation'].includes(target.id) && target.text ? note(target.text) : null}
     {target.action.fields?.map(field => <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online || !!target.action?.disabled} />)}
-    <Section>{action(tr('save'), () => p.onSubmit(target), !p.online || !p.dirty || p.conflict || !!target.action.disabled)}</Section>
+    {headerSavePanel !== target ? <Section>{action(tr('save'), () => p.onSubmit(target), !p.online || !p.dirty || p.conflict || !!target.action.disabled)}</Section> : null}
   </> : note(target?.text || tr('hostUpgrade'));
   const automationsView = p.page === 'editor' && p.panel?.id === 'automations' && p.automations?.rows?.length ? <Section footer={p.panel.text ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{p.panel.text}</Text> : undefined}>{p.automations.rows.map(row => <Toggle key={row.id} isOn={row.on}
       onIsOnChange={on => p.automations!.toggle(row.id, on)} testID={`companionProfile.automation.${row.id}`}
@@ -91,7 +96,7 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
     {p.online && p.data && !p.data.panels.some(item => item.id === 'profile') ? note(tr('hostUpgrade')) : null}
   </>;
   return <ComposerSheet visible={p.visible} title={p.title} onClose={p.onClose} onClosed={p.onClosed} onBack={p.onBack}
-    headerTrailing={modelSave}
+    headerTrailing={headerSave}
     nativeContent preventDismiss={p.dirty || p.busy || !!p.confirmation} testID="companionProfile">
     {!p.online ? note(tr('offline')) : null}
     {p.error ? <>{note(p.errorLabel || tr('readFailed'), true)}<Section>{action(t('devices.resources.retry'), p.onRetry, !p.online)}{p.dirty ? action(t('devices.companions.automation.discard'), () => p.onDiscard(false), false, true) : null}</Section></> : null}

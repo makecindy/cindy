@@ -114,13 +114,32 @@ it.each([{ dirty: false }, { busy: true }, { online: false }, { conflict: true }
 
 it('keeps other form saves in place and removes the model action on page changes or unavailable forms', () => {
   const { container, render } = mount();
-  render({ page: 'profile', panel: { ...panel, id: 'profile' } });
+  render({ page: 'editor', panel: { ...panel, id: 'skill' } });
   expect(container.querySelector('[data-testid="companionProfile.models.save"]')).toBeNull();
   expect(container.querySelector('form')!.textContent).toContain('devices.companionProfile.save');
   render({ page: 'models', panel: undefined });
   expect(container.querySelector('[data-testid="companionProfile.models.save"]')).toBeNull();
   render({ panel, loading: true });
   expect(container.querySelector('[data-testid="companionProfile.models.save"]')).toBeNull();
+});
+
+// #8087 is the placement reference. The existing tests only cover the model header;
+// a dirty settings form is the minimal input that must render one header Save (unit).
+it.each([
+  ['profile', 'profile'], ['memory', 'memory'], ['permissions', 'permissions'], ['editor', 'avatar'],
+])('moves %s (%s) Save out of the native form without changing its action', (page, id) => {
+  const target = { ...panel, id, action: { ...panel.action, id: `${id}-save` } };
+  const { container, props, render } = mount({ page, panel: target });
+  const save = container.querySelector<HTMLButtonElement>(`[data-testid="companionProfile.${id}.save"]`)!;
+  expect(save).not.toBeNull();
+  expect(save.textContent).toBe('保存');
+  expect(save.dataset.buttonStyle).toBe('glass');
+  expect(save.closest('form')).toBeNull();
+  expect(container.querySelector('form')!.textContent).not.toContain('devices.companionProfile.save');
+  act(() => save.click());
+  expect(props.onSubmit).toHaveBeenCalledExactlyOnceWith(target);
+  render({ panel: { ...target, action: { ...target.action, disabled: true } } });
+  expect(container.querySelector<HTMLButtonElement>(`[data-testid="companionProfile.${id}.save"]`)!.disabled).toBe(true);
 });
 
 // Skill layers (cindy-bots-runtime.md §6「伙伴技能分层」) on the real iOS editor list: block titles become section

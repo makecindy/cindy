@@ -77,7 +77,7 @@ it('keeps a host-disabled action read-only like iOS', async () => {
   h.read.mockResolvedValue({ resource, panels: [profilePanel(true)] });
   await render(); await openProfile();
   expect(h.inputs.Name.editable).toBe(false);
-  expect(h.buttons['devices.companionProfile.save'].disabled).toBe(true);
+  expect(h.sheet.trailingAction).toMatchObject({ label: 'devices.common.save', disabled: true });
 });
 
 it('asks to discard an offline draft on back instead of trapping the page', async () => {
