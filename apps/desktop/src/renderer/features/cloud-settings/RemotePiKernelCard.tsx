@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, type RemoteResource } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { cn } from '@/lib/utils';
+import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 type PiKernelState = {
   currentVersion: string | null;
@@ -15,8 +15,7 @@ type PiKernelState = {
   operation: { phase?: string } | null;
 };
 
-type Props = { deviceId: string; online: boolean };
-
+const piKernelRef = { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' };
 const client = (locale: string) => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['status', 'form'], locale });
 
 function stateFromResource(resource: RemoteResource | null): PiKernelState | null {
@@ -35,7 +34,7 @@ function stateFromResource(resource: RemoteResource | null): PiKernelState | nul
 }
 
 /** Pi version management for a cloud Host, using the same remote-resource contract as mobile. */
-export function RemotePiKernelCard({ deviceId, online }: Props) {
+export function RemotePiKernelCard({ deviceId }: { deviceId: string }) {
   const { t, i18n } = useTranslation();
   const [resource, setResource] = useState<RemoteResource | null>(null);
   const [version, setVersion] = useState('');
@@ -43,28 +42,53 @@ export function RemotePiKernelCard({ deviceId, online }: Props) {
   const [reading, setReading] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState(false);
+  const [readVersion, setReadVersion] = useState(0);
   const state = stateFromResource(resource);
-  const ref = useMemo(() => ({ collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' }), []);
-  const read = useCallback(async () => {
-    if (!online) return;
-    setReading(true); setError(false);
-    try {
-      const next = await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{ client: client(i18n.language), ref }]);
-      setResource(next as RemoteResource);
-    } catch { setError(true); }
-    finally { setReading(false); }
-  }, [deviceId, i18n.language, online, ref]);
-  useEffect(() => { void read(); }, [read]);
+  useEffect(() => {
+    let active = true;
+    const read = async () => {
+      setReading(true);
+      setError(false);
+      try {
+        const next = await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [
+          { client: client(i18n.language), ref: piKernelRef },
+        ]);
+        if (active) setResource(next as RemoteResource);
+      } catch (error) {
+        if (!active) return;
+        const code = extractIpcError(error)?.code;
+        // This fixed reference is absent on older Hosts. Keep transport and permission errors visible.
+        if (code === 'NOT_FOUND' || code === 'UNSUPPORTED_CAPABILITY'
+          || extractRemoteOptionalReadMiss(error, REMOTE_RESOURCE_GET_CHANNEL)) {
+          setResource(null);
+        } else {
+          setError(true);
+        }
+      } finally {
+        if (active) setReading(false);
+      }
+    };
+    void read();
+    return () => { active = false; };
+  }, [deviceId, i18n.language, readVersion]);
   const invoke = async (actionId: string, input?: Record<string, unknown>) => {
-    if (pending || !online) return;
-    setPending(actionId); setError(false);
+    if (pending) return;
+    setPending(actionId);
+    setError(false);
     try {
-      await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{ client: client(i18n.language), collectionId: 'pi-kernel', resourceRef: ref, actionId, ...(input ? { input } : {}) }]);
-      await read();
+      await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
+        client: client(i18n.language),
+        collectionId: piKernelRef.collectionId,
+        resourceRef: piKernelRef,
+        actionId,
+        ...(input ? { input } : {}),
+      }]);
+      // The mounted read effect owns follow-up reads. An action may finish after the Host sleeps.
+      setReadVersion((previous) => previous + 1);
     } catch { setError(true); }
     finally { setPending(null); }
   };
-  if (!online && !resource) return null;
+  if (!state && !error) return null;
   const busy = reading || pending === 'install';
   const operationBusy = !!state?.operation;
   const chooseSource = (next: string) => {
@@ -73,7 +97,7 @@ export function RemotePiKernelCard({ deviceId, online }: Props) {
     if (checked) setVersion(checked);
   };
   return (
-    <section className={cn('mt-3 flex flex-col gap-3 rounded-lg border border-[var(--border-default)] p-3', !online && 'opacity-60')} aria-label={t('cloudSettings.piKernel.title')}>
+    <section className="mt-3 flex flex-col gap-3 rounded-lg border border-[var(--border-default)] p-3" aria-label={t('cloudSettings.piKernel.title')}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('cloudSettings.piKernel.title')}</h3>
@@ -83,7 +107,7 @@ export function RemotePiKernelCard({ deviceId, online }: Props) {
           </p>
           {state?.error ? <p role="alert" className="mt-1 text-11 text-[var(--error-fg)]">{t('cloudSettings.piKernel.selectionInvalid')}</p> : null}
         </div>
-        <Button compact variant="secondary" disabled={!online || busy} loading={reading || pending === 'check'} onClick={() => void invoke('check')}>
+        <Button compact variant="secondary" disabled={busy} loading={reading || pending === 'check'} onClick={() => void invoke('check')}>
           {t('cloudSettings.piKernel.refresh')}
         </Button>
       </div>
@@ -92,12 +116,12 @@ export function RemotePiKernelCard({ deviceId, online }: Props) {
         <span>{t('cloudSettings.piKernel.upstream')}: {state?.upstream?.release?.version ?? '—'}</span>
       </div>
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
-        <Select label={t('cloudSettings.piKernel.source')} value={source} width="full" disabled={!online || busy || operationBusy} onValueChange={chooseSource} options={[{ value: 'official', label: t('cloudSettings.piKernel.official') }, { value: 'upstream', label: t('cloudSettings.piKernel.upstream') }]} />
+        <Select label={t('cloudSettings.piKernel.source')} value={source} width="full" disabled={busy || operationBusy} onValueChange={chooseSource} options={[{ value: 'official', label: t('cloudSettings.piKernel.official') }, { value: 'upstream', label: t('cloudSettings.piKernel.upstream') }]} />
         <label className="flex min-w-0 flex-col gap-1 text-11 text-[var(--text-secondary)]">
           {t('cloudSettings.piKernel.version')}
-          <Input aria-label={t('cloudSettings.piKernel.version')} value={version} placeholder={t('cloudSettings.piKernel.versionPlaceholder')} disabled={!online || busy || operationBusy} onChange={setVersion} />
+          <Input aria-label={t('cloudSettings.piKernel.version')} value={version} placeholder={t('cloudSettings.piKernel.versionPlaceholder')} disabled={busy || operationBusy} onChange={setVersion} />
         </label>
-        <Button disabled={!online || busy || operationBusy || !/^\d+\.\d+\.\d+$/.test(version)} loading={pending === 'install'} onClick={() => void invoke('install', { source, version })}>
+        <Button disabled={busy || operationBusy || !/^\d+\.\d+\.\d+$/.test(version)} loading={pending === 'install'} onClick={() => void invoke('install', { source, version })}>
           {t('cloudSettings.piKernel.install')}
         </Button>
       </div>

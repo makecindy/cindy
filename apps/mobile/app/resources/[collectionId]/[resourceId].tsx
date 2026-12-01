@@ -25,7 +25,7 @@ import { fontWeight, useTheme, useThemedStyles, type ThemeColors } from '@/theme
 import { iconSize, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 import { CompanionProfileSheet } from '@/session/CompanionProfileSheet';
-import { PiKernelResourceScreen } from '../PiKernelResourceScreen';
+import { PiKernelResourceScreen } from '@/device-link/pi-kernel-resource-screen';
 
 function firstParam(value: string | string[] | undefined): string {
   return Array.isArray(value) ? value[0] ?? '' : value ?? '';

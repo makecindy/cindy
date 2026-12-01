@@ -353,7 +353,9 @@ export function AdmittedCloudDeviceDirectory({
         onMaintenanceOpenChange={(open) => setMaintenanceFor(open ? view.deviceId : null)}
         opener={openerOf(view.deviceId)}
       />
-      <RemotePiKernelCard deviceId={view.deviceId} online={!linkOffline(view.deviceId) && !view.loginRequired} />
+      {!linkOffline(view.deviceId) && cardDot(view, false, shownPending(view.deviceId)).live && (
+        <RemotePiKernelCard key={`pi-kernel:${view.instanceId}`} deviceId={view.deviceId} />
+      )}
     </>
   );
   return (
