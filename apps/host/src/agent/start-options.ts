@@ -37,6 +37,8 @@ import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugi
 import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../../../desktop/src/main/mcp-integrations/codexBuiltinToolPolicy.js';
 import type { createHostCompanionStart } from './companion-start.js';
 import type { HostModelContext } from './model-context.js';
+import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { collectGroupCollaborationSkillMount, isGroupCindyTask } from '../../../desktop/src/main/maker-ipc/groupCollaborationSkill.js';
 
 export interface HostStartOptionsPorts {
   modelContext: HostModelContext;
@@ -159,6 +161,11 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     if (companionAuthority) {
       await ports.companion!.hydrate(sessionId, createOpts, companionAuthority);
       return;
+    }
+    if (isGroupCindyTask(sessionId)) {
+      const mount = await collectGroupCollaborationSkillMount(getUserDataDir()).catch(() => null);
+      if (!ownerCurrent()) throw providerNotReady();
+      if (mount) opts.hostSkills = [mount];
     }
     // Plugins the user disabled for this workdir.
     const disabledPluginIds = [...new Set(createPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir))];

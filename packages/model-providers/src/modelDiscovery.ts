@@ -15,6 +15,16 @@ export function copilotModelsUrl(value: string): URL | undefined {
   return url;
 }
 
+function copilotEndpointApi(endpoints: unknown) {
+  if (!Array.isArray(endpoints)) return undefined;
+  if (endpoints.includes('/responses')) return 'openai-responses';
+  if (endpoints.length === 1) {
+    if (endpoints[0] === '/chat/completions') return 'openai-completions';
+    if (endpoints[0] === '/v1/messages') return 'anthropic-messages';
+  }
+  return null;
+}
+
 /** OpenRouter exposes one unpaginated catalog; Anthropic headers select a rewritten CLI view. */
 export function isOpenRouterModelsUrl(value: string): boolean {
   try {
@@ -263,9 +273,7 @@ export function parseModelsListResponse(
     const openRouterSpeech = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl)
       && Array.isArray(architecture?.output_modalities)
       && architecture.output_modalities.includes('speech');
-    const endpoints = record.supported_endpoints;
-    const copilotApi = copilot && Array.isArray(endpoints)
-      ? (endpoints.includes('/responses') ? 'openai-responses' : null) : undefined;
+    const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi

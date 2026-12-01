@@ -75,6 +75,24 @@ describe('readCodexSubagentSpawnRegistration', () => {
 });
 
 describe('createSubagentLiveCardTracker', () => {
+  // Unit — route an out-of-order native child frame through a real spawn,
+  // then collect the public assistant and tool items delivered to persistence.
+  it('preserves child dialogue across out-of-order spawn and keeps private reasoning out', () => {
+    const tracker = createSubagentLiveCardTracker();
+    const item = (type: string, id: string, fields = {}) => ({ item: { type, id, ...fields } });
+    expect(tracker.handleDescendantNotification('child', 'item/completed', item('agentMessage', 'a', { text: 'checking' }))).toBeNull();
+    expect(tracker.noteSpawnItem(v2SpawnItem('spawn', 'child'))?.subagentTranscript).toMatchObject([
+      { childId: 'child', role: 'subagent', content: 'checking' },
+    ]);
+    const delta = tracker.handleDescendantNotification('child', 'item/agentMessage/delta', { itemId: 'answer', delta: '4' });
+    const final = tracker.handleDescendantNotification('child', 'item/completed', item('agentMessage', 'answer', { text: '42' }));
+    expect(delta?.subagentTranscript?.[0]).toMatchObject({ content: '4', id: final?.subagentTranscript?.[0].id });
+    expect(tracker.handleDescendantNotification('child', 'item/completed', item('reasoning', 'b', { text: 'hidden' }))).toBeNull();
+    const completed = tracker.handleDescendantNotification('child', 'item/completed',
+      item('commandExecution', 'c', { command: 'expr 17 + 25', aggregatedOutput: '42', exitCode: 0 }));
+    expect(completed?.subagentTranscript).toMatchObject([{ childId: 'child', toolName: 'exec', toolPhase: 'end', content: '42' }]);
+  });
+
   it('aggregates tokens / tool uses / duration onto the spawn card taskId', () => {
     let clock = 1_000;
     const tracker = createSubagentLiveCardTracker({ now: () => clock });

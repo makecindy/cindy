@@ -2770,7 +2770,7 @@ export function useVoiceInput(
 function supportsSystemAudioMute(): boolean {
   try {
     const platform = window.electronAPI?.platform;
-    return platform === 'darwin' || platform === 'win32';
+    return platform === 'darwin' || platform === 'win32' || platform === 'linux';
   } catch {
     return false;
   }
