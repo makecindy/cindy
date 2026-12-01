@@ -17469,6 +17469,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const orcaInterAgentDispatcher: OrcaInterAgentDispatcher = createOrcaInterAgentDispatcher({
     directWorkerRecovery: {
       getInputAbortSignal: id => inputCoordinator.getInputAbortSignal(id),
+      tagDirectWorkerCreateOpts: (sessionId, createOpts) => tagDirectSessionModelGroupInput(sessionId, createOpts),
       rememberDirectWorkerInput: (runtime, generation, item, signal) => {
         if (item.createOpts.orcaRole === 'worker') workerInputs.add(item.createOpts);
         return inputCoordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
@@ -21891,7 +21892,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts)) && providerGroupService?.mayHandleTurnError(sessionId, signals)
         ? providerGroupSwitchCause(signals, 'run')
         : null,
-    isLocalMixedPoolWorkerInput: (sessionId, item) => workerInputs.has(item.createOpts) && isLocalAccountPoolTurn(sessionId),
     claimExternalAutomaticRecovery: (sessionId) =>
       interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action === 'allow',
     onUsageLimitedTurnError: (sessionId, signals, item, candidateToken) => {

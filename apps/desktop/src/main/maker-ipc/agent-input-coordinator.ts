@@ -534,9 +534,6 @@ export interface AgentInputCoordinatorDeps {
     signals: InterruptedTurnErrorSignals,
     item: AgentInputQueuedMessage,
   ) => AutoResumeAgentSwitchCause | null;
-  /** Narrow local mixed-pool exception to the direct Worker failure boundary.
-   * Pure synchronous hint; actual same-model admission remains in group recovery. */
-  isLocalMixedPoolWorkerInput?: (sessionId: string, item: AgentInputQueuedMessage) => boolean;
   /** Shared bounded budget for provider-group recovery, which has no normal auto-resume token. */
   claimExternalAutomaticRecovery?: (sessionId: string) => boolean;
   /**
@@ -5244,8 +5241,7 @@ export class AgentInputCoordinator {
             } else {
               directCanContinue = true;
             }
-          } else if (isUnexpectedWorkerStreamEnd(directSignals)
-            || this.canRecoverDirectWorkerAccountFailure(sessionId, receipt.item, message, signals))
+          } else if (this.canRecoverDirectWorkerTurn(sessionId, receipt.item, message, signals))
             directItem = receipt.item;
           else directCanContinue = true;
         }
@@ -5299,8 +5295,7 @@ export class AgentInputCoordinator {
         runtime === steerRecovery.runtime &&
         meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime) &&
         meta.sessionTurnGeneration === active.vendorTurnGeneration &&
-        (isUnexpectedWorkerStreamEnd({ ...signals, message })
-          || this.canRecoverDirectWorkerAccountFailure(sessionId, steerRecovery.item, message, signals))
+        this.canRecoverDirectWorkerTurn(sessionId, steerRecovery.item, message, signals)
           ? steerRecovery.item : undefined;
       const activePastDispatchHooks =
         Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
@@ -8954,15 +8949,17 @@ export class AgentInputCoordinator {
     };
   }
 
-  private canRecoverDirectWorkerAccountFailure(
+  private canRecoverDirectWorkerTurn(
     sessionId: string,
     item: AgentInputQueuedMessage,
     message?: string,
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
-    if (this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) !== true) return false;
-    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals);
-    return cause === 'usage-limit' || cause === 'overload';
+    // Plain account usage limits still stay with the Lead (no delayed quota wait);
+    // transient disconnects, stream EOF, smart-routing, and provider-group/pool switches recover.
+    return isUnexpectedWorkerStreamEnd({ ...signals, message })
+      || this.isResumableTurnErrorCandidate(sessionId, message, signals, item)
+      || this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false) !== null;
   }
 
   /** 只查询可由组接管的输入；判定不可用时保留通用重试与错误呈现。 */
