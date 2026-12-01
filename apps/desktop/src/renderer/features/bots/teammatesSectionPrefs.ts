@@ -61,3 +61,37 @@ export function writeHiddenRemoteBotKeys(ownerId: string | null, keys: readonly 
 export function isHiddenRemoteBotsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
   return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(HIDDEN_REMOTE_BOTS_KEY, ownerId!));
 }
+
+const PINNED_BOT_GROUPS_KEY = 'sidebar.pinnedBotGroups.v1';
+
+function normalizePinnedGroups(value: unknown): Record<string, number> {
+  const pins: Record<string, number> = Object.create(null);
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [id, timestamp] of Object.entries(value)) {
+      if (id && typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0) {
+        pins[id] = timestamp;
+      }
+    }
+  }
+  return pins;
+}
+
+export function readPinnedBotGroups(ownerId: string | null): Record<string, number> {
+  const raw = readSidebarOwnerStorage(PINNED_BOT_GROUPS_KEY, ownerId);
+  try {
+    return normalizePinnedGroups(raw && JSON.parse(raw));
+  } catch {
+    return normalizePinnedGroups(null);
+  }
+}
+
+export function writePinnedBotGroups(
+  ownerId: string | null,
+  pinnedById: Readonly<Record<string, number>>,
+): boolean {
+  return writeSidebarOwnerStorage(PINNED_BOT_GROUPS_KEY, ownerId, JSON.stringify(normalizePinnedGroups(pinnedById)));
+}
+
+export function isPinnedBotGroupsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
+  return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(PINNED_BOT_GROUPS_KEY, ownerId!));
+}
