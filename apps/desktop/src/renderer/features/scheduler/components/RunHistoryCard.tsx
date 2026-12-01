@@ -21,7 +21,12 @@ import { cn } from '@/lib/utils';
 import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { isOneTimeModelRebuildFailure, isScheduleActionExpired, scheduleFailureDetails } from '@cindy/maker-shared/schedule-model';
+import {
+  isOneTimeModelRebuildFailure,
+  isScheduleActionExpired,
+  isScheduleModelOverloaded,
+  scheduleFailureDetails,
+} from '@cindy/maker-shared/schedule-model';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
 import type { SessionReference } from '../../../../shared/sessionReference';
@@ -172,7 +177,10 @@ export function RunHistoryCard({
     ? 'chat.unreadFailedScheduleBanner.modelRebuildRetry'
     : isScheduleActionExpired(run.errorMsg)
     ? `chat.unreadFailedScheduleBanner.${run.failureRecovered ? 'actionRecovered' : 'actionExpired'}`
-    : errorCode ? `chat.remoteError.${errorCode}` : undefined;
+    : errorCode ? `chat.remoteError.${errorCode}`
+    : run.status === 'failed' && isScheduleModelOverloaded(run.errorMsg)
+    ? 'chat.unreadFailedScheduleBanner.modelOverloaded'
+    : undefined;
   const errorMessage = errorKey && i18n.exists(errorKey) ? t(errorKey) : t('chat.unreadFailedScheduleBanner.text');
   // The specific reasons come from the bound-task check. The run identifies
   // the task, and its reference can supply a title,

@@ -83,6 +83,7 @@ import { createHostServerApi } from './server-api.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
 import { parseGhostSetupInteractionCommand } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { openSystemBrowser, openHostBrowser } from './browser-open.mjs';
+import { formatImCliFailure } from './im-cli-errors.mjs';
 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
@@ -100,7 +101,7 @@ import { createTaskWritableDirsUpdater } from '../../desktop/src/main/projectDir
 import { extraDirsForRuntime, libraryRootForRuntime, replaceUserExtraDirs, validateExtraDirs, excludeDirectoryGrantConflictsWithSlots } from '../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
-import { createHostHarnessBinaries, HOST_HARNESS_KINDS } from './agent/harness-binary.js';
+import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { discoverHostOwner, ownerDatabasePath, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
@@ -110,6 +111,7 @@ import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
 import { attachAgentsToMakerMemory, type createHostMemoryManager } from './agent/memory.mjs';
 import { createHostAgentGraph } from './agent/runtime.js';
+import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
 import { createHostGitSnapshot, type HostGitSnapshot } from './agent/git-snapshot.js';
@@ -272,7 +274,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 
 const command = process.argv[2];
 const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect]|stop]`;
+const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|pi [status|check|install --source=official|upstream --version=<semver>]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
 
 /**
  * `cindy-host remote …` arguments → the control request. `ssh-key add` reads the public key file here (bounded, one line
@@ -312,7 +314,7 @@ try {
   process.exit(1);
 }
 // open, status, stop and remote only contact a local loopback endpoint.
-const proxyWarmup = command === undefined || command === 'serve' || command === 'login'
+const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
@@ -364,6 +366,35 @@ if (command === '--help' || command === '-h') {
     console.error(`cindy-host status failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
   }
+} else if (command === 'pi') {
+  try {
+    await proxyWarmup;
+    const dataDir = resolveHostDataDir();
+    const cliPi = await resolveHarnessBinaryPath('pi', {
+      userDataDir: dataDir,
+      bundledCandidates: [bundledHarnessBinary('pi', hostRuntimeLayout().harnessRoot)],
+    });
+    const manager = createHostPiKernelManager(dataDir, { officialBaseUrl: process.env.XDT_CDN_BASE_URL, current: () => cliPi.binaryPath ?? undefined });
+    const action = process.argv[3] ?? 'status';
+    const json = process.argv.includes('--json');
+    if (action === 'status') {
+      const state = await manager.state();
+      console.log(json ? JSON.stringify(state) : `current: ${state.currentVersion ?? 'not installed'}\nrestart required: ${state.restartRequired}`);
+    } else if (action === 'check') {
+      const state = await manager.check();
+      console.log(JSON.stringify(state));
+    } else if (action === 'install') {
+      const sourceArg = process.argv.find(arg => arg.startsWith('--source='))?.slice('--source='.length);
+      const versionArg = process.argv.find(arg => arg.startsWith('--version='))?.slice('--version='.length);
+      if ((sourceArg !== 'official' && sourceArg !== 'upstream') || !versionArg || !/^\d+\.\d+\.\d+$/.test(versionArg))
+        throw new Error('Usage: cindy-host pi install --source=official|upstream --version=<semver>');
+      const version = await manager.install({ source: sourceArg, version: versionArg });
+      console.log(json ? JSON.stringify({ version, restartRequired: true }) : `installed: ${version}\nrestart required: true`);
+    } else throw new Error('Usage: cindy-host pi [status|check|install --source=official|upstream --version=<semver>]');
+  } catch (error) {
+    console.error(`cindy-host pi failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
 } else if (command === 'migration-preflight') {
   try {
     process.exitCode = await runLegacyPluginMigrationPreflight(process.argv.slice(3));
@@ -409,21 +440,23 @@ if (command === '--help' || command === '-h') {
     const result = await runFeishuCommand(resolveHostDataDir(), process.argv.slice(3));
     if (result !== null) console.log(JSON.stringify(result, null, 2));
     if (result?.status?.kind === 'error') process.exitCode = 1;
-  } catch {
+  } catch (error) {
     // A transport or platform error can contain the app secret. Keep CLI failure fixed.
-    console.error(process.argv[3] === 'official'
+    console.error(formatImCliFailure(error, process.argv[3] === 'official'
       ? 'Official Feishu command failed. Query local status before retrying.'
-      : 'Feishu command failed. Check local Host status and try again.');
+      : 'Feishu command failed. Check local Host status and try again.'));
     process.exitCode = 1;
   }
 } else if (command === 'discord') {
   try {
     const result = await runDiscordCommand(resolveHostDataDir(), process.argv.slice(3));
-    console.log(JSON.stringify(result, null, 2));
+    if (result !== null) console.log(JSON.stringify(result, null, 2));
     if (result?.saveErrorStatus || result?.status?.kind === 'error' ||
       (process.argv[3] === 'connect' && result?.status?.kind !== 'connected')) process.exitCode = 1;
-  } catch {
-    console.error('Discord command failed. Verify the command and check the local Host status.');
+  } catch (error) {
+    console.error(formatImCliFailure(error, process.argv[3] === 'official'
+      ? 'Official Discord command failed. Use an interactive terminal for connect and run discord official list to check status.'
+      : 'Discord command failed. Verify the command and check the local Host status.'));
     process.exitCode = 1;
   }
 } else if (command === 'login') {
@@ -1347,6 +1380,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         },
       }),
       orca: ownerOrca,
+      readSessionForRun,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       // Coexistence plan A: reading a login state writes nothing the desktop shares (agent/runtime.ts).
@@ -1367,6 +1401,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       binaryPath: claudeBinary,
       codexBinaryPath: codexBinary ?? undefined,
       piBinaryPath: piBinary ?? undefined,
+      piKernelOfficialBaseUrl: process.env.XDT_CDN_BASE_URL,
       storage: sessionStorage,
       gateway,
       makerMemory,
@@ -1458,6 +1493,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
     const officialIdentity = currentDeviceId;
     const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
+    // Official hook URLs are cached for this owner runtime. Restart Host to pick up a manifest update.
+    let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
+    const readOfficialEndpoints = () => officialEndpoints ??=
+      readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
@@ -1477,14 +1516,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       publish: event => eventHub.publish(event),
       ...(telegramStorage && officialIdentity && { official: {
         isCurrent: officialCurrent,
-        getTelegramUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').telegramHookWsUrl ?? '',
-        getFeishuUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').feishuHookWsUrl ?? '',
+        getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
+        getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
+        getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
         createDraft: draft => telegramStorage.create(draft),
         touchUserSendInDb: touchUserSend,
         restoreArchivedSession: taskRestore.restoreArchivedSessionForSend,
+        isBusyForArchive: isHostTaskBusyForArchive,
         readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
         worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
         subscribeProjectsChanged: notify => eventHub.subscribe((event: Record<string, unknown>) => {
@@ -1519,9 +1560,9 @@ const sessionDraftPorts = {
   notifyPluginSessionCreated: (input: { sessionId: string; workdir?: string }) => eventHub.publish({ type: 'session_created', ...input }),
 };
 setOnSessionTurnEndedPersisted(
-  (sessionId, endedAt, capturedScope) => {
+  (sessionId, patch, capturedScope) => {
     if (capturedScope && !isDataOwnerBroadcastScopeCurrent(capturedScope as ReturnType<typeof captureDataOwnerBroadcastScope>)) return;
-    eventHub.publish({ type: 'session_changed', sessionId, patch: { lastTurnEndedAt: endedAt } });
+    eventHub.publish({ type: 'session_changed', sessionId, patch });
   },
   captureDataOwnerBroadcastScope,
 );
@@ -1995,6 +2036,14 @@ const runtimePluginSettings = profileServices.plugins({
   },
   publish: event => eventHub.publish(event),
 });
+const isHostTaskBusyForArchive = (id: string) =>
+  !agentGraph
+  || inputQueue.isTurnRunning(id)
+  || inputQueue.isTurnRecovering(id)
+  || Boolean(agentGraph.maker.getSession(id)?.isTurnRunning())
+  || (agentGraph.maker.getSession(id)?.listBackgroundTasks().length ?? 0) > 0
+  || isProvisionalSession(id);
+
 const serverDeps = {
   runtimePluginSettings,
   pluginChromium: () => chromiumReadiness,
@@ -2272,6 +2321,7 @@ const serverDeps = {
   },
   updateSession: (() => {
     const run = createHostSessionUpdate({
+      isBusyForArchive: isHostTaskBusyForArchive,
       restoreTaskToActive: taskRestore.restoreTaskToActive,
       publish: event => eventHub.publish(event),
       setModel: (sessionId, model, providerId, revision, selection) =>
@@ -3001,6 +3051,11 @@ function startDeviceLink(): void {
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
+    deleteCompanion(...args) {
+      const active = companionAssembly?.runtime();
+      if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      return active.deleteHere(...args);
+    },
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -3026,7 +3081,7 @@ function startDeviceLink(): void {
       enqueueCompanion: inputQueue.enqueueCompanion, stopCompanion: inputQueue.stopCompanion,
       isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
       hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, rebuildCompanionContext: inputQueue.rebuildCompanionContext,
-      closeRuntime: inputQueue.closeRuntime, wakeSession: inputQueue.wakeSession,
+      closeRuntime: inputQueue.closeRuntime, withTaskInputSuspended: inputQueue.withTaskInputSuspended, wakeSession: inputQueue.wakeSession,
       profileHoldGeneration: inputQueue.profileHoldGeneration, isHeldForDesktop: inputQueue.isHeldForDesktop,
     },
     entry: companionEntry,
@@ -3064,6 +3119,11 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       onProjectAliasesChanged,
+      deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
+      onRetiredTasksChanged: (ids, status) => {
+        for (const sessionId of ids) eventHub.publish({ type: 'session_changed', action: 'update',
+          sessionId, status, patch: { status } });
+      },
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
     }),
@@ -3145,8 +3205,13 @@ function startDeviceLink(): void {
       admitLocalRoute: runtimeSelection.admitLocalRoute,
       publish: event => eventHub.publish(event),
     }, request) : null,
-    remoteWorkerDelivery: (id, clientIds) => inputQueue.remoteWorkerDelivery(id, clientIds),
+    inputDelivery: inputQueue.inputDelivery,
     piSubagent: piSubagentControl,
+    piKernel: agentGraph ? createHostPiKernelProvider({
+      manager: agentGraph.piKernel,
+      assertRead: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
+      assertWrite: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
+    }) : undefined,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
     remotePlugins: plugins ? {
@@ -3182,8 +3247,7 @@ function startDeviceLink(): void {
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
-    isBusyForProjectArchive: id => !agentGraph || inputQueue.isTurnRunning(id)
-      || !!agentGraph.maker.getSession(id)?.isTurnRunning() || isProvisionalSession(id),
+    isBusyForProjectArchive: isHostTaskBusyForArchive,
     sessionInTurn: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
       || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
     closeRuntimeSession: id => {

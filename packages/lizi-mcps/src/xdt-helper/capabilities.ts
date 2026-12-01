@@ -89,7 +89,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     oneLiner:
       '用户本人能对自己的任务、定时任务、项目、伙伴做的操作，Agent 有哪些对应工具、哪些能管到另一台电脑。',
     detail: [
-      '【任务链接】已知任务 id 时调用 history/get_task_digest，返回的 sessionUrl 可直接写成 [任务标题](sessionUrl)。list_sessions、search_chat_history、get_chat_history 的任务元数据也附带 sessionUrl，含所属电脑，支持桌面与手机打开。',
+      '【任务链接】已知任务 id 时调用 history/get_task_digest，返回的 sessionUrl 可直接写成 [任务标题](sessionUrl)。list_sessions、search_chat_history、get_chat_history 的任务元数据以及 send_to_session 的成功回执也附带 sessionUrl，含所属电脑，支持桌面与手机打开。',
       '【同事共享给我的任务】在已加入的共享任务菜单点「复制任务链接」，在自己的任务里交给 history/get_shared_task_progress。每次读取该任务的运行状态和近期记录，可翻页看更早记录，也可在用户指定的定时任务中重复查询。',
       '【邀请协助当前任务】control 类 create_shared_task_invitation / get_shared_task_state 生成原生共享邀请或查询状态；只针对调用工具的原任务，在任务宿主执行，手机或同账号另一台电脑控制该任务时也适用。访客能读完整历史、附件与工具结果，使用同一 Agent 和既有任务权限；链接可转发，不绑定收件人。工具不发通知、不另建任务，不能指定其他任务。将回执中的 invitationLink 原样交给发送流程；通知插件负责收件人、预览与发送确认。结果未知时先查询状态再决定是否重试，不自动重复。',
       '【机器】cindy_helper 的顶层工具 list_machines（不经 list_tools）：看账号下所有电脑的实时 CPU、可用内存、磁盘、空闲时长和在跑任务，以及这台电脑配置的 SSH 主机；只报事实，放哪台由你决定。',
@@ -146,7 +146,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【skill 端伪代码】first_seen -> sid = get_current_session_id(); store(key, sid.session_id); later -> sid = load(key); if sid then send_to_worker / send_to_session({ target_session_id: sid, message: "...增量..." }) else fallback normal flow。',
       '【收到的共享任务】支持的宿主可把完整「复制任务链接」作为 target_session_id，沿当前账号已加入的访客身份发送显式 message；不转发本机历史或工具，不改原任务执行配置。返回 delivery_id 与 pending/accepted 回执；结果不明时用同一目标及 delivery_id 只对账、不重发。退出、撤权或不支持时不能退回房主设备 ID、本机任务或新建。以 send_to_session 实时 schema 为准。',
       '【跨电脑】target_session_id 传 deviceId::sessionId(list_sessions 用 device 参数查到的 id)可发给另一台电脑上的既有任务,对方电脑需在线并开启远程控制。不传 target_session_id 时可用 device 在另一台电脑新建普通任务；项目、目录和默认模型在那台电脑解析。provider_device_id（兼容旧名 agent_device_id）只选模型供应商位置(取 list_available_models 的 locations[].provider_device_id;SSH 任务不支持,那台没有所需模型或连不上返回 PROVIDER_ROUTE_UNAVAILABLE,不会自动换电脑)。',
-      '【硬规则】send_to_session 发给已有任务时 target_session_id 必传；不知道 id 先用 history/list_sessions 查。本机新建任务省略 project_path 继承来源归属；远程不继承本机路径，传已有项目路径切换项目，传 null 创建不绑项目的任务；可用 title 指定标题。get_current_session_id 可查询归属，control/list_projects 可选择其他项目。working_dir 只决定执行位置，不登记项目；新增或恢复项目单独用 create_project。无法确定来源归属时返回 INVALID_ARGS；成功创建返回 wake_kind=created 和 note，不等于投给既有任务。',
+      '【硬规则】send_to_session 发给已有任务时 target_session_id 必传；不知道 id 先用 history/list_sessions 查。本机新建任务省略 project_path 继承来源归属；远程不继承本机路径，传已有项目路径切换项目，传 null 创建不绑项目的任务；可用 title 指定标题。get_current_session_id 可查询归属，control/list_projects 可选择其他项目。working_dir 只决定执行位置，不登记项目；新增或恢复项目单独用 create_project。无法确定来源归属时返回 INVALID_ARGS；成功创建返回 wake_kind=created 和 note，不等于投给既有任务。成功回执附带 sessionUrl，向用户提及该任务时直接写成 [任务标题](sessionUrl)；共享任务使用回执中的 task_link。',
       '【失败码】NOT_FOUND / DELETED 通常表示绑定失效,skill 应清掉绑定并回退; ARCHIVED 表示 session 已归档，在已有恢复授权时可先用 control/unarchive_sessions 恢复，再发送新消息，不能自行推翻用户归档意图; 传了 id 但目标不存在只会返 NOT_FOUND,绝不自动新建。jump 撞上目标正在跑 turn 时不再返 BUSY,而是入队并成功返回 wake_kind=queued(可用 update/cancel_session_queued_message 管理);BUSY 仅是 create 模式的罕见兜底。',
       '【边界】它不是普通聊天入口,而是 session 间 handoff 的控制层能力;不会自动关闭当前 dispatcher session,也不会替 skill 管理绑定键的存储语义。',
     ].join(' '),

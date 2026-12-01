@@ -86,6 +86,47 @@ describe('parseBotGroupChatData', () => {
       runtimeFailureCode: code, runtimeFailureReason: reason }] }))!;
     expect(parsed.messages[0].runtimeFailureReason).toBe(expected);
   });
+
+  // Rule: bot-group-chat.md「群里显示什么」第 3 条. Computers already send a teammate's live task card, but this
+  // parser dropped it, so a phone reading through a computer showed an empty bubble (found 2026-12-01).
+  it('keeps the live task card a computer sends on a teammate message, and only there', () => {
+    const liveTask = { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Lin', botName: 'Abu' };
+    const parsed = parseBotGroupChatData(chatData({ messages: [
+      { id: 'card', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Abu', content: '', createdAt: 1, liveTask },
+      { id: 'person', sequence: 2, kind: 'message', authorKind: 'user', authorName: 'Lin', content: 'x', createdAt: 2, liveTask },
+    ] }))!;
+    expect(parsed.messages[0].liveTask).toMatchObject({ title: 'Fix login', state: 'running', requesterName: 'Lin' });
+    expect(parsed.messages[1].liveTask).toBeUndefined();
+  });
+
+  it('preserves bounded executor-local runtimeFailureDiagnostic on failure notices and drops malformed ones', () => {
+    const valid = parseBotGroupChatData(chatData({ messages: [{
+      id: 'failure', sequence: 1, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '', createdAt: 1,
+      runtimeFailureCode: 'RUNTIME_ERROR',
+      runtimeFailureDiagnostic: {
+        stage: 'runtime',
+        errorCode: 'context_length_exceeded',
+        httpStatus: 400,
+        summary: 'maximum context length exceeded',
+        sessionId: 'session-1',
+        recordedAt: 123,
+      },
+    }] }))!;
+    expect(valid.messages[0].runtimeFailureDiagnostic).toEqual({
+      stage: 'runtime',
+      errorCode: 'context_length_exceeded',
+      httpStatus: 400,
+      summary: 'maximum context length exceeded',
+      sessionId: 'session-1',
+      recordedAt: 123,
+    });
+    const invalid = parseBotGroupChatData(chatData({ messages: [{
+      id: 'failure-bad', sequence: 2, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '', createdAt: 2,
+      runtimeFailureCode: 'RUNTIME_ERROR',
+      runtimeFailureDiagnostic: { stage: 'bogus', summary: 'x', recordedAt: 1 },
+    }] }))!;
+    expect(invalid.messages[0].runtimeFailureDiagnostic).toBeUndefined();
+  });
   // Unit regression: Host's optional permission affordance was dropped by the real resource
   // parser, hiding own-companion removal. Old/malformed hosts must not authorize the entry.
   it.each([true, undefined, 'true'])('preserves own-companion removal capability only for explicit true (%s)', flag => {

@@ -804,39 +804,29 @@ describe('icon strip mentions', () => {
 });
 
 
-describe('topic reply sidebar entry', () => {
-  const messageId = '40000000-0000-4000-8000-000000000002';
-  const threadRootId = '40000000-0000-4000-8000-000000000001';
-  it('labels thread replies as plain preview text without a separate clickable thread link', async () => {
-    mocks.groups = [group({ lastMessage: { ...group().lastMessage!, messageId, threadRootId } })];
+// Rule: bot-group-chat.md「群里显示什么」第 2 条 (2026-12-01). The host never sends a topic reply as the
+// row's message any more, so the old 「话题回复」 label is gone; a task card names its teammate and title,
+// never the progress line the teammate wrote.
+describe('group row line', () => {
+  const preview = (name: string, text: string) => `bots.groupChat.sidebar.preview:${JSON.stringify({ name, text })}`;
+  it('quotes a task card as its speaker and 「[任务] 标题」, inside the one row button', async () => {
+    mocks.groups = [group({ lastMessage: { authorKind: 'bot', authorName: '阿布', preview: '修登录', createdAt: 10, task: true } })];
     const view = await renderSidebar();
-    const label = screen.getByText('bots.groupChat.sidebar.threadReply');
-    expect(label.closest('button')).toBeNull();
-    expect(screen.queryByRole('button', { name: /bots.groupChat.server.thread.viewThread/ })).toBeNull();
+    const line = screen.getByText(preview('阿布', '[bots.groupChat.task.label] 修登录'));
     expect(view.container.querySelectorAll('[data-bot-group-id="g1"] button')).toHaveLength(1);
-    fireEvent.click(label);
-    expect(mocks.navigate).toHaveBeenLastCalledWith('/bots/groups/g1');
-    fireEvent.click(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(line);
     expect(mocks.navigate).toHaveBeenLastCalledWith('/bots/groups/g1');
   });
 
-  it.each([undefined, null])('leaves main-chat and old-host previews unlabelled (root: %s)', async threadRootId => {
-    mocks.groups = [group({ lastMessage: { ...group().lastMessage!, messageId, threadRootId, threadShare: true } })];
-    await renderSidebar();
-    expect(screen.queryByText('bots.groupChat.sidebar.threadReply')).toBeNull();
-    expect(screen.queryByRole('button', { name: /bots.groupChat.server.thread.viewThread/ })).toBeNull();
-  });
-
-  it('keeps the thread reply preview while executing and hides it only for a confirmation hint', async () => {
-    mocks.groups = [group({ speakingBotIds: ['mimi'], lastMessage: { ...group().lastMessage!, messageId, threadRootId } })];
+  it('keeps the line while a teammate works and gives way only to a confirmation hint', async () => {
+    mocks.groups = [group({ speakingBotIds: ['mimi'] })];
     const view = await renderSidebar();
     expect(screen.queryByTestId('bot-group-running')).toBeNull();
-    expect(screen.getByText('bots.groupChat.sidebar.threadReply')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /bots.groupChat.server.thread.viewThread/ })).toBeNull();
+    expect(screen.getByText(preview('阿布', '下午 有小概率阵雨'))).toBeTruthy();
     mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'needs-interaction' }]]);
     view.rerender(<TeammatesSection />);
     expect(screen.getByTestId('bot-group-running')).toBeTruthy();
-    expect(screen.queryByText('bots.groupChat.sidebar.threadReply')).toBeNull();
+    expect(screen.queryByText(preview('阿布', '下午 有小概率阵雨'))).toBeNull();
   });
 });
 
@@ -910,15 +900,13 @@ describe('server group own-agent working status', () => {
       },
     };
     try {
-      const messageId = '40000000-0000-4000-8000-000000000002';
-      const threadRootId = '40000000-0000-4000-8000-000000000001';
-      mocks.groups = [group({ lastMessage: { ...group().lastMessage!, messageId, threadRootId } })];
+      mocks.groups = [group()];
       await renderSidebar();
       const row = screen.getByRole('button', { name: '周末出游' });
-      const threadLabel = screen.getByText('bots.groupChat.sidebar.threadReply');
+      const line = screen.getByText('bots.groupChat.sidebar.preview:{"name":"阿布","text":"下午 有小概率阵雨"}');
 
       fireEvent.click(row, { metaKey: true });
-      fireEvent(threadLabel, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+      fireEvent(line, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
       expect(openSessionInNewWindow).toHaveBeenNthCalledWith(1, '/bots/groups/g1', undefined, undefined);
       expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, '/bots/groups/g1', undefined, undefined);
       expect(mocks.navigate).not.toHaveBeenCalled();

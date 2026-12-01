@@ -23,18 +23,25 @@ export function useProviderOpen(source: ProviderSourceRef | null | undefined): (
   return opener({ providerId: source.providerId, ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}) });
 }
 
-/** 一行里的供应商名字：有详情时是一个带箭头的文字按钮，没有时就是名字本身。 */
-export function ProviderLink({ source, name, className }: { source: ProviderSourceRef; name: string; className?: string }) {
-  const { t } = useTranslation();
-  const open = useProviderOpen(source);
-  if (!open) return <>{name}</>;
+/**
+ * 一行说明里的名字，带箭头、可以点进它的详情：供应商(ProviderLink)与路由里引用的合并的供应商共用这一个写法。
+ * `marker` 是给测试认的 data 属性。
+ */
+export function RowDetailLink({ name, label, onOpen, marker, className }: {
+  name: string;
+  /** 读屏名称，如「打开供应商：OpenAI」。 */
+  label: string;
+  onOpen(): void;
+  marker?: Record<`data-${string}`, string>;
+  className?: string;
+}) {
   return (
     <button
       type="button"
-      data-provider-link={source.providerId}
-      data-settings-search-action="Opens this provider's page in Model providers; changes no setting"
-      aria-label={t('modelGroups.overview.openProvider', { name })}
-      onClick={open}
+      {...marker}
+      data-settings-search-action="Opens the source details from a routing row without changing a setting"
+      aria-label={label}
+      onClick={onOpen}
       className={cn(
         // 左右各 4px 的悬停底色靠负外边距伸出去，名字不因此挪位；最大宽度把这 8px 算回来，否则名字会被挤得提前换行。
         'group/provider-link -mx-1 inline-flex min-w-0 max-w-[calc(100%+0.5rem)] items-center gap-0.5 rounded px-1 text-left outline-none',
@@ -45,5 +52,16 @@ export function ProviderLink({ source, name, className }: { source: ProviderSour
       <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
       <ChevronRight size={12} aria-hidden className="shrink-0 text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] group-hover/provider-link:text-[var(--text-secondary)]" />
     </button>
+  );
+}
+
+/** 一行里的供应商名字：有详情时是一个带箭头的文字按钮，没有时就是名字本身。 */
+export function ProviderLink({ source, name, className }: { source: ProviderSourceRef; name: string; className?: string }) {
+  const { t } = useTranslation();
+  const open = useProviderOpen(source);
+  if (!open) return <>{name}</>;
+  return (
+    <RowDetailLink name={name} label={t('modelGroups.overview.openProvider', { name })} onOpen={open} className={className}
+      marker={{ 'data-provider-link': source.providerId }} />
   );
 }

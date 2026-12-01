@@ -70,11 +70,17 @@ export default {
       return;
     }
     assert.equal(await pickers.count(), 1, 'A buddy has one model; no backup pickers');
+    // 36px 单行字段(model-selector-unified §1.1 两种按钮)：放不下的模型名可以省略，但全名必须在按钮的悬停提示里。
     const clipped = await pickers.evaluateAll(buttons => buttons.flatMap(button =>
       [...button.querySelectorAll('span')].filter(span => span.textContent?.trim() &&
-        (span.scrollWidth > span.clientWidth + 1 || span.scrollHeight > span.clientHeight + 1))
+        // 只算真的被裁掉的(overflow hidden / clip，与通用检查一致)；溢出可见的字形高度不算。
+        ((span.scrollWidth > span.clientWidth + 1 && /hidden|clip/.test(getComputedStyle(span).overflowX)) ||
+          (span.scrollHeight > span.clientHeight + 1 && /hidden|clip/.test(getComputedStyle(span).overflowY))) &&
+        !Array.from(span.querySelectorAll('*')).concat(span).flatMap((node) => [...node.childNodes])
+          .filter((node) => node.nodeType === 3 && node.textContent.trim())
+          .every((node) => (button.getAttribute('title') ?? '').includes(node.textContent.trim())))
         .map(span => span.textContent)));
-    assert.deepEqual(clipped, [], 'Model text must fit without ellipsis or clipping');
+    assert.deepEqual(clipped, [], 'Clipped model text keeps its full name in the hover title');
     if (ui.case === 'default') {
       await pickers.first().click();
       const panel = page.locator('[data-radix-popper-content-wrapper] > *').first();
@@ -93,15 +99,17 @@ export default {
     } else if (ui.case === 'available') {
       assert.equal(await pickers.first().getByText(status, { exact: true }).count(), 0);
       assert.ok(await pickers.first().getByText('Gemini with a very long model display name', { exact: true }).isVisible());
-    } else if (ui.case === 'global-settings') {
-      // 带框字段把状态接在模型名后面(与同页 Subagent 一样)，不另起一行。
-      assert.ok((await pickers.first().textContent()).includes(status), 'Unavailable status stays on the model');
     } else {
+      // 存过但已不可用：按钮单行写模型 ID + 「模型不可用」状态标，不在名字里再写一遍「（当前不可用）」；
+      // 说明放进悬停提示(model-selector-unified §1.1)。
       const first = pickers.first();
-      assert.equal(await first.getByText(status, { exact: true }).count(), 1);
-      const modelBox = await first.getByText('google/gemini-4-argon', { exact: true }).boundingBox();
-      const statusBox = await first.getByText(status, { exact: true }).boundingBox();
-      assert.ok(statusBox && modelBox && statusBox.y > modelBox.y, 'Status appears below model name');
+      const tag = await ui.t('newChat.modelSelector.source.unavailable');
+      assert.ok(await first.getByText('google/gemini-4-argon', { exact: true }).isVisible(), 'Plain model id on the button');
+      assert.ok((await first.textContent()).includes(tag), 'Unavailable status stays on the model');
+      assert.ok(!(await first.textContent()).includes(status), 'The explanation is not repeated on the button');
+      assert.ok((await first.getAttribute('title'))?.includes(status), 'The explanation is in the hover title');
+      const box = await first.boundingBox();
+      assert.ok(box && Math.abs(box.height - 36) < 1, 'Single-line 36px field');
     }
     if (ui.case === 'stored-backups') {
       // 没有添加、移除、上下移这类备用控件：编辑器里只有这一个选择器按钮。

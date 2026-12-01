@@ -624,7 +624,9 @@ export function PluginEngineProviderDetail({
         {!engine.suspended && (
           <div className="border-t px-5 py-3" style={DIVIDER_STYLE}>
             <p className="text-13 leading-[1.5]" style={{ color: 'var(--settings-section-desc)' }}>
-              {t('settings.providers.plugin.note')}
+              {/* 声明了登录方式的引擎在下方账号区登录（插件设置页也指回这里），不能再说「在插件里登录」。
+                  `methods: []` 只报告原有登录、Cindy 里登不了，仍按插件管理登录说。 */}
+              {t(engine.accounts?.methods.length ? 'settings.providers.plugin.noteAccounts' : 'settings.providers.plugin.note')}
             </p>
           </div>
         )}

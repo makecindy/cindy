@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "还没有消息",
     "empty": "还没有群聊。点 + 选几位伙伴建一个。",
-    "running": "有伙伴正在忙"
+    "running": "有伙伴正在忙",
+    "preview": "{{name}}：{{text}}",
+    "previewYou": "你：{{text}}",
+    "task": "[任务] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "以云端电脑为主力的伙伴可以加入群聊，暂时还不能在群里回复。",
@@ -260,7 +263,16 @@
       "failed": "失败了",
       "cancelled": "已取消",
       "timed-out": "已超时"
-    }
+    },
+    "live": {
+      "running": "进行中",
+      "waiting": "等待回复",
+      "idle": "空闲",
+      "failed": "出错了"
+    },
+    "askedBy": "{{requester}} 让做的",
+    "untitled": "未命名任务",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "文件在电脑上，回电脑打开",
@@ -482,7 +494,9 @@
       "file": "文件",
       "share": "转发回复",
       "card": "卡片"
-    }
+    },
+    "selectText": "选择文本",
+    "repliedToTopic": "回复了话题"
   },
   "mask": {
     "toolAccess": "工具权限",
@@ -711,5 +725,18 @@
     "add": "添加表情回应",
     "count": "{{emoji}} · {{count}} 人回应",
     "failed": "表情回应未能更新，请重试。"
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}，{{count}} 人回应",
+    "moreLabel": "另外 {{count}} 种表情回应",
+    "morePicker": "更多表情",
+    "pickerTitle": "添加表情回应",
+    "detailsTitle": "表情回应",
+    "addMine": "回应 {{emoji}}",
+    "removeMine": "取消 {{emoji}}",
+    "loadReactorsFailed": "暂时看不到回应成员",
+    "unknownMember": "群成员",
+    "you": "你",
+    "formerMember": "已退出"
   }
 }

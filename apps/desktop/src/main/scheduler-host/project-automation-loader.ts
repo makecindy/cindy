@@ -216,9 +216,7 @@ export class ProjectAutomationLoader {
     const lastReconciledHash = await this.getLastHash(workingDir);
     const hashChanged = lastReconciledHash !== read.configHash;
 
-    const existing = (await this.deps.storage.list()).filter(
-      (schedule) => schedule.source === 'project' && sameWorkingDir(schedule.workingDir, workingDir),
-    );
+    const existing = await this.projectSchedulesIn(workingDir);
     const byConfigId = new Map(
       existing
         .filter((schedule) => typeof schedule.projectConfigId === 'string')
@@ -229,7 +227,10 @@ export class ProjectAutomationLoader {
     const removed = existing.filter((s) => !s.projectConfigId || !configIds.has(s.projectConfigId));
     const changed = removed.length > 0 || read.schedules.some((config) => {
       const current = byConfigId.get(config.id);
-      return !current || schedulesDiffer(current, config, workingDir, this.deps.supportsDesktopNotification);
+      // Same physical folder by construction; compare against the row's own spelling so an
+      // alias path does not look like a config change.
+      return !current || schedulesDiffer(current, config, current.workingDir ?? workingDir,
+        this.deps.supportsDesktopNotification);
     });
     // A teammate's project is Cindy's own folder, not something brought in from elsewhere: sync it
     // directly. Only a real teammate project of this account: a folder that merely looks like one asks.
@@ -256,7 +257,8 @@ export class ProjectAutomationLoader {
         inserted += 1;
         continue;
       }
-      if (schedulesDiffer(current, config, workingDir, this.deps.supportsDesktopNotification)) {
+      if (schedulesDiffer(current, config, current.workingDir ?? workingDir,
+        this.deps.supportsDesktopNotification)) {
         if (this.deps.validateSchedule) {
           const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
           await this.deps.validateSchedule(input, config);
@@ -343,10 +345,11 @@ export class ProjectAutomationLoader {
     };
     const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
     // The save action approves this one definition, not unrelated repository data.
-    const current = (await this.deps.storage.list()).find((s) => s.source === 'project'
-      && sameWorkingDir(s.workingDir, workingDir) && s.projectConfigId === config.id);
+    const current = (await this.projectSchedulesIn(workingDir))
+      .find((s) => s.projectConfigId === config.id);
     const inserted = current ? 0 : 1;
-    const updated = current && schedulesDiffer(current, config, workingDir, this.deps.supportsDesktopNotification) ? 1 : 0;
+    const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
+      this.deps.supportsDesktopNotification) ? 1 : 0;
     try {
       if (!current) await this.deps.scheduler.create(input);
       else if (updated) await this.deps.scheduler.update(
@@ -377,8 +380,8 @@ export class ProjectAutomationLoader {
         version: 1, schedules: read.schedules.filter((item) => item.id !== id),
       });
     }
-    const selected = (await this.deps.storage.list()).filter((s) => s.source === 'project'
-      && sameWorkingDir(s.workingDir, workingDir) && s.projectConfigId === id);
+    const selected = (await this.projectSchedulesIn(workingDir))
+      .filter((s) => s.projectConfigId === id);
     for (const schedule of selected) await this.deps.scheduler.delete(schedule.id);
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }
@@ -396,18 +399,23 @@ export class ProjectAutomationLoader {
     }
   }
 
-  async deleteProjectSchedules(workingDir: string): Promise<number> {
-    return this.serializeProjectMutation(workingDir, () => this.deleteProjectSchedulesUnlocked(workingDir));
-  }
-
-  private async deleteProjectSchedulesUnlocked(workingDir: string): Promise<number> {
-    const existing = (await this.deps.storage.list()).filter(
-      (schedule) => schedule.source === 'project' && sameWorkingDir(schedule.workingDir, workingDir),
-    );
-    for (const schedule of existing) {
-      await this.deps.scheduler.delete(schedule.id);
-    }
-    return existing.length;
+  async deleteProjectSchedules(workingDir: string, cleanup?: {
+    assertCurrent(): void;
+    /** Retire the definition before releasing the same lock used by imports. */
+    finish(): Promise<void>;
+  }): Promise<number> {
+    return this.serializeProjectMutation(workingDir, async () => {
+      cleanup?.assertCurrent();
+      const existing = await this.projectSchedulesIn(workingDir);
+      for (const schedule of existing) {
+        cleanup?.assertCurrent();
+        await this.deps.scheduler.delete(schedule.id);
+      }
+      cleanup?.assertCurrent();
+      await cleanup?.finish();
+      if (cleanup) this.cache.delete(path.resolve(workingDir));
+      return existing.length;
+    });
   }
 
   /** Keep file snapshots, validation, DB writes and deletion in the same project order. */
@@ -544,24 +552,46 @@ export class ProjectAutomationLoader {
     return content;
   }
 
+  /**
+   * Stored project schedules that mean the same physical folder as `workingDir`. One project can
+   * be reached through several spellings (a symlinked or junctioned app-data root), so discovery
+   * and comparisons resolve aliases instead of treating each spelling as its own project (#13669).
+   */
+  private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {
+    const target = await physicalWorkingDir(workingDir);
+    const bySpelling = new Map<string, string>();
+    const matches: Schedule[] = [];
+    for (const schedule of await this.deps.storage.list()) {
+      if (schedule.source !== 'project' || !schedule.workingDir) continue;
+      let physical = bySpelling.get(schedule.workingDir);
+      if (physical === undefined) {
+        physical = await physicalWorkingDir(schedule.workingDir);
+        bySpelling.set(schedule.workingDir, physical);
+      }
+      if (physical === target) matches.push(schedule);
+    }
+    return matches;
+  }
+
   private async listKnownWorkingDirs(): Promise<string[]> {
     const found = new Map<string, string>();
-    const add = (workingDir: string | null | undefined) => {
+    const add = async (workingDir: string | null | undefined) => {
       if (!workingDir) return;
-      found.set(path.resolve(workingDir), workingDir);
+      const key = await physicalWorkingDir(workingDir);
+      if (!found.has(key)) found.set(key, workingDir);
     };
 
     const projectSchedules = await this.deps.getDb()
       .select({ workingDir: schedules.workingDir })
       .from(schedules)
       .where(and(eq(schedules.source, 'project'), isNotNull(schedules.workingDir)));
-    for (const row of projectSchedules) add(row.workingDir);
+    for (const row of projectSchedules) await add(row.workingDir);
 
     const projectSessions = await this.deps.getDb()
       .select({ workingDir: sessions.workingDir })
       .from(sessions)
       .where(isNotNull(sessions.workingDir));
-    for (const row of projectSessions) add(row.workingDir);
+    for (const row of projectSessions) await add(row.workingDir);
 
     return [...found.values()];
   }
@@ -711,6 +741,22 @@ export const __testing = {
 
 function sameWorkingDir(a: string | undefined, b: string): boolean {
   return !!a && workingDirKey(a) === workingDirKey(b);
+}
+
+/**
+ * The same folder once aliases are resolved. Called once per distinct folder per operation, so
+ * the result is not cached: a retargeted link or a folder that appears later must not stay stale.
+ * Missing folders keep their resolved spelling.
+ */
+async function physicalWorkingDir(workingDir: string): Promise<string> {
+  let physical: string;
+  try {
+    physical = await fs.realpath(workingDir);
+  } catch {
+    // Unreadable or already gone: the resolved spelling is the best identity we have.
+    physical = path.resolve(workingDir);
+  }
+  return process.platform === 'win32' ? physical.toLowerCase() : physical;
 }
 
 function workingDirKey(workingDir: string): string {

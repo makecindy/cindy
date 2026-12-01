@@ -35,6 +35,7 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
   };
 });
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, MAX_FONT_SIZE_MULTIPLIER: 1.5, TextInput: ({ value, onChangeText, accessibilityLabel }: any) => createElement('input', { value, 'aria-label': accessibilityLabel, onChange: (event: any) => onChangeText(event.target.value) }) }));
 vi.mock('react-native-uitextview', async () => {
   const React = await import('react');
@@ -96,6 +97,13 @@ beforeEach(() => {
   node = document.createElement('div');
   document.body.append(node);
   root = createRoot(node);
+});
+
+// #14110: exercise the peer's selectable Markdown body, including a longer blank-line gap.
+it('preserves the authored line spacing in a human group message', async () => {
+  const content = '一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { content, authorKind: 'user' })));
+  expect(node.textContent).toBe(content.replaceAll('**', ''));
 });
 
 // Unit / A04：补齐完整群正文的链接覆盖；HTTP(S) 可打开，本机及任务链接保持不可操作。

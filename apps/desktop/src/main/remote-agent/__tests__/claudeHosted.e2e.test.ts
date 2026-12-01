@@ -1116,6 +1116,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           }, {
             shouldApplyExclusiveProviderRerouteLive: () => false,
             terminalErrorText,
+            remotePiNotFoundHint: vi.fn(),
             createMessage: vi.fn(), rewindPersistedUserMessageAfterClear: vi.fn(),
             getSessionRowSnapshot, getSessionFsSnapshot: async () => ({ ...modes, planModeEnabled, workingDir: project, remoteHostId: null }),
             touchUserSendInDb: vi.fn(async () => {}), wireSessionToIpc: vi.fn(),

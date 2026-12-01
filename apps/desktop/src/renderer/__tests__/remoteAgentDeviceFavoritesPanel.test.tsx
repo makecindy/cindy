@@ -236,7 +236,7 @@ function renderPanel(
   const onRelocate = vi.fn(async () => true);
   const onProviderChange = vi.fn();
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'a-model',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -400,7 +400,7 @@ describe('本机这份用不了：可明确选择另一台电脑上的同一供�
     const onUnifiedSelect = vi.fn(async (_selection: { agentDevice?: unknown }) => true);
     render(
       <ConfirmDialogProvider>
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           modelId="a-model" effort="high" onModelChange={vi.fn()} onEffortChange={vi.fn()}
           currentProviderId="a-local" onProviderChange={vi.fn()} vendorKey="cc"
           onUnifiedSelect={onUnifiedSelect} remoteAgent={{ devices: askDevices, selectedDeviceId: null }}
@@ -472,7 +472,7 @@ describe('被控电脑上的任务:收藏读写被控电脑那一份', () => {
       { uid: 'fav-9', providerId: 'b-main', modelId: 'b-model', agent: 'cc' },
     ];
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'b-model',
         effort: 'high',
@@ -844,7 +844,7 @@ describe('Cindy AI(xd)第二行：保留分享与电脑来源，原简介行显�
 
   it('直接打开分享的目录(不经远程 Agent)时，分享的 Cindy AI 同样带来源', async () => {
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'qwen3.8-flash',
         effort: 'high',
@@ -865,7 +865,7 @@ describe('Cindy AI(xd)第二行：保留分享与电脑来源，原简介行显�
   it('远程控制被控电脑时，那台自己的 Cindy AI 仍按任务所在电脑的目录显示供应商', async () => {
     catalogs.byDevice['device-b'] = [xdProvider([['glm-5.3-flash', LOCAL]])];
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'glm-5.3-flash',
         effort: 'high',

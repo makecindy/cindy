@@ -16,6 +16,7 @@ vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: (url: s
 vi.mock('../../cindy-media/ledger.js', () => ({ hasRef: async () => false, pinBlob: state.pin, addRef: state.add,
   removeRefById: state.remove, removeRefs: state.remove }));
 import { chatSendJournal } from '../chatSendJournal.js';
+import { createChatThreadIndexCache, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
 import { accessBotGroupOutbox } from '../botGroupOutboxStorage.js';
 import { accessChatDisplayCache } from '../chatDisplayCache.js';
 
@@ -91,4 +92,57 @@ it('restores a companion broadcast unchanged for a lost-receipt retry', async ()
   restarted.confirm(restored!.input.clientId, restored!.signature as string, 'broadcast-receipt');
   expect(chatSendJournal('https://chat.example', () => state.owner === owner)
     .read(restored!.input.clientId, restored!.signature as string)).toMatchObject({ receipt: 'broadcast-receipt' });
+});
+
+// Unit tier with real async atomic files: verifies persisted thread index survives restart,
+// stays isolated by owner/actor, and is durably removed on room revocation/reset.
+it('persists room thread index across restarts, fences owners and removes revoked rooms', async () => {
+  const owner = state.owner;
+  const current = () => state.owner === owner;
+  const roomId = '10000000-0000-4000-8000-000000000099';
+  const index: CachedRoomThreadIndex = {
+    version: 1,
+    roomId,
+    historyRevision: 'gen-1',
+    cursor: '300',
+    backfillComplete: true,
+    entries: {
+      '20000000-0000-4000-8000-000000000010': {
+        summary: {
+          rootId: '20000000-0000-4000-8000-000000000010',
+          rootAuthorName: 'Alice',
+          rootAuthorBotId: 'alice',
+          rootText: 'Persisted thread topic',
+          rootCreatedAt: 1_700_000_000_000,
+          replyCount: 3,
+          unread: { count: 0, mentioned: false },
+          following: true,
+          participated: true,
+          lastReply: { authorName: 'Me', text: 'Done', createdAt: 1_700_000_005_000 },
+        },
+        hydratedReplyCount: 3,
+        rootResolved: true,
+        latestSeq: '42',
+      },
+    },
+  };
+  const cache = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  cache.save(roomId, index);
+  await cache.flush();
+  cache.dispose();
+
+  const restarted = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  expect(await restarted.load(roomId)).toEqual(index);
+  // Different actor on same owner must not see actor-1's cache.
+  const otherActor = createChatThreadIndexCache('https://chat.example', () => 'actor-2', current);
+  expect(await otherActor.load(roomId)).toBeNull();
+  // Revoking removes memory and disk copies.
+  restarted.forget(roomId);
+  await restarted.flush();
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
+  // Switching owner fences reads and writes.
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(await restarted.load(roomId)).toBeNull();
+  restarted.dispose();
+  otherActor.dispose();
 });

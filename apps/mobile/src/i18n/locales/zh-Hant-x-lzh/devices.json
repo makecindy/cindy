@@ -830,7 +830,11 @@
     "offline": "請重連 {{deviceName}} 後續之，未存之修改仍在。",
     "hostUpgrade": "請更新 {{deviceName}} 上之 Cindy 後再試，或於彼機修同伴之設。",
     "readFailed": "暫不能確認最新之狀。請重新整理後再試，所為或已完成。君之修改仍在。",
-    "deleteFailed": "刪之未竟。",
+    "deleteFailed": "未能刪除同伴",
+    "deleteUnconfirmed": "刪除未驗",
+    "deleteSucceeded": "同伴已刪",
+    "deleteReceiptMissing": "未得刪覆，同伴或已除。",
+    "deleteCheckList": "請返同伴之列刷新，察其尚在，而後再試。",
     "artifactsEmpty": "尚無成果。令同伴揮毫一二，自見文章。",
     "openSourceTask": "啟來源差事",
     "modelFollowsDefault": "從今之預設模型鏈",
@@ -863,7 +867,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "語音通話"
   },
   "companionImport": {
     "title": "納同伴",

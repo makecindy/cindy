@@ -41,6 +41,7 @@ function entryHasAttention(
 export interface SessionEntryListProps {
   sessions: readonly Session[];
   inboxMode?: boolean;
+  inboxRemoteRank?: number;
   hideInboxActions?: boolean;
   activeSessionId?: string;
   runningSessionIds: ReadonlySet<string>;
@@ -99,6 +100,7 @@ export interface SessionEntryRowsProps extends Omit<
 export function SessionEntryRows({
   entries,
   inboxMode = false,
+  inboxRemoteRank,
   hideInboxActions = false,
   activeSessionId,
   runningSessionIds,
@@ -132,6 +134,7 @@ export function SessionEntryRows({
           const commonProps = {
             session: entry.session,
             inboxMode,
+            inboxRemoteRank,
             hideInboxActions,
             isActive: entry.session.id === activeSessionId,
             isRunning: runningSessionIds.has(entry.session.id),

@@ -20,7 +20,8 @@ import { formatDirectoryIdentity, formatLegacyDirectoryIdentity } from '../workt
 const state = vi.hoisted(() => ({ root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
 const managerMocks = vi.hoisted(() => ({ copy: vi.fn(), create: vi.fn() }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.root, getAppDataDir: () => state.root }));
-vi.mock('../worktree/WorktreeManager', () => ({
+vi.mock('../worktree/WorktreeManager', async (original) => ({
+  ...await original<typeof import('../worktree/WorktreeManager')>(),
   copyClaudeSiviDirs: managerMocks.copy,
   createWorktree: managerMocks.create,
   resolveAvailableWorktreeName: async (_repo: string, name: string) => name,
@@ -74,7 +75,7 @@ import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../work
 import { auditRegisteredWorktrees, releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
 import { listWorktreeRecycleStatus } from '../worktree/recycleControls';
 import { captureWorktreeContent, worktreeContentMatches } from '../worktree/contentSnapshot';
-import { inspectWorktreeDirtyState } from '../worktree/dirty';
+import { getRemovalPreview } from '../worktree/WorktreeManager';
 import { GitExecError, gitExec } from '../worktree/gitExec';
 import { acquireWorktree, releaseWorktree, parkAll } from '../worktree/WorktreePool';
 import { createRecoveryArchive } from '../worktree/recoveryArchive';
@@ -1103,51 +1104,203 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(tracked, 'utf8')).toBe('edit\n');
   }, 30_000);
 
-  it('pauses on unresolved UU merge conflicts without flattening, and removes cleanly on explicit discard', async () => {
-    // Create a diverging branch that modifies tracked.txt so merging into the worktree produces UU.
+  it('snapshots, recycles, and losslessly restores unresolved UU merge conflicts across Git GC', async () => {
     await git(repo, 'branch', 'conflict-other', 'main');
     const otherWt = path.join(state.root, 'conflict-other-wt');
     await git(repo, 'worktree', 'add', otherWt, 'conflict-other');
     await fs.writeFile(path.join(otherWt, 'tracked.txt'), 'other side\n');
-    await git(otherWt, 'commit', '-am', 'other side');
+    await fs.writeFile(path.join(otherWt, '中文 空格.txt'), 'theirs unicode\n');
+    await git(otherWt, 'add', '.');
+    await git(otherWt, 'commit', '-m', 'other side');
+    const otherHead = await git(otherWt, 'rev-parse', 'HEAD');
     await git(repo, 'worktree', 'remove', '--force', otherWt);
 
     const meta = await createFixture('merge-conflict');
-    await fs.rm(path.join(meta.path, 'draft.txt'));
     await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'worktree side\n');
-    await git(meta.path, 'commit', '-am', 'worktree side');
-    await expect(git(meta.path, 'merge', 'conflict-other')).rejects.toThrow();
+    await fs.writeFile(path.join(meta.path, '中文 空格.txt'), 'ours unicode\n');
+    const stashPath = path.join(meta.path, 'pre-merge.txt');
+    await fs.writeFile(stashPath, 'committed before merge\n');
+    await git(meta.path, 'add', 'tracked.txt', '中文 空格.txt', 'pre-merge.txt');
+    await git(meta.path, 'commit', '-m', 'worktree side');
+    const oursHead = await git(meta.path, 'rev-parse', 'HEAD');
+    await fs.writeFile(stashPath, 'uncommitted before merge\n');
+    await expect(git(meta.path, 'merge', '--autostash', 'conflict-other')).rejects.toThrow();
+    const mergeStash = await git(meta.path, 'rev-parse', 'MERGE_AUTOSTASH');
 
-    expect(await inspectWorktreeDirtyState(meta.path)).toEqual({ dirty: true, unmerged: true });
+    // Preview treats conflicted worktrees uniformly as dirty (no special unmerged-preserve flag).
+    expect(await getRemovalPreview(meta.sessionId)).toEqual({
+      hasWorktree: true, dirty: true, canDiscardChanges: true,
+    });
 
-    // Normal archive pauses immediately as unmerged-conflict without mutating conflict markers or stages.
-    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(false);
-    const paused = (await readRecycleRecord(meta.path))!;
-    expect(paused.reason).toBe('unmerged-conflict');
-    expect(paused.retryPolicy?.state).toBe('paused');
-    expect(await git(meta.path, 'ls-files', '--unmerged')).not.toBe('');
-    expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toContain('<<<<<<<');
+    const originalMarkers = await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8');
+    const originalUnmerged = await git(meta.path, 'ls-files', '--unmerged');
+    const origGitDir = await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const originalMergeMsg = await fs.readFile(path.join(origGitDir, 'MERGE_MSG'), 'utf8');
+    expect(originalMarkers).toContain('<<<<<<<');
 
-    // Explicit discard on a second conflicted fixture freezes discardUnmerged and removes cleanly.
-    const discardMeta = await createFixture('merge-conflict-discard');
-    await fs.rm(path.join(discardMeta.path, 'draft.txt'));
-    await fs.writeFile(path.join(discardMeta.path, 'tracked.txt'), 'discard side\n');
-    await git(discardMeta.path, 'commit', '-am', 'discard side');
-    await expect(git(discardMeta.path, 'merge', 'conflict-other')).rejects.toThrow();
+    // Auto-recycle snapshots conflict state and removes the directory without pausing.
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    const removed = (await readRecycleRecord(meta.path))!;
+    expect(removed.phase).toBe('removed');
+    expect(removed.snapshot?.conflictTree).toMatch(/^[a-f0-9]{40,64}$/);
+    expect(state.registry.has(meta.sessionId)).toBe(false);
 
-    await requestWorktreeRecycle(discardMeta.sessionId, [discardMeta.path]);
-    expect(await recycleManagedWorktree(discardMeta, { canRemove: async () => true })).toBe(false);
-    expect((await readRecycleRecord(discardMeta.path))?.retryPolicy?.state).toBe('paused');
-    await requestWorktreeRecycle(discardMeta.sessionId, [discardMeta.path], true);
-    const frozen = (await readRecycleRecord(discardMeta.path))!;
-    expect(frozen.discardRecovery).toBe(true);
-    expect(frozen.discardUnmerged?.head).toBe(await git(discardMeta.path, 'rev-parse', 'HEAD'));
-    expect(frozen.retryPolicy?.state).toBe('retrying');
+    // Delete the merged branch and run aggressive GC: conflictCommit must keep MERGE_HEAD & stage blobs alive.
+    await git(repo, 'branch', '-D', 'conflict-other');
+    await git(repo, 'gc', '--prune=now');
 
-    expect(await recycleManagedWorktree(discardMeta, { canRemove: async () => true })).toBe(true);
-    await expect(fs.stat(discardMeta.path)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect((await readRecycleRecord(discardMeta.path))?.phase).toBe('removed');
-    expect(state.registry.has(discardMeta.sessionId)).toBe(false);
+    // Restoring rebuilds working tree, stage 1/2/3 entries, MERGE_HEAD, MERGE_MSG, and 0-byte MERGE_MODE.
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await git(meta.path, 'rev-parse', 'MERGE_AUTOSTASH')).toBe(mergeStash);
+    expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe(originalMarkers);
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('merge-conflict contents\n');
+    expect(await git(meta.path, 'ls-files', '--unmerged')).toBe(originalUnmerged);
+    const restoredGitDir = await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
+    expect((await fs.readFile(path.join(restoredGitDir, 'MERGE_HEAD'), 'utf8')).trim()).toBe(otherHead);
+    expect(await fs.readFile(path.join(restoredGitDir, 'MERGE_MSG'), 'utf8')).toBe(originalMergeMsg);
+    expect((await fs.stat(path.join(restoredGitDir, 'MERGE_MODE'))).size).toBe(0);
+
+    // Resolving conflicts and committing yields a real 2-parent merge commit.
+    await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'resolved\n');
+    await fs.writeFile(path.join(meta.path, '中文 空格.txt'), 'resolved unicode\n');
+    await git(meta.path, 'add', 'tracked.txt', '中文 空格.txt');
+    await git(meta.path, 'commit', '--no-edit');
+    expect(await fs.readFile(stashPath, 'utf8')).toBe('uncommitted before merge\n');
+    const parents = (await git(meta.path, 'rev-list', '--parents', '-n', '1', 'HEAD')).split(' ').slice(1);
+    expect(parents).toEqual([oursHead, otherHead]);
+  }, 30_000);
+
+  it('recycles and restores mid-rebase and mid-cherry-pick conflicts with mutation detection', async () => {
+    const rebaseOther = path.join(state.root, 'rebase-other-wt');
+    await git(repo, 'worktree', 'add', '-b', 'rebase-base', rebaseOther, 'main');
+    await fs.writeFile(path.join(rebaseOther, 'tracked.txt'), 'rebase upstream\n');
+    await git(rebaseOther, 'commit', '-am', 'rebase upstream');
+    await git(repo, 'worktree', 'remove', '--force', rebaseOther);
+    try {
+      // 1. Mid-rebase conflict (detached HEAD + rebase-merge/) survives recycle + GC and finishes `rebase --continue`.
+      const rebaseMeta = await createFixture('rebase-conflict');
+      await fs.rm(path.join(rebaseMeta.path, 'draft.txt'));
+      await fs.writeFile(path.join(rebaseMeta.path, 'tracked.txt'), 'rebase local\n');
+      const stashPath = path.join(rebaseMeta.path, 'pre-rebase.txt');
+      await fs.writeFile(stashPath, 'committed before rebase\n');
+      await git(rebaseMeta.path, 'add', 'tracked.txt', 'pre-rebase.txt');
+      await git(rebaseMeta.path, 'commit', '-m', 'rebase local');
+      await fs.writeFile(stashPath, 'uncommitted before rebase\n');
+      await expect(git(rebaseMeta.path, 'rebase', '--rebase-merges', '--autostash', 'rebase-base')).rejects.toThrow();
+      const onto = await git(rebaseMeta.path, 'rev-parse', 'refs/rewritten/onto');
+      const sideCommit = await git(rebaseMeta.path, 'commit-tree', 'HEAD^{tree}', '-m', 'temporary rebase label');
+      await git(rebaseMeta.path, 'update-ref', 'refs/rewritten/side', sideCommit);
+
+      expect(await recycleManagedWorktree(rebaseMeta, { canRemove: async () => true })).toBe(true);
+      await expect(fs.stat(rebaseMeta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      await git(repo, 'gc', '--prune=now');
+
+      expect(await restoreRecordedWorktree(rebaseMeta.sessionId, rebaseMeta.path)).toBe(true);
+      expect(await git(rebaseMeta.path, 'rev-parse', 'refs/rewritten/onto')).toBe(onto);
+      expect(await git(rebaseMeta.path, 'cat-file', '-t', 'refs/rewritten/side')).toBe('commit');
+      expect(await git(rebaseMeta.path, 'rev-parse', 'refs/rewritten/side')).toBe(sideCommit);
+      expect(await git(rebaseMeta.path, 'ls-files', '--unmerged')).not.toBe('');
+      await fs.writeFile(path.join(rebaseMeta.path, 'tracked.txt'), 'rebase resolved\n');
+      await git(rebaseMeta.path, 'add', 'tracked.txt');
+      await exec('git', ['rebase', '--continue'], {
+        cwd: rebaseMeta.path,
+        windowsHide: true,
+        env: { ...process.env, GIT_EDITOR: 'true', GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
+      });
+      expect(await git(rebaseMeta.path, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${rebaseMeta.branch}`);
+      expect(await fs.readFile(path.join(rebaseMeta.path, 'tracked.txt'), 'utf8')).toBe('rebase resolved\n');
+      expect(await fs.readFile(stashPath, 'utf8')).toBe('uncommitted before rebase\n');
+
+      // 2. Mid-cherry-pick conflict + mutation detection + abort after restore.
+      const cpMeta = await createFixture('cherry-pick-conflict');
+      await fs.rm(path.join(cpMeta.path, 'draft.txt'));
+      await fs.writeFile(path.join(cpMeta.path, 'tracked.txt'), 'cp local\n');
+      await git(cpMeta.path, 'commit', '-am', 'cp local');
+      const cpBaseHead = await git(cpMeta.path, 'rev-parse', 'HEAD');
+      await expect(git(cpMeta.path, 'cherry-pick', 'rebase-base')).rejects.toThrow();
+
+      const snap = await captureWorktreeContent(cpMeta.path, 'refs/cindy/worktree-recovery/cp-check/1', {
+        includeUntracked: true,
+        captureConflictState: true,
+      });
+      expect(await worktreeContentMatches(cpMeta.path, snap)).toBe(true);
+      const cpGitDir = await git(cpMeta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
+      const origMsg = await fs.readFile(path.join(cpGitDir, 'MERGE_MSG'), 'utf8');
+      await fs.writeFile(path.join(cpGitDir, 'MERGE_MSG'), `${origMsg}\nedited\n`);
+      expect(await worktreeContentMatches(cpMeta.path, snap)).toBe(false);
+      await fs.writeFile(path.join(cpGitDir, 'MERGE_MSG'), origMsg);
+      await git(repo, 'update-ref', '-d', snap.ref, snap.commit);
+
+      expect(await recycleManagedWorktree(cpMeta, { canRemove: async () => true })).toBe(true);
+      expect(await restoreRecordedWorktree(cpMeta.sessionId, cpMeta.path)).toBe(true);
+      await git(cpMeta.path, 'cherry-pick', '--abort');
+      expect(await git(cpMeta.path, 'rev-parse', 'HEAD')).toBe(cpBaseHead);
+      expect(await fs.readFile(path.join(cpMeta.path, 'tracked.txt'), 'utf8')).toBe('cp local\n');
+    } finally {
+      await git(repo, 'branch', '-D', 'rebase-base').catch(() => undefined);
+    }
+  }, 30_000);
+
+  it('handles Multibox conflict restore, clean-tree merge preview/discard, and corrupt MERGE_HEAD safety valve', async () => {
+    const mergeOther = path.join(state.root, 'merge-other-wt');
+    await git(repo, 'worktree', 'add', '-b', 'merge-other', mergeOther, 'main');
+    await fs.writeFile(path.join(mergeOther, 'tracked.txt'), 'merge upstream\n');
+    await git(mergeOther, 'commit', '-am', 'merge upstream');
+    await git(repo, 'worktree', 'remove', '--force', mergeOther);
+    try {
+      // 1. Clean-tree in-progress merge (`merge --no-commit` with no tree diff) reports dirty and supports explicit discard.
+      const noCommitMeta = await createFixture('merge-no-commit');
+      await fs.rm(path.join(noCommitMeta.path, 'draft.txt'));
+      await fs.writeFile(path.join(noCommitMeta.path, 'tracked.txt'), 'merge upstream\n');
+      await git(noCommitMeta.path, 'commit', '-am', 'same content');
+      await git(noCommitMeta.path, 'merge', '--no-commit', '--no-ff', 'merge-other');
+      expect(await getRemovalPreview(noCommitMeta.sessionId)).toEqual({
+        hasWorktree: true, dirty: true, canDiscardChanges: true,
+      });
+      await requestWorktreeRecycle(noCommitMeta.sessionId, [noCommitMeta.path]);
+      await requestWorktreeRecycle(noCommitMeta.sessionId, [noCommitMeta.path], true);
+      expect(await recycleManagedWorktree(noCommitMeta, { canRemove: async () => true })).toBe(true);
+      const discarded = (await readRecycleRecord(noCommitMeta.path))!;
+      expect(discarded.phase).toBe('removed');
+      expect(discarded.snapshot).toBeUndefined();
+      expect(discarded.discardedSnapshot).toBeDefined();
+
+      // 2. Multibox conflict recycle + restore (branch reattach must happen before applying unmerged stages).
+      const multiboxConfig = path.join(repo, '.multibox.toml');
+      await fs.writeFile(multiboxConfig, '[carry]\nextra = ["ignored/"]\n');
+      try {
+        const mbMeta = await createFixture('multibox-merge-conflict');
+        await fs.rm(path.join(mbMeta.path, 'draft.txt'));
+        await fs.writeFile(path.join(mbMeta.path, 'tracked.txt'), 'mb local\n');
+        await git(mbMeta.path, 'commit', '-am', 'mb local');
+        const mbHead = await git(mbMeta.path, 'rev-parse', 'HEAD');
+        await expect(git(mbMeta.path, 'merge', 'merge-other')).rejects.toThrow();
+
+        expect(await recycleManagedWorktree(mbMeta, { canRemove: async () => true })).toBe(true);
+        await expect(fs.stat(mbMeta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await restoreRecordedWorktree(mbMeta.sessionId, mbMeta.path)).toBe(true);
+        expect(await git(mbMeta.path, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${mbMeta.branch}`);
+        expect(await git(mbMeta.path, 'ls-files', '--unmerged')).not.toBe('');
+        await git(mbMeta.path, 'merge', '--abort');
+        expect(await git(mbMeta.path, 'rev-parse', 'HEAD')).toBe(mbHead);
+        expect(await fs.readFile(path.join(mbMeta.path, 'tracked.txt'), 'utf8')).toBe('mb local\n');
+      } finally {
+        await fs.rm(multiboxConfig, { force: true });
+      }
+
+      // 3. Safety valve: corrupted non-file MERGE_HEAD pauses as unmerged-conflict without mutating directory.
+      const corruptMeta = await createFixture('corrupt-merge-head');
+      const corruptGitDir = await git(corruptMeta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
+      await fs.mkdir(path.join(corruptGitDir, 'MERGE_HEAD'));
+      expect(await recycleManagedWorktree(corruptMeta, { canRemove: async () => true })).toBe(false);
+      const paused = (await readRecycleRecord(corruptMeta.path))!;
+      expect(paused.reason).toBe('unmerged-conflict');
+      expect(paused.retryPolicy?.state).toBe('paused');
+      await fs.rm(path.join(corruptGitDir, 'MERGE_HEAD'), { recursive: true, force: true });
+    } finally {
+      await git(repo, 'branch', '-D', 'merge-other').catch(() => undefined);
+    }
   }, 30_000);
 
   it('replaces clean synthetic recovery commit with a HEAD pin and CAS-deletes zero-commit managed branch', async () => {

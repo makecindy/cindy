@@ -19,7 +19,7 @@ import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-in
 import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
 import { isGhostHostUiSettingValue } from '@cindy/plugin-protocol';
-import { revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
+import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
 import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntime.js';
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
 import { releasePluginAppearance } from '../mcp-apps/appearance.js';
@@ -566,7 +566,7 @@ import {
   updateGhostCardHeight,
   upsertGhostCard,
 } from './cardStoreDb.js';
-import { updateMessageContent } from '../localDb/ipc/messages.js';
+import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
 import { runAssistantReplyHook } from './assistantReplyHook.js';
 
 import {
@@ -731,6 +731,7 @@ import { GhostTaskEventIndex } from './taskEventIndex.js';
 import {
   CINDY_GITHUB_PR_CARD_TOOL,
   TurnPrPublishTracker,
+  isPrPublishFallbackTurnOrigin,
   runPublishedPrCardFallback,
 } from './prPublishFallback.js';
 import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
@@ -1638,6 +1639,8 @@ export async function suspendAllGhosts(): Promise<void> {
   await revokePluginAppServers();
   runtimeSingleton?.destroyAll();
   resetNodeRuntimeBrokerForAccountBoundary();
+  liveScreenHostSingleton?.clearAll();
+  ghostLastActivityAt.clear();
   brainRootCache = null;
   const roots = listGhostOwnerProjectionRoots();
   // Private revocation is protected by this instance's owner boundary. Only
@@ -2578,6 +2581,7 @@ function disposePluginRuntimeHostServices(id: string): void {
   getGhostFormDialogBridge()?.cancelAll(id);
   networkSlotSingleton?.disposeGhost(id);
   fsSlotSingleton?.disposePlugin(id);
+  liveScreenHostSingleton?.clearPlugin(id);
   getDesktopHostTerminalService(false)?.disposePlugin(id);
   disposePluginHostTools(id);
 }
@@ -2776,6 +2780,7 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
       runtimeStateOf: (id) => getGhostRuntime().stateOf(id),
       spawn: (ghost) => getGhostRuntime().spawnForTool(ghost),
       sendToGhost: (ghostId, payload) => sendToGhostLogic(ghostId, payload),
+      onActivity: noteGhostRuntimeActivity,
       prepareUsage: (ghost, callId, toolName, sessionId) => {
         const invocation = pluginInvocations.begin(installedGhostStoragePart(ghost), 'tool',
           { id: callId, operation: toolName, sessionId });
@@ -2788,6 +2793,30 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
     });
   }
   return dispatcherSingleton;
+}
+
+const ghostLastActivityAt = new Map<string, number>();
+
+export function noteGhostRuntimeActivity(ghostId: string, at = Date.now()): void {
+  const prev = ghostLastActivityAt.get(ghostId) ?? 0;
+  if (at >= prev) ghostLastActivityAt.set(ghostId, at);
+}
+
+export function getGhostLastActivityAt(ghostId: string): number | null {
+  return ghostLastActivityAt.get(ghostId) ?? null;
+}
+
+/** Additional in-flight plugin runtime activity beyond pipe/errand/cindy/engine probes. */
+export function hasAdditionalGhostActivity(ghostId: string): boolean {
+  return (
+    fsSlotSingleton?.hasInFlightRequests(ghostId) === true ||
+    networkSlotSingleton?.hasInFlightRequests(ghostId) === true ||
+    isGhostHandoffBusy(ghostId) ||
+    nodeRuntimeBrokerSingleton?.hasPendingRequestsFor(ghostId) === true ||
+    hasActivePluginAppInstance(ghostId) ||
+    liveScreenHostSingleton?.hasActiveScreenFor(ghostId) === true ||
+    pluginLiveScreenViews.hasActiveViewsFor(ghostId)
+  );
 }
 
 export function hasPendingGhostCalls(ghostId: string): boolean {
@@ -2960,6 +2989,7 @@ export function setGhostErrandRunner(runner: GhostErrandRunner | null): void {
 
 /** 宿主确认的面板/卡片点击。派活只在这之后才切任务。 */
 export function noteGhostUserGesture(ghostId: string): void {
+  noteGhostRuntimeActivity(ghostId);
   getGhostErrandSlot().noteUserGesture(ghostId);
 }
 
@@ -3009,6 +3039,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
   if (!nodeRuntimeBrokerSingleton) {
     nodeRuntimeBrokerSingleton = new GhostNodeRuntimeBroker({
       getGhost: findGhostForInstanceId,
+      onActivity: noteGhostRuntimeActivity,
       startBlockedReason: libraryRestartRequiredReason,
       // 更新/卸载等因旧进程迟迟不退而失败：旧版本仍在原位，进程真正退出后回到它该在的状态。
       onStopSettledLate: (instanceId) => {
@@ -3108,12 +3139,18 @@ export function getLiveScreenHost(): LiveScreenHost {
   liveScreenHostSingleton ??= new LiveScreenHost({
     plugins: availableGhosts,
     request: (instanceId, method, params, timeoutMs) =>
-      getGhostNodeRuntimeBroker().handleRequest(instanceId, {
-        type: 'node-request',
-        method,
-        params,
-        timeoutMs,
-      }),
+      getGhostNodeRuntimeBroker().handleRequest(
+        instanceId,
+        {
+          type: 'node-request',
+          method,
+          params,
+          timeoutMs,
+        },
+        // Background 15s liveScreen.list discovery polls must not reset the plugin's
+        // idle-update cooldown; active open/input/control/close operations still do.
+        { recordActivity: method !== 'liveScreen.list' },
+      ),
     locale: () => (currentGhostAppContext().context.locale === 'zh-CN' ? 'zh-CN' : 'en'),
   });
   return liveScreenHostSingleton;
@@ -3314,13 +3351,14 @@ export function createGhostSessionTap(sessionId: string): {
 } {
   let translator: GhostTurnTranslator | null = null;
   let activity: GhostActivityTracker | null = null;
+  let prPublishTranslator: GhostTurnTranslator | null = null;
   let prPublishTracker: TurnPrPublishTracker | null = null;
   /** 拆线不可逆:资格判定是异步的,回调必须知道自己已经没有归属会话了。 */
   let disposed = false;
   // 资格判定**惰性化 + 可重试**:接线发生在启动重连期,DbClient 可能还没
   // 就绪——判定挪到第一个事件到达时(用户已在交互,DB 必然可用);暂时性
   // 失败(retry)不定性,下个事件再试,封顶后放弃(防怪会话反复打 DB)。
-  let state: 'unknown' | 'resolving' | 'eligible' | 'ineligible' = 'unknown';
+  let state: 'unknown' | 'resolving' | 'eligible' | 'pr-fallback-only' | 'ineligible' = 'unknown';
   // 轮次来源:interaction 侧只靠 route 判断不住 goal / scheduler(它们没 route),
   // 得从事件流上记。语义与理由见 GhostTurnOriginTracker。资格无关,恒记。
   const origin = new GhostTurnOriginTracker();
@@ -3334,6 +3372,42 @@ export function createGhostSessionTap(sessionId: string): {
       cap: MAX_PENDING,
     });
   });
+  const prPending: MinimalAgentEvent[] = [];
+  const pushPrPending = (ev: MinimalAgentEvent): void => {
+    if (prPending.length >= MAX_PENDING) prPending.shift();
+    prPending.push(ev);
+  };
+  const dispatchPrPublishEvent = (ev: MinimalAgentEvent): void => {
+    if (!prPublishTranslator || !prPublishTracker) return;
+    // On `done`, let TurnPrPublishTracker observe `done.data.result` BEFORE
+    // GhostTurnTranslator invokes `turnEnd` -> `finishTurn()`.
+    if (ev.type === 'done') {
+      prPublishTracker.handleEvent(ev);
+      prPublishTranslator.handleEvent(ev);
+      return;
+    }
+    prPublishTranslator.handleEvent(ev);
+    prPublishTracker.handleEvent(ev);
+  };
+  const initPrPublishFallback = (agentKind: string | undefined): void => {
+    prPublishTracker = new TurnPrPublishTracker();
+    prPublishTranslator = new GhostTurnTranslator({
+      sessionId,
+      agent: agentKind ?? 'unknown',
+      now: () => Date.now(),
+      sink: {
+        turnStart: () => {
+          prPublishTracker?.beginTurn();
+        },
+        turnEnd: (d) => {
+          const unhandledPrs = prPublishTracker?.finishTurn(d.endReason === 'completed') ?? [];
+          if (unhandledPrs.length > 0) {
+            runGhostPrPublishFallback(sessionId, unhandledPrs);
+          }
+        },
+      },
+    });
+  };
 
   const applyActivity = (phase: 'start' | 'end', request: PendingActivityRequest): void => {
     if (!activity) {
@@ -3349,6 +3423,7 @@ export function createGhostSessionTap(sessionId: string): {
     if (attempts >= MAX_ATTEMPTS) {
       state = 'ineligible';
       pending.clear();
+      prPending.length = 0;
       return;
     }
     state = 'resolving';
@@ -3362,8 +3437,16 @@ export function createGhostSessionTap(sessionId: string): {
         return;
       }
       if (info.outcome === 'ineligible') {
-        state = 'ineligible';
         pending.clear();
+        if (info.prPublishFallbackEligible) {
+          initPrPublishFallback(info.agentKind);
+          state = 'pr-fallback-only';
+          const replayPr = prPending.splice(0);
+          for (const ev of replayPr) dispatchPrPublishEvent(ev);
+          return;
+        }
+        prPending.length = 0;
+        state = 'ineligible';
         return;
       }
       const gw = getGhostSubscriptionGateway();
@@ -3371,7 +3454,7 @@ export function createGhostSessionTap(sessionId: string): {
         sessionId,
         sink: { activity: (name, data) => gw.publish('activity', name, data) },
       });
-      prPublishTracker = new TurnPrPublishTracker();
+      initPrPublishFallback(info.agentKind);
       translator = new GhostTurnTranslator({
         sessionId,
         agent: info.agentKind ?? 'unknown',
@@ -3380,21 +3463,17 @@ export function createGhostSessionTap(sessionId: string): {
           turnStart: (d) => {
             gw.publish('turn', 'did-turn-start', d);
             activity?.beginTurn();
-            prPublishTracker?.beginTurn();
           },
           turnEnd: (d) => {
             activity?.finishTurn();
             gw.publish('turn', 'did-turn-end', d);
-            const unhandledPrs = prPublishTracker?.finishTurn(d.endReason === 'completed') ?? [];
-            if (unhandledPrs.length > 0) {
-              runGhostPrPublishFallback(sessionId, unhandledPrs);
-            }
           },
         },
       });
       state = 'eligible';
       // 先取快照再回放:applyActivity 在 activity 已就绪后直投,不会再回队。
       const replay = pending.drain();
+      const replayPr = prPending.splice(0);
       log.debug('ghost session tap eligible', {
         sessionId,
         replay: replay.length,
@@ -3404,11 +3483,11 @@ export function createGhostSessionTap(sessionId: string): {
         if (item.type === 'event') {
           activity.handleEvent(item.event);
           translator.handleEvent(item.event);
-          prPublishTracker.handleEvent(item.event);
         } else {
           applyActivity(item.phase, item.request);
         }
       }
+      for (const ev of replayPr) dispatchPrPublishEvent(ev);
     });
   };
 
@@ -3423,36 +3502,47 @@ export function createGhostSessionTap(sessionId: string): {
       }
       // 记来源要在过滤**之前**:自动化轮次的事件正是"当前轮次不是用户发起"的唯一线索。
       origin.noteEvent(ev);
-      if (ev.turnOrigin?.kind && ev.turnOrigin.kind !== 'user') return;
+      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user';
+      const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
+      if (!isUserTurn && !isPrTurn) return;
+      if (state === 'ineligible') return;
       if (state === 'eligible') {
-        activity?.handleEvent(ev);
-        translator?.handleEvent(ev);
-        prPublishTracker?.handleEvent(ev);
+        if (isUserTurn) {
+          activity?.handleEvent(ev);
+          translator?.handleEvent(ev);
+        }
+        if (isPrTurn) dispatchPrPublishEvent(ev);
         return;
       }
-      if (state === 'ineligible') return;
-      pending.push({
-        type: 'event',
-        event: {
-          type: ev.type,
-          data: ev.data,
-          source: ev.source,
-          ...(ev.turnContinuationId !== undefined
-            ? { turnContinuationId: ev.turnContinuationId }
-            : {}),
-        },
-      });
+      if (state === 'pr-fallback-only') {
+        if (isPrTurn) dispatchPrPublishEvent(ev);
+        return;
+      }
+      const snapshot: MinimalAgentEvent = {
+        type: ev.type,
+        data: ev.data,
+        source: ev.source,
+        ...(ev.turnContinuationId !== undefined
+          ? { turnContinuationId: ev.turnContinuationId }
+          : {}),
+      };
+      if (isUserTurn) {
+        pending.push({ type: 'event', event: snapshot });
+      }
+      if (isPrTurn) {
+        pushPrPending(snapshot);
+      }
       kickResolve();
     },
     interactionObserver: {
       onStart(request, route) {
-        if (state === 'ineligible') return;
+        if (state === 'ineligible' || state === 'pr-fallback-only') return;
         if (!origin.acceptsInteraction(route)) return;
         applyActivity('start', request);
         if (state !== 'eligible') kickResolve();
       },
       onEnd(request, route) {
-        if (state === 'ineligible') return;
+        if (state === 'ineligible' || state === 'pr-fallback-only') return;
         void route; // 见 acceptsInteraction 注释:end 只按 requestId 配对,不过滤来源
         applyActivity('end', request);
         if (state !== 'eligible') kickResolve();
@@ -3482,10 +3572,14 @@ export function createGhostSessionTap(sessionId: string): {
       // 见 GhostActivityTracker)。
       guard('activity', () => activity?.finishAll());
       guard('turn', () => translator?.dispose());
+      guard('prPublish', () => prPublishTranslator?.dispose());
       activity?.reset();
       translator = null;
       activity = null;
+      prPublishTranslator = null;
+      prPublishTracker = null;
       pending.clear();
+      prPending.length = 0;
       state = 'ineligible';
     },
   };
@@ -3798,6 +3892,15 @@ export function runGhostAssistantReplyHook(
   );
 }
 
+let prPublishFallbackGoalActiveProvider: ((sessionId: string) => Promise<boolean> | boolean) | null = null;
+
+/** 注入活跃 /goal 只读查询，供 PR 发布兜底构造 session_context 时复用（避免反向 import goal-host）。 */
+export function setPrPublishFallbackGoalActiveProvider(
+  provider: ((sessionId: string) => Promise<boolean> | boolean) | null,
+): void {
+  prPublishFallbackGoalActiveProvider = provider;
+}
+
 /**
  * Turn-end fallback for user turns that created a GitHub PR via `gh pr create`
  * without calling `cindy-github` `pr_card`. Runs asynchronously and fail-open,
@@ -3805,19 +3908,26 @@ export function runGhostAssistantReplyHook(
  */
 function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): void {
   const ownerStamp = getGhostOwnerPushStamp();
+  const ownerScope = captureDataOwnerBroadcastScope();
   const isCurrent = () =>
     isGhostOwnerStampCurrent(ownerStamp) && !isAppSessionBoundaryPending();
   void runPublishedPrCardFallback(
     {
       isCurrent,
       getSessionSnapshot: async (sid) => {
-        const snapshot = await getSessionFsSnapshot(sid);
+        const [snapshot, goalActive] = await Promise.all([
+          getSessionFsSnapshot(sid),
+          prPublishFallbackGoalActiveProvider
+            ? Promise.resolve(prPublishFallbackGoalActiveProvider(sid)).catch(() => false)
+            : Promise.resolve(false),
+        ]);
         if (!snapshot) return null;
         return {
           workingDir: snapshot.workingDir ?? null,
           remoteHostId: snapshot.remoteHostId ?? null,
           workdirIsReadOnly:
             workdirWriteVerdict(snapshot.permissionMode, snapshot.planModeEnabled) === 'deny',
+          goalActive,
         };
       },
       resolveGithubTarget: async (workingDir) => {
@@ -3847,6 +3957,7 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
           workingDir: snapshot.workingDir,
           remoteHostId: snapshot.remoteHostId,
           workdirIsReadOnly: snapshot.workdirIsReadOnly,
+          goalActive: snapshot.goalActive,
         }) as unknown as Record<string, unknown>,
       registerCardCall: (callId, target, sid) => {
         getGhostCardService().registerCall(callId, {
@@ -3858,8 +3969,47 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
           remoteHostId: null,
         });
       },
-      finalizeCardCall: (callId) => {
-        getGhostCardService().finalizeCall(callId);
+      finalizeCardCall: (callId) => getGhostCardService().finalizeCall(callId),
+      anchorFallbackCard: async ({ sessionId: sid, callId, repo, prNumber, result }) => {
+        if (!isCurrent()) return;
+        await getGhostCardService().flushWrites();
+        if (!isCurrent()) return;
+        const row = await getSessionRowSnapshot(sid);
+        if (!row || !isCurrent()) return;
+        const toolUseId = `pr-fallback-${callId}`;
+        const now = Date.now();
+        await createMessage(
+          sid,
+          {
+            clientId: `pr-fallback-use-${callId}`,
+            role: 'tool_use',
+            toolUseId,
+            content: {
+              toolUseId,
+              toolName: 'mcp:cindy:ghost_call',
+              input: {
+                ghost_id: CINDY_GITHUB_GHOST_ID,
+                namespace: null,
+                tool: CINDY_GITHUB_PR_CARD_TOOL,
+                args: { repo, pr: String(prNumber), published: true },
+              },
+            },
+            createdAt: now,
+          },
+          { shouldBroadcast: isCurrent, broadcastOwnerScope: ownerScope },
+        );
+        if (!isCurrent()) return;
+        await createMessage(
+          sid,
+          {
+            clientId: `pr-fallback-result-${callId}`,
+            role: 'tool_result',
+            toolUseId,
+            content: JSON.stringify({ ok: true, result, xdt_card_id: callId }),
+            createdAt: now + 1,
+          },
+          { shouldBroadcast: isCurrent, broadcastOwnerScope: ownerScope },
+        );
       },
       callPrCard: ({ instanceId, callId, sessionId: sid, args }) =>
         getGhostPipeDispatcher().callGhostTool({

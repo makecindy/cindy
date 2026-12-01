@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "Noch keine Nachrichten",
     "empty": "Noch keine Gruppenchats. Tippe auf +, um einige Freunde zusammenzubringen.",
-    "running": "Ein Freund arbeitet"
+    "running": "Ein Freund arbeitet",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Du: {{text}}",
+    "task": "[Aufgabe] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Freunde, die auf einem Cloud-Computer laufen, können der Gruppe beitreten. Im Gruppenchat können sie noch nicht antworten.",
@@ -260,7 +263,16 @@
       "failed": "Fehlgeschlagen",
       "cancelled": "Abgebrochen",
       "timed-out": "Zeitüberschreitung"
-    }
+    },
+    "live": {
+      "running": "Läuft",
+      "waiting": "Wartet auf Antwort",
+      "idle": "Inaktiv",
+      "failed": "Fehlgeschlagen"
+    },
+    "askedBy": "Angefragt von {{requester}}",
+    "untitled": "Unbenannte Aufgabe",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Diese Dateien sind auf deinem Computer. Öffne sie dort.",
@@ -482,7 +494,9 @@
       "file": "Datei",
       "share": "Geteilte Antwort",
       "card": "Karte"
-    }
+    },
+    "selectText": "Text auswählen",
+    "repliedToTopic": "Auf Thema geantwortet"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
@@ -711,5 +725,18 @@
     "add": "Reaktion hinzufügen",
     "count": "{{emoji}} · {{count}} Reaktionen",
     "failed": "Die Reaktion konnte nicht aktualisiert werden. Versuche es erneut."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} weitere Reaktionen",
+    "morePicker": "Weitere Reaktionen",
+    "pickerTitle": "Reaktion hinzufügen",
+    "detailsTitle": "Reaktionen",
+    "addMine": "Mit {{emoji}} reagieren",
+    "removeMine": "{{emoji}} entfernen",
+    "loadReactorsFailed": "Reaktionen konnten nicht geladen werden",
+    "unknownMember": "Mitglied",
+    "you": "Du",
+    "formerMember": "Ehemaliges Mitglied"
   }
 }
