@@ -3634,9 +3634,8 @@ export class GhostManager {
     // 阶段 2:receipt。走到这里镜像已确认落盘,catch 里才允许按"镜像已生效"降级。
     if (receiptResult.state === 'approved') {
       try {
-        // 快照被外部删掉时从当前安装目录重建(内容与批准 manifest 的一致性由
-        // ensureSkillSnapshot 的 SKILL.md 逐字校验兜住);停用方向即使重建不了
-        // 也照样落盘,由技能对账把落链撤掉。
+        // 启用时验证／重建快照，仍按批准的内容指纹核对。停用只保留已有快照，
+        // 不等待快照子进程；由技能对账撤掉落链，下次启用再验证／重建。
         await this.receiptStore.write(
           { ...receiptResult.receipt, enabled },
           { skillSourceDir: dir, requireSkillSnapshot: enabled, relId },
