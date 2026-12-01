@@ -932,6 +932,51 @@ describe('findOpenShareFileInArgv', () => {
       ]),
     ).toBe('/tmp/team.cshare');
   });
+
+  // Production entry: findOpenShareFileInArgv called by bootstrap-electron cold-start and second-instance handlers.
+  // Basis: Linux .desktop file association (%U) passes double-clicked .cshare / .xdtshare as positional path or file:// URI.
+  // Gap: existing implementation only checked --open-share-file, silently dropping OS double-click launches on Linux.
+  // Minimal failing input: ['cindy', '/tmp/session.cshare'] or ['cindy', 'file:///tmp/my%20chat.cshare'].
+  // Tier: unit.
+  it.each([
+    {
+      label: 'positional POSIX .cshare path',
+      argv: ['cindy', '/tmp/session.cshare'],
+      expected: '/tmp/session.cshare',
+    },
+    {
+      label: 'positional legacy .xdtshare path after Chromium flag',
+      argv: ['cindy', '--allow-file-access-from-files', '/tmp/Legacy.XDTSHARE'],
+      expected: '/tmp/Legacy.XDTSHARE',
+    },
+    {
+      label: 'local file:/// URI with percent-encoded spaces',
+      argv: ['cindy', 'file:///home/user/my%20share.cshare'],
+      expected: '/home/user/my share.cshare',
+    },
+    {
+      label: 'file://localhost URI',
+      argv: ['cindy', 'file://localhost/tmp/team.xdtshare'],
+      expected: '/tmp/team.xdtshare',
+    },
+    {
+      label: 'remote host file:// URI is rejected',
+      argv: ['cindy', 'file://evil.example/team.cshare'],
+      expected: null,
+    },
+    {
+      label: 'relative path is rejected',
+      argv: ['cindy', 'relative/session.cshare'],
+      expected: null,
+    },
+    {
+      label: 'path belonging to --open-folder is ignored',
+      argv: ['cindy', OPEN_FOLDER_FLAG, '/tmp/dir.cshare'],
+      expected: null,
+    },
+  ])('parses OS file-association argv: $label', ({ argv, expected }) => {
+    expect(findOpenShareFileInArgv(argv)).toBe(expected);
+  });
 });
 
 

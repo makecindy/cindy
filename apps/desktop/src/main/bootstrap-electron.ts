@@ -1219,13 +1219,12 @@ import {
   handleIncomingShareFile,
   findDeepLinkInArgv,
   redactConsumedDeepLinkInArgv,
-  findOpenFolderInArgv,
-  findOpenShareFileInArgv,
   setDeepLinkMainWindow,
   openMainWindowSettingsNavigation,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';
+import { resolveDesktopLaunchAction } from './desktopLaunchArgv.js';
 import { createMakeTestWindowBehavior } from './cindy-make/testWindowBehavior.js';
 import { registerFolderContextMenu } from './folderContextMenu.js';
 import { healWindowsShortcuts } from './windowsShortcutSelfHeal.js';
@@ -1395,7 +1394,6 @@ import { StableOwnerPostCommitStep } from './stableOwnerPostCommit.js';
 import { registerPluginContributionsIpc } from './plugin-contributions/registerIpc.js';
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
 import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
-import { findCindyFileInArgv } from './cindy-brain/argv.js';
 import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
 import { runPluginStorageSmoke } from './smoke/pluginStorageSmoke.js';
@@ -4684,35 +4682,25 @@ if (
     windowsHandoff?.start();
     app.once('will-quit', () => windowsHandoff?.close());
     finishCindyVersionStartup();
-    app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
-      // Windows: 用户点 cindy://(或历史 xdt-maker://)链接 / 右键 "通过 Cindy 打开" 时,
-      // OS 会再起一个本 app 实例; 单例锁把它 redirect 成 second-instance 事件,
-      // URL 或 --open-folder 参数都在 argv 里。macOS 不走这个路径(走 open-url),
-      // Linux 由 .desktop 决定。
-      //
-      // 两类入口互斥 (else if):argv 在现实里只会有其一,但如果手工命令行同时
-      // 给了两种,优先 deep link URL (历史语义先行,xdt-maker:// 比 --open-folder
-      // 早一个版本上线),避免双 dispatch / 双 navigate 让 renderer 看到一闪而过
-      // 的中间态。
-      const url = findDeepLinkInArgv(argv);
-      if (url) {
-        redactConsumedDeepLinkInArgv(argv, url);
-        if (windowsHandoff) windowsHandoff.dispatch(url, additionalData, 'second-instance');
-        else handleIncomingDeepLink(url, 'second-instance');
-      } else {
-        const openFolder = findOpenFolderInArgv(argv);
-        if (openFolder) {
-          handleIncomingOpenFolder(openFolder, 'second-instance');
+    app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
+      // Windows / Linux: 用户点 cindy://(或历史 xdt-maker://)链接、右键 "通过 Cindy 打开"
+      // 或双击已关联的 .cindy / .cshare 时,OS 会再起一个本 app 实例;单例锁把它
+      // redirect 成 second-instance 事件,URL、--open-folder 或文件路径都在 argv 里。
+      // macOS 不走这个路径(走 open-url / open-file)。
+      const launchAction = resolveDesktopLaunchAction(argv, workingDirectory);
+      if (launchAction?.type === 'deep-link') {
+        redactConsumedDeepLinkInArgv(argv, launchAction.url);
+        if (windowsHandoff) {
+          windowsHandoff.dispatch(launchAction.url, additionalData, 'second-instance');
         } else {
-          // 双击已关联的 .cindy(Windows):装入 + 停靠。
-          const openShareFile = findOpenShareFileInArgv(argv);
-          if (openShareFile) {
-            handleIncomingShareFile(openShareFile, 'second-instance');
-          } else {
-            const cindyFile = findCindyFileInArgv(argv);
-            if (cindyFile) void handleIncomingCindyFile(cindyFile, 'second-instance');
-          }
+          handleIncomingDeepLink(launchAction.url, 'second-instance');
         }
+      } else if (launchAction?.type === 'open-folder') {
+        handleIncomingOpenFolder(launchAction.workingDir, 'second-instance');
+      } else if (launchAction?.type === 'share-file') {
+        handleIncomingShareFile(launchAction.filePath, 'second-instance');
+      } else if (launchAction?.type === 'cindy-file') {
+        void handleIncomingCindyFile(launchAction.filePath, 'second-instance');
       }
       // 端点清单阻断期间(startupWindowCreationAllowed=false)禁止建窗:
       // 否则 preload 的模块级 sendSync 找不到 handler 直接白屏,且窗口会带着
@@ -4742,25 +4730,16 @@ if (
 //
 // 同 second-instance:两类入口互斥, 优先 deep link URL。
 if (!singleInstanceRejected && process.platform !== 'darwin') {
-  const coldStartUrl = findDeepLinkInArgv(process.argv);
-  if (coldStartUrl) {
-    redactConsumedDeepLinkInArgv(process.argv, coldStartUrl);
-    handleIncomingDeepLink(coldStartUrl, 'cold-start-argv');
-  } else {
-    const coldStartOpenFolder = findOpenFolderInArgv(process.argv);
-    if (coldStartOpenFolder) {
-      handleIncomingOpenFolder(coldStartOpenFolder, 'cold-start-argv');
-    } else {
-      // 双击已关联的 .cindy 冷启动(Windows):装入发生在窗口创建前,首帧
-      // listSync 即含新意识,面板第一帧就位(规则 7)。
-      const coldStartShareFile = findOpenShareFileInArgv(process.argv);
-      if (coldStartShareFile) {
-        handleIncomingShareFile(coldStartShareFile, 'cold-start-argv');
-      } else {
-        const coldStartCindy = findCindyFileInArgv(process.argv);
-        if (coldStartCindy) void handleIncomingCindyFile(coldStartCindy, 'cold-start-argv');
-      }
-    }
+  const coldStartAction = resolveDesktopLaunchAction(process.argv);
+  if (coldStartAction?.type === 'deep-link') {
+    redactConsumedDeepLinkInArgv(process.argv, coldStartAction.url);
+    handleIncomingDeepLink(coldStartAction.url, 'cold-start-argv');
+  } else if (coldStartAction?.type === 'open-folder') {
+    handleIncomingOpenFolder(coldStartAction.workingDir, 'cold-start-argv');
+  } else if (coldStartAction?.type === 'share-file') {
+    handleIncomingShareFile(coldStartAction.filePath, 'cold-start-argv');
+  } else if (coldStartAction?.type === 'cindy-file') {
+    void handleIncomingCindyFile(coldStartAction.filePath, 'cold-start-argv');
   }
 }
 

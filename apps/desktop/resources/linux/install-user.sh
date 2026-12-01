@@ -7,10 +7,42 @@ umask 077
 fail() { printf 'Cindy: %s\n' "$*" >&2; exit 1; }
 [[ $(uname -s) == Linux ]] || fail 'This installer requires Linux.'
 [[ $EUID -ne 0 ]] || fail 'Run as your desktop user, not root or sudo.'
+mode=${1:-}
+if [[ $mode == --uninstall ]]; then
+  [[ $# -ge 1 && $# -le 2 ]] || fail 'Usage: install-user.sh --uninstall [PREFIX]'
+  for tool in realpath flock rm dirname; do
+    command -v "$tool" >/dev/null || fail "Missing dependency: $tool (see docs/linux.md)."
+  done
+  prefix=${2:-"$HOME/.local/opt/cindy"}
+  [[ $prefix == /* && $prefix != *$'\n'* && $prefix != *$'\r'* ]] || fail 'PREFIX must be an absolute path without line breaks.'
+  [[ ! -L $prefix ]] || fail 'PREFIX must be a managed directory, not a symlink.'
+  prefix=$(realpath -m -- "$prefix")
+  user_home=$(realpath -e -- "$HOME")
+  [[ $prefix == "$user_home/"* && $prefix != "$user_home" ]] || fail 'PREFIX must be inside your home directory.'
+  marker="$prefix/.cindy-user-install"
+  [[ -d $prefix && -O $prefix && -f $marker && ! -L $marker && -O $marker ]] || fail 'PREFIX is not a managed Cindy installation.'
+  case "$(< "$marker")" in
+    cindy-user-install-v1:global|cindy-user-install-v1:cn|cindy-user-install-v1:pending) ;;
+    *) fail 'Invalid managed installation marker.' ;;
+  esac
+  exec 9> "$prefix/.install.lock"
+  flock -n 9 || fail 'Another installation is in progress.'
+  # Unregister desktop entry, shared-mime-info XML and defaults before deleting the prefix.
+  register_helper="$prefix/current/resources/linux/register-desktop.sh"
+  script_helper="$(dirname -- "$0")/register-desktop.sh"
+  if [[ -f $register_helper && ! -L $register_helper && -O $register_helper ]]; then
+    bash "$register_helper" --unregister "$prefix"
+  elif [[ -f $script_helper && ! -L $script_helper ]]; then
+    bash "$script_helper" --unregister "$prefix"
+  fi
+  exec 9>&-
+  rm -rf -- "$prefix"
+  printf 'Uninstalled Cindy from %s (user data and keyring preserved).\n' "$prefix"
+  exit 0
+fi
 for tool in bsdtar sha256sum stat dd mktemp realpath flock find readlink mv ln; do
   command -v "$tool" >/dev/null || fail "Missing dependency: $tool (see docs/linux.md)."
 done
-mode=${1:-}
 case "$mode" in
   --install)
     [[ $# -ge 3 && $# -le 4 ]] || fail 'Usage: install-user.sh --install PACKAGE.deb SHA256 [PREFIX]'
@@ -22,7 +54,7 @@ case "$mode" in
     [[ $# -eq 8 ]] || fail 'Invalid update transaction arguments.'
     archive=$2 digest=${3,,} size=$4 prefix=$5 expected_version=$6 expected_region=$7 expected_current=$8
     ;;
-  *) fail 'Usage: install-user.sh --install PACKAGE.deb SHA256 [PREFIX]' ;;
+  *) fail 'Usage: install-user.sh --install PACKAGE.deb SHA256 [PREFIX] | --uninstall [PREFIX]' ;;
 esac
 [[ $digest =~ ^[a-f0-9]{64}$ ]] || fail 'A SHA-256 from the trusted release is required.'
 [[ $size =~ ^[1-9][0-9]{0,10}$ ]] || fail 'Invalid package size.'

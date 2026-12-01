@@ -4,14 +4,13 @@ import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { FuseV1Options, FuseVersion } from '@electron/fuses';
-import { MakerDeb } from '@electron-forge/maker-deb';
 import { rebuild as electronRebuild } from '@electron/rebuild';
 import { MakerZIP } from '@electron-forge/maker-zip';
 import { PersonalNativeLaunchPlugin } from './forge-personal-launch';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
-import { stageLinuxBuildInfo } from './forge-linux';
+import { CindyMakerDeb, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {
   BRAND_IDENTITY,
   allDeepLinkSchemes,
@@ -1928,13 +1927,14 @@ function buildMacMenubarHelper(platform: ForgePlatform, arch: ForgeArch): void {
 // avoid import errors on macOS / Linux.
 const makers: ForgeConfig['makers'] = [
   new MakerZIP({}, ['darwin']),
-  new MakerDeb(
+  new CindyMakerDeb(
     {
+      sharedMimeInfoXml: path.join(__dirname, 'resources', 'linux', 'cindy-mime.xml'),
       options: {
         categories: ['Development'],
         icon: path.join(__dirname, 'resources', 'icon.png'),
-        // 双 scheme:cindy 主 + xdt-maker 兼容(老分享链接不死)。
-        mimeType: allDeepLinkSchemes().map((s) => `x-scheme-handler/${s}`),
+        // 双 scheme(cindy 主 + xdt-maker 兼容) + 自有文件关联(.cindy / .cshare)。
+        mimeType: linuxDesktopMimeTypes(allDeepLinkSchemes()),
         maintainer: 'Lizi <feedback@cindy.app>',
         // deb 包名规范要求小写;跟随区域 exe 名(cn/global cindy / dev cindydev)。
         name: CINDY_EXE.toLowerCase(),
