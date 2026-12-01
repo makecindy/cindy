@@ -215,6 +215,37 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
     expect(balance).toMatchObject({ left: 50, members: [{ left: 50 }] });
   });
 
+  it('合并供应商总览只读取同名插件来源在本路由里的模型余额', () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const parent = { id: 'auto:anthropic', name: 'Anthropic' };
+    const payload = payloadOf({
+      sourceRoutes: [
+        { ...parent, sources: [{ providerId: 'anthropic' }, { providerId, sameModelsOnly: true }] },
+        { id: 'auto:antigravity', name: 'Antigravity', sources: [{ providerId }] },
+      ],
+      expandedRoutes: [
+        { id: 'x:opus', name: 'Opus', parent, candidates: [
+          { agentKind: 'cc', providerId: 'anthropic', model: 'opus' },
+          { agentKind: 'acp', providerId, model: 'ag-opus' },
+        ] },
+        { id: 'x:gemini', name: 'Gemini', parent: { id: 'auto:antigravity', name: 'Antigravity' }, candidates: [
+          { agentKind: 'acp', providerId, model: 'gemini' },
+        ] },
+      ],
+    });
+    const pools = { '/anthropic': { accounts: [{ left: 80 }] } };
+    expect(routeQuotaProbes(payload, (_device, source) => source === 'anthropic')).toEqual(['x:opus', 'x:gemini']);
+    const readings = parseRouteQuotaReadings({ trace: [{ providerId, model: 'gemini', quota: { usedPercent: 100 } }] }, NOW);
+    const overview = mixedBalanceKeyOfSourceRoute(parent.id);
+    expect(build(payload, pools, Object.fromEntries(readings)).get(overview)).toMatchObject({
+      left: 80, members: [{ left: 80 }, { left: null }],
+    });
+    parseRouteQuotaReadings({ trace: [{ providerId, model: 'ag-opus', quota: { usedPercent: 20 } }] }, NOW, readings);
+    const balances = build(payload, pools, Object.fromEntries(readings));
+    expect(balances.get(overview)).toMatchObject({ left: 80, members: [{ left: 80 }, { left: 80 }] });
+    expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:antigravity'))?.left).toBe(0);
+  });
+
   it('分别读取路由引用的模型，同一分享的两个模型保留各自的余额', () => {
     const payload = payloadOf({
       sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', sources: [{ providerId: 'anthropic', agentDeviceId: SHARE }] }],

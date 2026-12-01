@@ -168,6 +168,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
     sources: readonly HostSourceRouteMember[],
     model: PluginQuotaModelRef | null,
     expanded?: HostExpandedRoute,
+    children: readonly HostExpandedRoute[] = [],
   ): { members: MixedBalanceMember[]; expiring: ExpiringQuota[] } => {
     const cells = new Map<string, { deviceId: string | null; providerId: string; sources: HostSourceRoute['sources']; picked: Map<string, boolean> }>();
     for (const source of sources) {
@@ -182,13 +183,33 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
     const expiring: ExpiringQuota[] = [];
     const members = [...cells].map(([key, cell]): MixedBalanceMember => {
       const off = cell.sources.every((source) => source.off === true);
-      const member = expanded?.candidates.find((candidate) => !candidate.off
+      const inCell = (candidate: HostExpandedRoute['candidates'][number]) => !candidate.off
         && (candidate.agentDeviceId ?? null) === cell.deviceId && candidate.providerId === cell.providerId
-        && (cell.picked.size === 0 || (candidate.accountId && cell.picked.has(candidate.accountId))));
-      const read = providerCell(cell.deviceId, cell.providerId, cell.picked.size > 0 ? cell.picked : undefined,
-        member ? { id: member.model, displayName: expanded?.name } : model);
+        && (cell.picked.size === 0 || (candidate.accountId && cell.picked.has(candidate.accountId)));
+      const readModel = (ref: PluginQuotaModelRef | null) => providerCell(
+        cell.deviceId, cell.providerId, cell.picked.size > 0 ? cell.picked : undefined, ref,
+      );
+      const name = input.memberName(cell.deviceId, cell.providerId);
+      if (cell.sources[0]?.sameModelsOnly) {
+        // 只读这条路由向插件借用的模型。没读到时保留未知，不能借用其它路由采到的供应商总读数。
+        const models = new Map<string, PluginQuotaModelRef>();
+        for (const child of expanded ? [expanded] : children) {
+          for (const candidate of child.candidates.filter(inCell)) {
+            models.set(candidate.model, { id: candidate.model, displayName: child.name });
+          }
+        }
+        let left: number | null = null;
+        for (const ref of models.values()) {
+          const read = readModel(ref);
+          if (read.left !== null) left = left === null ? read.left : Math.min(left, read.left);
+          if (!off) expiring.push(...read.expiring);
+        }
+        return { key, name, left, off };
+      }
+      const member = expanded?.candidates.find(inCell);
+      const read = readModel(member ? { id: member.model, displayName: expanded?.name } : model);
       if (!off) expiring.push(...read.expiring);
-      return { key, name: input.memberName(cell.deviceId, cell.providerId), left: read.left, off };
+      return { key, name, left: read.left, off };
     });
     return { members, expiring };
   };
@@ -205,8 +226,9 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
   const sourceRouteById = new Map(sourceRoutes.map((route) => [route.id, route]));
   const bySourceRoute = new Map<string, MobileMixedBalance>();
   for (const route of sourceRoutes) {
-    const expanded = payload?.expandedRoutes.find((item) => item.id === input.expandedRouteId && item.parent.id === route.id);
-    const { members, expiring } = computeMembers(route.sources, defaultModel, expanded);
+    const children = (payload?.expandedRoutes ?? []).filter((item) => item.parent.id === route.id);
+    const expanded = children.find((item) => item.id === input.expandedRouteId);
+    const { members, expiring } = computeMembers(route.sources, defaultModel, expanded, children.filter((item) => !item.hidden));
     const balance = settle(mixedBalanceKeyOfSourceRoute(route.id), route.name, members, expiring);
     if (balance) bySourceRoute.set(route.id, balance);
   }
