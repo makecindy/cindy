@@ -483,6 +483,7 @@ async function matchingRow(
   provider: SubagentProvider,
   incomingAliases: string[],
   clearedAt: number | null,
+  parentToolUseId: string | undefined,
 ): Promise<SubagentRunRow | undefined> {
   if (incomingAliases.length === 0) return undefined;
   const db = getDbClient().drizzle;
@@ -490,7 +491,12 @@ async function matchingRow(
     eq(subagentRuns.sessionId, sessionId),
     eq(subagentRuns.provider, provider),
     ...rewindBoundary(),
-    isNull(subagentRuns.deletedAt),
+    // A late frame for a deleted launch must find its tombstone, while a
+    // different parent tool may legitimately reuse one of the native aliases.
+    provider === 'acp' || provider === 'codex'
+      ? or(isNull(subagentRuns.deletedAt), parentToolUseId
+          ? eq(subagentRuns.parentToolUseId, parentToolUseId) : isNull(subagentRuns.parentToolUseId))
+      : isNull(subagentRuns.deletedAt),
     ...clearBoundary(clearedAt),
   ];
   const [indexed] = await db
@@ -620,7 +626,8 @@ export async function persistSubagentTaskUpdate(
     incomingProviderRunIds,
     MAX_INDEXED_ALIAS_COUNT,
   );
-  const existing = await matchingRow(sessionId, update.provider, lookupAliases, session.clearedAt);
+  const existing = await matchingRow(sessionId, update.provider, lookupAliases, session.clearedAt, observation.parentToolUseId);
+  if (existing?.deletedAt != null) return null;
   // An observation older than the clear boundary belongs to history the user
   // just dismissed: it must not rebuild a cleared row, and must not reopen one
   // that already finished. Runs are the exception, not events — a durable
@@ -675,7 +682,7 @@ export async function persistSubagentTaskUpdate(
         activity: JSON.stringify(activity),
         updatedAt: Math.max(existing.updatedAt, updatedAt),
       })
-      .where(eq(subagentRuns.id, existing.id));
+      .where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
     return { runId: existing.id, created: false, firstForSession: false };
   }
   const existingProviderRunIds = existing ? parseStringArray(existing.providerRunIds) : [];
@@ -771,7 +778,7 @@ export async function persistSubagentTaskUpdate(
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
-    await db.update(subagentRuns).set(values).where(eq(subagentRuns.id, existing.id));
+    await db.update(subagentRuns).set(values).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
     if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
     return { runId: existing.id, created: false, firstForSession: false };
   }

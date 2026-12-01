@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt } from 'drizzle-orm';
 import type {
   SubagentTranscriptEntry,
   SubagentTranscriptPageResponse,
@@ -11,7 +11,7 @@ import { subagentTranscriptEntries as entries } from './schema.js';
  * conversation pick up changes to a previous message at the tail cursor. */
 export async function persistSubagentTranscript(runId: string, raw: unknown, allowedChildren: string[]) {
   if (!Array.isArray(raw)) return;
-  const db = getDbClient().drizzle;
+  const db = getDbClient();
   for (const value of raw) {
     if (
       !value ||
@@ -50,15 +50,16 @@ export async function persistSubagentTranscript(runId: string, raw: unknown, all
       ...(value.isError === true ? { isError: true } : {}),
     };
     const payload = JSON.stringify(entry);
-    const revision = sql<number>`(select coalesce(max(revision), 0) + 1 from subagent_transcript_entries where run_id = ${runId})`;
-    await db
-      .insert(entries)
-      .values({ runId, eventId: id, entry: payload, revision })
-      .onConflictDoUpdate({
-        target: [entries.runId, entries.eventId],
-        set: { entry: payload, revision },
-        setWhere: sql`json_remove(${entries.entry}, '$.occurredAt') <> json_remove(${payload}, '$.occurredAt')`,
-      });
+    // A delete can commit between a multi-entry update's writes. Test the run
+    // in the INSERT itself so a late entry cannot repopulate a deleted turn.
+    await db.exec(
+      `INSERT INTO subagent_transcript_entries (run_id, event_id, entry, revision)
+       SELECT id, ?, ?, (SELECT coalesce(max(revision), 0) + 1 FROM subagent_transcript_entries WHERE run_id = ?)
+       FROM subagent_runs WHERE id = ? AND deleted_at IS NULL AND rewind_at IS NULL
+       ON CONFLICT (run_id, event_id) DO UPDATE SET entry = excluded.entry, revision = excluded.revision
+       WHERE json_remove(entry, '$.occurredAt') <> json_remove(excluded.entry, '$.occurredAt')`,
+      [id, payload, runId, runId],
+    );
   }
 }
 

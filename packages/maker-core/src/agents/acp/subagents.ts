@@ -2,7 +2,7 @@ import type { ReportedSubagentActivity } from '@cindy/maker-shared/agent-task';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentEvent } from '../../types/events.js';
 import type { SubagentRunStatus, SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-workspace';
-import { AcpUpdateTranslator } from './translator.js';
+import type { AcpUpdateTranslator } from './translator.js';
 import { asNonEmptyString, asRecord, type AcpRecord } from './protocol.js';
 
 type Entry = Omit<SubagentTranscriptEntry, 'sequence'>;
@@ -37,7 +37,10 @@ function textOf(value: unknown): string {
  * register a child. A session content reference or permission request cannot. */
 export class AcpSubagents {
   private readonly children = new Map<string, Child>();
-  constructor(private readonly emit: (events: AgentEvent[]) => void) {}
+  constructor(
+    private readonly emit: (events: AgentEvent[]) => void,
+    private readonly createTranslator: (blockIdPrefix: string) => AcpUpdateTranslator,
+  ) {}
 
   get(id: unknown) {
     return typeof id === 'string' ? this.children.get(id) : undefined;
@@ -119,7 +122,7 @@ export class AcpSubagents {
         reportedActivity: 'unknown',
         messages: new Map(),
         dirty: new Set(),
-        translator: new AcpUpdateTranslator({ blockIdPrefix: taskId }),
+        translator: this.createTranslator(taskId),
       };
       this.children.set(id, child);
     }
@@ -245,7 +248,7 @@ export class AcpSubagents {
           ...base,
           id: 'start-' + identity(data.toolUseId),
           toolPhase: 'start',
-          toolName: String(data.toolName ?? ''),
+          toolName: String(data.mcpToolName ?? data.toolName ?? ''),
           content: String(data.toolName ?? ''),
           toolInputJson: JSON.stringify(data.input),
         });

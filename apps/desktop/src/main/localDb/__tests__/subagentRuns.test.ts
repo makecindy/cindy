@@ -138,6 +138,22 @@ describe('durable Subagent runs', () => {
     expect(rawDb.prepare('SELECT count(*) AS count FROM subagent_transcript_entries').get()).toEqual({ count: 0 });
   });
 
+  // Unit — a late spawn/progress frame must not restore deleted child output. The
+  // existing reload test deletes the whole task and never replays a frame.
+  it.each(['acp', 'codex'] as const)('ignores replayed %s observations after deleting the turn', async provider => {
+    const update = observed({
+      provider, taskId: 'spawn', parentToolUseId: 'spawn', status: 'running',
+      subagentTranscript: [{ id: 'output', childId: 'child', role: 'tool', content: 'result' }],
+    }, { providerRunIds: ['child'] });
+    await persistSubagentTaskUpdate('session-1', update);
+    rawDb.exec('UPDATE subagent_runs SET deleted_at = 100; DELETE FROM subagent_transcript_entries');
+    expect(await persistSubagentTaskUpdate('session-1', update)).toBeNull();
+    expect(rawDb.prepare('SELECT count(*) AS n FROM subagent_transcript_entries').get()).toEqual({ n: 0 });
+    const newLaunch = observed({ provider, taskId: 'next', parentToolUseId: 'next', status: 'running' },
+      { providerRunIds: ['child'] });
+    expect(await persistSubagentTaskUpdate('session-1', newLaunch)).toMatchObject({ created: true });
+  });
+
   // Unit — use the real Codex history reader behind the detail service. An inherited
   // parent frame in a child's rollout and a partially written child frame are both common.
   it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {

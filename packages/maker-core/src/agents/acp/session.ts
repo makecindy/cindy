@@ -827,7 +827,7 @@ export class AcpSession {
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
-  private readonly subagents = new AcpSubagents(events => this.emit(events));
+  private readonly subagents: AcpSubagents;
   private readonly acceptedMcpServers: readonly string[];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
@@ -996,11 +996,13 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
-    this.translator = new AcpUpdateTranslator({
-      blockIdPrefix: `acp-${init.sessionId}`,
+    const createTranslator = (blockIdPrefix: string) => new AcpUpdateTranslator({
+      blockIdPrefix,
       ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
+    this.translator = createTranslator(`acp-${init.sessionId}`);
+    this.subagents = new AcpSubagents(events => this.emit(events), createTranslator);
     const emitAutoReviewRuntimeNotice = (message: string): void => {
       if (this.ended) return;
       this.queue.push({ type: 'error', data: { message, isTerminal: false } });

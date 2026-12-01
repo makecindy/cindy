@@ -296,6 +296,46 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
+  // Unit — a child MCP completion with a friendly title and no wire output must
+  // recover its Host receipt locally or on the task computer. Root tool events
+  // alone never exercise a child transcript, including the remote projection.
+  it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {
+    const agent = createFakeAgent();
+    const bucket = createMcpToolResultBucket();
+    const server = 'fixture_tools';
+    const input = { key: 'child-output' };
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [{ name: server, command: 'fixture', args: [], env: [] }],
+      takeMcpToolResult: mode === 'local' ? bucket.take : undefined,
+    });
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child' });
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read value',
+      name: 'fixture_tools___read', rawInput: input }, 'child');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'sibling' });
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read value',
+      name: 'fixture_tools___read', rawInput: { key: 'sibling-output' } }, 'sibling');
+    bucket.record({ serverName: server, toolName: 'read', input: { key: 'sibling-output' },
+      fullText: 'sibling receipt', isError: false });
+    bucket.record({ serverName: server, toolName: 'read', input, fullText: 'missing key', isError: true });
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'native sibling output' } }] }, 'sibling');
+    await session.close();
+    await ended;
+    const delivered = mode === 'local' ? events : events.map(createAcpMcpResultBackfiller({
+      takeMcpToolResult: bucket.take, serverNames: [server],
+    }));
+    const entries = delivered.filter(event => event.type === 'agent_task_update')
+      .flatMap(event => (event.data as AcpRecord).subagentTranscript ?? []);
+    expect(entries).toContainEqual(expect.objectContaining({
+      childId: 'child', toolPhase: 'end', content: 'missing key', isError: true,
+    }));
+    expect(entries).toContainEqual(expect.objectContaining({
+      childId: 'sibling', toolPhase: 'end', content: 'native sibling output',
+    }));
+    expect(bucket.size()).toBe(0);
+  });
+
   it('negotiates v1 without client fs/terminal and drops MCP transports the agent did not advertise', async () => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: false } } });
     const warn = vi.fn();
