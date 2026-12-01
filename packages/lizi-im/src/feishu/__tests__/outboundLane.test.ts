@@ -327,6 +327,22 @@ describe('feishu outbound lane routing', () => {
     else expect(body.body.elements[0].content).toBe(uris + ' <at id="ou_a"></at>');
   });
 
+  // #14337 (unit): an ASCII comma separates two recipients without a space.
+  it.each(['send', 'reply', 'finalize'])('mentions both comma-separated members on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_a', name: 'Alex' }, { member_id: 'ou_s', name: 'Sam' },
+    ], has_more: false } });
+    const protectedText = ' https://example.test/(@Alex,@Sam) team@example.test';
+    const input = '@Alex,@Sam' + protectedText;
+    if (route === 'send') await outbound.sendText('g/oc_here', input);
+    else if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'send' ? larkMocks.create : route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    if (route === 'send') expect(body.text).toBe('<at user_id="ou_a">Alex</at>,<at user_id="ou_s">Sam</at>' + protectedText);
+    else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>,<at id="ou_s"></at>' + protectedText);
+  });
+
   // #14337 review: a Markdown delimiter may wrap a name or be escaped
   // before a real code span. Verify which SDK payloads can actually ping.
   it('converts emphasized Markdown names while keeping protected spans literal', async () => {

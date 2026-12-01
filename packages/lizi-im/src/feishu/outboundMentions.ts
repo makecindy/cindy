@@ -109,7 +109,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   }
   let destinationEnds: Map<number, number> | undefined;
   const lastTagEnd = text.lastIndexOf('>');
-  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【,，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
@@ -180,7 +180,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       if (match[2] && skipHiddenMarkdown(match.index, syntax?.hiddenMarkdown) !== at) continue;
       let left = at;
       while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
-      if (left < at && left > 0 && !/[\s([{（【，。！？、：；>|]/u.test(text[left - 1])) continue;
+      if (left < at && left > 0 && !/[\s([{（【,，。！？、：；>|]/u.test(text[left - 1])) continue;
       while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
       const span = textSpans.at(-1);
       // A display name can contain punctuation, but never consume a link,
