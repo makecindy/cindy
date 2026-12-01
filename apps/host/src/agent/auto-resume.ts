@@ -11,7 +11,11 @@ import {
 } from '../../../desktop/src/main/maker-ipc/userMessageDurableWrite.ts';
 import type { RuntimeFallbackResult } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.ts';
 import type { OrcaSuppressedTerminal, SuppressedTurnError } from '../../../desktop/src/main/maker-ipc/autoResumeBookkeeping.ts';
-import type { OrcaTeamService, WorkerTerminalTurnCapture } from '../../../desktop/src/main/maker-ipc/orcaTeamService.ts';
+import {
+  rebaseRestoredWorkerTerminal,
+  type OrcaTeamService,
+  type WorkerTerminalTurnCapture,
+} from '../../../desktop/src/main/maker-ipc/orcaTeamService.ts';
 import { readInterruptedTurnAutoResumeSettingsFrom } from '../../../desktop/src/main/maker-host/interruptedTurnAutoResumeSettingsCore.ts';
 import { readSilentStopAutoResumeSettingsFrom } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.ts';
@@ -110,12 +114,16 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
       // the held activity of the turn that failed is committed if that turn is still the current one
       // (product-turn.ts). The desktop also shows the error in its Agent Island, which the Host has not.
       surfaceSuppressedError: (sessionId, detail) => { ports.productTurn?.()?.settleDeferred(sessionId); ports.onSuppressedErrorSurfaced?.(sessionId, detail); },
-      // L3: settle a held Orca Worker terminal once auto-resume gives up, including after unexpected runtime close.
-      finalizeOrcaSuppressedTerminal: (sessionId, payload: OrcaSuppressedTerminal) => {
+      // L3: settle a held Orca Worker terminal once auto-resume gives up, including after unexpected runtime close
+      // or a pre-dispatch rollback on a replacement runtime (as register.ts settleDeferredOrcaWorkerTerminal).
+      finalizeOrcaSuppressedTerminal: (sessionId, payload: OrcaSuppressedTerminal, restoredRecovery = false) => {
         const team = ports.getOrcaTeam?.();
         if (!team) return;
-        const capture = payload.capture as WorkerTerminalTurnCapture | undefined;
-        team.noteWorkerProductTerminal(capture);
+        const original = payload.capture as WorkerTerminalTurnCapture | undefined;
+        const capture = restoredRecovery ? rebaseRestoredWorkerTerminal(original, ports.getSession(sessionId)) : original;
+        // The assignment still belongs to the failed vendor turn. Rebase only the
+        // runtime fence for its status update, not which turn may submit its report.
+        team.noteWorkerProductTerminal(original);
         void team.handleWorkerTerminalTurn({
           sessionId,
           status: payload.status,

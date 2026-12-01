@@ -1137,15 +1137,6 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         await new Promise(resolve => setImmediate(resolve));
       }
 
-      // 3. L3 exhaustion after runtime close: repeated unexpected stream EOF exhausts the
-      // auto-resume budget even though each crashing runtime closes immediately;
-      // finalizeOrcaSuppressedTerminal must mark the Worker error and notify Lead instead
-      // of leaving the Worker stranded in running.
-      const leadSendsBeforeL3 = runtime.maker.getSession('lead')?.sent.length ?? 0;
-      const l3Send = await fromAgent(runtime.mcp, 'lead', 'send_to_worker', {
-        target_session_id: workerSessionId, message: 'direct eof exhaustion task',
-      });
-      assert.equal(l3Send.ok, true, JSON.stringify(l3Send));
       const crashSession = session => {
         const turnAttemptToken = session.sendOptions.at(-1)?.turnAttemptToken;
         session.emit({
@@ -1160,10 +1151,80 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         });
         session.emitStatus('closed');
       };
+
+      // 3. Rebuilt runtime pre-dispatch failure after EOF: auto-resume bootstraps a
+      // replacement runtime, then fails before vendor dispatch and restores the original
+      // recovery. finalizeOrcaSuppressedTerminal must rebase only the runtime fence onto
+      // the replacement so the Worker transitions to error (not stuck in running) while
+      // still reporting the original assignment failure to Lead.
+      const leadSendsBeforeRollback = runtime.maker.getSession('lead')?.sent.length ?? 0;
+      const rollbackSend = await fromAgent(runtime.mcp, 'lead', 'send_to_worker', {
+        target_session_id: workerSessionId, message: 'direct eof rebuilt send failure task',
+      });
+      assert.equal(rollbackSend.ok, true, JSON.stringify(rollbackSend));
+      const crashingBeforeRollback = runtime.maker.getSession(workerSessionId);
+      assert.ok(crashingBeforeRollback);
+      crashSession(crashingBeforeRollback);
+      assert.equal(runtime.input.orcaCoordinator().isAutoResumePending(workerSessionId), true);
+      assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'running');
+      const originalCreateSession = runtime.maker.createSession;
+      let replacementSession = null;
+      runtime.maker.createSession = async opts => {
+        const created = await originalCreateSession(opts);
+        if (opts.id === workerSessionId && !replacementSession) {
+          replacementSession = created;
+          created.send = async () => {
+            throw new Error('replacement runtime send rejected before vendor dispatch');
+          };
+        }
+        return created;
+      };
+      try {
+        t.mock.timers.tick(25_000);
+        for (let i = 0; i < 60 && !replacementSession; i += 1) {
+          await Promise.resolve();
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        assert.ok(replacementSession && replacementSession !== crashingBeforeRollback);
+        assert.equal(runtime.maker.getSession(workerSessionId), replacementSession);
+        for (let i = 0; i < 60 && sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status === 'running'; i += 1) {
+          await Promise.resolve();
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'error');
+        for (let i = 0; i < 60 && (runtime.maker.getSession('lead')?.sent.length ?? 0) === leadSendsBeforeRollback; i += 1) {
+          await Promise.resolve();
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        assert.ok((runtime.maker.getSession('lead')?.sent.length ?? 0) > leadSendsBeforeRollback);
+      } finally {
+        runtime.maker.createSession = originalCreateSession;
+      }
+      runtime.terminal(runtime.maker.getSession('lead'), 'acked rollback error');
+      for (let i = 0; i < 40 && runtime.input.isTurnRunning('lead'); i += 1) {
+        await Promise.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      // Close the rigged replacement session so step 4 starts on a clean runtime.
+      replacementSession.emitStatus('closed');
+
+      // 4. L3 exhaustion after runtime close: repeated unexpected stream EOF exhausts the
+      // auto-resume budget even though each crashing runtime closes immediately;
+      // finalizeOrcaSuppressedTerminal must mark the Worker error and notify Lead instead
+      // of leaving the Worker stranded in running.
+      const leadSendsBeforeL3 = runtime.maker.getSession('lead')?.sent.length ?? 0;
+      const l3Send = await fromAgent(runtime.mcp, 'lead', 'send_to_worker', {
+        target_session_id: workerSessionId, message: 'direct eof exhaustion task',
+      });
+      assert.equal(l3Send.ok, true, JSON.stringify(l3Send));
+      for (let i = 0; i < 60 && ((runtime.maker.getSession(workerSessionId)?.sent.length ?? 0) === 0 || sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status !== 'running'); i += 1) {
+        await Promise.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+      }
       crashSession(runtime.maker.getSession(workerSessionId));
       for (let attempt = 0; attempt < 10 && runtime.input.orcaCoordinator().isAutoResumePending(workerSessionId); attempt += 1) {
         t.mock.timers.tick(25_000);
-        for (let i = 0; i < 60 && !runtime.maker.getSession(workerSessionId); i += 1) {
+        for (let i = 0; i < 60 && (runtime.maker.getSession(workerSessionId)?.sent.length ?? 0) === 0; i += 1) {
           await Promise.resolve();
           await new Promise(resolve => setImmediate(resolve));
         }
