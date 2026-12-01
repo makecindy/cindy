@@ -103,7 +103,7 @@ export interface AwayGuardServiceDeps {
   closeTransientOverlays?(): void;
   seedScreenLocked(locked: boolean): void;
   msSinceOwnerInput(): number | null;
-  /** Work needs the screen awake (see displayDemand.ts); otherwise the system sleeps and locks. */
+  /** Work currently needs this screen (see displayDemand.ts), used for remote desktop idle keep-alive. */
   needsDisplay(): boolean;
 }
 
@@ -616,7 +616,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     screenLocked: deps.screenLocked,
     msSinceOwnerInput: deps.msSinceOwnerInput,
     awayAfterMs: currentAwayAfterMs,
-    needsDisplay: deps.needsDisplay,
     keepDisplayAwake: (requested) => {
       // While masks wait for macOS to lock by itself, the display must be free to sleep.
       const awake = requested && !heldUntilLocked;

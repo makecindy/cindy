@@ -207,7 +207,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('raises the cover again and cancels a still-starting Touch ID prompt when the display is released', async () => {
+it('keeps the prompt armed while the cover holds the display, and cancels a still-starting Touch ID prompt when a session takes it down', async () => {
   let needsDisplay = true;
   // Computer Use: the Agent reads the whole display and clicks desktop coordinates.
   let computerInUse = false;
@@ -254,24 +254,29 @@ it('raises the cover again and cancels a still-starting Touch ID prompt when the
   const [signal] = prompt.signals;
   expect(signal.aborted).toBe(false);
 
-  // The task ends while the helper is still coming up: the display is released.
+  // The cover keeps the display awake by itself (user decision 2026-12-01: stay awake
+  // while the privacy screen is on), so a task no longer needing the screen releases
+  // nothing here: the pending prompt stays armed and the cover stays up.
   needsDisplay = false;
   await vi.advanceTimersByTimeAsync(2_000);
   await settle();
   expect(mask.level).toBe('screen-saver');
-  expect(signal.aborted).toBe(true);
-
-  // The cancelled start still settles later; it must not install a prompt on the cover.
-  prompt.resolve({ stop: prompt.stop });
-  await settle();
-  expect(prompt.stop).toHaveBeenCalledOnce();
+  expect(signal.aborted).toBe(false);
 
   // 2026-11-18 user decision: no system prompt while Computer Use drives this desktop.
+  // The start is still in flight, so taking the prompt down cancels it right away instead
+  // of waiting for its `ready`.
   needsDisplay = true;
   computerInUse = true;
   await vi.advanceTimersByTimeAsync(2_000);
   await settle();
   expect(prompt.watch).toHaveBeenCalledOnce();
+  expect(mask.level).toBe('screen-saver');
+  expect(signal.aborted).toBe(true);
+
+  // The cancelled start settles later; it must not install a prompt on the cover.
+  prompt.resolve({ stop: prompt.stop });
+  await settle();
 
   // The Agent is done looking: the prompt comes back at once, not on the next tick.
   computerInUse = false;

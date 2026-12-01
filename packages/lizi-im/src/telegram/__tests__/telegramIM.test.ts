@@ -27,7 +27,7 @@ interface FakeApi extends TelegramApiClient {
   failNextCall(method: string, err: Error): void;
 }
 
-function createFakeApi(opts: { getMeError?: Error } = {}): FakeApi {
+function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string } = {}): FakeApi {
   const pending: TgUpdate[][] = [];
   let waiter: ((u: TgUpdate[]) => void) | null = null;
   let nextFailure: Error | null = null;
@@ -74,6 +74,7 @@ function createFakeApi(opts: { getMeError?: Error } = {}): FakeApi {
         if (opts.getMeError) throw opts.getMeError;
         return BOT as never;
       }
+      if (method === 'getWebhookInfo') return { url: opts.webhookUrl ?? '' } as never;
       if (method === 'getUpdates') {
         if (nextFailure) {
           const err = nextFailure;
@@ -240,6 +241,16 @@ async function connect(): Promise<void> {
 }
 
 describe('TelegramIM', () => {
+  it('rejects a bot with an existing webhook instead of polling forever', async () => {
+    api = createFakeApi({ webhookUrl: 'https://example.invalid/telegram-hook' });
+    im = new TelegramIM(ctx.host, { apiFactory: () => api });
+    await expect(im.setConfig({ token: '999:secret-token-abcdefghijk', ownerUserId: OWNER_ID })).resolves.toMatchObject({
+      status: { kind: 'error' },
+    });
+    expect(im.getStatus()).toMatchObject({ kind: 'error' });
+    expect(api.calls.map(call => call.method)).toContain('getWebhookInfo');
+    expect(api.calls.map(call => call.method)).not.toContain('deleteWebhook');
+  });
   it('reads a persisted image locator without needing the recent in-memory media pool', async () => {
     await im.init();
     await connect();

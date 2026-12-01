@@ -1,13 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginMarketSnapshot } from '../../../shared/pluginMarket';
-import { defaultMarketPluginSyncOutcome, refreshForegroundMarketPlugins } from '../registerIpc';
+import {
+  defaultMarketPluginSyncOutcome,
+  refreshForegroundMarketPlugins,
+  syncDefaultMarketPlugins,
+} from '../registerIpc';
 
 const foreground = vi.hoisted(() => ({
   pending: false,
   refresh: vi.fn<() => Promise<'completed' | 'failed'>>(),
   snapshot: vi.fn(),
   notify: vi.fn(),
+  warn: vi.fn(),
+  debug: vi.fn(),
+}));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ debug: foreground.debug, info: vi.fn(), warn: foreground.warn, error: vi.fn() }),
 }));
 vi.mock('../service.js', () => ({ getPluginMarketService: () => ({
   refreshCatalogForForeground: foreground.refresh,
@@ -26,6 +35,8 @@ beforeEach(() => {
   foreground.refresh.mockReset().mockResolvedValue('completed');
   foreground.snapshot.mockReset();
   foreground.notify.mockReset();
+  foreground.warn.mockReset();
+  foreground.debug.mockReset();
 });
 
 function snapshot(unavailableReason: string | null): PluginMarketSnapshot {
@@ -95,5 +106,24 @@ describe('foreground removal notification', () => {
     expect(foreground.notify).not.toHaveBeenCalled();
     expect(foreground.snapshot).not.toHaveBeenCalled();
     expect(foreground.refresh).toHaveBeenCalledOnce();
+  });
+});
+
+describe('syncDefaultMarketPlugins rate-limit forwarding', () => {
+  it('forwards onRateLimited and logs cooldown-suppressed retries at debug instead of warn', async () => {
+    foreground.snapshot.mockImplementationOnce(async (options) => {
+      options?.onRateLimited?.({ retryAt: Date.now() + 30_000, suppressedByCooldown: true });
+      return snapshot('请求失败 (429)');
+    });
+    const onRateLimited = vi.fn();
+    await expect(syncDefaultMarketPlugins('resume', { onRateLimited })).resolves.toBe('failed');
+    expect(onRateLimited).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      suppressedByCooldown: true,
+    }));
+    expect(foreground.warn).not.toHaveBeenCalled();
+    expect(foreground.debug).toHaveBeenCalledWith(
+      'default plugin startup sync skipped during rate-limit cooldown',
+      expect.objectContaining({ trigger: 'resume' }),
+    );
   });
 });
