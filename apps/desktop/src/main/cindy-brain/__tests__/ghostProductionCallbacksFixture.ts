@@ -54,6 +54,8 @@ const productionIdentityDeps = {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
   libraryRestartRequiredReason: (): string | null => null,
+  // Broadcast refreshes the default-on snapshot the request path reads.
+  setRuntimePluginDefaultsFrom: (): void => {},
 };
 
 /**
