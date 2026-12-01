@@ -249,6 +249,11 @@ function renderPanel(
       ...props,
     }),
   );
+  // 2026-12-02：默认打开停在当前选中模型所在供应商栏；未指定远端设备时，本套用例聚焦「全部」视图下的跨电脑收藏行为。
+  if (!remoteAgent.selectedDeviceId) {
+    const allTab = document.querySelector<HTMLElement>('[data-rail-item="all"]');
+    if (allTab && allTab.getAttribute('aria-pressed') !== 'true') fireEvent.click(allTab);
+  }
   return { onUnifiedSelect, onRelocate, onProviderChange };
 }
 

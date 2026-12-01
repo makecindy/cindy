@@ -351,7 +351,21 @@ export function buildAutoSourceRoutes(
     const ok = agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine);
     const hasModels = engine.models.length > 0 || engine.defaultModelAllowed !== false;
     const family = ok && hasModels ? pluginEngineFamily(engine) : null;
-    if (family) families.set(family, [...(families.get(family) ?? []), { id: engine.providerId, name: engine.name, ...(agentDeviceId ? { agentDeviceId } : {}) }]);
+    if (family) {
+      // 本机多账号插件引擎(如 Antigravity)与 Anthropic/OpenAI 一样按账号拆平并自动合成合并路由(2026-12-02 用户裁决)。
+      const accounts = !agentDeviceId ? flattenableAccounts(catalog, engine.providerId) : null;
+      if (accounts) {
+        const expanded = accounts.map((account): FamilyMember => ({
+          id: engine.providerId,
+          name: engine.name,
+          accountId: account.id,
+          account,
+        }));
+        families.set(family, [...(families.get(family) ?? []), ...expanded]);
+      } else {
+        families.set(family, [...(families.get(family) ?? []), { id: engine.providerId, name: engine.name, ...(agentDeviceId ? { agentDeviceId } : {}) }]);
+      }
+    }
     const keys = ok ? pluginEngineModelKeys(engine) : null;
     if (keys && keys.size > 0) engineOffers.push({ engine, ...(agentDeviceId ? { agentDeviceId } : {}), family, keys });
   };
@@ -535,22 +549,27 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
         const key = pluginEngineSourceModelKey(model.id);
         if (!stopped.has(key)) stopped.set(key, model.displayName || model.id);
       }
+      const account = !source.agentDeviceId && source.accountId
+        ? catalog.localAccounts?.get(source.providerId)?.find((item) => item.id === source.accountId)
+        : undefined;
       const models = engine.models.length > 0
         ? engine.models
         : (engine.defaultModelAllowed !== false ? [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }] : []);
       const seen = new Set<string>();
       for (const model of models) {
         if (!isPluginEngineModelSelectable(engine, model.id)) continue;
+        if (account?.supportedModelIds && model.id !== PLUGIN_ENGINE_DEFAULT_MODEL && !account.supportedModelIds.has(model.id)) continue;
         const key = pluginEngineSourceModelKey(model.id);
         if (seen.has(key)) continue;
         const candidate: ModelGroupCandidate = {
           agentKind: 'acp', providerId: engine.providerId, model: model.id,
           ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
+          ...(source.accountId ? { accountId: source.accountId } : {}),
           ...(source.off ? { off: true } : {}), ...(source.weight ? { weight: source.weight } : {}),
         };
         if (catalog.pluginEngineAvailable && !catalog.pluginEngineAvailable(candidate, engine)) continue;
         seen.add(key);
-        push(key, model.displayName || model.id, { candidate, off: source.off }, whole);
+        push(key, model.displayName || model.id, { candidate, account, off: source.off }, whole);
       }
       continue;
     }

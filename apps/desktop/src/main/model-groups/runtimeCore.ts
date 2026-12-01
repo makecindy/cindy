@@ -48,8 +48,8 @@ export interface ModelGroupRunningSession {
 export interface ModelGroupRuntimePorts {
   scope(): string;
   localViews(): Promise<ProviderView[]>;
-  localAccounts?(views: readonly ProviderView[]): ReadonlyMap<string, readonly SourceCatalogAccount[]>;
-  warmLocalAccounts?(views: readonly ProviderView[]): Promise<void>;
+  localAccounts?(views: readonly ProviderView[], pluginEngines?: readonly PluginEngineView[]): ReadonlyMap<string, readonly SourceCatalogAccount[]>;
+  warmLocalAccounts?(views: readonly ProviderView[], pluginEngines?: readonly PluginEngineView[]): Promise<void>;
   localAccount?: ModelGroupResolverDeps['localAccount'];
   localCandidateAvailable?: ModelGroupResolverDeps['localCandidateAvailable'];
   /** 任务在本机账号池里实际绑定的账号(订阅账号池的任务绑定)。 */
@@ -97,7 +97,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     const scope = ports.scope();
     if (lastLocal?.scope !== scope) return;
     const { views, pluginEngines } = lastLocal;
-    const localAccounts = ports.localAccounts ? ports.localAccounts(views) : undefined;
+    const localAccounts = ports.localAccounts ? ports.localAccounts(views, pluginEngines) : undefined;
     setModelGroupSourceCatalog({
       views,
       ...(localAccounts && localAccounts.size > 0 ? { localAccounts } : {}),
@@ -229,7 +229,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     lastLocal = { scope, views, pluginEngines: ports.pluginEngines ? ports.pluginEngines() : [] };
     publishCatalog();
     if (ports.warmLocalAccounts) {
-      await ports.warmLocalAccounts(views).catch(() => undefined);
+      await ports.warmLocalAccounts(views, lastLocal.pluginEngines).catch(() => undefined);
       if (lastLocal?.scope === scope) publishCatalog();
     }
     void readRemoteCatalogs();

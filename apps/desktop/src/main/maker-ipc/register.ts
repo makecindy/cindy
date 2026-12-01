@@ -29,7 +29,13 @@ import { accountIdValid, readAccountBinding } from '../subscription-accounts/sto
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMembers.js';
 import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } from '../plugin-engine-accounts/failover.js';
-import { listPluginEngineSeparateProviders, onPluginEngineAccountsChanged, readPluginEngineTaskUsage } from '../plugin-engine-accounts/runtime.js';
+import {
+  bindSessionPluginEngineAccount,
+  listPluginEngineSeparateProviders,
+  onPluginEngineAccountsChanged,
+  readPluginEngineTaskUsage,
+  readSessionBoundPluginEngineAccount,
+} from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
 import { createSessionControlRuntimeWriter } from './sessionControlRuntimeWriter.js';
@@ -5433,7 +5439,13 @@ export async function acquirePendingAgentSwitchForDirectSend(
  * `replace` 只在切换刚关闭旧原生会话后传入，任务才从原账号改绑到新账号。
  */
 async function pinRoutedLocalSource(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
-  if (accountId) await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
+  if (accountId) {
+    if (pluginEngineKeyFromProviderId(providerId)) {
+      await bindSessionPluginEngineAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
+    } else {
+      await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
+    }
+  }
   if (readProviderGroup(providerId)) await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
 }
 
@@ -5441,7 +5453,11 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
 function routedLocalAccountStep(
   sessionId: string, providerId: string, accountId: string | undefined, changes = false, commitRoute?: () => void,
 ) {
-  const bound = accountId ? readSessionBoundSubscriptionAccount(sessionId, providerId) : undefined;
+  const bound = accountId
+    ? (pluginEngineKeyFromProviderId(providerId)
+        ? readSessionBoundPluginEngineAccount(sessionId, providerId)
+        : readSessionBoundSubscriptionAccount(sessionId, providerId))
+    : undefined;
   const moves = changes || (!!accountId && !!bound && bound !== accountId);
   return {
     changes: moves,

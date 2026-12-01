@@ -88,6 +88,7 @@ import {
   ChevronRight,
   ChevronUp,
   Ellipsis,
+  Sparkles,
   Folder,
   Hand,
   Image,
@@ -8240,13 +8241,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             testID="session.planModeChip"
           />
         ) : null}
-        {composerRuntimeSummary ? (
+        {composerRuntimeSummary ? (() => {
+          // 自定义智能路由持续托管且无待生效的手动切引擎意图时，按钮继续显示自定义路由名，不切成实际跑的具体模型名（2026-12-02 用户裁决）。
+          const customManagedRoute = !composerPreparationIntent
+            && activeSessionModelGroupBinding
+            && !activeSessionModelGroupBinding.isSourceRoute
+            ? activeSessionModelGroupBinding
+            : null;
+          return (
           <ComposerRuntimePill
             disabled={controlBusy || !canConfigureSessionModel}
-            accessibilityLabel={composerRuntimeAccessibilityLabel}
-            fastOn={composerPluginEngineLabel ? false : composerPillFastOn}
-            label={composerRuntimeLabel}
-            leading={composerPluginEngineLabel ? (
+            accessibilityLabel={customManagedRoute ? `${customManagedRoute.routeName} · ${composerRuntimeAccessibilityLabel}` : composerRuntimeAccessibilityLabel}
+            fastOn={customManagedRoute || composerPluginEngineLabel ? false : composerPillFastOn}
+            label={customManagedRoute ? customManagedRoute.routeName : composerRuntimeLabel}
+            leading={customManagedRoute ? (
+              <Sparkles color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+            ) : composerPluginEngineLabel ? (
               <PluginEngineMark
                 iconDataUrl={composerPluginEngineLabel.iconDataUrl}
                 remote={pluginEngineTargetIsRemote}
@@ -8261,7 +8271,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ) : composerPillSourceId ? (
               // 正常态显示真正生效来源；断开态显示 DB 中的真实来源并使用状态色，
               // 不静默换成 activeSourceId 的默认回退 Logo。
-              // 智能路由持续托管时叠路由角标；否则 Agent(下一条消息起)在另一台电脑运行叠远程标记。
+              // 合并供应商路由持续托管时叠路由角标；否则 Agent(下一条消息起)在另一台电脑运行叠远程标记。
               <MobileModelIconMark
                 color={composerSelectedSourceDisconnected ? colors.statusError : undefined}
                 icon={composerCatalogModel?.icon}
@@ -8277,7 +8287,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             onPress={toggleComposerModelPicker}
             testID="session.composerModelButton"
           />
-        ) : null}
+          );
+        })() : null}
       </ComposerToolbarLeftGroup>
       <ComposerToolbarSpacer />
       {/* 工具排右段顺序:[停止任务][语音占位][发送槽]。停止任务在语音左边(对齐桌面),

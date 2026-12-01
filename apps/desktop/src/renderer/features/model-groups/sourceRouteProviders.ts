@@ -335,34 +335,44 @@ export interface SourceRoutePluginEngines {
   engines: PluginEngineChoice[];
   hit(providerId: string | null | undefined, modelId: string): SourceRouteHit | null;
   shownAs(providerId: string | null | undefined, activeRouteId?: string | null, deviceId?: string | null): string | null;
+  shortName(providerId: string): string | null;
 }
 
 /**
- * 合并了插件执行引擎(如本机 Antigravity + 分享来的 Antigravity)的供应商路由在选择器里的样子：
- * 与内置供应商路由同一条规则，拼成一个带路由角标的插件引擎格；添加来源时同时保留真实成员。
+ * 合并了插件执行引擎(如本机多账号 Antigravity、本机 + 分享来的 Antigravity)的供应商路由在选择器里的样子：
+ * 与内置供应商路由同一条规则(2026-11-30 / 2026-12-02)：合并路由收在「智能路由」的二级菜单里，
+ * 真实插件引擎成员照常保留在左栏独立占格，不再隐藏成员；在左栏点成员就是只用那一家，在「智能路由」里点才是走路由。
  */
 export function withSourceRoutePluginEngines(
   engines: readonly PluginEngineChoice[],
   config: ModelGroupsConfig | null | undefined,
-  current?: { providerId: string; modelId: string; deviceId?: string | null; keepMember?: boolean } | null,
+  _current?: { providerId: string; modelId: string; deviceId?: string | null; keepMember?: boolean } | null,
   label?: (name: string, members: number) => string,
-  keepMembers = false,
+  _keepMembers = false,
 ): SourceRoutePluginEngines {
   const routes = (config?.sourceRoutes ?? []).filter((route) => !route.hidden);
-  const none: SourceRoutePluginEngines = { engines: [...engines], hit: () => null, shownAs: () => null };
+  const none: SourceRoutePluginEngines = { engines: [...engines], hit: () => null, shownAs: () => null, shortName: () => null };
   if (!config || routes.length === 0 || engines.length === 0) return none;
   const hits = new Map<string, SourceRouteHit>();
-  const memberOf = new Map<string, string>();
   const byRoute = new Map<string, string>();
+  const shortNames = new Map<string, string>();
   const virtual: PluginEngineChoice[] = [];
   for (const route of routes) {
     // 混有内置供应商与插件引擎的手动路由由 withSourceRouteProviders 承载，不重复拼第二格。
     if (route.sources.some((source) => !source.off && !pluginEngineKeyFromProviderId(source.providerId))) continue;
     // 已被用户取消参与路由的成员(source.off)、只并同名模型的来源不并入合并条目，照旧独立显示与选用。
-    const members = route.sources
-      .filter(isMergedRouteSource)
-      .flatMap((source) => engines.filter((engine) =>
-        engine.providerId === source.providerId && (engine.deviceId ?? null) === (source.agentDeviceId ?? null)));
+    const activeSources = route.sources.filter(isMergedRouteSource);
+    const seenMembers = new Set<string>();
+    const members: PluginEngineChoice[] = [];
+    for (const source of activeSources) {
+      for (const engine of engines) {
+        if (engine.providerId !== source.providerId || (engine.deviceId ?? null) !== (source.agentDeviceId ?? null)) continue;
+        const key = memberKey(engine.deviceId, engine.providerId);
+        if (seenMembers.has(key)) continue;
+        seenMembers.add(key);
+        members.push(engine);
+      }
+    }
     if (members.length === 0) continue;
     const id = `${SOURCE_ROUTE_PROVIDER_PREFIX}${route.id}`;
     const isMemberUsable = (engine: PluginEngineChoice) => isPluginEngineSelectable(engine) && !engine.suspended;
@@ -415,13 +425,14 @@ export function withSourceRoutePluginEngines(
       ?? members.find(isMemberUsable)
       ?? members[0];
     const cleanName = sourceRouteShortName(route);
+    shortNames.set(id, cleanName);
     virtual.push({
       ...base,
       key: id,
       providerId: id,
       deviceId: undefined,
       deviceName: undefined,
-      name: label ? label(cleanName, members.length) : cleanName,
+      name: label ? label(cleanName, activeSources.length) : cleanName,
       models: orderedModels,
       defaultModelAllowed: allowDefault,
       availability: hasUsableCandidate
@@ -431,21 +442,13 @@ export function withSourceRoutePluginEngines(
       hidden: undefined,
       suspended: undefined,
     });
-    for (const member of keepMembers ? [] : members) {
-      const isCurrent = member.providerId === current?.providerId && (member.deviceId ?? null) === (current.deviceId ?? null);
-      if (isCurrent && (current?.keepMember || !hits.has(`${id}\u0000${current!.modelId}`))) continue;
-      memberOf.set(memberKey(member.deviceId, member.providerId), id);
-    }
   }
   if (virtual.length === 0) return none;
   return {
-    engines: [
-      ...virtual,
-      ...engines.filter((engine) => !memberOf.has(memberKey(engine.deviceId, engine.providerId))),
-    ],
+    engines: [...virtual, ...engines],
     hit: (providerId, modelId) => (providerId ? hits.get(`${providerId}\u0000${modelId}`) ?? null : null),
-    shownAs: (providerId, activeRouteId, deviceId) =>
-      (activeRouteId && byRoute.get(activeRouteId)) || (providerId ? memberOf.get(memberKey(deviceId, providerId)) ?? null : null),
+    shownAs: (_providerId, activeRouteId) => (activeRouteId ? byRoute.get(activeRouteId) ?? null : null),
+    shortName: (providerId) => shortNames.get(providerId) ?? null,
   };
 }
 

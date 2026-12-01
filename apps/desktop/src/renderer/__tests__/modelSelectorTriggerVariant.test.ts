@@ -638,12 +638,26 @@ describe('ModelSelector trigger variants', () => {
     expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
 
     const selection = { type: 'route' as const, id: 'managed' };
+    // 自定义智能路由持续托管时（!isSourceRoute），按钮继续显示自定义路由名，不切成实际跑的具体模型名（2026-12-02 用户裁决）。
     rerender(React.createElement(ModelSelector, {
       ...props,
       modelGroups: {
         config: { routes: [] },
         active: selection,
         managedMeta: { selection, routeName: 'Managed route', autoSwitch: false },
+        onSelect: vi.fn(),
+      },
+    }));
+    expect(screen.getByRole('button', { name: /Managed route/ })).toBeTruthy();
+    expect(screen.queryByRole('button', effortButton)).toBeNull();
+
+    // 合并供应商路由持续托管时（isSourceRoute: true），按钮仍显示具体模型名并叠路由角标。
+    rerender(React.createElement(ModelSelector, {
+      ...props,
+      modelGroups: {
+        config: { routes: [] },
+        active: selection,
+        managedMeta: { selection, routeName: 'Anthropic', isSourceRoute: true, autoSwitch: true },
         onSelect: vi.fn(),
       },
     }));

@@ -277,12 +277,17 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
     if (pluginDeviceIds.length > 0) readRemotePluginCatalogues();
   }, [pluginDeviceIds, readRemotePluginCatalogues]);
 
-  // 读取本机多账号订阅池的账号列表，把每个账号平铺成独立来源选项，彻底消除两层自动。
-  const poolProviderKey = useMemo(() => providers
-    .filter((provider) => !provider.removed && !provider.subscriptionPoolAlias && ((provider.subscriptionAccountKeys?.length ?? 0) >= 2 || Boolean(provider.subscriptionPool) || Boolean(provider.subscriptionAccountPool)))
-    .map((provider) => provider.id)
+  // 读取本机多账号订阅池与插件引擎账号池的账号列表，把每个账号平铺成独立来源选项，彻底消除两层自动。
+  const poolProviderKey = useMemo(() => [
+    ...providers
+      .filter((provider) => !provider.removed && !provider.subscriptionPoolAlias && ((provider.subscriptionAccountKeys?.length ?? 0) >= 2 || Boolean(provider.subscriptionPool) || Boolean(provider.subscriptionAccountPool)))
+      .map((provider) => provider.id),
+    ...localPluginEngines
+      .filter((engine) => !engine.suspended && Boolean(engine.accounts?.methods.length))
+      .map((engine) => engine.providerId),
+  ]
     .sort()
-    .join('\n'), [providers]);
+    .join('\n'), [providers, localPluginEngines]);
   const [poolViews, setPoolViews] = useState<Record<string, SubscriptionPoolView>>({});
   useEffect(() => {
     const api = window.electronAPI?.subscriptionAccounts;
@@ -352,13 +357,42 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
         usable: usableProvider(provider),
       }];
     }),
-    ...localPluginEngines.map((engine): SourceOption => ({
-      key: optionKey({ providerId: engine.providerId }),
-      providerId: engine.providerId,
-      label: engine.name,
-      pluginEngine: engine,
-      usable: usableLocalPluginEngine(engine),
-    })),
+    ...localPluginEngines.flatMap((engine): SourceOption[] => {
+      const pool = !engine.suspended && engine.accounts?.methods.length ? poolViews[engine.providerId] : undefined;
+      const activeAccounts = pool?.accounts.filter((account) => !account.paused) ?? [];
+      if ((pool?.accounts.length ?? 0) >= 2 && activeAccounts.length > 0) {
+        const accountOptions = activeAccounts.map((account, index): SourceOption => {
+          const identity = account.identity?.trim() || t('providerGroup.member.accountFallback', { index: index + 1 });
+          const label = identity === engine.name ? identity : `${engine.name} · ${identity}`;
+          return {
+            key: optionKey({ providerId: engine.providerId, accountId: account.id }),
+            providerId: engine.providerId,
+            accountId: account.id,
+            label,
+            pluginEngine: engine,
+            usable: usableLocalPluginEngine(engine) && account.status !== 'signed-out' && account.status !== 'unavailable',
+          };
+        });
+        return [
+          ...accountOptions,
+          {
+            key: optionKey({ providerId: engine.providerId }),
+            providerId: engine.providerId,
+            label: engine.name,
+            pluginEngine: engine,
+            usable: usableLocalPluginEngine(engine),
+            fallbackOnly: true,
+          },
+        ];
+      }
+      return [{
+        key: optionKey({ providerId: engine.providerId }),
+        providerId: engine.providerId,
+        label: engine.name,
+        pluginEngine: engine,
+        usable: usableLocalPluginEngine(engine),
+      }];
+    }),
     ...(devices ?? []).flatMap((device) => (catalogs.get(device.deviceId)?.providers ?? [])
       .filter((provider) => !provider.removed && provider.remoteInvocationEnabled !== false)
       .map((provider): SourceOption => ({

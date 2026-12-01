@@ -185,7 +185,6 @@ import {
 } from '../../../shared/subscriptionModels';
 import { extractIpcError } from '@/utils/ipcError';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
-import { readModelPickerView } from '@/state/modelPickerView';
 import { seedDefaultFavorite } from '@/state/modelFavorites';
 import { useProviderModelMemoryVersion } from '@/state/providerModelMemory';
 import { useDeviceLinkModelMirrorVersion } from '@/state/deviceLinkModelMirror';
@@ -1567,24 +1566,20 @@ function ModelSelectorContentView({
       deviceIdProp,
     ],
   );
-  const { activeSourceRouteAtOpen } = routingMode;
+  const { activeSourceRouteAtOpen, customModelGroupActiveAtOpen } = routingMode;
   // 没在浏览其他电脑时列任务所在电脑的目录:本机任务是本机,被控电脑上的任务是那台。
   const homeDeviceId = remoteAgent?.homeDeviceId;
-  // 本机对话入口记住左栏页签与二级菜单(model-selector-unified.md §1.6)：不随当前是否临时浏览远程/分享目录开关，
-  // 否则点过其他电脑/分享后再点回本机页签会丢失记忆；记着上次本机页签时打开也不自动跳去远端目录(与 Mobile 对齐)。
   const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
-  const [hasRememberedViewAtOpen] = useState(() => rememberView && readModelPickerView().rail !== null);
-  // 面板里「当前选择」显示在哪份目录里。选着合并条目下的模型时是任务所在电脑的目录(合并后的那一格)：草稿里记的那个
-  // 成员可以在别的电脑上或是分享来的，按它算的话，面板会认为当前选择不在眼前这份目录里——不显示选中的行。
-  // 只管显示；引擎集合、档位记忆这些仍按草稿实际的运行位置(remoteAgentDeviceId)。
-  const selectionCatalogDeviceId = activeSourceRouteAtOpen ? null : remoteAgentDeviceId;
-  const preferredBrowseDeviceId = pluginEngines?.active || activeSourceRouteAtOpen ? null : remoteAgentDeviceId;
+  // 面板里「当前选择」显示在哪份目录里。选着合并条目下的模型或自定义智能路由时是任务所在电脑的目录：
+  // 底层命中的真实成员可能在别的电脑上或是分享来的，打开面板仍落在宿主目录对应的「智能路由」栏。
+  const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
+  const preferredBrowseDeviceId = pluginEngines?.active || activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
   const [remoteBrowse, setRemoteBrowse] = useState<{
     deviceId: string;
     /** null = 还不知道该落在哪个供应商格(等那台的目录到了再按当前来源 / 首个供应商定)。 */
     providerId: string | null;
   } | null>(() =>
-    !hasRememberedViewAtOpen && preferredBrowseDeviceId
+    preferredBrowseDeviceId
       ? { deviceId: preferredBrowseDeviceId, providerId: currentProviderIdProp ?? null }
       : null,
   );
@@ -1597,10 +1592,10 @@ function ModelSelectorContentView({
       (current?.deviceId ?? null) === preferredBrowseDeviceId
         ? current
         : preferredBrowseDeviceId
-          ? (hasRememberedViewAtOpen && current === null ? null : { deviceId: preferredBrowseDeviceId, providerId: null })
+          ? { deviceId: preferredBrowseDeviceId, providerId: null }
           : null,
     );
-  }, [hasRememberedViewAtOpen, preferredBrowseDeviceId]);
+  }, [preferredBrowseDeviceId]);
   const deviceId = remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;
   const catalogDeviceId = modelCatalogKey(deviceId, remoteAgent?.catalogHostDeviceId);
   /**
@@ -1775,6 +1770,7 @@ function ModelSelectorContentView({
     effectiveModelGroupsActive,
     sourceRoutes,
     homeSourceRoutes,
+    sourceRoutePluginEngines,
     currentProviderId,
     shownModelId,
     activeSourceRoute,
@@ -2088,7 +2084,7 @@ function ModelSelectorContentView({
   const boundEntryKey = boundEntry ? remoteProviderEntryKey(boundEntry.deviceId ?? '', boundEntry.providerId) : null;
   const groupBrowseTarget =
     browseHiddenEntry ??
-    (stayInGroup && !remoteBrowseTouched && !hasRememberedViewAtOpen && groupBrowseShown !== boundEntryKey ? boundEntry : null);
+    (stayInGroup && !remoteBrowseTouched && groupBrowseShown !== boundEntryKey ? boundEntry : null);
   if (groupBrowseTarget) {
     if (boundEntryKey !== null && groupBrowseShown !== boundEntryKey) setGroupBrowseShown(boundEntryKey);
     setRemoteBrowse(
@@ -3843,8 +3839,9 @@ function ModelSelectorContentView({
     (providerId: string): string =>
       sourceRoutes.shortName(providerId)
       ?? homeSourceRoutes.shortName(providerId)
+      ?? sourceRoutePluginEngines.shortName(providerId)
       ?? unifiedProviderHeading(providerId),
-    [sourceRoutes, homeSourceRoutes, unifiedProviderHeading],
+    [sourceRoutes, homeSourceRoutes, sourceRoutePluginEngines, unifiedProviderHeading],
   );
   // 档名多语言按**该行自己的引擎**取 capabilities 兜底名(不同 agent 的同名档可能有
   // 各自的英文名),优先仍是 i18n 词表 effortLevels.*。
@@ -4186,7 +4183,32 @@ function ModelSelectorContentView({
             {...(modelGroups && (modelGroupRows.length > 0 || (!!modelGroups.managedMeta && !!modelGroups.onDetach)) ? {
               modelGroupsView: <ModelGroupsPickerSection picker={modelGroups} query="" onPicked={() => onDismiss?.()} />,
             } : {})}
-            {...(homeSourceRoutes.providers.some((provider) => isSourceRouteProviderId(provider.id)) ? { hasMergedRoutes: true } : {})}
+            {...(homeSourceRoutes.providers.some((provider) => isSourceRouteProviderId(provider.id))
+              || sourceRoutePluginEngines.engines.some((engine) => isSourceRouteProviderId(engine.providerId))
+              ? { hasMergedRoutes: true }
+              : {})}
+            {...((() => {
+              const customRouteSelected =
+                !followSession?.active
+                && !pluginModels?.active
+                && (
+                  (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
+                  || (!!effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
+                );
+              if (customRouteSelected) {
+                const targetDeviceId = effectiveModelGroupsActive?.deviceId;
+                return { initialRouteTarget: { kind: 'custom' as const, ...(targetDeviceId ? { deviceId: targetDeviceId } : {}) } };
+              }
+              if (!followSession?.active && !pluginModels?.active && activeSourceRoute) {
+                const mergedId = isSourceRouteProviderId(currentProviderId)
+                  ? currentProviderId
+                  : isSourceRouteProviderId(effectivePluginEngines?.active?.providerId)
+                    ? effectivePluginEngines!.active!.providerId
+                    : null;
+                if (mergedId) return { initialRouteTarget: { kind: 'merged' as const, providerId: mergedId } };
+              }
+              return {};
+            })())}
             {...((modelGroups && modelGroupRows.length > 0) || (pluginModels && unifiedSelectionPolicy === 'personalized') ? {
               favoritesPinned: (
                 <>
@@ -4252,10 +4274,16 @@ function ModelSelectorContentView({
             query={query}
             narrowRows={narrowRows}
             compactEffortLabelOf={unifiedCompactEffortLabel}
-            // 选中插件模型或草稿智能路由(非供应商路由、非进行中任务托管)时，普通模型行不再同时显示选中底色。
+            // 选中插件模型或自定义智能路由(含进行中任务持续托管，非合并供应商路由)时，普通模型行不再同时显示选中底色。
             // 首行「跟随…」选中时，模型行(哪怕是解析出的同一个模型)不同时显示选中底色。
-            selected={followSession?.active || pluginModels?.active || (effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta) || pluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
-            selectedFavoriteUid={browsingSelectionCatalog && !pluginModels?.active && !(effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta) && !pluginEngines?.active
+            selected={followSession?.active || pluginModels?.active
+              || (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
+              || (effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
+              || pluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
+            selectedFavoriteUid={browsingSelectionCatalog && !pluginModels?.active
+              && !(!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
+              && !(effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
+              && !pluginEngines?.active
               ? selectedFavoriteUid : null}
             liveAgentKind={
               !browsingLiveCatalog || (unifiedSelectionPolicy === 'official' && configurationEnabled !== 'harness')
@@ -5438,7 +5466,7 @@ export function ModelSelector({
         effort: resolvePluginEngineEffort(pluginEnginePending.engine, pluginEnginePending.modelId, pluginEnginePending.effort),
         pending: true,
       }
-    : pluginEngineSession
+    : pluginEngineSession && !shownModelGroupRow
     ? {
         name: pluginEngineSession.engineName,
         engine: pluginEngineSession.engine,

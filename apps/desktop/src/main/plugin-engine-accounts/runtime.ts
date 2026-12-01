@@ -243,6 +243,75 @@ export function resolvePluginEngineProvider(providerId: string | null | undefine
   return readPluginEnginePool(ref.engineKey)?.providers?.[ref.suffix] ? ref : null;
 }
 
+export interface LocalPluginEngineAccountSource {
+  id: string;
+  label: string;
+  accountKey?: string;
+  paused: boolean;
+  usable: boolean;
+  running: number;
+  supportedModelIds?: ReadonlySet<string>;
+}
+
+/**
+ * Synchronous, side-effect-free projection of a local plugin engine account pool's individual
+ * accounts for Smart Routing flat source expansion (2026-12-02 user decision: multi-account
+ * plugin engines like Antigravity flatten into Smart Routing the same way as Anthropic/OpenAI).
+ */
+export function listPluginEnginePoolSources(providerId: string): LocalPluginEngineAccountSource[] | null {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
+  const state = currentRuntime();
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const raw = providerAccounts(pool, ref.suffix);
+  if (raw.length === 0) return null;
+  return raw.map((account) => {
+    const key = accountKey(ref.engineKey, account.id);
+    const snapshot = state.status.get(key);
+    const label = displayIdentity(snapshot?.status)?.trim() || account.lastConfirmedIdentity?.trim() || '';
+    const fingerprint = snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
+      ? snapshot.status.fingerprint
+      : undefined;
+    const models = snapshot?.status?.state === 'signed-in' && snapshot.status.models?.length
+      ? new Set(snapshot.status.models)
+      : undefined;
+    return {
+      id: account.id,
+      label,
+      ...(fingerprint ? { accountKey: fingerprint } : {}),
+      paused: account.paused,
+      usable: !account.paused && admissibleFor(snapshot, account),
+      running: state.running.get(key)?.size ?? 0,
+      ...(models ? { supportedModelIds: models } : {}),
+    };
+  });
+}
+
+/** Pins a session to a specific plugin engine account picked by Smart Routing. */
+export async function bindSessionPluginEngineAccount(
+  sessionId: string,
+  providerId: string,
+  accountId: string,
+  options?: { replace?: boolean },
+): Promise<boolean> {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return false;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  if (!providerAccounts(pool, ref.suffix).some((account) => account.id === accountId)) return false;
+  const key = `task:${sessionId}`;
+  const existing = readPluginEngineBinding(ref.engineKey, key);
+  if (existing && !options?.replace) return existing.accountId === accountId;
+  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId);
+  return true;
+}
+
+/** Reads the plugin engine account slot currently bound to a session, if any. */
+export function readSessionBoundPluginEngineAccount(sessionId: string, providerId: string): string | undefined {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref) return undefined;
+  return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
+}
+
 function dirOf(ref: { ghostId: string; harnessId: string }, accountId: string): string | undefined {
   return accountId === 'default' ? undefined : pluginEngineAccountDir(ref.ghostId, ref.harnessId, accountId);
 }

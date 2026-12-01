@@ -5,7 +5,7 @@ import { mobileProviderAccountTitle } from "./mobileModelRowPresentation";
 import { mobileCostMarks } from "./mobileModelRowPresentation";
 import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
 import { useMobileModelQuotas } from "./useMobileModelQuotas";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as ExpoCrypto from "expo-crypto";
 import {
   agentDeviceFavoriteSource,
@@ -71,15 +71,6 @@ import { UnifiedModelPickerView } from "./UnifiedModelPickerView";
 import { budgetRowDisabled, presentPickerPrice } from "./modelPickerRows";
 import { mobileWeeklyQuota } from "./mobileModelRowPresentation";
 import { useMobileMixedBalances } from "./useMobileMixedBalances";
-import {
-  hydrateModelPickerView,
-  modelPickerViewHydrated,
-  modelPickerViewScope,
-  readModelPickerView,
-  rememberModelPickerFilter,
-  rememberModelPickerSub,
-  subscribeModelPickerView,
-} from "./modelPickerViewMemory";
 import { modelBrand, type ModelBrand } from "@cindy/model-providers/model-brand";
 import type { ProviderLogoKind } from "@cindy/model-providers/branding";
 import { mobileAgentLabel } from "./sessionAgentSwitch";
@@ -487,23 +478,11 @@ export function UnifiedModelPickerSheet(
   const [remoteConfigs, setRemoteConfigs] = useState<
     ReadonlyMap<string, MobileModelConfiguration>
   >(new Map());
-  // 上次停在哪(只有对话入口记)：来源在下面的 effect 里恢复，每个来源里筛的厂商打开时读一次。
-  const viewScope = p.unified.rememberView ? modelPickerViewScope(p.unified.scope) : "";
-  const viewHydrated = useSyncExternalStore(subscribeModelPickerView, modelPickerViewHydrated, modelPickerViewHydrated);
+  // 本次打开期间各来源内选中的二级页签(厂商 / 收藏)；打开时按当前选中模型自动定位(2026-12-02 用户裁决)。
   const [subPicks, setSubPicks] = useState<Readonly<Record<string, string>>>({});
-  useEffect(() => {
-    if (!viewScope) return;
-    if (!viewHydrated) void hydrateModelPickerView();
-    else if (p.visible) {
-      const saved = readModelPickerView(viewScope);
-      // 以前记着「收藏」来源：现在收在「全部」的上方页签里。
-      setSubPicks(saved.filter === "favorites" ? { all: "favorites", ...saved.subs } : saved.subs);
-    }
-  }, [viewScope, viewHydrated, p.visible]);
-  // 打开时 Agent 在另一台电脑:目录读到后停在那台电脑的当前供应商上(用户先手动换过就不再跳)。
-  const initialRemoteFilter = useRef(false);
-  // 用户这次打开后自己点过来源:归组的任务读回来得晚,也不再把列表挪到组那一项。
+  // 用户这次打开后自己点过来源或二级页签：之后不再自动把列表挪到当前选中模型所在栏。
   const filterTouched = useRef(false);
+  const subTouched = useRef(false);
   const [favoriteEdit, setFavoriteEdit] = useState<{
     original: MobileModelFavorite;
     config: MobileModelConfiguration;
@@ -531,9 +510,10 @@ export function UnifiedModelPickerSheet(
   const lock = useRef(false);
   const opening = useRef(0);
   const [error, setError] = useState<string | null>(null);
-  // 草稿选着模型组时只有组行打勾(同时清除预览命中的插件引擎高亮)；进行中任务受持续托管(managedMeta)时仍保留当前真实运行模型的高亮(对齐桌面)。
-  const modelGroupActive = !!p.unified.modelGroups?.rows.some((row) => row.selected)
-    && !p.unified.modelGroups?.managedMeta;
+  // 草稿或进行中任务选着自定义智能路由（非合并供应商路由）时，只有该自定义路由行打勾，底下具体模型与插件引擎不再同时高亮（对齐桌面，2026-12-02 用户裁决）。
+  const customModelGroupManaged = !!p.unified.modelGroups?.managedMeta && !p.unified.modelGroups.managedMeta.isSourceRoute;
+  const modelGroupActive = customModelGroupManaged
+    || (!!p.unified.modelGroups?.rows.some((row) => row.selected) && !p.unified.modelGroups?.managedMeta);
   // 选择器打开：读一次插件引擎列表，并请那台电脑的插件重新上报模型(不轮询；每次打开同 scope 最多触发一次)。
   const pluginEngineOptions = p.unified.pluginEngines
     ? (modelGroupActive ? { ...p.unified.pluginEngines, active: null } : p.unified.pluginEngines)
@@ -561,8 +541,9 @@ export function UnifiedModelPickerSheet(
     opening.current += 1;
     setQuery("");
     setFilter("all");
-    initialRemoteFilter.current = true;
+    setSubPicks({});
     filterTouched.current = false;
+    subTouched.current = false;
     setTarget(null);
     setPluginTarget(null);
     setPluginEfforts(new Map());
@@ -2196,41 +2177,50 @@ export function UnifiedModelPickerSheet(
     ...localPluginFilters,
     ...listedProviders.filter((provider) => !isMobileSourceRouteProviderId(provider.id)).map(providerFilter),
   ];
-  const rawRememberedFilter = viewScope && viewHydrated ? readModelPickerView(viewScope).filter : undefined;
-  const rememberedFilter = rawRememberedFilter === "favorites" ? "all" : rawRememberedFilter;
   const selectedCatalogStatus = selectedCatalog?.status;
   // 那台被收进组里时同样先停在它上面,随即按 shownFilter 改看组那一项。
   const selectedRemoteFilter =
     selectedDeviceId && selectedSourceId
       ? remoteFilterId(selectedDeviceId, selectedSourceId)
       : null;
-  useEffect(() => {
-    if (!p.visible || !initialRemoteFilter.current) return;
-    // 记着上次停的来源时不跳到那台电脑的供应商：停在上次那一格(列表里没有选中的行，触发按钮上照常写着当前模型)。
-    if (pluginEngineActive || selectedDeviceId === null || rememberedFilter) {
-      initialRemoteFilter.current = false;
-      return;
-    }
-    // 那台电脑的目录还没读到:等一等再定;读不到就留在「全部模型」。
-    if (selectedCatalogStatus === undefined || selectedCatalogStatus === "loading")
-      return;
-    initialRemoteFilter.current = false;
-    if (selectedRemoteFilter) setFilter(selectedRemoteFilter);
-  }, [p.visible, pluginEngineActive, selectedDeviceId, selectedCatalogStatus, selectedRemoteFilter, rememberedFilter]);
-  // 归组的任务打开即停在组那一项(组的归属读回来得晚也挪过去,用户自己点过来源就不再挪)。
   const boundFilter = boundGroup ? groupFilterOf(boundGroup) : null;
+  const selectedPluginFilter = pluginEngineOptions?.active
+    ? pluginEngineFilterId(pluginEngineOptions.active.providerId, pluginEngineOptions.active.deviceId)
+    : null;
+  // 打开时默认定位到当前选中项所在那一栏（含对应厂商二级页签，2026-12-02 用户裁决）。
+  const allFilterIds = new Set([
+    ...localFilters.map((item) => item.id),
+    ...sourceFilters.map((item) => item.id),
+    ...remotePluginFilters.map((item) => item.id),
+  ]);
+  const initialSelectionFilter = (() => {
+    if (modelGroupActive) return allFilterIds.has(MODEL_GROUPS_FILTER_ID) ? MODEL_GROUPS_FILTER_ID : null;
+    if (selectedPluginFilter) return allFilterIds.has(selectedPluginFilter) ? selectedPluginFilter : null;
+    if (shownMergedSourceId) return allFilterIds.has(shownMergedSourceId) ? shownMergedSourceId : null;
+    if (boundFilter) return allFilterIds.has(boundFilter) ? boundFilter : null;
+    if (selectedRemoteFilter) {
+      if (selectedCatalogStatus === undefined || selectedCatalogStatus === "loading") return null;
+      return selectedRemoteFilter;
+    }
+    if (sourceId && keepModel.modelId && allFilterIds.has(sourceId)) return sourceId;
+    return null;
+  })();
+  const selectedLocalEntryModelId =
+    initialSelectionFilter && initialSelectionFilter === sourceId
+      ? rows.find((item) => item.selected && item.entry.providerId === sourceId)?.entry.modelId ?? keepModel.modelId
+      : null;
+  const initialSelectionBrand =
+    selectedLocalEntryModelId && !shownMergedSourceId
+      ? modelBrand({ id: selectedLocalEntryModelId })?.key ?? null
+      : null;
   useEffect(() => {
-    if (!p.visible || filterTouched.current || !boundFilter || rememberedFilter) return;
-    initialRemoteFilter.current = false;
-    setFilter(boundFilter);
-  }, [p.visible, boundFilter, rememberedFilter]);
-  // 停在上次停的来源：这次不在(供应商断开了、目录还没读回来)时仍显示「全部」，它出现后回到它；用户这次自己点过来源就不再挪。
-  const rememberedAvailable = !!rememberedFilter && localFilters.some((item) => item.id === rememberedFilter);
+    if (!p.visible || filterTouched.current || !initialSelectionFilter) return;
+    setFilter(initialSelectionFilter);
+  }, [p.visible, initialSelectionFilter]);
   useEffect(() => {
-    if (!p.visible || filterTouched.current || !rememberedFilter || !rememberedAvailable) return;
-    initialRemoteFilter.current = false;
-    setFilter(rememberedFilter);
-  }, [p.visible, rememberedFilter, rememberedAvailable]);
+    if (!p.visible || subTouched.current || !initialSelectionFilter || !initialSelectionBrand) return;
+    setSubPicks({ [initialSelectionFilter]: initialSelectionBrand });
+  }, [p.visible, initialSelectionFilter, initialSelectionBrand]);
   // 行尾能就地调什么：推理强度(至少两档)和速度(模型与入口都支持时)。收藏那几行不给——它们写的是存下的那份副本，
   // 改原收藏走详情页里的「编辑原收藏」；不能选的行也不给。
   const quickOptions = (item: UnifiedMobileRow): UnifiedMobileQuickOptions | null => {
@@ -2275,12 +2265,12 @@ export function UnifiedModelPickerSheet(
           ],
           active: allFavoritesSub ? "favorites" : BRAND_ALL,
           onSelect: (key: string) => {
+            subTouched.current = true;
             const sub = key === BRAND_ALL ? null : key;
             setSubPicks((previous) => Object.fromEntries([
               ...Object.entries(previous).filter(([id]) => id !== "all"),
               ...(sub ? [["all", sub] as [string, string]] : []),
             ]));
-            if (viewScope) rememberModelPickerSub(viewScope, "all", sub);
           },
         }
       : undefined;
@@ -2296,12 +2286,12 @@ export function UnifiedModelPickerSheet(
           ],
           active: activeBrand,
           onSelect: (key: string) => {
+            subTouched.current = true;
             const brand = key === BRAND_ALL ? null : key;
             setSubPicks((previous) => Object.fromEntries([
               ...Object.entries(previous).filter(([id]) => id !== brandFilterId),
               ...(brand ? [[brandFilterId, brand] as [string, string]] : []),
             ]));
-            if (viewScope && localFilters.some((item) => item.id === brandFilterId)) rememberModelPickerSub(viewScope, brandFilterId, brand);
           },
         },
       } : {})}
@@ -2330,11 +2320,8 @@ export function UnifiedModelPickerSheet(
       onQuery={setQuery}
       filter={shownFilter}
       onFilter={(value) => {
-        initialRemoteFilter.current = false;
         filterTouched.current = true;
         setFilter(value);
-        // 别的电脑上的来源不记：恢复它等于一打开选择器就向那台电脑发请求。
-        if (viewScope && localFilters.some((item) => item.id === value)) rememberModelPickerFilter(viewScope, value);
       }}
       routesTitle={t("models.modelGroups.routing")}
       filters={[

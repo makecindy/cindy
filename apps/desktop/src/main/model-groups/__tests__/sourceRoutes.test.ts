@@ -804,6 +804,91 @@ describe('provider routes', () => {
       sources: [{ providerId: 'xai-local' }, { providerId: 'xai-work', agentDeviceId: 'mac-mini' }],
     });
   });
+
+  // 2026-12-02 用户裁决（PR #14390）：Antigravity 等插件执行引擎在本机登录多个账号时，与 Anthropic / OpenAI 一样
+  // 自动拆平合成一条 `auto:antigravity` 合并路由，逐个账号支持开关/排序/权重/暂停与按账号模型子集；仅 1 个账号时不合成。
+  // Tier: unit。
+  it('flattens a multi-account local plugin engine into an automatic source route with per-account controls', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agy = {
+      key: '_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      providerId: agyProviderId,
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'claude-opus-5', displayName: 'Claude Opus 5' },
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+    const accounts = [
+      { id: 'a1', label: 'a1@example.test', usable: true },
+      { id: 'a2', label: 'a2@example.test', usable: true, supportedModelIds: new Set(['gemini-4-neon']) },
+      { id: 'a3', label: 'a3@example.test', usable: true },
+      { id: 'paused', label: 'paused@example.test', paused: true, usable: true },
+    ];
+    const stored: ModelGroupsConfig = {
+      routes: [],
+      autoStrategy: { 'auto:antigravity': 'weighted' },
+      autoSources: {
+        'auto:antigravity': [
+          { providerId: agyProviderId, accountId: 'a3', weight: 4 },
+          { providerId: agyProviderId, accountId: 'a1', off: true },
+        ],
+      },
+    };
+    const config = effectiveModelGroupsConfig(stored, {
+      views: [OTHER],
+      pluginEngines: [agy],
+      localAccounts: new Map([[agyProviderId, accounts]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    const agyRoute = config.sourceRoutes?.find((r) => r.id === 'auto:antigravity');
+    expect(agyRoute).toEqual({
+      id: 'auto:antigravity',
+      name: 'Antigravity',
+      strategy: 'weighted',
+      auto: true,
+      sources: [
+        { providerId: agyProviderId, accountId: 'a3', weight: 4 },
+        { providerId: agyProviderId, accountId: 'a1', off: true },
+        { providerId: agyProviderId, accountId: 'a2' },
+      ],
+    });
+    const agyChildren = childrenOf(config, 'auto:antigravity');
+    const opus = agyChildren.find((r) => r.candidates[0]?.model === 'claude-opus-5')!;
+    const gemini = agyChildren.find((r) => r.candidates[0]?.model === 'gemini-4-neon')!;
+    // a2 仅支持 gemini-4-neon，不出现在 claude-opus-5；a1 带 off: true；a3 带 weight: 4。
+    expect(opus.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'claude-opus-5', weight: 4 },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'claude-opus-5', off: true },
+    ]);
+    expect(gemini.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon', weight: 4 },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon', off: true },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+    ]);
+    // 借调到 Anthropic 的同名模型仍然保留。
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+      { providerId: 'anthropic' },
+      { providerId: agyProviderId, sameModelsOnly: true },
+    ]);
+    // 只有 1 个账号且无远端时，不自动合成 auto:antigravity。
+    const singleAccount = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [OTHER],
+      pluginEngines: [agy],
+      localAccounts: new Map([[agyProviderId, [accounts[0]!]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(singleAccount.sourceRoutes?.find((r) => r.id === 'auto:antigravity')).toBeUndefined();
+  });
 });
 
 // Unit: current placement must not add old connection names alongside the

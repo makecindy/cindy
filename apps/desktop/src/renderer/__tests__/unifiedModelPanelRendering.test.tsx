@@ -277,7 +277,7 @@ import {
   updateModelFavorite,
   setModelFavoritesOwner,
 } from '@/state/modelFavorites';
-import { __resetForTest as resetPickerView, readModelPickerView } from '@/state/modelPickerView';
+import { __resetForTest as resetPickerView } from '@/state/modelPickerView';
 import {
   __resetForTest as resetRecentModels,
   listRecentModels,
@@ -412,8 +412,9 @@ it('isolates request model tuning by location and discards it when the picker cl
 
 function renderPanel(
   props: Partial<React.ComponentProps<typeof ModelSelectorContent>> = {},
+  options?: { keepInitialRail?: boolean },
 ): ReturnType<typeof render> {
-  return render(
+  const result = render(
     React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'claude-opus-5',
       effort: 'medium',
@@ -425,6 +426,12 @@ function renderPanel(
       ...props,
     }),
   );
+  // 2026-12-02：选择器打开默认定位到当前选中项所在栏；未传 keepInitialRail 且非远端任务时，既有跨供应商用例先切到「全部」。
+  if (!options?.keepInitialRail && !props.remoteAgent?.selectedDeviceId) {
+    const allTab = result.container.querySelector<HTMLElement>('[data-rail-item="all"]');
+    if (allTab && allTab.getAttribute('aria-pressed') !== 'true') fireEvent.click(allTab);
+  }
+  return result;
 }
 
 // #12816, unit: an empty snapshot followed by 80 models in the same opening
@@ -5018,6 +5025,8 @@ describe('Worker creation with the real model picker', () => {
   it.each([true, false])('selects and submits a Pi API route (SSH: %s)', async (sshRemote) => {
     const onCreate = renderWorker(sshRemote);
     const list = await screen.findByRole('listbox');
+    const allTab = document.querySelector<HTMLElement>('[data-rail-item="all"]');
+    if (allTab && allTab.getAttribute('aria-pressed') !== 'true') fireEvent.click(allTab);
     for (const restricted of [...subscriptionModels, bridgedModel]) {
       expect(within(list).queryByText(restricted.name) !== null).toBe(!sshRemote);
     }
@@ -5320,6 +5329,7 @@ describe('Teammate settings with the real model picker', () => {
     providersRef.providers = readyProviders;
     providersRef.loading = false;
     view.rerender(<BotModelChainEditor value={[route]} onChange={change} />);
+    await act(async () => { fireEvent.click(document.querySelector('[data-rail-item="all"]')!); });
     await act(async () => { fireEvent.click(within(rowFor('GPT-5.6')).getByText('GPT-5.6')); });
     expect(change).toHaveBeenLastCalledWith([expect.objectContaining({ providerId: 'openai', model: 'gpt-5.6' })]);
   });
@@ -5378,6 +5388,7 @@ describe('Teammate settings with the real model picker', () => {
     const view = render(<Editor />);
     fireEvent.click(view.container.querySelector('button[aria-haspopup="listbox"]')!);
     await screen.findByRole('listbox');
+    await act(async () => { fireEvent.click(document.querySelector('[data-rail-item="all"]')!); });
     const flyout = await openRowFlyout('GPT-5.5');
     const fast = await waitFor(() => { const radio = speedRadio(flyout, 'fast'); expect(radio).not.toBeNull(); return radio!; });
     await act(async () => { fireEvent.click(fast); });
@@ -5400,6 +5411,7 @@ it('teammate model exposes supported Harness choices', async () => {
   const view = render(<Editor />);
   fireEvent.click(view.container.querySelector('button[aria-haspopup="listbox"]')!);
   await screen.findByRole('listbox');
+  await act(async () => { fireEvent.click(document.querySelector('[data-rail-item="all"]')!); });
   const flyout = await openRowFlyout('GPT-5.6');
   const cc = flyout.querySelector('[data-engine-capsule="cc"]') as HTMLElement;
   const codex = flyout.querySelector('[data-engine-capsule="codex"]');
@@ -5511,47 +5523,71 @@ describe('外层 ModelSelector · 取消当前选中的收藏先应用默认配�
   });
 });
 
-// 2026-11-30 用户裁决(取代 2026-09-08「默认打开『全部』」，model-selector-unified.md §1.6)：选择器打开时停在上次停的那一格。
-// 真实入口：ModelSelectorContent + 左栏点击。覆盖缺口：此前每次挂载都从「全部」开始，没有任何记忆，也就没有测试约束
-// 「谁记、记什么、记着的那一格没了怎么办」。最小失败输入：对话入口点一格后重开；非对话入口点一格后重开；记着一个这次
-// 目录里没有的供应商。失效后果：设置页的选择器被对话里的习惯带偏、记着的格没了时打开是一片空白，或根本没记住。Tier: unit。
-describe('统一面板 · 打开时停在上次的那一格', () => {
+// 2026-12-02 用户裁决(取代 2026-11-30「停在上次那一格」，model-selector-unified.md §1.6)：
+// 每次打开选择器默认定位到当前选中项所在的那一栏（含对应二级菜单）；未选中/跟随默认/当前供应商不在左栏时回落「全部」。
+// 同时验证：托管中的自定义路由在列表只亮自定义路由行且停在「智能路由 → 自定义路由」；多账号插件引擎（如 Antigravity）
+// 合成的合并路由归进「智能路由」二级页签，同时 Antigravity 本身照常留在左栏。Tier: unit。
+describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
   const pressed = () => document.querySelector('[data-rail-item][aria-pressed="true"]')?.getAttribute('data-rail-item');
+  const pressedSub = () => document.querySelector('[data-picker-sub-tab][aria-pressed="true"]')?.getAttribute('data-picker-sub-tab');
   const railCell = (key: string) => document.querySelector<HTMLElement>(`[data-rail-item="${key}"]`)!;
 
-  it('对话入口点过的那一格，重开后还在；设置里的选择器不记也不受影响', async () => {
-    const first = renderPanel({ recordRecentUsage: true });
-    expect(pressed()).toBe('all');
+  it('每次打开定位到当前选中模型所在供应商栏，不受上次浏览切过的格或 localStorage 影响', async () => {
+    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'provider', providerId: 'openai' }, subs: {} }));
+    const first = renderPanel({ recordRecentUsage: true, currentProviderId: 'anthropic', modelId: 'claude-opus-5' }, { keepInitialRail: true });
+    expect(pressed()).toBe('provider:anthropic');
+    expect(document.querySelector('[data-group-provider="openai"]')).toBeNull();
+    // 用户手动切到别的栏后，不再被拉回。
     await act(async () => { fireEvent.click(railCell('provider:openai')); });
     expect(pressed()).toBe('provider:openai');
-    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
     first.unmount();
 
-    // 重开(新的一次挂载)：停在上次那一格，列表里只有那一家的模型。
-    const again = renderPanel({ recordRecentUsage: true });
+    // 重开且当前选中仍是 anthropic：重新定位回 anthropic；换选 openai 则定位到 openai。
+    const reopenAnthropic = renderPanel({ recordRecentUsage: true, currentProviderId: 'anthropic', modelId: 'claude-opus-5' }, { keepInitialRail: true });
+    expect(pressed()).toBe('provider:anthropic');
+    reopenAnthropic.unmount();
+
+    const reopenOpenAi = renderPanel({ recordRecentUsage: true, currentProviderId: 'openai', modelId: 'gpt-5.6' }, { keepInitialRail: true });
     expect(pressed()).toBe('provider:openai');
-    expect(document.querySelector('[data-group-provider="anthropic"]')).toBeNull();
-    again.unmount();
+    reopenOpenAi.unmount();
 
-    // 不是对话入口(设置页、定时任务等共用这个面板)：照旧从「全部」开始，在里面点哪一格也不改记着的。
-    const settings = renderPanel();
-    expect(pressed()).toBe('all');
-    await act(async () => { fireEvent.click(railCell('provider:anthropic')); });
-    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
-    settings.unmount();
-  });
-
-  it('记着的那一格这次不在(供应商断开了)：显示「全部」，不是一片空白', async () => {
-    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'provider', providerId: 'gone-provider' }, subs: {} }));
-    renderPanel({ recordRecentUsage: true });
+    // 跟随默认 / 当前供应商不在左栏时回落「全部」。
+    const fallback = renderPanel({ currentProviderId: 'gone-provider', modelId: 'unknown' }, { keepInitialRail: true });
     expect(pressed()).toBe('all');
     expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
-    // 别的电脑上的格、认不出的形状都不恢复。
-    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'remote-provider', deviceId: 'mini', providerId: 'anthropic' } }));
-    expect(readModelPickerView().rail).toBeNull();
+    fallback.unmount();
   });
 
-  it('点过远程/分享格后再点回本机格仍记住本机格，且有本机记忆时打开远程任务不被远端目录抢走', async () => {
+  it('聚合供应商打开时直接落在当前模型对应的厂商二级页签', () => {
+    const prevProviders = providersRef.providers;
+    providersRef.providers = [
+      ...(prevProviders as ProviderView[]).filter((provider) => provider.id !== 'xd'),
+      {
+        id: 'xd',
+        name: 'Cindy AI',
+        source: 'builtin',
+        logoKind: 'xd',
+        agents: ['claude-code'],
+        auth: { method: 'api-key' },
+        connected: true,
+        routing: { 'claude-code': { enabled: true } },
+        models: {
+          'claude-code': [
+            { id: 'anthropic/claude-opus-5', name: 'Claude Opus 5', group: 'claude', sortOrder: 0, contextWindow: 200_000, efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: false },
+            { id: 'openai/gpt-5.6', name: 'GPT-5.6', group: 'gpt', sortOrder: 1, contextWindow: 200_000, efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: false },
+            { id: 'google/gemini-3-pro', name: 'Gemini 3 Pro', group: 'gemini', sortOrder: 2, contextWindow: 200_000, efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: false },
+          ],
+        },
+      },
+    ];
+    onTestFinished(() => { providersRef.providers = prevProviders; });
+
+    renderPanel({ currentProviderId: 'xd', modelId: 'google/gemini-3-pro' }, { keepInitialRail: true });
+    expect(pressed()).toBe('provider:xd');
+    expect(pressedSub()).toBe('google');
+  });
+
+  it('远端/分享任务打开时定位到对应远端供应商栏', () => {
     const shareProviders = [
       { ...(providersRef.providers as ProviderView[]).find((provider) => provider.id === 'anthropic')!, remoteInvocationEnabled: true },
     ] as ProviderView[];
@@ -5559,32 +5595,131 @@ describe('统一面板 · 打开时停在上次的那一格', () => {
     remoteProvidersRef.providers = shareProviders;
     onTestFinished(() => { remoteProvidersRef.providers = prevRemote; });
 
-    const remoteAgent = { devices: [{ deviceId: 'share:s1', name: '来自朋友的分享' }], selectedDeviceId: null as string | null };
-    const first = renderPanel({ recordRecentUsage: true, remoteAgent });
-    // 先记住 openai，再去点一次分享格（不覆盖记忆），然后点回 anthropic：必须把 anthropic 记下来。
-    await act(async () => { fireEvent.click(railCell('provider:openai')); });
-    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
-
-    await act(async () => { fireEvent.click(railCell('remote:share:s1:anthropic')); });
-    expect(pressed()).toBe('remote:share:s1:anthropic');
-    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
-
-    await act(async () => { fireEvent.click(railCell('provider:anthropic')); });
-    expect(pressed()).toBe('provider:anthropic');
-    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'anthropic' });
-    first.unmount();
-
-    // 重开一个当前落在分享上的任务：仍停在上次记住的本机格（anthropic），不被远端目录抢走。
-    const reopened = renderPanel({
+    renderPanel({
       recordRecentUsage: true,
       remoteAgent: { devices: [{ deviceId: 'share:s1', name: '来自朋友的分享' }], selectedDeviceId: 'share:s1' },
       currentProviderId: 'anthropic',
-    });
-    expect(pressed()).toBe('provider:anthropic');
-    reopened.unmount();
+      modelId: 'claude-opus-5',
+    }, { keepInitialRail: true });
+    expect(pressed()).toBe('remote:share:s1:anthropic');
   });
 
-  it('「全部」顶上可切「最近 / 收藏」并记住，且兼容迁移旧版记下的 recent / favorites 左栏', async () => {
+  it('自定义路由托管时打开停在「智能路由 → 自定义路由」且不亮具体模型；合并插件引擎归进「智能路由」且左栏保留 Antigravity', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyEngine = {
+      key: '_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      providerId: agyProviderId,
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['medium' as const, 'high' as const] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    const config = {
+      routes: [
+        {
+          id: 'my-route',
+          name: '顶级主力',
+          strategy: 'expiring' as const,
+          candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }],
+        },
+        {
+          id: 'src:agy:gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
+            { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+          ],
+        },
+      ],
+      sourceRoutes: [
+        {
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [
+            { providerId: agyProviderId, accountId: 'a1' },
+            { providerId: agyProviderId, accountId: 'a2' },
+          ],
+        },
+      ],
+    };
+
+    // 1) 托管中的自定义智能路由：停在「智能路由 → 自定义路由」，且切回 Anthropic 栏时具体模型不再打勾。
+    const managedSelection = { type: 'route' as const, id: 'my-route' };
+    const managed = renderPanel({
+      currentProviderId: 'anthropic',
+      modelId: 'claude-opus-5',
+      pluginEngines: { engines: [agyEngine], active: null, onSelect: vi.fn() },
+      modelGroups: {
+        config,
+        active: managedSelection,
+        managedMeta: { selection: managedSelection, routeName: '顶级主力', isSourceRoute: false, autoSwitch: true },
+        onSelect: vi.fn(),
+        onPickMerged: vi.fn(),
+      },
+    }, { keepInitialRail: true });
+    expect(pressed()).toBe('model-groups');
+    expect(pressedSub()).toBe(':groups');
+    // Antigravity 本身仍在左栏独立显示，合并路由作为二级页签出现在「智能路由」里。
+    expect(document.querySelector(`[data-rail-item="plugin-engine:${agyProviderId}"]`)).toBeTruthy();
+    expect(document.querySelector('[data-picker-sub-tab="sroute:auto:antigravity"]')).toBeTruthy();
+    // 切到 Anthropic 栏，底下被路由挑出的 claude-opus-5 不再显示选中态。
+    await act(async () => { fireEvent.click(railCell('provider:anthropic')); });
+    expect(rowFor('Opus 5').getAttribute('aria-selected')).toBe('false');
+    managed.unmount();
+
+    // 2) 选中 Antigravity 合并路由下的模型时，打开直接定位到「智能路由 → Antigravity 合并路由」二级页签。
+    const mergedSelection = { type: 'route' as const, id: 'src:agy:gemini-4-neon' };
+    const mergedAgy = renderPanel({
+      currentProviderId: agyProviderId,
+      modelId: 'gemini-4-neon',
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyProviderId, modelId: 'gemini-4-neon', effort: 'high' },
+        onSelect: vi.fn(),
+      },
+      modelGroups: {
+        config,
+        active: mergedSelection,
+        managedMeta: { selection: mergedSelection, routeName: 'Antigravity', isSourceRoute: true, autoSwitch: true },
+        onSelect: vi.fn(),
+        onPickMerged: vi.fn(),
+      },
+    }, { keepInitialRail: true });
+    expect(pressed()).toBe('model-groups');
+    expect(pressedSub()).toBe('sroute:auto:antigravity');
+    expect(document.querySelector(`[data-rail-item="plugin-engine:${agyProviderId}"]`)).toBeTruthy();
+    mergedAgy.unmount();
+
+    // 3) 直接选 Antigravity 插件引擎（无合并路由绑定）时，打开直接定位到左栏 Antigravity 格。
+    const directAgy = renderPanel({
+      currentProviderId: agyProviderId,
+      modelId: 'gemini-4-neon',
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyProviderId, modelId: 'gemini-4-neon', effort: 'high' },
+        onSelect: vi.fn(),
+      },
+      modelGroups: {
+        config,
+        active: null,
+        managedMeta: null,
+        onSelect: vi.fn(),
+        onPickMerged: vi.fn(),
+      },
+    }, { keepInitialRail: true });
+    expect(pressed()).toBe(`plugin-engine:${agyProviderId}`);
+    directAgy.unmount();
+  });
+
+  it('「全部」顶上可切「最近 / 收藏」，不跨次污染下次按当前选中定位', async () => {
     const first = renderPanel({ recordRecentUsage: true });
     expect(document.querySelector('[data-rail-item="recent"]')).toBeNull();
     expect(document.querySelector('[data-rail-item="favorites"]')).toBeNull();
@@ -5594,22 +5729,13 @@ describe('统一面板 · 打开时停在上次的那一格', () => {
       ':favorites',
     ]);
     await act(async () => { fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!); });
-    expect(document.querySelector('[data-picker-sub-tab=":favorites"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(readModelPickerView().subs.all).toBe(':favorites');
+    expect(pressedSub()).toBe(':favorites');
     first.unmount();
 
-    // 重开：回到「全部 → 收藏」上方页签。
-    const second = renderPanel({ recordRecentUsage: true });
-    expect(pressed()).toBe('all');
-    expect(document.querySelector('[data-picker-sub-tab=":favorites"]')?.getAttribute('aria-pressed')).toBe('true');
+    // 重开：回到当前选中的 anthropic，不再被上次停在「全部 → 收藏」带偏。
+    const second = renderPanel({ recordRecentUsage: true, currentProviderId: 'anthropic', modelId: 'claude-opus-5' }, { keepInitialRail: true });
+    expect(pressed()).toBe('provider:anthropic');
     second.unmount();
-
-    // 旧版 localStorage 记着独立左栏 recent / favorites 时自动迁到「全部」的对应上方页签。
-    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'recent' }, subs: {} }));
-    const migrated = renderPanel({ recordRecentUsage: true });
-    expect(pressed()).toBe('all');
-    expect(document.querySelector('[data-picker-sub-tab=":recent"]')?.getAttribute('aria-pressed')).toBe('true');
-    migrated.unmount();
   });
 
   it('二级页签固定在滚动区上方不随滚动消失，搜索框在右侧滚动区内且不进入 listbox，输入搜索不丢焦点', async () => {
@@ -6297,6 +6423,7 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     const select = vi.fn();
     const dismiss = vi.fn();
     render(<QuickDraft select={select} dismiss={dismiss} />);
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
     const row = rowFor('GPT-5.6');
     await act(async () => {
       if (gesture === 'click') fireEvent.click(row, { detail: 1 });
@@ -6315,6 +6442,7 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     const menu = await openRowQuickMenu(rowFor('Opus 5'));
     expect(menuSlider(menu)).toBeTruthy();
     await act(async () => fireEvent.click(rowFor('Opus 5').querySelector('[data-row-quick-config]') as HTMLElement));
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
     await act(async () => fireEvent.click(rowFor('GPT-5.6')));
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
   });

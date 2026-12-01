@@ -83,9 +83,9 @@ import { ModelConfigFlyout, type ModelConfigFlyoutState } from './ModelConfigFly
 import type { ModelMemoryAccessors } from './ModelSelector';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import { ProviderRailMark, UnifiedFlyoutHost } from './UnifiedFlyoutHost';
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { PickerSubTabs, type PickerSubTab } from './PickerSubTabs';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
-import { readModelPickerView, rememberModelPickerRail, rememberModelPickerSub } from '@/state/modelPickerView';
 import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
@@ -208,6 +208,8 @@ export interface UnifiedModelPanelProps {
   modelGroupsView?: ReactNode;
   /** 任务所在电脑上有合并后的供应商：正在看另一台电脑的目录时，`entries` 里没有它们，左栏那一格靠这个留着。 */
   hasMergedRoutes?: boolean;
+  /** 打开面板时当前选中的路由归属（自定义路由 / 合并供应商路由），用于默认定位到「智能路由」及对应二级菜单。 */
+  initialRouteTarget?: { kind: 'custom'; deviceId?: string } | { kind: 'merged'; providerId: string } | null;
   /**
    * 另一台电脑自己的模式(model-groups.md §6.3)：每台一格，排进那台电脑那一段；选中时列表区显示
    * `renderDeviceModelGroups(deviceId)`。不传 / 空数组就没有这些格。
@@ -556,6 +558,7 @@ function UnifiedModelPanelContent({
   pinnedTopHasRows = false,
   modelGroupsView,
   hasMergedRoutes,
+  initialRouteTarget = null,
   deviceModelGroupTabs,
   renderDeviceModelGroups,
   pluginEngines,
@@ -605,7 +608,7 @@ function UnifiedModelPanelContent({
   onUpstreamApplicationRequired,
   configurationEnabled = true,
   recordRecentUsage = false,
-  rememberView,
+  rememberView: _rememberView,
   selectionPolicy = 'personalized',
   deviceId,
   isRouteDisabled,
@@ -664,10 +667,19 @@ function UnifiedModelPanelContent({
         : undefined,
     [pluginEngines],
   );
+  // 合并插件引擎路由(`sroute:`)收在「智能路由」的二级菜单里，不再单独占左栏；真实插件引擎成员照常保留在左栏。
+  const mergedPluginEngines = useMemo(
+    () => (visiblePluginEngines?.engines ?? []).filter((engine) => isSourceRouteProviderId(engine.providerId)),
+    [visiblePluginEngines],
+  );
+  const directPluginEngines = useMemo(
+    () => (visiblePluginEngines?.engines ?? []).filter((engine) => !isSourceRouteProviderId(engine.providerId)),
+    [visiblePluginEngines],
+  );
   const pluginEngineTabs = useMemo<readonly PluginEngineRailTab[] | undefined>(() => {
     if (pluginEngineTabsProp) return pluginEngineTabsProp;
-    if (!visiblePluginEngines || visiblePluginEngines.engines.length === 0) return undefined;
-    return visiblePluginEngines.engines.map((engine) => ({
+    if (directPluginEngines.length === 0) return undefined;
+    return directPluginEngines.map((engine) => ({
       providerId: engine.providerId,
       ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
       name: pluginEngineChoiceLabel(engine),
@@ -675,7 +687,7 @@ function UnifiedModelPanelContent({
       key: engine.key,
       ...(isPluginEngineSelectable(engine) && engine.reportsUsage ? { reportsUsage: true } : {}),
     }));
-  }, [pluginEngineTabsProp, visiblePluginEngines, pluginEngineChoiceLabel]);
+  }, [pluginEngineTabsProp, directPluginEngines, pluginEngineChoiceLabel]);
   // Plugin engines without an explicit engine.deviceId belong to the task host computer
   // (controlled computer in Device Link, local computer otherwise), independent of remote browsing.
   const pluginUsageScope = useMemo<ProviderUsageScope | null>(
@@ -725,33 +737,63 @@ function UnifiedModelPanelContent({
 
   const sessionAgent = sessionEngineFilter?.currentAgent;
 
-  // 打开时停在上次停的那一格(2026-11-30 用户裁决，取代「默认打开『全部』」；state/modelPickerView.ts)。只有这台电脑上的
-  // 对话入口记(与「最近使用」同一个范围，见 rememberView / recordRecentUsage)：设置页、定时任务等共用这个面板的地方目录各不相同，
-  // 仍从「全部」开始；远程的任务也不记。记着的那一格这次没有(供应商断开了)时显示「全部」，见下面的 effectiveRail。
-  const remembersView = rememberView ?? recordRecentUsage;
-  const [viewMemory] = useState(() => (remembersView ? readModelPickerView() : null));
-  // 以前记着的是某个合并后的供应商那一格：它现在收在「智能路由」那一格里(二级菜单停在它上面)；
-  // 以前记着的是「最近」或「收藏」那一格：现在收在「全部」那一格的上方页签里。
-  const [restoredView] = useState(() => {
-    const saved = viewMemory?.rail;
-    const subs = viewMemory?.subs ?? {};
-    if (saved?.kind === 'provider' && isSourceRouteProviderId(saved.providerId)) {
-      return { rail: ROUTE_CELL, subs: { [ROUTE_CELL_KEY]: saved.providerId, ...subs } };
+  // 打开模型选择器时默认定位到当前选中项所在的那一栏与对应的二级菜单(2026-12-02 用户裁决)：
+  // 自定义路由 → 智能路由/自定义路由；合并供应商模型 → 智能路由/该合并供应商；插件引擎 → 该插件引擎；
+  // 普通供应商 → 该供应商(聚合供应商同步落到当前模型所属厂商的二级菜单)；跟随/未选/已隐藏栏 → 全部。
+  const selectionInitialTarget = useMemo((): { rail: UnifiedRailFilter; subs: Readonly<Record<string, string>> } => {
+    if (followSession?.active) return { rail: RAIL_ALL, subs: {} };
+    if (initialRouteTarget?.kind === 'custom') {
+      return initialRouteTarget.deviceId
+        ? { rail: { kind: 'model-groups', deviceId: initialRouteTarget.deviceId }, subs: {} }
+        : { rail: ROUTE_CELL, subs: { [ROUTE_CELL_KEY]: ROUTE_GROUPS } };
     }
-    if (saved?.kind === 'recent') {
-      return { rail: RAIL_ALL, subs: { ...subs, [ALL_CELL_KEY]: ALL_SUB_RECENT } };
+    if (initialRouteTarget?.kind === 'merged') {
+      return { rail: ROUTE_CELL, subs: { [ROUTE_CELL_KEY]: initialRouteTarget.providerId } };
     }
-    if (saved?.kind === 'favorites') {
-      return { rail: RAIL_ALL, subs: { ...subs, [ALL_CELL_KEY]: ALL_SUB_FAVORITES } };
+    if (pluginEngines?.active) {
+      if (isSourceRouteProviderId(pluginEngines.active.providerId)) {
+        return { rail: ROUTE_CELL, subs: { [ROUTE_CELL_KEY]: pluginEngines.active.providerId } };
+      }
+      return {
+        rail: {
+          kind: 'plugin-engine',
+          providerId: pluginEngines.active.providerId,
+          ...(pluginEngines.active.deviceId ? { deviceId: pluginEngines.active.deviceId } : {}),
+        },
+        subs: {},
+      };
     }
-    return { rail: saved ?? null, subs };
-  });
-  const [rail, setRail] = useState<UnifiedRailFilter>(() => restoredView.rail ?? { kind: 'all' });
-  // 恢复出来的那一格在目录读回来之前可能还不在左栏里：这段时间不把它丢掉(只是先显示「全部」)，等它出现。
-  // 用户自己点过一格以后，就按原来的规则——选着的格没了就回到「全部」。
-  const restoredRailKeyRef = useRef<string | null>(restoredView.rail ? railItemKey(restoredView.rail) : null);
-  // 一格里二级菜单停在哪一项(厂商、或「智能路由」里的哪条合并的供应商)：每一格各记各的，见下面的 pickSub。
-  const [subPicks, setSubPicks] = useState<Readonly<Record<string, string>>>(() => restoredView.subs);
+    if (selected.providerId && selected.modelId) {
+      if (isSourceRouteProviderId(selected.providerId)) {
+        return { rail: ROUTE_CELL, subs: { [ROUTE_CELL_KEY]: selected.providerId } };
+      }
+      const targetRail: UnifiedRailFilter = { kind: 'provider', providerId: selected.providerId };
+      const brandKey = modelBrand({ id: selected.modelId })?.key;
+      return {
+        rail: targetRail,
+        subs: brandKey ? { [railItemKey(targetRail)]: brandKey } : {},
+      };
+    }
+    return { rail: RAIL_ALL, subs: {} };
+  }, [followSession?.active, initialRouteTarget, pluginEngines?.active, selected.providerId, selected.modelId]);
+  const [rail, setRail] = useState<UnifiedRailFilter>(() => selectionInitialTarget.rail);
+  // 初始定位到的那一格在目录/路由读回来之前可能还不在左栏里：这段时间先按「全部」展示、不丢掉目标，等它出现；
+  // 用户自己点过一格后就按用户点的来。
+  const restoredRailKeyRef = useRef<string | null>(
+    selectionInitialTarget.rail.kind === 'all' ? null : railItemKey(selectionInitialTarget.rail),
+  );
+  const railTouchedRef = useRef(false);
+  const subTouchedRef = useRef(false);
+  const [subPicks, setSubPicks] = useState<Readonly<Record<string, string>>>(() => selectionInitialTarget.subs);
+  useEffect(() => {
+    if (!railTouchedRef.current) {
+      restoredRailKeyRef.current = selectionInitialTarget.rail.kind === 'all' ? null : railItemKey(selectionInitialTarget.rail);
+      setRail(selectionInitialTarget.rail);
+    }
+    if (!subTouchedRef.current) {
+      setSubPicks(selectionInitialTarget.subs);
+    }
+  }, [selectionInitialTarget]);
   // 外部切换引擎后回到默认视图，避免继续按旧引擎过滤。
   const lastSessionAgentRef = useRef(sessionAgent);
   useEffect(() => {
@@ -896,10 +938,15 @@ function UnifiedModelPanelContent({
 
   const localRailItems = remoteSources?.localRailItems;
   const remoteGroups = remoteSources?.groups;
-  // 合并后的供应商(`sroute:`)收在「智能路由」那一格里，不占左栏：有它们时这一格就在，哪怕一条自己排的路由都没有。
+  // 合并后的供应商与插件引擎(`sroute:`)收在「智能路由」那一格里，不占左栏：有它们时这一格就在，哪怕一条自己排的路由都没有。
   const mergedRouteIds = useMemo(
-    () => [...new Set(entries.map((entry) => entry.providerId).filter(isSourceRouteProviderId))],
-    [entries],
+    () => [
+      ...new Set([
+        ...entries.map((entry) => entry.providerId).filter(isSourceRouteProviderId),
+        ...mergedPluginEngines.map((engine) => engine.providerId),
+      ]),
+    ],
+    [entries, mergedPluginEngines],
   );
   const hasModelGroupsView = modelGroupsView !== undefined || mergedRouteIds.length > 0 || !!hasMergedRoutes;
   // 本机的引擎格与另一台电脑上的引擎格分开排：一个字符串键表达两组的身份，目录没变就不重排。
@@ -973,17 +1020,23 @@ function UnifiedModelPanelContent({
     : pickedRouteSub === ROUTE_GROUPS && hasUserRoutes ? ROUTE_GROUPS
       : pickedRouteSub && mergedRouteIds.includes(pickedRouteSub) ? pickedRouteSub
         : ROUTE_ALL;
+  const selectedMergedPluginEngine = useMemo(
+    () => (routeSub !== null && routeSub !== ROUTE_ALL && routeSub !== ROUTE_GROUPS
+      ? mergedPluginEngines.find((engine) => engine.providerId === routeSub) ?? null
+      : null),
+    [routeSub, mergedPluginEngines],
+  );
   // 列表按哪一格算：停在某个合并后的供应商上时，就是那个供应商自己的列表(它的收藏、它的模型、已隐藏的)；
   // 停在「全部」的「最近 / 收藏」页签上时，按对应子视图筛列表。
   const listRail = useMemo<UnifiedRailFilter>(
-    () => (routeSub !== null && routeSub !== ROUTE_ALL && routeSub !== ROUTE_GROUPS
+    () => (routeSub !== null && routeSub !== ROUTE_ALL && routeSub !== ROUTE_GROUPS && !selectedMergedPluginEngine
       ? { kind: 'provider', providerId: routeSub }
       : allSub === ALL_SUB_RECENT
         ? { kind: 'recent' }
         : allSub === ALL_SUB_FAVORITES
           ? { kind: 'favorites' }
           : effectiveRail),
-    [routeSub, allSub, effectiveRail],
+    [routeSub, selectedMergedPluginEngine, allSub, effectiveRail],
   );
   // 二级菜单停在「全部」：只列合并后的供应商那几段(自己排的路由由 modelGroupsView 画在它们前面)。
   const routeAllEntries = useMemo(
@@ -992,6 +1045,7 @@ function UnifiedModelPanelContent({
   );
   const handleRailSelect = useCallback(
     (item: UnifiedRailItem) => {
+      railTouchedRef.current = true;
       if (item.kind === 'remote-provider') {
         setRail(RAIL_ALL);
         remoteSources?.onActivate({ deviceId: item.deviceId, providerId: item.providerId });
@@ -1001,9 +1055,8 @@ function UnifiedModelPanelContent({
       if (remoteSources?.active) remoteSources.onActivate(null);
       restoredRailKeyRef.current = null;
       setRail(item);
-      if (remembersView) rememberModelPickerRail(item);
     },
-    [remoteSources, remembersView],
+    [remoteSources],
   );
 
   // ── 行配置合成 ────────────────────────────────────────────────────────────
@@ -1365,13 +1418,13 @@ function UnifiedModelPanelContent({
   const pickedBrand = brandRailKey ? subPicks[brandRailKey] : undefined;
   const activeBrand = brandTabs && pickedBrand && brandTabs.some((tab) => tab.key === pickedBrand) ? pickedBrand : BRAND_ALL;
   const pickBrand = useCallback((railKey: string, brand: string) => {
+    subTouchedRef.current = true;
     const sub = brand === BRAND_ALL ? null : brand;
     setSubPicks((previous) => Object.fromEntries([
       ...Object.entries(previous).filter(([key]) => key !== railKey),
       ...(sub ? [[railKey, sub] as [string, string]] : []),
     ]));
-    if (remembersView) rememberModelPickerSub(railKey, sub);
-  }, [remembersView]);
+  }, []);
   const allTabs = useMemo<PickerSubTab[] | null>(() => (allSub === null ? null : [
     { key: ALL_SUB_ALL, label: t('newChat.modelSelector.unified.railAll'), icon: <LayoutGrid size={15} /> },
     ...(hasAllRecentTab ? [{ key: ALL_SUB_RECENT, label: t('newChat.modelSelector.unified.railRecent'), icon: <History size={15} /> }] : []),
@@ -1385,6 +1438,17 @@ function UnifiedModelPanelContent({
     { key: ROUTE_ALL, label: t('newChat.modelSelector.unified.railAll'), icon: <LayoutGrid size={15} /> },
     ...(hasUserRoutes ? [{ key: ROUTE_GROUPS, label: t('modelGroups.kinds.byModel'), icon: <Sparkles size={15} /> }] : []),
     ...mergedRouteIds.map((providerId) => {
+      const mergedEngine = mergedPluginEngines.find((engine) => engine.providerId === providerId);
+      if (mergedEngine) {
+        const full = pluginEngineChoiceLabel(mergedEngine);
+        const short = routeTabLabel?.(providerId)?.trim() || full;
+        return {
+          key: providerId,
+          label: short,
+          ...(full && full !== short ? { tip: full } : {}),
+          icon: <PluginEngineIcon iconDataUrl={mergedEngine.iconDataUrl} size={15} />,
+        };
+      }
       const full = providerHeading(providerId);
       const short = routeTabLabel?.(providerId)?.trim() || full;
       return {
@@ -1394,7 +1458,7 @@ function UnifiedModelPanelContent({
         icon: <ProviderRailMark providerId={providerId} providers={providers} />,
       };
     }),
-  ]), [routeSub, hasUserRoutes, mergedRouteIds, providerHeading, routeTabLabel, providers, t]);
+  ]), [routeSub, hasUserRoutes, mergedRouteIds, mergedPluginEngines, pluginEngineChoiceLabel, providerHeading, routeTabLabel, providers, t]);
   const sections = useMemo(() => {
     const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
     if (activeBrand === BRAND_ALL) return all;
@@ -2472,9 +2536,23 @@ function UnifiedModelPanelContent({
       )}
       {favoritesPinned && listRail.kind === 'favorites' && !query.trim() ? favoritesPinned : null}
       {!remoteListPending && remoteRail !== null ? remoteSources?.status : null}
-      {/* 「智能路由」停在「全部」时，自己排的路由排在合并后的供应商前面。 */}
+      {/* 「智能路由」停在「全部」时，自己排的路由排在合并后的供应商与合并后的插件引擎前面。 */}
       {routeTabs && routeSub === ROUTE_ALL && !remoteListPending && !catalogNotice ? (
-        modelGroupsView ?? null
+        <>
+          {modelGroupsView ?? null}
+          {visiblePluginEngines && mergedPluginEngines.length > 0 ? (
+            <PluginEnginesSection
+              picker={{ ...visiblePluginEngines, engines: mergedPluginEngines }}
+              query=""
+              usageScope={pluginUsageScope}
+              showsSourceRow={showsSourceRow}
+              onPicked={() => onPluginEnginePicked?.()}
+              {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+              panelElement={panelElement}
+              {...(overlayClassName !== undefined ? { overlayClassName } : {})}
+            />
+          ) : null}
+        </>
       ) : null}
     </>
   );
@@ -2625,6 +2703,17 @@ function UnifiedModelPanelContent({
               </div>
             ) : effectiveRail.kind === 'model-groups' && (routeSub === null || routeSub === ROUTE_GROUPS) ? (
             (effectiveRail.deviceId ? renderDeviceModelGroups?.(effectiveRail.deviceId) : modelGroupsView) ?? null
+          ) : effectiveRail.kind === 'model-groups' && selectedMergedPluginEngine && visiblePluginEngines ? (
+            <PluginEnginesSection
+              picker={{ ...visiblePluginEngines, engines: [selectedMergedPluginEngine] }}
+              query=""
+              usageScope={pluginUsageScope}
+              showsSourceRow={false}
+              onPicked={() => onPluginEnginePicked?.()}
+              {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+              panelElement={panelElement}
+              {...(overlayClassName !== undefined ? { overlayClassName } : {})}
+            />
           ) : effectiveRail.kind === 'plugin-engine' ? (
             <>
               {favoritesSection ? renderSection(favoritesSection) : null}
@@ -2679,7 +2768,7 @@ function UnifiedModelPanelContent({
               ) : null}
               {catalogNotice}
             </>
-          ) : !hasRows && hiddenRowCount === 0 && !(routeSub === ROUTE_ALL && hasUserRoutes) && !(listRail.kind === 'all' && (pinnedTopHasRows || hasVisiblePluginEngineMatch))
+          ) : !hasRows && hiddenRowCount === 0 && !(routeSub === ROUTE_ALL && (hasUserRoutes || mergedPluginEngines.length > 0)) && !(listRail.kind === 'all' && (pinnedTopHasRows || hasVisiblePluginEngineMatch))
             && !(favoritesPinnedHasRows && listRail.kind === 'favorites' && !query.trim()) ? (
             emptyCatalogNotice ?? (
               // 与跨 Harness 提示一样,空态文案在已定宽的面板内换行,不参与 max-content 撑宽。

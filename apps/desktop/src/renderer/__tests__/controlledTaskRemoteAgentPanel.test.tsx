@@ -918,6 +918,8 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     );
 
     expect(received.sourceRoutes).toBeUndefined();
+    // 面板按当前选中模型默认停在对应供应商栏；切到「全部」可同时看到自定义路由与全部独立供应商。
+    fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
     expect(within(list()).getByText('自动化任务')).toBeTruthy();
     expect(within(list()).getAllByText('GPT-6.2-Astra').length).toBe(3);
   });

@@ -1137,3 +1137,66 @@ describe('a source that refers to a combined provider', () => {
     expect(modelGroupCandidateKey(merged)).not.toBe(modelGroupCandidateKey(plain('a')));
   });
 });
+
+describe('flattened multi-account plugin engine candidates', () => {
+  // 2026-12-02 用户裁决（PR #14390）：拆平后的插件引擎多账号候选（agentKind: 'acp' + accountId）
+  // 各自读取对应账号的可用性、标签与独立配额，挑出余量更优的账号。Tier: unit。
+  it('resolves per-account availability, labels, and quotas for acp candidates with accountId', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyRoute: ModelGroupRoute = {
+      id: 'auto:antigravity:gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      strategy: 'headroom',
+      parent: { id: 'auto:antigravity', name: 'Antigravity' },
+      candidates: [
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon' },
+      ],
+    };
+    const accountFacts: Record<string, { available: boolean; label: string; running: number }> = {
+      a1: { available: false, label: 'a1@example.test', running: 0 },
+      a2: { available: true, label: 'a2@example.test', running: 0 },
+      a3: { available: true, label: 'a3@example.test', running: 0 },
+    };
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [agyRoute] }),
+      views: async () => [],
+      pluginEngines: () => [{
+        key: '_root__cindy-antigravity-acp:agy',
+        ghostId: '_root__cindy-antigravity-acp',
+        harnessId: 'agy',
+        providerId: agyProviderId,
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['medium', 'high'] }],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+        defaultModelAllowed: true,
+      }],
+      localAccount: (providerId, accountId, _model, agent) => {
+        expect(providerId).toBe(agyProviderId);
+        expect(agent).toBe('acp');
+        return accountFacts[accountId] ?? null;
+      },
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map([
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a2'), [week(80, 100)]],
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a3'), [week(20, 100)]],
+      ]),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: agyRoute.id }, dryRun: true });
+    expect(resolved).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon' },
+    });
+    expect(resolved.trace.map((entry) => ({ accountId: entry.accountId, sourceName: entry.sourceName, state: entry.state }))).toEqual([
+      { accountId: 'a1', sourceName: 'Antigravity · a1@example.test', state: 'skipped' },
+      { accountId: 'a2', sourceName: 'Antigravity · a2@example.test', state: 'standby' },
+      { accountId: 'a3', sourceName: 'Antigravity · a3@example.test', state: 'picked' },
+    ]);
+  });
+});

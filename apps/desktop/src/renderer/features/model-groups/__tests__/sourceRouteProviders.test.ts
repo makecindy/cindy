@@ -178,25 +178,60 @@ describe('provider routes in the model picker', () => {
     };
     const label = (name: string, n: number) => `${name} (${n})`;
     const listed = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], acpConfig, null, label);
-    expect(listed.engines.map((e) => e.providerId)).toEqual(['sroute:auto:antigravity', 'acp-plugin:dsh:dsh']);
+    // 2026-12-02：合并后的插件引擎收进「智能路由」二级菜单，真实成员照常保留在左栏，不再隐藏成员。
+    expect(listed.engines.map((e) => e.providerId)).toEqual([
+      'sroute:auto:antigravity',
+      'acp-plugin:antigravity:agy',
+      'acp-plugin:antigravity:agy',
+      'acp-plugin:dsh:dsh',
+    ]);
     expect(listed.engines[0]?.name).toBe('Antigravity (2)');
+    expect(listed.shortName('sroute:auto:antigravity')).toBe('Antigravity');
     expect(listed.engines[0]?.reportsUsage).toBeUndefined();
     expect(listed.hit('sroute:auto:antigravity', 'gemini-4-neon')).toMatchObject({
       route: { id: 'src:neon' },
       candidate: { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
     });
-    expect(listed.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBe('sroute:auto:antigravity');
+    expect(listed.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBeNull();
     expect(listed.shownAs(null, 'src:neon')).toBe('sroute:auto:antigravity');
-    // §3.3, PR #14167 (unit): the Add model picker needs both the group and the
-    // two independently selectable engines. The regular picker above folds them together.
-    const addSources = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], acpConfig, null, label, true);
-    expect(addSources.engines).toEqual([listed.engines[0], localAgy, sharedAgy, otherPlugin]);
-    expect(addSources.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBeNull();
-    // 最后一个模型被隐藏时仍合成空格，不让本机和共享引擎以普通成员重新列出。Tier: unit。
+    // 多账号本机插件引擎拆平后的 3 个来源：合并条目展示 3 个来源，不重复列出底层引擎。
+    const flattenedAgy = withSourceRoutePluginEngines([localAgy], {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy', accountId: 'default' },
+          { providerId: 'acp-plugin:antigravity:agy', accountId: 'acc-2' },
+          { providerId: 'acp-plugin:antigravity:agy', accountId: 'acc-3' },
+        ],
+      }],
+      routes: [{
+        id: 'src:neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity', model: 'gemini-4-neon' },
+        candidates: [
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'default', model: 'gemini-4-neon' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'acc-2', model: 'gemini-4-neon' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'acc-3', model: 'gemini-4-neon' },
+        ],
+      }],
+    }, null, label);
+    expect(flattenedAgy.engines.map((e) => e.providerId)).toEqual(['sroute:auto:antigravity', 'acp-plugin:antigravity:agy']);
+    expect(flattenedAgy.engines[0]?.name).toBe('Antigravity (3)');
+    expect(flattenedAgy.shortName('sroute:auto:antigravity')).toBe('Antigravity');
+    // 最后一个模型被隐藏时仍保留合并条目(空)，成员照旧保留。Tier: unit。
     const hidden = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], {
       ...acpConfig, routes: acpConfig.routes.map((child) => child.id === 'src:neon' ? { ...child, hidden: true } : child),
     });
-    expect(hidden.engines.map((engine) => engine.providerId)).toEqual(['sroute:auto:antigravity', 'acp-plugin:dsh:dsh']);
+    expect(hidden.engines.map((engine) => engine.providerId)).toEqual([
+      'sroute:auto:antigravity',
+      'acp-plugin:antigravity:agy',
+      'acp-plugin:antigravity:agy',
+      'acp-plugin:dsh:dsh',
+    ]);
     expect(hidden.hit('sroute:auto:antigravity', 'gemini-4-neon')).toBeNull();
   });
 
@@ -233,7 +268,10 @@ describe('provider routes in the model picker', () => {
     };
     const partial = withSourceRoutePluginEngines([unavailableFirst, availableSecond], acpConfig);
     expect(partial.engines[0]?.availability.state).toBe('available');
-    expect(visiblePluginEngineChoices(partial.engines).map((e) => e.providerId)).toEqual(['sroute:manual:agy']);
+    expect(visiblePluginEngineChoices(partial.engines).map((e) => e.providerId)).toEqual([
+      'sroute:manual:agy',
+      'acp-plugin:antigravity:agy',
+    ]);
     expect(partial.hit('sroute:manual:agy', 'gemini-4-neon')?.candidate).toMatchObject({
       agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:dash-agy',
     });

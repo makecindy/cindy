@@ -66,7 +66,7 @@ beforeEach(async ()=>{
   'claude-code':{wireModelId:'model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:false,contextWindow:200000}},
 }];root=createRoot(document.createElement('div'));});
 afterEach(()=>act(()=>root.unmount()));
-async function mount(onSelect=vi.fn(async()=>true),extra={}) {
+async function mount(onSelect=vi.fn(async()=>true),extra: Record<string, unknown>={},options?: {keepInitialFilter?: boolean}) {
   const onClose=vi.fn();
   await act(async()=>root.render(createElement(UnifiedModelPickerSheet,{
     visible:true,onClose,providers:[{id:'account',name:'Provider',models:{},connected:true}],agentKind:'codex',capabilities:{hasFastMode:true},
@@ -74,6 +74,9 @@ async function mount(onSelect=vi.fn(async()=>true),extra={}) {
     existingSessionRoute:true,modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn()},
     unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect},...extra,
   } as any)));
+  if (!options?.keepInitialFilter && extra.visible !== false && test.view?.filter && test.view.filter !== 'all') {
+    await act(async()=>test.view.onFilter('all'));
+  }
   return {onSelect,onClose};
 }
 it('keeps the sheet and preferences unchanged after cancelled selection',async()=>{
@@ -236,37 +239,33 @@ it('a provider with several accounts shows one mixed balance, its members and th
   expect(lines.at(-1)).toBe('models.unified.mixed.memberNote');
   test.balancePools={}; test.now=0;
 });
-it('reopens on the source and maker used last time, only for entries that remember the view',async()=>{
-  // 规则：docs/product-rules/model-selector-unified.md §1.6「打开时停在上次停的那一格」「一格里的二级菜单」(2026-11-30 用户裁决，
-  // 2026-12-01 要求手机同样支持)：对话入口记来源和每个来源里筛的厂商；三家以上厂商才分；别的入口不记也不恢复。
-  const {resetModelPickerViewForTests}=await import('@/session/modelPickerViewMemory');
-  resetModelPickerViewForTests();
+it('opens on the current selection source and maker sub-tab, and lets the user switch freely',async()=>{
+  // 规则：docs/product-rules/model-selector-unified.md §1.6（2026-12-02 用户裁决）：
+  // 每次打开默认定位到当前选中模型所在的那一栏及对应的厂商二级页签；三家以上厂商才分；用户点选其它栏后不再抢回。
   const entry=(modelId:string)=>({...test.entries[0],modelId,displayName:modelId,
     capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:modelId}}});
   test.entries=['anthropic/claude-a','openai/gpt-a','google/gemini-a','google/gemini-b','unknown-model'].map(entry);
-  const remember={unified:{scope:JSON.stringify(['user','device']),agents:['codex'],loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),rememberView:true}};
-  await mount(undefined,remember);
+  const unified={scope:JSON.stringify(['user','device']),agents:['codex'] as const,loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),rememberView:true};
+  // 当前选中 account 下的 google/gemini-a：打开即停在 account 来源，并自动选中 google 厂商二级页签。
+  await mount(undefined,{activeModelId:'google/gemini-a',selectedProviderId:'account',unified},{keepInitialFilter:true});
+  expect(test.view.filter).toBe('account');
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','anthropic','openai','google']);
+  expect(test.view.subTabs.active).toBe('google');
+  expect(test.view.groups.flatMap((group:any)=>group.rows.map((row:any)=>row.entry.modelId))).toEqual(['google/gemini-a','google/gemini-b']);
+  // 用户手动切到「全部」→ 收藏页签，不再被拉回。
+  await act(async()=>test.view.onFilter('all'));
   expect(test.view.filter).toBe('all');
-  // 「全部」页顶上通过页签切换「全部 / 收藏」，切到收藏后会记住，重开仍停在收藏页签。
   expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','favorites']);
   await act(async()=>test.view.subTabs.onSelect('favorites'));
   expect(test.view.subTabs.active).toBe('favorites');
+  // 关掉再打开且换选 anthropic/claude-a：每次重开按当前选中项定位，不被上次停的「全部→收藏」带偏。
   await act(()=>root.unmount()); root=createRoot(document.createElement('div'));
-  await mount(undefined,remember);
-  expect(test.view.filter).toBe('all');
-  expect(test.view.subTabs.active).toBe('favorites');
-  await act(async()=>test.view.onFilter('account'));
-  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','anthropic','openai','google']);
-  await act(async()=>test.view.subTabs.onSelect('google'));
-  expect(test.view.groups.flatMap((group:any)=>group.rows.map((row:any)=>row.entry.modelId))).toEqual(['google/gemini-a','google/gemini-b']);
-  // 关掉再打开(新的一次挂载)：停在上次的来源和厂商。
-  await act(()=>root.unmount()); root=createRoot(document.createElement('div'));
-  await mount(undefined,remember);
+  await mount(undefined,{activeModelId:'anthropic/claude-a',selectedProviderId:'account',unified},{keepInitialFilter:true});
   expect(test.view.filter).toBe('account');
-  expect(test.view.subTabs.active).toBe('google');
-  // 不记的入口：从「全部」开始。
+  expect(test.view.subTabs.active).toBe('anthropic');
+  // 未选中模型时回落「全部」。
   await act(()=>root.unmount()); root=createRoot(document.createElement('div'));
-  await mount(undefined,{unified:{...remember.unified,rememberView:undefined}});
+  await mount(undefined,{activeModelId:'',selectedProviderId:null,unified},{keepInitialFilter:true});
   expect(test.view.filter).toBe('all');
 });
 it('adjusts effort and speed from the row end without selecting the row or closing the sheet',async()=>{
@@ -861,6 +860,9 @@ async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>
     unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
       remote:{catalogs:[catalog],selectedDeviceId}},
   } as any)));
+  if (visible && selectedDeviceId === null && test.view?.filter && test.view.filter !== 'all') {
+    await act(async()=>test.view.onFilter('all'));
+  }
   return {onSelect,onClose,modelMemory};
 }
 it('lists another computer\'s providers after the controlled computer\'s own',async()=>{
@@ -1117,6 +1119,7 @@ it('does not offer favorites for a shared provider whose host did not send an id
     unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
       remote:{catalogs:[{...studioCatalog,deviceId:'share:abc',name:'Shared'}],selectedDeviceId:null}},
   } as any)));
+  await act(async()=>test.view.onFilter('all'));
   await act(async()=>test.view.onOptions(test.view.groups[1].rows[0]));
   expect(test.view.options.favoritesDisabled).toBe(true);
 });
@@ -1133,6 +1136,9 @@ async function mountShare(favoriteSource: ProviderShareFavoriteSource | undefine
     unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
       remote:{catalogs:[{...studioCatalog,deviceId:'share:abc',name:'Shared',...(favoriteSource?{favoriteSource}:{}),...extra}],selectedDeviceId:null}},
   } as any)));
+  if (test.view?.filter && test.view.filter !== 'all') {
+    await act(async()=>test.view.onFilter('all'));
+  }
   return {onSelect};
 }
 it('favorites and removes a shared provider model with the desktop share and member key',async()=>{
@@ -1751,6 +1757,7 @@ it('clears plugin engine row highlight when a saved model group is selected', as
       onSelect: vi.fn(async () => true),
       modelGroups: {
         rows: [{ id: 'dashen', title: '大神', subtitle: '2 个来源 · 自动 · 高', selected: true }],
+        managedMeta: { routeName: '大神', isSourceRoute: false },
         onSelect: vi.fn(async () => true),
       },
       pluginEngines: {
@@ -1759,9 +1766,13 @@ it('clears plugin engine row highlight when a saved model group is selected', as
         onSelect: vi.fn(async () => true),
       },
     },
-  });
+  }, { keepInitialFilter: true });
+  // 打开时直接停在自定义智能路由那一栏，并只高亮自定义路由行。
+  expect(test.view.filter).toBe('model-groups');
+  expect(test.view.modelGroups.rows[0].selected).toBe(true);
+  // 切到「全部」看插件引擎行：底层挑中的插件引擎行也不再同时打勾。
+  await act(async () => test.view.onFilter('all'));
   const agyGroup = test.view.pluginEngines.groups[0];
   const geminiRow = agyGroup.rows.find((row: any) => row.modelId === 'gemini-4-neon');
-  expect(test.view.modelGroups.rows[0].selected).toBe(true);
   expect(geminiRow?.selected).toBe(false);
 });
