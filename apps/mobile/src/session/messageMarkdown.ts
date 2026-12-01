@@ -643,9 +643,12 @@ export function parseMobileMarkdownDocument(
       continue;
     }
 
-    if (hasReferenceContext && !lineStartsInComment && paragraph.length === 0) {
-      const tags = line.trim().match(HTML_TAG_SPAN_RE);
-      if (tags?.length === 1 && tags[0] === line.trim()) referenceHtmlBlock = true;
+    if (hasReferenceContext && !lineStartsInComment && !insideReferenceHtml) {
+      // Type-6 block tags may interrupt a paragraph and need not finish the tag
+      // or the line. Generic (type-7) tags still require a complete standalone tag.
+      const tags = paragraph.length === 0 ? line.trim().match(HTML_TAG_SPAN_RE) : null;
+      if (REFERENCE_BLOCK_HTML_PREFIX_RE.test(line)
+        || (tags?.length === 1 && tags[0] === line.trim())) referenceHtmlBlock = true;
     }
     if (paragraph.length === 0) {
       paragraphStartsInComment = lineStartsInComment;
@@ -2210,6 +2213,10 @@ function parseLocalMarkdownDestination(raw: string): string {
 // 与本条守卫加入前的行为一致,不额外造新语义。
 const HTML_TAG_SPAN_RE =
   /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
+
+// CommonMark type-6 blocks end at a blank line; a similarly named custom tag
+// must not acquire that boundary merely because its name starts with "div".
+const REFERENCE_BLOCK_HTML_PREFIX_RE = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\t ]|\/?>|$)/i;
 
 function isInsideHtmlTagMarkup(input: string, index: number): boolean {
   if (!input.includes('<')) return false;

@@ -2402,6 +2402,9 @@ describe('root reference links and images', () => {
     '> [s]: https://example.com/',
     '<pre>\n\n[s]: https://example.com/\n</pre>',
     '<span>\n# heading\n[s]: https://example.com/\n</span>',
+    '<div> text\n# hidden\n[s]: https://example.com/',
+    'paragraph\n<DIV class="note"\n# hidden\n[s]: https://example.com/',
+    '</hgroup> text\n# hidden\n[s]: https://example.com/',
     '<!--\n```md\nx\n```\n\n[s]: https://example.com/\n-->',
     '<!--\n$$\nx\n$$\n\n[s]: https://example.com/\n-->',
   ])('keeps excluded definition literal: %s', container => {
@@ -2423,6 +2426,14 @@ describe('root reference links and images', () => {
       {type:'code',text:'code'},
     ])});
     expect(blocks[0]).toMatchObject({inlines:expect.arrayContaining([{type:'text',text:expect.stringContaining('title="[site][s]"')}])});
+  });
+  it('ends block-tag exclusion at a blank and keeps inline or similar tag names ordinary', () => {
+    for (const opening of ['<span> text', '<division> text', '<div-custom> text']) {
+      expect(parseMobileMarkdown('[site][s]\n\n'+opening+'\n# heading\n[s]: https://example.com/')[0])
+        .toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
+    }
+    expect(parseMobileMarkdown('[site][s]\n\n<div> text\n# hidden\n\n[s]: https://example.com/')[0])
+      .toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
   });
   it('keeps local destination escapes and handles definitions outside a list content column', () => {
     expect(parseMobileMarkdown('[file][s]\n\n[s]: docs/a\\(1\\).md')[0]).toMatchObject({inlines:[{type:'link',url:'docs/a(1).md'}]});
