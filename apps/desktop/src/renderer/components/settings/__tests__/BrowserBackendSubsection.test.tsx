@@ -8,10 +8,30 @@ vi.mock('react-i18next', () => ({
 }));
 
 import { BrowserBackendSubsection } from '../BrowserBackendSubsection';
+import { additionalSettings } from '../AdditionalSettings.settings-search';
 
 afterEach(cleanup);
 
 describe('BrowserBackendSubsection', () => {
+  it('points cleanup search to the browser selector when the cleanup switch is unavailable', () => {
+    render(
+      <BrowserBackendSubsection
+        active="external"
+        pending={false}
+        recovering={false}
+        health={{ active: 'external', status: 'ready', canRecover: false }}
+        onSelect={vi.fn()}
+        onRecover={vi.fn()}
+        onToggleAutoCloseTaskTabs={vi.fn()}
+      />,
+    );
+
+    const { targetId, fallbackTargetId } = additionalSettings.browserAutoCloseTaskTabs;
+    expect(document.getElementById(targetId)).toBeNull();
+    expect(document.getElementById(fallbackTargetId ?? '')?.textContent ?? '')
+      .toContain('settings.computerUse.browserBackend.userBrowser.title');
+  });
+
   it('shows a one-click recovery action with an explicit error state', () => {
     const onRecover = vi.fn();
     render(

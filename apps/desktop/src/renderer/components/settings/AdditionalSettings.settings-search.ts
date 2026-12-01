@@ -93,6 +93,7 @@ export const additionalSettings = defineSettings({
     id: 'computerUse.browserAutoCloseTaskTabs',
     tab: 'computer-use',
     targetId: 'settings-browser-auto-close-task-tabs',
+    fallbackTargetId: 'settings-browser-target',
     titleKey: 'settings.computerUse.browserBackend.autoCloseTaskTabs.title',
     descriptionKey: 'settings.computerUse.browserBackend.autoCloseTaskTabs.description',
     sectionKey: 'settings.computerUse.browser.title',
