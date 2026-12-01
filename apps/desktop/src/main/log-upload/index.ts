@@ -88,8 +88,9 @@ let markerStore: PendingMarkerStore | null = null;
 /** 手动上传的并发闸：同一时刻只允许一次（采集会读几 MB，重入没有意义）。 */
 let manualUploadInFlight = false;
 let startupBackfillTimer: ReturnType<typeof setTimeout> | null = null;
-/** 单槽内存快照：用户点「确认上传」时发送的正是刚才审阅过的脱敏记录，退出或完成后即清。 */
+/** 单槽内存快照：用户点「确认上传」时发送的正是刚才审阅过的脱敏记录，到期、退出或完成后即清。 */
 let cachedManualPreview: CachedManualPreview | null = null;
+let manualPreviewExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let manualPreviewGeneration = 0;
 
 // ── 依赖装配 ────────────────────────────────────────────────────────────────
@@ -240,16 +241,40 @@ function buildPreviewMeta(): LogUploadPreviewMeta {
   };
 }
 
+function clearCachedManualPreview(): void {
+  cachedManualPreview = null;
+  if (manualPreviewExpiryTimer) {
+    clearTimeout(manualPreviewExpiryTimer);
+    manualPreviewExpiryTimer = null;
+  }
+}
+
+function setCachedManualPreview(snapshot: CachedManualPreview | null): void {
+  clearCachedManualPreview();
+  if (!snapshot) return;
+  cachedManualPreview = snapshot;
+  const timer = setTimeout(() => {
+    if (cachedManualPreview?.token === snapshot.token) {
+      cachedManualPreview = null;
+    }
+    if (manualPreviewExpiryTimer === timer) {
+      manualPreviewExpiryTimer = null;
+    }
+  }, MANUAL_PREVIEW_TTL_MS);
+  timer.unref?.();
+  manualPreviewExpiryTimer = timer;
+}
+
 function getValidManualPreview(token: string): CachedManualPreview | null {
   if (!cachedManualPreview) return null;
   if (Date.now() - cachedManualPreview.createdAtMs > MANUAL_PREVIEW_TTL_MS) {
-    cachedManualPreview = null;
+    clearCachedManualPreview();
     return null;
   }
   if (cachedManualPreview.token !== token) return null;
   const currentUserId = authManager.getAuthState().user?.id ?? '';
   if (cachedManualPreview.meta.userId !== currentUserId) {
-    cachedManualPreview = null;
+    clearCachedManualPreview();
     return null;
   }
   return cachedManualPreview;
@@ -540,10 +565,11 @@ export function initLogUploadService(): void {
     const isLatest = generation === manualPreviewGeneration;
     const previewToken = isLatest && collected.records.length > 0 ? crypto.randomUUID() : '';
     if (isLatest) {
-      cachedManualPreview =
+      setCachedManualPreview(
         previewToken.length > 0
           ? { token: previewToken, createdAtMs: generatedAtMs, meta, collected }
-          : null;
+          : null,
+      );
     }
     return {
       previewToken,
@@ -582,32 +608,39 @@ export function initLogUploadService(): void {
     manualUploadInFlight = true;
     try {
       if (previewToken !== undefined) {
-        // 先走与普通手动上传完全一致的授权闸，避免未配置或未同意时被「预览过期」掩盖。
-        const verdict = await evaluateManualConsent();
-        if (verdict.kind === 'denied') {
-          return throwForOutcome(
-            verdict.reason === 'not-configured'
-              ? { kind: 'skipped-not-configured' }
-              : { kind: 'skipped-no-consent' },
-          );
-        }
-        if (verdict.kind === 'unknown') {
-          return throwForOutcome({ kind: 'skipped-consent-unknown' });
-        }
-        const snapshot = getValidManualPreview(previewToken);
-        if (!snapshot) {
-          return throwIpcError(
-            'LOG_UPLOAD_PREVIEW_EXPIRED',
-            'log upload preview has expired; refresh and review before uploading',
-          );
-        }
-        const deps = runnerDeps(async () => verdict);
+        // 复用 runUpload 的授权闸与拒绝收尾（含明确撤权时清 pending markers、无目标/读取失败保留），
+        // 获准后再在采集阶段校验快照，避免撤权漏清标记或用「预览过期」掩盖授权错误。
+        let previewExpired = false;
+        let resolvedSnapshot: CachedManualPreview | null = null;
+        const deps = runnerDeps(evaluateManualConsent);
         const outcome = await runUpload(
           {
             ...deps,
-            collect: async () => snapshot.collected,
+            collect: async () => {
+              const snapshot = getValidManualPreview(previewToken);
+              if (!snapshot) {
+                previewExpired = true;
+                return {
+                  records: [],
+                  coveredAnchors: [],
+                  stats: {
+                    filesRead: 0,
+                    kept: 0,
+                    lookbackDays: 0,
+                    bytesRead: 0,
+                    linesScanned: 0,
+                    droppedBySource: 0,
+                    droppedByCap: 0,
+                    filesSkippedLegacyFormat: 0,
+                    mainFilesStoppedAtViolation: 0,
+                  },
+                };
+              }
+              resolvedSnapshot = snapshot;
+              return snapshot.collected;
+            },
             buildMeta: (args) => ({
-              ...snapshot.meta,
+              ...(resolvedSnapshot ? resolvedSnapshot.meta : buildPreviewMeta()),
               uploadCode: args.uploadCode,
               reason: args.reason,
               crashToken: args.crashToken,
@@ -620,9 +653,15 @@ export function initLogUploadService(): void {
             claimed: [],
           },
         );
+        if (previewExpired) {
+          return throwIpcError(
+            'LOG_UPLOAD_PREVIEW_EXPIRED',
+            'log upload preview has expired; refresh and review before uploading',
+          );
+        }
         if (outcome.kind !== 'uploaded') return throwForOutcome(outcome);
         if (cachedManualPreview?.token === previewToken) {
-          cachedManualPreview = null;
+          clearCachedManualPreview();
         }
         return { uploadCode: outcome.uploadCode, recordCount: outcome.recordCount };
       }
@@ -641,7 +680,7 @@ export function initLogUploadService(): void {
 
   onQuit('log-upload', () => {
     ipcRegistered = false;
-    cachedManualPreview = null;
+    clearCachedManualPreview();
     if (startupBackfillTimer) {
       clearTimeout(startupBackfillTimer);
       startupBackfillTimer = null;
@@ -654,11 +693,14 @@ export const __testing = {
   backfillMarkersFromPostmortem,
   runStartupBackfill,
   isFatalShutdownReason,
+  hasCachedManualPreviewForTests(): boolean {
+    return cachedManualPreview !== null;
+  },
   resetForTests(): void {
     ipcRegistered = false;
     markerStore = null;
     manualUploadInFlight = false;
-    cachedManualPreview = null;
+    clearCachedManualPreview();
     manualPreviewGeneration = 0;
     if (startupBackfillTimer) {
       clearTimeout(startupBackfillTimer);

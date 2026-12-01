@@ -87,6 +87,9 @@ export function LogUploadPreviewDialog({
   useEffect(() => {
     if (!open) {
       requestIdRef.current += 1;
+      setLoading(false);
+      setLoadError(false);
+      setPreview(null);
       setLevelFilter('all');
       setQuery('');
       setVisibleCount(PAGE_SIZE);

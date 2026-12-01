@@ -467,6 +467,70 @@ describe('startup log support', () => {
     await waitFor(() => expect(mocks.previewManualLogUpload).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('alertdialog')).toBeTruthy();
   });
+
+  // PR #14626 review P2: closing preview while UploadLogsRow stays mounted must release
+  // the preview snapshot from renderer state and ignore late responses from the closed run.
+  it('clears preview records on close and ignores in-flight responses that settle after closing', async () => {
+    render(<UploadLogsRow />);
+    const previewBtn = await screen.findByRole('button', {
+      name: zhCN.settings.about.logUpload.previewButton,
+    });
+    fireEvent.click(previewBtn);
+    await screen.findByText('manifest fetch timeout');
+
+    // Close preview while UploadLogsRow remains mounted.
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.close }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // Reopen with a pending fetch: old preview records must already be cleared instead of flashing back.
+    let resolveStale!: (payload: unknown) => void;
+    mocks.previewManualLogUpload.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveStale = resolve;
+      }),
+    );
+    fireEvent.click(previewBtn);
+    expect(screen.queryByText('manifest fetch timeout')).toBeNull();
+    expect(
+      screen.queryByRole('button', {
+        name: zhCN.settings.about.logUpload.preview.confirmUpload,
+      }),
+    ).toBeNull();
+    expect(screen.getByText(zhCN.settings.about.logUpload.preview.loading)).toBeTruthy();
+
+    // Close before the in-flight request settles, then settle it and reopen with another pending fetch.
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.close }));
+    await act(async () => {
+      resolveStale({
+        previewToken: 'stale-tok',
+        generatedAtMs: 1_733_054_500_000,
+        meta: {
+          userId: 'u-1',
+          deviceId: 'dev-123',
+          appVersion: '1.2.3',
+          region: 'cn',
+          platform: 'linux',
+          arch: 'arm64',
+          osVersion: '6.8.0',
+          uiLanguage: 'zh-CN',
+        },
+        stats: { kept: 1, droppedBySource: 0, droppedByCap: 0, lookbackDays: 2, filesRead: 1 },
+        records: [
+          {
+            ts: '2026-12-01T12:05:00.000Z',
+            level: 'ERROR',
+            src: 'main',
+            scope: 'stale',
+            msg: 'stale response after close',
+          },
+        ],
+      });
+    });
+
+    mocks.previewManualLogUpload.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(previewBtn);
+    expect(screen.queryByText('stale response after close')).toBeNull();
+  });
 });
 
 // 用户卡在开屏、主进程日志却显示已登录且数据库就绪时,原先无从判断是哪个门没放行;

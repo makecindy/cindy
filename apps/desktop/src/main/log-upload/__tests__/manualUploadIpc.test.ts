@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   collect: vi.fn(),
   send: vi.fn(),
   broadcast: vi.fn(),
+  clearAllMarkers: vi.fn(),
   authUserId: '' as string,
   userData: '',
 }));
@@ -63,7 +64,7 @@ vi.mock('../collectRuntime', () => ({ collectLogsFromDisk: mocks.collect }));
 vi.mock('../logSink', () => ({ sendLogs: mocks.send }));
 vi.mock('../logUploadTarget', () => ({ resolveLogUploadTarget: mocks.target }));
 vi.mock('../pendingMarkers', () => ({
-  PendingMarkerStore: class { clearAll() {} },
+  PendingMarkerStore: class { clearAll() { mocks.clearAllMarkers(); } },
 }));
 
 import { __testing as logUploadTesting, initLogUploadService } from '../index';
@@ -316,6 +317,61 @@ describe('manual log upload IPC', () => {
       vi.advanceTimersByTime(10 * 60 * 1000 + 1);
       await expect(upload({ previewToken: timedPreview.previewToken })).rejects.toThrow('[LOG_UPLOAD_PREVIEW_EXPIRED]');
       expect(mocks.send).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // PR #14626 review P1: confirming a previewed upload must reuse runner consent denial handling
+  // (clear pending crash markers on explicit no-consent; keep them on missing target / unreadable consent).
+  it('clears pending markers on explicit consent revocation during preview confirm, and preserves them on no-target or unreadable consent', async () => {
+    mocks.readAnalyticsConsent.mockResolvedValue(true);
+    mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: true });
+    const preview = await previewManual() as { previewToken: string };
+
+    // Explicit consent revocation between preview and confirm -> must clear pending markers.
+    mocks.readAnalyticsConsent.mockResolvedValue(false);
+    mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: false });
+    await expect(upload({ previewToken: preview.previewToken })).rejects.toThrow('[PRIVACY_CONSENT_REQUIRED]');
+    expect(mocks.clearAllMarkers).toHaveBeenCalledTimes(1);
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    // Missing upload target -> must preserve pending markers.
+    mocks.clearAllMarkers.mockClear();
+    mocks.target.mockReturnValue(null);
+    await expect(upload({ previewToken: preview.previewToken })).rejects.toThrow('[LOG_UPLOAD_UNAVAILABLE]');
+    expect(mocks.clearAllMarkers).not.toHaveBeenCalled();
+
+    // Unreadable consent record -> must preserve pending markers.
+    mocks.clearAllMarkers.mockClear();
+    mocks.target.mockReturnValue({});
+    mocks.consentReadable.mockReturnValue(false);
+    mocks.readAnalyticsConsent.mockResolvedValue(null);
+    await expect(upload({ previewToken: preview.previewToken })).rejects.toThrow('[PRIVACY_CONSENT_REQUIRED]');
+    expect(mocks.clearAllMarkers).not.toHaveBeenCalled();
+  });
+
+  // PR #14626 review P2: abandoned preview snapshots must be actively evicted when TTL expires
+  // without waiting for another upload, and refreshing resets the eviction timer.
+  it('actively evicts cached manual preview on TTL expiry and resets timer on refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-01T12:00:00.000Z'));
+      await previewManual();
+      expect(logUploadTesting.hasCachedManualPreviewForTests()).toBe(true);
+
+      // Refresh at +5 min: replaces snapshot and resets the 10 min eviction timer.
+      vi.advanceTimersByTime(5 * 60 * 1000);
+      await previewManual();
+      expect(logUploadTesting.hasCachedManualPreviewForTests()).toBe(true);
+
+      // At +11 min (past first snapshot's TTL, within refreshed snapshot's TTL): still cached.
+      vi.advanceTimersByTime(6 * 60 * 1000);
+      expect(logUploadTesting.hasCachedManualPreviewForTests()).toBe(true);
+
+      // At +15 min (+10 min after refresh): timer actively clears cache without calling upload.
+      vi.advanceTimersByTime(4 * 60 * 1000);
+      expect(logUploadTesting.hasCachedManualPreviewForTests()).toBe(false);
     } finally {
       vi.useRealTimers();
     }
