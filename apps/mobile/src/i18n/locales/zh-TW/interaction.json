@@ -119,7 +119,22 @@
       "tooShort": "請至少輸入 {{count}} 個字元。",
       "tooLong": "請最多輸入 {{count}} 個字元。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已略過",
+    "answeredByCollaborator": "由其他成員回答",
+    "answeredByCollaboratorNamed": "由 {{name}} 回答",
+    "partiallyAnswered": "部分已答（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "補答",
+    "cancelFollowUp": "取消",
+    "sendFollowUp": "傳送補答",
+    "followUpDisclaimer": "原問題已過期，提交後將附帶原題作為新訊息傳送，由 Agent 核對是否仍適用。",
+    "answeredByOwner": "由房主回答",
+    "closeAllAsync": "全部關閉",
+    "jumpToSourceImages": "查看對應圖片",
+    "jumpToSourceContext": "定位原位置",
+    "followedUpBelow": "已在下方補答",
+    "followUpSending": "補答傳送中…",
+    "addFollowUp": "繼續補充"
   },
   "kinds": {
     "permission": {

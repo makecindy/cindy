@@ -4710,6 +4710,24 @@ describe('Scheduler', () => {
       { plugin: 'public/feishu', filters: [{ field: 'chatId', operator: 'regex' as never, value: '.*' }] }] } } })).rejects.toThrow('operator');
   });
 
+  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). webhookTrigger.maxRuns must
+  // survive edits that omit it, clear explicitly on null, and reject non-positive/out-of-range limits.
+  it('validates, preserves on omit, and clears webhookTrigger.maxRuns', async () => {
+    const source = { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source, maxRuns: 5 } });
+    expect(sch.webhookTrigger?.maxRuns).toBe(5);
+    const preserved = await h.scheduler.update(sch.id, { webhookTrigger: { source } });
+    expect(preserved.webhookTrigger?.maxRuns).toBe(5);
+    expect(preserved.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const updated = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: 10 } });
+    expect(updated.webhookTrigger?.maxRuns).toBe(10);
+    const cleared = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: null } });
+    expect(cleared.webhookTrigger?.maxRuns).toBeUndefined();
+    for (const invalid of [0, -1, 1.5, 1001]) {
+      await expect(h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: invalid } })).rejects.toThrow('maxRuns');
+    }
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });

@@ -456,6 +456,25 @@ it.each(['fork_session', 'rewind_session'] as const)('routes %s to the existing 
 });
 
 // Unit, real shared handler: ordinary tasks and plugins need the account directory,
+// Fork parity regression: the real tool registry must carry the same request and
+// explicit target to creation/status; missing IDs cannot silently use legacy fork.
+it('carries fork recovery identity and target through the public tool', async () => {
+  const sessionHistory = vi.fn(async () => ({ ok: true as const, sessionId: 'child', forkOutcome: 'history-handoff' as const }));
+  const server = createXdtHelperMcpServer({ sessionHistory }, { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+  const request = { session_id: 'computer::source', message_client_id: 'anchor', request_id: '1262e2db-f2b9-408d-9523-ee4e4d781409',
+    target: { agentKind: 'pi', model: 'chosen', providerId: 'provider', agentDeviceId: null } };
+  expect(parsePayload(await server.hostTools.call('fork_session', request))).toMatchObject({ ok: true,
+    session_id: 'child', fork_outcome: 'history-handoff', request_id: request.request_id });
+  await server.hostTools.call('fork_session', { ...request, check_result: true });
+  expect(sessionHistory).toHaveBeenLastCalledWith({ kind: 'fork', callerSessionId: 'caller', sessionId: request.session_id,
+    messageClientId: 'anchor', requestId: request.request_id, target: request.target, checkResult: true });
+  expect(parsePayload(await server.hostTools.call('fork_session', { ...request, request_id: undefined })))
+    .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  expect(sessionHistory).toHaveBeenCalledTimes(2);
+  await server.close();
+});
+
+// Unit, real shared handler: ordinary tasks and plugins need the account directory,
 // including paused/hidden companions and stored relationships, without a bot identity.
 it('discovers the complete teammate directory through history for task and plugin callers', async () => {
   const listTeammates = vi.fn(async () => ({ ok: true as const, page: { items: [{ id: 'paused', status: 'paused', hiddenAt: 1 }],
@@ -2245,4 +2264,67 @@ it('accepts plugin engine providers for account management but never a secret', 
   expect(change({ action: 'read' }, 'acp-plugin:zcode-plugin:zcode~ab12cd34').success).toBe(true);
   expect(change({ action: 'add', loginKey: 'k1', methodId: 'api-key', secret: 'sk-1' }).success).toBe(false);
   expect(change({ action: 'read' }, 'acp-plugin:zcode-plugin:ZCode').success).toBe(false);
+});
+
+// Unit, agent-user-parity.md: createXdtHelperMcpServer must forward either top-level
+// sessionUrl or history.sessionUrl into send_to_session so Desktop and standalone hosts
+// return clickable links without a follow-up get_task_digest call.
+it('wires sessionUrl from top-level or history deps into send_to_session', async () => {
+  const buildUrl = (key: string) =>
+    key.includes('::')
+      ? `cindy://session/${key.split('::')[1]}?device=${key.split('::')[0]}`
+      : `cindy://session/${key}?device=local-dev`;
+  const sendToSession = vi.fn(async () => ({
+    ok: true as const,
+    targetSessionId: 'created-1',
+    agentKind: 'codex' as const,
+    wakeKind: 'created' as const,
+    targetTitle: 'Created task',
+    targetLastUserSendAt: null,
+  }));
+  const sendToRemoteSession = vi.fn(async () => ({
+    ok: true as const,
+    agentKind: 'codex' as const,
+    wakeKind: 'queued' as const,
+    targetTitle: 'Remote task',
+    targetLastUserSendAt: null,
+  }));
+  const baseCtx = { agentKind: 'codex' as const, workingDir: '/repo', sessionId: 'caller-1' };
+
+  const viaHistory = createXdtHelperMcpServer(
+    {
+      sendToSession,
+      sendToRemoteSession,
+      history: {
+        sessionUrl: buildUrl,
+        listWorkdirs: vi.fn(),
+        listSessions: vi.fn(),
+        getMessages: vi.fn(),
+        searchChatHistory: vi.fn(),
+      },
+    },
+    baseCtx,
+  );
+  const viaTopLevel = createXdtHelperMcpServer(
+    { sendToSession, sendToRemoteSession, sessionUrl: buildUrl },
+    baseCtx,
+  );
+  try {
+    expect(parsePayload(await viaHistory.hostTools.call('send_to_session', { message: 'start' }))).toMatchObject({
+      ok: true,
+      target_session_id: 'created-1',
+      sessionUrl: 'cindy://session/created-1?device=local-dev',
+    });
+    expect(
+      parsePayload(await viaTopLevel.hostTools.call('send_to_session', { target_session_id: 'mac::r1', message: 'ping' })),
+    ).toMatchObject({
+      ok: true,
+      target_session_id: 'mac::r1',
+      target_device_id: 'mac',
+      sessionUrl: 'cindy://session/r1?device=mac',
+    });
+  } finally {
+    await viaHistory.close();
+    await viaTopLevel.close();
+  }
 });

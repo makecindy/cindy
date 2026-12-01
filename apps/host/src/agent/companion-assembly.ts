@@ -51,14 +51,15 @@ export function subscribeHostCompanionAuth(hub: Pick<ReturnType<typeof createEve
 export function createHostCompanionAssembly(ports: {
   facts(): AuthorityFacts;
   input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
-    | 'rebuildCompanionContext' | 'closeRuntime' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>;
+    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>;
   entry: ReturnType<typeof createHostCompanionEntry>;
   request<T>(scope: Scope, path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
   openSocket(url: URL): Promise<WebSocket>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
   local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
-    | 'rebuildContext' | 'closeSession' | 'selfDeviceId' | 'coordination' | 'onChanged' | 'localChanges' | 'log'>;
+    | 'rebuildContext' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
+    | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'uploadAvatar'>;
   supportsProjectAutomation(): boolean;
   changed(): void;
@@ -138,6 +139,8 @@ export function createHostCompanionAssembly(ports: {
           return ports.input.rebuildCompanionContext(id, fence.assertCurrent);
         },
         closeSession: ports.input.closeRuntime,
+        stopRetiredTask: ports.input.stopCompanion,
+        withTaskInputSuspended: ports.input.withTaskInputSuspended,
         onChanged(botId) { for (const notify of listeners) notify(botId); },
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
@@ -165,6 +168,11 @@ export function createHostCompanionAssembly(ports: {
         media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
+        async removeRetired(botId, assertRetired) {
+          await local.removeRetired(botId, assertRetired);
+          if (!current()) return;
+          for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
+        },
         wakeQueued: () => {
           if (!current()) return;
           for (const [id, botId] of knownSessions) {

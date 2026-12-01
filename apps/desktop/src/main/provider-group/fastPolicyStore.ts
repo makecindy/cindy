@@ -262,34 +262,81 @@ export function createGroupFastPolicyStore(options: {
         boundTask = task;
         // Persist the binding first. A missing/uncommitted source is denied by
         // allows(), and an ACK is returned only after both writes are durable.
-        await bindingShard(task).updateAtomic(({ value }) => {
+        const shard = bindingShard(task);
+        try {
           assertCurrent();
-          if (value.unreadable) throw new Error('Group Fast bindings could not be read');
-          return {
-            bindings: { ...value.bindings, [task]: { ...value.bindings[task], [origin]: source } },
-          };
-        }).catch(failedWrite);
+          shard.invalidateIfChanged();
+          const shardSnapshot = shard.read();
+          if (shardSnapshot.unreadable) throw new Error('Group Fast bindings could not be read');
+          if (shardSnapshot.bindings[task]?.[origin] !== source) {
+            await shard.updateAtomic(({ value }) => {
+              assertCurrent();
+              if (value.unreadable) throw new Error('Group Fast bindings could not be read');
+              if (value.bindings[task]?.[origin] === source) return null;
+              return {
+                bindings: { ...value.bindings, [task]: { ...value.bindings[task], [origin]: source } },
+              };
+            });
+          }
+        } catch (error) {
+          failedWrite(error);
+        }
       }
       if (cached) {
         assertCurrent();
         return read().sources[source] ?? { revision: command.revision, allowFast: false };
       }
-      const value = await store.updateAtomic(({ value }) => {
+      const markLocal = local && origin === selfDeviceId;
+      const computeNextPolicy = (previous: Policy | undefined): Policy | null => {
+        let next: Policy;
+        if (!previous || command.revision > previous.revision) {
+          next = {
+            revision: command.revision,
+            allowFast: command.allowFast,
+            confirmedAt: receivedAt,
+            ...(markLocal ? { local: true } : {}),
+          };
+        } else if (command.revision === previous.revision && !command.allowFast) {
+          // Equal revisions with conflicting values may only tighten, never loosen.
+          next = { ...previous, allowFast: false, confirmedAt: receivedAt };
+        } else if (command.revision === previous.revision) {
+          next = { ...previous, confirmedAt: receivedAt };
+        } else {
+          if (!markLocal || previous.local === true) return null;
+          next = { ...previous, local: true };
+        }
+        if (markLocal) next = { ...next, local: true };
+        if (
+          previous &&
+          next.revision === previous.revision &&
+          next.allowFast === previous.allowFast &&
+          next.confirmedAt === previous.confirmedAt &&
+          next.local === previous.local
+        ) {
+          return null;
+        }
+        return next;
+      };
+      let value: State;
+      try {
         assertCurrent();
-        writable(value);
-        const sources = { ...value.sources };
-        const previous = sources[source];
-        if (!previous || command.revision > previous.revision)
-          sources[source] = { revision: command.revision, allowFast: command.allowFast,
-            confirmedAt: receivedAt, ...(local && origin === selfDeviceId ? { local: true } : {}) };
-        // Equal revisions with conflicting values may only tighten, never loosen.
-        else if (command.revision === previous.revision && !command.allowFast)
-          sources[source] = { ...previous, allowFast: false, confirmedAt: receivedAt };
-        else if (command.revision === previous.revision)
-          sources[source] = { ...previous, confirmedAt: receivedAt };
-        if (local && origin === selfDeviceId) sources[source] = { ...sources[source], local: true };
-        return { sources };
-      }).catch(failedWrite);
+        const snapshot = read();
+        writable(snapshot);
+        if (computeNextPolicy(snapshot.sources[source]) === null) {
+          value = snapshot;
+        } else {
+          value = await store.updateAtomic(({ value }) => {
+            assertCurrent();
+            writable(value);
+            const next = computeNextPolicy(value.sources[source]);
+            if (next === null) return null;
+            return { sources: { ...value.sources, [source]: next } };
+          });
+        }
+      } catch (error) {
+        failedWrite(error);
+        throw error;
+      }
       assertCurrent();
       if (boundTask) {
         const entries = suppression();
@@ -341,6 +388,14 @@ export function createGroupFastPolicyStore(options: {
         const nextMembers = replaceMembers ? members : previous?.members;
         const sameMembers =
           !replaceMembers || JSON.stringify(previous?.members) === JSON.stringify(nextMembers);
+        if (
+          previous &&
+          previous.allowFast === allowFast &&
+          sameMembers &&
+          destinations.every((device) => previous.targets[device] !== undefined)
+        ) {
+          return null;
+        }
         const revision =
           previous && previous.allowFast === allowFast && sameMembers
             ? previous.revision
@@ -363,15 +418,28 @@ export function createGroupFastPolicyStore(options: {
       return value.outgoing[group];
     },
     async acknowledge(group: string, device: string, revision: number, assertCurrent: () => void) {
+      assertCurrent();
+      const snapshot = read();
+      writable(snapshot);
+      const current = snapshot.outgoing[group];
+      if (!current || current.revision !== revision) return;
+      const shouldRemove = !!current.members && !current.members.includes(device);
+      if (shouldRemove ? current.targets[device] === undefined : current.targets[device] === revision) {
+        return;
+      }
       await store.updateAtomic(({ value }) => {
         assertCurrent();
         writable(value);
         const current = value.outgoing[group];
-        if (!current || current.revision !== revision) return {};
+        if (!current || current.revision !== revision) return null;
+        const remove = !!current.members && !current.members.includes(device);
+        if (remove ? current.targets[device] === undefined : current.targets[device] === revision) {
+          return null;
+        }
         const targets = { ...current.targets, [device]: revision };
         // Retain an offline member until its release is confirmed. Once it has
         // acknowledged the release, future group changes no longer concern it.
-        if (current.members && !current.members.includes(device)) delete targets[device];
+        if (remove) delete targets[device];
         return {
           outgoing: {
             ...value.outgoing,
@@ -385,13 +453,18 @@ export function createGroupFastPolicyStore(options: {
       assertCurrent();
       for (const id of sessionIds) { suppression().delete(id); requiredOrigins.delete(id); }
       if (!sessionIds.length) return;
-      await store.updateAtomic(({ value }) => {
-        assertCurrent();
-        writable(value);
-        const bindings = { ...value.bindings };
-        for (const id of sessionIds) delete bindings[id];
-        return { bindings };
-      });
+      const snapshot = read();
+      writable(snapshot);
+      if (sessionIds.some((id) => Object.hasOwn(snapshot.bindings, id))) {
+        await store.updateAtomic(({ value }) => {
+          assertCurrent();
+          writable(value);
+          if (!sessionIds.some((id) => Object.hasOwn(value.bindings, id))) return null;
+          const bindings = { ...value.bindings };
+          for (const id of sessionIds) delete bindings[id];
+          return { bindings };
+        });
+      }
       const byShard = new Map<OverrideSettingsFile<BindingShard>, string[]>();
       for (const id of sessionIds) {
         const shard = bindingShard(id);
@@ -400,9 +473,15 @@ export function createGroupFastPolicyStore(options: {
         byShard.set(shard, ids);
       }
       for (const [shard, ids] of byShard) {
+        assertCurrent();
+        shard.invalidateIfChanged();
+        const shardSnapshot = shard.read();
+        if (shardSnapshot.unreadable) throw new Error('Group Fast bindings could not be read');
+        if (!ids.some((id) => Object.hasOwn(shardSnapshot.bindings, id))) continue;
         await shard.updateAtomic(({ value }) => {
           assertCurrent();
           if (value.unreadable) throw new Error('Group Fast bindings could not be read');
+          if (!ids.some((id) => Object.hasOwn(value.bindings, id))) return null;
           const bindings = { ...value.bindings };
           for (const id of ids) delete bindings[id];
           return { bindings };

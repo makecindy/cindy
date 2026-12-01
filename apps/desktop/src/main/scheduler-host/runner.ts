@@ -1125,20 +1125,49 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // The fire is finished, but accepted follow-ups still own this runtime.
     // Retain cleanup ownership across preparing, pauses and recoveries; queue
     // removal need not emit a vendor event, so an unref'ed poll also covers it.
+    // When only idle async questions remain, back off polling to 30s after a short
+    // grace period and release after a bounded cap so abandoned cards cannot pin RAM.
+    const ASYNC_ONLY_BACKOFF_AFTER_MS = 5_000;
+    const ASYNC_ONLY_POLL_MS = 30_000;
+    const ASYNC_ONLY_MAX_HOLD_MS = 120 * 60_000;
+    let asyncOnlySinceMs: number | null = null;
     const current = () => {
       const status = session.getStatus();
       return this.deps.maker.getSession(sessionId) === session && status !== 'closed' && status !== 'error';
     };
-    const busy = () => session.getStatus() !== 'active'
+    const coreBusy = () => session.getStatus() !== 'active'
       || this.runtime.isSessionInTurn(sessionId)
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       || session.listBackgroundTasks().length > 0
-      || session.countPendingWakeContinuations() > 0
-      || (session.manageAsyncUserQuestions({ action: 'list' }).questions?.length ?? 0) > 0;
+      || session.countPendingWakeContinuations() > 0;
+    const asyncQuestionState = (): 'none' | 'pending' | 'in_flight' => {
+      const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
+      if (questions.length === 0) return 'none';
+      return questions.some((q) => q.status === 'answer_in_flight') ? 'in_flight' : 'pending';
+    };
+    const busy = () => {
+      if (coreBusy()) return true;
+      const qState = asyncQuestionState();
+      if (qState === 'none') return false;
+      if (qState === 'in_flight') return true;
+      return asyncOnlySinceMs === null || Date.now() - asyncOnlySinceMs < ASYNC_ONLY_MAX_HOLD_MS;
+    };
     const poll = async (): Promise<void> => {
+      let nextDelayMs = 1_000;
       try {
         holder.assertOwner?.();
         if (!current()) return;
+        const isCoreBusy = coreBusy();
+        const qState = isCoreBusy ? 'none' : asyncQuestionState();
+        if (isCoreBusy || qState !== 'pending') {
+          asyncOnlySinceMs = null;
+        } else {
+          if (asyncOnlySinceMs === null) asyncOnlySinceMs = Date.now();
+          const heldMs = Date.now() - asyncOnlySinceMs;
+          if (heldMs < ASYNC_ONLY_MAX_HOLD_MS) {
+            nextDelayMs = heldMs >= ASYNC_ONLY_BACKOFF_AFTER_MS ? ASYNC_ONLY_POLL_MS : 1_000;
+          }
+        }
         // Aborting is transient: keep the cleanup owner until interrupt settles.
         // Completed turns may still own questions, children, terminals or wakes.
         if (!busy()) {
@@ -1158,10 +1187,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         try { holder.assertOwner?.(); } catch { return; }
         this.deps.logger.warn?.('[runner] deferred ephemeral close failed', { sessionId, error });
       }
-      arm();
+      arm(nextDelayMs);
     };
-    const arm = () => {
-      const timer = setTimeout(() => { void poll(); }, 1_000);
+    const arm = (delayMs = 1_000) => {
+      const timer = setTimeout(() => { void poll(); }, delayMs);
       timer.unref?.();
     };
     arm();

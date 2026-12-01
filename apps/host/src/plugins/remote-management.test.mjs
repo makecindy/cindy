@@ -62,14 +62,8 @@ async function until(read, ready = Boolean) {
  * - Tier: Host integration. Private loopback relay, prebuilt production WASM, synthetic keys,
  *   no account services. Chromium uses an isolated test profile when available.
  */
-const macCiAgentNetFacilityIssue = process.env.CI === 'true' && process.platform === 'darwin'
-  ? 'Agent-Net test facility on macOS CI: in-process socket handshake closes before peer link; '
-    + 'code=OTHER message=connection closed; stage=transport-handshake relayConnected=true '
-    + 'relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none '
-    + 'stun=not-attempted candidates=websocket-relay-only; see docs/host/cloud-cindy-status.md'
-  : false;
 test('Host serves plugin management to certified controllers and binds package consent to its issuer', {
-  timeout: 50_000, skip: macCiAgentNetFacilityIssue,
+  timeout: 50_000,
 }, async t => {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-remote-plugins-')));
@@ -85,8 +79,13 @@ test('Host serves plugin management to certified controllers and binds package c
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  const openSocket = api => AgentNetSocket.open({
+  // The first close per fixture endpoint distinguishes a relay rejection from a peer handshake failure.
+  const firstRelayClose = new Map();
+  const openSocket = (api, label) => AgentNetSocket.open({
     client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
+    onRelayClosed: (code, serverReason, localReason) => {
+      if (!firstRelayClose.has(label)) firstRelayClose.set(label, { code, serverReason, localReason });
+    },
   });
   async function enroll(name) {
     const member = generateIdentity(name);
@@ -158,7 +157,8 @@ test('Host serves plugin management to certified controllers and binds package c
   const host = createHostDeviceLink({
     profileDir: profile, version: 'test', worktree: createHostWorktreeLifecycle(profile),
     sessionInTurn: () => false, getWsUrl: () => 'ws://127.0.0.1',
-    getToken: async () => 'local-test', canRegister: () => true, createWebSocket: () => openSocket(hostApi),
+    getToken: async () => 'local-test', canRegister: () => true,
+    createWebSocket: () => openSocket(hostApi, 'host'),
     invoke: async () => ({ status: 200, body: {} }),
     subscribe: listener => { emit.add(listener); return () => emit.delete(listener); },
     createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {},
@@ -177,7 +177,7 @@ test('Host serves plugin management to certified controllers and binds package c
       getWsUrl: () => 'ws://127.0.0.1', getToken: async () => 'local-test',
       getHello: () => ({ deviceName: name, platform, appVersion: 'test', remoteControlEnabled: false, busy: false }),
       createWebSocket: async () => {
-        const socket = await openSocket(api);
+        const socket = await openSocket(api, name);
         socketForLink = socket;
         const emit = socket.emit;
         // Drop an application response only after the production encrypted transport verified it.
@@ -204,6 +204,7 @@ test('Host serves plugin management to certified controllers and binds package c
         `relayRoute=${socketForLink.relayRoute()?.via ?? 'none'} ` +
         `rosterKnown=${socketForLink.knowsPeer(target)} certificatePresent=${Boolean(socketForLink.certificateFor(target))} ` +
         `dialing=${socketForLink.isDialing(target)} peerPath=${peer?.path ?? 'none'} ` +
+        `relayCloses=${JSON.stringify(Object.fromEntries(firstRelayClose))} ` +
         'stun=not-attempted candidates=websocket-relay-only', { cause });
     }
     await client.openLink(target, { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' }, 5_000);

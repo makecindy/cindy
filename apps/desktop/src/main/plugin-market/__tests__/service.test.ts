@@ -56,6 +56,7 @@ const runtime = vi.hoisted(() => ({
   pendingCalls: false,
   runningErrand: false,
   cindyWork: false,
+  additionalActivity: false,
   busyQueryIds: [] as string[],
   generatedInstallDirs: [] as string[],
   installOrigins: new Map<string, 'manual' | 'agent-forge'>(),
@@ -125,7 +126,7 @@ vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: vi.fn(() => runtime.pluginApiBaseUrl),
 }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
   refreshPluginUsageBindings: vi.fn(async () => undefined),
@@ -227,6 +228,10 @@ vi.mock('../../cindy-brain/index.js', () => ({
     });
     return installed;
   },
+  hasAdditionalGhostActivity: vi.fn((id: string) => {
+    runtime.busyQueryIds.push(id);
+    return runtime.additionalActivity;
+  }),
   hasPendingGhostCalls: vi.fn((id: string) => {
     runtime.busyQueryIds.push(id);
     return runtime.pendingCalls;
@@ -325,6 +330,7 @@ afterEach(() => {
   runtime.pendingCalls = false;
   runtime.runningErrand = false;
   runtime.cindyWork = false;
+  runtime.additionalActivity = false;
   runtime.busyQueryIds = [];
   for (const dir of runtime.generatedInstallDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -7174,6 +7180,174 @@ describe('PluginMarketService install consent', () => {
     );
   });
 
+  it('defers automatic updates while additional plugin runtime activity is in flight', async () => {
+    const { h } = upgradeFixture({});
+    runtime.additionalActivity = true;
+
+    await expect(h.service.snapshot()).resolves.toMatchObject({
+      items: [{ installState: 'update-available', version: '2.0.0' }],
+    });
+    expect(h.api.download).not.toHaveBeenCalled();
+
+    runtime.additionalActivity = false;
+    await expect(h.service.snapshot()).resolves.toMatchObject({
+      items: [{ installState: 'installed', version: '2.0.0' }],
+    });
+    expect(runtime.install).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers automatic updates during active tasks or recent use and drains on idle without re-polling catalog', async () => {
+    const { h } = upgradeFixture({});
+    let nowMs = 1_000_000;
+    let globalBusy = true;
+    let lastActivityAt: number | null = nowMs;
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => globalBusy,
+      readAsyncGlobalBusy: async () => globalBusy,
+      readPluginLastActivityAt: () => lastActivityAt,
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+      now: () => nowMs,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    try {
+      const outcome = vi.fn();
+      const first = await h.service.snapshot({
+        trigger: 'foreground',
+        onDefaultReconciliationOutcome: outcome,
+      });
+      expect(first.items[0]).toMatchObject({ installState: 'update-available', version: '2.0.0' });
+      expect(outcome).toHaveBeenCalledWith('completed');
+      expect(h.api.download).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+      const catalogCallsBeforeDrain = h.api.catalog.mock.calls.length;
+
+      // Global task ends -> still inside global quiet period and plugin recent-use cooldown.
+      globalBusy = false;
+      h.service.notifyIdleGlobalBusyActivity();
+      nowMs += 60_000;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      // Advance past both global quiet period (2m) and plugin recent-use cooldown (5m).
+      nowMs += 5 * 60_000;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+      expect(h.api.catalog.mock.calls.length).toBe(catalogCallsBeforeDrain);
+      expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-2' });
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('holds stateful plugin updates on foreground until OS idle, while allowing cold owner-ready updates', async () => {
+    const { item, h } = upgradeFixture({});
+    // Mark installed plugin as resident/stateful.
+    const residentManifest = { ...runtime.ghosts[0]!.manifest, launch: 'resident' as const };
+    fs.writeFileSync(path.join(runtime.ghosts[0]!.dir, 'ghost.json'), JSON.stringify(residentManifest));
+    runtime.ghosts = [{ ...runtime.ghosts[0]!, manifest: residentManifest }];
+    h.ledger.upsertInstallation({
+      ...recordForTest(item),
+      releaseId: 'release-1',
+      version: '1.0.0',
+      manifestDigest: ghostManifestDigest(residentManifest),
+    });
+
+    let idleState: 'active' | 'idle' | 'locked' | 'unknown' = 'active';
+    let idleTimeSeconds = 0;
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => false,
+      readAsyncGlobalBusy: async () => false,
+      readPluginLastActivityAt: () => null,
+      readSystemIdle: () => ({ idleState, idleTimeSeconds }),
+      now: () => 1_000_000,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    try {
+      await h.service.snapshot({ trigger: 'foreground' });
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      idleState = 'locked';
+      idleTimeSeconds = 300;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('re-queues without failure backoff when a task starts mid-download before runtime stop', async () => {
+    const { h } = upgradeFixture({});
+    let nowMs = 1_000_000;
+    let globalBusy = false;
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => globalBusy,
+      readAsyncGlobalBusy: async () => globalBusy,
+      readPluginLastActivityAt: () => null,
+      readSystemIdle: () => ({ idleState: 'idle', idleTimeSeconds: 600 }),
+      now: () => nowMs,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    // Simulate a task starting while the package is downloading, before runtime stop.
+    let failFirstStop = true;
+    const baseInstall = runtime.install.getMockImplementation()!;
+    runtime.install.mockImplementation(async (filePath: string, expected: { beforeRuntimeStopInLock?: () => void }) => {
+      if (failFirstStop) {
+        failFirstStop = false;
+        globalBusy = true;
+        expected.beforeRuntimeStopInLock?.();
+      }
+      return baseInstall(filePath, expected);
+    });
+    try {
+      await h.service.snapshot({ trigger: 'periodic' });
+      expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-1' });
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      // Once task stops and quiet period passes, drain succeeds immediately (no failure backoff).
+      globalBusy = false;
+      h.service.notifyIdleGlobalBusyActivity();
+      nowMs += 3 * 60_000;
+      await h.service.runIdleUpgradeCheck();
+      expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-2' });
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('clears pending idle upgrades when the user explicitly installs the update', async () => {
+    const { item, h } = upgradeFixture({});
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => true,
+      readAsyncGlobalBusy: async () => true,
+      readPluginLastActivityAt: () => null,
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+      now: () => 1_000_000,
+      setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
+      clearIntervalFn: () => undefined,
+    });
+    try {
+      await h.service.snapshot({ trigger: 'foreground' });
+      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+
+      await h.service.install(
+        item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        TEST_INSTALL_CONTEXT,
+      );
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('updates server default installs silently even when permissions grow', async () => {
     const { h } = upgradeFixture({ defaultInstall: true, nextCapabilities: ['notify', 'fs'] });
 
@@ -7928,5 +8102,124 @@ describe('download authorization failure semantics (#6357)', () => {
     expect(release).toHaveBeenCalledOnce();
     expect(downloadVerifiedPlugin).not.toHaveBeenCalled();
     expect(runtime.install).not.toHaveBeenCalled();
+  });
+});
+
+// Protects against /api/plugins 429 retry storms while guaranteeing existing
+// installed/approved/enabled local plugins stay unaffected and resume offline.
+describe('429 Retry-After cooldown for background market sync', () => {
+  it('suppresses background periodic/resume/foreground calls during Retry-After, resumes local residents offline, and recovers after expiry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    try {
+      const installed = ghostEntry('existing-local-plugin');
+      runtime.ghosts = [installed];
+      const item = summary({ defaultInstall: false });
+      const h = harness([item]);
+      h.api.defaults.mockRejectedValueOnce(
+        Object.assign(new Error('请求失败 (429)'), {
+          statusCode: 429,
+          code: 'RATE_LIMITED',
+          retryAt: 160_000,
+          servedBaseUrl: 'https://plugin.test.invalid',
+        }),
+      );
+
+      const firstRateLimit = vi.fn();
+      const first = await h.service.snapshot({
+        trigger: 'owner-ready',
+        onRateLimited: firstRateLimit,
+      });
+      expect(first.unavailableReason).toBe('请求失败 (429)');
+      expect(firstRateLimit).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 160_000,
+        suppressedByCooldown: false,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+      // Existing installed local plugin must remain untouched and resume offline.
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(runtime.resumeOfflineResidents).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ manifest: installed.manifest, enabled: true })]),
+      );
+
+      // During the 60s cooldown, foreground / resume / periodic background syncs send 0 requests.
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      const suppressedRateLimit = vi.fn();
+      const second = await h.service.snapshot({
+        trigger: 'resume',
+        onRateLimited: suppressedRateLimit,
+      });
+      expect(second.unavailableReason).toBe('请求失败 (429)');
+      expect(suppressedRateLimit).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 160_000,
+        suppressedByCooldown: true,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+
+      // Same-account generation bump preserves the active cooldown, while another owner is isolated.
+      runtime.session = { ...runtime.session, generation: runtime.session.generation + 1 };
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+
+      const originalOwner = { ...runtime.session };
+      runtime.session = { mode: 'cloud', dataOwnerId: 'user-2', generation: 1 };
+      await expect(h.service.snapshot({ trigger: 'periodic' })).resolves.toMatchObject({
+        unavailableReason: null,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(2);
+
+      // Switch back to user-1; after Retry-After expires, compensation sync succeeds.
+      runtime.session = originalOwner;
+      await vi.advanceTimersByTimeAsync(40_000);
+      await expect(h.service.snapshot({ trigger: 'owner-ready' })).resolves.toMatchObject({
+        unavailableReason: null,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(3);
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records 429 cooldown during default install detail/download, halts remaining installs in the round, and notifies onRateLimited', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(200_000);
+    try {
+      const firstDefault = summary({ id: `c${'a'.repeat(24)}`, ghostId: 'default-one', defaultInstall: true });
+      const secondDefault = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'default-two', defaultInstall: true });
+      const h = harness([firstDefault, secondDefault]);
+      h.api.detail.mockRejectedValueOnce(
+        Object.assign(new Error('请求失败 (429)'), {
+          statusCode: 429,
+          code: 'RATE_LIMITED',
+          retryAt: 260_000,
+          servedBaseUrl: 'https://plugin.test.invalid',
+        }),
+      );
+
+      const onOutcome = vi.fn();
+      const onRateLimited = vi.fn();
+      await h.service.snapshot({
+        trigger: 'owner-ready',
+        onDefaultReconciliationOutcome: onOutcome,
+        onRateLimited,
+      });
+
+      // Stops after the first 429 without requesting the second default plugin in the same round.
+      expect(h.api.detail).toHaveBeenCalledTimes(1);
+      expect(onOutcome).toHaveBeenCalledWith('failed');
+      expect(onRateLimited).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 260_000,
+        suppressedByCooldown: false,
+      });
+      expect(h.service.getActiveRateLimitRetryAt()).toBe(260_000);
+
+      // Subsequent background foreground check during the cooldown sends 0 network requests.
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -123,7 +123,7 @@ import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { BotGroupAuthorAvatar } from './BotGroupAuthorAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { MessageListVisibilityContext, useMessageListItemVisible, useScrollViewMessageVisibility } from './messageListVisibility';
-import { BotGroupTaskCard } from './BotGroupTaskCard';
+import { BotGroupLiveTaskCard, BotGroupTaskCard } from './BotGroupTaskCard';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { SessionQuickSendProvider } from './SessionQuickSendContext';
 import { randomUUID } from 'expo-crypto';
@@ -183,6 +183,7 @@ function mobileGroupQuoteSource(message: BotGroupMessageView): BotGroupMessageVi
   return {
     ...message,
     authorKind: share.authorKind,
+    authorBotId: share.authorBotId,
     authorName: share.sharedByAuthor ? (message.authorName || share.authorName) : share.authorName,
     content: share.content,
     attachments: share.attachments,
@@ -274,7 +275,6 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const openThreadAfterIndex = useRef<{ rootId: string; messageId?: string } | null>(null);
   const [readTarget, setReadTarget] = useState(messageId ?? '');
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
-  const [replyFocusRequest, setReplyFocusRequest] = useState(0);
   const [imageShareBusy, setImageShareBusy] = useState(false);
   const [olderError, setOlderError] = useState(false);
   const autoPaging = useRef(false);
@@ -740,7 +740,9 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     void chat.pendingAction?.(id, action).catch(error => report(error, 'groupChat.composer.sendFailed'));
   }, [chat.pendingAction, report]);
   const reply = useCallback((message: BotGroupMessageView) => {
-    setReplyTo(botGroupQuoteFromMessage(mobileGroupQuoteSource(message))); setReplyFocusRequest(request => request + 1);
+    const original = mobileGroupQuoteSource(message);
+    setReplyTo(botGroupQuoteFromMessage(original));
+    composerRef.current?.replyToAuthor(original.authorBotId);
   }, []);
   const messageLayout = useCallback((id: string, y: number, height: number) => {
     previewVisibility.setLayout(id, { y, height });
@@ -1079,7 +1081,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       {groupExecutionAvailable && !imageSelectionActive && !threadRootId && group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} online={composerEditable} act={chat.act} /> : null}
       {groupExecutionAvailable ? <View style={selectedImages ? styles.hiddenComposer : undefined} testID="botGroup.composerContainer">
         <BotGroupComposer ref={composerRef} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
-        quoteMessageId={replyTo?.messageId} focusRequest={replyFocusRequest}
+        quoteMessageId={replyTo?.messageId}
         placeholder={threadRootId ? t('groupChat.thread.placeholder') : undefined}
         stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
         canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
@@ -1701,7 +1703,15 @@ function BotGroupTimelineItem({
         action={{ label: t('groupChat.groupSettings.chooseComputer'), onPress: onChooseComputer, testID: 'botGroup.notice.chooseComputer' }} /> : null}
     </View>;
     if (isBotGroupRuntimeFailureCode(message.runtimeFailureCode)) {
-      return <BotGroupRuntimeFailureNotice key={message.id} code={message.runtimeFailureCode} reason={message.runtimeFailureReason} name={name} />;
+      return (
+        <BotGroupRuntimeFailureNotice
+          key={message.id}
+          code={message.runtimeFailureCode}
+          reason={message.runtimeFailureReason}
+          diagnostic={message.runtimeFailureDiagnostic}
+          name={name}
+        />
+      );
     }
     if (message.noticeCode === 'member-joined' && joinedNames && joinedNames.length >= 2) {
       const separator = t('groupChat.memberSeparator');
@@ -1859,6 +1869,7 @@ function BotGroupTimelineItem({
             the computer the group was opened through. */}
         {message.task ? <BotGroupTaskCard task={message.task} owned={member !== undefined && member.isOwned !== false}
           deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
+        {message.liveTask ? <BotGroupLiveTaskCard task={message.liveTask} /> : null}
         <BotGroupHandoffFiles files={message.files} />
         {shareFooter}
       </View>

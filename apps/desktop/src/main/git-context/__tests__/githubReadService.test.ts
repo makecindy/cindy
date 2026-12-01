@@ -17,10 +17,8 @@ const host = vi.hoisted(() => ({
 vi.mock('../../authManager', () => ({ getDeviceId: () => 'computer' }));
 vi.mock('../../localDb/client/current', () => ({ getCurrentDbClientSnapshot: () => host.account }));
 vi.mock('../../maker-host/outbound-fetch.desktop', () => ({ outboundFetch: host.fetch }));
-vi.mock('../ghCliTokenSource', () => ({
-  getSharedGhCliTokenSource: () => ({
-    readTokenDetailed: async () => ({ ok: true, token: 'fake' }),
-  }),
+vi.mock('../githubToken.desktop.js', () => ({
+  readGithubTokenDetailed: async () => ({ ok: true, token: 'fake', source: 'gh-cli' }),
 }));
 
 function setup() {
