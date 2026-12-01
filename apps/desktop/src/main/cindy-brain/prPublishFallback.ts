@@ -40,6 +40,8 @@ const POSIX_SHELL_WRAPPER_RE =
 const POWERSHELL_WRAPPER_RE =
   /^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-[a-zA-Z]+\s+)*(?:-c|-command)\s+(['"])([\s\S]*)\1\s*$/i;
 const HEREDOC_START_RE = /^<<(-?)\s*(?:(['"])([^'"\n]+)\2|\\([A-Za-z0-9_.-]+)|([A-Za-z0-9_.-]+))/;
+const SHELL_REDIRECT_OPERATOR = /(?:<<<|<<-?|<>|<&|>>|>&|>\||[<>])/.source;
+const SHELL_REDIRECT_OPERATOR_RE = new RegExp('^' + SHELL_REDIRECT_OPERATOR);
 const POSIX_SHELL_BASENAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
 const MAX_SHELL_PARSE_DEPTH = 6;
 const GH_NON_PUBLISH_FLAGS = new Set(['--help', '-h', '--dry-run']);
@@ -71,7 +73,7 @@ const GH_PR_CREATE_VALUE_FLAGS = new Set([
   '--title',
 ]);
 const SHELL_ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const SHELL_REDIRECT_TOKEN_RE = /^(?:\d*(?:<<<|<<-?|<>|<&|<|>>?|>&)|&>>?)(.*)$/;
+const SHELL_REDIRECT_TOKEN_RE = new RegExp('^(?:\\d*' + SHELL_REDIRECT_OPERATOR + '|&>>?)(.*)$');
 const SHELL_CONTROL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', '{', '!']);
 
 function prKey(owner: string, repo: string, prNumber: number): string {
@@ -308,7 +310,7 @@ function isShellStdinHeredocSegment(segment: string): boolean {
 interface PendingHeredoc {
   delimiter: string;
   stripTabs: boolean;
-  isStdin: boolean;
+  quotedDelimiter: boolean;
   executable: boolean;
   lines: string[];
 }
@@ -327,9 +329,10 @@ function parseExecutableSegments(
 ): { segments: string[]; nextIndex: number; closed: boolean } {
   const segments: string[] = [];
   const pendingHeredocs: PendingHeredoc[] = [];
-  const currentSegmentHeredocs: PendingHeredoc[] = [];
   const parenStack: Array<'subshell' | 'other'> = [];
+  let stdinHeredoc: PendingHeredoc | null = null;
   let activeHeredoc: PendingHeredoc | null = null;
+  let heredocLinePrefix = '';
   let current = '';
   let quote: "'" | '"' | null = null;
   let inComment = false;
@@ -338,17 +341,10 @@ function parseExecutableSegments(
   const flush = () => {
     const trimmed = current.trim();
     current = '';
-    if (currentSegmentHeredocs.length > 0) {
-      if (trimmed && depth < MAX_SHELL_PARSE_DEPTH && isShellStdinHeredocSegment(trimmed)) {
-        for (let idx = currentSegmentHeredocs.length - 1; idx >= 0; idx -= 1) {
-          if (currentSegmentHeredocs[idx].isStdin) {
-            currentSegmentHeredocs[idx].executable = true;
-            break;
-          }
-        }
-      }
-      currentSegmentHeredocs.length = 0;
+    if (stdinHeredoc && depth < MAX_SHELL_PARSE_DEPTH && isShellStdinHeredocSegment(trimmed)) {
+      stdinHeredoc.executable = true;
     }
+    stdinHeredoc = null;
     if (trimmed) {
       if (depth < MAX_SHELL_PARSE_DEPTH) {
         const unwrapped = unwrapShellCommand(trimmed);
@@ -365,13 +361,19 @@ function parseExecutableSegments(
     if (activeHeredoc) {
       const nl = script.indexOf('\n', i);
       const lineEnd = nl === -1 ? script.length : nl;
-      const rawLine = script.slice(i, lineEnd).replace(/\r$/, '');
-      const candidate = activeHeredoc.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
+      const rawLine = heredocLinePrefix + script.slice(i, lineEnd).replace(/\r$/, '');
       i = nl === -1 ? script.length : nl + 1;
+      if (!activeHeredoc.quotedDelimiter && nl !== -1 && /(?:^|[^\\])(?:\\\\)*\\$/.test(rawLine)) {
+        heredocLinePrefix = rawLine.slice(0, -1);
+        continue;
+      }
+      heredocLinePrefix = '';
+      const candidate = activeHeredoc.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
       if (candidate === activeHeredoc.delimiter) {
         if (activeHeredoc.executable && depth < MAX_SHELL_PARSE_DEPTH) {
           const body = activeHeredoc.lines.join('\n');
-          segments.push(...parseExecutableSegments(body, 0, false, depth + 1).segments);
+          const innerScript = activeHeredoc.quotedDelimiter ? body : body.replace(/\\([\\$`])/g, '$1');
+          segments.push(...parseExecutableSegments(innerScript, 0, false, depth + 1).segments);
         }
         activeHeredoc = pendingHeredocs.shift() ?? null;
       } else if (activeHeredoc.executable) {
@@ -495,28 +497,32 @@ function parseExecutableSegments(
       continue;
     }
 
-    // Detect heredoc operator `<<EOF` / `<<'EOF'` / `<<-"EOF"` (not `<<<` here-string).
-    if (ch === '<' && script[i + 1] === '<' && script[i + 2] !== '<') {
-      const m = HEREDOC_START_RE.exec(script.slice(i));
-      if (m) {
-        const delimiter = m[3] ?? m[4] ?? m[5] ?? '';
-        if (delimiter) {
-          const fdMatch = /(?:^|\s)(\d+)$/.exec(current);
-          const isStdin = !fdMatch || Number(fdMatch[1]) === 0;
+    if (ch === '<' || ch === '>') {
+      const redirect = script.slice(i);
+      const [operator] = SHELL_REDIRECT_OPERATOR_RE.exec(redirect)!;
+      const fdMatch = /(?:^|\s)(\d+)$/.exec(current);
+      const isStdin = fdMatch ? Number(fdMatch[1]) === 0 : ch === '<';
+      if (isStdin) stdinHeredoc = null;
+      if (operator === '<<' || operator === '<<-') {
+        const match = HEREDOC_START_RE.exec(redirect);
+        if (match) {
           const pending: PendingHeredoc = {
-            delimiter,
-            stripTabs: m[1] === '-',
-            isStdin,
+            delimiter: match[3] ?? match[4] ?? match[5],
+            stripTabs: match[1] === '-',
+            quotedDelimiter: match[5] === undefined,
             executable: false,
             lines: [],
           };
           pendingHeredocs.push(pending);
-          currentSegmentHeredocs.push(pending);
+          if (isStdin) stdinHeredoc = pending;
+          current += match[0];
+          i += match[0].length;
+          continue;
         }
-        current += m[0];
-        i += m[0].length;
-        continue;
       }
+      current += operator;
+      i += operator.length;
+      continue;
     }
 
     if (ch === '\n' || ch === '\r') {
