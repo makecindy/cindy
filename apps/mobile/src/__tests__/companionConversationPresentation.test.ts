@@ -331,7 +331,7 @@ it('attaches send_to_session started tasks to companion replies and keeps standa
     row('a5', 'assistant', '已在 Cindy 项目启动任务。', { turnCompleted: true }),
     row('u6', 'user', '再来一个'),
     ...sendTool('t7', 'send-4', 'mcp__cindy_helper__call_tool', null,
-      { ok: true, target_session_id: 's-c', target_title: '后台排查', wake_kind: 'created' }),
+      { ok: true, target_session_id: 's-c', target_title: '后台排查', wake_kind: 'provisioning' }),
   ];
 
   const projected = projectLargeSettledToolInputs(turnWithReply);

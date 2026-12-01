@@ -4,7 +4,7 @@ import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCol
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
-import { isProjectedCallTool, isSendToSessionTool, mergeBotStartedTasks, parseSendToSessionReceipt, type MobileBotStartedTask } from './companionStartedTasks';
+import { startedTaskFromTool, type MobileBotStartedTask } from './companionStartedTasks';
 import type { MobileMessageRenderItem, MobileWorkGroupItem, MobileWorkChildItem } from './messageRenderModel';
 
 function companionRowKind(item: MobileMessageRenderItem) {
@@ -205,25 +205,27 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
 
 function collectItemStartedTasks(
   item: MobileMessageRenderItem | MobileWorkChildItem,
-  out: MobileBotStartedTask[],
+  tasks: Map<string, MobileBotStartedTask>,
 ): void {
   if (item.type === 'tool_group') {
     for (const tool of item.tools) {
       if (!tool.secondaryBody || !/(?:send_to_session|call_tool)$/.test(tool.label)) continue;
       const { toolName, input } = parseMessageToolUse(tool.source);
-      const projected = isProjectedCallTool(toolName, input);
-      if (!projected && !isSendToSessionTool(toolName, input)) continue;
-      const task = parseSendToSessionReceipt(tool.secondaryBody, { requireWakeKind: projected });
-      if (task) out.push(task);
+      const task = startedTaskFromTool(toolName, input, tool.secondaryBody);
+      if (!task) continue;
+      const previous = tasks.get(task.sessionId);
+      tasks.set(task.sessionId, previous ? {
+        ...task, created: task.created || previous.created, title: task.title ?? previous.title,
+      } : task);
     }
     return;
   }
   if (item.type === 'work_group') {
-    for (const child of item.children) collectItemStartedTasks(child, out);
+    for (const child of item.children) collectItemStartedTasks(child, tasks);
     return;
   }
   if (item.type === 'subagent_group') {
-    for (const child of item.childItems) collectItemStartedTasks(child, out);
+    for (const child of item.childItems) collectItemStartedTasks(child, tasks);
   }
 }
 
@@ -242,71 +244,44 @@ function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
   return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType;
 }
 
-/**
- * Surfaces `send_to_session` receipts in a teammate chat onto the reply that announced them,
- * or keeps a standalone `bot_started_tasks` row when the turn has no visible reply yet
- * (mirrors Desktop `collectBotStartedTasks` + `attachBotStartedTasks`).
- */
-export function attachCompanionStartedTasks(
-  items: readonly MobileMessageRenderItem[],
-): MobileMessageRenderItem[] {
-  const output: MobileMessageRenderItem[] = [];
-  let segment: MobileMessageRenderItem[] = [];
-  let boundaryKey: string | null = null;
+function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMessageRenderItem[] {
+  const tasks = new Map<string, MobileBotStartedTask>();
+  let output: MobileMessageRenderItem[] | undefined;
+  let firstKey: string | undefined;
+  let replyIndex = -1;
 
-  const flush = () => {
-    if (segment.length === 0) return;
-    const rawTasks: MobileBotStartedTask[] = [];
-    for (const entry of segment) collectItemStartedTasks(entry, rawTasks);
-    const tasks = mergeBotStartedTasks(rawTasks);
-    if (tasks.length === 0) {
-      output.push(...segment);
-    } else {
-      let replyIndex = -1;
-      for (let index = segment.length - 1; index >= 0; index -= 1) {
-        if (isVisibleCompanionReply(segment[index]!)) {
-          replyIndex = index;
-          break;
-        }
-      }
-      if (replyIndex >= 0) {
-        const target = segment[replyIndex] as Extract<MobileMessageRenderItem, { type: 'message' }>;
-        for (let index = 0; index < segment.length; index += 1) {
-          if (index === replyIndex) {
-            output.push({
-              ...target,
-              message: { ...target.message, botStartedTasks: tasks },
-            });
-          } else {
-            output.push(segment[index]!);
-          }
-        }
+  // Copy the timeline only when a turn actually contains a task receipt.
+  function finishTurn(end: number) {
+    if (tasks.size) {
+      output ??= items.slice(0, end);
+      const started = Array.from(tasks.values());
+      const reply = output[replyIndex];
+      if (reply?.type === 'message') {
+        output[replyIndex] = { ...reply, message: { ...reply.message, botStartedTasks: started } };
       } else {
-        output.push(...segment, {
-          type: 'bot_started_tasks',
-          key: `started-tasks-${boundaryKey ?? segment[0]!.key}`,
-          tasks,
-        });
+        output.push({ type: 'bot_started_tasks', key: `started-tasks-${firstKey}`, tasks: started });
       }
+      tasks.clear();
     }
-    segment = [];
-    boundaryKey = null;
-  };
+    firstKey = undefined;
+    replyIndex = -1;
+  }
 
-  for (const item of items) {
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]!;
     if (isStartedTaskTurnBoundary(item)) {
-      flush();
-      output.push(item);
-      boundaryKey = item.type === 'message'
-        ? (item.message.source.clientId || item.key)
-        : item.key;
-      continue;
+      finishTurn(index);
+      firstKey = item.type === 'message' ? item.message.source.clientId || item.key : item.key;
     }
-    segment.push(item);
-    if (isVisibleCompanionReply(item) && item.message.turnCompleted === true) {
-      flush();
+    firstKey ??= item.key;
+    const position = output?.length ?? index;
+    output?.push(item);
+    collectItemStartedTasks(item, tasks);
+    if (isVisibleCompanionReply(item)) {
+      replyIndex = position;
+      if (item.message.turnCompleted) finishTurn(index + 1);
     }
   }
-  flush();
-  return output;
+  finishTurn(items.length);
+  return output ?? items;
 }

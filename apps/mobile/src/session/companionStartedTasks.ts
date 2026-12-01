@@ -1,10 +1,3 @@
-/**
- * Teammate chat started-task receipts and task-letter helpers (mirrors Desktop BotStartedTasks).
- *
- * Pure module (no React Native import) so normalization, timeline presentation, store status
- * resolution, and Node unit tests share one authoritative implementation.
- */
-
 export interface MobileBotStartedTask {
   sessionId: string;
   /** Title from the receipt; the live title wins when known. */
@@ -14,7 +7,7 @@ export interface MobileBotStartedTask {
 
 export type MobileLinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
 
-export function isSendToSessionTool(toolName: string, input: unknown): boolean {
+function isSendToSessionTool(toolName: string, input: unknown): boolean {
   if (/send_to_session$/.test(toolName)) return true;
   if (!/call_tool$/.test(toolName)) return false;
   let parsed = input as { name?: unknown } | string | null | undefined;
@@ -26,10 +19,6 @@ export function isSendToSessionTool(toolName: string, input: unknown): boolean {
     }
   }
   return Boolean(parsed && typeof parsed === 'object' && parsed.name === 'send_to_session');
-}
-
-export function isProjectedCallTool(toolName: string, input: unknown): boolean {
-  return /call_tool$/.test(toolName) && (input === null || input === undefined);
 }
 
 function readReceiptObject(value: unknown): Record<string, unknown> | null {
@@ -69,13 +58,12 @@ function readReceiptObject(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
-export function parseSendToSessionReceipt(
-  content: unknown,
-  options?: { requireWakeKind?: boolean },
-): MobileBotStartedTask | null {
+export function startedTaskFromTool(toolName: string, input: unknown, content: string): MobileBotStartedTask | null {
+  // A truncated wrapper loses the inner tool name; require the send receipt's wake kind.
+  const projected = toolName.endsWith('call_tool') && input == null;
+  if (!projected && !isSendToSessionTool(toolName, input)) return null;
   const receipt = readReceiptObject(content);
-  if (!receipt) return null;
-  if (options?.requireWakeKind && typeof receipt.wake_kind !== 'string') return null;
+  if (!receipt || (projected && typeof receipt.wake_kind !== 'string')) return null;
   const sessionId = (receipt.target_session_id as string).trim();
   const title = typeof receipt.target_title === 'string' && receipt.target_title.trim()
     ? receipt.target_title.trim()
@@ -83,23 +71,8 @@ export function parseSendToSessionReceipt(
   return {
     sessionId,
     title,
-    created: receipt.wake_kind === 'created',
+    created: receipt.wake_kind === 'created' || receipt.wake_kind === 'provisioning',
   };
-}
-
-/** Deduplicate tasks within one turn in call order, keeping latest title and OR-ing created. */
-export function mergeBotStartedTasks(tasks: readonly MobileBotStartedTask[]): MobileBotStartedTask[] {
-  if (tasks.length === 0) return [];
-  const byId = new Map<string, MobileBotStartedTask>();
-  for (const task of tasks) {
-    const previous = byId.get(task.sessionId);
-    byId.set(task.sessionId, {
-      sessionId: task.sessionId,
-      title: task.title ?? previous?.title ?? null,
-      created: previous?.created === true || task.created,
-    });
-  }
-  return [...byId.values()];
 }
 
 export function botStartedTasksEqual(
@@ -116,33 +89,4 @@ export function botStartedTasksEqual(
     }
   }
   return true;
-}
-
-/**
- * Current state of a linked task, matching Desktop `resolveLinkedTaskStatus`:
- * archived/deleted tasks keep only the link; unknown remote tasks show nothing when silent.
- */
-export function resolveMobileLinkedTaskStatus({
-  running,
-  livePhase,
-  hasPending,
-  known,
-  archivedOrDeleted = false,
-}: {
-  running: boolean;
-  livePhase: 'running' | 'needs-interaction' | 'completed' | 'error' | undefined;
-  hasPending: boolean;
-  known: boolean;
-  archivedOrDeleted?: boolean;
-}): MobileLinkedTaskStatus | null {
-  if (archivedOrDeleted) return null;
-  if (hasPending || livePhase === 'needs-interaction') return 'needs-action';
-  if (running || livePhase === 'running') return 'running';
-  if (livePhase === 'error') return 'error';
-  return known || livePhase === 'completed' ? 'idle' : null;
-}
-
-/** First non-empty line of a task letter for the collapsed single-line pill. */
-export function extractBotTaskLetterPreview(body: string): string {
-  return (body.split('\n').find((line) => line.trim()) ?? '').trim();
 }

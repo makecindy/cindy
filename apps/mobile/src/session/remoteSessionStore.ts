@@ -1,8 +1,5 @@
 import { isTeammateTask } from './teammateTaskSource';
-import {
-  resolveMobileLinkedTaskStatus,
-  type MobileLinkedTaskStatus,
-} from './companionStartedTasks';
+import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { historyTurnEnded, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
@@ -6517,47 +6514,27 @@ export function useRemoteSessionDetail(deviceId: string, sessionId: string): Rem
   return usePausableRemoteSessionStoreSnapshot(read, read);
 }
 
-function findLinkedSession(sessionId: string, deviceId?: string): RemoteSession | undefined {
-  return remoteSessionStore.getSessions().find((session) => (
-    session.id === sessionId && (!deviceId || session.deviceLinkDeviceId === deviceId)
-  ));
+function linkedTaskStatus(sessionId: string, deviceId: string | undefined, session: RemoteSession | undefined): MobileLinkedTaskStatus | null {
+  if (session?.status === 'archived' || session?.status === 'deleted') return null;
+  const phase = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase;
+  if (phase === 'needs-interaction' || (sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources)
+      && remoteSessionStore.getVisiblePendingInteractions(sessionId).length)) return 'needs-action';
+  if (phase === 'running' || remoteSessionStore.isSessionRunning(sessionId, deviceId)) return 'running';
+  if (phase === 'error') return 'error';
+  return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
 }
 
-/** Live title of a single linked task; primitive snapshot avoids unrelated re-renders. */
-export function useLinkedSessionTitle(sessionId: string | undefined, deviceId?: string): string | null {
+export function useLinkedSession(sessionId: string | undefined, deviceId: string | undefined, showStatus: boolean) {
+  const snapshot = useRef<{ title: string | null; status: MobileLinkedTaskStatus | null }>({ title: null, status: null });
   const read = useCallback(() => {
-    if (!sessionId) return null;
-    const title = findLinkedSession(sessionId, deviceId)?.title?.trim();
-    return title || null;
-  }, [deviceId, sessionId]);
-  return usePausableRemoteSessionStoreSnapshot(
-    read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE,
-  );
-}
-
-/** Live run/attention state of a single linked task, mirroring Desktop useLinkedTaskStatus. */
-export function useLinkedSessionStatus(
-  sessionId: string | undefined,
-  deviceId?: string,
-): MobileLinkedTaskStatus | null {
-  const read = useCallback(() => {
-    if (!sessionId) return null;
-    const session = findLinkedSession(sessionId, deviceId);
-    if (session?.status === 'archived' || session?.status === 'deleted') return null;
-    const live = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId);
-    const running = remoteSessionStore.isSessionRunning(sessionId, deviceId);
-    const hasPending = sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources)
-      && remoteSessionStore.getVisiblePendingInteractions(sessionId).length > 0;
-    return resolveMobileLinkedTaskStatus({
-      running,
-      livePhase: live?.phase,
-      hasPending,
-      known: session?.status === 'active',
-    });
-  }, [deviceId, sessionId]);
-  return usePausableRemoteSessionStoreSnapshot(
-    read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE,
-  );
+    const row = sessionId ? sessionById(sessionId) : undefined;
+    const session = !deviceId || row?.deviceLinkDeviceId === deviceId ? row : undefined;
+    const title = session?.title?.trim() || null;
+    const status = showStatus && sessionId ? linkedTaskStatus(sessionId, deviceId, session) : null;
+    if (title !== snapshot.current.title || status !== snapshot.current.status) snapshot.current = { title, status };
+    return snapshot.current;
+  }, [deviceId, sessionId, showStatus]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
 }
 
 /** Home rows/actions do not consume usage; session details must use useRemoteSessions. */

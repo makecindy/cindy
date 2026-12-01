@@ -1648,6 +1648,8 @@ it('renders companion task letters as a collapsible left-aligned pill instead of
 
 it('renders companion started tasks in the reply footer and standalone card with live status', () => {
   const onOpenOriginSession = vi.fn();
+  const onOpenSessionLink = vi.fn();
+  const sharedLink = 'cindy://session/shared-target?device=shared-task-peer';
   remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
     {
       id: 'task-live',
@@ -1699,6 +1701,8 @@ it('renders companion started tasks in the reply footer and standalone card with
     msg('u2', '再开一个未回复的', null),
     { ...msg('t2', { toolName: 'send_to_session', toolUseId: 's2', input: {} }, null), role: 'tool_use' },
     { ...msg('r2', JSON.stringify({ ok: true, target_session_id: 'task-archived', target_title: '历史已归档任务', wake_kind: 'woken' }), null), role: 'tool_result', toolUseId: 's2' },
+    { ...msg('t3', { toolName: 'send_to_session', toolUseId: 's3', input: {} }, null), role: 'tool_use' },
+    { ...msg('r3', JSON.stringify({ ok: true, target_session_id: sharedLink, target_title: '共享任务', wake_kind: 'queued' }), null), role: 'tool_result', toolUseId: 's3' },
   ];
   const items = companionProcessItems(buildMobileMessageRenderItems(rawRows, { isSessionStreaming: true }), true);
   const mounted = mount([], {
@@ -1707,6 +1711,7 @@ it('renders companion started tasks in the reply footer and standalone card with
     companionAvatar: <div data-testid="avatar" />,
     remoteDeviceId: 'dev-1',
     onOpenOriginSession,
+    onOpenSessionLink,
   });
   try {
     const footer = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksFooter"]');
@@ -1723,6 +1728,9 @@ it('renders companion started tasks in the reply footer and standalone card with
     expect(card?.textContent).toContain('历史已归档任务');
     // Archived task keeps only the link, no status suffix (Desktop parity).
     expect(card?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
+    act(() => card!.querySelector<HTMLElement>('[aria-label="打开任务「共享任务」"]')!.click());
+    expect(onOpenSessionLink).toHaveBeenCalledExactlyOnceWith(sharedLink);
+    expect(onOpenOriginSession).toHaveBeenCalledTimes(1);
   } finally {
     mounted.unmount();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', []);

@@ -31,12 +31,10 @@ import { AudioAttachmentCard } from './AudioAttachmentCard';
 import { CompanionLearningFooter } from './CompanionLearningFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import {
-  CompanionStartedTasksCard,
-  CompanionStartedTasksFooter,
+  CompanionStartedTasks,
   CompanionTaskLetterOpen,
   CompanionTaskLetterPill,
 } from './CompanionTaskLinks';
-import { extractBotTaskLetterPreview } from './companionStartedTasks';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import { AgentErrorDetails } from './AgentErrorDetails';
@@ -3500,10 +3498,11 @@ const RenderItemView = memo(function RenderItemView({
       break;
     case 'bot_started_tasks':
       node = (
-        <CompanionStartedTasksCard
+        <CompanionStartedTasks standalone
           tasks={item.tasks}
           hostDeviceId={actions.remoteDeviceId}
           onOpenSession={actions.onOpenOriginSession}
+          onOpenSessionLink={actions.onOpenSessionLink}
         />
       );
       break;
@@ -4125,7 +4124,6 @@ function MessageBubble({
   }), [canCopy, canEdit, canFork, isStreamingAssistant, isUser, messageMenu.length, relativeTime, turnCost, turnTokens]);
   const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
   const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
-  const letterPreview = isBotLetter ? extractBotTaskLetterPreview(displayBubbleBody) : '';
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
     && !isBotLetter && !!companionReplyQuoteFor(item.message);
   const hasActions = !actions.intermediateProcess && (actionBar.items.length > 0 || canShare || !!threadEligible);
@@ -4523,7 +4521,7 @@ function MessageBubble({
         senderSessionId={item.message.sessionOrigin?.senderSessionId}
         senderTitle={item.message.sessionOrigin?.senderBotName ?? item.message.sessionOrigin?.senderSessionTitle ?? null}
         hostDeviceId={actions.remoteDeviceId}
-        preview={letterPreview}
+        preview={letterExpanded ? '' : displayBubbleBody.trimStart().split('\n', 1)[0]!.trimEnd()}
         expanded={letterExpanded}
         onToggle={() => setLetterExpanded((value) => !value)}
       />
@@ -4666,10 +4664,11 @@ function MessageBubble({
         bubble
       ) : null}
       {actions.companion && item.message.kind === 'assistant' && item.message.botStartedTasks?.length ? (
-        <CompanionStartedTasksFooter
+        <CompanionStartedTasks
           tasks={item.message.botStartedTasks}
           hostDeviceId={actions.remoteDeviceId}
           onOpenSession={actions.onOpenOriginSession}
+          onOpenSessionLink={actions.onOpenSessionLink}
         />
       ) : null}
       {threadEligible && actions.companionThreads ? (
