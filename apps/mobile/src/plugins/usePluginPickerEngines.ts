@@ -19,6 +19,7 @@ export function usePluginPickerEngines(options: {
     controlledDeviceId: deviceId,
     enabled: allowRemote && (pickerOpen || !!activeDeviceId),
     discoverAll: pickerOpen,
+    refreshOnDiscoveryOpen: true,
     keepDeviceIds: activeDeviceId ? [activeDeviceId] : [],
     remoteCatalogs,
     pushRefreshActive,

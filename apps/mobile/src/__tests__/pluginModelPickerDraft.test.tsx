@@ -233,4 +233,10 @@ it('reads each catalog once when opening with only a shared engine and no initia
   expect(state.view.pluginEngines.groups.flatMap((group: any) => group.rows)).toEqual(
     expect.arrayContaining([expect.objectContaining({ deviceId: 'share:fixture' })]));
   expect(state.invoke).toHaveBeenCalledTimes(2);
+  state.invoke.mockClear().mockImplementation(async (_host, _channel, [query]) => query.op === 'locations'
+    ? { locations: [{ agentDeviceId: 'share:fixture', name: 'Shared' }] }
+    : []);
+  await mount(undefined, 'reopened', true);
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  expect(state.view.pluginEngines?.groups.flatMap((group: any) => group.rows) ?? []).toHaveLength(0);
 });
