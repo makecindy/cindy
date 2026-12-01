@@ -49,6 +49,8 @@ export interface SectionModel {
   /** 展示图标 id(AI Gateway / 目录设定,见 CatalogModel.icon);缺省回落来源供应商标。 */
   icon?: string;
   availability?: CatalogModel['availability'];
+  /** Supplier-side lock reason; see CatalogModel.upstreamAccess. */
+  upstreamAccess?: CatalogModel['upstreamAccess'];
 }
 
 export interface ProviderSection {
@@ -196,6 +198,7 @@ export function buildProviderSections(args: {
       }
       if (m.icon !== undefined) sm.icon = m.icon;
       if (m.availability !== undefined) sm.availability = m.availability;
+      if (m.upstreamAccess !== undefined) sm.upstreamAccess = m.upstreamAccess;
       return sm;
     }),
   }));

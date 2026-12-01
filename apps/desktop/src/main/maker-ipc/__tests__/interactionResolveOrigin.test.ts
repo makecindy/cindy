@@ -67,4 +67,26 @@ describe('resolve interaction source boundary', () => {
     expect(isDeviceLinkInvoke()).toBe(false);
     expect(() => assertResolveInteractionOrigin(decision)).not.toThrow();
   });
+
+  it('rejects remote ask_user_question image attachments and caller-supplied images while keeping local attachments allowed', () => {
+    const decision = {
+      kind: 'ask_user_question',
+      answers: {},
+      attachments: [{ id: '1', category: 'image', url: `cindy-media://blobs/${'a'.repeat(64)}.png`, mimeType: 'image/png' }],
+    };
+    expect(() => fromDeviceLink(decision)).toThrow(
+      '[PERMISSION_DENIED] question image attachments are only supported on the local Desktop',
+    );
+    expect(() =>
+      fromDeviceLink({
+        kind: 'ask_user_question',
+        answers: {},
+        images: [{ url: `cindy-media://blobs/${'b'.repeat(64)}.png`, mimeType: 'image/png' }],
+      }),
+    ).toThrow(
+      '[PERMISSION_DENIED] question image attachments are only supported on the local Desktop',
+    );
+    expect(isDeviceLinkInvoke()).toBe(false);
+    expect(() => assertResolveInteractionOrigin(decision)).not.toThrow();
+  });
 });

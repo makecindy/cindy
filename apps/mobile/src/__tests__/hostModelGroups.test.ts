@@ -21,6 +21,7 @@ import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOw
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   applyHostModelGroupResult,
+  stageHostSessionModelGroup,
   applyHostModelGroupRoute,
   buildHostModelGroupRouteNote,
   cachedHostModelGroups,
@@ -56,9 +57,17 @@ const routed = {
 describe('the host computer\'s model groups over device-link', () => {
   it('treats an older computer without the channel as having no model groups', async () => {
     const invoke = vi.fn(async () => {
-      throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] model-groups:get'), { code: 'CHANNEL_NOT_ALLOWED' });
+      throw Object.assign(new Error("channel 'model-groups:get' not allowed remotely"), { code: 'CHANNEL_NOT_ALLOWED' });
     }) as unknown as RemoteInvoke;
     await expect(createMobileMakerTransport({ deviceId: 'old-desk', invoke }).listModelGroups()).resolves.toBeNull();
+  });
+
+  // Cloud status gap 7 / unit: a local policy refusal must not become an
+  // unsupported section. Exercise the same read as the model picker.
+  it('does not treat a transport refusal as a missing model groups capability', async () => {
+    const error = Object.assign(new Error('Encrypted transport is required'), { code: 'CHANNEL_NOT_ALLOWED' });
+    const invoke = vi.fn().mockRejectedValue(error) as unknown as RemoteInvoke;
+    await expect(createMobileMakerTransport({ deviceId: 'desk', invoke }).listModelGroups()).rejects.toBe(error);
   });
 
   it('asks an older computer again after a while, so an upgrade shows its modes without reopening the app', async () => {
@@ -119,6 +128,36 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(opts).not.toHaveProperty('agentDeviceId');
   });
 
+  // 2026-12-01 回归：模型组/合并路由选到远程插件引擎(acp + agentDeviceId)时，
+  // applyHostModelGroupRoute 必须同步把 agentDeviceId 写进 pluginEngine，否则 buildRemoteCreateSessionOptions 会丢掉远程设备。
+  it('preserves agentDeviceId when a host model group routes to a remote plugin engine', () => {
+    const acpRemote = parseHostModelGroupResult({
+      outcome: 'routed',
+      groupName: 'Smart',
+      decisionId: 'd-acp',
+      modelName: 'Gemini 3 Pro',
+      sourceName: 'Antigravity',
+      route: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+        model: 'gemini-3-pro',
+        effort: 'high',
+        agentDeviceId: 'mac-studio',
+      },
+      why: 'order',
+      trace: [],
+    });
+    const opts = buildRemoteCreateSessionOptions(applyHostModelGroupRoute(draft, acpRemote));
+    expect(opts).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'mac-studio',
+    });
+  });
+
   it.each([
     { name: 'unknown outcome', raw: { outcome: 'picked' } },
     { name: 'routed without a usable route', raw: { ...routed, route: { agentKind: 'acp', providerId: 'x', model: 'y' } } },
@@ -139,6 +178,19 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(maker.commitModelGroupDecision).toHaveBeenCalledWith('d2');
     expect(maker.bindModelGroupSession).not.toHaveBeenCalled();
     expect(maker.writeModelGroupRouteNote).toHaveBeenCalledWith({ sessionId: 's1', note: { pluginName: 'Daily', outcome: 'kept' } });
+  });
+
+  // unit: an existing task's picker saves a route for the next send; the preview's
+  // device and model never appear in this write. New tasks still bind concrete sources.
+  it('sends the existing-task bind request and requires the host acknowledgment', async () => {
+    const maker = { bindModelGroupSession: vi.fn(async () => ({ deferred: true })) };
+    await expect(stageHostSessionModelGroup(maker, 'task', 'daily', {
+      effort: 'high', fastMode: false, location: { agentDeviceId: null },
+    })).resolves.toBe(true);
+    expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'task', selection: { type: 'route', id: 'daily' },
+      deferSelection: { effort: 'high', fastMode: false, location: { agentDeviceId: null } },
+    });
   });
 
   it('records which source the task uses when the host picked one', () => {
@@ -184,6 +236,15 @@ describe('host model group strategies', () => {
       modelName: 'GPT', sourceName: 'A', why: 'order', pickWhy: 'drainNext', quota: null, trace: [],
     });
     expect(buildHostModelGroupRouteNote(fromNewHost, 'Kept', t, 'en', () => '')?.reason).toBe('models.modelGroups.why.drainNext');
+    const usageHabitFromHost = parseHostModelGroupResult({
+      outcome: 'routed', groupName: 'G', route: { agentKind: 'codex', providerId: 'a', model: 'gpt' },
+      modelName: 'GPT', sourceName: 'A', why: 'expiring', pickWhy: 'usageHabit', quota: { usedPercent: 30, resetAtMs: null }, trace: [],
+    });
+    expect(buildHostModelGroupRouteNote(usageHabitFromHost, 'Kept', t, 'en', () => '')?.reason).toBe('models.modelGroups.why.usageHabitQuota:70');
+    expect(reason('usageHabit')).toBe('models.modelGroups.why.usageHabit');
+    expect(reason('autoBalance')).toBe('models.modelGroups.why.autoBalance');
+    expect(reason('lessBusy')).toBe('models.modelGroups.why.lessBusy');
+    expect(reason('paygFallback')).toBe('models.modelGroups.why.paygFallback');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {
@@ -364,6 +425,56 @@ describe('host model group strategies', () => {
     );
     expect(managed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai']);
     expect(managed.shownModelId('byok-1', 'byok/gpt-6', 'src:gpt-6')).toBe('gpt-6');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：parseHostModelGroupsPayload 与 withMobileSourceRouteProviders 拼出的合并条目名字里的来源数。
+  // - Bug／规则依据：2026-11-29 用户裁决，别家插件引擎里同名的模型自动算作这一家合并路由的一个来源(model-groups.md §3.5)；
+  //   2026-11-30 自审发现手机只数并进来的成员，同一条路由电脑上写 2 个来源、手机上写 1 个。
+  // - 现有覆盖缺口：手机端没有带 sameModelsOnly 来源的用例。
+  // - 最小失败输入：一个 Anthropic 连接 + 一个只并同名模型的插件引擎来源(开着 / 关掉)。
+  // - tier：unit（纯函数，Node 环境）。
+  it('counts a plugin engine that only lends its same-named models as a source, without merging it', () => {
+    const anthropic = {
+      id: 'anthropic', name: 'Anthropic', source: 'builtin', agents: ['claude-code'], auth: { method: 'api-key' },
+      connected: true, routing: { 'claude-code': {} },
+      models: { 'claude-code': [{ id: 'claude-opus', name: 'Opus', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const listedWith = (off: boolean) => withMobileSourceRouteProviders([anthropic], parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', sources: [
+        { providerId: 'anthropic' },
+        { providerId: 'acp-plugin:antigravity:agy', sameModelsOnly: true, ...(off ? { off: true } : {}) },
+      ] }],
+      expandedRoutes: [{
+        id: 'src:opus', name: 'Opus', parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        candidates: [
+          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus' },
+        ],
+      }],
+    }), undefined, undefined, (name, members) => `${name} · ${members}`);
+    expect(listedWith(false).providers.map((item) => item.name)).toEqual(['Anthropic · 2']);
+    expect(listedWith(true).providers.map((item) => item.name)).toEqual(['Anthropic · 1']);
+    // 选中的仍是这一家自己的成员；引擎那一项手机不列。
+    expect(listedWith(false).hit('sroute:auto:anthropic', 'claude-opus')?.candidate.providerId).toBe('anthropic');
+  });
+
+  // 与桌面相同：路由只剩被隐藏的模型时，原成员不能重新列在手机选择器里。
+  // 真实入口为 withMobileSourceRouteProviders；此前没有零可见模型用例。最小输入：一个来源、一条 hidden child。Tier: unit。
+  it('keeps a merged member folded when all expanded models are hidden', () => {
+    const own = {
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true, routing: { codex: {} }, models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [], sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }] }],
+      expandedRoutes: [{ id: 'src:hidden', name: 'Hidden', parent: { id: 'auto:openai', name: 'OpenAI' }, hidden: true,
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }] }],
+    });
+    const listed = withMobileSourceRouteProviders([own], payload);
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai']);
+    expect(listed.hit('sroute:auto:openai', 'gpt-6')).toBeNull();
   });
 
   // 测试价值

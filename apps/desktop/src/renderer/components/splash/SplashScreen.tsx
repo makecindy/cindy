@@ -5,6 +5,12 @@ import type {
   DbSlimmingStartupPhase,
   DbSlimmingStartupProgress,
 } from '../../../shared/localDbMaintenance';
+import {
+  DB_MIGRATION_IMMEDIATE_REVEAL_BYTES,
+  DB_MIGRATION_SMALL_DB_REVEAL_DELAY_MS,
+  type DbMigrationStartupPhase,
+  type DbMigrationStartupProgress,
+} from '../../../shared/localDbMigration';
 import type {
   WorkspaceMigrationStartupPhase,
   WorkspaceMigrationStartupProgress,
@@ -143,17 +149,31 @@ function workspaceMigrationPhaseTranslationKey(phase: WorkspaceMigrationStartupP
   }
 }
 
+function dbMigrationPhaseTranslationKey(phase: DbMigrationStartupPhase): string {
+  switch (phase) {
+    case 'backing-up':
+      return 'splash.databaseMigration.phase.backingUp';
+    case 'migrating':
+      return 'splash.databaseMigration.phase.migrating';
+    case 'finalizing':
+      return 'splash.databaseMigration.phase.finalizing';
+  }
+}
+
 export function SplashScreen() {
   const { t, i18n } = useTranslation();
   const splash = useSplash();
   const { step, totalSteps } = useEnvCheck();
-  const { coverHeld } = useAppShellCover();
+  const { coverHeld, localDbGateStatus } = useAppShellCover();
   const reducedMotion = useReducedMotion();
   const handoff = useLoginHandoff();
   const [shellCoverFading, setShellCoverFading] = useState(false);
   const [dbCleanupProgress, setDbCleanupProgress] = useState<DbSlimmingStartupProgress | null>(
     null,
   );
+  const [dbMigrationProgress, setDbMigrationProgress] =
+    useState<DbMigrationStartupProgress | null>(null);
+  const [dbMigrationRevealedFor, setDbMigrationRevealedFor] = useState<number | null>(null);
   const [workspaceMigrationProgress, setWorkspaceMigrationProgress] =
     useState<WorkspaceMigrationStartupProgress | null>(null);
   const [dbCleanupNow, setDbCleanupNow] = useState(() => Date.now());
@@ -199,6 +219,57 @@ export function SplashScreen() {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    const dbMigration = window.electronAPI?.localDb?.migration;
+    if (!dbMigration?.onStartupProgress || !dbMigration.getStartupProgress) return;
+    let disposed = false;
+    let receivedPush = false;
+    const unsubscribe = dbMigration.onStartupProgress((progress) => {
+      if (disposed) return;
+      receivedPush = true;
+      setDbMigrationProgress(progress);
+    });
+    void dbMigration.getStartupProgress().then(
+      (progress) => {
+        if (disposed || receivedPush) return;
+        setDbMigrationProgress(progress);
+      },
+      () => {
+        // Startup presentation is best-effort; ensureReady remains the source of truth.
+      },
+    );
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const dbMigrationStartedAt = dbMigrationProgress?.startedAt ?? null;
+  const dbMigrationTotalBytes = dbMigrationProgress?.totalBytes ?? 0;
+
+  // Small databases defer showing the migration panel on the renderer event loop so fast
+  // upgrades do not flicker, while slow synchronous SQLite migrations on Main still reveal
+  // after the delay even if the Main thread is busy running migration SQL.
+  useEffect(() => {
+    if (dbMigrationStartedAt === null) {
+      setDbMigrationRevealedFor(null);
+      return;
+    }
+    if (dbMigrationTotalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES) {
+      return;
+    }
+    const elapsedMs = Math.max(0, Date.now() - dbMigrationStartedAt);
+    const remainingDelayMs = Math.max(0, DB_MIGRATION_SMALL_DB_REVEAL_DELAY_MS - elapsedMs);
+    if (remainingDelayMs === 0) {
+      setDbMigrationRevealedFor(dbMigrationStartedAt);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDbMigrationRevealedFor(dbMigrationStartedAt);
+    }, remainingDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [dbMigrationStartedAt, dbMigrationTotalBytes]);
 
   useEffect(() => {
     if (!dbCleanupProgress) return;
@@ -274,7 +345,19 @@ export function SplashScreen() {
     prevCoverHeldRef.current &&
     !coverHeld &&
     (realPhase === 'splash_done' || realPhase === 'splash_skipped');
-  const startupMaintenanceActive = Boolean(workspaceMigrationProgress || dbCleanupProgress);
+  const dbMigrationVisible =
+    dbMigrationProgress !== null &&
+    (dbMigrationProgress.totalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES ||
+      dbMigrationRevealedFor === dbMigrationProgress.startedAt);
+  // LocalDbGate only reports ready/fatal after ensureReady (including runMigrations) settles.
+  // Clear migration progress defensively once settled so a dropped IPC push can never trap Splash.
+  const activeDbMigrationProgress =
+    !dbMigrationVisible || localDbGateStatus === 'ready' || localDbGateStatus === 'fatal'
+      ? null
+      : dbMigrationProgress;
+  const startupMaintenanceActive = Boolean(
+    workspaceMigrationProgress || dbCleanupProgress || activeDbMigrationProgress,
+  );
   const splashCanUnmount =
     !fixture &&
     (realPhase === 'splash_done' || realPhase === 'splash_skipped') &&
@@ -333,7 +416,9 @@ export function SplashScreen() {
       : t('splash.workspaceMigration.title')
     : dbCleanupProgress
       ? t('splash.databaseCleanup.title')
-      : splashTitleFor(displayPhase, t, step, totalSteps);
+      : activeDbMigrationProgress
+        ? t('splash.databaseMigration.title')
+        : splashTitleFor(displayPhase, t, step, totalSteps);
   // 进度条仅更新下载态面板形态(updating/downloading);fixture 模式按显示 phase。
   const isDownloading =
     !startupMaintenanceActive &&
@@ -387,6 +472,9 @@ export function SplashScreen() {
   const showSpinner = !startupMaintenanceActive && dialogKind === null && !isEnvFailed;
   const workspaceMigrationPercent = workspaceMigrationProgress
     ? Math.round(Math.min(100, Math.max(0, workspaceMigrationProgress.progress)))
+    : 0;
+  const dbMigrationPercent = activeDbMigrationProgress
+    ? Math.round(Math.min(100, Math.max(0, activeDbMigrationProgress.progress)))
     : 0;
   const dbCleanupPercent = dbCleanupProgress
     ? Math.round(Math.min(100, Math.max(0, dbCleanupProgress.progress)))
@@ -485,13 +573,15 @@ export function SplashScreen() {
                     ? `${t(workspaceMigrationPhaseTranslationKey(workspaceMigrationProgress.phase))} · ${workspaceMigrationPercent}%`
                     : dbCleanupProgress
                       ? `${t(dbCleanupPhaseTranslationKey(dbCleanupProgress.phase))} · ${dbCleanupPercent}%`
-                      : dialogKind === 'manifest'
-                        ? t('splash.manifestFailed.description')
-                        : dialogKind === 'download'
-                          ? t('splash.downloadFailed.description')
-                          : dialogKind === 'spawn'
-                            ? t('splash.spawnFailed.description')
-                            : undefined
+                      : activeDbMigrationProgress
+                        ? `${t(dbMigrationPhaseTranslationKey(activeDbMigrationProgress.phase))} · ${dbMigrationPercent}%`
+                        : dialogKind === 'manifest'
+                          ? t('splash.manifestFailed.description')
+                          : dialogKind === 'download'
+                            ? t('splash.downloadFailed.description')
+                            : dialogKind === 'spawn'
+                              ? t('splash.spawnFailed.description')
+                              : undefined
                 }
               />
             )}
@@ -738,6 +828,92 @@ export function SplashScreen() {
                     : dbCleanupProgress.phase === 'cancelling'
                       ? t('splash.databaseCleanup.cancellingHint')
                       : t('splash.databaseCleanup.cancelHint')}
+                </div>
+              </>
+            )}
+
+            {!workspaceMigrationProgress && !dbCleanupProgress && activeDbMigrationProgress && (
+              <>
+                <div
+                  role="progressbar"
+                  aria-label={t('splash.databaseMigration.progressLabel')}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={dbMigrationPercent}
+                  data-testid="database-migration-progress-track"
+                  className="absolute overflow-hidden"
+                  style={{
+                    left: SPLASH_PANEL.progress.x,
+                    top: SPLASH_PANEL.databaseCleanup.progressY + 14,
+                    width: SPLASH_PANEL.progress.width,
+                    height: SPLASH_PANEL.progress.height,
+                    borderRadius: SPLASH_PANEL.progress.radius,
+                    background: LOGIN_COLORS.splashProgressTrack,
+                  }}
+                >
+                  <div
+                    data-testid="database-migration-progress-fill"
+                    className="h-full transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-out)] motion-reduce:transition-none"
+                    style={{
+                      width: `${dbMigrationPercent}%`,
+                      borderRadius: SPLASH_PANEL.progress.radius,
+                      background: LOGIN_COLORS.splashProgressFill,
+                    }}
+                  />
+                </div>
+                {activeDbMigrationProgress.phase === 'backing-up' && activeDbMigrationProgress.totalBytes > 0 ? (
+                  <div
+                    data-testid="database-migration-stats"
+                    className="absolute flex items-center justify-center tabular-nums"
+                    style={{
+                      left: SPLASH_PANEL.stats.x,
+                      top: SPLASH_PANEL.databaseCleanup.statsY + 20,
+                      width: SPLASH_PANEL.stats.width,
+                      height: SPLASH_PANEL.stats.height,
+                      fontSize: SPLASH_PANEL.stats.fontSize,
+                      color: LOGIN_COLORS.secondaryText,
+                    }}
+                  >
+                    {formatBytes(activeDbMigrationProgress.copiedBytes)} /{' '}
+                    {formatBytes(activeDbMigrationProgress.totalBytes)}
+                  </div>
+                ) : activeDbMigrationProgress.phase === 'migrating' &&
+                  activeDbMigrationProgress.totalMigrations > 0 ? (
+                  <div
+                    data-testid="database-migration-stats"
+                    className="absolute flex items-center justify-center tabular-nums"
+                    style={{
+                      left: SPLASH_PANEL.stats.x,
+                      top: SPLASH_PANEL.databaseCleanup.statsY + 20,
+                      width: SPLASH_PANEL.stats.width,
+                      height: SPLASH_PANEL.stats.height,
+                      fontSize: SPLASH_PANEL.stats.fontSize,
+                      color: LOGIN_COLORS.secondaryText,
+                    }}
+                  >
+                    {t('splash.databaseMigration.stepCount', {
+                      current: Math.min(
+                        activeDbMigrationProgress.totalMigrations,
+                        activeDbMigrationProgress.completedMigrations + 1,
+                      ),
+                      total: activeDbMigrationProgress.totalMigrations,
+                    })}
+                  </div>
+                ) : null}
+                <div
+                  data-testid="database-migration-safety-hint"
+                  className="absolute flex items-center justify-center text-center [text-wrap:pretty]"
+                  style={{
+                    left: SPLASH_PANEL.databaseCleanup.hint.x,
+                    top: 274,
+                    width: SPLASH_PANEL.databaseCleanup.hint.width,
+                    height: 104,
+                    fontSize: SPLASH_PANEL.stats.fontSize,
+                    lineHeight: 1.45,
+                    color: LOGIN_COLORS.secondaryText,
+                  }}
+                >
+                  {t('splash.databaseMigration.safetyHint')}
                 </div>
               </>
             )}

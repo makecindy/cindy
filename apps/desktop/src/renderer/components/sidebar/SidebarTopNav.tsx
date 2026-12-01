@@ -43,6 +43,7 @@ import { matchPath, useLocation, useNavigate, useMatch, useNavigation } from 're
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
@@ -486,6 +487,16 @@ export function SidebarTopNav({
 
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
+
+  useEffect(() => {
+    if (!showScrollable) return;
+    return subscribeDesktopShortcutCommand((command) => {
+      if (command.type !== 'search-tasks') return false;
+      setShowHiddenSearch(true);
+      setSearchOpenSignal((signal) => signal + 1);
+      return true;
+    });
+  }, [showScrollable]);
   const pinSearch = section === 'scrollable' && search.query.trim().length > 0;
   const searchRowRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {

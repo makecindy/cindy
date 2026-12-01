@@ -33,33 +33,58 @@ export function readProviderMetadataContinuity(value: unknown): ProviderMetadata
     ? { stale: row.stale, remainingMs: row.remainingMs } : { stale: true, remainingMs: 0 };
 }
 
+interface SnapshotDeadline {
+  wall: number;
+  mono: number;
+  timer?: ReturnType<typeof setTimeout>;
+  expired(): void;
+}
+
 /** View caches inherit a host deadline. Reading, mounting or forwarding never renews it. */
 export class MetadataSnapshotExpiry {
-  private readonly entries = new Map<string, { wall: number; mono: number; timer: ReturnType<typeof setTimeout>; expired(): void }>();
+  private readonly entries = new Map<string, SnapshotDeadline>();
+  constructor(private readonly options?: { boundUnstampedRetention?: boolean }) {}
+
   forget(key: string): void {
-    const entry = this.entries.get(key);
-    if (entry) clearTimeout(entry.timer);
+    clearTimeout(this.entries.get(key)?.timer);
     this.entries.delete(key);
   }
   clear(): void { for (const key of this.entries.keys()) this.forget(key); }
+
+  private remaining(entry: SnapshotDeadline): number {
+    return Math.min(entry.wall - Date.now(), entry.mono - performance.now());
+  }
+
   valid(key: string): boolean {
     const entry = this.entries.get(key);
-    if (!entry || (entry.wall > Date.now() && entry.mono > performance.now())) return true;
+    if (entry?.timer === undefined || this.remaining(entry) > 0) return true;
     this.forget(key); entry.expired();
     return false;
   }
+
+  /** A legacy live catalog keeps its old lifecycle. Retaining it activates the
+   * fallback deadline measured from its original read, without extending it. */
+  retain(key: string): void {
+    const entry = this.entries.get(key);
+    if (entry && entry.timer === undefined) this.arm(key, entry);
+  }
+
+  private arm(key: string, entry: SnapshotDeadline): void {
+    entry.timer = setTimeout(() => {
+      if (this.entries.get(key) !== entry) return;
+      this.forget(key); entry.expired();
+    }, Math.max(0, this.remaining(entry)));
+  }
+
   remember(key: string, value: unknown, requestedAt: { wall: number; mono: number }, expired: () => void): boolean {
     this.forget(key);
     const stamp = readProviderMetadataContinuity(value);
-    if (!stamp) return true; // Older hosts retain their original view lifecycle.
-    const wall = requestedAt.wall + stamp.remainingMs, mono = requestedAt.mono + stamp.remainingMs;
-    const remaining = Math.min(wall - Date.now(), mono - performance.now());
-    if (remaining <= 0) return false;
-    const entry = { wall, mono, expired, timer: setTimeout(() => {
-      if (this.entries.get(key) !== entry) return;
-      this.forget(key); expired();
-    }, remaining) };
+    if (!stamp && !this.options?.boundUnstampedRetention) return true;
+    const lifetime = stamp?.remainingMs ?? PROVIDER_METADATA_TRUST_MS;
+    const entry = { wall: requestedAt.wall + lifetime, mono: requestedAt.mono + lifetime, expired };
+    if (stamp && this.remaining(entry) <= 0) return false;
     this.entries.set(key, entry);
+    if (stamp) this.arm(key, entry);
     return true;
   }
 }
