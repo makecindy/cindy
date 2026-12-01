@@ -120,7 +120,8 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
         const key = `${accountGeneration}:${group.id}:${deviceId}:${speaker.executionId ?? `${speaker.botId}:${speaker.activity}`}`;
         return [{ key, executionId: speaker.executionId, sourceMessageId: speaker.sourceMessageId, startedAt: speaker.startedAt, timelineAt: speaker.timelineAt, node: <BotGroupSpeakerRow key={key}
           deviceId={host} online={speakerOnline}
-          avatar={<BotGroupAuthorAvatar style={styles.avatar} deviceId={host} identity={speakerIdentity} online={speakerOnline} member={member} onMention={onMentionBot} />}
+          avatar={<BotGroupAuthorAvatar style={styles.avatar} deviceId={host} identity={speakerIdentity} online={speakerOnline}
+            member={member} onMention={member.actorKind !== 'human' ? onMentionBot : undefined} />}
           identity={speakerIdentity} sessionId={laneOf(speaker)} autoExpand={speaker === openOnItsOwn}
           executionId={speaker.executionId} inputClientId={target ? target.inputClientId : speaker.inputClientId} startedAt={speaker.startedAt} groupId={group.id}
           workStep={plan && step ? { position: step.position + 1, total: plan.steps.length, task: step.task } : undefined}

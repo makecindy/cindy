@@ -62,8 +62,8 @@
   "mention": {
     "all": "Todos",
     "allHint": "Solo personas",
-    "label": "Menciona a un amigo",
-    "avatarHint": "Menciona a este amigo al final del borrador.",
+    "label": "Mencionar",
+    "avatarHint": "Menciona a este miembro al final del borrador.",
     "allBots": "Todos los amigos",
     "allBotsHint": "Solo amigos"
   },

@@ -60,8 +60,8 @@
   "mention": {
     "all": "众人",
     "allHint": "仅真人",
-    "label": "点名同伴",
-    "avatarHint": "于草稿末点名此同伴。",
+    "label": "点名",
+    "avatarHint": "于草稿末点名此成员。",
     "allBots": "诸同伴",
     "allBotsHint": "仅同伴"
   },

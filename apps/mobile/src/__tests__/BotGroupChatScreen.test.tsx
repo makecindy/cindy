@@ -1886,6 +1886,43 @@ describe('group composer', () => {
     }));
   });
 
+  it('mentions the selected human namesake from their avatar and waits for Send', async () => {
+    const person = { botId: 'person-a', actorKind: 'human' as const, name: 'Ann', avatar: '', avatarColor: '', status: 'active' as const };
+    const chat = group({
+      openPlan: null,
+      serverBacked: true,
+      members: [
+        person, { ...person, botId: 'person-b' },
+        { ...person, botId: 'inactive', status: 'missing' },
+        { ...person, botId: 'self', isSelf: true },
+      ],
+      messages: [
+        message('first', 1, { authorKind: 'user', authorBotId: 'person-a', isSelf: false, content: 'First reply' }),
+        message('second', 2, { authorKind: 'user', authorBotId: 'person-b', isSelf: false, content: 'Second reply' }),
+        message('own', 3, { authorKind: 'user', authorBotId: 'self', isSelf: true, content: 'My reply' }),
+        message('old', 4, { authorKind: 'user', authorBotId: 'inactive', isSelf: false, content: 'Earlier reply' }),
+      ],
+    });
+    await render(chat);
+    expect(byId('botGroup.avatarMention.self')).toBeNull();
+    expect(byId('botGroup.avatarMention.inactive')).toBeNull();
+    await type('A draft');
+    await click('botGroup.avatarMention.person-b');
+    expect(h.row.value).toBe('A draft');
+    await act(async () => holdAvatar('person-b'));
+    expect(h.row.value).toBe('A draft @Ann ');
+    expect(h.chat.act).not.toHaveBeenCalled();
+
+    await type('A draft @Ann can you check?');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: 'A draft @Ann can you check?', mentions: { all: false, botIds: ['person-b'] },
+    }));
+
+    await render({ ...chat, conversationKind: 'direct' });
+    expect(byId('botGroup.avatarMention.person-b')).toBeNull();
+  });
+
   it.each(['ios', 'android'])('adds bot mentions from the %s screen-reader actions while a touch tap leaves the draft unchanged', async platform => {
     h.platform.OS = platform;
     const data = group();
@@ -1902,7 +1939,7 @@ describe('group composer', () => {
     const messageAvatar = 'botGroup.avatarMention.mimi';
     const runningAvatar = 'botGroup.avatarMention.abu';
     expect(byId('botGroup.row.m2')?.textContent).toContain('Human reply');
-    expect(byId('botGroup.avatarMention.person')).toBeNull();
+    expect(byId('botGroup.avatarMention.person')?.getAttribute('role')).toBe('button');
     await type('A draft');
     await click(messageAvatar);
     await click(runningAvatar);
