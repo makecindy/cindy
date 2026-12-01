@@ -291,4 +291,15 @@ describe('withPodInstallLock', () => {
     await entered;
     expect(existsSync(lockDir)).toBe(false);
   });
+
+  it('passes a no-op PID updater when locking is disabled', async () => {
+    const updater = vi.fn();
+    await expect(withPodInstallLock(async ({ setProcessPid }) => {
+      setProcessPid(1234);
+      updater();
+      return 'unlocked';
+    }, { lockDir: null })).resolves.toBe('unlocked');
+    expect(updater).toHaveBeenCalledOnce();
+  });
+
 });

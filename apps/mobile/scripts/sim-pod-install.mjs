@@ -209,13 +209,14 @@ export async function withPodInstallLock(fn, {
   isPidAlive = defaultIsPidAlive,
 } = {}) {
   const targetDir = lockDir === undefined ? defaultPodInstallLockDir(env) : lockDir;
-  if (!targetDir) return await fn();
+  const noOpContext = { setProcessPid() {} };
+  if (!targetDir) return await fn(noOpContext);
 
   try {
     mkdirSync(dirname(targetDir), { recursive: true });
   } catch (error) {
     log.warn?.(`  无法创建 CocoaPods 锁目录(${error.code ?? error.message})，跳过并发互斥直接执行。`);
-    return await fn();
+    return await fn(noOpContext);
   }
 
   const token = `${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`;
@@ -231,7 +232,7 @@ export async function withPodInstallLock(fn, {
     } catch (error) {
       if (error?.code !== 'EEXIST') {
         log.warn?.(`  无法获取 CocoaPods 缓存锁(${error.code ?? error.message})，跳过并发互斥直接执行。`);
-        return await fn();
+        return await fn(noOpContext);
       }
     }
 
@@ -328,6 +329,7 @@ export function runPodInstallOnce({
     onSpawn?.(child.pid);
     let lastActivityAt = Date.now();
     let idleKilled = false;
+    let terminatedBySignal = null;
     let settled = false;
     child.stdout.on('data', (chunk) => {
       lastActivityAt = Date.now();
@@ -348,11 +350,14 @@ export function runPodInstallOnce({
       }
       child.kill('SIGKILL');
     };
-    const handleTermination = () => {
-      killWholeGroup();
-    };
+    const signalHandlers = [];
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-      process.once(signal, handleTermination);
+      const handler = () => {
+        terminatedBySignal = signal;
+        killWholeGroup();
+      };
+      signalHandlers.push([signal, handler]);
+      process.once(signal, handler);
     }
     const watchdog = setInterval(() => {
       if (Date.now() - lastActivityAt >= idleTimeoutMs) {
@@ -364,8 +369,8 @@ export function runPodInstallOnce({
       if (settled) return;
       settled = true;
       clearInterval(watchdog);
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-        process.removeListener(signal, handleTermination);
+      for (const [signal, handler] of signalHandlers) {
+        process.removeListener(signal, handler);
       }
       child.stdout.destroy();
       child.stderr.destroy();
@@ -385,6 +390,8 @@ export function runPodInstallOnce({
           ? `${label} 连续 ${Math.round(idleTimeoutMs / 1000)}s 无输出,按挂死处理(已 SIGKILL 进程组)`
           : `${label} 失败(${signal ?? `exit ${code}`})`);
         error.idleKilled = idleKilled;
+        error.cancelled = Boolean(terminatedBySignal);
+        error.terminationSignal = terminatedBySignal;
         rejectPromise(error);
       });
     });
@@ -440,6 +447,7 @@ export async function podInstallBounded({
         missing.cause = error;
         throw missing;
       }
+      if (error.cancelled) throw error;
       log.warn?.(`  pod install(本地 specs)失败:${error.message}\n  带 --repo-update 重试一次…`);
     }
     await once(['--repo-update'], setProcessPid);
