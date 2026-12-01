@@ -219,20 +219,27 @@ async function setOutputMuted(muted: boolean, linuxSink?: LinuxSink): Promise<vo
 
 type RunTool = (tool: 'wpctl' | 'pactl', args: string[]) => Promise<string>;
 
+/** Fixed system locations, never a PATH lookup (matches remote-desktop linuxMute/linuxAudio). */
+const LINUX_AUDIO_TOOL_PATHS: Readonly<Record<'wpctl' | 'pactl', string>> = {
+  wpctl: '/usr/bin/wpctl',
+  pactl: '/usr/bin/pactl',
+};
+
 /** Untranslated output: pactl localizes "Mute: yes". Bounded like the other OS calls. */
-let runLinuxTool: RunTool = (tool, args) =>
+const defaultRunLinuxTool: RunTool = (tool, args) =>
   new Promise((resolve, reject) => {
     execFile(
-      tool,
+      LINUX_AUDIO_TOOL_PATHS[tool],
       args,
       { timeout: 2000, maxBuffer: 64 * 1024, env: { ...process.env, LC_ALL: 'C' } },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
   });
+let runLinuxTool: RunTool = defaultRunLinuxTool;
 
-/** Test seam: never touches the real sound server. */
+/** Test seam: never touches the real sound server. `null` restores the real runner. */
 export function setLinuxAudioToolRunnerForTesting(runner: RunTool | null): void {
-  runLinuxTool = runner ?? runLinuxTool;
+  runLinuxTool = runner ?? defaultRunLinuxTool;
 }
 
 const WPCTL_DEFAULT_SINK = '@DEFAULT_AUDIO_SINK@';

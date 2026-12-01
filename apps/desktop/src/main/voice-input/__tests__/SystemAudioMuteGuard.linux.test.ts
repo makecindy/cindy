@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
+const childProcess = vi.hoisted(() => ({ execFile: vi.fn() }));
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  execFile: childProcess.execFile,
+}));
 
 /** In-memory sound server: wpctl node ids and PulseAudio sink names. */
 function soundServer(options: { wpctl?: boolean; pactl?: boolean } = {}) {
@@ -202,4 +207,22 @@ it('forgets an unplugged PulseAudio sink', async () => {
   await guard.restore(1);
   expect(guard.hasPendingOrActiveMute).toBe(false);
   expect(server.state.calls).not.toContain('pactl set-sink-mute alsa_output.usb 0');
+});
+
+// Production entry: the real wpctl/pactl runner used by SystemAudioMuteGuard on Linux.
+// Basis: external programs run only from fixed absolute paths, never a PATH lookup.
+// Gap: the runner called execFile('wpctl') / execFile('pactl') and resolved them through PATH.
+// Minimal failing input: mute(1) with the default runner restored.
+// Tier: unit (execFile mocked; never touches the real sound server).
+it('runs wpctl and pactl only from fixed system paths', async () => {
+  const module = await import('../SystemAudioMuteGuard');
+  module.setLinuxAudioToolRunnerForTesting(null);
+  childProcess.execFile.mockImplementation(
+    (_file: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string) => void) =>
+      callback(Object.assign(new Error('missing'), { code: 'ENOENT' }), ''),
+  );
+  await new module.SystemAudioMuteGuard().mute(1).catch(() => {});
+  const files = childProcess.execFile.mock.calls.map(([file]) => file as string);
+  expect(files.length).toBeGreaterThan(0);
+  for (const file of files) expect(['/usr/bin/wpctl', '/usr/bin/pactl']).toContain(file);
 });
