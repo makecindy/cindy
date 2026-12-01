@@ -52,12 +52,21 @@ export function createWebAuth({ now = Date.now } = {}) {
 /** An untrusted Host header must never turn loopback into a DNS-rebinding API. */
 export function isLoopbackRequest(request, { allowedOrigins = [] } = {}) {
   try {
-    const host = new URL(`http://${request.headers.host}`);
-    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(host.hostname);
-    const trustedProxy = allowedOrigins.includes(`https://${host.host}`);
+    const rawHost = request.headers.host;
+    if (typeof rawHost !== 'string' || !rawHost) return false;
+    const httpHost = new URL(`http://${rawHost}`);
+    if (httpHost.pathname !== '/' || httpHost.username || httpHost.password || httpHost.search || httpHost.hash) {
+      return false;
+    }
+    const httpsHost = new URL(`https://${rawHost}`);
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(httpHost.hostname);
+    const trustedProxy = allowedOrigins.includes(httpsHost.origin);
     if (!loopback && !trustedProxy) return false;
-    if (request.headers.origin && request.headers.origin !== host.origin && request.headers.origin !== `https://${host.host}`) return false;
-    return true;
+    const origin = request.headers.origin;
+    if (!origin) return true;
+    if (loopback && origin === httpHost.origin) return true;
+    if (trustedProxy && origin === httpsHost.origin) return true;
+    return false;
   } catch { return false; }
 }
 

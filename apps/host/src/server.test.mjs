@@ -613,7 +613,7 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
 });
 
 test('TLS reverse-proxy origin keeps pairing and cookie auth on a headless Host', async t => {
-  const request = await withServer(t, { allowedWebOrigins: ['https://cindy.example'], secureWebCookies: true });
+  const request = await withServer(t, { allowedWebOrigins: ['https://cindy.example', 'https://alt.example:80'], secureWebCookies: true });
   const headers = { host: 'cindy.example', origin: 'https://cindy.example' };
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers })).status, 401);
   assert.equal((await request('/web/pair', { method: 'POST', headers })).status, 401);
@@ -621,6 +621,12 @@ test('TLS reverse-proxy origin keeps pairing and cookie auth on a headless Host'
   assert.equal(outside.status, 403);
   const malformed = await request('/web/pair', { method: 'POST', headers: { ...headers, origin: 'https://attacker.example', authorization: `Bearer ${TOKEN}` } });
   assert.equal(malformed.status, 403);
+  // Explicit :443 matches the canonical HTTPS origin; :80 must not collapse onto https://cindy.example,
+  // and an explicit https://alt.example:80 origin must preserve :80 while refusing downgraded http:// origins.
+  assert.equal((await request('/web/pair', { method: 'POST', headers: { host: 'cindy.example:443', origin: 'https://cindy.example', authorization: `Bearer ${TOKEN}` } })).status, 200);
+  assert.equal((await request('/web/pair', { method: 'POST', headers: { host: 'cindy.example:80', origin: 'https://cindy.example', authorization: `Bearer ${TOKEN}` } })).status, 403);
+  assert.equal((await request('/web/pair', { method: 'POST', headers: { host: 'alt.example:80', origin: 'https://alt.example:80', authorization: `Bearer ${TOKEN}` } })).status, 200);
+  assert.equal((await request('/web/pair', { method: 'POST', headers: { host: 'cindy.example', origin: 'http://cindy.example', authorization: `Bearer ${TOKEN}` } })).status, 403);
   const paired = await request('/web/pair', { method: 'POST', headers: { ...headers, authorization: `Bearer ${TOKEN}` } });
   const session = await request('/web/session', { method: 'POST', headers, body: JSON.stringify({ code: paired.body.code }) });
   assert.equal(session.status, 200);
