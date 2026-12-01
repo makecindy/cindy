@@ -37,6 +37,32 @@ function positive(value: number | null | undefined): number | null {
     : null;
 }
 
+/**
+ * 渲染进程能给出档位的引擎。'acp' 插件引擎没有目录窗口；其他电脑上跑的伙伴，目录与模型级
+ * 上限都在那台电脑，渲染进程拿不到权威边界 —— 两种情况都不出档位，而不是拿本机目录冒充。
+ */
+function routeMakerAgent(route: BotModelRoute | null) {
+  if (!route || route.harness === 'acp' || route.agentDeviceId) return null;
+  return route.harness === 'claude' ? 'claude-code' : route.harness;
+}
+
+/**
+ * 这一行会不会渲染，与组件内的判定同源：解得出路由的默认窗口就出档位；解不出但存过值，
+ * 仍出一行当清除入口。智能路由页按它决定「上下文上限」标题的显隐：一行都不出时
+ * （例如伙伴走的智能路由解不出唯一窗口）不能只留一个空标题和说明。
+ */
+export function botContextWindowBudgetRowVisible(
+  catalog: Parameters<typeof resolveRouteContextWindowBounds>[0],
+  route: BotModelRoute | null,
+  value: number | null | undefined,
+): boolean {
+  if (normalizeContextWindowBudget(value) !== null) return true;
+  const makerAgent = routeMakerAgent(route);
+  if (!makerAgent || !route?.model) return false;
+  const bounds = resolveRouteContextWindowBounds(catalog, makerAgent, route.providerId ?? null, route.model);
+  return positive(bounds?.defaultWindow) !== null;
+}
+
 export function BotContextWindowBudgetSetting({
   title,
   route,
@@ -55,14 +81,7 @@ export function BotContextWindowBudgetSetting({
 }) {
   const { t } = useBotTranslation();
   const { providers } = useProviders();
-  // 'acp' 插件引擎没有目录窗口；其他电脑上跑的伙伴，目录与模型级上限都在那台电脑，
-  // 渲染进程拿不到权威边界 —— 两种情况都不出档位，而不是拿本机目录冒充。
-  const makerAgent =
-    route && route.harness !== 'acp' && !route.agentDeviceId
-      ? route.harness === 'claude'
-        ? 'claude-code'
-        : route.harness
-      : null;
+  const makerAgent = routeMakerAgent(route);
   const providerId = route?.providerId ?? null;
   const model = route?.model ?? null;
   const bounds = useMemo(

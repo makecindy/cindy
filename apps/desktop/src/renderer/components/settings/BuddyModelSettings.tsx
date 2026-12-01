@@ -27,7 +27,8 @@ import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionC
 import { localBotSettingsTarget } from '@/features/bots/localBotSettingsTarget';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { toast } from '@/lib/toast';
-import { BotContextWindowBudgetSetting } from '@/features/bots/BotContextWindowBudgetSetting';
+import { BotContextWindowBudgetSetting, botContextWindowBudgetRowVisible } from '@/features/bots/BotContextWindowBudgetSetting';
+import { useProviders } from '@/hooks/useProviders';
 import { BuddyModelPanel } from './BuddyModelPanel';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 
@@ -55,6 +56,17 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   // 还没读到(null)时也给恢复入口，读失败不能把它藏起来。
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
+  const { providers } = useProviders();
+  // 只列出「上下文上限」真会渲染的伙伴：一行都没有时连标题和说明一起不出，
+  // 否则伙伴走解不出唯一窗口的智能路由时，页面上只剩一个空标题。
+  const budgetRows = useMemo(
+    () =>
+      roster
+        .map((bot) => ({ bot, route: displayedModelChain(bot.capabilities, defaultChain)[0] ?? null }))
+        .filter(({ bot, route }) =>
+          botContextWindowBudgetRowVisible({ providers }, route, bot.capabilities.contextWindowBudget)),
+    [roster, defaultChain, providers],
+  );
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));
   const latestRef = useRef({ roster, defaultChain, failed });
   latestRef.current = { roster, defaultChain, failed };
@@ -90,15 +102,15 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
           hiddenVendors={hiddenVendors}
           onNavigateToProviders={() => navigate('/settings?tab=providers')}
         />
-        {roster.length > 0 ? (
+        {budgetRows.length > 0 ? (
           <div className="mt-3 flex min-w-0 flex-col gap-2">
             <div className={GROUP_LABEL}>{t('modelGroups.buddies.contextWindow.title')}</div>
             <div className={GROUP_LABEL}>{t('modelGroups.buddies.contextWindow.description')}</div>
-            {roster.map((bot) => (
+            {budgetRows.map(({ bot, route }) => (
               <BotContextWindowBudgetSetting
                 key={bot.id}
                 title={bot.name}
-                route={displayedModelChain(bot.capabilities, defaultChain)[0] ?? null}
+                route={route}
                 value={bot.capabilities.contextWindowBudget}
                 onChange={(next) => {
                   void localBotSettingsTarget.profile

@@ -26,7 +26,7 @@ vi.mock('../botPronounContext', () => ({
   }),
 }));
 
-import { BotContextWindowBudgetSetting } from '../BotContextWindowBudgetSetting';
+import { BotContextWindowBudgetSetting, botContextWindowBudgetRowVisible } from '../BotContextWindowBudgetSetting';
 
 function renderSetting(value: number | null): string {
   render(
@@ -89,6 +89,28 @@ describe('BotContextWindowBudgetSetting', () => {
         defaultWindow: 200_000,
         maxWindow: 400_000,
       };
+    }
+  });
+
+  // 智能路由页按 botContextWindowBudgetRowVisible 决定「上下文上限」标题的显隐，判定必须与上面
+  // 整行显隐一致。2026-12-01 #14256 实测：伙伴走智能路由（解不出唯一窗口）时，页面只剩空标题与说明。
+  // 最小失败输入：解不出上界 + 未存值 → 必须为 false。tier=unit。
+  it.each([
+    { name: '解得出上界', bounds: 'ok', route: 'pi', value: null, visible: true },
+    { name: '解不出上界且没存值', bounds: null, route: 'pi', value: null, visible: false },
+    { name: '解不出上界但存过值（清除入口）', bounds: null, route: 'pi', value: 50_000, visible: true },
+    { name: '插件引擎路由没有本机窗口', bounds: 'ok', route: 'acp', value: null, visible: false },
+  ])('标题显隐与整行一致：$name', ({ bounds, route, value, visible }) => {
+    const saved = routeState.bounds;
+    if (bounds === null) routeState.bounds = null;
+    try {
+      expect(botContextWindowBudgetRowVisible(
+        { providers: [] },
+        { harness: route as 'pi' | 'acp', providerId: 'xd', model: 'test-model', effort: 'medium', fastMode: false },
+        value,
+      )).toBe(visible);
+    } finally {
+      routeState.bounds = saved;
     }
   });
 });
