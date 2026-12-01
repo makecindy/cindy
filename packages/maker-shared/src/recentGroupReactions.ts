@@ -58,9 +58,17 @@ export function createRecentGroupReactions(storage: Storage) {
     load: (owner: string | null) => update(owner),
     // Capture order at selection time. Only the successful final add calls the returned function.
     addition(owner: string | null, emoji: string) {
-      lastTap = Math.max(Date.now(), lastTap + 1);
-      const usedAt = lastTap;
-      return () => update(owner, { emoji, usedAt });
+      if (!owner) return () => {};
+      const tappedAt = Date.now();
+      // A badge can be tapped before any picker loads. Reserve its order after the
+      // stored history, even if the wall clock moved backwards since the last run.
+      if (!history.has(owner)) update(owner);
+      const order = pending.then(() => {
+        const latestSaved = history.get(owner)?.[0]?.usedAt ?? 0;
+        lastTap = Math.max(tappedAt, lastTap + 1, latestSaved + 1);
+        return lastTap;
+      });
+      return async () => update(owner, { emoji, usedAt: await order });
     },
   };
 }

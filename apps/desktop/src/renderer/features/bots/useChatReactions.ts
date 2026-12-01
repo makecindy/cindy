@@ -137,8 +137,10 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     if (pending) return;
 
     let accepted: boolean;
+    let sentAddition: (() => void) | undefined;
     do {
       write.sent = write.desired;
+      sentAddition = write.added;
       try {
         const result = await window.electronAPI.maker.chatServer.react({ groupId, messageId, emoji, present: write.sent });
         accepted = result.ok;
@@ -150,7 +152,8 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     writes.pending.delete(emoji);
     if (!writes.views.size && !writes.pending.size) messageWrites.delete(scope);
     if (isDataOwnerGenerationCurrent(owner)) {
-      if (accepted && write.sent) void write.added?.();
+      // Navigation can discard an unsent undo while the original addition is in flight.
+      if (accepted && write.sent) (write.added ?? sentAddition)?.();
       for (const view of writes.views) view(emoji, write.sent, accepted);
     }
   }

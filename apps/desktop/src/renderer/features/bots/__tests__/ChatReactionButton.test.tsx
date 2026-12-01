@@ -87,7 +87,11 @@ it('puts the latest addition first and keeps that order through timeline echoes'
 });
 
 // Tier: component. A quick pick must follow the user's taps across messages, even if replies arrive backwards.
-it('orders six quick reactions by successful additions across messages for the current account', async () => {
+it('orders six quick reactions after a clock rollback, even when writes finish out of order', async () => {
+  // Six shortcuts saved before a restart and a backwards correction of the system clock.
+  const key = 'cindy.group-reactions.recent.v1.quick-reaction-owner';
+  const ahead = Date.now() + 86_400_000;
+  localStorage.setItem(key, JSON.stringify(['👍', '❤️', '😂', '🎉', '👀', '🙏'].map((emoji, i) => ({ emoji, usedAt: ahead - i }))));
   setDataOwnerGeneration('quick-reaction-owner');
   try {
     render(<>{actions([])}{actions([], { groupId: 'other-room' })}</>);
@@ -110,6 +114,28 @@ it('orders six quick reactions by successful additions across messages for the c
     await waitFor(() => expect(order()).toEqual(['👀', '🎉', '👍', '❤️', '😂', '🙏']));
     act(() => setDataOwnerGeneration('another-quick-reaction-owner'));
     expect(order()).toEqual(['👍', '❤️', '😂', '🎉', '👀', '🙏']);
+  } finally {
+    localStorage.removeItem(key);
+    act(() => setDataOwnerGeneration(null));
+  }
+});
+
+// Tier: component. Navigation drops an unsent undo, so the accepted in-flight addition must appear in the next picker.
+it('keeps the accepted addition when leaving a group discards a queued undo', async () => {
+  setDataOwnerGeneration('quick-reaction-navigation');
+  try {
+    let accept!: () => void;
+    mocks.react.mockImplementationOnce(() => new Promise(resolve => { accept = () => resolve({ ok: true }); }));
+    const view = render(actions([]));
+    fireEvent.click(screen.getByRole('button', { name: 'addReaction' }));
+    fireEvent.click(screen.getByRole('button', { name: '🎉' }));
+    fireEvent.click(screen.getByRole('button', { name: '🎉 · 1' }));
+    view.unmount();
+    await act(async () => accept());
+    expect(mocks.react.mock.calls.map(([request]) => request.present)).toEqual([true]);
+    render(actions([], { groupId: 'next-room' }));
+    fireEvent.click(screen.getByRole('button', { name: 'addReaction' }));
+    expect(screen.getByRole('dialog').querySelector('button[aria-pressed]')?.getAttribute('aria-label')).toBe('🎉');
   } finally {
     act(() => setDataOwnerGeneration(null));
   }
