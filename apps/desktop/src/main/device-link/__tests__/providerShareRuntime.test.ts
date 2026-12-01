@@ -92,6 +92,7 @@ vi.mock('../providerShareCrossRegion.js', async (importOriginal) => ({
 }));
 
 import { providerShareApi } from '../providerShareApi';
+import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from '../providerShareListContinuity';
 import { crossRegionLeave } from '../providerShareCrossRegion';
 import {
   admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations,
@@ -137,7 +138,9 @@ import {
   startProviderShareGuest,
   stopProviderShareGuest,
   getReceivedSharesSnapshot,
+  getReceivedShares,
   refreshReceivedShares,
+  findReceivedShare,
   findReceivedShareForExecution,
   providerShareAccessEpoch,
   skipsReceivedShareCredentialConsent,
@@ -207,6 +210,161 @@ afterEach(() => {
 });
 
 describe('delegated executor access', () => {
+  // G8 / unit: real Guest refresh -> visible directory/target resolution.
+  // Existing tests only marked failed rows immediately unavailable. A retained
+  // row must stay selectable briefly, then expire without another list response.
+  it('keeps a retained guest directory visible only for its original authority budget', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      const row: ProviderShareReceived = { shareId: 'share-1', memberId: 'm1', providerId: 'anthropic', providerLabel: 'Fixture',
+        hostDeviceId: 'remote-host', deviceName: 'Fixture', owner: person, status: 'active', hostOnline: true, hostCapable: true };
+      state.received = [row];
+      const changed = vi.fn();
+      startProviderShareGuest({ changed, settled: vi.fn() });
+      await refreshReceivedShares('loaded');
+      vi.spyOn(providerShareApi, 'listReceived').mockResolvedValueOnce(Object.assign([row], {
+        authorityIncomplete: true as const, retainedShareIds: [row.shareId], shareBudgets: [{ shareId: row.shareId, remainingMs: 1_000 }],
+      }));
+      await refreshReceivedShares('transient');
+      expect(getReceivedShares()).toEqual([row]);
+      expect(resolveRemoteAgentTarget('share:share-1')).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+      expect(getReceivedSharesSnapshot().confirmedRegions).not.toContain('global');
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(getReceivedShares()).toEqual([]);
+      expect(changed.mock.calls.at(-1)?.[0]).toEqual([]);
+      expect(() => resolveRemoteAgentTarget('share:share-1')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
+      expect(getReceivedSharesSnapshot().received).toEqual([row]);
+    } finally { stopProviderShareGuest(); vi.useRealTimers(); }
+  });
+  // GPT-6.1-Sol G8 review / unit: real Guest refresh and existing-lease reader.
+  // Previous denial tests returned a normal 401; this error combines a known
+  // refusal with another origin's failed route validation. A signed old
+  // transport must not reopen the refused share, while another share survives.
+  it('keeps an explicit per-share refusal ahead of existing-lease transport fallback', async () => {
+    const row: ProviderShareReceived = { shareId: 'share-1', memberId: 'm1', providerId: 'anthropic', providerLabel: 'Fixture',
+      hostDeviceId: 'remote-host', deviceName: 'Fixture', owner: person, status: 'active', hostOnline: true, hostCapable: true };
+    const healthy = { ...row, shareId: 'healthy-share' };
+    state.received = [row, healthy]; state.receivedTransport = true;
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('loaded');
+    vi.spyOn(providerShareApi, 'listReceived').mockRejectedValueOnce(new ProviderShareListUnavailableError([row.shareId]));
+    await refreshReceivedShares('denial-with-invalid-origin');
+    expect(findReceivedShareForExecution(row.shareId, { existingLease: true })).toBeNull();
+    expect(findReceivedShareForExecution(healthy.shareId, { existingLease: true })).toEqual(healthy);
+    expect(getReceivedShares()).toEqual([healthy]);
+    // A completed old success cannot clear the same denial merely because the
+    // repeated refusal did not add a new ID to the unavailable set.
+    vi.spyOn(providerShareApi, 'listReceived')
+      .mockResolvedValueOnce(Object.assign([row, healthy], { authorityCurrent: () => false }))
+      .mockResolvedValueOnce(Object.assign([row, healthy], { authorityIncomplete: true as const, unavailableShareIds: [row.shareId] }));
+    await refreshReceivedShares('superseded-before-install');
+    expect(findReceivedShareForExecution(row.shareId, { existingLease: true })).toBeNull();
+    expect(findReceivedShareForExecution(healthy.shareId, { existingLease: true })).toEqual(healthy);
+  });
+  // GPT-6.1-Sol G8 review / unit: the actual cold Guest retry timer. All sources
+  // failing used to choose the five-minute empty-directory polling interval.
+  it('retries a cold failed guest list after five seconds', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      state.receivedError = true;
+      const list = vi.spyOn(providerShareApi, 'listReceived');
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('cold');
+      const calls = list.mock.calls.length;
+      state.receivedError = false;
+      state.received = [{ shareId: 'share-1', memberId: 'm1', providerId: 'anthropic', providerLabel: 'Fixture',
+        hostDeviceId: 'remote-host', deviceName: 'Fixture', owner: person, status: 'active', hostOnline: true, hostCapable: true }];
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(list).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getReceivedShares()).toEqual(state.received);
+    } finally { stopProviderShareGuest(); vi.useRealTimers(); }
+  });
+  // GPT-6.1-Sol G8 review / unit: public refresh + grant-generation verification
+  // while durable preparation is deferred. Reference-only guards missed this
+  // fence because verify blocks a member without replacing the shares array.
+  it.each([false, true])('does not clear a newer generation fence when older preparation completes (retained follow-up: %s)', async retained => {
+    const old = member('m1'), newer = { ...old, joinedAt: '2026-12-02T00:00:00.000Z' };
+    state.owned = [share([old])];
+    const callbacks = events(), prepareSnapshot = vi.fn<(shares: readonly ProviderShareOwned[]) => Promise<void>>(async () => undefined);
+    startProviderShareHost({ ...callbacks, prepareSnapshot, memberReady: entry => entry.joinedAt === old.joinedAt });
+    await refreshProviderShareHost('loaded');
+    const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    prepareSnapshot.mockImplementationOnce(async () => { preparing.resolve(); await release.promise; });
+    const pending = refreshProviderShareHost('old-generation');
+    try {
+      await preparing.promise;
+      state.owned = [share([newer])];
+      await expect(verifyProviderShareMemberGeneration({ shareId: 'share-1', memberId: 'm1', joinedAt: old.joinedAt })).rejects.toThrow('membership changed');
+      expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+      if (retained) vi.spyOn(providerShareApi, 'listOwned').mockResolvedValueOnce(Object.assign([share([newer])], {
+        authorityIncomplete: true as const, retainedShareIds: ['share-1'], shareBudgets: [{ shareId: 'share-1', remainingMs: 60_000 }],
+      }));
+      release.resolve(); await pending;
+      expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+      if (retained) await refreshProviderShareHost('confirmed-new-generation');
+      expect(getProviderShareHostLoadedSnapshot()?.[0].members[0].joinedAt).toBe(newer.joinedAt);
+      expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    } finally { release.resolve(); await pending; }
+  });
+  // G8 / unit: public owner refresh with a source omitted from a partial list.
+  // Old tests only gated reconcile(), not the earlier durable prepare hook.
+  // One cached share followed by incomplete [] must stop access without purge.
+  it('keeps unproven deletions out of durable snapshot preparation', async () => {
+    state.owned = [share([member('m1')])];
+    const callbacks = events(), prepareSnapshot = vi.fn<(shares: readonly ProviderShareOwned[]) => Promise<void>>(async () => undefined);
+    startProviderShareHost({ ...callbacks, prepareSnapshot });
+    await refreshProviderShareHost('loaded');
+    callbacks.reconcile.mockClear();
+    state.owned = [];
+    state.ownedIncomplete = true;
+    await refreshProviderShareHost('omitted-origin');
+    expect(providerShareGuestDenial(guest('m1'))).toBe('snapshot-not-loaded');
+    expect(prepareSnapshot.mock.calls.at(-1)?.[0]).toEqual([share([member('m1')])]);
+    expect(callbacks.revoked).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-1', memberId: 'm1' }, false);
+    expect(callbacks.reconcile).not.toHaveBeenCalled();
+  });
+  // G8 / unit: a slow successful REST response can arrive after its authority
+  // budget expired. Earlier completeness tests covered failed sources only;
+  // an expired first snapshot must not trigger irreversible roster cleanup.
+  it.each([false, true])('waits for a fresh complete snapshot before reconciling an expired successful list (expires in preparation: %s)', async inPreparation => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      state.owned = [share([member('m1')])];
+      vi.spyOn(providerShareApi, 'listOwned').mockResolvedValueOnce(Object.assign([...state.owned], {
+        unavailableShareIds: inPreparation ? [] : ['share-1'], shareBudgets: [{ shareId: 'share-1', remainingMs: inPreparation ? 1_000 : 0 }],
+      }));
+      const callbacks = events();
+      startProviderShareHost({ ...callbacks, prepareSnapshot: async () => { if (inPreparation) vi.setSystemTime(Date.now() + 1_001); } });
+      await refreshProviderShareHost('expired-response');
+      expect(providerShareGuestDenial(guest('m1'))).toBe('snapshot-not-loaded');
+      expect(callbacks.reconcile).not.toHaveBeenCalled();
+      await refreshProviderShareHost('fresh-response');
+      expect(callbacks.reconcile).toHaveBeenCalledTimes(1);
+    } finally { stopProviderShareHost(); vi.useRealTimers(); }
+  });
+  // G8 review / unit: recovery changes availability before durable preparation.
+  // A rejected preparation must use scheduled backoff, not mistake its own
+  // revision change for a competing read and immediately fetch another list.
+  it('backs off a preparation failure after restoring source availability', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      state.owned = [share([member('m1')])];
+      const list = vi.spyOn(providerShareApi, 'listOwned');
+      list.mockResolvedValueOnce(Object.assign([...state.owned], { unavailableShareIds: ['share-1'], authorityIncomplete: true as const }));
+      const prepareSnapshot = vi.fn(async () => undefined);
+      startProviderShareHost({ ...events(), prepareSnapshot });
+      await refreshProviderShareHost('initially-unavailable');
+      prepareSnapshot.mockRejectedValueOnce(new Error('storage unavailable'));
+      const calls = list.mock.calls.length;
+      await refreshProviderShareHost('recovering');
+      expect(list).toHaveBeenCalledTimes(calls + 1);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(list).toHaveBeenCalledTimes(calls + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(list).toHaveBeenCalledTimes(calls + 2);
+    } finally { stopProviderShareHost(); vi.useRealTimers(); }
+  });
   // Unit: query throttling must not turn an unavailable check into a renewal.
   // Existing expiry coverage did not attempt a rate-limited renewal on the live task.
   it('keeps the original lease deadline after a renewal is rate limited', async () => {
@@ -1339,6 +1497,20 @@ describe('provider share guest routing', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     });
 
+    // A completed transient source failure must not relax consent while an
+    // unrelated source keeps the aggregate pending; execution stays available.
+    it('keeps credential consent strict as soon as its source becomes retained', async () => {
+      state.received = [received('active')];
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('loaded');
+      await setProviderShareCredentialConsent('share-1', 'global', true);
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
+      publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: true,
+        retainedShareIds: new Set(['share-1']), isCurrent: () => true });
+      expect(findReceivedShareForExecution('share-1')).not.toBeNull();
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+    });
+
     it('survives a failed refresh and a pause, and goes away once the owner removed the share', async () => {
       state.received = [received('active')];
       startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
@@ -1675,6 +1847,34 @@ describe('provider share guest routing', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Final G8 review / unit: synchronous routing must reject the previous
+  // runtime even before the next background refresh observes the boundary.
+  it('does not resolve a saved target through a previous owner runtime', async () => {
+    state.received = [received('active')];
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('loaded');
+    state.scope = 'cloud:owner:next-generation';
+    expect(findReceivedShare('share-1')).toBeNull();
+    expect(() => resolveRemoteAgentTarget('share:share-1')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
+  });
+
+  // Real Guest authority event -> synchronous target and existing-lease gates.
+  // The source completes before another source; no aggregate result is installed.
+  it.each(['paused', 'removed'])('withdraws completed %s Guest evidence before the aggregate returns', async status => {
+    state.received = [received('active')];
+    const changed = vi.fn();
+    startProviderShareGuest({ changed, settled: vi.fn() });
+    await refreshReceivedShares('loaded');
+    publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent: () => true,
+      receivedList: { sourceKey: 'fixture-source', previousShareIds: new Set(['share-1']),
+        shares: status === 'paused' ? [received('paused')] : [] },
+    });
+    expect(findReceivedShare('share-1')).toBeNull();
+    expect(findReceivedShareForExecution('share-1', { existingLease: true })).toBeNull();
+    expect(() => resolveRemoteAgentTarget('share:share-1')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
+    await vi.waitFor(() => expect(changed.mock.calls.at(-1)?.[0]).toEqual([]));
   });
 
   // Unit: a partial multi-origin refresh renews the healthy share's budget only.

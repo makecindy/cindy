@@ -150,6 +150,7 @@ import {
   applyLocalRequestDecision,
   clearProviderShareRequestQuiet,
   ensureProviderSharePeerKnown,
+  getProviderShareHostCompleteSnapshot,
   getProviderShareHostSnapshot,
   getProviderShareQuietRequestIds,
   getProviderShareWatchedRequests,
@@ -1226,8 +1227,18 @@ function insightsFailureCode(error: { code: unknown; message?: string }): IpcErr
     : 'DEVICE_LINK_UNAVAILABLE';
 }
 
-async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined): Promise<unknown> {
+async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined, membershipFresh = false): Promise<unknown> {
   assertCurrent();
+  if (command.action === 'approve' || command.action === 'reject' || command.action === 'set-member') {
+    requireRunning();
+    if (!membershipFresh) {
+      const assertOwner = captureProviderManagementScope();
+      await refreshProviderShareHost('management');
+      assertOwner();
+      assertCurrent();
+    }
+    if (!getProviderShareHostCompleteSnapshot()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share authority unavailable');
+  }
   switch (command.action) {
     case 'get-fast-policy':
     case 'set-fast-policy': {
@@ -1523,6 +1534,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
     requireRunning();
     await refreshProviderShareHost('management');
     assertCurrent();
+    if (!getProviderShareHostCompleteSnapshot()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share authority unavailable');
     const shares = getProviderShareHostSnapshot();
     const found = command.action === 'set-member'
       ? shares.some((share) => share.members.some((member) => member.memberId === command.memberId))
@@ -1540,7 +1552,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
   // A committed server mutation must finish owner-local revocation/cleanup even
   // if the caller stops while REST is in flight. Its result is still withheld.
   const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member';
-  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent);
+  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
   assertCurrent();
   if (command.action === 'owned') {
     const { ready, shares, includeUsage } = result as ProviderShareOwnerState;

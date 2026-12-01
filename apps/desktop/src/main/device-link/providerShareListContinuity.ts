@@ -1,0 +1,91 @@
+import { PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareListing, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
+import { createLogger } from '../logger.js';
+
+interface AuthorityObservation {
+  received: boolean;
+  incomplete: boolean;
+  unavailableAll?: true;
+  retainedShareIds?: ReadonlySet<string>;
+  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[] };
+  shareIds: ReadonlySet<string>;
+  unavailableSources?: ReadonlySet<string>;
+  isCurrent(): boolean;
+  owned?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareOwned[] };
+}
+const authorityListeners = new Set<(event: AuthorityObservation) => void>();
+const log = createLogger('provider-share:authority');
+
+/** Every list reader, including roster export, observes the same authority.
+ * Publish revocation synchronously before returning a partial view or throwing;
+ * callers may discard that view but cannot discard completed refusal evidence. */
+export function publishProviderShareAuthorityObservation(event: AuthorityObservation): void {
+  if ((!event.shareIds.size && !event.unavailableSources?.size && !event.incomplete && !event.owned && !event.receivedList) || !event.isCurrent()) return;
+  for (const listener of authorityListeners) {
+    try { listener(event); } catch { log.warn('provider share authority listener failed'); }
+  }
+}
+
+export function onProviderShareAuthorityObservation(listener: (event: AuthorityObservation) => void): () => void {
+  authorityListeners.add(listener);
+  return () => { authorityListeners.delete(listener); };
+}
+
+/** Carries only bounded local identifiers when aggregate validation fails. */
+export class ProviderShareListUnavailableError extends Error {
+  constructor(readonly unavailableShareIds: readonly string[], readonly authorityCurrent?: () => boolean,
+    message = 'Provider share authority response could not be validated') {
+    super(message);
+  }
+}
+
+/** A local, owner-runtime lease. Both clocks close it; reads and failed polls do
+ * not extend it. The timer withdraws idle access even while REST is hanging. */
+export class ProviderShareListContinuity {
+  private budgets = new Map<string, number>();
+  private wall = 0;
+  private mono = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly expired: () => void) {}
+
+  update(list: ProviderShareListing<unknown>, wall: number, mono: number): void {
+    this.stop();
+    this.budgets = new Map(list.shareBudgets?.map(item => [item.shareId, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs)]));
+    this.wall = wall;
+    this.mono = mono;
+    const nextExpiry = this.nextExpiry();
+    if (nextExpiry !== undefined) {
+      const expire = () => {
+        this.timer = undefined;
+        this.expired();
+        const remaining = this.nextExpiry();
+        if (remaining !== undefined) this.timer = setTimeout(expire, Math.max(1, Math.ceil(remaining)));
+        this.timer?.unref?.();
+      };
+      this.timer = setTimeout(expire, Math.max(1, Math.ceil(nextExpiry)));
+      this.timer.unref?.();
+    }
+  }
+
+  private elapsed(): number {
+    return Math.max(0, Date.now() - this.wall, performance.now() - this.mono);
+  }
+
+  private nextExpiry(): number | undefined {
+    const elapsed = this.elapsed();
+    const remaining = [...this.budgets.values()].map(budget => budget - elapsed).filter(value => value > 0);
+    return remaining.length ? Math.min(...remaining) : undefined;
+  }
+
+  unavailable(): ReadonlySet<string> {
+    const elapsed = this.elapsed();
+    return new Set([...this.budgets].filter(([, budget]) => budget <= elapsed).map(([id]) => id));
+  }
+
+  isUnavailable(shareId: string): boolean {
+    const budget = this.budgets.get(shareId);
+    return budget !== undefined && budget <= this.elapsed();
+  }
+
+  stop(): void { if (this.timer) clearTimeout(this.timer); this.timer = undefined; }
+}

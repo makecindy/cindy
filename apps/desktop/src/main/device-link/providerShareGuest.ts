@@ -21,11 +21,12 @@ import {
   type ProviderShareRequestState,
 } from '@cindy/device-link';
 
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import type { ProviderShareFavoriteRecovery, ProviderShareReceivedSnapshot, ProviderShareRegionBudget } from '../../shared/providerShare.js';
 import { getActiveAuthRealm, getAuthState } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
+import { ProviderShareListContinuity, ProviderShareListUnavailableError, onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { fetchIdentityCard, providerShareApi, providerShareHiddenByEncryptedOnly, providerShareOwnerKey, sha256Hex, resolveAgentNetProviderShareLink } from './providerShareApi.js';
 import {
@@ -91,6 +92,13 @@ interface PendingRequest {
 }
 
 interface Runtime {
+  ownerGeneration: string;
+  continuity: ProviderShareListContinuity;
+  stopAuthority?: () => void;
+  shareAuthorities: Map<string, string>;
+  retained: ReadonlySet<string>;
+  blockedShareIds: Set<string>;
+  retryAfterMs?: number;
   events: ProviderShareGuestEvents;
   scope: string | null;
   received: ProviderShareReceived[];
@@ -170,7 +178,7 @@ function viewAnchorBudget(anchor: ViewAnchor): ProviderShareRegionBudget {
 
 function current(rt: Runtime): boolean {
   return runtime === rt && !rt.stopped && getAuthState().isAuthenticated && !isAppSessionBoundaryPending()
-    && providerShareOwnerKey() === rt.scope;
+    && providerShareOwnerKey() === rt.scope && activeOwnerScopeKey() === rt.ownerGeneration;
 }
 
 /** A definitive refusal ends this account/device's retained local directory. */
@@ -210,7 +218,7 @@ function membershipConfirmedRegions(rt: Runtime): Region[] {
 }
 
 function unavailableShareIds(rt: Runtime): Set<string> {
-  return new Set([...rt.unavailable, ...getUnavailableCrossRegionShareIds(),
+  return new Set([...rt.unavailable, ...rt.continuity.unavailable(), ...getUnavailableCrossRegionShareIds(),
     ...(rt.listUnavailable ? rt.received.map(share => share.shareId) : [])]);
 }
 
@@ -321,7 +329,8 @@ export function parseProviderShareAgentDeviceId(value: string | null | undefined
 }
 
 export function findReceivedShare(shareId: string, options?: { existingLease: true }): ProviderShareReceived | null {
-  if (runtime?.unavailable.has(shareId)) return null;
+  if (!runtime || !current(runtime)) return null;
+  if (runtime && (runtime.unavailable.has(shareId) || runtime.continuity.isUnavailable(shareId))) return null;
   if (!options?.existingLease && runtime?.listUnavailable && runtime.received.some(share => share.shareId === shareId)) return null;
   if (!options?.existingLease && isCrossRegionShareListUnavailable(shareId)) return null;
   return allReceived(runtime).find((share) => share.shareId === shareId) ?? null;
@@ -332,6 +341,9 @@ export function skipsReceivedShareCredentialConsent(agentDeviceId: string): bool
   const rt = runtime;
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
   if (!rt || !current(rt) || shareId === null) return false;
+  // A retained membership can keep execution continuous, but never relax the
+  // separate credential-consent fence while its source is unconfirmed.
+  if (rt.retained.has(shareId)) return false;
   const share = findReceivedShare(shareId);
   return share?.status === 'active' && rt.knownMembers.get(shareId) === share.memberId
     && isProviderShareCredentialConsentSkipped(shareId);
@@ -341,6 +353,7 @@ export function skipsReceivedShareCredentialConsent(agentDeviceId: string): bool
 export function findReceivedShareForExecution(shareId: string, options?: { existingLease: true }): ProviderShareReceived | null {
   const rt = runtime;
   if (!rt || !current(rt)) return null;
+  if (rt.blockedShareIds.has(shareId)) return null;
   const share = findReceivedShare(shareId, options);
   if (share) return share;
   if (!options?.existingLease && rt.listUnavailable) return null;
@@ -391,7 +404,7 @@ export async function resolveRemoteAgentTargetWhenReady(
   if (!shareId) return agentDeviceId;
   const rt = runtime;
   if (!rt || !current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing is not ready');
-  const localUnavailable = () => rt.unavailable.has(shareId)
+  const localUnavailable = () => rt.unavailable.has(shareId) || rt.continuity.isUnavailable(shareId)
     || (rt.listUnavailable && rt.received.some(share => share.shareId === shareId));
   if (options?.retryDirectory) {
     if (rt.leftShareIds.has(shareId) || (!localUnavailable() && !isCrossRegionShareListUnavailable(shareId))) {
@@ -436,7 +449,7 @@ export async function resolveRemoteAgentTargetWhenReady(
 export function captureProviderShareGroupRecovery(): (agentDeviceIds: readonly string[]) => Promise<void> {
   const rt = runtime;
   // Failed reads suspend selection, but already discovered rows need no new lookup.
-  const needsDiscovery = (id: string) => rt !== null && (rt.unavailable.has(id) || !allReceived(rt).some(share => share.shareId === id));
+  const needsDiscovery = (id: string) => rt !== null && (rt.unavailable.has(id) || rt.continuity.isUnavailable(id) || !allReceived(rt).some(share => share.shareId === id));
   return (agentDeviceIds) => {
     if (!rt || !current(rt)) return Promise.resolve();
     const missing = agentDeviceIds.map(parseProviderShareAgentDeviceId)
@@ -467,7 +480,7 @@ function schedule(rt: Runtime): void {
   // 暂时不可用(账号边界切换中等)时照常排下一次，拉取本身会核对作用域；只有停掉运行时才断链。
   if (runtime !== rt || rt.stopped) return;
   // 还没有分享时放慢：同账号的另一台电脑申请成功后，这台也会在几分钟内出现。
-  const delay = rt.received.length > 0 ? RECEIVED_POLL_MS : RECEIVED_IDLE_POLL_MS;
+  const delay = rt.retryAfterMs ?? (rt.received.length > 0 ? RECEIVED_POLL_MS : RECEIVED_IDLE_POLL_MS);
   rt.timer = setTimeout(() => { void refreshReceivedShares('poll'); }, delay);
   (rt.timer as { unref?: () => void }).unref?.();
 }
@@ -476,6 +489,11 @@ export function startProviderShareGuest(events: ProviderShareGuestEvents, option
   stopProviderShareGuest();
   const scope = providerShareOwnerKey();
   const rt: Runtime = {
+    ownerGeneration: activeOwnerScopeKey(),
+    continuity: new ProviderShareListContinuity(() => { if (current(rt)) void emitChanged(rt); }),
+    retained: new Set(),
+    blockedShareIds: new Set(),
+    shareAuthorities: new Map(),
     events,
     scope,
     received: [],
@@ -497,6 +515,32 @@ export function startProviderShareGuest(events: ProviderShareGuestEvents, option
     stopped: false,
   };
   runtime = rt;
+  rt.stopAuthority = onProviderShareAuthorityObservation(event => {
+    if (event.received && current(rt) && event.isCurrent()) {
+      const unavailable = new Set([...event.shareIds, ...(event.unavailableAll ? rt.received.map(share => share.shareId) : []), ...[...rt.shareAuthorities]
+        .filter(([, source]) => event.unavailableSources?.has(source)).map(([id]) => id)]);
+      if (event.receivedList) {
+        const snapshot = event.receivedList, next = new Map(snapshot.shares.map(share => [share.shareId, share]));
+        for (const share of rt.received) if (snapshot.previousShareIds.has(share.shareId)
+          || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey) {
+          const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId);
+          if (source && source !== snapshot.sourceKey || !after || after.status !== 'active'
+            || after.memberId !== share.memberId || after.providerId !== share.providerId || after.hostDeviceId !== share.hostDeviceId) {
+            unavailable.add(share.shareId);
+          }
+        }
+      }
+      if (event.retainedShareIds?.size) rt.retained = new Set([...rt.retained, ...event.retainedShareIds]);
+      if (event.incomplete || unavailable.size) {
+        const changed = !rt.authorityIncomplete || [...unavailable].some(id => !rt.unavailable.has(id));
+        rt.authorityIncomplete = true;
+        rt.listConfirmed = false;
+        rt.unavailable = new Set([...rt.unavailable, ...unavailable]);
+        for (const id of unavailable) rt.blockedShareIds.add(id);
+        if (changed) void emitChanged(rt);
+      }
+    }
+  });
   void refreshReceivedShares('start');
   if (options.userDataDir) startProviderShareCrossRegion({ changed: () => emitChanged(rt),
     catalogChanged: device => { if (current(rt)) rt.events.catalogChanged?.(device); },
@@ -510,6 +554,8 @@ export function stopProviderShareGuest(): void {
   if (!rt) return;
   rt.stopped = true;
   if (rt.timer) clearTimeout(rt.timer);
+  rt.continuity.stop();
+  rt.stopAuthority?.();
   for (const pending of rt.pending.values()) if (pending.timer) clearTimeout(pending.timer);
   runtime = null;
 }
@@ -532,10 +578,20 @@ export function refreshReceivedShares(reason: string): Promise<void> {
           // A late success belongs to the previous account/region and cannot install
           // a fresh display window. The readiness timestamp keeps its old meaning.
           if (!current(rt) || getActiveAuthRealm() !== requestedRegion) return;
-          if (rt.received !== before) continue;
+          if (rt.received !== before || received.authorityCurrent?.() === false) continue;
           rt.authorityIncomplete = received.authorityIncomplete === true;
+          rt.continuity.update(received, requestedAt, requestedMono);
+          rt.retryAfterMs = received.retryAfterMs;
           const receivedIds = received.map(share => share.shareId);
           const unavailable = new Set(received.unavailableShareIds);
+          for (const share of received) {
+            const source = received.authoritySource?.(share.shareId), previous = rt.shareAuthorities.get(share.shareId);
+            if (source && previous && source !== previous) {
+              rt.authorityIncomplete = true;
+              unavailable.add(share.shareId); rt.blockedShareIds.add(share.shareId);
+            }
+            else if (source) rt.shareAuthorities.set(share.shareId, source);
+          }
           if (rt.authorityIncomplete) {
             // A failed source can omit its rows from a partial response. Do not
             // let renderer retention make those rows selectable again.
@@ -545,15 +601,27 @@ export function refreshReceivedShares(reason: string): Promise<void> {
             }
           }
           rt.received = received;
+          if (!rt.authorityIncomplete) {
+            const present = new Set(receivedIds);
+            for (const id of rt.shareAuthorities.keys()) if (!present.has(id)) rt.shareAuthorities.delete(id);
+          }
           rt.unavailable = unavailable;
           rt.listConfirmed = !rt.authorityIncomplete;
           rt.listUnavailable = false;
           rt.fetchedAt = Date.now();
           rt.viewAnchor = makeViewAnchor(requestedRegion, requestedAt, requestedMono);
           const confirmed = new Map<string, ViewAnchor>();
+          const retained = new Set(received.retainedShareIds);
+          rt.retained = retained;
+          for (const id of rt.blockedShareIds) {
+            if (!rt.authorityIncomplete && !unavailable.has(id)
+              || received.some(share => share.shareId === id && !retained.has(id) && !unavailable.has(id))) {
+              rt.blockedShareIds.delete(id);
+            }
+          }
           for (const share of received) {
             const key = shareViewKey(share);
-            const anchor = rt.unavailable.has(share.shareId) ? rt.confirmedShareViews.get(key) : rt.viewAnchor;
+            const anchor = rt.unavailable.has(share.shareId) || retained.has(share.shareId) ? rt.confirmedShareViews.get(key) : rt.viewAnchor;
             if (anchor) confirmed.set(key, anchor);
           }
           rt.confirmedShareViews = confirmed;
@@ -565,6 +633,7 @@ export function refreshReceivedShares(reason: string): Promise<void> {
           if (current(rt)) {
             const wasConfirmed = rt.listConfirmed;
             rt.listConfirmed = false;
+            rt.retryAfterMs = Math.min(60_000, (rt.retryAfterMs ?? 2_500) * 2);
             const failure = error as { status?: number; statusCode?: number; code?: string; retryAt?: number } | null | undefined;
             if ((failure?.statusCode ?? failure?.status) === 429 || failure?.code === 'RATE_LIMITED') {
               const retryAt = failure?.retryAt;
@@ -573,7 +642,14 @@ export function refreshReceivedShares(reason: string): Promise<void> {
               rt.nextCatalogRetryAt = Math.max(rt.nextCatalogRetryAt, performance.now() + delay);
             }
             log.warn('received shares refresh failed', { reason, error: error instanceof Error ? error.message : String(error) });
-            if (isAuthoritativeShareListDenial(error)) {
+            if (error instanceof ProviderShareListUnavailableError) {
+              rt.authorityIncomplete = true;
+              rt.unavailable = new Set([...rt.unavailable, ...error.unavailableShareIds]);
+              for (const id of error.unavailableShareIds) rt.blockedShareIds.add(id);
+              rt.listUnavailable = false;
+              rt.retained = new Set(rt.received.map(share => share.shareId));
+              void emitChanged(rt);
+            } else if (isAuthoritativeShareListDenial(error)) {
               // Retire the directory immediately without interpreting the
               // authentication refusal as a successful empty membership list.
               rt.received = [];

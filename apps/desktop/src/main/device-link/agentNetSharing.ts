@@ -34,6 +34,27 @@ import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderShareRouteViews,
   linkedProviderShareSessionSocket, stopLinkedProviderShares } from './agentNetLinkedShares.js';
+import { createProviderShareApi, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
+import { createLogger } from '../logger.js';
+import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
+
+const providerListLog = createLogger('provider-share:authority');
+interface ProviderListHealth {
+  revision: number;
+  evidenceRevision?: number;
+  confirmed?: { wall: number; mono: number };
+  failed?: { wall: number; mono: number };
+  failures: number;
+}
+
+function isTransientProviderListFailure(error: unknown): boolean {
+  const row = error as { status?: number; statusCode?: number; httpStatus?: number; code?: string; name?: string; message?: string } | null | undefined;
+  const status = row?.statusCode ?? row?.status ?? row?.httpStatus;
+  if (status === 401 || status === 403) return false;
+  return error instanceof TypeError || row?.name === 'TimeoutError' || row?.name === 'AbortError'
+    || row?.message === 'AGENT_NET_DIRECTORY_DEADLINE' || row?.code === 'NETWORK_ERROR' || row?.code === 'RATE_LIMITED'
+    || status === 0 || status === 429 || status !== undefined && status >= 500 && status < 600;
+}
 
 type Kind = AgentNetSharingInvitation['kind'];
 export interface AgentNetSharingRoute extends Omit<AgentNetSharingInvitation, 'invitation'> {
@@ -59,6 +80,7 @@ interface Session {
   committed: Map<string, { route: AgentNetSharingRoute; member: AgentNetClient }>;
   sockets: Map<string, { api: AgentNetClient; socket: import('@cindy/agent-net').AgentNetAppSocket }>;
   lists: Map<string, unknown[]>;
+  providerListHealth: Map<string, ProviderListHealth>;
   unavailableProviderOrigins: Set<string>;
   providerListReads: Set<ProviderListRead>;
   originSync?: Promise<void>;
@@ -67,6 +89,10 @@ interface Session {
   guard(): void;
 }
 let session: Session | null = null;
+// Authority outlives a transport book rebuild, never an account generation or
+// process. Keeping the original timestamps also preserves explicit refusals
+// and prevents a rebuild from either renewing or discarding a bounded lease.
+let providerAuthority: Pick<Session, 'lists' | 'providerListHealth'> & { key: string } | undefined;
 type ScopedConnectionOptions = Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'>;
 /** `via`: where each installed resource is registered — the main connection, a resource-only connection (its
  * `connectionKey`), or blocked (retired, unavailable, or its pin released). Agent-Net sessions follow it. */
@@ -78,7 +104,8 @@ const listIdentityKey = (route: AgentNetSharingRoute) => route.v === 3
   ? originKey(route) + (route.memberId || route.guest ? ':guest' : ':member')
   : originKey(route);
 const providerListKey = (received: boolean, route?: AgentNetSharingRoute | null) =>
-  '/api/device-link/provider-shares' + (received ? '/received' : '') + (route ? listIdentityKey(route) : ':legacy');
+  '/api/device-link/provider-shares' + (received ? '/received' : '')
+    + (route ? listIdentityKey(route) : ':legacy:' + getClientEndpoint('deviceLinkApiBaseUrl'));
 /** After a binding stops (and until the next one), its resources stay retired on that routed client. */
 let retiredVia: { client: RoutedDeviceLinkClient; via: Map<string, 'blocked'> } | null = null;
 /**
@@ -141,11 +168,16 @@ function owner(): Session {
   if (session?.key === key) { session.guard(); return session; }
   if (session) retire(session);
   const guard = () => {
-    if (!getAuthState().isAuthenticated || getCurrentUserId() !== account || activeOwnerScopeKey() !== key
+    if (session?.guard !== guard || !getAuthState().isAuthenticated || getCurrentUserId() !== account || activeOwnerScopeKey() !== key
       || isAppSessionBoundaryPending() || getClientEndpoint('authApiBaseUrl') !== auth) throw new Error('AGENT_NET_OWNER_CHANGED');
   };
+  const authorityKey = JSON.stringify([key, auth, getDeviceId()]);
+  if (providerAuthority?.key !== authorityKey) providerAuthority = {
+    key: authorityKey, lists: new Map(), providerListHealth: new Map(),
+  };
   session = { key, ...readVault(), guard, clients: new Map(), connections: new Map(), leases: new Set(), committed: new Map(), sockets: new Map(),
-    lists: new Map(), unavailableProviderOrigins: new Set(), providerListReads: new Set() };
+    lists: providerAuthority.lists, providerListHealth: providerAuthority.providerListHealth,
+    unavailableProviderOrigins: new Set(), providerListReads: new Set() };
   return session;
 }
 /** Reads the current owner's sharing vault; never writes or publishes a session.
@@ -620,52 +652,202 @@ export function agentNetSharingInvitationRoute(input: string, kind: Kind): { rou
   assertPrivateGuest(route);
   return { route, invitation };
 }
-/** Each origin is its own authority. A failed origin retains its last display
- * rows, but is explicitly unavailable for permission/freshness decisions. */
-export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown | null> {
+/** A global validation refusal invalidates cached leases too, so repairing a
+ * local vault followed by a transient read cannot revive the refused snapshot. */
+export function invalidateAgentNetProviderListAuthority(received: boolean): void {
+  const state = providerAuthority;
+  if (!state || state.key !== JSON.stringify([activeOwnerScopeKey(), getClientEndpoint('authApiBaseUrl'), getDeviceId()])) return;
+  const prefix = '/api/device-link/provider-shares' + (received ? '/received' : '');
+  const now = { wall: Date.now(), mono: performance.now() };
+  for (const [key, health] of state.providerListHealth) if (key.startsWith(prefix + '[') || key.startsWith(prefix + ':')) {
+    const revision = health.revision + 1;
+    state.providerListHealth.set(key, { ...health, confirmed: undefined, failed: health.failed ?? now,
+      failures: health.failures + 1, revision, evidenceRevision: revision });
+  }
+}
+
+/** Each source is an independent authority. Only verified snapshots get a
+ * bounded transient-failure lease; completeness and management stay strict. */
+export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
+  const requested = { wall: Date.now(), mono: performance.now() };
   const state = owner(), selected = selectedAgentNetSharingRoute('provider-share');
+  const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  const assertListScope = () => {
+    state.guard();
+    if (session !== state || agentNetSelectionKey() !== selection || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
+      throw new Error('AGENT_NET_OWNER_CHANGED');
+    }
+  };
   await syncOrigins(state);
+  assertListScope();
   const known = state.vault.routes.filter(r => r.kind === 'provider-share');
   const origins = new Map<string, AgentNetSharingRoute>();
   for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'provider-share' as const }))]) {
     if (received || !route.memberId && hostClient(route)) origins.set(listIdentityKey(route), route);
   }
-  if (!selected && known.length === 0 && origins.size === 0) return null;
   const path = '/api/device-link/provider-shares' + (received ? '/received' : '');
   const sources = [...origins.values()].map(route => ({ route, key: providerListKey(received, route), departedMembers: new Set<string>(),
     work: (signal: AbortSignal) => business(state, route).request(path, { method: 'GET', signal }) }));
   if (agentNetAllowsLegacy()) sources.push({ route: undefined as unknown as AgentNetSharingRoute, key: providerListKey(received),
     departedMembers: new Set<string>(), work: () => legacy() });
+  const expectedSourceKeys = () => {
+    const expected = new Set([...state.lists].filter(([key, items]) => items.length > 0
+      && (key.startsWith(path + '[') || key.startsWith(path + ':'))).map(([key]) => key));
+    for (const route of state.vault.routes) if (route.kind === 'provider-share'
+      && (received || !route.memberId && !route.guest && route.hostDeviceId === getDeviceId())) {
+      expected.add(providerListKey(received, route));
+    }
+    return expected;
+  };
+  if (!sources.length) {
+    const unavailableSources = expectedSourceKeys(), ids = new Set<string>();
+    for (const key of unavailableSources) for (const item of state.lists.get(key) ?? []) ids.add((item as { shareId: string }).shareId);
+    for (const route of known) if (unavailableSources.has(providerListKey(received, route))) ids.add(route.resourceId);
+    const authorityCurrent = () => { try { assertListScope(); return true; } catch { return false; } };
+    publishProviderShareAuthorityObservation({ received, shareIds: ids, unavailableSources, unavailableAll: true, incomplete: true, isCurrent: authorityCurrent });
+    throw new ProviderShareListUnavailableError([...ids], authorityCurrent, 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+  }
+  const revisions = sources.map(source => {
+    const health = state.providerListHealth.get(source.key) ?? { failures: 0, revision: 0 };
+    health.revision++;
+    state.providerListHealth.set(source.key, health);
+    return health.revision;
+  });
   if (received) for (const source of sources) state.providerListReads.add(source);
   const throttleOwner = directoryThrottleMembershipOf(state.key);
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
   const values: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
+  // Commit completed source evidence before waiting for unrelated requests.
+  // A slow or hanging service must never postpone an observed revocation.
+  const completeSource = (i: number, input: PromiseSettledResult<unknown>) => {
+    assertListScope();
+    const source = sources[i], currentHealth = state.providerListHealth.get(source.key)!;
+    if (revisions[i] < (currentHealth.evidenceRevision ?? 0)) {
+      values[i] = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
+      return;
+    }
+    const previous = state.lists.get(source.key) ?? [];
+    let result = input;
+    if (result.status === 'fulfilled') try {
+      const originsByShare = new Map<string, string>();
+      for (const [key, items] of state.lists) if (key.startsWith(path + '[') || key.startsWith(path + ':')) {
+        // A configured V1 endpoint change can supply fresh V1 evidence. It does
+        // not let a native origin take over the V1 source's cached identifiers.
+        if (!source.route && key !== source.key && key.startsWith(path + ':legacy:')) continue;
+        for (const item of items) originsByShare.set((item as { shareId: string }).shareId, key);
+      }
+      const listed = result.value as unknown[];
+      const items = source.departedMembers.size
+        ? listed.filter(row => !source.departedMembers.has((row as { memberId?: string })?.memberId ?? '')) : listed;
+      const ids = new Set<string>();
+      for (const item of items) {
+        const row = item as { shareId: string; hostDeviceId: string; memberId?: string; status?: string;
+          members?: { memberId: string }[]; requests?: { requestId: string; linkId?: string }[] };
+        if (ids.has(row.shareId) || originsByShare.has(row.shareId) && originsByShare.get(row.shareId) !== source.key) {
+          throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+        }
+        ids.add(row.shareId);
+        if (!source.route) continue;
+        let route = known.find(r => r.resourceId === row.shareId);
+        if (!received && row.hostDeviceId === getDeviceId()) {
+          rememberAgentNetSharingHost('provider-share', row.shareId, resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId));
+          route = agentNetSharingRoute('provider-share', row.shareId)!;
+        } else if (received && row.memberId) {
+          route = rememberAgentNetSharingGuest(resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId), row.memberId);
+        }
+        if (route) rememberAgentNetSharingAliases(route, { members: row.memberId ? [row.memberId] : row.members?.map(m => m.memberId) ?? [],
+          requests: row.requests?.map(r => r.requestId) ?? route.aliases?.requests ?? [],
+          invitations: [...new Set([...(route.aliases?.invitations ?? []), ...(row.requests?.flatMap(r => r.linkId ? [r.linkId] : []) ?? [])])] });
+        if (received && row.memberId && row.status === 'active') reviveMemberConnection(state, agentNetSharingRoute('provider-share', row.shareId)!);
+      }
+      if (received && source.route) {
+        for (const route of known) if (route.memberId && listIdentityKey(route) === listIdentityKey(source.route) && !ids.has(route.resourceId)) {
+          retireAgentNetSharingGuest('provider-share', route.resourceId);
+        }
+      }
+      result = { status: 'fulfilled', value: items };
+    } catch (reason) {
+      assertListScope();
+      result = { status: 'rejected', reason };
+    }
+    values[i] = result;
+    const health = { ...currentHealth };
+    if (result.status === 'fulfilled') {
+      health.confirmed = requested; health.failed = undefined; health.failures = 0;
+      health.evidenceRevision = revisions[i];
+    } else {
+      health.failed ??= requested; health.failures++;
+      if (!isTransientProviderListFailure(result.reason)) {
+        health.confirmed = undefined;
+        health.evidenceRevision = revisions[i];
+      }
+      providerListLog.warn('provider share authority read failed', {
+        source: source.route ? 'agent-net' : 'device-link', received,
+        failureDurationMs: Math.max(0, Date.now() - health.failed.wall, performance.now() - health.failed.mono),
+        retainedSnapshot: !!health.confirmed && Math.max(0, Date.now() - health.confirmed.wall, performance.now() - health.confirmed.mono) < PROVIDER_SHARE_AUTHORITY_GRACE_MS,
+      });
+    }
+    state.providerListHealth.set(source.key, health);
+    if (result.status === 'fulfilled') state.lists.set(source.key, result.value as unknown[]);
+    if (received && health.confirmed && result.status === 'rejected' && isTransientProviderListFailure(result.reason)) state.unavailableProviderOrigins.add(source.key);
+    else state.unavailableProviderOrigins.delete(source.key);
+    const remaining = health.confirmed ? Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
+      - Math.max(0, Date.now() - health.confirmed.wall, performance.now() - health.confirmed.mono)) : 0;
+    const ids = new Set<string>();
+    if (!remaining) {
+      for (const item of state.lists.get(source.key) ?? []) ids.add((item as { shareId: string }).shareId);
+      if (source.route) for (const route of known) if (listIdentityKey(route) === listIdentityKey(source.route)) ids.add(route.resourceId);
+    }
+    const isCurrent = () => {
+      try { assertListScope(); } catch { return false; }
+      return state.providerListHealth.get(source.key) === health;
+    };
+    publishProviderShareAuthorityObservation({ received, shareIds: ids,
+      unavailableSources: remaining ? new Set() : new Set([source.key]),
+      incomplete: result.status === 'rejected' || !remaining, isCurrent,
+      ...(received && result.status === 'rejected' && remaining ? {
+        retainedShareIds: new Set(previous.map(item => (item as { shareId: string }).shareId)),
+      } : {}) });
+    if (result.status === 'fulfilled') {
+      const snapshot = { sourceKey: source.key, previousShareIds: new Set([
+        ...previous.map(item => (item as { shareId: string }).shareId),
+        ...known.filter(route => source.route && listIdentityKey(route) === listIdentityKey(source.route)).map(route => route.resourceId),
+      ]) };
+      publishProviderShareAuthorityObservation({ received, shareIds: new Set(), incomplete: !remaining, isCurrent,
+        ...(received ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[] } }
+          : { owned: { ...snapshot, shares: result.value as ProviderShareOwned[] } }),
+      });
+    }
+  };
   try {
     await Promise.all(Array.from({ length: Math.min(4, sources.length) }, async () => {
       for (;;) {
         const i = cursor++; if (i >= sources.length) break;
         const source = sources[i];
-        const deadline = received ? directoryRetryDeadline(throttleOwner, source.key) : 0;
+        const deadline = directoryRetryDeadline(throttleOwner, source.key);
         if (deadline) {
-          values[i] = { status: 'rejected', reason: { status: 429 } };
+          completeSource(i, { status: 'rejected', reason: { status: 429 } });
           continue;
         }
         try {
-          state.guard();
+          assertListScope();
           if (controller.signal.aborted) throw new Error('AGENT_NET_DIRECTORY_DEADLINE');
           const value = await source.work(controller.signal);
-          const rows = (value as { shares?: unknown })?.shares;
-          if (!Array.isArray(rows) || rows.length > 10_000) throw new Error('INVALID_AGENT_NET_PROVIDER_LIST');
-          values[i] = { status: 'fulfilled', value: rows };
+          // Cache only rows that passed the same strict parser as the public API.
+          const parser = createProviderShareApi({ captureScope: () => ({ isCurrent: () => { assertListScope(); return true; } }),
+            request: async () => value });
+          const rows = received ? await parser.listReceived() : await parser.listOwned();
+          completeSource(i, { status: 'fulfilled', value: rows });
         } catch (reason) {
           const failure = reason as { status?: number; statusCode?: number; code?: string; retryAt?: number } | null | undefined;
-          if (received && ((failure?.statusCode ?? failure?.status) === 429 || failure?.code === 'RATE_LIMITED')) {
-            state.guard();
+          const status = failure?.statusCode ?? failure?.status;
+          if (status !== 401 && status !== 403 && (status === 429 || failure?.code === 'RATE_LIMITED')) {
+            assertListScope();
             const retryAt = failure?.retryAt;
             recordDirectoryRetryDeadline(throttleOwner, source.key,
               typeof retryAt === 'number' && Number.isFinite(retryAt) ? retryAt : Date.now() + 60_000);
           }
-          values[i] = { status: 'rejected', reason };
+          completeSource(i, { status: 'rejected', reason });
         }
       }
     }));
@@ -673,56 +855,92 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     clearTimeout(timer); controller.abort();
     for (const source of sources) state.providerListReads.delete(source);
   }
-  state.guard();
-  const denied = new Set<string>();
-  if (received) for (const [i, result] of values.entries()) {
-    const key = sources[i].key;
-    const status = result.status === 'rejected' ? result.reason?.statusCode ?? result.reason?.status : undefined;
-    if (result.status === 'rejected' && (result.reason instanceof TypeError || result.reason?.name === 'TimeoutError'
-      || result.reason?.name === 'AbortError' || result.reason?.message === 'AGENT_NET_DIRECTORY_DEADLINE'
-      || status === 0 || status === 429 || status >= 500 && status < 600)) {
-      state.unavailableProviderOrigins.add(key);
-    } else state.unavailableProviderOrigins.delete(key);
-    if (status === 401 || status === 403) denied.add(key);
-  }
-  if (values.length === 0 || !denied.size && values.every(v => v.status === 'rejected')) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
-  const rows = new Map<string, unknown>(), unavailable = new Set<string>();
+  assertListScope();
+  // A completed authority observation, not an in-flight request, fences older
+  // results. A later transient failure cannot hide an earlier explicit refusal.
   for (let i = 0; i < sources.length; i++) {
-    const source = sources[i], result = values[i];
-    if (denied.has(source.key)) {
-      state.lists.delete(source.key);
-      continue;
-    }
-    const listed = result.status === 'fulfilled' ? result.value as unknown[] : state.lists.get(source.key) ?? [];
-    const items = source.departedMembers.size
-      ? listed.filter(row => !source.departedMembers.has((row as { memberId?: string })?.memberId ?? '')) : listed;
-    if (result.status === 'fulfilled') state.lists.set(source.key, items);
-    else if (source.route) for (const route of known.filter(r => listIdentityKey(r) === listIdentityKey(source.route))) unavailable.add(route.resourceId);
-    for (const item of items) {
-      const row = item as { shareId: string; hostDeviceId: string; memberId?: string; status?: string; members?: { memberId: string }[]; requests?: { requestId: string; linkId?: string }[] };
-      if (!row || typeof row.shareId !== 'string' || rows.has(row.shareId)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-      rows.set(row.shareId, item);
-      if (result.status === 'rejected') { unavailable.add(row.shareId); continue; }
-      if (!source.route) continue;
-      let route = known.find(r => r.resourceId === row.shareId);
-      if (!received && row.hostDeviceId === getDeviceId()) {
-        rememberAgentNetSharingHost('provider-share', row.shareId, resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId));
-        route = agentNetSharingRoute('provider-share', row.shareId)!;
-      } else if (received && row.memberId) {
-        route = rememberAgentNetSharingGuest(resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId), row.memberId);
-      }
-      if (route) rememberAgentNetSharingAliases(route, { members: row.memberId ? [row.memberId] : row.members?.map(m => m.memberId) ?? [],
-        requests: row.requests?.map(r => r.requestId) ?? route.aliases?.requests ?? [],
-        invitations: [...new Set([...(route.aliases?.invitations ?? []), ...(row.requests?.flatMap(r => r.linkId ? [r.linkId] : []) ?? [])])] });
-      if (received && row.memberId && row.status === 'active') reviveMemberConnection(state, agentNetSharingRoute('provider-share', row.shareId)!);
-    }
-    if (received && source.route && result.status === 'fulfilled') {
-      const ids = new Set(items.map(r => (r as { shareId: string }).shareId));
-      for (const route of known) if (route.memberId && listIdentityKey(route) === listIdentityKey(source.route) && !ids.has(route.resourceId)) retireAgentNetSharingGuest('provider-share', route.resourceId);
+    const source = sources[i], health = state.providerListHealth.get(source.key)!;
+    if (revisions[i] < (health.evidenceRevision ?? 0)) {
+      values[i] = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
     }
   }
-  return { shares: [...rows.values()], unavailableShareIds: [...unavailable],
-    ...(values.some(v => v.status === 'rejected') ? { authorityIncomplete: true } : {}) };
+
+  const retained = new Set<string>(), usable = new Set<string>();
+  const sourceBudgets = new Map<string, number>(), failedSources = new Set<string>();
+  const nextHealth = new Map<string, ProviderListHealth>();
+  let retryAfterMs = 60_000;
+  for (const source of sources) {
+    const key = source.key, health = state.providerListHealth.get(key)!;
+    const remaining = health.confirmed ? Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
+      - Math.max(0, Date.now() - health.confirmed.wall, performance.now() - health.confirmed.mono)) : 0;
+    if (remaining > 0) usable.add(key);
+    if (health.failed) {
+      failedSources.add(key);
+      // A longstanding outage must not slow the first retry of a new failure.
+      retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
+    }
+    sourceBudgets.set(key, health.confirmed ? Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
+      - Math.max(0, requested.wall - health.confirmed.wall, requested.mono - health.confirmed.mono)) : 0);
+    nextHealth.set(key, health);
+  }
+  const expectedSources = expectedSourceKeys();
+  const authorityCurrent = () => {
+    try { assertListScope(); } catch { return false; }
+    const currentSources = expectedSourceKeys();
+    return currentSources.size === expectedSources.size && [...currentSources].every(key => expectedSources.has(key))
+      && [...nextHealth].every(([key, health]) => state.providerListHealth.get(key) === health);
+  };
+  const unavailableSources = new Set(sources.filter(source => !usable.has(source.key)).map(source => source.key));
+  const queriedSources = new Set(sources.map(source => source.key));
+  for (const key of expectedSources) if (!queriedSources.has(key)) unavailableSources.add(key);
+  const confirmedSources = new Set(sources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
+  const authorityIncomplete = failedSources.size > 0 || unavailableSources.size > 0;
+  const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received, shareIds,
+    incomplete: authorityIncomplete, unavailableSources,
+    isCurrent: authorityCurrent });
+  const refused = new Set<string>();
+  for (const source of sources) if (!usable.has(source.key)) {
+    for (const item of state.lists.get(source.key) ?? []) refused.add((item as { shareId: string }).shareId);
+    if (source.route) for (const route of known) if (listIdentityKey(route) === listIdentityKey(source.route)) refused.add(route.resourceId);
+  }
+  publishUnavailable(refused);
+  if (values.every(v => v.status === 'rejected') && !sources.some(s => state.lists.has(s.key))) {
+    throw new ProviderShareListUnavailableError([...refused], authorityCurrent, 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+  }
+  const rows = new Map<string, unknown>(), unavailable = new Set<string>();
+  const rowSources = new Map<string, string>();
+  const shareBudgets: { shareId: string; remainingMs: number }[] = [];
+  for (let i = 0; i < sources.length; i++) {
+    const source = sources[i];
+    // A local leave may update the cache after this source completed while
+    // another source was pending. Its earlier return value cannot restore it.
+    const items = state.lists.get(source.key) ?? [];
+    if (!usable.has(source.key) && source.route) for (const route of known) {
+      if (listIdentityKey(route) === listIdentityKey(source.route)) unavailable.add(route.resourceId);
+    }
+    for (const item of items) {
+      const row = item as { shareId: string };
+      if (rows.has(row.shareId) || rows.size >= 10_000) {
+        // Invalid aggregate state is never a reason to keep old execution open.
+        const ids = new Set([...rows.keys(), ...sources.flatMap(s =>
+          (state.lists.get(s.key) ?? []).map(value => (value as { shareId: string }).shareId))]);
+        publishUnavailable(ids);
+        throw new ProviderShareListUnavailableError([...ids], authorityCurrent);
+      }
+      rows.set(row.shareId, item);
+      rowSources.set(row.shareId, source.key);
+      shareBudgets.push({ shareId: row.shareId, remainingMs: sourceBudgets.get(source.key) ?? 0 });
+      if (failedSources.has(source.key)) retained.add(row.shareId);
+      if (!usable.has(source.key)) unavailable.add(row.shareId);
+    }
+  }
+  assertListScope();
+  return { shares: [...rows.values()], unavailableShareIds: [...unavailable], shareBudgets,
+    authorityCurrent,
+    authoritySource: (shareId: string) => rowSources.get(shareId),
+    authorityConfirmed: (sourceKey: string) => confirmedSources.has(sourceKey),
+    ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained],
+      retryAfterMs: failedSources.size ? retryAfterMs : 5_000 } : {}) };
 }
 export async function joinAgentNetSharedTask(input: string, displayName: string): Promise<Awaited<ReturnType<SharedTaskApi['join']>> | null> {
   const parsed = parseAgentNetSharingInvitation(input, 'shared-task'); if (!parsed) return null;
@@ -1119,4 +1337,5 @@ export function stopAgentNetSharing(): void {
   stopLinkedProviderShares();
   if (session) retire(session);
   session = null;
+  if (!getAuthState().isAuthenticated || isAppSessionBoundaryPending()) providerAuthority = undefined;
 }

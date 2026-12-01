@@ -1284,6 +1284,16 @@ describe('member note management', () => {
 });
 
 describe('same-account share management during account transitions', () => {
+  beforeEach(() => host.complete.mockImplementation(() => host.snapshot()));
+  // G8 / unit: public management command with a retained but incomplete roster.
+  // Existing boundary cases did not distinguish cached presence from authority.
+  it.each(mutations)('refuses $action while the refreshed authority is incomplete', async (command) => {
+    host.complete.mockReturnValue(null);
+    await expect(executeProviderShareManagementCommand(command)).rejects.toThrow(/DEVICE_LINK_NOT_CONNECTED/);
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.reject).not.toHaveBeenCalled();
+    expect(api.setMember).not.toHaveBeenCalled();
+  });
   // Unit, plugin host-tools invocation lifetime: the UI tests covered owner
   // changes, but not a plugin disabled while refreshing before its member write.
   it('rechecks the calling installation after refresh and before changing a member', async () => {
