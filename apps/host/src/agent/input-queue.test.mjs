@@ -1484,7 +1484,8 @@ test('steer shares note memory and preserves question classification and persist
   assert.equal(session.sent.at(-1), 'steer:yes', 'the already delivered phone note is not repeated');
   session.emit({ type: 'compact_boundary', data: {} });
   await remote(() => h.queue.steer('steer-notes', { clientId: 'follow-up', text: 'change direction' }));
-  assert.equal(session.steerOptions[1][SUPERSEDE_ASYNC_QUESTIONS], true);
+  // Ordinary user steer no longer wipes pending async questions.
+  assert.equal(session.steerOptions[1][SUPERSEDE_ASYNC_QUESTIONS], undefined);
   assert.notEqual(session.sent.at(-1), 'steer:change direction', 'compaction requires the environment note again');
   assert.equal(h.persisted.find(row => row.clientId === 'follow-up').content, 'change direction');
 });

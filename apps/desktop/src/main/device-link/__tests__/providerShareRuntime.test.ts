@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   scope: 'cloud:owner:1',
   settingsReads: vi.fn(),
   remoteControl: true,
+  revokedControllers: [] as string[],
   allowed: new Set<string>(['anthropic']),
   owned: [] as ProviderShareOwned[],
   ownedError: false,
@@ -53,7 +54,7 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   remoteProviderAccessEpoch: () => '1',
 }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allows: () => true } }));
-vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => { state.settingsReads(); return { remoteControlEnabled: state.remoteControl }; } }));
+vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => { state.settingsReads(); return { remoteControlEnabled: state.remoteControl, revokedControllers: state.revokedControllers }; } }));
 vi.mock('../providerShareApi.js', () => ({
   providerShareApi: {
     listOwned: async () => {
@@ -85,7 +86,7 @@ import { providerShareApi } from '../providerShareApi';
 import { crossRegionLeave } from '../providerShareCrossRegion';
 import {
   admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations,
-  delegatedProviderShareLeases, delegatedProviderShareModelAllowed,
+  delegatedProviderShareGuestDenial, delegatedProviderShareLeases, delegatedProviderShareModelAllowed,
   delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed,
   delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation,
   releaseUnusedAgentNetStandby,
@@ -104,6 +105,7 @@ import {
   PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS,
   providerShareGuestAccess,
   ownedProviderShareGuestAccess,
+  ownedProviderShareGuestDenial,
   withProviderShareGuestAccessSnapshot,
   providerShareGuestDenial,
   providerShareMemberMatcher,
@@ -164,6 +166,7 @@ beforeEach(() => {
   state.authenticated = true;
   state.scope = 'cloud:owner:1';
   state.remoteControl = true;
+  state.revokedControllers = [];
   state.allowed = new Set(['anthropic']);
   state.owned = [];
   state.ownedError = false;
@@ -271,6 +274,79 @@ describe('delegated executor access', () => {
 
   // A turn can finish just after its 30-minute lease ends. The production M→O
   // metering path needs its original generation, while guest admission must close (unit tier).
+  // Unit regression (2026-11-30 executor diagnostics): on a delegated executor that does not own the share,
+  // providerShareGuestDenial previously only queried owned shares and misreported every refusal as share-unknown.
+  // Minimal failing input: non-owner executor with a delegated lease/proof/block/expiry queried through providerShareGuestDenial.
+  it('reports accurate delegated executor denial reasons instead of misreporting share-unknown', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+    try {
+      state.owned = [];
+      startProviderShareHost(events());
+      await refreshProviderShareHost('executor-boot');
+      const peer = providerShareGuestPeer('delegated-share', 'm1', 'laptop');
+      const generation = '77777777-7777-4777-8777-777777777777';
+      const grant = { op: 'delegate' as const, action: 'grant' as const,
+        shareId: 'delegated-share', memberId: 'm1', guestDeviceId: 'laptop', providerId: 'anthropic',
+        sessionId: 'diag_task', model: 'model-one', generation };
+
+      // No delegation record or proof yet -> genuinely unknown.
+      expect(delegatedProviderShareGuestDenial(peer)).toBeNull();
+      expect(providerShareGuestDenial(peer)).toBe('share-unknown');
+
+      // Signed executor proof present without an installed lease -> delegation-missing.
+      state.executorProof = { ownerDeviceId: 'owner-pc', expiresAt: Date.now() + 60_000, generation, delegation: { id: 'proof-1' } };
+      expect(providerShareGuestDenial(peer)).toBe('delegation-missing');
+      state.executorProof = null;
+
+      // Grant in flight -> delegation-pending.
+      let releaseCheck!: (value: { active: boolean; ownerDeviceId: string; generation: string; expiresAt: number }) => void;
+      const granting = applyProviderShareDelegation('owner-pc', grant, () => new Promise((resolve) => {
+        releaseCheck = resolve;
+      }));
+      expect(providerShareGuestDenial(peer)).toBe('delegation-pending');
+      releaseCheck({ active: true, ownerDeviceId: 'owner-pc', generation, expiresAt: Date.now() + 30 * 60_000 });
+      await granting;
+
+      // Admitted via delegation -> providerShareGuestDenial is null while O-only denial stays share-unknown.
+      expect(providerShareGuestAccess(peer)).toEqual({ shareId: 'delegated-share', memberId: 'm1', providerId: 'anthropic' });
+      expect(providerShareGuestDenial(peer)).toBeNull();
+      expect(ownedProviderShareGuestDenial(peer)).toBe('share-unknown');
+
+      // Local toggles on the executor must surface accurately.
+      state.remoteControl = false;
+      expect(providerShareGuestDenial(peer)).toBe('remote-control-off');
+      state.remoteControl = true;
+      state.revokedControllers = ['owner-pc'];
+      expect(providerShareGuestDenial(peer)).toBe('delegation-owner-revoked');
+      state.revokedControllers = [];
+      state.allowed.clear();
+      expect(providerShareGuestDenial(peer)).toBe('provider-not-remote');
+      state.allowed.add('anthropic');
+      expect(providerShareGuestDenial(peer)).toBeNull();
+
+      // 30-minute expiry -> delegation-expired.
+      vi.advanceTimersByTime(30 * 60_000 + 1);
+      expect(providerShareGuestAccess(peer)).toBeNull();
+      expect(providerShareGuestDenial(peer)).toBe('delegation-expired');
+
+      // Fresh grant clears history; explicit invalidation -> delegation-revoked.
+      await applyProviderShareDelegation('owner-pc', grant, async () => ({
+        active: true, ownerDeviceId: 'owner-pc', generation, expiresAt: Date.now() + 30 * 60_000,
+      }));
+      expect(providerShareGuestDenial(peer)).toBeNull();
+      const [live] = delegatedProviderShareLeases();
+      invalidateProviderShareDelegation(peer, grant.sessionId, live.lease.nonce);
+      expect(providerShareGuestDenial(peer)).toBe('delegation-revoked');
+
+      // Owner forget/block -> delegation-blocked.
+      revokeDelegatedProviderShareGuest('owner-pc', peer, 1, true);
+      expect(providerShareGuestDenial(peer)).toBe('delegation-blocked');
+    } finally {
+      state.executorProof = null;
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps only short-lived accounting authority after a task lease expires', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {

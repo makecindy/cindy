@@ -92,12 +92,16 @@ export interface NewSessionPluginEngine {
   agentDeviceId?: string | null;
 }
 
-/** 提交时把选中的插件引擎写进要创建的草稿；没有选插件引擎时原样返回。 */
+/** 提交时把选中的插件引擎写进要创建的草稿；没有选插件引擎时清掉残留的插件引擎覆盖。 */
 export function applyPluginEnginePick(
   draft: NewSessionDraft,
   pick: NewSessionPluginEngine | null,
 ): NewSessionDraft {
-  if (!pick) return draft;
+  if (!pick) {
+    if (!draft.pluginEngine) return draft;
+    const { pluginEngine: _pluginEngine, agentDeviceId: _agentDeviceId, ...rest } = draft;
+    return rest;
+  }
   return { ...draft, pluginEngine: pick, agentDeviceId: pick.agentDeviceId ?? null };
 }
 
@@ -165,8 +169,9 @@ export function applyRemoteAgentPick(
   pick: NewSessionRemoteAgentPick | null,
 ): NewSessionDraft {
   if (!pick) return draft;
+  const { pluginEngine: _pluginEngine, ...base } = draft;
   return {
-    ...draft,
+    ...base,
     agentKind: pick.agentKind,
     model: pick.model,
     providerId: pick.providerId,

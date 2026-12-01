@@ -2560,7 +2560,7 @@
       "macRestartNote": "Sous macOS, redémarrez l'application pour appliquer les modifications.",
       "awayGuard": {
         "label": "Utiliser l'écran de confidentialité au lieu du verrouillage",
-        "hint": "Quand l'IA a besoin de l'écran, cet ordinateur ne l'éteint pas et ne se verrouille pas. Un écran de confidentialité le masque et l'IA continue de travailler derrière. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Touch ID ou votre mot de passe. Sans tâche en cours d'exécution, l'écran s'éteint et se verrouille comme d'habitude. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hint": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Touch ID ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "permission": "Autorisez Cindy dans Réglages Système > Confidentialité et sécurité > Accessibilité pour qu'elle verrouille l'écran dès que quelqu'un touche ce Mac. En attendant, l'écran se met en veille et se verrouille comme d'habitude.",
         "preview": "Essayer maintenant",
         "previewStarting": "Préparation de l’écran de confidentialité. Relâchez la souris et le clavier. Une fois l’écran masqué, appuyez sur une touche pour tester le verrouillage.",
@@ -2571,11 +2571,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Afficher l'écran de confidentialité après",
-          "hint": "Durée sans toucher au clavier ni à la souris pendant que l'IA travaille. Par défaut, le délai d'extinction de l'écran du système.",
+          "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
           "system": "Système"
         },
-        "hintWindows": "Quand l'IA a besoin de l'écran, cet ordinateur ne l'éteint pas et ne se verrouille pas. Un écran de confidentialité le masque et l'IA continue de travailler derrière. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Windows Hello ou votre mot de passe. Sans tâche en cours d'exécution, l'écran s'éteint et se verrouille comme d'habitude. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
-        "hintLinux": "Quand l'IA a besoin de l'écran, cet ordinateur ne l'éteint pas et ne se verrouille pas. Un écran de confidentialité le masque et l'IA continue de travailler derrière. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. Sans tâche en cours d'exécution, l'écran s'éteint et se verrouille comme d'habitude. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hintWindows": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Windows Hello ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hintLinux": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",
         "checkFailed": "Cindy n’a pas pu vérifier les autorisations de l’écran de confidentialité sur cet ordinateur.",
         "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité."
@@ -7817,7 +7817,8 @@
           "wechat": "Connectez votre WeChat personnel avec un code QR",
           "personal": "Utilisez un bot que vous créez"
         },
-        "companionDedicated": "Propre au compagnon : {{names}}"
+        "companionDedicated": "Propre au compagnon : {{names}}",
+        "companionBot": "Bot d’un ami"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7838,9 +7839,14 @@
         "personalSetupHint": {
           "telegram": "Créez un bot avec BotFather, puis saisissez son jeton et votre ID utilisateur.",
           "discord": "Créez un bot dans le Discord Developer Portal, puis saisissez son jeton.",
-          "feishu": "Créez une application sur la plateforme Feishu ou Lark, puis saisissez son App ID et son App Secret."
+          "feishu": "Créez une application sur la plateforme Feishu ou Lark, puis saisissez son App ID et son App Secret.",
+          "wechat": "Scannez un code QR pour connecter votre WeChat personnel.",
+          "wecom": "Créez un bot intelligent dans la console WeCom, puis saisissez son Bot ID et son Secret.",
+          "dingtalk": "Créez une appli bot sur la DingTalk Open Platform, puis saisissez son Client ID et son Client Secret."
         },
-        "officialHint": "Aucune application à créer — connecté directement à votre compte Cindy."
+        "officialHint": "Aucune application à créer — connecté directement à votre compte Cindy.",
+        "added": "Ajouté",
+        "personalOnlyOne": "Pour l’instant, chaque application ne peut connecter qu’un seul bot à vous. Pour en ajouter d’autres, ajoutez-les à un ami dans Plateformes de messagerie."
       },
       "rows": {
         "model": "Modèle",
@@ -7873,7 +7879,14 @@
         "projectModel": "Modèle et autorisations",
         "projectModelHint": "Géré dans Projets et modèles",
         "projectModelFollow": "Suit « {{name}} »",
-        "groupReplyHint": "Choisissez si le bot répond en groupe uniquement lorsqu’il est mentionné ou à tous les messages"
+        "groupReplyHint": "Choisissez si le bot répond en groupe uniquement lorsqu’il est mentionné ou à tous les messages",
+        "permission": "Autorisations",
+        "projectDefaultModel": "Par défaut du projet",
+        "followProjectField": "{{field}} · Comme le projet",
+        "defaultsProjectHint": "Les nouvelles tâches vont dans « {{name}} » et utilisent son modèle et ses autorisations de Projets et modèles. Pour un groupe ou un message privé, modifiez-les ci-dessous.",
+        "defaultsDialogueHint": "Les nouvelles tâches vont dans le dossier de conversation du bot et utilisent le modèle et les autorisations d’ici. Pour un groupe ou un message privé, modifiez-les ci-dessous.",
+        "groupPermission": "Autorisations des tâches de groupe",
+        "groupPermissionHint": "Utilisées quand quelqu’un mentionne le bot dans un groupe ou envoie /new"
       },
       "chats": {
         "title": "Conversations de groupe",
@@ -7967,12 +7980,33 @@
         "shownHint": "{{shown}} sur {{total}} affichés. Tapez un nom pour filtrer.",
         "fieldsNote": "Les changements de projet, de modèle et d’autorisations s’appliquent à la prochaine tâche créée dans ce groupe ; les tâches en cours ne sont pas déplacées.",
         "channelCount_many": "{{count}} canaux",
-        "membersCount_many": "{{count}} ouverts aux membres"
+        "membersCount_many": "{{count}} ouverts aux membres",
+        "dm": {
+          "name": "Messages privés",
+          "kind": "Tous les messages privés"
+        }
       },
       "companionBots": {
         "title": "Bots dédiés aux compagnons",
         "description": "Configurés individuellement dans les paramètres du compagnon. Les configurations existantes continuent de fonctionner après mise à jour.",
         "manage": "Gérer"
+      },
+      "sections": {
+        "defaults": "Par défaut pour les nouvelles tâches",
+        "defaultsHint": "Utilisé quand un message démarre une nouvelle tâche.",
+        "chats": "Groupes et messages privés",
+        "chatsHint": "Ouvrez une ligne pour lui donner son propre projet, modèle et autorisations. Le reste suit les valeurs par défaut ci-dessus.",
+        "more": "Plus de réglages",
+        "connection": "Connexion"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Ouvrez un bot pour choisir ce qui se passe à la réception d’un message.",
+        "add": "Ajouter un bot",
+        "emptyTitle": "Aucun bot pour l’instant",
+        "emptyDescription": "Connectez-en un maintenant. Vous pourrez en ajouter d’autres plus tard.",
+        "addTitle": "Ajouter un bot",
+        "officialBadge": "Officiel"
       }
     },
     "shortcuts": {
@@ -12576,7 +12610,6 @@
       "unavailableTitle": "Cette conversation de groupe n'est plus disponible",
       "unavailableDescription": "Elle a peut-être été supprimée. Revenez à Amis pour ouvrir une autre conversation de groupe ou un autre ami.",
       "sidebar": {
-        "threadReply": "Réponse dans le fil",
         "title": "Conversations de groupe",
         "empty": "Aucun message",
         "preview": "{{name}} : {{text}}",
@@ -13034,6 +13067,8 @@
         "inviteLink": "Lien d'invitation",
         "pasteLink": "Coller le lien d'invitation…",
         "invitedBy": "Invité par {{name}}",
+        "publicGroup": "Groupe public : toute personne disposant de ce lien peut rejoindre",
+        "publicAddressHint": "Voici le lien public du groupe. Tous les membres partagent le même.",
         "copyLink": "Copier le lien d'invitation",
         "copied": "Lien d'invitation copié",
         "createLink": "Créer un lien d'invitation",
@@ -16413,7 +16448,23 @@
         "choice": "Choisissez une des options proposées.",
         "tooShort": "Saisissez au moins {{count}} caractères.",
         "tooLong": "Saisissez au maximum {{count}} caractères."
-      }
+      },
+      "pendingOverviewTitle": "Questions en attente ({{count}})",
+      "questionStepsAria": "Liste des questions",
+      "answeredByCollaborator": "Répondu par un autre membre",
+      "answeredByCollaboratorNamed": "Répondu par {{name}}",
+      "partiallyAnswered": "Partiellement répondu ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Répondre plus tard",
+      "cancelFollowUp": "Annuler",
+      "sendFollowUp": "Envoyer la réponse",
+      "followUpDisclaimer": "Cette question a expiré. Votre réponse sera envoyée comme un nouveau message avec la question d’origine afin que l’Agent vérifie si elle s’applique encore.",
+      "answeredByOwner": "Répondu par le propriétaire",
+      "closeAll": "Tout fermer",
+      "jumpToSourceImages": "Voir les images associées",
+      "jumpToSourceContext": "Aller à la question d'origine",
+      "followedUpBelow": "Complété plus bas",
+      "followUpSending": "Envoi du complément…",
+      "addFollowUp": "Compléter encore"
     },
     "planReviewBubble": {
       "title": "Revue du plan",

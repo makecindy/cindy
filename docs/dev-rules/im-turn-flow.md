@@ -108,7 +108,10 @@ Telegram、Discord、钉钉和官方 hook 共用调度器，Telegram 长轮询�
   群单独设的 > 绑定项目那一行（没填按完全访问，同插件）> 渠道「群聊新建任务权限档」。群工作目录只在新建与
   `/new` 时生效。选「对话」后，`/new` 会将该群任务移回托管对话目录；「跟随默认」也只在任务确实位于绑定项目目录时才按那一行切换，
   还在对话目录里的旧任务仍跟随渠道。没单独选项目的群跟随机器人自己的「项目」。飞书之外的平台没有「群聊新建
-  任务权限档」，没设的群跟随机器人自己的权限档。项目名表与解析经端口取用（`im/shared/imProjectPorts.ts`，由
+  任务权限档」，没设的群跟随机器人自己的权限档。私聊（2026-11-30 主人裁决）在同一份文件里共用一条
+  `IM_CHAT_DM_KEY`（`chatLanes.ts` 的 `imChatSettingsKeyOfLane`），取值顺序同群；没单独选项目时私聊的工作目录照旧
+  （`imChatWorkingDir` 返回 undefined），渠道自己的权限钩子（访客收紧）优先于私聊设置。群成员准入与群名单仍用
+  `imChatIdOfLane`，不把私聊当群。项目名表与解析经端口取用（`im/shared/imProjectPorts.ts`，由
   `groupProjectPortsWiring.ts` 在 bootstrap 接上），不直接引用 hook-control，避免循环依赖。设置页把群
   改成完全访问、换项目或恢复继承会让群里新任务的权限变宽时先确认；在个人飞书里用 `/model` 只改当前任务，不写回
   「项目与模型」。
