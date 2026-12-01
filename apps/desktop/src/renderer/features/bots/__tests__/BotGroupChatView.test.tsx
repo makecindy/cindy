@@ -6253,6 +6253,31 @@ it('replaces queued status with live work when the execution starts', async () =
   expect(screen.getByTestId('content-header').textContent).toContain('bots.groupChat.header.speaking:咪咪');
 });
 
+// Rule: bot-group-chat.md「群里显示什么」第 3 条 (2026-12-01). Before, every running teammate opened its
+// process at once (a one-person group with several teammates filled the screen), and another member's
+// teammate showed an open frame with nothing inside. Minimal input: two of mine and one peer run together.
+it('opens only the newest of my running teammates and keeps another member’s run one plain line', async () => {
+  mocks.activity = null;
+  const now = Date.now();
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
+    members: [...detail().members, { botId: 'peer', name: '阿杰', avatar: '', avatarColor: 'green', status: 'active', isOwned: false }],
+    speakingBotIds: ['mimi', 'xiaoman', 'peer'],
+    round: { status: 'running', canContinue: false, speakers: [
+      { botId: 'mimi', activity: 'reply', executionId: 'older', sessionId: 'lane-mimi', isSelfRequested: true, executionStatus: 'running', startedAt: now - 60_000 },
+      { botId: 'xiaoman', activity: 'reply', executionId: 'newer', sessionId: 'lane-xiaoman', isSelfRequested: true, executionStatus: 'running', startedAt: now - 10_000 },
+      { botId: 'peer', activity: 'reply', executionId: 'peer-run', sessionId: null, isSelfRequested: false, executionStatus: 'running', startedAt: now - 5_000 },
+    ] },
+  }) });
+  renderView();
+  await waitFor(() => expect(screen.getAllByTestId('bot-group-progress')).toHaveLength(3));
+  const row = (name: string) => screen.getAllByTestId('bot-group-progress').find(item => item.textContent?.includes(name))!;
+  const header = (name: string) => row(name).querySelector('[data-teammate-process] > button');
+  expect(header('小满')?.getAttribute('aria-expanded')).toBe('true');
+  expect(header('咪咪')?.getAttribute('aria-expanded')).toBe('false');
+  expect(row('阿杰').querySelector('[data-teammate-process]')?.getAttribute('data-expandable')).toBe('false');
+  expect(header('阿杰')).toBeNull();
+});
+
 // Unit: a companion home change does not move the group session history.
 // Exercise the actual historical disclosure and its existing device-link reader.
 it('reads historical group process from the execution computer after a home change', async () => {

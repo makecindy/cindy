@@ -1,4 +1,6 @@
+import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
@@ -38,10 +40,12 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
 const installDeletedTaskVectorCleanup = ${installDeletedTaskVectorCleanup.toString()};
+const installHistorySessionWriteCounters = ${installHistorySessionWriteCounters.toString()};
 const isSqliteCorruption = ${isSqliteCorruption.toString()};
 const createCorruptDbUnavailableError = ${createCorruptDbUnavailableError.toString()};
 let corruptionError = null;
@@ -346,6 +350,7 @@ function createDatabase(opts) {
     applyPragmas(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
+    installHistorySessionWriteCounters(nextDb);
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVec(nextDb, opts.sqliteVecExtPath);
       postLog(vec.loaded ? 'info' : 'warn', 'db-worker', {
@@ -430,13 +435,8 @@ function readLocalWorktreeReferences() {
   if (fs.existsSync(profiles) && fs.readdirSync(profiles).length) {
     throw new Error('profile database catalog requires a compatible reader');
   }
-  const names = fs.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
-  if (!names.includes(path.basename(currentPath))) throw new Error('unknown task database layout');
   const rows = [];
-  for (const name of names) {
-    const file = path.join(root, name);
-    if (!fs.lstatSync(file).isFile()) throw new Error('task database is not a regular file');
-    const isCurrent = file === currentPath;
+  scanWorktreeReferenceFiles(fs, path, currentPath, (file, isCurrent) => {
     let nextDb;
     try {
       nextDb = isCurrent ? db : new Database(file, {
@@ -453,11 +453,7 @@ function readLocalWorktreeReferences() {
     } finally {
       if (!isCurrent && nextDb) nextDb.close();
     }
-  }
-  const after = fs.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
-  if (after.length !== names.length || after.some((name) => !names.includes(name))) {
-    throw new Error('task database catalog changed during scan');
-  }
+  });
   return rows;
 }
 
@@ -2137,6 +2133,11 @@ function forkSession(readyDb, args) {
     'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
   );
   return readyDb.transaction(() => {
+    if (payload.sourceAnchorClientId != null && !readyDb.prepare(
+      "SELECT 1 FROM sessions s JOIN messages m ON m.session_id = s.id WHERE s.id = ? AND s.status != 'deleted' AND s.cleared_at IS ? AND m.client_id = ? AND m.rewind_at IS NULL AND m.role IN ('user', 'assistant') AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)",
+    ).get(sourceSessionId, sourceClearedAt, expectString(payload.sourceAnchorClientId, 'sourceAnchorClientId'))) {
+      throw invalidArgs('Source fork point changed while preparing fork');
+    }
     if (newSession.source === 'side-chat' && !readyDb.prepare(
       "SELECT 1 FROM sessions WHERE id = ? AND status = 'active' AND cleared_at IS ?",
     ).get(sourceSessionId, sourceClearedAt)) {

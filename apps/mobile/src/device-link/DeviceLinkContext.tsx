@@ -64,6 +64,7 @@ import {
   decodeModelSpeedPayload,
   MetadataContinuityReader,
   isProviderAccessDeniedError,
+  normalizeAgentNetReportedName,
 } from '@cindy/device-link';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
@@ -1430,7 +1431,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const connectionOptions: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> = {
       getHello: () => ({
         capabilities: [SHARED_TASK_CAPABILITY],
-        deviceName: mobileDeviceName(),
+        deviceName: normalizeAgentNetReportedName(mobileDeviceName(), `Cindy ${Platform.OS}`),
         platform: Platform.OS,
         app: 'cindy',
         appVersion: Constants.expoConfig?.version ?? '0.0.0',
@@ -3391,7 +3392,9 @@ const mobileDeviceLinkLogger = {
 
 function logMobileDeviceLink(level: MobileDeviceLinkLogLevel, args: unknown[]): void {
   mobileDebugLog(level, 'device-link', ...args);
-  if (!__DEV__ && level === 'debug') return;
+  // Diagnostics go through mobileDebugLog above. In release builds console output only feeds
+  // the system log: formatting every reconnect/subscription line there costs JS time on resume.
+  if (!__DEV__ && level !== 'error') return;
   if (level === 'error') {
     console.error('[device-link]', ...args);
     return;

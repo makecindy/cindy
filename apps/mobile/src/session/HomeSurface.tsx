@@ -2663,15 +2663,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }),
     [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, scheduleIndex, searchQuery, selectedDeviceId, homeSessions, statusFilter, t, projectAliases],
   );
+  // The inbox projection is only displayed in inbox mode; every activity push rebuilds both
+  // projections otherwise. `home` stays: filters, empty states and device actions read it.
   const inboxHome = useMemo(
-    () => buildMobileHomePresentation({
+    () => taskListMode === 'inbox' ? buildMobileHomePresentation({
       inboxMode: true,
       projectAliases, devices: deviceModels, liveActivityIndex, messagePreviewIndex,
       pendingInteractionIndex, scheduleIndex, searchQuery, selectedDeviceId,
       sessions: homeSessions, statusFilter: 'all', unnamedLabel: t('session.menu.unnamedTitle'),
-    }),
+    }) : null,
     [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, scheduleIndex,
-      searchQuery, selectedDeviceId, homeSessions, t, projectAliases],
+      searchQuery, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
   // 「筛选 › 项目」的候选:设备范围内的项目全集,不受搜索与任务状态影响——否则已选中的项目
   // 会因搜索没命中或当前状态下没有任务而从菜单里消失,用户无法单独取消它。
@@ -2708,7 +2710,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return ids;
   }, [homeSessions, homeStatusVersion, liveActivityIndex, scheduleIndex]);
   const homePriorityItems = useMemo(
-    () => mobileHomeSessionItems(taskListMode === 'inbox' ? inboxHome : home),
+    () => mobileHomeSessionItems(taskListMode === 'inbox' && inboxHome ? inboxHome : home),
     [home, inboxHome, taskListMode],
   );
   const priorityContext = useMemo(
@@ -2748,7 +2750,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const displayedProjectOrder = displayed.projectOrder;
   const displayedManualProjectOrder = displayed.manualProjectOrder;
-  const displayedHome = taskListMode === 'inbox' ? inboxHome : home;
+  const displayedHome = taskListMode === 'inbox' && inboxHome ? inboxHome : home;
   const displayedStatus = taskListMode === 'inbox' ? 'all' : statusFilter;
   const sharedGroup = useMemo(() => splitSharedHomeGroup(displayedHome, ownedSharedTasks, {
     sessions: homeSessions, searchQuery, statusFilter: displayedStatus,
@@ -4525,6 +4527,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         onOpenAccounts={() => {
           pendingMenuActionRef.current = () => setAccountSwitcherOpen(true);
           setChromeMenuOpen(false);
+        }}
+        onOpenAutomations={() => {
+          pendingMenuActionRef.current = null;
+          setChromeMenuOpen(false);
+          guardedPush('/automations');
         }}
         onOpenPlugins={() => {
           pendingMenuActionRef.current = null;

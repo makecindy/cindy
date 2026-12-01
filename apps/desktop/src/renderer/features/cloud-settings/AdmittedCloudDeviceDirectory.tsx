@@ -57,6 +57,7 @@ import {
 import { isCloudDeviceId } from '@cindy/device-link';
 import { cloudInstancesApi } from './cloudBridge';
 import type { CloudSettingsRendererApi } from '../../../shared/cloudSettingsClient';
+import { RemotePiKernelCard } from './RemotePiKernelCard';
 
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
@@ -333,24 +334,29 @@ export function AdmittedCloudDeviceDirectory({
     },
   });
   const controls = (view: CloudInstanceView, displayName: string) => (
-    <CloudInstanceControls
-      key={view.instanceId}
-      view={view}
-      name={displayName}
-      {...actionsOf(view, displayName)}
-      reload={async () => {
-        await Promise.all([readPolicy(view.deviceId), cloud.load()]);
-      }}
-      onPolicySaved={(policy) => storePolicy(view.deviceId, policy)}
-      onHurry={() => cloud.hurry()}
-      busy={cloud.busy}
-      listError={!!cloud.error}
-      waiting={cloud.waiting === view.deviceId}
-      onLogin={() => void cloud.act(false, view.deviceId)}
-      maintenanceOpen={maintenanceFor === view.deviceId}
-      onMaintenanceOpenChange={(open) => setMaintenanceFor(open ? view.deviceId : null)}
-      opener={openerOf(view.deviceId)}
-    />
+    <>
+      <CloudInstanceControls
+        key={view.instanceId}
+        view={view}
+        name={displayName}
+        {...actionsOf(view, displayName)}
+        reload={async () => {
+          await Promise.all([readPolicy(view.deviceId), cloud.load()]);
+        }}
+        onPolicySaved={(policy) => storePolicy(view.deviceId, policy)}
+        onHurry={() => cloud.hurry()}
+        busy={cloud.busy}
+        listError={!!cloud.error}
+        waiting={cloud.waiting === view.deviceId}
+        onLogin={() => void cloud.act(false, view.deviceId)}
+        maintenanceOpen={maintenanceFor === view.deviceId}
+        onMaintenanceOpenChange={(open) => setMaintenanceFor(open ? view.deviceId : null)}
+        opener={openerOf(view.deviceId)}
+      />
+      {!linkOffline(view.deviceId) && cardDot(view, false, shownPending(view.deviceId)).live && (
+        <RemotePiKernelCard key={`pi-kernel:${view.instanceId}`} deviceId={view.deviceId} />
+      )}
+    </>
   );
   return (
     <>

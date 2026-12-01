@@ -33,9 +33,9 @@ import {
   isDataOwnerBroadcastScopeCurrent,
   type DataOwnerBroadcastScope,
 } from '../../device-link/broadcast-tap.js';
-import { setRemoteAgentHandler } from '../../device-link/dispatch.desktop.js';
+import { revokeProviderShareControllers, setRemoteAgentHandler } from '../../device-link/dispatch.desktop.js';
 import { getSelfDeviceId, remoteBackgroundInvoke } from '../../device-link/index.js';
-import { withProviderShareGuestAccessSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, ownedProviderShareGuestAccess, providerShareGuestAccess, providerShareGuestDenial, verifyProviderShareMemberGeneration } from '../../device-link/providerShareHost.js';
+import { withProviderShareGuestAccessSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, ownedProviderShareGuestAccess, ownedProviderShareGuestDenial, providerShareGuestAccess, verifyProviderShareMemberGeneration } from '../../device-link/providerShareHost.js';
 import { admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations, delegatedProviderShareGuestAccess, delegatedProviderShareLeases, delegatedProviderShareModelAllowed, delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed, delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, releaseUnusedAgentNetStandby, revokeDelegatedProviderShareGuest } from '../../device-link/providerShareDelegatedAccess.js';
 import { agentNetSharingRoute } from '../../device-link/agentNetSharing.js';
 import { hasHostedLinkedProviderShare } from '../../device-link/agentNetLinkedShares.js';
@@ -275,7 +275,12 @@ export function installRemoteAgentHost(options: {
         guestDeviceId: peer.deviceId, executorDeviceId: deviceId }, first.lease.generation,
         { background: true, ...(first.lease.linkedShareAgentNet ? { linkedShareAgentNet: true } : {}) });
     },
-    invalidate: item => invalidateProviderShareDelegation(item.peer, item.sessionId, item.lease.nonce),
+    invalidate: item => {
+      invalidateProviderShareDelegation(item.peer, item.sessionId, item.lease.nonce);
+      if (!providerShareGuestAccess(item.peer)) {
+        void revokeProviderShareControllers(peer => peer === item.peer, false).catch(() => undefined);
+      }
+    },
   });
   const directRoutes = new Map<string, {
     shareId: string; memberId: string; guestDeviceId: string; executorDeviceId: string;
@@ -311,7 +316,7 @@ export function installRemoteAgentHost(options: {
     if (!access) {
       // Null also covers an unready snapshot or cleanup fence. Keep the local
       // verdict private and publish only an existing, bounded recovery reason.
-      const denial = providerShareGuestDenial(controller);
+      const denial = ownedProviderShareGuestDenial(controller);
       const refused = denial !== null && [
         'not-guest-peer', 'self-device', 'share-unknown', 'share-on-other-device',
         'member-not-active', 'remote-control-off', 'provider-not-remote',

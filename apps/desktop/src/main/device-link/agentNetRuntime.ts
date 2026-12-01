@@ -5,7 +5,7 @@ import { app } from 'electron';
 import { currentLinkTraffic } from './linkTraffic.desktop.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { AgentNetWorkerSocket, type AgentNetAppSocket, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
-import { DeviceLinkRegistrationRemovedError, isScopedPeer } from '@cindy/device-link';
+import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import { CERT_LIFETIME_MS, agentNetStunServer, type DeviceView } from '@cindy/agent-net-protocol';
@@ -341,7 +341,7 @@ export function createAgentNetTenantRequest(networkUuid: string, seed: string, i
   } });
   const bootstrap = ensureOwnerAgentNetBootstrap(networkUuid, input.name);
   return signTenantJoinRequest({ requestId: randomUUID(), inviteCode: input.inviteCode, bootstrap,
-    accountName: input.accountName, deviceName: deviceName().trim().slice(0, 64) || 'Cindy' }, input.pairingSecret);
+    accountName: input.accountName, deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy') }, input.pairingSecret);
 }
 export function isAgentNetActive(): boolean {
   if (isAppSessionBoundaryPending()) return false;

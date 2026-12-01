@@ -2230,11 +2230,11 @@ export class AgentIslandService {
     return [...(this.state.sessions.get(sessionId)?.pendingInteractionIds ?? [])];
   }
 
-  /** Display demand counts execution, including muted and group-chat tasks. */
+  /** Work demand counts executing local turns, including muted, group-chat, and pending-interaction turns. */
   getLocalRunningTaskCount(): number {
     let count = 0;
     for (const task of this.state.sessions.values()) {
-      if (task.sourceDeviceId === null && task.running && task.phase === 'running') count++;
+      if (task.sourceDeviceId === null && task.running) count++;
     }
     return count;
   }

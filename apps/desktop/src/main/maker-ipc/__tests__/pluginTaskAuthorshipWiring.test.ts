@@ -246,6 +246,7 @@ it('queues attachment-only internal sends while rejecting empty and context-only
     isCompanionShadowed: () => false, assertReviewExternalInputAllowed: async () => {},
     syncBotLanePermission: async () => {}, reconcileBotModelRoute: async () => {},
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
+    modelChoiceStore: { read: async () => null },
     maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind: 'codex' }) },
     assertSessionNotRestarting: () => {}, sendToSessionLocks: new Map(),
     waitForSendToSessionLock: async () => {}, scheduledModelScope: { restore: async () => {} },

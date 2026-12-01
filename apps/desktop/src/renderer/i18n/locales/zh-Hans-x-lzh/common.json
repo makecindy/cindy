@@ -2492,7 +2492,7 @@
       "macRestartNote": "macOS 上须重启应用方生效。",
       "awayGuard": {
         "label": "以隐私画面代锁屏",
-        "hint": "AI 需用屏时，此机不熄屏、不自锁，以隐私画面覆之，AI 于其后续作；有人按键或点按即锁屏，以 Touch ID 或密码解之。无事之时，熄屏锁屏如常。远程控制既毕，亦以隐私画面护此机。",
+        "hint": "既启此项，此机不自熄屏，亦不自锁，离席后以隐私画面覆之，AI 随时可于其后作业；有人按键或点按即锁屏，以 Touch ID 或密码解之。远程控制既毕，亦以隐私画面护此机。",
         "permission": "须于「系统设置 → 隐私与安全性 → 辅助功能」许 Cindy，方能于有人触机时即锁屏。未许之前，屏照常熄而锁。",
         "preview": "即试之",
         "previewStarting": "正在准备隐私屏。请松开鼠标和键盘，等屏幕被遮住后，再按键测试锁屏。",
@@ -2503,11 +2503,11 @@
           "120": "2 分",
           "300": "5 分",
           "label": "离座几时启隐私画面",
-          "hint": "AI 作业之际，键鼠无人触及满此时，乃覆隐私画面。默与系统熄屏之时同。",
+          "hint": "键鼠无人触及满此时，乃覆隐私画面。默与系统熄屏之时同。",
           "system": "随系统"
         },
-        "hintWindows": "AI 需用屏时，此机不熄屏、不自锁，以隐私画面覆之，AI 于其后续作；有人按键或点按即锁屏，以 Windows Hello 或密码解之。无事之时，熄屏锁屏如常。远程控制既毕，亦以隐私画面护此机。",
-        "hintLinux": "AI 需用屏时，此机不熄屏、不自锁，以隐私画面覆之，AI 于其后续作；有人按键或点按即锁屏，以密码解之。无事之时，熄屏锁屏如常。远程控制既毕，亦以隐私画面护此机。",
+        "hintWindows": "既启此项，此机不自熄屏，亦不自锁，离席后以隐私画面覆之，AI 随时可于其后作业；有人按键或点按即锁屏，以 Windows Hello 或密码解之。远程控制既毕，亦以隐私画面护此机。",
+        "hintLinux": "既启此项，此机不自熄屏，亦不自锁，离席后以隐私画面覆之，AI 随时可于其后作业；有人按键或点按即锁屏，以密码解之。远程控制既毕，亦以隐私画面护此机。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
         "saveFailed": "未能保存隐私屏设置。"
@@ -7651,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "切换 Agent 后遣 /new；若仍有权柄之疑，遣 /permission",
         "permissionModeUnsupportedOnChannelHint": "当前 Agent 不支持以此权柄模式于该渠道运行，讯将无从处理。请遣 /permission 调整权柄模式。",
         "modelLabel": "模型之配",
-        "automatic": "自择 · 用当前可用之推荐模型",
-        "fixed": "模型已定",
-        "useAutomatic": "复自择",
         "automaticUnavailable": "暂无可用模型，请先于模型设置中连接或激活模型。",
         "loading": "方读新言谈配置…",
         "loadFailed": "读新言谈配置未成",
@@ -7709,7 +7706,8 @@
           "wechat": "扫码以连汝之微信",
           "personal": "用汝自建之机器人"
         },
-        "companionDedicated": "伙伴专属：{{names}}"
+        "companionDedicated": "伙伴专属：{{names}}",
+        "companionBot": "伙伴专属之机器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7730,9 +7728,14 @@
         "personalSetupHint": {
           "telegram": "于 BotFather 建机器人，填其令牌与汝之用户 ID。",
           "discord": "于 Discord 开发者后台建机器人，填其令牌。",
-          "feishu": "于飞书或 Lark 开放平台建应用，填其 App ID 与 App Secret。"
+          "feishu": "于飞书或 Lark 开放平台建应用，填其 App ID 与 App Secret。",
+          "wechat": "扫码以连汝之个人微信。",
+          "wecom": "于企业微信管理后台造智能机器人，填其 Bot ID 与 Secret。",
+          "dingtalk": "于钉钉开放平台造机器人应用，填其 Client ID 与 Client Secret。"
         },
-        "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。"
+        "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。",
+        "added": "已添",
+        "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于伙伴之「消息平台」为伙伴添之。"
       },
       "rows": {
         "model": "模型",
@@ -7765,7 +7768,14 @@
         "projectModel": "模型与权限",
         "projectModelHint": "于「项目与模型」统一更改",
         "projectModelFollow": "从「{{name}}」",
-        "groupReplyHint": "定机器人在群中惟点名方答，抑或悉数回应"
+        "groupReplyHint": "定机器人在群中惟点名方答，抑或悉数回应",
+        "permission": "权限",
+        "projectDefaultModel": "项目之默认模型",
+        "followProjectField": "{{field}} · 随项目",
+        "defaultsProjectHint": "新任务入「{{name}}」，模型与权限随其于「项目与模型」之设。某群或私语欲用他者，于下别设之。",
+        "defaultsDialogueHint": "新任务置于机器人自有之对话目录，用此处之模型与权限。某群或私语欲用他者，于下别设之。",
+        "groupPermission": "群中新任务之权限",
+        "groupPermissionHint": "群中 @ 机器人开新话题、发 /new 时所用之权限"
       },
       "chats": {
         "title": "群议",
@@ -7809,7 +7819,8 @@
           "hintFollowProject": "从项目「{{project}}」于「案与模型」之设。于此换模型或思之深浅，则唯及此群。",
           "hintProjectUnavailable": "项目「{{project}}」于「案与模型」所定之模型今不可用。可往彼处重择，或于此为此群另择之。",
           "hintFixed": "此群另定模型。群中未另改模型之差事，得下一言时即换之；新差事径用之。",
-          "reset": "模型复从"
+          "followDefault": "从「新言谈配置」",
+          "followProject": "从项目「{{project}}」"
         },
         "permission": {
           "label": "权柄",
@@ -7854,12 +7865,33 @@
         },
         "statusCustom": "已另定",
         "shownHint": "已示前 {{shown}} / {{total}}，书其名可筛之。",
-        "fieldsNote": "易项目、模型、权柄者，群中下次新启差事乃行，进行之差事不移。"
+        "fieldsNote": "易项目、模型、权柄者，群中下次新启差事乃行，进行之差事不移。",
+        "dm": {
+          "name": "私语",
+          "kind": "诸私语"
+        }
       },
       "companionBots": {
         "title": "伙伴专属机器人",
         "description": "此类机器人另设于伙伴设置中，升级前已备者照常运行。",
         "manage": "往理"
+      },
+      "sections": {
+        "defaults": "新任务之默认",
+        "defaultsHint": "收讯而开新任务时用此诸设。",
+        "chats": "群议与私语",
+        "chatsHint": "启一行可别设项目、模型与权限，未别设者随上之默认。",
+        "more": "更多设置",
+        "connection": "连接"
+      },
+      "bots": {
+        "title": "机器人",
+        "description": "启一机器人，以定其收讯后之所为。",
+        "add": "添机器人",
+        "emptyTitle": "尚无机器人",
+        "emptyDescription": "择一法连之，后可更添。",
+        "addTitle": "添机器人",
+        "officialBadge": "官方"
       }
     },
     "shortcuts": {
@@ -9394,8 +9426,7 @@
           "workdirClear": "复预设目录",
           "followAuxiliary": "从系统辅助模型 · {{model}}",
           "followAuxiliaryUnset": "从系统辅助模型",
-          "remoteQuickAnswerHint": "此模型不行于本机。速问速答唯自本机发，故从系统辅助模型。",
-          "restoreModel": "复预设模型"
+          "remoteQuickAnswerHint": "此模型不行于本机。速问速答唯自本机发，故从系统辅助模型。"
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}} 个",
@@ -12437,7 +12468,6 @@
       "unavailableTitle": "此群议已不可用",
       "unavailableDescription": "或已被删。归同伴页，可启他群议与同伴。",
       "sidebar": {
-        "threadReply": "话题覆",
         "title": "群议",
         "empty": "尚无讯",
         "preview": "{{name}}：{{text}}",
@@ -15355,6 +15385,13 @@
         "preparing": "正备…",
         "failed": "切换未成",
         "usingPrevious": "此则用 {{actual}}，{{target}} 尚未备"
+      },
+      "follow": {
+        "current": "今为 {{model}}",
+        "automatic": "自择",
+        "badgeDefault": "常例",
+        "badgeAuto": "自择",
+        "badgeFollow": "从"
       }
     },
     "permissionSelector": {
@@ -17556,6 +17593,21 @@
       "signingIn": "此差事所用订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此差事所系订阅账号，无法用于本次请求。请于执行差事的电脑检查模型供方的账号设置，或另选模型来源。",
       "legacy": "此差事所系订阅账号，暂不可用。请于执行差事的电脑检查登录与用量，或另选模型来源。此差事不自动更换账号。"
+    },
+    "forkRecovery": {
+      "choose": "择他供方以续",
+      "continue": "据言谈录另开差事",
+      "handoffDescription": "新差事据所选处以前之言谈录，交所择供方。差事与文件仍存差事电脑。交接篇幅有限，旧文或有所略，原生推理与工具状态不能尽存。",
+      "selectModel": "请选择模型与供方",
+      "pendingTitle": "正核新差事",
+      "pendingDescription": "创建结果未明。查同次请求可寻回差事，免于重建。若择他供方，原请求仍或完成。",
+      "check": "查创建结果",
+      "retry": "重试分叉",
+      "update": "请更新差事电脑之 Cindy",
+      "unavailableTitle": "此段历史暂不可用",
+      "unavailableDescription": "存此原生历史之电脑不可用，或不能分叉。言谈录仍存差事电脑。可重试，或择他供方据言谈录续行。",
+      "nativeSuccess": "已据原生历史另建差事",
+      "handoffSuccess": "已据言谈录交接另建差事"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -21167,8 +21219,8 @@
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "彼端电脑无可用之引擎。请于彼端安装引擎，重启 Cindy 后再试。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」无可用之引擎。请于彼端安装引擎，重启 {{appName}} 后再试。",
-      "remotePiSelectionInvalid": "彼端电脑所择 Pi 版本不可用。请于彼端复可用之 Pi 版本。用桌面版者，可自「规制 → 关于 → 理 Pi 版本」复之。重启 {{appName}} 后再试。",
-      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」所择 Pi 版本不可用。请于彼端复可用之 Pi 版本。用桌面版者，可自「规制 → 关于 → 理 Pi 版本」复之。重启 {{appName}} 后再试。",
+      "remotePiSelectionInvalid": "彼端电脑所择 Pi 版本不可用。请于彼端复可用之 Pi 版本。用桌面版者，可自「规制 → 关于 → 理 Pi 版本」复之。重启 {{appName}} 后再试。若为云端电脑，请启其 Pi 版本管理卡片。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」所择 Pi 版本不可用。请于彼端复可用之 Pi 版本。用桌面版者，可自「规制 → 关于 → 理 Pi 版本」复之。重启 {{appName}} 后再试。若为云端电脑，请启其 Pi 版本管理卡片。",
       "remoteCapabilityUnavailable": "当前服务器或电脑尚不支此操作。",
       "scheduleRemoteAgentLocationUnsupported": "此装置尚不支援使自运之 Agent 行于他机",
       "scheduleDesktopNotificationUnsupported": "此装置尚不支援桌面通知",
@@ -24223,6 +24275,8 @@
       "chooseModel": "择一模型",
       "editSource": "编辑所出",
       "duplicateSource": "此路已有此源、模型与引擎。",
+      "mergedUnavailable": "合并之供应商暂不可用",
+      "coveredByMerged": "已在合并之 {{name}} 中，仅计一次",
       "notConnected": "未连线",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
@@ -24295,8 +24349,7 @@
       "recentTitle": "近日所择",
       "recentEmpty": "尚无差事用过路。",
       "keptOriginal": "路中今无可用者，仍用原择之模型。",
-      "keptOriginalShort": "仍用原模型",
-      "latest": "近一差事所行之路"
+      "keptOriginalShort": "仍用原模型"
     },
     "switchOffer": {
       "action": "易用 {{model}} 续之",
