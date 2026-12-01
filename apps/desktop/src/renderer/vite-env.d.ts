@@ -2272,6 +2272,12 @@ interface ElectronAPI {
     onTabHandoff: (
       callback: (handoff: import('../shared/rightSidebarWindow').RsbWindowTabHandoff) => void,
     ) => () => void;
+    onYieldToSecondaryWindow?: (
+      callback: (payload: import('../shared/secondaryWindow').SecondaryWindowYieldRightSidebarPayload) => void,
+    ) => () => void;
+    handoffToSecondaryWindow?: (
+      payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+    ) => Promise<boolean>;
     onCommand: (cb: (cmd: RsbWindowCommand) => void) => () => void;
   };
 

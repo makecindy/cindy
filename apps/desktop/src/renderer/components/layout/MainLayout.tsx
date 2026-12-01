@@ -355,7 +355,7 @@ function PrimaryWindowRightSidebarContextSync({
   return null;
 }
 
-/** 未处理报错红点同步：主窗常驻，副窗仅在左侧栏可见（展开或 peek）时启用，避免副窗首帧全表扫描。 */
+/** 未处理报错红点同步：副窗首次展示左侧栏时才启动，避免首帧全表扫描。 */
 function PendingAlertAttentionSync() {
   usePendingAlertAttention();
   return null;
@@ -713,6 +713,13 @@ export function MainLayout() {
     hasMountedDeviceLinkRemoteRef.current = true;
   }
   const deviceLinkRemoteMounted = hasMountedDeviceLinkRemoteRef.current;
+
+  // Keep the listener after the first reveal so a hidden sidebar still sees
+  // acknowledgements from other windows without polling the interrupted ledger.
+  const pendingAlertsStarted = useRef(false);
+  if (!isSecondaryWindow() || !isSidebarCollapsed || sidebarPeek.isPeekVisible) {
+    pendingAlertsStarted.current = true;
+  }
 
   // 系统通知点击回调：主进程把窗口拉到前台后广播 sessionId，这里跳路由。
   // 挂在 MainLayout 而不是 App 顶层——这里在 ProtectedRoute + LocalDbGate 之内，
@@ -1978,9 +1985,7 @@ export function MainLayout() {
       {deviceLinkRemoteMounted && (
         <DeviceLinkRemoteProjectsOwner periodicReconcileActive={deviceLinkRemoteEnabled} />
       )}
-      {(!isSecondaryWindow() || !isSidebarCollapsed || sidebarPeek.isPeekVisible) && (
-        <PendingAlertAttentionSync />
-      )}
+      {pendingAlertsStarted.current && <PendingAlertAttentionSync />}
       {!isWaitingForSpareAssignment && <ScheduleSessionIndexOwner />}
       {!isSecondaryWindow() && <PerformanceTrace statusContainer={performanceTraceStatusHost} />}
       <div

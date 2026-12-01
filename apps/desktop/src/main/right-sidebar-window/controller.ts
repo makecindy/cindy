@@ -309,17 +309,15 @@ export class RsbWindowController {
     }
   }
 
-  /**
-   * 任务在新窗口中打开时:若分离右侧栏子窗口正开着且承载的就是该任务，
-   * 静默隐藏它（userClose:false，避免把任务折叠偏好写回 true 阻止新窗口展开）。
-   */
+  /** The ready detached renderer owns the tab snapshot for its current task. */
+  getHandoffWindowForSession(sessionId: string): BrowserWindow | null {
+    if (this.disposed || !this.rendererReady || !(this.isOpen() || this.pendingOpen)) return null;
+    const activeSessionId = this.lastContext?.available ? this.lastContext.sessionId : null;
+    return activeSessionId === sessionId ? this.winRef : null;
+  }
+
   closeIfOpenForSession(sessionId: string): boolean {
-    if (this.disposed || !(this.isOpen() || this.pendingOpen)) return false;
-    const activeSessionId =
-      this.pinnedSessionId ??
-      (this.lastContext?.available ? this.lastContext.sessionId : null) ??
-      this.lastHostSessionId;
-    if (activeSessionId !== sessionId) return false;
+    if (!this.getHandoffWindowForSession(sessionId)) return false;
     this.close({ userClose: false });
     return true;
   }

@@ -45,6 +45,8 @@ vi.mock('electron', () => ({
         this.webContentsListeners.set(event, list);
       }),
       once: vi.fn(),
+      isDestroyed: () => this.destroyed,
+      send: vi.fn(),
       setWindowOpenHandler: vi.fn(),
       getURL: () => this.currentUrl,
     };
@@ -61,6 +63,7 @@ vi.mock('electron', () => ({
     isDestroyed = () => this.destroyed;
     isFocused = () => this.focused;
     isMinimized = () => this.minimized;
+    isVisible = () => false;
     emit = (event: string, ...args: unknown[]) => {
       if (event === 'closed') this.destroyed = true;
       for (const listener of [...(this.listeners.get(event) ?? [])]) listener(...args);

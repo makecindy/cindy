@@ -52,23 +52,31 @@ function fakeWindow(id: number): FakeWindow {
 }
 
 describe('SecondaryWindowRightSidebarCoordinator', () => {
-  it('yields other windows and closes detached RSB immediately for direct sessions, buffering snapshot until claim', () => {
+  it('keeps the detached host open until it returns its snapshot, then buffers it until claim', () => {
     const mainWin = fakeWindow(1);
+    const detached = fakeWindow(4);
     const otherSecondary = fakeWindow(2);
     const targetWin = fakeWindow(3);
     const sends: Array<{ win: BrowserWindow; channel: string; payload: unknown }> = [];
-    const closeDetachedSidebarForSession = vi.fn((sid: string) => sid === 'session-a');
+    const closeDetachedSidebarForSession = vi.fn(() => true);
+    const getDetachedSidebarForSession = vi.fn((sid: string) => sid === 'session-a' ? detached.win : null);
 
     const coordinator = new SecondaryWindowRightSidebarCoordinator({
       getLiveAppContentWindows: () => [mainWin.win, otherSecondary.win, targetWin.win],
       sendToWindow: (win, channel, payload) => sends.push({ win, channel, payload }),
+      getDetachedSidebarForSession,
       closeDetachedSidebarForSession,
     });
 
     coordinator.onSecondaryWindowOpened(targetWin.win, 'session-a');
 
-    expect(closeDetachedSidebarForSession).toHaveBeenCalledExactlyOnceWith('session-a');
+    expect(closeDetachedSidebarForSession).not.toHaveBeenCalled();
     expect(sends).toEqual([
+      {
+        win: detached.win,
+        channel: SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
+        payload: { sessionId: 'session-a', targetWindowId: 3 },
+      },
       {
         win: mainWin.win,
         channel: SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
@@ -87,39 +95,38 @@ describe('SecondaryWindowRightSidebarCoordinator', () => {
       activeTabId: 'tab-1',
       persistable: false as const,
     };
-    expect(
-      coordinator.receiveHandoffFromWindow(mainWin.win, {
-        targetWindowId: 3,
-        sessionId: 'session-a',
-        reveal: true,
-        snapshot,
-      }),
-    ).toBe(true);
+    const handoff = { targetWindowId: 3, sessionId: 'session-a', reveal: true, snapshot };
+    expect(coordinator.receiveHandoffFromWindow(mainWin.win, handoff)).toBe(false);
+    expect(coordinator.receiveHandoffFromWindow(detached.win, handoff)).toBe(true);
+    expect(closeDetachedSidebarForSession).toHaveBeenCalledExactlyOnceWith('session-a');
+    expect(coordinator.receiveHandoffFromWindow(detached.win, handoff)).toBe(false);
 
     // 首次认领拿回 reveal + snapshot，且不重复广播 yield
     expect(coordinator.claimForSecondaryWindow(targetWin.win, 'session-a')).toEqual({
       reveal: true,
       snapshot,
     });
-    expect(sends).toHaveLength(2);
+    expect(sends).toHaveLength(3);
 
     // one-shot 保证：后续在副窗内切换到其它任务不会再认领或误关老窗口侧栏
     expect(coordinator.claimForSecondaryWindow(targetWin.win, 'session-b')).toEqual({
       reveal: false,
       snapshot: null,
     });
-    expect(sends).toHaveLength(2);
+    expect(sends).toHaveLength(3);
   });
 
   it('yields on canonical sessionId for indirect routes (Worker -> Lead / /bots/:id) and relays late handoffs', () => {
     const mainWin = fakeWindow(10);
+    const detached = fakeWindow(30);
     const targetWin = fakeWindow(20);
     const sends: Array<{ win: BrowserWindow; channel: string; payload: unknown }> = [];
-    const closeDetachedSidebarForSession = vi.fn(() => false);
+    const closeDetachedSidebarForSession = vi.fn(() => true);
 
     const coordinator = new SecondaryWindowRightSidebarCoordinator({
       getLiveAppContentWindows: () => [mainWin.win, targetWin.win],
       sendToWindow: (win, channel, payload) => sends.push({ win, channel, payload }),
+      getDetachedSidebarForSession: (sid) => sid === 'bot-session-1' ? detached.win : null,
       closeDetachedSidebarForSession,
     });
 
@@ -132,8 +139,13 @@ describe('SecondaryWindowRightSidebarCoordinator', () => {
       reveal: false,
       snapshot: null,
     });
-    expect(closeDetachedSidebarForSession).toHaveBeenCalledWith('bot-session-1');
+    expect(closeDetachedSidebarForSession).not.toHaveBeenCalled();
     expect(sends).toEqual([
+      {
+        win: detached.win,
+        channel: SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
+        payload: { sessionId: 'bot-session-1', targetWindowId: 20 },
+      },
       {
         win: mainWin.win,
         channel: SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
@@ -149,13 +161,14 @@ describe('SecondaryWindowRightSidebarCoordinator', () => {
       persistable: false as const,
     };
     expect(
-      coordinator.receiveHandoffFromWindow(mainWin.win, {
+      coordinator.receiveHandoffFromWindow(detached.win, {
         targetWindowId: 20,
         sessionId: 'bot-session-1',
         reveal: true,
         snapshot: lateSnapshot,
       }),
     ).toBe(true);
+    expect(closeDetachedSidebarForSession).toHaveBeenCalledExactlyOnceWith('bot-session-1');
     expect(sends.at(-1)).toEqual({
       win: targetWin.win,
       channel: SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL,

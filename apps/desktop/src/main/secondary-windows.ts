@@ -64,6 +64,7 @@ import { resolveAppThemeIsDark } from './resolved-app-theme.js';
 import { readWindowThemeSnapshot } from './window-theme-mode-store.js';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
+import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
 import { sendToLiveWindow } from './sendToLiveWindow.js';
 import {
   SECONDARY_WINDOW_ASSIGN_CHANNEL,
@@ -78,6 +79,7 @@ import {
   findSecondaryWindowForSession,
   getSecondaryAppWindows,
   isSecondaryAppWindow,
+  isPrewarmedSecondaryWindow as isUnassignedSecondaryWindow,
   parseSecondaryWindowUrlTarget,
   registerSecondaryAppWindow,
   updateSecondaryWindowVisibleSessions,
@@ -264,7 +266,6 @@ export function installExternalLinkGuards(win: BrowserWindow): void {
 function createSecondaryBrowserWindow(
   bounds: Partial<Rectangle> & { width: number; height: number },
   ctx: SecondaryWindowCreateContext,
-  opts: { backgroundThrottling: boolean },
 ): BrowserWindow {
   const { winBackdropConfig } = ctx;
   const win = new BrowserWindow({
@@ -304,7 +305,7 @@ function createSecondaryBrowserWindow(
       experimentalFeatures: false,
       plugins: false,
       spellcheck: false,
-      backgroundThrottling: opts.backgroundThrottling,
+      backgroundThrottling: false,
       // 会话副窗包含完整内嵌右侧栏(内置浏览器 / HTML 预览 / 插件视图)；安全选项由
       // 全局 webview-security.ts 在 will-attach-webview 阶段统一强制覆盖。
       webviewTag: true,
@@ -314,6 +315,7 @@ function createSecondaryBrowserWindow(
     },
   });
   markAppContentWindow(win);
+  installWindowHiddenBroadcast(win);
   if (process.platform === 'win32' && ctx.windowTransparent) markWindowsTransparentWindow(win);
   if (process.platform === 'darwin' && ctx.windowTransparent) markMacTransparentWindow(win);
   installWindowsTransparentTitleBar(win);
@@ -381,25 +383,15 @@ const sparePool = new SecondaryWindowSparePool({
   createSpareWindow: () => {
     const ctx = resolveSecondaryWindowCreateContext();
     // 预热首启阶段关闭节流让 BootGate 快速就绪；renderer-ready 后由 SparePool 切回 true 节流待命。
-    const win = createSecondaryBrowserWindow(
-      { width: 1280, height: 800 },
-      ctx,
-      { backgroundThrottling: false },
-    );
+    const win = createSecondaryBrowserWindow({ width: 1280, height: 800 }, ctx);
     loadBootPage(win, { spare: true });
     return { win, compatibility: ctx.compatibility };
   },
   isQuitting: () => quittingFlag,
-  log,
 });
 
 const rightSidebarCoordinator = new SecondaryWindowRightSidebarCoordinator({
-  getLiveAppContentWindows: () =>
-    typeof BrowserWindow.getAllWindows === 'function'
-      ? BrowserWindow.getAllWindows().filter(
-          (candidate) => isAppContentWindow(candidate) && !sparePool.isPrewarmedSpare(candidate),
-        )
-      : [],
+  getLiveAppContentWindows: () => [...getSecondaryAppWindows()],
   sendToWindow: (win, channel, payload) => {
     sendToLiveWindow(win, channel, payload);
   },
@@ -407,7 +399,7 @@ const rightSidebarCoordinator = new SecondaryWindowRightSidebarCoordinator({
 
 /** 判断窗口当前是否仍是未指派的隐藏预热 spare 副窗。 */
 export function isPrewarmedSecondaryWindow(win: BrowserWindow | null | undefined): boolean {
-  return sparePool.isPrewarmedSpare(win);
+  return isUnassignedSecondaryWindow(win);
 }
 
 /** 主窗首帧稳定后后台预热 1 扇隐藏待命的会话副窗。 */
@@ -428,11 +420,19 @@ export function disposeSecondaryWindowSpare(): void {
 
 /** 注册副窗预热握手与右侧栏归属移交 IPC(仅本机受信任窗口，不进 device-link 白名单)。 */
 export function registerSecondaryWindowIpc(deps?: {
+  getMainWindow?: () => BrowserWindow | null;
+  getDetachedSidebarForSession?: (sessionId: string) => BrowserWindow | null;
   closeDetachedSidebarForSession?: (sessionId: string) => boolean;
 }): void {
-  if (deps?.closeDetachedSidebarForSession) {
+  if (deps) {
+    const { getMainWindow, ...detached } = deps;
     rightSidebarCoordinator.configure({
-      closeDetachedSidebarForSession: deps.closeDetachedSidebarForSession,
+      ...detached,
+      getLiveAppContentWindows: () => {
+        const main = getMainWindow?.();
+        const secondary = getSecondaryAppWindows();
+        return main ? [main, ...secondary] : [...secondary];
+      },
     });
   }
   if (secondaryWindowIpcRegistered) return;
@@ -531,13 +531,8 @@ export function openSessionInNewWindow(
   const bounds = resolveTargetBounds(mainWindow, anchorPoint);
 
   // 优先消费后台预热的 spare 副窗:点击路径只剩设 bounds → 刷外观 → 指派 → 首帧 show+focus。
-  const hot = sparePool.takeReadySpare(ctx.compatibility);
-  if (hot) {
-    const { win, assignmentId } = hot;
+  const assigned = sparePool.assignReadySpare(ctx.compatibility, (win, assignmentId) => {
     applyBoundsToWindow(win, bounds);
-    if (typeof win.webContents.setBackgroundThrottling === 'function') {
-      win.webContents.setBackgroundThrottling(false);
-    }
     applyAppearanceToWindow(win);
     applyVibrancyToWindow(win, ctx.familyId, ctx.isDark);
     // E4D:正式指派后加入副窗注册表,供 vibrancy 动态开关与灵动岛优先唤起已有副窗使用。
@@ -547,17 +542,6 @@ export function openSessionInNewWindow(
     });
     rightSidebarCoordinator.onSecondaryWindowOpened(win, sessionId);
 
-    sparePool.trackPresentation(win, assignmentId, (trigger) => {
-      win.show();
-      if (typeof win.focus === 'function') win.focus();
-      log.info('secondary window visible', {
-        sessionId,
-        trigger,
-        hot: true,
-        elapsedMs: Math.round(performance.now() - createdAt),
-      });
-    });
-
     const assignment: SecondaryWindowAssignment = {
       assignmentId,
       sessionId,
@@ -566,10 +550,20 @@ export function openSessionInNewWindow(
     };
     sendToLiveWindow(win, SECONDARY_WINDOW_ASSIGN_CHANNEL, assignment);
     log.info('opened session in prewarmed secondary window', { sessionId, assignmentId });
-    return;
-  }
+    return (trigger) => {
+      win.show();
+      if (typeof win.focus === 'function') win.focus();
+      log.info('secondary window visible', {
+        sessionId,
+        trigger,
+        hot: true,
+        elapsedMs: Math.round(performance.now() - createdAt),
+      });
+    };
+  });
+  if (assigned) return;
 
-  const win = createSecondaryBrowserWindow(bounds, ctx, { backgroundThrottling: false });
+  const win = createSecondaryBrowserWindow(bounds, ctx);
   // E4D:副窗加入注册表,供 vibrancy 动态开关与灵动岛优先唤起已有副窗使用;关闭时移除。
   registerSecondaryAppWindow(win, {
     bootSession: sessionId,
@@ -581,6 +575,7 @@ export function openSessionInNewWindow(
   const showWindow = (trigger: 'did-finish-load' | 'ready-to-show'): void => {
     if (shown || win.isDestroyed()) return;
     shown = true;
+    win.webContents.setBackgroundThrottling?.(true);
     win.show();
     log.info('secondary window visible', {
       sessionId,
@@ -641,6 +636,6 @@ export function applyVibrancyToSecondaryWindows(familyId: string, isDark: boolea
 /** 仅测试用:重置本地模块级预热/移交状态。 */
 export function __resetSecondaryWindowsForTests(): void {
   quittingFlag = false;
-  sparePool.resetForTests();
+  sparePool.destroySpare();
   rightSidebarCoordinator.resetForTests();
 }

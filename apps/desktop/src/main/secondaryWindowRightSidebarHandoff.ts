@@ -32,6 +32,7 @@ interface ArmedSecondaryWindowState {
   claimed: boolean;
   claimedSessionId: string | null;
   pendingBySession: Map<string, SecondaryWindowRightSidebarClaimResult>;
+  detachedBySession: Map<string, { win: BrowserWindow; received: boolean }>;
 }
 
 export interface SecondaryWindowRightSidebarCoordinatorDeps {
@@ -39,7 +40,7 @@ export interface SecondaryWindowRightSidebarCoordinatorDeps {
   getLiveAppContentWindows: () => readonly BrowserWindow[];
   /** 向指定存活窗口发推送。 */
   sendToWindow: (win: BrowserWindow, channel: string, payload: unknown) => void;
-  /** 若主窗 detached 独立右侧栏子窗口正开着且承载 sessionId，静默关闭(userClose:false)并返回 true。 */
+  getDetachedSidebarForSession?: (sessionId: string) => BrowserWindow | null;
   closeDetachedSidebarForSession?: (sessionId: string) => boolean;
 }
 
@@ -158,6 +159,7 @@ export class SecondaryWindowRightSidebarCoordinator {
       claimed: false,
       claimedSessionId: null,
       pendingBySession: new Map(),
+      detachedBySession: new Map(),
     };
     this.armed.set(targetWin, state);
     if (typeof targetWin.id === 'number') {
@@ -171,10 +173,7 @@ export class SecondaryWindowRightSidebarCoordinator {
     }
 
     if (!isDirectSessionIdTarget(bootSession)) return;
-    if (this.deps.closeDetachedSidebarForSession?.(bootSession)) {
-      this.mergePending(state, bootSession, true, null);
-    }
-    this.broadcastYieldToOtherWindows(targetWin, bootSession);
+    this.requestYield(targetWin, state, bootSession);
   }
 
   /** 老窗口让出该任务右侧栏后回传:若新窗尚未认领则暂存，已认领同任务则实时推送。 */
@@ -188,12 +187,26 @@ export class SecondaryWindowRightSidebarCoordinator {
     const state = this.armed.get(targetWin);
     if (!state) return false;
 
+    const expectedSessionId = state.claimed ? state.claimedSessionId : state.bootSession;
+    if (expectedSessionId !== payload.sessionId) return false;
+
+    const detached = state.detachedBySession.get(payload.sessionId);
+    if (detached) {
+      if (detached.win !== senderWin || detached.received) return false;
+      detached.received = true;
+      if (this.deps.getDetachedSidebarForSession?.(payload.sessionId) === senderWin) {
+        // The renderer captured its memory-only tabs before we hide their host.
+        this.deps.closeDetachedSidebarForSession?.(payload.sessionId);
+      }
+    } else if (!this.deps.getLiveAppContentWindows().includes(senderWin)) {
+      return false;
+    }
+
     const snapshot = payload.snapshot ?? null;
     if (!state.claimed) {
       this.mergePending(state, payload.sessionId, payload.reveal, snapshot);
       return true;
     }
-    if (state.claimedSessionId !== payload.sessionId) return false;
     this.deps.sendToWindow(targetWin, SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, {
       targetWindowId: payload.targetWindowId,
       sessionId: payload.sessionId,
@@ -219,10 +232,7 @@ export class SecondaryWindowRightSidebarCoordinator {
     state.claimedSessionId = sessionId;
 
     if (!isDirectSessionIdTarget(state.bootSession) || state.bootSession !== sessionId) {
-      if (this.deps.closeDetachedSidebarForSession?.(sessionId)) {
-        this.mergePending(state, sessionId, true, null);
-      }
-      this.broadcastYieldToOtherWindows(senderWin, sessionId);
+      this.requestYield(senderWin, state, sessionId);
     }
 
     const pending = state.pendingBySession.get(sessionId) ?? { reveal: false, snapshot: null };
@@ -247,14 +257,23 @@ export class SecondaryWindowRightSidebarCoordinator {
     });
   }
 
-  private broadcastYieldToOtherWindows(targetWin: BrowserWindow, sessionId: string): void {
+  private requestYield(
+    targetWin: BrowserWindow,
+    state: ArmedSecondaryWindowState,
+    sessionId: string,
+  ): void {
     if (typeof targetWin.id !== 'number') return;
     const payload: SecondaryWindowYieldRightSidebarPayload = {
       sessionId,
       targetWindowId: targetWin.id,
     };
+    const detached = this.deps.getDetachedSidebarForSession?.(sessionId);
+    if (detached) {
+      state.detachedBySession.set(sessionId, { win: detached, received: false });
+      this.deps.sendToWindow(detached, SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, payload);
+    }
     for (const candidate of this.deps.getLiveAppContentWindows()) {
-      if (candidate === targetWin || candidate.isDestroyed()) continue;
+      if (candidate === targetWin || candidate === detached || candidate.isDestroyed()) continue;
       this.deps.sendToWindow(candidate, SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, payload);
     }
   }

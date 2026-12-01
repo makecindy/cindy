@@ -3,7 +3,7 @@
  * ---------------------------------------------------------------------------
  * 测试价值:
  * - 生产入口与可观察结果: SecondaryWindowSparePool 的完整生命周期（prewarm、markRendererReady、
- *   takeReadySpare、trackPresentation / markPresentationReady、兼容性失配淘汰、崩溃有界恢复、
+ *   assignReadySpare / markPresentationReady、兼容性失配淘汰、崩溃有界恢复、
  *   destroySpare / dispose）。
  * - Bug／规则依据: docs/dev-rules/electron-security-and-process-boundaries.md §3.1 统一辅助窗
  *   生命周期基线，以及「在新窗口打开」慢启动的预热池优化。
@@ -86,6 +86,7 @@ function createFakeSpareWindow(id: number): FakeSpareWindow {
     id,
     webContents,
     isDestroyed: () => destroyed,
+    isVisible: () => false,
     destroy: () => {
       destroyCalls += 1;
       if (destroyed) return;
@@ -127,11 +128,9 @@ function makeHarness(overrides?: {
   openFallbackTimeoutMs?: number;
   replenishDelayMs?: number;
   recoveryStabilityMs?: number;
-  maxRecoveryAttempts?: number;
 }) {
   let seq = 100;
   const created: FakeSpareWindow[] = [];
-  const log = { info: vi.fn(), warn: vi.fn() };
   const pool = new SecondaryWindowSparePool({
     createSpareWindow: () => {
       const fake = createFakeSpareWindow(++seq);
@@ -142,13 +141,11 @@ function makeHarness(overrides?: {
       };
     },
     isQuitting: overrides?.isQuitting ?? (() => false),
-    log,
     openFallbackTimeoutMs: overrides?.openFallbackTimeoutMs ?? 800,
     replenishDelayMs: overrides?.replenishDelayMs ?? 2_000,
     recoveryStabilityMs: overrides?.recoveryStabilityMs ?? 30_000,
-    maxRecoveryAttempts: overrides?.maxRecoveryAttempts ?? 1,
   });
-  return { pool, created, log };
+  return { pool, created };
 }
 
 describe('SecondaryWindowSparePool', () => {
@@ -161,11 +158,11 @@ describe('SecondaryWindowSparePool', () => {
     vi.restoreAllMocks();
   });
 
-  it('prewarms idempotently, gates takeReadySpare on renderer-ready, toggles throttling, and replenishes', () => {
+  it('prewarms idempotently, gates assignReadySpare on renderer-ready, toggles throttling, and replenishes', () => {
     const { pool, created } = makeHarness();
 
-    // 未启预热时 takeReadySpare 不创建 spare 也不触发后台补建
-    expect(pool.takeReadySpare(DEFAULT_COMPAT)).toBeNull();
+    // 未启预热时 assignReadySpare 不创建 spare 也不触发后台补建
+    expect(pool.assignReadySpare(DEFAULT_COMPAT, vi.fn())).toBe(false);
     vi.advanceTimersByTime(5_000);
     expect(created).toHaveLength(0);
 
@@ -174,11 +171,9 @@ describe('SecondaryWindowSparePool', () => {
     expect(created).toHaveLength(1);
     const first = created[0]!;
     expect(isPrewarmedSecondaryWindow(first.win)).toBe(true);
-    expect(pool.hasSpareForTests()).toBe(true);
-    expect(pool.hasReadySpareForTests()).toBe(false);
 
     // 尚未 renderer-ready 前不能消费
-    expect(pool.takeReadySpare(DEFAULT_COMPAT)).toBeNull();
+    expect(pool.assignReadySpare(DEFAULT_COMPAT, vi.fn())).toBe(false);
 
     // 错误 sender 上报无效
     const alien = createFakeSpareWindow(999);
@@ -187,15 +182,15 @@ describe('SecondaryWindowSparePool', () => {
     // 正确 sender 上报后切回后台节流待命
     expect(pool.markRendererReady(first.webContents)).toBe(true);
     expect(first.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
-    expect(pool.hasReadySpareForTests()).toBe(true);
 
     // 消费热窗：摘除预热标记、临时关闭后台节流供隐藏导航提交首帧、并调度延迟补建
-    const taken = pool.takeReadySpare(DEFAULT_COMPAT);
-    expect(taken).toEqual({ win: first.win, assignmentId: 1 });
+    const assign = vi.fn(() => vi.fn());
+    expect(pool.assignReadySpare(DEFAULT_COMPAT, assign)).toBe(true);
+    expect(assign).toHaveBeenCalledExactlyOnceWith(first.win, 1);
     expect(isPrewarmedSecondaryWindow(first.win)).toBe(false);
     expect(first.setBackgroundThrottling).toHaveBeenLastCalledWith(false);
-    expect(pool.hasSpareForTests()).toBe(false);
 
+    expect(pool.markPresentationReady(first.webContents, 1)).toBe(true);
     vi.advanceTimersByTime(1_999);
     expect(created).toHaveLength(1);
     vi.advanceTimersByTime(1);
@@ -210,20 +205,21 @@ describe('SecondaryWindowSparePool', () => {
     pool.prewarm();
     const first = created[0]!;
     pool.markRendererReady(first.webContents);
-    const taken = pool.takeReadySpare(DEFAULT_COMPAT)!;
-
     const onReveal = vi.fn();
-    pool.trackPresentation(taken.win, taken.assignmentId, onReveal);
+    expect(pool.assignReadySpare(DEFAULT_COMPAT, () => onReveal)).toBe(true);
 
     const alien = createFakeSpareWindow(888);
-    expect(pool.markPresentationReady(alien.webContents, taken.assignmentId)).toBe(false);
-    expect(pool.markPresentationReady(first.webContents, taken.assignmentId + 99)).toBe(false);
+    expect(pool.markPresentationReady(alien.webContents, 1)).toBe(false);
+    expect(pool.markPresentationReady(first.webContents, 99)).toBe(false);
     expect(onReveal).not.toHaveBeenCalled();
 
-    expect(pool.markPresentationReady(first.webContents, taken.assignmentId)).toBe(true);
+    expect(pool.markPresentationReady(first.webContents, 1)).toBe(true);
     expect(onReveal).toHaveBeenCalledTimes(1);
     expect(onReveal).toHaveBeenCalledWith('presentation-ready');
     expect(first.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
+    const preventDefault = vi.fn();
+    first.emit('close', { preventDefault });
+    expect(preventDefault).not.toHaveBeenCalled();
 
     // 超时不应重复展示
     vi.advanceTimersByTime(1_000);
@@ -233,9 +229,8 @@ describe('SecondaryWindowSparePool', () => {
     vi.advanceTimersByTime(2_000);
     const second = created[1]!;
     pool.markRendererReady(second.webContents);
-    const taken2 = pool.takeReadySpare(DEFAULT_COMPAT)!;
     const onReveal2 = vi.fn();
-    pool.trackPresentation(taken2.win, taken2.assignmentId, onReveal2);
+    expect(pool.assignReadySpare(DEFAULT_COMPAT, () => onReveal2)).toBe(true);
 
     vi.advanceTimersByTime(499);
     expect(onReveal2).not.toHaveBeenCalled();
@@ -257,7 +252,7 @@ describe('SecondaryWindowSparePool', () => {
 
     // 模拟透明/GPU/点击穿透偏好变化
     compat = { ...DEFAULT_COMPAT, transparent: true };
-    expect(pool.takeReadySpare(compat)).toBeNull();
+    expect(pool.assignReadySpare(compat, vi.fn())).toBe(false);
     expect(stale.destroyed).toBe(true);
     expect(isPrewarmedSecondaryWindow(stale.win)).toBe(false);
 
@@ -265,7 +260,9 @@ describe('SecondaryWindowSparePool', () => {
     expect(created).toHaveLength(2);
     const fresh = created[1]!;
     pool.markRendererReady(fresh.webContents);
-    expect(pool.takeReadySpare(compat)?.win).toBe(fresh.win);
+    const assign = vi.fn(() => vi.fn());
+    expect(pool.assignReadySpare(compat, assign)).toBe(true);
+    expect(assign).toHaveBeenCalledExactlyOnceWith(fresh.win, 1);
 
     pool.dispose();
   });
@@ -274,7 +271,6 @@ describe('SecondaryWindowSparePool', () => {
     const { pool, created } = makeHarness({
       replenishDelayMs: 1_000,
       recoveryStabilityMs: 10_000,
-      maxRecoveryAttempts: 1,
     });
 
     pool.prewarm();
@@ -292,7 +288,7 @@ describe('SecondaryWindowSparePool', () => {
     expect(created).toHaveLength(2);
 
     // 显式重新开窗恢复额度，并在稳定运行超过 recoveryStabilityMs 后也自动恢复额度
-    expect(pool.takeReadySpare(DEFAULT_COMPAT)).toBeNull();
+    expect(pool.assignReadySpare(DEFAULT_COMPAT, vi.fn())).toBe(false);
     vi.advanceTimersByTime(1_000);
     expect(created).toHaveLength(3);
     pool.markRendererReady(created[2]!.webContents);
