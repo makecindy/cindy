@@ -134,9 +134,13 @@ vi.mock('../runtime.js', () => ({
   readLegacySubscriptionPoolUsage: vi.fn(async () => undefined),
   readSubscriptionSessionUsage: vi.fn(async () => undefined),
   readSubscriptionSessionAccount: h.sessionRead,
+  readSubscriptionUsage: vi.fn(async (providerId?: string) => ({
+    scope: 'local',
+    accounts: [{ providerId: providerId ?? 'anthropic', accountId: 'default', status: 'ready', windows: [] }],
+  })),
 }));
 import { registerSubscriptionAccountsIpc } from '../ipc.js';
-import { onSubscriptionAccountsChanged } from '../runtime.js';
+import { onSubscriptionAccountsChanged, readSubscriptionUsage } from '../runtime.js';
 import { broadcast } from '../../device-link/index.js';
 import { accountDirectory, accountOwnerPrefix, migrateLegacyCodexAccounts, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
@@ -595,6 +599,17 @@ describe('subscription management boundary', () => {
   });
 
   // A saved row can move or disappear between displaying it and clicking Sign in.
+  // #13706 (unit): exercise the registered add handler with a classified plugin login failure.
+  it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {
+    const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
+    h.execute.mockRejectedValue(new Error('login_invalid_secret'));
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] login_invalid_secret');
+    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
+      { action: 'add', providerId: command.providerId, reason: 'login_invalid_secret' });
+    h.context = {};
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+  });
+
   it('reports a missing sign-in target separately from CLI or network errors', async () => {
     h.execute.mockRejectedValue(new Error('Account not found'));
     await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'stale' }))
@@ -839,4 +854,44 @@ it.each(['provider', 'siblings'] as const)('preserves API-key ownership in one %
   h.apiMembers.b.providerId = 'target';
   expect(select()).toEqual(accounts);
   expect(h.apiChecks).toHaveBeenCalledTimes(2);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：SUBSCRIPTION_ACCOUNTS_CHANNEL 新增只读 action:'usage'，仅同账号电脑可调用并返回
+//   readSubscriptionUsage 的脱敏白名单投影；拒绝共享任务访客、供应商分享受邀者、多余字段及切号期间的读数。
+// - Bug／规则依据：docs/product-rules/agent-user-parity.md（get_subscription_usage 跨电脑脱敏与权限边界）。
+// - 现有覆盖缺口：此前 IPC 仅覆盖管理命令与 session 查询，未覆盖 action:'usage'。
+// - 最小失败输入：同账号设备 / 共享任务访客 / provider-share 对端 / 非法 providerId / 多余字段 / 途中切号。
+// - tier：unit（内存 IPC handler harness，无网络与磁盘）。
+it('serves desensitized subscription usage only to own computers and rejects guests, share peers, invalid args, and owner switches', async () => {
+  vi.mocked(readSubscriptionUsage).mockClear();
+  h.context = { controllerDeviceId: 'own-macbook' };
+  expect(await invoke({ action: 'usage' })).toEqual({
+    scope: 'local',
+    accounts: [{ providerId: 'anthropic', accountId: 'default', status: 'ready', windows: [] }],
+  });
+  expect(await invoke({ action: 'usage', providerId: 'openai' })).toEqual({
+    scope: 'local',
+    accounts: [{ providerId: 'openai', accountId: 'default', status: 'ready', windows: [] }],
+  });
+  expect(readSubscriptionUsage).toHaveBeenNthCalledWith(1, undefined);
+  expect(readSubscriptionUsage).toHaveBeenNthCalledWith(2, 'openai');
+
+  // 共享任务访客与供应商分享受邀者不可调用
+  h.context = { controllerDeviceId: 'guest', sharedTask: { sessionId: 's1' } as never };
+  await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
+  h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+  await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
+
+  // 严格参数校验：拒绝多余字段与非法 providerId
+  h.context = { controllerDeviceId: 'own-macbook' };
+  await expect(invoke({ action: 'usage', extra: true })).rejects.toThrow('[INVALID_PARAMS]');
+  await expect(invoke({ action: 'usage', providerId: 'Invalid/Id' })).rejects.toThrow('[INVALID_PARAMS]');
+
+  // 读取途中切号必须拒绝，不返回旧账号数据
+  vi.mocked(readSubscriptionUsage).mockImplementationOnce(async () => {
+    h.owner = 'owner-b';
+    return { scope: 'local', accounts: [] };
+  });
+  await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
 });

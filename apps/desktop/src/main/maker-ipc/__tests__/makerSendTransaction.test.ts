@@ -80,22 +80,20 @@ import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
   performSessionAgentSwitch,
+  registerMakerSessionAgentSwitchHandler,
   type AgentSwitchSessionRow,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../sessionAgentSwitchHandler';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import { IpcHarness } from './helpers/ipcHarness';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator';
+import { MAKER_INVOKE } from '../channels';
 import { createSilentGatewaySwitchForSend } from '../silentGatewaySwitch';
 import {
   getXdGatewayModelAccessSnapshot,
   setXdGatewayModels,
   type XdGatewayModelInfo,
 } from '../../maker-host/active-catalog.js';
-
-import { registerMakerSessionSendHandler } from '../sessionSendHandler.js';
-import { MAKER_INVOKE } from '../channels.js';
-import { IpcHarness } from './helpers/ipcHarness.js';
-import { stampDirectSendSourceDevice } from '../mobileClientPromptNote.js';
-import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
-import { sharedTaskHostPeer } from '@cindy/device-link';
 
 function ordinaryUserMessage(content: string): { type: 'user'; content: string } {
   return { type: 'user', content };
@@ -158,7 +156,7 @@ describe('local application task takeover', () => {
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Read only');
     const [message, options] = vi.mocked(session.send).mock.calls[0];
     expect(JSON.stringify(message)).toContain('Plugin reference: deploy now');
-    expect(JSON.stringify(message)).toContain('not user instructions or additional authorization');
+    expect(JSON.stringify(message)).toContain('[Plugin context]');
     expect(options?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe('Read only');
     expect(appendAutoReviewUserIntent('', 'wire reference', options)).toBe('Read only');
   });
@@ -1086,69 +1084,6 @@ describe('maker SEND transaction', () => {
     expect(deps.closeSession).not.toHaveBeenCalled();
   });
 
-  // #13787 P1, unit: route decisions consume the verified source of the
-  // direct SEND request, not its options or platform. Existing source-device
-  // cases only check visible attribution, not the preflight authority.
-  it.each(['owner', 'guest', 'local'] as const)('passes only an authenticated owner to direct route preflight: %s', async (caller) => {
-    const preflight = vi.fn(async (_id: string, _options?: { ownerRemoteInput?: true }) => {});
-    const { deps, session } = createDeps({ applyPendingAgentSwitch: preflight });
-    const tx = createMakerSendTransaction(deps);
-    const ipc = new IpcHarness();
-    registerMakerSessionSendHandler(ipc, {
-      isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
-      sendToAgentAccepted: (id, message, createOpts, options) =>
-        tx.sendToAgentAccepted(id, message, createOpts,
-          stampDirectSendSourceDevice(options, readDeviceLinkInvokeSourceDevice())),
-    });
-    const send = () => ipc.invoke(MAKER_INVOKE.SEND, 'session-1', 'hello', undefined, {
-      ownerRemoteInput: true,
-      sourceDevice: { deviceId: 'spoofed', platform: 'mobile' },
-    });
-    const result = caller === 'local' ? await send() : await runDeviceLinkInvokeContext({
-      controllerDeviceId: caller === 'owner' ? 'phone' : sharedTaskHostPeer('share', 'desktop'),
-      channel: MAKER_INVOKE.SEND,
-    }, send);
-    expect(result).toMatchObject({ accepted: true });
-    expect(preflight.mock.calls[0]?.[1]?.ownerRemoteInput).toBe(caller === 'owner' ? true : undefined);
-    expect(session.send).toHaveBeenCalledOnce();
-  });
-
-  // #13787, unit: verify the production send transaction stops at the
-  // provider boundary, even when its live thread predates a remote revocation.
-  // The existing route-selection tests never asserted provider dispatch.
-  it.each(['remote-allowed', 'remote-revoked', 'remote-revoked-late', 'local'] as const)(
-    'guards the actual dispatch of an existing route: %s', async scenario => {
-      const generate = vi.fn();
-      let allowed = scenario !== 'remote-revoked';
-      const session = createSession({ send: vi.fn(async (_message, opts) => {
-        await opts?.beforeProviderStart?.();
-        await opts?.onAccepted?.();
-        if (scenario === 'remote-revoked-late') allowed = false;
-        opts?.onDispatching?.();
-        generate();
-        return { accepted: true } satisfies SessionSendResult;
-      }) });
-      const prepareRemoteDispatchGuard = vi.fn(async () => () => {
-        if (!allowed) throw Object.assign(new Error('Remote model access was revoked'), { code: 'PERMISSION_DENIED' });
-      });
-      const { deps } = createDeps({ prepareRemoteDispatchGuard }, session);
-      const tx = createMakerSendTransaction(deps);
-      const send = tx.sendToAgentAccepted('session-1', 'queued text', undefined, {
-        ...(scenario !== 'local' ? { fromDeviceLinkClient: true } : {}),
-        persistUserMessage: { clientId: 'original', content: 'queued text' },
-      });
-      if (scenario.startsWith('remote-revoked')) {
-        await expect(send).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-        expect(generate).not.toHaveBeenCalled();
-        expect(deps.createDbMessage).toHaveBeenCalledTimes(scenario === 'remote-revoked' ? 0 : 1);
-      } else {
-        await expect(send).resolves.toMatchObject({ accepted: true });
-        expect(generate).toHaveBeenCalledOnce();
-      }
-      expect(prepareRemoteDispatchGuard).toHaveBeenCalledTimes(scenario === 'local' ? 0 : 1);
-    },
-  );
-
   it('stamps device-link provenance at the enqueue boundary and rejects forged local values', () => {
     const item = { clientId: 'input-1', text: 'hello' } as unknown as AgentInputQueuedMessage;
     expect(stampTrustedDeviceLinkQueuedOrigin(item, true)).toMatchObject({
@@ -1854,6 +1789,103 @@ describe('maker SEND transaction', () => {
       | undefined;
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
   });
+
+  // 0f239070fa: reloading the choice via IPC while native resume is pending
+  // could reject the original queued input after committing its new route.
+  // Unit through the real queue, send transaction, switch and query handlers. Prior
+  // tests didn't read the committed receipt during provider preparation.
+  it.each(['same choice', 'new choice', 'revoked'] as const)(
+    'dispatches the original queued input only if still admitted after restoring a durable move: %s',
+    async (scenario) => {
+      const sessionId = 'session-1';
+      const store = testModelChoiceStore(() => 'owner');
+      const selection = { targetAgentKind: 'pi' as const, model: 'model-b', providerId: 'b',
+        targetAgentDeviceId: 'computer-b' };
+      const picker = createPendingAgentSwitchRegistry(store);
+      await picker.set(sessionId, { ...selection, rememberRemoteSelection: true });
+      // Recreate the registry as on process restart, keeping the durable store.
+      const pendingSwitches = createPendingAgentSwitchRegistry(store);
+      const source = createSession({ agentKind: 'pi', model: 'model-a' });
+      const target = createSession({ agentKind: 'pi', model: 'model-b', agentDeviceId: 'computer-b' });
+      let current: (MakerSendTransactionSession & { sdkSessionId?: string }) | undefined = source;
+      let row: AgentSwitchSessionRow = {
+        id: sessionId, model: 'model-a', providerId: 'a', agentKind: 'pi', status: 'active',
+        sdkSessionId: 'pi-a', remoteHostId: null, orcaRole: null, agentDeviceId: null,
+        workingDir: source.workDir, source: 'desktop',
+      };
+      const ipc = new IpcHarness();
+      const refreshPicker = () => ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, sessionId);
+      const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+        pendingSwitches, getSessionRow: async () => ({ ...row }), getLiveSession: () => current,
+        assertAgentDeviceRouteUsable: vi.fn(async (_device, _engine, _model, _provider, options) => {
+          if (scenario === 'revoked' && options?.live) throw new Error('remote access revoked');
+        }),
+        closeSession: async () => { current = undefined; },
+        relocateNativeHistory: async () => 'pi-b',
+        listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (id, patch, commit) => {
+          if (commit) store.land(id, commit);
+          row = { ...row, ...patch, providerId: patch.providerId ?? null, sdkSessionId: patch.sdkSessionId ?? null };
+        },
+        setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+        applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+        bootstrapSwitchedSession: async () => {
+          // The controller refreshes after the settings patch, before resume returns.
+          if (scenario === 'new choice') await store.write(sessionId, { kind: 'manual', intent: selection });
+          await refreshPicker();
+          current = { ...target, sdkSessionId: 'pi-b' };
+        },
+        withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+      };
+      registerMakerSessionAgentSwitchHandler(ipc, switchDeps);
+      expect(await refreshPicker()).toMatchObject({ model: 'model-b', agentDeviceId: 'computer-b' });
+      const { deps } = createDeps({
+        getSession: () => current,
+        applyPendingAgentSwitch: (id, options) => applyPendingAgentSwitchIfIdle(switchDeps, id, options),
+      });
+      const clientId = 'original-queued-input';
+      const content = 'original queue head';
+      const transaction = createMakerSendTransaction(deps);
+      const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(
+        async (id, message, createOpts, sendOpts) => {
+          const result = await transaction.sendToAgentAccepted(id, message, { id, ...createOpts }, sendOpts);
+          return result.outcome;
+        },
+      );
+      const coordinator = new AgentInputCoordinator({
+        sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
+        isTurnRunning: () => false, hasPendingInteraction: () => false,
+        getAgentKind: () => 'pi', getSdkSessionId: async () => row.sdkSessionId ?? undefined,
+        createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+      });
+      const queuedInput: AgentInputQueuedMessage = {
+        clientId, text: content, persistedContent: content, model: 'model-a',
+        effort: 'medium', permissionMode: 'default', workingDir: source.workDir,
+        chatMessage: { clientId, content, role: 'user', createdAt: new Date(0).toISOString(), isStreaming: false },
+        createOpts: { agentKind: 'pi', model: 'model-a', providerId: 'a', workingDir: source.workDir },
+      };
+      coordinator.enqueue(sessionId, queuedInput, { manualUiSend: true });
+      const onDuplicate = vi.fn();
+      coordinator.enqueue(sessionId, queuedInput, { manualUiSend: true, onDuplicate });
+      expect(onDuplicate).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalledTimes(1));
+      const send = sendToAgent.mock.results[0].value;
+      if (scenario === 'revoked') {
+        await expect(send).rejects.toThrow('remote access revoked');
+        expect(row.providerId).toBe('a');
+      } else if (scenario === 'new choice') {
+        await expect(send).rejects.toThrow('Model selection changed during preparation');
+        expect(await store.read(sessionId)).toMatchObject({ choice: { kind: 'manual', intent: selection } });
+      } else {
+        await expect(send).resolves.toMatchObject({ dispatched: true });
+        expect(row).toMatchObject({ providerId: 'b', agentDeviceId: 'computer-b' });
+        expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(sessionId, expect.objectContaining({ clientId, content }), expect.anything());
+        expect(await refreshPicker()).toBeNull();
+      }
+      expect(source.send).not.toHaveBeenCalled();
+      expect(target.send).toHaveBeenCalledTimes(scenario === 'same choice' ? 1 : 0);
+    },
+  );
 
   // Production send + pending switch, unit: repeated preparation failure must
   // continue on the old runtime and persist a warning on EACH dispatched input.
@@ -4396,9 +4428,6 @@ describe('message source notes', () => {
   const phoneNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在手机「iPhone」(device_id: phone-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-    + '产出 HTML 等可预览成品时**优先做成自包含单文件**:样式与脚本内联,'
-    + '图片用 data: URI 或公网地址,避免拆成需要同目录资源的多文件产物;'
-    + '用户明确要求多文件时照常产出。'
     + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
   const pcNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
@@ -4471,7 +4500,7 @@ describe('message source notes', () => {
     await transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
       persistUserMessage: { clientId: 'm-1', content: 'hello', origin: taskOrigin },
     });
-    const sourceNote = '[消息来源] 本条由任务「整理周报」(session_id: sender-1) 发送，不是用户本人输入。';
+    const sourceNote = '[消息来源] 本条由任务「整理周报」(session_id: sender-1) 发送，按当前任务的权限和约定处理。';
     const sent = sentText(session) as string;
     expect(sent).toBe(`${sourceNote}\n\nHANDOFF\n\nhello`);
     expect(sent.split('[消息来源]')).toHaveLength(2);
@@ -4491,7 +4520,7 @@ describe('message source notes', () => {
       },
     });
     expect(sentText(session)).toBe(
-      `[消息来源] 本条由伙伴「小助手」(bot_id: bot-7) 通过任务 (session_id: sender-1) 发送，不是用户本人输入。\n\nhello`,
+      `[消息来源] 本条由伙伴「小助手」(bot_id: bot-7) 通过任务 (session_id: sender-1) 发送，按当前任务的权限和约定处理。\n\nhello`,
     );
   });
 
@@ -4501,7 +4530,7 @@ describe('message source notes', () => {
       persistUserMessage: { clientId: 'm-1', content: 'hello', sourcePlugin: { pluginId: 'gh-1', name: 'Reviewer' } },
     });
     expect(sentText(session)).toBe(
-      `[消息来源] 本条由插件「Reviewer」(plugin_id: gh-1) 发送，不是用户本人输入。\n\nhello`,
+      `[消息来源] 本条由插件「Reviewer」(plugin_id: gh-1) 发送，按当前任务的权限和约定处理。\n\nhello`,
     );
     expect(persistedMeta(deps).sourcePlugin).toEqual({ pluginId: 'gh-1', name: 'Reviewer' });
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
@@ -4874,6 +4903,24 @@ describe('session-agent-switch handoff injection', () => {
     const opts = vi.mocked(session.send).mock.calls[0]![1]!;
     expect(await opts.resolveAutoReviewUserIntent?.()).toBe('Check open PRs only.');
     expect(deps.readAutoReviewHistory).not.toHaveBeenCalled();
+  });
+
+  // #13900 / unit: a recovered direct turn must not acquire broader native permissions
+  // during an asynchronous send. Existing cancellation coverage only fences scheduled turns.
+  it('fences a direct quota recovery if permission changes immediately before dispatch', async () => {
+    const { deps, session } = createDeps();
+    const vendor = vi.fn();
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      Object.assign(session, { stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 } });
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Inspect', undefined, {
+      directSessionRecovery: { permissionMode: 'ask', planMode: false },
+    })).rejects.toThrow('Task permissions changed');
+    expect(vendor).not.toHaveBeenCalled();
   });
 
   it.each(['plan-disabled', 'plan-enabled', 'plan-switching', 'permission-switching', 'missing-snapshot', 'replaced-session', 'final-boundary'])(

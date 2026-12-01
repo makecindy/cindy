@@ -22,6 +22,8 @@ export default {
     'resume-live': { about: '#10187: known resume refusal explains a usable recovery path and suppresses unchanged retry' },
     'resume-live-narrow': { about: '#10187: live refusal at 320 px', viewport: { width: 320, height: 540 } },
     'resume-history-narrow': { about: '#10187: persisted refusal at 320 px', viewport: { width: 320, height: 540 } },
+    'plugin-sign-in': { about: '2026-11-30: a local plugin engine task whose account must sign in offers a sign-in button' },
+    'plugin-sign-in-narrow': { about: '2026-11-30: plugin engine sign-in action at 320 px', viewport: { width: 320, height: 540 } },
   },
   async check(page, ui) {
     if (ui.case === 'pre-run-blocked') {
@@ -46,6 +48,11 @@ export default {
       for (const key of ['settings.tabs.providers', 'settings.sections.auxiliaryModels']) {
         assert.equal(await page.getByRole('button', { name: await ui.t(key), exact: true }).count(), expected);
       }
+      return;
+    }
+    if (ui.case.startsWith('plugin-sign-in')) {
+      assert.ok(await page.getByText(await ui.t('chat.subscriptionAccountError.loginRequired'), { exact: true }).isVisible());
+      assert.ok(await page.getByRole('button', { name: await ui.t('chat.errorBanner.pluginEngineSignIn'), exact: true }).isVisible());
       return;
     }
     const show = page.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw'), exact: true });

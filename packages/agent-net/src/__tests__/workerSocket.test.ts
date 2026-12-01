@@ -129,6 +129,36 @@ it('drops a relay connection whose pings are never answered, so the worker recon
 
 /**
  * 测试价值
+ * - 生产入口与可观察结果：`AgentNetWorkerSocket.open` 接收 worker 的 relay-closed 消息，只有本端拒绝原因才写入桌面诊断日志。
+ * - Bug／规则依据：关闭原因拆分后，workerSocket 必须使用 `localReason`，不能把 relay 的说明误报成本端主动结束。
+ * - 现有覆盖缺口：已有中转保活用例只验证连接断开和重连，没有覆盖两个关闭原因跨 worker 边界同时存在的情况。
+ * - 最小失败输入：先发送仅含 `serverReason` 的 1008 关闭，再发送带 `localReason` 的 1008 关闭。
+ * - tier：unit，内联最小 worker，不启网络。
+ */
+it('logs only a local relay close reason received from the worker', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', (message) => {
+  if (message.type !== 'init') return;
+  parentPort.postMessage({ type: 'ready' });
+  setImmediate(() => {
+    parentPort.postMessage({ type: 'relay-closed', code: 1008, serverReason: 'LOCAL_REFUSED_FRAME' });
+    parentPort.postMessage({ type: 'relay-closed', code: 1008, serverReason: 'invalid control', localReason: 'LOCAL_REFUSED_FRAME' });
+  });
+});
+`));
+  const warnings: string[] = [];
+  const client = { identity: { deviceId: 'unit-device' }, transport: {} } as unknown as AgentNetClient;
+  const socket = await AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user',
+    log: { info: () => undefined, warn: (line) => { warnings.push(line); } } });
+  cleanup.push(() => socket.terminate());
+  await vi.waitFor(() => expect(warnings).toEqual([
+    'agent-net relay connection was ended by this device (LOCAL_REFUSED_FRAME); reconnecting',
+  ]));
+});
+
+/**
+ * 测试价值
  * - 生产入口与可观察结果：`AgentNetWorkerSocket.open` 之后中转连接断了，worker 却一直不再请求连接（它的重连卡住了）：
  *   Main 在 `relayStuckMs` 后让 worker 从头重连（`relay-restart`），中转看到新连接，日志记一条警告。
  * - Bug 依据：2026-11-25 一台 Mac 的中转连接 04:26 断开后 worker 再没请求过连接，只经中转能到的设备离线 4.5 小时，

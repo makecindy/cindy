@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Paseo Escarlata",
         "cindy-neon": "Silueta de neón",
         "cindy-prism": "Fragmentos de prisma"
-      }
+      },
+      "followApp": "Seguir la app",
+      "followAppHint": "Se aplica a toda la aplicación con este amigo. Siguiendo el fondo de pantalla de la aplicación: {{name}}.",
+      "companionHint": "Se aplica a toda la aplicación con este amigo. Elige Seguir la app para restaurar el fondo de pantalla de la aplicación."
     },
     "userBubble": {
       "title": "Color de burbuja de mi mensaje",

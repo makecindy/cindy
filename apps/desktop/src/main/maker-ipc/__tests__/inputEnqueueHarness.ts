@@ -9,7 +9,6 @@ import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.j
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
-import { readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
@@ -104,7 +103,7 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);
 }
 
-export function createInputStopHarness(coordinator: AgentInputCoordinator, options: {
+export function createInputStopHarness(harness: { coordinator: AgentInputCoordinator; abortSession: (id: string) => Promise<void> }, options: {
   remote?: boolean;
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   savedQuotaWait?: { id: string; sessionId: string };
@@ -116,10 +115,12 @@ export function createInputStopHarness(coordinator: AgentInputCoordinator, optio
   const bindings = {
     ipcMain: { handle: (_name: string, fn: typeof stop) => { stop = fn; } },
     MAKER_INVOKE: { INPUT_STOP: 'maker:input:stop' },
-    inputCoordinator: coordinator,
+    inputCoordinator: harness.coordinator,
     requireSessionId: (sid: string) => sid,
     isDeviceLinkInvoke: () => options.remote ?? true,
     assertRemoteInputControlBoundary: async () => {},
+    receiveExplicitStop: () => noop,
+    abortInputSession: harness.abortSession,
     interruptUpstreamMergeTurn: async () => {},
     reviewRunControl: { noteReviewerStopRequested: noop },
     notePromptPredictionSessionStopped: noop,
@@ -168,6 +169,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   });
   const bindings = {
     inputCoordinator: coordinator,
+    handoffProvisioningHolder: null,
     CONTINUE_AFTER_APP_EXIT_PROMPT,
     markManualSchedulerContinuation,
     resumeInterruptedScheduleRun,
@@ -194,7 +196,6 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     } : null,
     parseOrcaRemoteLead,
     isMobileControllerInvoke: () => mobile,
-    readDeviceLinkModelSelectionOrigin,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
       : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },

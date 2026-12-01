@@ -49,7 +49,7 @@ import {
   renderTextPermissionModeResult,
   resolvePermissionMode,
 } from '../shared/permissionModeControl';
-import { imText } from '../shared/imText';
+import { imText } from '../shared/imText.desktop';
 import { getResolvedMainLocale } from '../../i18n.desktop';
 import { modernLocaleOf } from '../../../shared/locale';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
@@ -1250,6 +1250,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         // must not relax permissions on the channel-owned fallback session.
         inheritCompanionOwnerPermissions: true,
         turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
+          isOwner: requesterIsOwner,
           onInteractionStateChange: (state) => {
             void this.#requireStore().setWaitingDesktop(
               task.bindingEpoch,

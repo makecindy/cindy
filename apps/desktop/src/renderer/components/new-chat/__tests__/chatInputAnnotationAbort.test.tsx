@@ -980,10 +980,11 @@ it('returns focus to the editor after choosing a model from the real selector', 
   await act(async () => {
     fireEvent.pointerDown(nextModel);
     nextModel.focus();
-    fireEvent.click(nextModel);
+    fireEvent.click(nextModel, { detail: 1 });
   });
-  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
+  // 单击选中并收起:只写一次,焦点回到编辑器。
   await waitFor(() => expect(onModelDidChange).toHaveBeenCalledExactlyOnceWith('remote-new'));
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(h.editor!.view.dom));
 });
 

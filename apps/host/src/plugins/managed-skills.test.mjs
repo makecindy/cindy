@@ -29,6 +29,7 @@ import { createHostService } from '../service.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createHostPluginRuntime } from './runtime.ts';
+import { createHostRemotePluginManagement } from './remote-management.ts';
 import { runLegacyPluginMigrationPreflight } from './legacy-approvals.ts';
 import { createHostPluginIdentity } from './identity.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
@@ -113,13 +114,14 @@ async function installAll(manager, profile, owner, plugins = PLUGINS) {
   return parts;
 }
 
-async function hostRuntime(t, { profile, owner, manager, credentials }, user = null, log) {
+async function hostRuntime(t, { profile, owner, manager, credentials }, user = null, log, chromium) {
   const secrets = new Map();
   const runtime = await createHostPluginRuntime({ profileDir: profile, ownerId: owner, manager,
     credentials: credentials ?? { read: key => secrets.get(key) ?? null, write: (key, value) => { secrets.set(key, value); }, remove: key => { secrets.delete(key); } },
     getLoginEmail: () => user?.email ?? null, getUser: () => user,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     log,
+    chromium,
     appContext: () => ({ ok: false, error: 'unavailable' }), getSession: () => undefined,
     requestFileConfirmation: async () => false, publish() {},
     // No plugin process is started here; the worker assets are never read.
@@ -128,6 +130,36 @@ async function hostRuntime(t, { profile, owner, manager, credentials }, user = n
   t.after(() => runtime.close());
   return runtime;
 }
+
+// Host integration: a failed browser probe must not remove an approved
+// installation from the real management snapshot or change its receipt.
+test('unavailable Chromium hides file installation and preserves the installed approval', async t => {
+  t = lifoCleanup(t);
+  const env = await profileFor(t, 'cloud', 'chromium-unavailable-fixture');
+  const part = await install(env.manager, env.profile, { id: 'chromium-fixture', namespace: 'local' });
+  const before = env.manager.findInstalledInstance(part);
+  assert.ok(before?.enabled);
+  const diagnostic = {
+    available: false, code: 'CHROMIUM_APPARMOR_USERNS_RESTRICTED',
+    message: 'Chromium sandbox is unavailable: AppArmor restricts unprivileged user namespaces. Restart the Host after fixing it.',
+  };
+  const runtime = await hostRuntime(t, env, null, undefined, diagnostic);
+  await runtime.reconcile();
+  const { provider } = createHostRemotePluginManagement({
+    runtime, capture: () => () => true, captureLink: () => () => true, captureReceipt: () => () => true,
+  });
+  const snapshot = await provider.invoke({ controllerDeviceId: 'fixture-controller' }, {
+    collectionId: 'plugins', actionId: 'management:snapshot', input: {},
+    client: { protocolVersion: 1, primitives: [] },
+  });
+  assert.equal(snapshot.result.installFile, false);
+  assert.equal(snapshot.result.ghosts.length, 1);
+  assert.deepEqual(snapshot.result.ghosts[0].approval, before.approval);
+  assert.equal(snapshot.result.ghosts[0].enabled, true);
+  await assert.rejects(runtime.openPage(part, 'index.html'), /Chromium sandbox is unavailable: AppArmor/);
+  assert.deepEqual(env.manager.findInstalledInstance(part).approval, before.approval);
+  assert.equal(env.manager.findInstalledInstance(part).enabled, true);
+});
 
 // §3.2 integration: exercise the manager and the startup runtime's actual
 // uninstall callback. A vault failure must leave the isolated transaction
@@ -161,7 +193,7 @@ test('startup retries an interrupted explicit uninstall without deleting library
   const manager = createHostGhostManager({ userDataDir: profile, ownerId: owner,
     onUninstallSourceState: async (id, context) => {
       if (!runtime) throw new Error('Plugin runtime is unavailable');
-      await runtime.cleanupUninstalledSource(id, context);
+      return runtime.cleanupUninstalledSource(id, context);
     } });
   t.after(() => manager.disposeNotificationIndex());
   let vaultBlocked = true;
@@ -181,7 +213,18 @@ test('startup retries an interrupted explicit uninstall without deleting library
     state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
   });
   assert.equal(await fs.readFile(kvFile, 'utf8'), '{"fixture":true}');
+  // A non-vault failure during startup should let the package go while the
+  // old instance remains journaled until its KV can be removed.
+  await fs.unlink(kvFile);
+  await fs.mkdir(kvFile);
   vaultBlocked = false;
+  await manager.retryInterruptedMutationsAfterDbReady();
+  await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+  assert.deepEqual(receipts.readPendingMutationSync(relativeId), {
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
+  });
+  await fs.rmdir(kvFile);
+  await fs.writeFile(kvFile, '{"fixture":true}');
   await manager.retryInterruptedMutationsAfterDbReady();
   await runtime.reconcile();
   assert.equal(manager.findInstalledInstance(part), undefined);
@@ -203,7 +246,9 @@ async function writeLegacyPlugin(dir, id, overrides = {}) {
 
 // §5 upgrade contract, integration: a pre-namespace install with a v2
 // manifest and a historical receipt must stay enabled and expose its approved
-// Skill across startup, enable-state writes and a fresh runtime.
+// Skill across startup and enable-state writes. When a KV unlink is blocked,
+// reinstall on the original bare storage key must finish the journal without a
+// restart. The other uninstall case covers startup replay of a strict failure.
 test('an approved legacy plugin and its Skill survive the Host upgrade and restart', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const env = await profileFor(t, 'cloud', 'legacy-approved-fixture');
@@ -230,13 +275,18 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
   manager.disposeNotificationIndex();
 
   const start = async () => {
-    const fresh = createHostGhostManager({ userDataDir: profile, ownerId: owner });
+    let runtime;
+    const fresh = createHostGhostManager({ userDataDir: profile, ownerId: owner,
+      onUninstallSourceState: async (part, context) => {
+        if (!runtime) throw new Error('Plugin runtime is unavailable');
+        return runtime.cleanupUninstalledSource(part, context);
+      } });
     t.after(() => fresh.disposeNotificationIndex());
-    const runtime = await hostRuntime(t, { ...env, manager: fresh });
+    runtime = await hostRuntime(t, { ...env, manager: fresh });
     await fresh.retryInterruptedMutationsAfterDbReady();
     await runtime.reconcile();
     const invoke = createHostService({ ghosts: runtime.list, setPluginEnabled: runtime.setEnabled });
-    return { runtime, invoke };
+    return { manager: fresh, runtime, invoke };
   };
   const verifyUsable = async ({ runtime, invoke }) => {
     const { status, body } = await invoke('/api/ghosts');
@@ -263,13 +313,58 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
   }
   await first.runtime.close();
 
-  await verifyUsable(await start());
+  const upgraded = await start();
+  await verifyUsable(upgraded);
   assert.equal(await fs.readFile(path.join(dir, 'ghost.json'), 'utf8'), manifest);
   const written = receipts.readForRecovery(id);
   assert.equal(written.state, 'approved');
   assert.deepEqual({ schemaVersion: written.receipt.schemaVersion, namespace: written.receipt.namespace,
     revision: written.receipt.revision, skillContentSha256: written.receipt.skillContentSha256 },
   { schemaVersion, namespace, revision, skillContentSha256 });
+
+  const legacyKv = ownerScopedPath(profile, owner, 'ghost-kv', `${id}.json`);
+  await fs.mkdir(legacyKv, { recursive: true });
+  assert.deepEqual(await upgraded.manager.uninstall(id, { cleanupPrivateState: true }), { ok: true });
+  await assert.rejects(fs.stat(dir), { code: 'ENOENT' });
+  assert.deepEqual(receipts.readPendingMutationSync(id), {
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id },
+  });
+  await fs.rmdir(legacyKv);
+  await fs.writeFile(legacyKv, '{"fixture":true}');
+  const part = await install(upgraded.manager, profile, { id, namespace: null, manifest: { version: '2.0.0' } });
+  assert.equal(part, id);
+  assert.deepEqual(receipts.readPendingMutationSync(id), { state: 'missing' });
+  await assert.rejects(fs.stat(legacyKv), { code: 'ENOENT' });
+  await upgraded.runtime.close();
+
+  const restarted = await start();
+  const { status, body: [replacement] } = await restarted.invoke('/api/ghosts');
+  assert.equal(status, 200);
+  assert.equal(installedGhostPhysicalRelId(replacement), id);
+  assert.equal(replacement.manifest.version, '2.0.0');
+  assert.equal(replacement.enabled, true);
+  assert.equal(replacement.approval.state, 'approved');
+  assert.notEqual(replacement.approval.revision, revision);
+  const replacementSkill = (await restarted.runtime.listManagedSkills())
+    .find(item => item.claudeCommandName === `cindy-plugin-${id}:demo`);
+  assert.equal(replacementSkill?.enabled, true);
+  assert.match(await fs.readFile(replacementSkill.path, 'utf8'), /Approved body/);
+
+  // The same bare layout also has to settle its journal at startup without a reinstall.
+  await fs.mkdir(legacyKv, { recursive: true });
+  assert.deepEqual(await restarted.manager.uninstall(id, { cleanupPrivateState: true }), { ok: true });
+  assert.deepEqual(receipts.readPendingMutationSync(id), {
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id },
+  });
+  await fs.rmdir(legacyKv);
+  await fs.writeFile(legacyKv, '{"fixture":true}');
+  await restarted.runtime.close();
+  const recovered = await start();
+  assert.deepEqual((await recovered.invoke('/api/ghosts')).body, []);
+  assert.deepEqual(receipts.readPendingMutationSync(id), { state: 'missing' });
+  await assert.rejects(fs.stat(legacyKv), { code: 'ENOENT' });
+  assert.equal((await recovered.runtime.listManagedSkills())
+    .some(item => item.claudeCommandName === `cindy-plugin-${id}:demo`), false);
 });
 
 async function preflight(profile) {

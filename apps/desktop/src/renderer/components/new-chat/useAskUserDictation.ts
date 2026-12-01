@@ -90,7 +90,7 @@ type AskUserUndoState = {
 
 function supportsSystemAudioMute(): boolean {
   const platform = window.electronAPI?.platform;
-  return platform === 'darwin' || platform === 'win32';
+  return platform === 'darwin' || platform === 'win32' || platform === 'linux';
 }
 
 export function useAskUserDictation(

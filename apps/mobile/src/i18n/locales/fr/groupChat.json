@@ -35,9 +35,13 @@
   "list": {
     "noMessages": "Aucun message",
     "empty": "Aucune conversation de groupe pour l'instant. Touchez + pour réunir quelques amis.",
-    "running": "Un ami est en train de travailler"
+    "running": "Un ami est en train de travailler",
+    "preview": "{{name}} : {{text}}",
+    "previewYou": "Vous : {{text}}",
+    "task": "[Tâche] {{text}}"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Les amis qui s’exécutent sur un ordinateur cloud peuvent rejoindre le groupe, mais ils ne peuvent pas encore y répondre.",
     "title": "Nouveau groupe",
     "nameLabel": "Nom du groupe",
     "namePlaceholder": "ex. Week-end à la campagne",
@@ -266,7 +270,16 @@
       "failed": "Échec",
       "cancelled": "Annulé",
       "timed-out": "Délai dépassé"
-    }
+    },
+    "live": {
+      "running": "En cours",
+      "waiting": "En attente de réponse",
+      "idle": "Inactif",
+      "failed": "En erreur"
+    },
+    "askedBy": "Demandée par {{requester}}",
+    "untitled": "Tâche sans titre",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Ces fichiers se trouvent sur votre ordinateur. Ouvrez-les depuis celui-ci.",
@@ -378,6 +391,7 @@
     "failedStep": "L'étape {{step}} n'a pas abouti"
   },
   "server": {
+    "cloudReadOnly": "Cet ordinateur ne peut pas encore répondre dans les discussions de groupe. Vous pouvez consulter et gérer ce groupe.",
     "attachmentTooLarge": "Les pièces jointes de groupe doivent faire {{size}} Mo maximum. Choisissez un fichier plus petit.",
     "offline": "Impossible de se connecter à la conversation de groupe. Réessayez.",
     "loadFailed": "Impossible de charger cette conversation de groupe pour le moment. Réessayez.",
@@ -490,7 +504,9 @@
       "file": "Fichier",
       "share": "Réponse partagée",
       "card": "Carte"
-    }
+    },
+    "selectText": "Sélectionner le texte",
+    "repliedToTopic": "A répondu au sujet"
   },
   "mask": {
     "toolAccess": "Accès aux outils",
@@ -664,6 +680,7 @@
     "resetAvatar": "Utiliser la photo par défaut",
     "avatarFailed": "Impossible de modifier votre photo dans ce groupe. Réessayez.",
     "inviteLinkNote": "Envoyez le lien à un ami. Il rejoindra le groupe après confirmation.",
+    "publicAddressHint": "Voici le lien public du groupe. Tous les membres partagent le même.",
     "copy": "Copier",
     "close": "Fermer",
     "copied": "Lien d’invitation copié",
@@ -679,6 +696,7 @@
     "inviteLink": "Lien d'invitation",
     "pasteLink": "Coller le lien d'invitation",
     "invitedBy": "Invité par {{name}}",
+    "publicGroup": "Groupe public : toute personne disposant de ce lien peut rejoindre",
     "accept": "Accepter et rejoindre",
     "previewInvite": "Continuer",
     "loadingInvite": "Chargement de l'invitation…",
@@ -720,5 +738,18 @@
     "add": "Ajouter une réaction",
     "count": "{{emoji}} · {{count}} réactions",
     "failed": "Impossible de mettre à jour la réaction. Réessayez."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} autres réactions",
+    "morePicker": "Plus de réactions",
+    "pickerTitle": "Ajouter une réaction",
+    "detailsTitle": "Réactions",
+    "addMine": "Réagir avec {{emoji}}",
+    "removeMine": "Retirer {{emoji}}",
+    "loadReactorsFailed": "Impossible de charger les membres ayant réagi",
+    "unknownMember": "Membre",
+    "you": "Vous",
+    "formerMember": "Ancien membre"
   }
 }

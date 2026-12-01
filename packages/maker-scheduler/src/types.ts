@@ -174,10 +174,15 @@ export interface ScheduleWebhookTrigger {
   events?: string[];
   /** 发送方：预设及是否签名，或自定义格式。缺省等于 GitHub 预设并签名。 */
   source?: ScheduleWebhookSource;
+  /** 事件触发次数熔断上限（1–1000）。累计派发满该次数后自动暂停调度；缺省表示不限。 */
+  maxRuns?: number;
 }
 
-/** 写入时不接受 endpointId：新开启由引擎生成，已开启则沿用。 */
-export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId'> & { endpointId?: string };
+/** 写入时不接受 endpointId：新开启由引擎生成，已开启则沿用。maxRuns 省略保留，null 清除。 */
+export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId' | 'maxRuns'> & {
+  endpointId?: string;
+  maxRuns?: number | null;
+};
 
 /** 只含路由所需的扁平元数据；请求正文不落盘，任务需要细节时自行查询。 */
 export interface ScheduleWebhookEvent {
@@ -516,7 +521,8 @@ export interface ScheduleRunMoney {
 
 export interface CreateScheduleInput {
   name: string;
-  prompt: string;
+  /** Required for Agent execution. A script can omit it. */
+  prompt?: string;
   /** Release-compat tombstone（见 JobType 注释）。新建恒为 'prompt'，可省略。 */
   jobType?: JobType;
   /** Release-compat tombstone：老 issue-triage 的 JSON 配置；新代码不读不写。 */
@@ -630,7 +636,7 @@ export type SchedulerEvent =
    * 让 UI 能在 run 还在 running 状态时就拿到 sessionId，"Open session" 按钮即时可用。
    */
   | { type: 'session-bound'; scheduleId: string; runId: string; sessionId: string }
-  | { type: 'changed'; scheduleId: string }
+  | { type: 'changed'; scheduleId: string; projectTeammateIds?: string[] | null }
   /** in-flight 数量或并发闸门等待队列发生变化。 */
   | { type: 'runtime-state'; snapshot: SchedulerRuntimeSnapshot }
   /** 主进程在标记某个 schedule 下的已完成 run 为已读后广播，让 sidebar 未读 badge 重新拉数。 */
