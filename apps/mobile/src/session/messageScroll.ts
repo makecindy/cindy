@@ -599,7 +599,7 @@ export function mobileMessageTailKey(
   const last = items[items.length - 1];
   if (!last) return undefined;
   if (last.type === 'work_group') {
-    const childKey = last.children[last.children.length - 1]?.key ?? '';
+    const childKey = mobileMessageTailKey(last.children) ?? '';
     return `${last.key}:${childKey}`;
   }
   if (last.type === 'tool_group') {
@@ -607,7 +607,7 @@ export function mobileMessageTailKey(
     return `${last.key}:${toolKey}`;
   }
   if (last.type === 'subagent_group') {
-    const childKey = last.childItems[last.childItems.length - 1]?.key ?? '';
+    const childKey = mobileMessageTailKey(last.childItems) ?? '';
     return `${last.key}:${childKey}`;
   }
   return last.key;

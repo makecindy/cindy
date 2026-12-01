@@ -25,6 +25,7 @@ const callbackNames = [
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
   'repinAfterViewportExpand',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
+  'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
   'handleHistoryTouchMove', 'handleHistoryTouchEnd', 'handleHistoryTouchCancel',
   'handleScrollBeginDrag', 'handleScrollEndDrag', 'handleMomentumScrollBegin',
@@ -442,6 +443,25 @@ describe('streaming follow yields to the reader', () => {
       tailKey: 'latest',
     });
   });
+  // PR #14561: the scroll-only cases miss an image resize with no native scroll.
+  // Unit: size growth alone must turn the provisional near-bottom save into a bookmark.
+  it('saves the reading anchor when content grows after a near-bottom drag without another scroll', () => {
+    const h = harness();
+    h.state.itemsForStructureRef.current = [{ key: 'older' }, { key: 'latest' }] as never[];
+    h.captureCurrentHistoryAnchor.mockReturnValue({ key: 'older', viewportOffset: -12 });
+    h.handleScrollBeginDrag(h.scrollEvent(1200));
+    h.handleScroll(h.scrollEvent(1160));
+    h.handleScrollEndDrag();
+    expect(h.readingPosition.write.mock.lastCall?.[0]).toMatchObject({ atEnd: true });
+
+    h.handleContentSize(400, 2200);
+    expect(h.readingPosition.write).toHaveBeenLastCalledWith({
+      anchor: { key: 'older', viewportOffset: -12 },
+      atEnd: false,
+      tailKey: 'latest',
+    });
+  });
+
   it.each([1196, 1180].flatMap((offset) => ['missing', 'before-verify', 'after-verify'].map((end) => ({ offset, end }))))(
     'releases a cancelled drag at $offset with end event $end', ({ offset, end }) => {
       const h = harness();

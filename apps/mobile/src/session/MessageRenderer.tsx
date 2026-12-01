@@ -2521,6 +2521,30 @@ export function MessageRenderer({
   // 近底/跟随态迁移 + 「跳到底部」浮标与新消息红点;metrics 也供 DEV harness 读取。
   // 「解除跟随」的主路径是拖动意图(shouldUnpinMobileFollowOnDrag):拖动中相对起点
   // 上移超过死区立即解除(nearBottomRef 翻 false 即关掉 handleContentSize 的贴底补滚)。
+  const saveCurrentReadingPosition = useCallback(() => {
+    if (!readingPosition || !historyActiveRef.current || !initialAnchorDoneRef.current
+      || programmaticScrollInFlightRef.current || readingOlderRef.current || reopeningAnchorRef.current
+      || !(readingPositionActiveRef.current?.() ?? true)) return;
+    const metrics = scrollMetricsRef.current;
+    const atEnd = nearBottomRef.current || (metrics.viewportHeight > 0 && metrics.contentHeight > 0
+      && isNearMessageListBottom(metrics, DEFAULT_NEAR_BOTTOM_THRESHOLD));
+    const anchor = captureCurrentHistoryAnchor(true);
+    if (!anchor) return;
+    const tailKey = !atEnd ? mobileMessageTailKey(itemsForStructureRef.current) : undefined;
+    readingPosition.write({ anchor, atEnd, ...(tailKey ? { tailKey } : {}) });
+  }, [captureCurrentHistoryAnchor, readingPosition]);
+
+  const refreshReadingPositionAfterResize = useCallback((previous: typeof scrollMetricsRef.current) => {
+    // Content can grow (e.g. an image loads) without moving the native offset.
+    // Reclassify the provisional bookmark only if the near-bottom boundary changed.
+    if (!nearBottomRef.current && previous.contentHeight > 0 && previous.viewportHeight > 0
+      && scrollMetricsRef.current.contentHeight > 0
+      && isNearMessageListBottom(previous, DEFAULT_NEAR_BOTTOM_THRESHOLD)
+        !== isNearMessageListBottom(scrollMetricsRef.current, DEFAULT_NEAR_BOTTOM_THRESHOLD)) {
+      saveCurrentReadingPosition();
+    }
+  }, [saveCurrentReadingPosition]);
+
   // 「恢复跟随」走 resolveMobileNearBottomOnScroll:距离 + 明确向下方向。读历史
   // (readingOlderRef)期间禁止方向性恢复——load-earlier prepend 的 mVCP 补偿会产生
   // 程序化向下增量,短会话里会被误判成「用户滑回底部」。
@@ -2680,26 +2704,12 @@ export function MessageRenderer({
     attemptAutoLoadEarlier(metrics);
     // 分享模式:滚动驱动吸顶 check 的几何重判(内部节流,非分享模式直接返回)。
     if (shareSelectionActiveRef.current) scheduleStickyShareCheck();
-    if (initialAnchorDoneRef.current && !programmaticScrollInFlightRef.current && !readingOlderRef.current
-      && (readingPositionActiveRef.current?.() ?? true)) {
-      const anchor = captureCurrentHistoryAnchor(true);
-      const tailKey = mobileMessageTailKey(itemsForStructureRef.current);
-      const withinBottomTolerance = metrics.viewportHeight > 0 && metrics.contentHeight > 0
-        && isNearMessageListBottom(metrics, DEFAULT_NEAR_BOTTOM_THRESHOLD);
-      const savedAtEnd = nearBottomRef.current || withinBottomTolerance;
-      if (anchor && !reopeningAnchorRef.current) {
-        readingPosition?.write({
-          anchor,
-          atEnd: savedAtEnd,
-          ...(!savedAtEnd && tailKey ? { tailKey } : {}),
-        });
-      }
-    }
+    saveCurrentReadingPosition();
   }, [
     isUserControllingScroll,
     runStickToLatestVerify,
     captureCurrentHistoryAnchor,
-    reopeningPosition,
+    saveCurrentReadingPosition,
     getCurrentHistoryTopOffsetAdjustment,
     revealPositionedHistory,
     readingPosition,
@@ -2920,12 +2930,14 @@ export function MessageRenderer({
     }
     markMobileMvcpSettle();
     if (nearBottomRef.current) runStickToLatestVerify();
+    else refreshReadingPositionAfterResize(previous);
     acknowledgeCompanionReadRef.current();
   }, [
     isUserControllingScroll,
     messageListVisibility,
     markMobileMvcpSettle,
     processViewport.inspecting,
+    refreshReadingPositionAfterResize,
     runStickToLatestVerify,
     setHasNewMessages,
     setIsAwayFromBottom,
@@ -2957,7 +2969,8 @@ export function MessageRenderer({
     messageListVisibility.viewportChanged();
     reconcileReopeningAnchor();
     markMobileMvcpSettle();
-    scrollMetricsRef.current = { ...scrollMetricsRef.current, contentHeight: height };
+    const previous = scrollMetricsRef.current;
+    scrollMetricsRef.current = { ...previous, contentHeight: height };
     // readingOlderRef:load-earlier 的 prepend 也会撑高 contentHeight,但那是顶部增长、不该贴底(review P1)。
     if (readingOlderRef.current) {
       const transaction = historyPrependTransactionRef.current;
@@ -2976,6 +2989,7 @@ export function MessageRenderer({
       }
       return;
     }
+    refreshReadingPositionAfterResize(previous);
     getTailFollower().contentChanged();
     acknowledgeCompanionReadRef.current();
   }, [
@@ -2983,6 +2997,7 @@ export function MessageRenderer({
     messageListVisibility,
     reconcileReopeningAnchor,
     markMobileMvcpSettle,
+    refreshReadingPositionAfterResize,
     restoreHistoryAnchorOnce,
     scheduleHistoryAnchorRestore,
   ]);
@@ -3032,31 +3047,21 @@ export function MessageRenderer({
       ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
       : saved?.anchor?.key;
     const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
-    const tailItem = listData[listData.length - 1];
-    const currentTailKey = tailItem
-      ? (tailItem.type === 'work_group'
-          ? `${tailItem.key}:${tailItem.children[tailItem.children.length - 1]?.key ?? ''}`
-          : tailItem.type === 'tool_group'
-            ? `${tailItem.key}:${tailItem.tools[tailItem.tools.length - 1]?.key ?? ''}`
-            : tailItem.type === 'subagent_group'
-              ? `${tailItem.key}:${tailItem.childItems[tailItem.childItems.length - 1]?.key ?? ''}`
-              : tailItem.key)
-      : undefined;
-    const hasNewerTail = Boolean(saved?.tailKey && currentTailKey && saved.tailKey !== currentTailKey);
+    const restoreSaved = shouldRestoreMobileReadingPosition(saved, mobileMessageTailKey(listData));
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
-    } else if (saved && !saved.atEnd && !hasNewerTail && savedIndex >= 0) {
-      reopeningAnchorRef.current = { anchor: saved.anchor!, expires: Date.now() + 1500, corrections: 0 };
+    } else if (saved?.anchor && restoreSaved && savedIndex >= 0) {
+      reopeningAnchorRef.current = { anchor: saved.anchor, expires: Date.now() + 1500, corrections: 0 };
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       markProgrammaticScroll(false);
       // One positioning command, using the same list-owned measurement path as message links.
       // Do not enable initialScrollIndex: it conflicts with this list's dynamic measurement.
       void listRef.current?.scrollToIndex({ animated: false, index: savedIndex,
-        viewPosition: 0, viewOffset: saved.anchor!.viewportOffset });
+        viewPosition: 0, viewOffset: saved.anchor.viewportOffset });
       reconcileReopeningAnchor();
     } else {
       nearBottomRef.current = true;
