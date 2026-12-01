@@ -971,7 +971,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const homeListFilterChanged = homeListFilterRef.current !== requestedListFilter;
   const [collapsedProjectKeys, setCollapsedProjectKeys] = useRetainedHomeState<string[]>(viewSession, 'collapsedProjectKeys', [],
     (next) => saveHomeCollapse({ collapsedProjectKeys: next }));
-  const [expandedSearchProjects, setExpandedSearchProjects] = useState<string[]>([]);
+  const [expandedSearchProjects, setExpandedSearchProjects] = useRetainedHomeState<string[]>(viewSession, 'expandedSearchProjects', []);
   const [pinnedCollapsed, setPinnedCollapsed] = useRetainedHomeState(viewSession, 'pinnedCollapsed', false,
     (next) => saveHomeCollapse({ pinnedCollapsed: next }));
   // 已展开的自动化组 key(页面级 state:SectionList 虚拟化回收行组件时展开态不丢)。
@@ -2463,7 +2463,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const filterWithoutQuery = !normalizedSearchQuery && indexedSearch.activeFilterCount > 0;
   useEffect(() => {
     if (!filterWithoutQuery) setExpandedSearchProjects(current => current.length ? [] : current);
-  }, [filterWithoutQuery]);
+  }, [filterWithoutQuery, setExpandedSearchProjects]);
   const searchFilterTick = useHomeFilterClock(
     filterWithoutQuery && indexedSearch.lastActivityFilter !== 'all' && screenFocused && active,
   );
@@ -3812,7 +3812,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           : {}),
       },
     });
-  }, [filterWithoutQuery, guardedPush, listStatus, runDisclosure, setCollapsedProjectKeys, swipeRegistry]);
+  }, [filterWithoutQuery, guardedPush, listStatus, runDisclosure, setCollapsedProjectKeys, setExpandedSearchProjects, swipeRegistry]);
 
   // renderItem 提取为稳定引用:打开「选项」sheet 等与列表数据无关的页面状态变更不再改变
   // renderItem 身份,SectionList 可见行不随之全量重渲染(review P2:每行 Swipeable 动画树

@@ -1,10 +1,15 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { act, createElement, Fragment, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { getRemoteSessionPreviewCollapse } from '@cindy/maker-shared/session-list';
 import { createHomeSearchSessionFilter } from '@/session/conversationSearch';
 import { buildMobileHomePresentation, type MobileHomeProjectGroup, type MobileHomeSessionLike } from '@/session/mobileHome';
+import { getHomeViewSession, useRetainedHomeState } from '@/session/homeViewSession';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8',
@@ -51,12 +56,12 @@ function projectPreviewLimit(): string {
   return result;
 }
 
-function openProjectAction(filtered: boolean, project: MobileHomeProjectGroup) {
+function openProjectAction(filtered: boolean, project: MobileHomeProjectGroup, sharedSetter?: Dispatch<SetStateAction<string[]>>) {
   let expanded: string[] = [];
   let collapsed = [project.key];
   const guardedPush = vi.fn();
   const swipeRegistry = { closeOpenRow: vi.fn() };
-  const setExpandedSearchProjects = (update: (value: string[]) => string[]) => { expanded = update(expanded); };
+  const setExpandedSearchProjects = sharedSetter ?? ((update: (value: string[]) => string[]) => { expanded = update(expanded); });
   const setCollapsedProjectKeys = (update: (value: string[]) => string[]) => { collapsed = update(collapsed); };
   const code = ts.transpileModule(`const action = ${initializer('openProjectSessions')};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -108,6 +113,59 @@ it('expands the already filtered project instead of opening an unfiltered device
   const visible = getRemoteSessionPreviewCollapse(project.sessions, { limit, nowMs: now });
   expect(visible.visibleItems.map(row => row.session.id).sort()).toEqual(project.sessions.map(row => row.session.id).sort());
   expect(visible.hiddenCount).toBe(0);
+});
+
+// #4605 review / unit: the real Home state initializer and View all action
+// must hand the expanded project from the page to the separately mounted sidebar.
+it('keeps a filtered project expanded across the Home page and task sidebar', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  setMobileAuthOwner(null); setMobileAuthOwner('filtered-project-handoff');
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const stateCode = ts.transpileModule(
+    `const value = ${initializer('[expandedSearchProjects, setExpandedSearchProjects]')};`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const useProductionExpansion = new Function('useState', 'useRetainedHomeState', 'viewSession',
+    `${stateCode}\nreturn value;`) as (state: typeof useState, retained: typeof useRetainedHomeState,
+      session: ReturnType<typeof getHomeViewSession>) => [string[], Dispatch<SetStateAction<string[]>>];
+  let resetEffect = '';
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
+      && node.getText(source).includes('setExpandedSearchProjects')) resetEffect = node.getText(source);
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  if (!resetEffect) throw new Error('Missing filtered project reset effect');
+  const runResetEffect = new Function('useEffect', 'filterWithoutQuery', 'setExpandedSearchProjects', `${resetEffect};`);
+  const values: Record<string, string[]> = {};
+  let setPageExpanded: Dispatch<SetStateAction<string[]>>;
+  function Probe({ label, filtered }: { label: string; filtered: boolean }) {
+    const [expanded, setExpanded] = useProductionExpansion(useState, useRetainedHomeState, getHomeViewSession()) as
+      [string[], Dispatch<SetStateAction<string[]>>];
+    runResetEffect(useEffect, filtered, setExpanded);
+    values[label] = expanded;
+    if (label === 'page') setPageExpanded = setExpanded;
+    return null;
+  }
+  const render = (filtered: boolean, sidebar: boolean) => root.render(createElement(Fragment, null,
+    createElement(Probe, { key: 'page', label: 'page', filtered }),
+    sidebar ? createElement(Probe, { key: 'sidebar', label: 'sidebar', filtered }) : null,
+  ));
+  const project = { key: 'dev-a:/repo', deviceId: 'dev-a' } as MobileHomeProjectGroup;
+  try {
+    await act(async () => render(true, false));
+    await act(async () => openProjectAction(true, project, setPageExpanded).action(project));
+    expect(values.page).toEqual([project.key]);
+    await act(async () => render(true, true));
+    expect(values.sidebar).toEqual([project.key]);
+    await act(async () => render(false, true));
+    expect(values.page).toEqual([]);
+    expect(values.sidebar).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    setMobileAuthOwner(null);
+  }
 });
 
 it('keeps project navigation for an unfiltered list and for project search', () => {
