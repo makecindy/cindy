@@ -282,6 +282,7 @@ vi.mock('../inputHost', () => ({
     input = h.hostInput;
     start = h.startInput;
   },
+  clearSavedX11DisplayMode: vi.fn(),
   readDesktopDisplayModes: vi.fn(),
   setDesktopDisplayMode: vi.fn(),
   readDesktopInputPermission: vi.fn(),

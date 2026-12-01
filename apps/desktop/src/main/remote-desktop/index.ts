@@ -137,6 +137,7 @@ import {
 } from './windowsHost';
 import {
   DesktopInputHost,
+  clearSavedX11DisplayMode,
   readDesktopDisplayModes,
   isEditableDesktopPoint,
   setDesktopDisplayMode,
@@ -1479,7 +1480,9 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         ? monitors.length === 1
         : monitors.some((m) => linuxDisplay(m).id === displayId);
     }
-    return screen.getAllDisplays().some((display) => String(display.id) === displayId);
+    const present = screen.getAllDisplays().some((display) => String(display.id) === displayId);
+    if (!present) clearSavedX11DisplayMode(displayId);
+    return present;
   },
   resolution: async (displayId, modeId, beforeChange, expected) => {
     await setDesktopDisplayMode(displayId, modeId, beforeChange, false, Boolean(expected));

@@ -2,7 +2,7 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { openLinuxDesktopInput } from './linuxInputHost';
 import type { LinuxDesktopInput } from './linuxX11Input';
 import { app, powerMonitor, screen } from 'electron';
-import { linuxX11Modes } from './linuxX11Modes';
+import { linuxX11Modes, type X11RestorableOutput } from './linuxX11Modes';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -828,6 +828,15 @@ export async function readDesktopDisplayModes(
   return modes;
 }
 let changingResolution = false;
+/** RandR output identity pinned right before the first temporary X11 mode
+ * switch for a displayId, so restoration still targets the exact connector
+ * even if the new resolution made non-primary displays ambiguous. */
+const savedX11RestoreOutputs = new Map<string, X11RestorableOutput>();
+
+export function clearSavedX11DisplayMode(displayId: string): void {
+  savedX11RestoreOutputs.delete(displayId);
+}
+
 export async function setDesktopDisplayMode(
   displayId: string,
   modeId: string,
@@ -845,9 +854,38 @@ export async function setDesktopDisplayMode(
           temporary,
         });
       const displays = screen.getAllDisplays();
-      return await (isX11Desktop() && displays.some(({ id }) => String(id) === displayId)
-        ? linuxX11Modes.set(await x11ModeTarget(displays, displayId), modeId, beforeChange)
-        : setLinuxDisplayMode(displayId, modeId, beforeChange));
+      const onX11 = isX11Desktop();
+      if (onX11 && displays.some(({ id }) => String(id) === displayId)) {
+        const saved = savedX11RestoreOutputs.get(displayId);
+        if (saved && !(await saved.sameDisplay())) {
+          savedX11RestoreOutputs.delete(displayId);
+        }
+        if (restoringOriginal) {
+          const activeSaved = savedX11RestoreOutputs.get(displayId);
+          if (activeSaved && activeSaved.originalModeId === modeId) {
+            await linuxX11Modes.setOutput(activeSaved.outputName, modeId, beforeChange);
+            savedX11RestoreOutputs.delete(displayId);
+            return;
+          }
+          if (activeSaved) savedX11RestoreOutputs.delete(displayId);
+          await linuxX11Modes.set(await x11ModeTarget(displays, displayId), modeId, beforeChange);
+          return;
+        }
+        await linuxX11Modes.set(
+          await x11ModeTarget(displays, displayId),
+          modeId,
+          beforeChange,
+          (resolved) => {
+            const existing = savedX11RestoreOutputs.get(displayId);
+            if (!existing || existing.outputName !== resolved.outputName) {
+              savedX11RestoreOutputs.set(displayId, resolved);
+            }
+          },
+        );
+        return;
+      }
+      if (onX11) savedX11RestoreOutputs.delete(displayId);
+      return await setLinuxDisplayMode(displayId, modeId, beforeChange);
     }
     if (
       process.platform !== 'darwin' ||

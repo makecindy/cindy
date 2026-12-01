@@ -15,6 +15,11 @@ export interface X11RandrOutput {
   normal: boolean;
   bounds: Bounds;
 }
+export interface X11RestorableOutput {
+  outputName: string;
+  originalModeId: string;
+  sameDisplay: () => Promise<boolean>;
+}
 type Output = X11RandrOutput & {
   modes: RemoteDesktopDisplayMode[];
 };
@@ -172,15 +177,23 @@ export class LinuxX11Modes {
     return targets.some((target) => this.matching(outputs, target) !== undefined);
   }
 
-  async set(target: X11ModeTarget, modeId: string, beforeChange: () => void): Promise<void> {
-    const display = await this.pin().catch(() => {
-      throw unavailable();
-    });
-    const output = this.matching(await this.outputs(display), target);
-    const selected = output?.modes.find((mode) => mode.id === modeId);
-    if (!output || !selected || !(await display.current()))
+  private async applyMode(
+    display: { current(): Promise<boolean>; environment: NodeJS.ProcessEnv },
+    output: Output,
+    modeId: string,
+    beforeChange: () => void,
+    onBeforeWrite?: (resolved: X11RestorableOutput) => void,
+  ): Promise<void> {
+    const currentMode = output.modes.find((mode) => mode.current);
+    const selected = output.modes.find((mode) => mode.id === modeId);
+    if (!currentMode || !selected || !(await display.current()))
       throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
     beforeChange();
+    onBeforeWrite?.({
+      outputName: output.name,
+      originalModeId: currentMode.id,
+      sameDisplay: display.current,
+    });
     await this.run(
       ['--output', output.name, '--mode', '0x' + Number(selected.id).toString(16)],
       display.environment,
@@ -193,6 +206,43 @@ export class LinuxX11Modes {
       ?.modes.find((mode) => mode.current);
     if (!(await display.current()) || actual?.id !== modeId)
       throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+  }
+
+  async set(
+    target: X11ModeTarget,
+    modeId: string,
+    beforeChange: () => void,
+    onBeforeWrite?: (resolved: X11RestorableOutput) => void,
+  ): Promise<void> {
+    const display = await this.pin().catch(() => {
+      throw unavailable();
+    });
+    const output = this.matching(await this.outputs(display), target);
+    if (!output) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+    await this.applyMode(display, output, modeId, beforeChange, onBeforeWrite);
+  }
+
+  /** Switch a previously resolved RandR output directly by connector name,
+   * avoiding re-matching display bounds when a temporary switch made the
+   * current multi-monitor topology ambiguous. */
+  async setOutput(
+    outputName: string,
+    modeId: string,
+    beforeChange: () => void,
+  ): Promise<void> {
+    const display = await this.pin().catch(() => {
+      throw unavailable();
+    });
+    const rawOutput = (await this.outputs(display)).find(
+      (candidate) => candidate.name === outputName && candidate.normal,
+    );
+    const modes = rawOutput?.modes.filter((mode) => mode.width > 0 && mode.height > 0) ?? [];
+    const output =
+      rawOutput && modes.length > 1 && modes.filter((mode) => mode.current).length === 1
+        ? { ...rawOutput, modes }
+        : undefined;
+    if (!output) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+    await this.applyMode(display, output, modeId, beforeChange);
   }
 }
 
