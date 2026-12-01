@@ -22,9 +22,10 @@ export interface ChatExecutionLifecycle<TTerminal> {
 /**
  * Creates the one-shot state machine for one server execution epoch.
  *
- * It records transitions independently of the live request and session logic.
- * A cancellation is terminal for this record: markSettled leaves it cancelled
- * even after the cancellation receipt has been delivered.
+ * This diagnostic record tracks local transitions independently of delivery.
+ * Cancellation is terminal here, even when markSettled runs. A concurrent
+ * direct-room handoff can still send a complete receipt while this record
+ * remains cancelled. Read the delivery result from the Chat Server receipt.
  */
 export function createChatExecutionLifecycle<TTerminal>(ref: ChatExecutionRef): ChatExecutionLifecycle<TTerminal> {
   let state: ChatExecutionLifecycleState = 'claimed';
