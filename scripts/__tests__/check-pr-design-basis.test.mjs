@@ -75,8 +75,12 @@ test("任意 *-design.md 或小写 design.md 不再误算设计依据", () => {
 	assert.equal(passes("MY-DESIGN.md"), false);
 });
 
-test("Mobile src 下所有界面文件都算 UI 路径", () => {
+test("手机界面与鸿蒙系统资源触发设计依据校验", () => {
 	for (const file of [
+		"apps/harmony/entry/src/main/ets/pages/Index.ets",
+		"apps/harmony/entry/src/main/resources/dark/element/color.json",
+		"apps/harmony/entry/src/main/resources/base/media/composer_add.svg",
+		"apps/harmony/AppScope/resources/base/media/launcher.png",
 		"apps/mobile/src/plugins/PluginDetailView.tsx",
 		"apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx",
 		"apps/mobile/src/inputHandoff/InputHandoffSheet.ios.tsx",
@@ -85,7 +89,12 @@ test("Mobile src 下所有界面文件都算 UI 路径", () => {
 		"apps/mobile/src/plugins/PluginTaskPickerView.ios.ts",
 		"apps/mobile/src/session/Something.android.ts",
 	]) assert.equal(isUiPath(file), true, file);
-	for (const file of ["apps/mobile/src/device-link/client.ts", "apps/mobile/app.config.js", "packages/maker-shared/src/x.tsx"]) {
+	for (const file of [
+		"apps/harmony/entry/src/main/ets/services/attachmentFiles.ets",
+		"apps/harmony/entry/src/main/resources/rawfile/legal/notices.txt",
+		"apps/harmony/docs/ui-evidence/structure/home.png",
+		"apps/mobile/src/device-link/client.ts", "apps/mobile/app.config.js", "packages/maker-shared/src/x.tsx",
+	]) {
 		assert.equal(isUiPath(file), false, file);
 	}
 });

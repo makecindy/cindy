@@ -9,10 +9,11 @@
 > `apps/desktop/src/main/{userDataPath,regionUserData,legacyUserDataMigration}.ts`、
 > `apps/desktop/src/test/vitest/{user-data-dir-setup,testDirectoryTemplate}.ts`、
 > `apps/mobile/src/auth/secureStorage.ts`、`apps/mobile/src/**/*{C,c}redential*.ts`、
-> `packages/**/*{C,c}redential*.ts`、
+> `apps/harmony/entry/src/main/ets/EntryAbility.ets`、`apps/harmony/entry/src/main/ets/services/{platform,cache,workspace,sso}.js`、
+> `apps/harmony/entry/src/main/ets/services/attachmentFiles.ets`、`packages/**/*{C,c}redential*.ts`、
 > `apps/desktop/src/main/authManager.ts`、`apps/desktop/src/main/localProfile*Migration*.ts`、`apps/desktop/src/main/maker-host/codex-auth-*.ts`
 
-本文约束 Desktop、Mobile、共享 package、脚本和测试中的本地文件写入。数据库 migration
+本文约束 Desktop、Mobile、HarmonyOS、共享 package、脚本和测试中的本地文件写入。数据库 migration
 另见 [`database-and-migrations.md`](database-and-migrations.md)，Renderer 与 IPC 边界另见
 [`electron-security-and-process-boundaries.md`](electron-security-and-process-boundaries.md)。
 
@@ -411,6 +412,7 @@ relay 原有 60 秒主动续期节流保持不变。
 | 自动化任务 Webhook | `owners/<账号>/schedule-webhooks/`：`state.json` 存本机端口、排队事件所属的本机路由 ID、固定元数据和 24 小时投递回执，不含请求正文和密钥；`secrets/<路由 ID>.enc` 存开发版本机入口的 safeStorage 加密签名密钥；`remote-identities.json` 只存任务 ID 与本机触发路由 ID 的对应关系，不含云端 URL 或密钥，创建请求前落盘、云端删除确认后清除，离线关闭时保留以防重启复用旧地址。宿主创建时固定账号目录，队列、身份与密钥的读写及清理始终使用该目录，停止后的迟到操作不得改用新账号目录。均为 0600 原子写入；触发条件关闭或任务删除时清理本机队列与密钥，启动时补清孤儿文件。加密不可用时生成密钥明确报错，不回退明文；启动不访问钥匙串，首个事件才解密。见 `scheduler-host/webhook/index.ts` 与 `__tests__/host.test.ts` |
 | macOS 桌面小组件数据 | `~/Library/Application Support/<应用 bundle id>/Widgets/usage-widget-snapshot.json`，Desktop 主进程在桌面上放了 Cindy 小组件时写入，内容与手机组件读到的快照相同（订阅余量与每日用量，不含凭证），原子替换写入、权限 0600。桌面小组件扩展的沙盒只开放这一目录、只读（`native/desktop-widgets/build.mjs` 按 bundle id 生成路径与 entitlements）。退出登录后写成空状态，不再保留上一个账号的读数；App 卸载不会自动删除。见 `apps/desktop/src/main/quota-overview/desktopWidgets.ts` |
 | Mobile 登录凭证 | `expo-secure-store` 的 `cindy.mobile.auth.session.v1`（当前登录的 refresh token 与区域）和 `cindy.mobile.auth.accounts.v1`（已存账号的凭证）。iOS 钥匙串档位为「开机后首次解锁起可读写」（`AFTER_FIRST_UNLOCK`）：用户在锁屏通知或 Apple Watch 上点了按钮，App 要在后台续期登录才能把结果送到电脑，见[通知上的按钮](../product-rules/notification-actions.md)。两项必须同档——续期同时读写二者，只改一项会在锁屏时提前失败。已有条目在下一次写入时改档，不做单独迁移；其余钥匙串条目（设备 ID、设备身份、中转与 Agent 网络密钥等）保持「解锁时可读」。App 在锁屏状态下被系统从后台拉起时不读写、不清理任何凭证（`lockedLaunchGate.ts`）。锁屏时读不到这两项不算退出登录：续期报 `AUTH_STORAGE_LOCKED`，调用方按可重试失败处理，不清本机数据。冷启动仅在账号与区域均匹配时展示缓存资料；暂时无法确认身份则显示「正在恢复登录状态」，回前台、网络恢复和退避计时会重试。普通业务 401 最多续期重放一次，续期的网络错误、5xx 或无法识别的 401 均保留会话。认证服务明确拒绝现有凭证时要求重新登录。若读取成功但账号库已损坏，登录页提供恢复入口，只有成功完成显式登录后才修复该记录。见 `apps/mobile/src/auth/secureStorage.ts` |
+| 鸿蒙登录与任务数据 | 登录凭证写系统 Asset Store；加密 ArkData 按账号隔离，任务草稿和历史再区分电脑与任务。退出、撤权和迟到结果的验收见[鸿蒙开发与验收](harmony-development.md)。 |
 | 模型组 | `owners/<账号>/model-groups.json` 只存用户建的路线与模式（名字、引用的供应商连接 ID 与模型、选法、例外），全部删除即删文件；`owners/<账号>/model-group-decisions.json` 存最近 50 次选择（组名、模型、来源、推理强度、原因、当时的配额与时间），不含消息、任务标题、账号或凭证，原子写入，损坏按空读取，登录前不读写。见 `main/model-groups/store.ts`、`decisionLog.ts`。 |
 | 模型组任务记录 | `owners/<账号>/model-group-session-bindings.json` 按任务 id 记这个任务来自哪条路线或模式（组的 id）以及正在用的候选（引擎 + 供应商连接 ID + 模型），最多保留最新 2000 条；撞配额时据此提议换来源。不含消息、任务标题、账号或凭证，原子写入，损坏按空读取，登录前不读写。见 `main/model-groups/sessionBindings.ts`。 |
 | 个人 IM 机器人的「群聊」总表 | `owners/<账号>/<渠道>-chat-settings.json`（Telegram、Discord、钉钉、企业微信；飞书沿用 `feishu-group-settings.json`，同一形状）按机器人 → 群 ID（私聊共用一条 `@dm`）记用户单独改过的项目目录（只收侧栏本机项目）、模型路由、权限档、「群成员也能提问」、成员提问是否暂停与群名，以及 Telegram / 钉钉升级时是否已登记过旧群（`seeded`）；每个机器人最多 500 个群，全部改回跟随即删该群记录。不含消息、成员身份或凭证，原子替换写入 0600；损坏时按「没有按群设置」读取（群成员按平台默认，不会放宽）、保留原文件并拒绝覆写。见 `main/im/shared/chatSettingsStore.ts`。 |

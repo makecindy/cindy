@@ -31,5 +31,5 @@
 ## 云推送与真机待验
 
 1. **应用身份。** 当前开发包实际调用 Push Kit 返回 `1000900010`（应用身份不合法）。需要匹配的华为应用标识、Push Kit 权益、发行或联调签名，以及可安装该包的鸿蒙真机。[华为 Push Kit token 指南](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-get-token/)
-2. **服务端投递。** 本地可读的设备服务注册处理只接受 iOS/APNs 和 Android/FCM。客户端预留同一个 `PUT /api/device-link/push-token`，候选组合为 `platform=harmonyos`、`provider=huawei`、`appVariant=cn`，由服务端维护方共同确定。服务端须支持注册、轮换、解绑和真实华为投递，并在通知点击参数中带与注册一致的 `accountId` 和现有任务 `deepLink`。还需回归已发布的 APNs/FCM 通路。
+2. **服务端投递。** 模拟器在获取 token 时停止，本轮未取得华为注册或投递回执。客户端使用 `PUT /api/device-link/push-token`，候选组合为 `platform=harmonyos`、`provider=huawei`、`appVariant=cn`，由服务端维护方共同确定。服务端须支持注册、轮换、解绑和真实华为投递，并在通知点击参数中带与注册一致的 `accountId` 和现有任务 `deepLink`。还需回归已发布的 APNs/FCM 通路。
 3. **最终验收。** 用真实 Host 完成一次任务，关联同一条终态的服务端投递回执、签名真机锁屏收件和点击后打开的任务。再复测进程被系统回收、换账号、撤权，以及真人录音、打断和实际切网。另在模拟器锁屏期间试发过本地测试通知，未观察到可确认的锁屏卡片。通知中心点击通过的记录仅覆盖返回任务。完成真机投递验收后再核准 M3 的通知发行范围。

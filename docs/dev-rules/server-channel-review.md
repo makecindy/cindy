@@ -1,7 +1,7 @@
 # 服务器通道调用审查
 
 > 权威审查规则。新增或修改任何直接、间接的服务器请求、订阅、推送、同步、轮询或重试时适用，
-> 包括 Desktop Renderer／Main、Mobile、共享 package 和插件宿主调用方，不只检查网络实现目录。
+> 包括 Desktop Renderer／Main、iOS／Android、鸿蒙、共享 package 和插件宿主调用方，不只检查网络实现目录。
 >
 > **读取时机**：新增或修改直接／间接的服务器请求、订阅、推送、同步、轮询或重试（包括界面调用方）之前；
 > 下列路径只是通道实现所在，调用方在其它目录时同样适用
@@ -9,6 +9,7 @@
 > `apps/desktop/src/main/device-link/**`、`apps/mobile/src/device-link/**`、
 > `apps/desktop/src/main/maker-ipc/**/{chatServer,chatWorkPolling}*`、
 > `apps/desktop/src/main/companion-cloud/**`、
+> `apps/harmony/entry/src/main/ets/services/{platform,workspace,homeDevices,groupChats,companions,roomActions,nativeEntry}.js`、
 > `apps/desktop/src/main/{heartbeatService,clientEndpointsService}.ts`、
 > `apps/desktop/src/main/serverApiClient*`、`apps/mobile/src/chat/chatServer*`、`config/endpoint*`
 

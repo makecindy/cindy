@@ -211,7 +211,7 @@ test("project-owned iOS podspecs declare the repository Apache-2.0 license", () 
 });
 
 test("every SPDX document is structurally consistent and has valid license expressions", () => {
-  for (const artifact of artifactNames) {
+  for (const artifact of [...artifactNames, "mobile-harmony"]) {
     const file = path.join(noticesDir, "sbom", `${artifact}.spdx.json`);
     const document = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(document.spdxVersion, "SPDX-2.3");

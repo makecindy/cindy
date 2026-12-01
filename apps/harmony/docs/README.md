@@ -6,6 +6,8 @@
 
 输入区、消息与审批、登录与列表三批的操作结果见 [UI 验收记录](ui-validation.md)。正式签名、Host 与系统版本、权限披露和商店材料见 [M4 发行准备](m4-readiness.md)。
 
+日常开发、CI、HAP 构建与公开验收材料按[鸿蒙开发与验收](../../../docs/dev-rules/harmony-development.md)执行。下文记录选型时的基线，当前能力与待验条件见 [M4 发行矩阵](m4-readiness.md)。
+
 ## 选型依据
 
 2026-11-26 检查的 Cindy 主仓基线为 `59d46dee61`。移动端使用 Expo SDK 58、RN 0.88.1 与 React 19.3.0，依赖 Expo Router、SecureStore、Notifications、Audio、Updates、Worklets 和 WebView 等。27 个本地模块目录中，Agent-Net 和远程凭证模块都只注册了 Apple 与 Android。首版可按用户路径裁剪模块，身份与传输仍需接入真实平台能力。[移动端依赖](../../mobile/package.json) · [Agent-Net 模块](../../mobile/modules/cindy-agent-net/expo-module.config.json) · [远程凭证模块](../../mobile/modules/cindy-remote-credentials/expo-module.config.json)
@@ -45,5 +47,5 @@ RNOH 由鸿蒙侧 CPF-RN 社区维护，华为开发者文档列为跨平台方�
 
 ## 影响首版范围的两项兼容问题
 
-1. 共享设备分类当前只识别 ios、android。旧客户端可能把新平台值当成候选电脑。开发前要核对设备字段的发布端、消费端和仍在使用的旧客户端，以新旧互见结果确定支持范围。[设备分类](../../../packages/maker-shared/src/deviceList.ts) · [云端伙伴选择电脑](../../mobile/src/chat/cloudCompanion.ts)
-2. 已检查的移动推送注册模型只表达 APNs、FCM。华为通知需要 AppGallery Connect 权益、客户端 token 和服务端实际投递。现网华为通道状态尚待核实；如需扩充服务端契约，单列协作任务，保留已发布客户端的注册行为。[推送注册模型](../../mobile/src/notifications/pushRegistrationModel.ts) · [华为 token 与权益](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-get-token/)
+1. 选型时的共享设备分类只识别 ios、android。旧客户端可能把新平台值当成候选电脑。开发前要核对设备字段的发布端、消费端和仍在使用的旧客户端，以新旧互见结果确定支持范围。[设备分类](../../../packages/maker-shared/src/deviceList.ts) · [云端伙伴选择电脑](../../mobile/src/chat/cloudCompanion.ts)
+2. 选型时 iOS／Android 的公开客户端使用 APNs、FCM。华为通知需要 AppGallery Connect 权益、客户端 token 和服务端实际投递。现网华为通道状态尚待核实；如需扩充服务端契约，单列协作任务，保留已发布客户端的注册行为。[推送注册模型](../../mobile/src/notifications/pushRegistrationModel.ts) · [华为 token 与权益](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-get-token/)

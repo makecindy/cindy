@@ -8,6 +8,8 @@
 本文是 Mobile 日常开发命令及其使用条件的权威说明；可执行脚本以当前 checkout 的根
 `package.json` 与 `apps/mobile/package.json` 为代码事实源。
 
+本页适用于 `apps/mobile` 的 iOS／Android 工程。原生鸿蒙手机使用[独立的 DevEco 构建与模拟器流程](harmony-development.md)。
+
 ## 日常模拟器入口
 
 macOS 上启动手机版只需要一条命令，可重复运行（比如设备闲置关机后）：

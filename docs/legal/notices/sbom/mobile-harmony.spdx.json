@@ -1,0 +1,1823 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "cindy-mobile-harmony",
+  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/604717f7e66024daac795eb0c188a38f020ba3fd7b7f02152d393c8f9c1b9ac0",
+  "creationInfo": {
+    "created": "2026-11-30T04:53:32Z",
+    "creators": [
+      "Tool: scripts/generate-third-party-notices.mjs"
+    ]
+  },
+  "packages": [
+    {
+      "name": "KaTeX WOFF2 fonts",
+      "SPDXID": "SPDXRef-Package-a95fa4c65a9b05ae",
+      "versionInfo": "0.16.47",
+      "downloadLocation": "https://registry.npmjs.org/katex/-/katex-0.16.47.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "OFL-1.1",
+      "licenseDeclared": "OFL-1.1",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "LiteLLM mascot SVG path (adapted)",
+      "SPDXID": "SPDXRef-Package-5cfa9bdbf62d839b",
+      "versionInfo": "adapted",
+      "downloadLocation": "https://github.com/BerriAI/litellm-docs/blob/main/static/img/logo.svg",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "Lobe Icons SVG paths (vendored)",
+      "SPDXID": "SPDXRef-Package-82458194310410e0",
+      "versionInfo": "5.14.0",
+      "downloadLocation": "https://github.com/lobehub/lobe-icons/tree/v5.14.0",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "lucide-react-native SVG paths",
+      "SPDXID": "SPDXRef-Package-f5e03aa0e01591e7",
+      "versionInfo": "0.468.0",
+      "downloadLocation": "https://registry.npmjs.org/lucide-react-native/-/lucide-react-native-0.468.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "Magpie SVG mark (adapted)",
+      "SPDXID": "SPDXRef-Package-4ca8318bb935f57f",
+      "versionInfo": "adapted",
+      "downloadLocation": "https://github.com/yetone/magpie/blob/main/site/public/img/magpie-small.svg",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "simple-icons SVG paths",
+      "SPDXID": "SPDXRef-Package-c7c1ef32a9ef2133",
+      "versionInfo": "16.27.0",
+      "downloadLocation": "https://registry.npmjs.org/simple-icons/-/simple-icons-16.27.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "CC0-1.0",
+      "licenseDeclared": "CC0-1.0",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "@braintree/sanitize-url",
+      "SPDXID": "SPDXRef-Package-017026e536421222",
+      "versionInfo": "7.1.2",
+      "downloadLocation": "https://registry.npmjs.org/@braintree/sanitize-url/-/sanitize-url-7.1.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40braintree/sanitize-url@7.1.2"
+        }
+      ]
+    },
+    {
+      "name": "@chevrotain/gast",
+      "SPDXID": "SPDXRef-Package-9b3ab4a493f4aa62",
+      "versionInfo": "11.1.2",
+      "downloadLocation": "https://registry.npmjs.org/@chevrotain/gast/-/gast-11.1.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40chevrotain/gast@11.1.2"
+        }
+      ]
+    },
+    {
+      "name": "@chevrotain/regexp-to-ast",
+      "SPDXID": "SPDXRef-Package-377368330d711fb8",
+      "versionInfo": "11.1.2",
+      "downloadLocation": "https://registry.npmjs.org/@chevrotain/regexp-to-ast/-/regexp-to-ast-11.1.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40chevrotain/regexp-to-ast@11.1.2"
+        }
+      ]
+    },
+    {
+      "name": "@chevrotain/utils",
+      "SPDXID": "SPDXRef-Package-4ae91258255333ba",
+      "versionInfo": "11.1.2",
+      "downloadLocation": "https://registry.npmjs.org/@chevrotain/utils/-/utils-11.1.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40chevrotain/utils@11.1.2"
+        }
+      ]
+    },
+    {
+      "name": "@iconify/utils",
+      "SPDXID": "SPDXRef-Package-09175e0b56c3e099",
+      "versionInfo": "3.0.2",
+      "downloadLocation": "https://registry.npmjs.org/@iconify/utils/-/utils-3.0.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40iconify/utils@3.0.2"
+        }
+      ]
+    },
+    {
+      "name": "@mermaid-js/parser",
+      "SPDXID": "SPDXRef-Package-d338c97019873b28",
+      "versionInfo": "1.2.0",
+      "downloadLocation": "https://registry.npmjs.org/@mermaid-js/parser/-/parser-1.2.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40mermaid-js/parser@1.2.0"
+        }
+      ]
+    },
+    {
+      "name": "@ungap/structured-clone",
+      "SPDXID": "SPDXRef-Package-e05114bd9aa4d371",
+      "versionInfo": "1.3.3",
+      "downloadLocation": "https://registry.npmjs.org/@ungap/structured-clone/-/structured-clone-1.3.3.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40ungap/structured-clone@1.3.3"
+        }
+      ]
+    },
+    {
+      "name": "@upsetjs/venn.js",
+      "SPDXID": "SPDXRef-Package-0c97f8b6c876e3d5",
+      "versionInfo": "2.0.0",
+      "downloadLocation": "https://registry.npmjs.org/@upsetjs/venn.js/-/venn.js-2.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40upsetjs/venn.js@2.0.0"
+        }
+      ]
+    },
+    {
+      "name": "chevrotain",
+      "SPDXID": "SPDXRef-Package-8b4fa67a388db1a3",
+      "versionInfo": "11.1.2",
+      "downloadLocation": "https://registry.npmjs.org/chevrotain/-/chevrotain-11.1.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/chevrotain@11.1.2"
+        }
+      ]
+    },
+    {
+      "name": "chevrotain-allstar",
+      "SPDXID": "SPDXRef-Package-5a6f0ec2670a781e",
+      "versionInfo": "0.3.1",
+      "downloadLocation": "https://registry.npmjs.org/chevrotain-allstar/-/chevrotain-allstar-0.3.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/chevrotain-allstar@0.3.1"
+        }
+      ]
+    },
+    {
+      "name": "cose-base",
+      "SPDXID": "SPDXRef-Package-0a2c6e08111154f0",
+      "versionInfo": "1.0.3",
+      "downloadLocation": "https://registry.npmjs.org/cose-base/-/cose-base-1.0.3.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/cose-base@1.0.3"
+        }
+      ]
+    },
+    {
+      "name": "cose-base",
+      "SPDXID": "SPDXRef-Package-41f0b426a81dafe3",
+      "versionInfo": "2.2.0",
+      "downloadLocation": "https://registry.npmjs.org/cose-base/-/cose-base-2.2.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/cose-base@2.2.0"
+        }
+      ]
+    },
+    {
+      "name": "cytoscape",
+      "SPDXID": "SPDXRef-Package-f05f4980e9b275f1",
+      "versionInfo": "3.33.3",
+      "downloadLocation": "https://registry.npmjs.org/cytoscape/-/cytoscape-3.33.3.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/cytoscape@3.33.3"
+        }
+      ]
+    },
+    {
+      "name": "cytoscape-cose-bilkent",
+      "SPDXID": "SPDXRef-Package-52128874caa06086",
+      "versionInfo": "4.1.0",
+      "downloadLocation": "https://registry.npmjs.org/cytoscape-cose-bilkent/-/cytoscape-cose-bilkent-4.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/cytoscape-cose-bilkent@4.1.0"
+        }
+      ]
+    },
+    {
+      "name": "cytoscape-fcose",
+      "SPDXID": "SPDXRef-Package-96e653c93ada5311",
+      "versionInfo": "2.2.0",
+      "downloadLocation": "https://registry.npmjs.org/cytoscape-fcose/-/cytoscape-fcose-2.2.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/cytoscape-fcose@2.2.0"
+        }
+      ]
+    },
+    {
+      "name": "d3",
+      "SPDXID": "SPDXRef-Package-1d63ad0b47944978",
+      "versionInfo": "7.9.0",
+      "downloadLocation": "https://registry.npmjs.org/d3/-/d3-7.9.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3@7.9.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-array",
+      "SPDXID": "SPDXRef-Package-2801d3948f2acb02",
+      "versionInfo": "2.12.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-array/-/d3-array-2.12.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-array@2.12.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-array",
+      "SPDXID": "SPDXRef-Package-36e1ca03daa5d944",
+      "versionInfo": "3.2.4",
+      "downloadLocation": "https://registry.npmjs.org/d3-array/-/d3-array-3.2.4.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-array@3.2.4"
+        }
+      ]
+    },
+    {
+      "name": "d3-axis",
+      "SPDXID": "SPDXRef-Package-95bd5a8b56dc0c2e",
+      "versionInfo": "3.0.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-axis/-/d3-axis-3.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-axis@3.0.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-brush",
+      "SPDXID": "SPDXRef-Package-25ba64097d93aed6",
+      "versionInfo": "3.0.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-brush/-/d3-brush-3.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-brush@3.0.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-chord",
+      "SPDXID": "SPDXRef-Package-933bef347e9430e7",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-chord/-/d3-chord-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-chord@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-color",
+      "SPDXID": "SPDXRef-Package-85caa0edfe0f69f2",
+      "versionInfo": "3.1.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-color/-/d3-color-3.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-color@3.1.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-contour",
+      "SPDXID": "SPDXRef-Package-48120a22abad9e4c",
+      "versionInfo": "4.0.2",
+      "downloadLocation": "https://registry.npmjs.org/d3-contour/-/d3-contour-4.0.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-contour@4.0.2"
+        }
+      ]
+    },
+    {
+      "name": "d3-delaunay",
+      "SPDXID": "SPDXRef-Package-7293c8070b691530",
+      "versionInfo": "6.0.4",
+      "downloadLocation": "https://registry.npmjs.org/d3-delaunay/-/d3-delaunay-6.0.4.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-delaunay@6.0.4"
+        }
+      ]
+    },
+    {
+      "name": "d3-dispatch",
+      "SPDXID": "SPDXRef-Package-deeaaad2f8c4d884",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-dispatch/-/d3-dispatch-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-dispatch@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-drag",
+      "SPDXID": "SPDXRef-Package-e832a135380ad722",
+      "versionInfo": "3.0.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-drag/-/d3-drag-3.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-drag@3.0.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-dsv",
+      "SPDXID": "SPDXRef-Package-ba076890e530aa35",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-dsv/-/d3-dsv-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-dsv@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-ease",
+      "SPDXID": "SPDXRef-Package-040c16f5e1d78ca4",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-ease/-/d3-ease-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-ease@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-fetch",
+      "SPDXID": "SPDXRef-Package-18ccfaca6eaddaac",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-fetch/-/d3-fetch-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-fetch@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-force",
+      "SPDXID": "SPDXRef-Package-bd390683e0e7db43",
+      "versionInfo": "3.0.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-force/-/d3-force-3.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-force@3.0.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-format",
+      "SPDXID": "SPDXRef-Package-3ae2fdf17b9d5c27",
+      "versionInfo": "3.1.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-format/-/d3-format-3.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-format@3.1.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-geo",
+      "SPDXID": "SPDXRef-Package-205dd99e348ab9ce",
+      "versionInfo": "3.1.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-geo/-/d3-geo-3.1.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-geo@3.1.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-hierarchy",
+      "SPDXID": "SPDXRef-Package-08845611c5b67632",
+      "versionInfo": "3.1.2",
+      "downloadLocation": "https://registry.npmjs.org/d3-hierarchy/-/d3-hierarchy-3.1.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-hierarchy@3.1.2"
+        }
+      ]
+    },
+    {
+      "name": "d3-interpolate",
+      "SPDXID": "SPDXRef-Package-0afdd507b3437f1b",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-interpolate/-/d3-interpolate-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-interpolate@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-path",
+      "SPDXID": "SPDXRef-Package-43d775ab4af33ebb",
+      "versionInfo": "1.0.9",
+      "downloadLocation": "https://registry.npmjs.org/d3-path/-/d3-path-1.0.9.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-path@1.0.9"
+        }
+      ]
+    },
+    {
+      "name": "d3-path",
+      "SPDXID": "SPDXRef-Package-5e1e4e7034238ff5",
+      "versionInfo": "3.1.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-path/-/d3-path-3.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-path@3.1.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-polygon",
+      "SPDXID": "SPDXRef-Package-80dcb3fd1bb2aa8e",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-polygon/-/d3-polygon-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-polygon@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-quadtree",
+      "SPDXID": "SPDXRef-Package-cdd96c3961459336",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-quadtree/-/d3-quadtree-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-quadtree@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-random",
+      "SPDXID": "SPDXRef-Package-b22dbe3ed4af3612",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-random/-/d3-random-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-random@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-sankey",
+      "SPDXID": "SPDXRef-Package-5c2e7e20c39f1296",
+      "versionInfo": "0.12.3",
+      "downloadLocation": "https://registry.npmjs.org/d3-sankey/-/d3-sankey-0.12.3.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-sankey@0.12.3"
+        }
+      ]
+    },
+    {
+      "name": "d3-scale",
+      "SPDXID": "SPDXRef-Package-8c54866fdf66061e",
+      "versionInfo": "4.0.2",
+      "downloadLocation": "https://registry.npmjs.org/d3-scale/-/d3-scale-4.0.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-scale@4.0.2"
+        }
+      ]
+    },
+    {
+      "name": "d3-scale-chromatic",
+      "SPDXID": "SPDXRef-Package-9147bc16fad08c0b",
+      "versionInfo": "3.1.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-scale-chromatic/-/d3-scale-chromatic-3.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-scale-chromatic@3.1.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-selection",
+      "SPDXID": "SPDXRef-Package-f7abcea5ac2473f9",
+      "versionInfo": "3.0.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-selection/-/d3-selection-3.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-selection@3.0.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-shape",
+      "SPDXID": "SPDXRef-Package-477e130028371596",
+      "versionInfo": "1.3.7",
+      "downloadLocation": "https://registry.npmjs.org/d3-shape/-/d3-shape-1.3.7.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-shape@1.3.7"
+        }
+      ]
+    },
+    {
+      "name": "d3-shape",
+      "SPDXID": "SPDXRef-Package-b65a6a75632ec17c",
+      "versionInfo": "3.2.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-shape/-/d3-shape-3.2.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-shape@3.2.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-time",
+      "SPDXID": "SPDXRef-Package-72336d9327868efa",
+      "versionInfo": "3.1.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-time/-/d3-time-3.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-time@3.1.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-time-format",
+      "SPDXID": "SPDXRef-Package-050bc44529d0c961",
+      "versionInfo": "4.1.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-time-format/-/d3-time-format-4.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-time-format@4.1.0"
+        }
+      ]
+    },
+    {
+      "name": "d3-timer",
+      "SPDXID": "SPDXRef-Package-630433a82479570e",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-timer/-/d3-timer-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-timer@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-transition",
+      "SPDXID": "SPDXRef-Package-0b5f650a05dad6d8",
+      "versionInfo": "3.0.1",
+      "downloadLocation": "https://registry.npmjs.org/d3-transition/-/d3-transition-3.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-transition@3.0.1"
+        }
+      ]
+    },
+    {
+      "name": "d3-zoom",
+      "SPDXID": "SPDXRef-Package-ae18ecefbdfa0205",
+      "versionInfo": "3.0.0",
+      "downloadLocation": "https://registry.npmjs.org/d3-zoom/-/d3-zoom-3.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/d3-zoom@3.0.0"
+        }
+      ]
+    },
+    {
+      "name": "dagre-d3-es",
+      "SPDXID": "SPDXRef-Package-d5f803211a5369f6",
+      "versionInfo": "7.0.14",
+      "downloadLocation": "https://registry.npmjs.org/dagre-d3-es/-/dagre-d3-es-7.0.14.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/dagre-d3-es@7.0.14"
+        }
+      ]
+    },
+    {
+      "name": "dayjs",
+      "SPDXID": "SPDXRef-Package-bfe46c873426dce6",
+      "versionInfo": "1.11.20",
+      "downloadLocation": "https://registry.npmjs.org/dayjs/-/dayjs-1.11.20.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/dayjs@1.11.20"
+        }
+      ]
+    },
+    {
+      "name": "dompurify",
+      "SPDXID": "SPDXRef-Package-38ad756b9ceb948e",
+      "versionInfo": "3.4.0",
+      "downloadLocation": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "(MPL-2.0 OR Apache-2.0)",
+      "licenseDeclared": "(MPL-2.0 OR Apache-2.0)",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/dompurify@3.4.0"
+        }
+      ]
+    },
+    {
+      "name": "es-toolkit",
+      "SPDXID": "SPDXRef-Package-2cc8388bbc3b21f3",
+      "versionInfo": "1.45.1",
+      "downloadLocation": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.45.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/es-toolkit@1.45.1"
+        }
+      ]
+    },
+    {
+      "name": "hachure-fill",
+      "SPDXID": "SPDXRef-Package-6a9924816790bda4",
+      "versionInfo": "0.5.2",
+      "downloadLocation": "https://registry.npmjs.org/hachure-fill/-/hachure-fill-0.5.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/hachure-fill@0.5.2"
+        }
+      ]
+    },
+    {
+      "name": "internmap",
+      "SPDXID": "SPDXRef-Package-d42f3a87ebda9e26",
+      "versionInfo": "2.0.3",
+      "downloadLocation": "https://registry.npmjs.org/internmap/-/internmap-2.0.3.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/internmap@2.0.3"
+        }
+      ]
+    },
+    {
+      "name": "js-yaml",
+      "SPDXID": "SPDXRef-Package-8f45382471476cce",
+      "versionInfo": "4.1.1",
+      "downloadLocation": "https://registry.npmjs.org/js-yaml/-/js-yaml-4.1.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/js-yaml@4.1.1"
+        }
+      ]
+    },
+    {
+      "name": "katex",
+      "SPDXID": "SPDXRef-Package-db94e5704e24afca",
+      "versionInfo": "0.16.45",
+      "downloadLocation": "https://registry.npmjs.org/katex/-/katex-0.16.45.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/katex@0.16.45"
+        }
+      ]
+    },
+    {
+      "name": "katex",
+      "SPDXID": "SPDXRef-Package-449725bc466fd161",
+      "versionInfo": "0.16.47",
+      "downloadLocation": "https://registry.npmjs.org/katex/-/katex-0.16.47.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/katex@0.16.47"
+        }
+      ]
+    },
+    {
+      "name": "khroma",
+      "SPDXID": "SPDXRef-Package-9e833e5693585973",
+      "versionInfo": "2.1.0",
+      "downloadLocation": "https://registry.npmjs.org/khroma/-/khroma-2.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/khroma@2.1.0"
+        }
+      ]
+    },
+    {
+      "name": "langium",
+      "SPDXID": "SPDXRef-Package-6844fe1c1d189d2b",
+      "versionInfo": "4.2.0",
+      "downloadLocation": "https://registry.npmjs.org/langium/-/langium-4.2.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/langium@4.2.0"
+        }
+      ]
+    },
+    {
+      "name": "layout-base",
+      "SPDXID": "SPDXRef-Package-effcbf26318db2fd",
+      "versionInfo": "1.0.2",
+      "downloadLocation": "https://registry.npmjs.org/layout-base/-/layout-base-1.0.2.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/layout-base@1.0.2"
+        }
+      ]
+    },
+    {
+      "name": "layout-base",
+      "SPDXID": "SPDXRef-Package-b6657286ca57eae8",
+      "versionInfo": "2.0.1",
+      "downloadLocation": "https://registry.npmjs.org/layout-base/-/layout-base-2.0.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/layout-base@2.0.1"
+        }
+      ]
+    },
+    {
+      "name": "lodash-es",
+      "SPDXID": "SPDXRef-Package-377cfa7c8d419ea7",
+      "versionInfo": "4.17.23",
+      "downloadLocation": "https://registry.npmjs.org/lodash-es/-/lodash-es-4.17.23.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/lodash-es@4.17.23"
+        }
+      ]
+    },
+    {
+      "name": "lodash-es",
+      "SPDXID": "SPDXRef-Package-41509fd59003885e",
+      "versionInfo": "4.18.1",
+      "downloadLocation": "https://registry.npmjs.org/lodash-es/-/lodash-es-4.18.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/lodash-es@4.18.1"
+        }
+      ]
+    },
+    {
+      "name": "marked",
+      "SPDXID": "SPDXRef-Package-8b3359d8d7cfb319",
+      "versionInfo": "16.3.0",
+      "downloadLocation": "https://registry.npmjs.org/marked/-/marked-16.3.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/marked@16.3.0"
+        }
+      ]
+    },
+    {
+      "name": "mermaid",
+      "SPDXID": "SPDXRef-Package-1107fd3b01934681",
+      "versionInfo": "11.16.0",
+      "downloadLocation": "https://registry.npmjs.org/mermaid/-/mermaid-11.16.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/mermaid@11.16.0"
+        }
+      ]
+    },
+    {
+      "name": "path-data-parser",
+      "SPDXID": "SPDXRef-Package-307d65578d80bee4",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "https://registry.npmjs.org/path-data-parser/-/path-data-parser-0.1.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/path-data-parser@0.1.0"
+        }
+      ]
+    },
+    {
+      "name": "points-on-curve",
+      "SPDXID": "SPDXRef-Package-a5a1a9789c9c9fa8",
+      "versionInfo": "0.2.0",
+      "downloadLocation": "https://registry.npmjs.org/points-on-curve/-/points-on-curve-0.2.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/points-on-curve@0.2.0"
+        }
+      ]
+    },
+    {
+      "name": "points-on-path",
+      "SPDXID": "SPDXRef-Package-357a328a448d93cd",
+      "versionInfo": "0.2.1",
+      "downloadLocation": "https://registry.npmjs.org/points-on-path/-/points-on-path-0.2.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/points-on-path@0.2.1"
+        }
+      ]
+    },
+    {
+      "name": "roughjs",
+      "SPDXID": "SPDXRef-Package-3ec1962a0e131b68",
+      "versionInfo": "4.6.6",
+      "downloadLocation": "https://registry.npmjs.org/roughjs/-/roughjs-4.6.6.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/roughjs@4.6.6"
+        }
+      ]
+    },
+    {
+      "name": "stylis",
+      "SPDXID": "SPDXRef-Package-5eddfefff22717f6",
+      "versionInfo": "4.3.6",
+      "downloadLocation": "https://registry.npmjs.org/stylis/-/stylis-4.3.6.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/stylis@4.3.6"
+        }
+      ]
+    },
+    {
+      "name": "ts-dedent",
+      "SPDXID": "SPDXRef-Package-32f22fb542ebab14",
+      "versionInfo": "2.2.0",
+      "downloadLocation": "https://registry.npmjs.org/ts-dedent/-/ts-dedent-2.2.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/ts-dedent@2.2.0"
+        }
+      ]
+    },
+    {
+      "name": "uuid",
+      "SPDXID": "SPDXRef-Package-b875389095af5f49",
+      "versionInfo": "14.0.0",
+      "downloadLocation": "https://registry.npmjs.org/uuid/-/uuid-14.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/uuid@14.0.0"
+        }
+      ]
+    },
+    {
+      "name": "vscode-jsonrpc",
+      "SPDXID": "SPDXRef-Package-a5d05f10df8c5728",
+      "versionInfo": "8.2.0",
+      "downloadLocation": "https://registry.npmjs.org/vscode-jsonrpc/-/vscode-jsonrpc-8.2.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/vscode-jsonrpc@8.2.0"
+        }
+      ]
+    },
+    {
+      "name": "vscode-languageserver-protocol",
+      "SPDXID": "SPDXRef-Package-d83b31c45a07451c",
+      "versionInfo": "3.17.5",
+      "downloadLocation": "https://registry.npmjs.org/vscode-languageserver-protocol/-/vscode-languageserver-protocol-3.17.5.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/vscode-languageserver-protocol@3.17.5"
+        }
+      ]
+    },
+    {
+      "name": "vscode-languageserver-textdocument",
+      "SPDXID": "SPDXRef-Package-c700b1ad50a6123d",
+      "versionInfo": "1.0.12",
+      "downloadLocation": "https://registry.npmjs.org/vscode-languageserver-textdocument/-/vscode-languageserver-textdocument-1.0.12.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/vscode-languageserver-textdocument@1.0.12"
+        }
+      ]
+    },
+    {
+      "name": "vscode-languageserver-types",
+      "SPDXID": "SPDXRef-Package-718d95fdf2a25028",
+      "versionInfo": "3.17.5",
+      "downloadLocation": "https://registry.npmjs.org/vscode-languageserver-types/-/vscode-languageserver-types-3.17.5.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/vscode-languageserver-types@3.17.5"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-a95fa4c65a9b05ae"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5cfa9bdbf62d839b"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-82458194310410e0"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-f5e03aa0e01591e7"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-4ca8318bb935f57f"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-c7c1ef32a9ef2133"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-017026e536421222"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-9b3ab4a493f4aa62"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-377368330d711fb8"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-4ae91258255333ba"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-09175e0b56c3e099"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-d338c97019873b28"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-e05114bd9aa4d371"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-0c97f8b6c876e3d5"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-8b4fa67a388db1a3"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5a6f0ec2670a781e"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-0a2c6e08111154f0"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-41f0b426a81dafe3"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-f05f4980e9b275f1"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-52128874caa06086"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-96e653c93ada5311"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-1d63ad0b47944978"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-2801d3948f2acb02"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-36e1ca03daa5d944"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-95bd5a8b56dc0c2e"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-25ba64097d93aed6"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-933bef347e9430e7"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-85caa0edfe0f69f2"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-48120a22abad9e4c"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-7293c8070b691530"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-deeaaad2f8c4d884"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-e832a135380ad722"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-ba076890e530aa35"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-040c16f5e1d78ca4"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-18ccfaca6eaddaac"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-bd390683e0e7db43"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-3ae2fdf17b9d5c27"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-205dd99e348ab9ce"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-08845611c5b67632"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-0afdd507b3437f1b"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-43d775ab4af33ebb"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5e1e4e7034238ff5"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-80dcb3fd1bb2aa8e"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-cdd96c3961459336"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-b22dbe3ed4af3612"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5c2e7e20c39f1296"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-8c54866fdf66061e"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-9147bc16fad08c0b"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-f7abcea5ac2473f9"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-477e130028371596"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-b65a6a75632ec17c"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-72336d9327868efa"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-050bc44529d0c961"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-630433a82479570e"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-0b5f650a05dad6d8"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-ae18ecefbdfa0205"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-d5f803211a5369f6"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-bfe46c873426dce6"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-38ad756b9ceb948e"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-2cc8388bbc3b21f3"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-6a9924816790bda4"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-d42f3a87ebda9e26"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-8f45382471476cce"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-db94e5704e24afca"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-449725bc466fd161"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-9e833e5693585973"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-6844fe1c1d189d2b"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-effcbf26318db2fd"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-b6657286ca57eae8"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-377cfa7c8d419ea7"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-41509fd59003885e"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-8b3359d8d7cfb319"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-1107fd3b01934681"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-307d65578d80bee4"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-a5a1a9789c9c9fa8"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-357a328a448d93cd"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-3ec1962a0e131b68"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5eddfefff22717f6"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-32f22fb542ebab14"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-b875389095af5f49"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-a5d05f10df8c5728"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-d83b31c45a07451c"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-c700b1ad50a6123d"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-718d95fdf2a25028"
+    }
+  ]
+}

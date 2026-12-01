@@ -82,6 +82,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify HarmonyOS client contracts
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}
+        run: |
+          if ! git diff --quiet "$BASE_REF" HEAD -- apps/harmony apps/mobile/src apps/desktop/src/shared \
+            apps/desktop/src/main/cindy-media packages config docs/legal/notices docs/legal/vendor \
+            scripts/generate-third-party-notices.mjs scripts/refresh-harmony-asset-licenses.py \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml .github/workflows/ci.yml; then
+            npm ci --prefix apps/harmony/tools --workspaces=false
+            node --test apps/harmony/tools/*.test.mjs
+          fi
+
       - name: Verify managed voice prompt compatibility
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}

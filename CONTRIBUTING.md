@@ -51,14 +51,18 @@ Git LFS 和依赖安装。该文档是安装命令的唯一权威说明；本指
 启动方式、区域选择、安全重启和验证命令见
 [Desktop 开发、启动与验证](docs/dev-rules/desktop-development.md)。
 
-### 手机端
+### iOS 与 Android
 
 模拟器、原生重建和验证命令见
 [Mobile 开发、模拟器与验证](docs/dev-rules/mobile-development.md)。
 
+### 原生鸿蒙手机端
+
+在 DevEco Studio 打开 `apps/harmony`。工具依赖、模拟器安装、签名真机与可公开的验收材料见[鸿蒙开发与验收](docs/dev-rules/harmony-development.md)。
+
 ### 验证
 
-根据改动范围按 [AGENTS.md](AGENTS.md) 的风险分层原则选择检查；Desktop 和 Mobile 的
+根据改动范围按 [AGENTS.md](AGENTS.md) 的风险分层原则选择检查；各客户端的
 命令分别以对应开发规则为准。涉及数据库、协议、端点、移动端 scope 或其他专项规则时，
 继续读取对应专题并运行其检查。PR 中必须写明实际执行的命令和结果；未执行的高相关
 验证必须说明原因。

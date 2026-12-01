@@ -1,11 +1,13 @@
 // Bundle the client contracts and the mobile login geometry used by ArkUI.
 import { build } from 'esbuild';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { legalFiles } from './distribution-files.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-await build({
+const bundle = await build({
   absWorkingDir: root,
   stdin: {
     resolveDir: root,
@@ -121,7 +123,7 @@ await build({
   },
   banner: { js: "import systemDateTime from '@ohos.systemDateTime'; const harmonyNow = () => systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE);" },
   define: { 'performance.now': 'harmonyNow' },
-  bundle: true, format: 'esm', target: 'es2021',
+  metafile: true, bundle: true, format: 'esm', target: 'es2021',
   nodePaths: [fileURLToPath(new URL('node_modules', import.meta.url))],
   outfile: 'apps/harmony/entry/src/main/ets/services/protocol.generated.js',
   plugins: [{
@@ -141,7 +143,27 @@ await build({
 // Package the same offline diagram and formula engines shipped on Android.
 const rawDir = resolve(root, 'apps/harmony/entry/src/main/resources/rawfile');
 mkdirSync(rawDir, { recursive: true });
-const visualAssets = Object.fromEntries(readFileSync(resolve(root,'apps/mobile/src/session/richContentAssets.generated.ts'),'utf8')
+const source = readFileSync(resolve(root, 'apps/mobile/src/session/richContentAssets.generated.ts'), 'utf8').replace(/\r\n/g, '\n');
+const inventory = JSON.parse(readFileSync(resolve(root, 'docs/legal/vendor/harmony-asset-licenses.json'), 'utf8'));
+if (createHash('sha256').update(source).digest('hex') !== inventory.assetSha256) {
+  throw new Error('Update the Harmony asset license inventory for the changed mobile rich-content bundle');
+}
+const sbom = JSON.parse(readFileSync(resolve(root, legalFiles['mobile-harmony.spdx.json']), 'utf8'));
+const packages = new Set(sbom.packages.map(pkg => pkg.name + '@' + pkg.versionInfo));
+for (const pkg of inventory.packages) {
+  if (!packages.has(pkg.name + '@' + pkg.version)) throw new Error('Regenerate Harmony SBOM for ' + pkg.name);
+}
+for (const [input, usage] of Object.entries(Object.values(bundle.metafile.outputs)[0].inputs)) {
+  if (!usage.bytesInOutput || !input.includes('node_modules/')) continue;
+  let dir = dirname(resolve(root, input));
+  while (!existsSync(resolve(dir, 'package.json')) && dirname(dir) !== dir) dir = dirname(dir);
+  const pkg = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'));
+  if (!packages.has(pkg.name + '@' + pkg.version)) throw new Error('Missing Harmony HAP notice for ' + input);
+}
+const legalDir = resolve(rawDir, 'legal');
+mkdirSync(legalDir, { recursive: true });
+for (const [name, relative] of Object.entries(legalFiles)) copyFileSync(resolve(root, relative), resolve(legalDir, name));
+const visualAssets = Object.fromEntries(source
   .split('\n').flatMap(line => {
     const m = /^export const (MOBILE_\w+) = (".*");$/.exec(line);
     return m ? [[m[1], JSON.parse(m[2])]] : [];

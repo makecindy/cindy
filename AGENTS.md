@@ -5,7 +5,7 @@ Cindy 是面向大众用户的开源 AI 助手，连接模型、工具与设备�
 
 ## 仓库边界与安全底线
 
-- 本仓库只负责 desktop、mobile 及其共享 packages。
+- 本仓库负责 Desktop、iOS／Android、原生鸿蒙客户端及其共享 packages。
 - 服务端位于独立仓库；除非用户明确要求，不要跨仓修改服务端。
 - 开始工作前先检查工作区状态，不覆盖、不回退用户已有改动。
 - 先读实际代码和测试，再决定实现；不要只依赖文档猜测现状。
@@ -33,6 +33,7 @@ Cindy 面向大众用户，让人以简单高效的方式用 AI 完成工作。�
 | --- | --- | --- |
 | Desktop：main、renderer、preload、数据库、个人 IM / 官方 hook | [apps/desktop/AGENTS.md](apps/desktop/AGENTS.md) | [Desktop 开发](docs/dev-rules/desktop-development.md) |
 | Mobile：Expo 页面、远程调用、原生配置与模块；在手机上查看效果 | [apps/mobile/AGENTS.md](apps/mobile/AGENTS.md) | [Mobile 开发与冷更边界](docs/dev-rules/mobile-development.md) |
+| HarmonyOS：ArkUI 手机页面、系统能力、Device Link 与原生 HAP | [apps/harmony/AGENTS.md](apps/harmony/AGENTS.md) | [鸿蒙开发与验收](docs/dev-rules/harmony-development.md) |
 | maker-core：Agent 编排、prompt、工具、translator、用量 | [packages/maker-core/AGENTS.md](packages/maker-core/AGENTS.md) | [Agent 行为](docs/dev-rules/maker-core-and-agent-behavior.md) |
 
 ## 找到要读的规则
