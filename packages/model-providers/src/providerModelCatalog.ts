@@ -86,7 +86,7 @@ const manufacturerGenerationRows = ['openai', 'anthropic', 'google', 'xai', 'dee
 
 // Account roots share model records, while each account keeps its own destination.
 function copilotCatalogEndpoint(endpoint: string): string {
-  return /^https:\/\/api\.(?:individual|business|enterprise)\.githubcopilot\.com(?:\/v1)?$/.test(endpoint)
+  return /^https:\/\/api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com(?:\/v1)?$/.test(endpoint)
     ? 'https://api.individual.githubcopilot.com' : endpoint;
 }
 
