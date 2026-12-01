@@ -18,7 +18,7 @@ export { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, build
 export {
   AgentNetSessionLinks, agentNetRequestLane, agentNetSessionLane, isSessionUnlinkedPushChannel, type AgentNetSessionLinksOptions,
 } from './session/sessionLinks.js';
-export { outboundOnSession, routeSessionPeers } from './session/sessionRouting.js';
+export { outboundOnSession, routeSessionPeers, type RouteSessionPeersOptions } from './session/sessionRouting.js';
 export {
   PEER_LINK_CONNECTION_METHODS, PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS, PEER_LINK_MERGED_METHODS, PEER_LINK_ROUTED_METHODS, SESSION_INVOKE_REPLAY,
   type PeerInvokePayload, type PeerLinkConnectionMethod, type PeerLinkDeviceLinkTransportMethod, type PeerLinkMergedMethod, type PeerLinkRoutedMethod,

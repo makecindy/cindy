@@ -4803,6 +4803,7 @@
         "enableProvider": "Ativar este fornecedor",
         "icon": "Ícone da ligação",
         "appearance": "Nome e ícone",
+        "resetName": "Repor o nome predefinido",
         "ownImage": "Escolher imagem",
         "imageError": "Escolha uma imagem PNG, JPG ou WebP com menos de 10 MB.",
         "connectionIcon": {
@@ -9440,6 +9441,8 @@
         "hostTools_handoffDetail": "Usar as ferramentas da Cindy para enviar mensagens para tarefas existentes. As operações que precisam da tarefa atual exigem um destino explícito.",
         "hostTools_usage": "Ler a utilização e o estado dos grupos de computadores",
         "hostTools_usageDetail": "Lê os identificadores, planos, períodos de quota e horas de atualização das contas locais de Claude/Codex ligadas à tua conta Cindy. Lê a utilização registada por dia e modelo, os custos estimados, a configuração e o estado dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou noutros computadores autorizados da mesma conta. Não permite ler e-mails de início de sessão das subscrições, diretórios de contas, impressões de identidade internas, credenciais ou ficheiros, nem alterar contas ou definições. Também lê a quota de tarefas acessíveis, incluindo noutro computador autorizado da mesma conta ou num fornecedor partilhado que permita ver a quota.",
+        "hostTools_github": "PR do GitHub e ligações a tarefas",
+        "hostTools_githubDetail": "Neste computador ou noutros computadores ligados à mesma conta Cindy, lê o estado, as alterações e os detalhes dos pull requests do GitHub e procura ou gere as respetivas ligações a tarefas.",
         "hostTools_settings": "Definições da aplicação",
         "hostTools_settingsDetail": "Usar as ferramentas da Cindy para ler e alterar a configuração. Os segredos não são devolvidos e os dados confidenciais são introduzidos por si.",
         "hostTools_scheduler": "Gestão de automatizações",
@@ -24132,7 +24135,9 @@
         "offline": "Offline. Abra o Cindy nesse computador para transferir a partir dele",
         "remote-control-off": "Ative primeiro “Permitir que dispositivos da mesma conta controlem este computador” nesse computador",
         "control-disabled": "O controlo desse computador está desativado aqui. Volte a ativá-lo em Ligação remota"
-      }
+      },
+      "thisComputer": "este computador",
+      "refresh": "Atualizar"
     },
     "reading": "A ler as definições de “{{name}}”…",
     "errors": {
@@ -24217,7 +24222,9 @@
       "sshDescription": "Este computador cria uma nova chave SSH, “{{name}}” adiciona-a a estes servidores depois de o permitir lá e, em seguida, cada servidor é testado. As chaves privadas nunca saem do respetivo computador.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · As credenciais podem ser copiadas com Chaves",
-      "checklistDescriptionWithKeys": "Os inícios de sessão e as permissões do sistema ficam no computador original; as chaves só são copiadas depois de “{{name}}” o permitir. Depois de transferir, conclua o resto a partir desta lista."
+      "checklistDescriptionWithKeys": "Os inícios de sessão e as permissões do sistema ficam no computador original; as chaves só são copiadas depois de “{{name}}” o permitir. Depois de transferir, conclua o resto a partir desta lista.",
+      "partialSections": "Desta vez não foi possível ler parte do conteúdo desse computador ({{sections}}). Abaixo aparece apenas o que foi lido.",
+      "skillLocalTransfer": "Transferência encriptada a partir de «{{name}}» (confirmada lá)"
     },
     "permissions": {
       "title": "Confirmar permissões dos plugins",
@@ -24269,7 +24276,16 @@
       "SSH_HOST_NOT_FOUND": "Este servidor já não está no outro computador",
       "SSH_AUTH_FAILED": "A chave foi adicionada, mas o servidor recusou este computador",
       "SSH_CONNECT_FAILED": "Este computador não consegue chegar ao servidor; talvez só esteja acessível a partir da rede do outro computador",
-      "SSH_KEY_FILE_NOT_FOUND": "O novo ficheiro de chave não foi encontrado neste computador"
+      "SSH_KEY_FILE_NOT_FOUND": "O novo ficheiro de chave não foi encontrado neste computador",
+      "SKILL_TOO_LARGE": "O arquivo do Skill excede o limite de 10 MB; copie-o manualmente",
+      "SKILL_NOT_FOUND": "Este Skill já não existe no outro computador",
+      "SKILL_INVALID": "O pacote do Skill é inválido e não foi possível importá-lo",
+      "SKILL_INVALID_NAME": "O nome do Skill não pode ser importado automaticamente; copie-o manualmente",
+      "SKILL_INVALID_FRONTMATTER": "Os metadados de SKILL.md estão incompletos; copie-o manualmente",
+      "SKILL_MISSING_SKILL_MD": "Falta SKILL.md no pacote do Skill",
+      "SKILL_CONFLICT_USER_OWNED": "Já existe um Skill com o mesmo nome aqui",
+      "SKILL_TRANSFER_FAILED": "Não foi possível transferir este Skill do outro computador; copie-o manualmente",
+      "SKILL_BUSY": "Este Skill está ocupado noutra instalação; tente novamente em breve"
     },
     "checklist": {
       "done": "Concluído",
@@ -24350,7 +24366,17 @@
       },
       "startAll_one": "Concluir {{count}} item em sequência",
       "startAll_other": "Concluir {{count}} itens em sequência",
-      "startAll_many": "Concluir {{count}} itens em sequência"
+      "startAll_many": "Concluir {{count}} itens em sequência",
+      "local-mcp": {
+        "title": "Configurar o MCP local «{{name}}» neste computador",
+        "detail": "Os servidores MCP locais correm no computador original; configure-o em separado neste computador",
+        "action": "Abrir ferramentas"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Aparência",
@@ -24372,7 +24398,16 @@
       "modelCatalogOverrides": "Parâmetros de modelo alterados",
       "modelPriceOverrides": "Preços dos modelos",
       "autoUpdate": "Instalar atualizações quando inativo",
-      "updateChannel": "Canal beta"
+      "updateChannel": "Canal beta",
+      "displayLanguage": "Idioma de apresentação",
+      "appShortcuts": "Atalhos de teclado",
+      "screenshotTranslation": "Idioma de tradução de capturas",
+      "browserBackend": "Motor do navegador",
+      "lspMode": "Análise de código LSP",
+      "sharedGlobalSkills": "Partilhar Skills globais entre Agents",
+      "pluginEnginePrefs": "Motores de plugins e modelos",
+      "providerFastPolicy": "Modo rápido",
+      "pluginConcurrency": "Limites de concorrência de plugins"
     },
     "settings": {
       "title": "Assistente de migração",
@@ -24404,8 +24439,21 @@
         "notice": "Se não for o próprio a configurar um computador novo, recuse.",
         "more": "e mais {{count}}",
         "allow": "Permitir",
-        "deny": "Recusar"
+        "deny": "Recusar",
+        "skills": "Skills locais (cópia encriptada para esse computador; os Skills aqui mantêm-se inalterados):"
       }
+    },
+    "sections": {
+      "settings": "Definições",
+      "rendererPrefs": "Preferências de interface",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Fornecedores de modelos",
+      "builtinTools": "Ferramentas integradas",
+      "access": "Definições de acesso",
+      "hints": "Indicações de ligação",
+      "sshHosts": "Servidores SSH"
     }
   },
   "featureIntro": {

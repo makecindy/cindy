@@ -34,6 +34,9 @@ export function setupTransferPromptText(prompt: SetupTransferPrompt): { message:
       : '';
     sections.push(`${t('setupMigration.transfer.prompt.ssh')}\n${bulletList(prompt.ssh.hosts)}${fingerprint}`);
   }
+  if (prompt.skills && prompt.skills.length > 0) {
+    sections.push(`${t('setupMigration.transfer.prompt.skills')}\n${bulletList(prompt.skills)}`);
+  }
   sections.push(fill(t('setupMigration.transfer.prompt.code'), { code: prompt.code }));
   sections.push(t('setupMigration.transfer.prompt.notice'));
   return {

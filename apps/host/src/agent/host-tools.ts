@@ -4,7 +4,7 @@ import { createLiziMcpProviders, type OrcaMcpDeps, type SchedulerMcpDeps, type T
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
@@ -48,6 +48,10 @@ interface Options {
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript'>;
+  getPluginPendingCallLookup?: () => {
+    pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
+    pendingCallSessionIdsFor(ghostId: string): readonly string[];
+  } | null;
   terminal?: HostTerminalService;
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
@@ -181,6 +185,13 @@ export function createHostToolService(options: Options) {
   const providers = createLiziMcpProviders({
     ...(options.scheduler ? { scheduler: {
       ...options.scheduler,
+      ...(options.getPluginPendingCallLookup ? {
+        getPluginPendingCallSessionIds: (pluginId: string) => {
+          const lookup = options.getPluginPendingCallLookup!();
+          if (!lookup) return [];
+          return resolvePendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId, lookup);
+        },
+      } : {}),
       describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,
