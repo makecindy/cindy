@@ -43,6 +43,7 @@ export function accessChatDisplayCache(input: unknown): unknown {
   let value = request.action === 'remove' ? null : request.value;
   let retiredBotIds: string[] | null = null;
   let hasNewRetirements = false;
+  let rosterFieldsWereOverridden = false;
   if (request.action === 'write' && request.key === 'cloud-homes') {
     // Failed/missing hydration must never erase deletions we have not loaded.
     if (cloudHomes?.scope !== scope) throwIpcError('PRECONDITION_FAILED', 'Cloud display cache must be loaded before writing');
@@ -85,6 +86,8 @@ export function accessChatDisplayCache(input: unknown): unknown {
           if (actor && typeof actor.externalId === 'string' && !retired.has(actor.externalId)) actors.set(actor.externalId, actor);
         }
       }
+      rosterFieldsWereOverridden = Array.isArray(incoming.actors) && incoming.actors.some(actor =>
+        actor && actors.has(actor.externalId) && JSON.stringify(actors.get(actor.externalId)) !== JSON.stringify(actor));
       value = { ...cloudHomes.value, actors: [...actors.values()], retiredBotIds };
     }
   }
@@ -98,5 +101,6 @@ export function accessChatDisplayCache(input: unknown): unknown {
   if (request.key === 'cloud-homes' && request.action === 'remove') cloudHomes = null;
   rmSync(`${file}.bak`, { force: true });
   if (request.action === 'remove') rmSync(file, { force: true });
-  return retiredBotIds ? { retiredBotIds, retirementRevision: cloudHomes!.revision } : null;
+  return retiredBotIds ? { retiredBotIds, retirementRevision: cloudHomes!.revision,
+    ...(rosterFieldsWereOverridden ? { rosterFieldsWereOverridden } : {}) } : null;
 }

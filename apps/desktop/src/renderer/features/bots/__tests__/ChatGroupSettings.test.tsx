@@ -169,6 +169,31 @@ it('appends original-name pinyin matches after existing matches and restores the
   expect(visibleNames()).toEqual(names);
 });
 
+// Unit: Members tab must follow the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
+// other AI/buddies -> human members) instead of arbitrary server order, and restore it after search.
+it('orders group members by role and AI identity in the Members tab and keeps that order on search clear', () => {
+  const data = group();
+  data.members = [
+    { actorId: 'h1', botId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'other-bot', botId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'admin', botId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'my-bot', botId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'cindy', botId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'owner', botId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'h2', botId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+  ];
+  const expected = ['Chris', 'Bryan', 'Cindy', '小满', 'ss5 (whoissp)', 'Timon', 'BigOrange'];
+  renderAt(data);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const rows = within(screen.getByTestId('chat-group-members'));
+  const visibleNames = () => rows.getAllByText(text => expected.includes(text)).map(node => node.textContent);
+  expect(visibleNames()).toEqual(expected);
+  fireEvent.change(field('searchMembers'), { target: { value: 'c' } });
+  expect(visibleNames()).toEqual(['Chris', 'Cindy']);
+  fireEvent.change(field('searchMembers'), { target: { value: '' } });
+  expect(visibleNames()).toEqual(expected);
+});
+
 // Unit: the real management page must expose the permission only to managers;
 // invitation-menu tests previously covered read-only canInvite, not changing it.
 it.each(['owner', 'admin'] as const)('lets a %s change member invitations without changing other group rules', async role => {

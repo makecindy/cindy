@@ -132,6 +132,45 @@ it.each([
   const restarted = renderHook(view);
   await waitFor(() => expect(restarted.result.current.map(bot => bot.id).sort()).toEqual(change === 'revive' ? ['bo', 'mia'] : []));
 });
+// #11303 review, unit tier: a different window advances the retirement revision
+// while Bo's new home is waiting to be saved. The cold mirror must keep the new home.
+it.each(['queued', 'in flight'])('reconfirms a home change %s when another window retires an unrelated companion', async timing => {
+  h.cacheRoot = mkdtempSync(path.join(tmpdir(), 'cindy-9760-home-'));
+  const request = { owner: h.owner, key: 'cloud-homes' } as const;
+  const bo = { ...old.actors[0]!, id: 'actor-bo', externalId: 'bo', name: 'Bo' };
+  const initial = { ...old, actors: [bo] };
+  const updated = { ...initial, actors: [{ ...bo, homeDeviceId: 'new-home', name: 'Updated Bo' }] };
+  fresh = timing === 'queued' ? initial : updated;
+  const seed = accessChatDisplayCache({ ...request, action: 'read' }) as { retirementRevision: number };
+  accessChatDisplayCache({ ...request, action: 'write', value: { ...initial, ...seed } });
+  let finish!: () => void;
+  window.electronAPI.maker.chatDisplayCache = (async (input: { action: string; key: string }) => {
+    if (input.key !== request.key) return null;
+    if (input.action === 'write' && !finish) {
+      return new Promise(resolve => { finish = () => resolve(accessChatDisplayCache(input)); });
+    }
+    return accessChatDisplayCache(input);
+  }) as never;
+
+  const probe = renderHook(() => useCompanionCloud());
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  if (timing === 'queued') {
+    fresh = { ...initial, actors: [{ ...bo, homeDeviceId: 'intermediate-home' }] };
+    await act(async () => refreshCompanionCloudSettled());
+  }
+  fresh = updated;
+  accessChatDisplayCache({ ...request, action: 'write', value: { ...initial, ...seed, newlyRetiredBotIds: ['mia'] } });
+  await act(async () => finish());
+  await waitFor(() => expect(accessChatDisplayCache({ ...request, action: 'read' }))
+    .toMatchObject({ actors: updated.actors, retiredBotIds: ['mia'] }));
+
+  probe.unmount();
+  resetCompanionCloudStoreForTests();
+  window.electronAPI.maker.getCompanionCloudState = async () => { throw new Error('offline after restart'); };
+  const cold = renderHook(() => useCompanionCloud());
+  await waitFor(() => expect(cold.result.current.actors).toEqual(updated.actors));
+});
+
 it('removes a deleted offline identity from visible rows, non-hook routing and durable roster', async () => {
   localStorage.setItem(`cindy.remoteBots.v1.${h.owner.dataOwnerId}`, JSON.stringify([row, { ...row, id: 'ordinary' }]));
   const probe = renderHook(view);

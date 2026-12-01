@@ -29,7 +29,7 @@ let hydration: Promise<boolean> | null = null;
 // one in-flight write so the same removal is not replayed after a successful receipt.
 let pendingRetirements = new Map<string, { version: number; fence: number | undefined }>();
 let pendingRevivals = new Map<string, { version: number; fence: number | undefined }>();
-let pendingWrite: CompanionCloudSnapshot | null = null;
+let pendingWrite: { roster: CompanionCloudSnapshot; fence: number | undefined } | null = null;
 let writing: object | null = null;
 let retiredBotIds = new Set<string>();
 // Hydration may succeed after a live roster was already displayed. Remember its
@@ -57,7 +57,8 @@ function persist(): void {
   pendingWrite = null;
   // Reconfirm queued work after a failed write or a newer receipt invalidates
   // its basis. There may be no further push to trigger another refresh.
-  if (!hydratedOwner || [...pendingRetirements.values(), ...pendingRevivals.values()].some(intent => intent.fence !== retirementRevision)) {
+  if (!hydratedOwner || next.fence !== retirementRevision
+    || [...pendingRetirements.values(), ...pendingRevivals.values()].some(intent => intent.fence !== retirementRevision)) {
     hydratedOwner = '';
     void refreshCompanionCloudSettled();
     return;
@@ -69,12 +70,18 @@ function persist(): void {
   void Promise.resolve().then(() => {
     if (!isDataOwnerGenerationCurrent(requestOwner) || writing !== flight) return null;
     return companionCloudApi()?.chatDisplayCache?.({ action: 'write', key: 'cloud-homes', owner: requestOwner,
-      value: { ...next, retiredBotIds: [...retiredBotIds], newlyRetiredBotIds: retirements.map(([id]) => id),
-        revivedBotIds: revivals.map(([id]) => id), retirementRevision } });
+      value: { ...next.roster, retiredBotIds: [...retiredBotIds], newlyRetiredBotIds: retirements.map(([id]) => id),
+        revivedBotIds: revivals.map(([id]) => id), retirementRevision: next.fence } });
   }).then(value => {
     if (!isDataOwnerGenerationCurrent(requestOwner) || writing !== flight) return;
-    const receipt = value as { retiredBotIds?: unknown; retirementRevision?: number } | null;
+    const receipt = value as { retiredBotIds?: unknown; retirementRevision?: number; rosterFieldsWereOverridden?: boolean } | null;
     retirementRevision = receipt?.retirementRevision;
+    if (receipt?.rosterFieldsWereOverridden) {
+      // Main kept newer on-disk entries. Re-read the live roster before writing
+      // fields which may have been ignored, even if no other snapshot is queued.
+      hydratedOwner = '';
+      pendingWrite ??= next;
+    }
     // A newer removal/revival of the same identity still needs its own receipt.
     for (const [id, version] of retirements) if (pendingRetirements.get(id) === version) pendingRetirements.delete(id);
     for (const [id, version] of revivals) if (pendingRevivals.get(id) === version) pendingRevivals.delete(id);
@@ -94,7 +101,7 @@ function persist(): void {
   }).finally(() => {
     if (!isDataOwnerGenerationCurrent(requestOwner) || writing !== flight) return;
     writing = null;
-    // Only a newer accepted update queues another attempt; failure alone never spins.
+    // Retry queued work or a merge reported by Main; failure alone never spins.
     persist();
   });
 }
@@ -129,7 +136,7 @@ function accept(next: CompanionCloudSnapshot, cacheReady: boolean): void {
   }
   apply(next);
   if (cacheReady && (next.enabled || next.humanActorId)) {
-    pendingWrite = next;
+    pendingWrite = { roster: next, fence: retirementRevision };
     persist();
   }
 }
