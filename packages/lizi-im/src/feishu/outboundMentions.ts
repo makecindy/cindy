@@ -27,6 +27,14 @@ async function markdownSyntax(text: string) {
     const start = node.position!.start.offset!;
     const end = node.position!.end.offset!;
     if (node.type === 'text') textSpans.push({ start, end });
+    if (node.type === 'inlineCode') {
+      // The card strips backticks. Consult the visible code when checking an
+      // adjacent name, but never replace a name inside the protected span.
+      let contentStart = start;
+      while (text[contentStart] === '`') contentStart++;
+      hiddenMarkdown.set(start, contentStart);
+      hiddenMarkdown.set(end - (contentStart - start), end);
+    }
     if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'definition'
       || node.type === 'image' || node.type === 'imageReference') {
       protectedSpans.push({ start, end });

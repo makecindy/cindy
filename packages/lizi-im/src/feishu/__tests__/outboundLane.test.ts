@@ -200,6 +200,22 @@ describe('feishu outbound lane routing', () => {
     expect(JSON.parse(payload.content).body.elements[0].content).toBe(linked + ' / <at id="ou_short"></at>');
   });
 
+  // #14337 (unit): card rendering removes inline backticks. Inspect the SDK
+  // body so a name continued by code cannot silently notify the shorter alias.
+  it.each(['reply', 'finalize'])('checks inline code at the visible mention boundary on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_short', name: 'Alex' }, { member_id: 'ou_full', name: 'Alex_Dev' },
+    ], has_more: false } });
+    const input = '@Alex`_Dev` / **@Alex**`_Dev` / [@Alex](https://example.test)`_Dev` / `@Alex` / @Alex / @Alex_Dev';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const payload = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(
+      '@Alex_Dev / **@Alex**_Dev / [@Alex](https://example.test)_Dev / @Alex / <at id="ou_short"></at> / <at id="ou_full"></at>',
+    );
+  });
+
   // #14337 review: a Markdown delimiter may wrap a name or be escaped
   // before a real code span. Verify which SDK payloads can actually ping.
   it('converts emphasized Markdown names while keeping protected spans literal', async () => {
