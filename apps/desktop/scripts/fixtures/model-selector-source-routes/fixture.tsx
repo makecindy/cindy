@@ -68,7 +68,7 @@ function Draft({ hidden, sharedMembers, running }: { hidden: boolean; sharedMemb
     agentDeviceId: null as string | null });
   return (
     <div data-source-routes-trigger>
-      <ModelSelector modelId={draft.modelId} currentProviderId={draft.providerId} agentKind={draft.agentDeviceId ? 'claude-code' : 'codex'}
+      <ModelSelector purpose="chat" modelId={draft.modelId} currentProviderId={draft.providerId} agentKind={draft.agentDeviceId ? 'claude-code' : 'codex'}
         effort={draft.effort as never} onModelChange={() => {}} onEffortChange={() => {}} useMorphPopover
         // As the composer does: the engines registered where the draft's Agent runs. A share only offers Claude Code.
         {...(draft.agentDeviceId ? { unifiedAgents: ['claude-code' as const] } : {})}

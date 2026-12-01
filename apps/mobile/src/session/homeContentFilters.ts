@@ -1,3 +1,4 @@
+import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { groupAutomationListItems, isAutomationSidebarSession } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
@@ -29,7 +30,7 @@ export function createHomeContentFilter(
   filters: HomeContentFilters,
   nowMs: number,
 ): ((item: RemoteSessionListItem) => RemoteSessionListItem | null) | null {
-  if (!filters.hideAutomations && filters.vendor === 'all' && filters.lastActivity === 'all' && (!filters.teammates || filters.teammates === 'all')) return null;
+  if (!filters.hideAutomations && filters.vendor === 'all' && filters.lastActivity === 'all' && (!filters.teammates || filters.teammates === 'all') && (!filters.plugins || filters.plugins === 'all')) return null;
   const cutoff = filters.lastActivity === 'all'
     ? null
     : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
@@ -39,6 +40,7 @@ export function createHomeContentFilter(
       if (filters.teammateKey?.(item)) return false;
     } else if (filters.teammates && filters.teammates !== 'all'
       && !filters.teammates.includes(filters.teammateKey?.(item) ?? '')) return false;
+    if (!matchesPluginSessionSource(item.session, filters.plugins)) return false;
     if (filters.vendor !== 'all' && sessionVendor(item) !== filters.vendor) return false;
     if (cutoff !== null && activityMsFromIso(item.lastActivityAt) < cutoff) return false;
     return true;
@@ -129,6 +131,7 @@ export function filterSharedHomeRows<Row extends { item?: RemoteSessionListItem 
 }
 
 function sessionVendor(item: RemoteSessionListItem): HomeVendorFilter {
+  if (item.session.source === 'plugin-page') return 'all';
   const kind = (item.session as { agentKind?: unknown }).agentKind;
   return kind === 'codex' || kind === 'pi' || kind === 'acp' ? kind : 'cc';
 }

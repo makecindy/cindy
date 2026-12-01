@@ -24,14 +24,10 @@ export type VoiceInputChatMessage = {
   isStreaming?: boolean;
 };
 
-export function selectedTextForVoiceContext(text: string, mode: 'dictation' | 'rewrite'): string {
-  return mode === 'rewrite' ? text.replace(/\r\n?/g, '\n') : takeRefinementContextHead(text);
-}
-
-export function buildEditorSelectionContext(doc: PMNode, range: { from: number; to: number }, mode: 'dictation' | 'rewrite' = 'dictation') {
+export function buildEditorSelectionContext(doc: PMNode, range: { from: number; to: number }) {
   return {
     selectionBefore: takeRefinementContextTail(doc.textBetween(0, range.from, '\n', '\n')),
-    selectedText: selectedTextForVoiceContext(doc.textBetween(range.from, range.to, '\n', '\n'), mode),
+    selectedText: takeRefinementContextHead(doc.textBetween(range.from, range.to, '\n', '\n')),
     selectionAfter: takeRefinementContextHead(doc.textBetween(range.to, doc.content.size, '\n', '\n')),
   };
 }

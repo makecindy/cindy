@@ -23,6 +23,12 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
   isSelfDeviceId?: (deviceId: string) => boolean;
   /** Called once an explicit route/device selection is accepted so stale recovery waits yield to it. */
   onExplicitRouteSelected?: (sessionId: string) => void;
+  /**
+   * Applies what is waiting for the turn boundary when the task is already idle. A change accepted
+   * as "after this turn" while its turn was ending arrives after the turn-end settlement has run.
+   * Called outside the task lock, so the settlement queues behind other work on the task.
+   */
+  settlePendingRuntimeControlIfIdle?: (sessionId: string) => void;
 };
 
 /** The runtime writer of the session control service. The selection function is bound lazily
@@ -31,7 +37,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
   const { agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
     reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
-    isSelfDeviceId, onExplicitRouteSelected } = ports;
+    isSelfDeviceId, onExplicitRouteSelected, settlePendingRuntimeControlIfIdle } = ports;
   return async ({ targetSessionId, expectedGeneration, patch, beforeMutation }) => {
     const normalizedAgentDeviceId =
       typeof patch.agentDeviceId === 'string' && isSelfDeviceId?.(patch.agentDeviceId)
@@ -162,10 +168,16 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
       throw error;
     }
     if (response.superseded) {
+      // Say which it was: a caller told "generation changed" re-reads, sees the same number and
+      // has nothing to act on.
+      const generationChanged = expectedGeneration !== undefined &&
+        getSessionRuntimeControlSnapshot(targetSessionId).generation !== expectedGeneration;
       return {
         ok: false,
         errorCode: 'CONFLICT',
-        message: `session runtime generation changed; read it again before retrying`,
+        message: generationChanged
+          ? `session runtime generation changed; read it again before retrying`
+          : `the task did not take this change: it is archived or deleted, or another runtime selection is already waiting for its next message; read it again before retrying`,
       };
     }
     if (runtimeSelectionRequiresModelWindowConfirmation(response)) {
@@ -177,6 +189,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
     }
     await keepAsTaskChoice({ ok: true });
     const control = getSessionRuntimeControlSnapshot(targetSessionId);
+    if (response.deferred && control.pending) settlePendingRuntimeControlIfIdle?.(targetSessionId);
     return {
       ok: true,
       status: response.deferred ? 'deferred' : 'applied',

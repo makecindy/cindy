@@ -14,7 +14,7 @@ import type {
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import type { FireContext, FireResult, ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
   isTransientPrecheckHookFailure,
@@ -81,6 +81,10 @@ class InMemoryStorage implements ScheduleStorage {
     return [...this.runs.values()].some(
       (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
     );
+  }
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    return [...this.runs.values()].some((r) => r.scheduleId === scheduleId && r.status === 'running' &&
+      (r.heartbeatAt ?? r.firedAt) >= staleBefore);
   }
   async hasUnfinishedRuns(scheduleId: string): Promise<boolean> {
     return [...this.runs.values()].some((r) => r.scheduleId === scheduleId &&
@@ -153,9 +157,10 @@ class InMemoryStorage implements ScheduleStorage {
   }
   // 与 DrizzleScheduleStorage.claimDueFire 相同的 CAS 语义:active 且 nextFireAt
   // 精确匹配才认领成功(置空 nextFireAt),否则返回 null 不动行。
-  async claimDueFire(id: string, expectedNextFireAt: number): Promise<Schedule | null> {
+  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
-    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt) return null;
+    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+      || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
     ex.nextFireAt = undefined;
     return { ...ex };
   }
@@ -703,6 +708,9 @@ function makeHarness(opts?: {
   /** 预闸门 storage 等待上限;卡死用例注入小值,让超时在测试壁钟内发生。 */
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
+  canTick?: () => boolean;
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
+  assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
 }): Harness {
   const storage = opts?.storage ?? new InMemoryStorage();
@@ -734,6 +742,9 @@ function makeHarness(opts?: {
     suspendGapMs: opts?.suspendGapMs ?? 0,
     preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
+    canTick: opts?.canTick,
+    canManageAutomaticSchedule: opts?.canManageAutomaticSchedule,
+    assertScheduleAvailable: opts?.assertScheduleAvailable,
     resolvePreRunPlugin: opts?.resolvePreRunPlugin,
     instanceId: 'test-scheduler',
     processId: 1234,
@@ -4699,6 +4710,24 @@ describe('Scheduler', () => {
       { plugin: 'public/feishu', filters: [{ field: 'chatId', operator: 'regex' as never, value: '.*' }] }] } } })).rejects.toThrow('operator');
   });
 
+  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). webhookTrigger.maxRuns must
+  // survive edits that omit it, clear explicitly on null, and reject non-positive/out-of-range limits.
+  it('validates, preserves on omit, and clears webhookTrigger.maxRuns', async () => {
+    const source = { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source, maxRuns: 5 } });
+    expect(sch.webhookTrigger?.maxRuns).toBe(5);
+    const preserved = await h.scheduler.update(sch.id, { webhookTrigger: { source } });
+    expect(preserved.webhookTrigger?.maxRuns).toBe(5);
+    expect(preserved.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const updated = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: 10 } });
+    expect(updated.webhookTrigger?.maxRuns).toBe(10);
+    const cleared = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: null } });
+    expect(cleared.webhookTrigger?.maxRuns).toBeUndefined();
+    for (const invalid of [0, -1, 1.5, 1001]) {
+      await expect(h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: invalid } })).rejects.toThrow('maxRuns');
+    }
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });
@@ -5294,6 +5323,57 @@ describe('Scheduler', () => {
     // Recomputed forward to next 09:00 UTC
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 9, 0, 0));
     await h.scheduler.stop();
+  });
+
+  // #13806: a second scheduler on the same profile must not replan an in-flight
+  // recurring claim merely because claimDueFire cleared nextFireAt.
+  it('leaves a fresh running recurring claim owned by the other engine', async () => {
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const first = makeHarness({ storage, clock });
+    await first.scheduler.start();
+    const schedule = await first.scheduler.create(baseInput);
+    await storage.update(schedule.id, { nextFireAt: undefined });
+    await storage.insertRun({ id: 'other-live-run', scheduleId: schedule.id,
+      firedAt: clock.now(), heartbeatAt: clock.now(), status: 'running' });
+    const second = makeHarness({ storage, clock });
+    await second.scheduler.start();
+    expect((await storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+    clock.setTo(schedule.nextFireAt!);
+    await second.scheduler.tick();
+    expect(second.fireCalls).toHaveLength(0);
+    await second.scheduler.stop();
+    await first.scheduler.stop();
+  });
+
+  it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
+    let tickAllowed = false;
+    const local = makeHarness({ canTick: () => tickAllowed,
+      canManageAutomaticSchedule: schedule => schedule.name !== 'desktop-only',
+      assertScheduleAvailable: schedule => {
+        if (schedule.name === 'desktop-only') throw new Error('unsupported on Host');
+      } });
+    await local.scheduler.start();
+    const ordinary = await local.scheduler.create(baseInput);
+    // A desktop-created row is already on disk before this Host starts managing it.
+    const desktopOnly = await local.storage.insert({ ...ordinary, id: 'desktop-only-existing',
+      name: 'desktop-only', manual: true, nextFireAt: undefined });
+    await local.scheduler.pause(desktopOnly.id);
+    expect((await local.scheduler.resume(desktopOnly.id)).status).toBe('active');
+    local.clock.setTo(ordinary.nextFireAt!);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    tickAllowed = true;
+    const claim = local.storage.claimDueFire.bind(local.storage);
+    vi.spyOn(local.storage, 'claimDueFire').mockImplementation(async (id, next, expected) => {
+      // A concurrent edit keeps its slot but changes the definition version.
+      await local.storage.update(id, { updatedAt: (expected ?? 0) + 1 });
+      return claim(id, next, expected);
+    });
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    expect((await local.storage.get(ordinary.id))?.nextFireAt).toBe(ordinary.nextFireAt);
+    await local.scheduler.stop();
   });
 
   it('start() isolates legacy invalid interval cron records instead of blocking valid schedules', async () => {
@@ -5934,6 +6014,33 @@ describe('Scheduler', () => {
     expect(runs[0].status).toBe('aborted');
     expect(runs[0].errorMsg).toMatch(/cancelled by user/);
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
+  });
+
+  // Unit, PR #14017: the queue dropped one heartbeat without pausing the automation.
+  // The pause/delete cases above cannot detect loss of the next slot on an active row.
+  it.each([false, true])('keeps the next timed run after a queue drop (concurrent Run now=%s)', async (runNow) => {
+    const local = makeHarness({
+      runnerImpl: async (schedule, ctx) => {
+        if (!ctx.timed) return { sessionId: 'manual-task' };
+        if (runNow) {
+          local.clock.advance(1_000);
+          await local.scheduler.runNow(schedule.id);
+        }
+        throw new ScheduleQueueInterruptedError('queued heartbeat prompt was dropped (aborted)');
+      },
+    });
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    local.clock.setTo(schedule.nextFireAt!);
+    await local.scheduler.tick();
+
+    const run = (await local.scheduler.listRuns(schedule.id)).find((entry) => entry.firedAt === schedule.nextFireAt)!;
+    expect(run.status).toBe('aborted');
+    expect(run.readAt).toBe(run.finishedAt);
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({
+      status: 'active',
+      lastFiredAt: local.clock.now(),
+      nextFireAt: local.clock.now() + 60_000,
+    });
   });
 
   it('pause aborts in-flight run, keeps schedule with status=paused', async () => {
@@ -9624,11 +9731,17 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     ['prCheck timeout', { ...baseHook, prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
     ['prCheck dns', { ...baseHook, prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
     ['generic stderr rate limit', { ...baseHook, stderr: 'API rate limit exceeded' }, true],
+    ['generic stderr truncated JSON', { ...baseHook, stderr: 'main-scan failed (status 1): unexpected end of JSON input' }, true],
+    ['generic stderr EAI_AGAIN', { ...baseHook, stderr: 'getaddrinfo EAI_AGAIN api.github.com' }, true],
+    ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
+    ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
     ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
     ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
     ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
     ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
     ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],
+    ['ordinary auth error', { ...baseHook, stderr: 'HTTP 401 Unauthorized' }, false],
   ])('classifies %s as transient=%s', (_label, hook, expected) => {
     expect(isTransientPrecheckHookFailure(hook)).toBe(expected);
   });

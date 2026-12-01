@@ -19,7 +19,18 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
+import {
+  AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
+  AUTO_REVIEW_REASON_METADATA_KEY,
+  AUTO_REVIEW_UNAVAILABLE_CODE,
+  AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
+  type AutoReviewDecision,
+  type AutoReviewDelegate,
+  type AutoReviewRequest,
+} from '../shared/auto-review-decision.js';
+import { reviewAction } from '../shared/auto-review.js';
 import { LIBRARY_READ_ROOT } from '../shared/library-native-read.js';
+import { normalizeAcpToolCallForAutoReview, resolveAcpMcpApprovalTarget } from './auto-review.js';
 import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTransportClosed } from './line-transport.js';
 import {
   AcpAccountError,
@@ -30,7 +41,7 @@ import {
   type OpenAcpSessionOptions,
 } from './session.js';
 import { asRecord, type AcpRecord } from './protocol.js';
-import { AcpAgent, acpMcpServersFromBridge } from './acp-agent.js';
+import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
   defusePluginEngineSlashMentions,
   defusePluginEngineWireEnvelope,
@@ -46,9 +57,11 @@ import {
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   TurnPermissionPolicyUnsupportedError,
+  type AgentSessionHandle,
   type SendOptions,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
+import { createAsyncQueue } from '../shared/async-queue.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import type { Logger } from '../../interfaces/logger.js';
 import { Session } from '../../session.js';
@@ -191,6 +204,41 @@ async function open(agent: FakeAgent, extra: Partial<OpenAcpSessionOptions> = {}
 const SHOT = resolve('attachments', 'shot.png');
 const NOTES = resolve('attachments', 'notes.md');
 
+// #13471: the old image test used one image. Two individually admissible images can exceed
+// the endpoint's whole-line budget. Use a small injected budget and the normal send path.
+it('refuses oversized image prompts before writing and accepts a smaller retry', async () => {
+  const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: true } } });
+  const { session } = await open(agent, { imagePromptByteLimit: 1024, readFile: async () => Buffer.alloc(400) });
+  const image = { type: 'image' as const, path: SHOT };
+  try {
+    await expect(session.send({ type: 'user', content: [image, image] }))
+      .rejects.toMatchObject({ diagnostic: 'acp-image-prompt-too-large' });
+    expect(agent.prompts).toHaveLength(0);
+    await session.send({ type: 'user', content: [image] });
+    expect(agent.prompts).toHaveLength(1);
+    const wire = agent.sent.find(request => request.method === 'session/prompt')!;
+    const bytes = Buffer.byteLength(JSON.stringify(wire));
+    for (const imagePromptByteLimit of [bytes, bytes - 1]) {
+      const endpoint = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: true } } });
+      const { session: fresh } = await open(endpoint, { imagePromptByteLimit, readFile: async () => Buffer.alloc(400) });
+      try {
+        const send = fresh.send({ type: 'user', content: [image] });
+        if (imagePromptByteLimit === bytes) {
+          await send;
+          expect(endpoint.prompts).toHaveLength(1);
+        } else {
+          await expect(send).rejects.toMatchObject({ diagnostic: 'acp-image-prompt-too-large' });
+          expect(endpoint.prompts).toHaveLength(0);
+        }
+      } finally {
+        await fresh.close();
+      }
+    }
+  } finally {
+    await session.close();
+  }
+});
+
 const PERMISSION_OPTIONS = [
   { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
   { optionId: 'always', name: 'Always allow', kind: 'allow_always' },
@@ -219,6 +267,75 @@ describe('ACP line decoder (host stdout chunks)', () => {
 });
 
 describe('openAcpSession handshake', () => {
+  // Unit — drive the real ACP wire router. Only a child announced by this root
+  // owns its public chunks; sibling traffic and hidden thought chunks stay out.
+  it('delivers announced child messages and tool results without mixing in other sessions', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    expect(agent.sent[0]).toMatchObject({ params: { clientCapabilities: { subagents: {} } } });
+    const chunk = (text: string, sessionId: string, kind = 'agent_message_chunk') =>
+      agent.update({ sessionUpdate: kind, content: { type: 'text', text } }, sessionId);
+    chunk('unowned', 'ghost');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', title: 'Counter' });
+    agent.update({ sessionUpdate: 'session_message', messageId: 'relay', content: [{ type: 'text', text: 'Peer update' }] }, 'child');
+    chunk('private', 'child', 'agent_thought_chunk');
+    chunk('17 + ', 'child');
+    chunk('25', 'child');
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'shell', title: 'Count', kind: 'execute', status: 'in_progress', rawInput: { command: 'expr 17 + 25' } }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'shell', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '42' } }] }, 'child');
+    chunk('Verified 42', 'child');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', state: { state: 'idle', stopReason: 'end_turn' } });
+    await session.close();
+    await ended;
+    const data = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const entries = data.flatMap(update => Array.isArray(update.subagentTranscript) ? update.subagentTranscript : []);
+    expect(entries.map(entry => [entry.role, entry.content])).toEqual([
+      ['peer', 'Peer update'], ['subagent', '17 + 25'], ['tool', expect.any(String)], ['tool', '42'], ['subagent', 'Verified 42'],
+    ]);
+    expect(data.at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+    expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
+  });
+
+  // Unit — a child MCP completion with a friendly title and no wire output must
+  // recover its Host receipt locally or on the task computer. Root tool events
+  // alone never exercise a child transcript, including the remote projection.
+  it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {
+    const agent = createFakeAgent();
+    const bucket = createMcpToolResultBucket();
+    const server = 'fixture_tools';
+    const input = { key: 'child-output' };
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [{ name: server, command: 'fixture', args: [], env: [] }],
+      takeMcpToolResult: mode === 'local' ? bucket.take : undefined,
+    });
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child' });
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read value',
+      name: 'fixture_tools___read', rawInput: input }, 'child');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'sibling' });
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read value',
+      name: 'fixture_tools___read', rawInput: { key: 'sibling-output' } }, 'sibling');
+    bucket.record({ serverName: server, toolName: 'read', input: { key: 'sibling-output' },
+      fullText: 'sibling receipt', isError: false });
+    bucket.record({ serverName: server, toolName: 'read', input, fullText: 'missing key', isError: true });
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'native sibling output' } }] }, 'sibling');
+    await session.close();
+    await ended;
+    const delivered = mode === 'local' ? events : events.map(createAcpMcpResultBackfiller({
+      takeMcpToolResult: bucket.take, serverNames: [server],
+    }));
+    const entries = delivered.filter(event => event.type === 'agent_task_update')
+      .flatMap(event => (event.data as AcpRecord).subagentTranscript ?? []);
+    expect(entries).toContainEqual(expect.objectContaining({
+      childId: 'child', toolPhase: 'end', content: 'missing key', isError: true,
+    }));
+    expect(entries).toContainEqual(expect.objectContaining({
+      childId: 'sibling', toolPhase: 'end', content: 'native sibling output',
+    }));
+    expect(bucket.size()).toBe(0);
+  });
+
   it('negotiates v1 without client fs/terminal and drops MCP transports the agent did not advertise', async () => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: false } } });
     const warn = vi.fn();
@@ -360,16 +477,23 @@ describe('openAcpSession handshake', () => {
 });
 
 describe('AcpSession turns', () => {
+  const quote = { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4, cacheReadPerMtok: 1, cacheWritePerMtok: 3 };
+  const modelOptions = (price: typeof quote) => [{ id: 'model', name: 'Model', category: 'model', type: 'select',
+    currentValue: 'quoted', options: [{ value: 'quoted', name: 'Quoted', _meta: { cindy: { referencePrice: price } } }],
+  }];
   // Tier 1: the provider emitted a stand-alone warning after an edit. The native turn must stay
   // pending and continue once on that same session, without resending the original command.
   // #13373: each native prompt reports its own spend. Missing usage on a continuation must preserve the first report.
   it.each([
     { name: 'both prompts report usage', resumedUsage: { inputTokens: 50, outputTokens: 6, cachedReadTokens: 8, cachedWriteTokens: 1 },
       expected: { inputTokens: 60, outputTokens: 9, cacheReadTokens: 12, cacheCreationTokens: 3 } },
+    { name: 'the same model has a new quote on continuation', changedQuote: true,
+      resumedUsage: { inputTokens: 50, outputTokens: 6, cachedReadTokens: 8, cachedWriteTokens: 1 },
+      expected: { inputTokens: 60, outputTokens: 9, cacheReadTokens: 12, cacheCreationTokens: 3 } },
     { name: 'only the first prompt reports usage', resumedUsage: undefined,
       expected: { inputTokens: 10, outputTokens: 3, cacheReadTokens: 4, cacheCreationTokens: 2 } },
-  ])('holds a verification warning and settles usage once when $name', async ({ resumedUsage, expected }) => {
-    const agent = createFakeAgent({ handlers: { '_cindy/checkAccountVerification': () => ({ status: 'ready' }) } });
+  ])('holds a verification warning and settles usage once when $name', async ({ resumedUsage, expected, changedQuote }) => {
+    const agent = createFakeAgent({ configOptions: modelOptions(quote), handlers: { '_cindy/checkAccountVerification': () => ({ status: 'ready' }) } });
     const owner = deferred<void>();
     const { session, events } = await open(agent, { recoverVerification: async (probe) => {
       await owner.promise;
@@ -384,6 +508,8 @@ describe('AcpSession turns', () => {
     });
     await new Promise(resolve => setImmediate(resolve));
     expect(events.some(e => e.type === 'done')).toBe(false);
+    const nextQuote = { ...quote, inputPerMtok: 7 };
+    if (changedQuote) agent.update({ sessionUpdate: 'config_option_update', configOptions: modelOptions(nextQuote) });
     owner.resolve();
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
     expect(agent.prompts[1]!.params.sessionId).toBe('sess-1');
@@ -391,14 +517,23 @@ describe('AcpSession turns', () => {
     agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Finished.' } });
     agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn', usage: resumedUsage });
     await vi.waitFor(() => expect(events.filter(e => e.type === 'done')).toHaveLength(1));
-    expect(events.at(-1)?.data).toMatchObject({ usage: expected });
+    expect(events.at(-1)?.data).toMatchObject({
+      usage: expected, usageModel: 'quoted',
+      ...(changedQuote ? { usageParts: [
+        { usageModel: 'quoted', usagePrice: quote, usage: { inputTokens: 10 } },
+        { usageModel: 'quoted', usagePrice: nextQuote, usage: { inputTokens: 50 } },
+      ] } : { usagePrice: quote }),
+    });
+    if (changedQuote) expect(events.at(-1)?.data).not.toHaveProperty('usagePrice');
     await session.close();
   });
 
   // Tier 1, #13373: a user may stop while the QR is on screen, or verification may fail after a billed edit.
-  it.each(['stop', 'unavailable'] as const)('keeps the first usage report when verification ends with %s', async (action) => {
-    const agent = createFakeAgent();
-    const outcome = deferred<'ready' | 'unavailable'>();
+  // November 29: 'unconfirmed' (the plugin returned no link for this account) settled as a reply
+  // reading "⚠ Verification Required"; it now fails like 'unavailable' so the pool can move the task.
+  it.each(['stop', 'unavailable', 'unconfirmed'] as const)('keeps the first usage report when verification ends with %s', async (action) => {
+    const agent = createFakeAgent({ configOptions: modelOptions(quote) });
+    const outcome = deferred<'ready' | 'unavailable' | 'unconfirmed'>();
     const recoverVerification = vi.fn(() => outcome.promise);
     const { session, events } = await open(agent, { recoverVerification });
     await session.send({ type: 'user', content: 'edit-once' });
@@ -407,12 +542,13 @@ describe('AcpSession turns', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 5 } });
     await vi.waitFor(() => expect(recoverVerification).toHaveBeenCalledOnce());
     if (action === 'stop') await session.abort();
-    outcome.resolve(action === 'stop' ? 'ready' : 'unavailable');
+    outcome.resolve(action === 'stop' ? 'ready' : action);
     const terminalType = action === 'stop' ? 'done' : 'error';
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminalType));
     expect(events.at(-1)?.data).toMatchObject({
-      type: 'acp/prompt_end', usage: { inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 },
-      ...(action === 'stop' ? { stopReason: 'cancelled' } : { isTerminal: true, reason: 'acp-auth-required' }),
+      type: 'acp/prompt_end', usagePrice: quote, usage: { inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      ...(action === 'stop' ? { stopReason: 'cancelled' }
+        : { isTerminal: true, reason: 'acp-auth-required', message: 'Google account verification is required.' }),
     });
     expect(agent.prompts).toHaveLength(1);
     await session.close();
@@ -573,6 +709,12 @@ describe('AcpSession turns', () => {
     ['input includes the cache',
       { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, totalTokens: 11635 },
       { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+    ['input includes the cache with thoughtTokens counted in totalTokens',
+      { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, thoughtTokens: 120, totalTokens: 11755 },
+      { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+    ['input excludes the cache with reasoningTokens counted in totalTokens',
+      { inputTokens: 2161, outputTokens: 15, cachedReadTokens: 9459, reasoningTokens: 120, totalTokens: 11755 },
+      { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
     ['no usage reported', undefined, undefined],
   ])('reports the turn tokens from the prompt result: %s', async (_name, reported, expected) => {
     const agent = createFakeAgent();
@@ -663,6 +805,7 @@ describe('AcpSession turns', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     expect(events.some((event) => event.type === 'tool_result')).toBe(false);
+    expect(session.hasActiveBackgroundWork()).toBe(true);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
 
     agent.update({
@@ -676,8 +819,10 @@ describe('AcpSession turns', () => {
     expect(events.slice(-2).map((event) => [event.type, event.turnScope, (event.data as AcpRecord).summary]))
       .toEqual([['tool_result_full', 'background', undefined], ['tool_result', 'background', 'done']]);
     // Background output keeps the runtime busy for the quiet window, then it is idle.
+    expect(session.hasActiveBackgroundWork()).toBe(true);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
     now += 30_001;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(false);
   });
 
@@ -851,6 +996,246 @@ describe('AcpSession same-turn steering', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await Promise.resolve();
     expect(agent.prompts).toHaveLength(1);
+  });
+});
+
+// 2026-11-30 用户反馈：Antigravity 任务一键压缩会关掉原生会话、换成交接摘要，丢了上下文和缓存。
+// 对端经 available_commands_update 上报 `compact`（agy 1.5.20 实测）时，在同一原生会话里发 `/compact`。
+// 生产入口：AcpSession.compactSession 与产品 Session.compactSession；可观察结果：发给对端的 JSON-RPC
+// （同一 sessionId 的 `/compact`、无 session/new 或 close）、AgentEvent 序列（压缩状态、手动压缩边界，
+// 不出回复或 done）与返回的前后 token。最小失败输入：上报 compact 的会话跑过一轮后调用 compactSession
+// （改前 manualCompact 写死为不支持，handle 没有 compactSession）。
+describe('AcpSession native compaction (the agent\'s own /compact)', () => {
+  const COMMANDS = [
+    { name: 'compact', description: 'Compact the conversation now' },
+    { name: 'plan', description: 'Plan carefully' },
+  ];
+  const advertise = (agent: FakeAgent, commands: AcpRecord[] = COMMANDS, sessionId = 'sess-1'): void => {
+    agent.update({ sessionUpdate: 'available_commands_update', availableCommands: commands }, sessionId);
+  };
+  const since = (events: AgentEvent[], from: number) => events.slice(from).map(({ type, turnScope, data }) => ({ type, turnScope, data }));
+
+  /** A session that advertised `/compact` and finished one turn with `used` tokens in context. */
+  async function afterOneTurn(used: number, extra: Partial<OpenAcpSessionOptions> = {}, agentOptions: FakeAgentOptions = {}) {
+    const agent = createFakeAgent(agentOptions);
+    const opened = await open(agent, extra);
+    advertise(agent);
+    await opened.session.send({ type: 'user', content: 'remember PELICAN-42' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } });
+    agent.update({ sessionUpdate: 'usage_update', used, size: 1_000_000 });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(opened.events.at(-1)?.type).toBe('done'));
+    return { agent, ...opened };
+  }
+
+  it.each([
+    // An agent reporting the compacted context: it is the size after.
+    { name: 'a smaller reading', reading: 30_000, after: 30_000 },
+    // agy 1.5.20 reports the summarizing request (before + summary): the size after stays unknown.
+    { name: 'a reading that did not go down', reading: 130_000, after: undefined },
+  ])('compacts in the same session and shows a compaction, not a reply ($name)', async ({ reading, after }) => {
+    const { agent, session, events } = await afterOneTurn(120_000);
+    expect(session.capabilities.manualCompact).toEqual({ supported: true });
+    const mark = events.length;
+
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect(agent.prompts[1]!.params).toEqual({ sessionId: 'sess-1', prompt: [{ type: 'text', text: '/compact' }] });
+    expect(session.isTurnRunning()).toBe(true);
+    agent.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'summarizing' } });
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Summarized 2 steps.' } });
+    agent.update({ sessionUpdate: 'usage_update', used: reading, size: 1_000_000 });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn', usage: { inputTokens: 900, outputTokens: 600 } });
+
+    await expect(compact).resolves.toEqual({ tokensBefore: 120_000, ...(after ? { estimatedTokensAfter: after } : {}) });
+    const context = after ?? 120_000;
+    expect(since(events, mark)).toEqual([
+      { type: 'status', turnScope: 'background', data: {
+        status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000,
+      } },
+      { type: 'account_usage', turnScope: 'background', data: {
+        type: 'acp/compact_usage',
+        usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        usageModel: '',
+      } },
+      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
+      { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
+    ]);
+    expect(session.getUsageSnapshot().contextTokens).toBe(context);
+    // Never a new conversation: no session/new after the first, no close.
+    expect(agent.methods().filter((method) => method === 'session/new' || method === 'session/close')).toEqual(['session/new']);
+
+    await session.send({ type: 'user', content: 'what was the code word?' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params).toEqual({ sessionId: 'sess-1', prompt: [{ type: 'text', text: 'what was the code word?' }] });
+  });
+
+  it('restores the durable briefing on the next message after native compaction', async () => {
+    const refresh = vi.fn(async () => ({ text: 'RESTORED_MEMORY_AFTER_NATIVE_COMPACT' }));
+    const { agent, session } = await afterOneTurn(120_000, {
+      briefing: 'INITIAL_BRIEFING',
+      refreshDurableBriefing: refresh,
+    });
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update({ sessionUpdate: 'usage_update', used: 30_000, size: 1_000_000 });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await compact;
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(refresh).toHaveBeenCalledOnce();
+    const prompt = agent.prompts[2]!.params.prompt as Array<{ text: string }>;
+    expect(prompt[0]!.text).toContain('RESTORED_MEMORY_AFTER_NATIVE_COMPACT');
+    expect(prompt[1]!.text).toBe('continue');
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
+  it('offers manual compaction only while the agent advertises its own /compact, not for a host Skill of that name', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { skillCommandNames: ['compact'], commandListGraceMs: 0 });
+    const offered: boolean[] = [];
+    session.onCapabilitiesChange((capabilities) => offered.push(capabilities.manualCompact?.supported === true));
+    expect(session.capabilities.manualCompact?.supported).toBe(false);
+    await expect(session.compactSession()).rejects.toBeInstanceOf(NotSupportedError);
+
+    advertise(agent, [{ name: 'plan', description: 'Plan' }]);
+    advertise(agent);
+    advertise(agent, [{ name: 'plan', description: 'Plan' }]);
+    expect(offered).toEqual([true, false]);
+    await expect(session.compactSession()).rejects.toBeInstanceOf(NotSupportedError);
+    expect(agent.prompts).toHaveLength(0);
+  });
+
+  // Unit: after a resume the product Session must not refuse before the agent's command list
+  // arrives (agy sends it right after session/resume). Minimal failure input: compact right after open.
+  // PR #14071 review: a window reported during that compaction (agy reports the summarizing request)
+  // must not turn the unknown usage into a saved zero.
+  it.each([
+    { name: 'none was reported', reading: undefined },
+    { name: 'only the compaction reported a window', reading: { used: 11_816, size: 1_048_576 } },
+  ])('waits for the command list that follows a resume, and keeps the saved usage when $name', async ({ reading }) => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+    });
+    const session = new Session({ id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    try {
+      const compact = session.compactSession();
+      advertise(agent, COMMANDS, 'old-1');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(agent.prompts[0]!.params).toEqual({ sessionId: 'old-1', prompt: [{ type: 'text', text: '/compact' }] });
+      if (reading) agent.update({ sessionUpdate: 'usage_update', ...reading }, 'old-1');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({});
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
+      // No usage was known since the resume: the statuses carry none, so the saved one stays.
+      expect(events.map((event) => event.data)).toEqual([
+        { status: 'Compacting context…', isRunning: true, manualCompact: true },
+        { trigger: 'manual' },
+        { status: 'Done', isRunning: false },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('refuses without sending: nothing to compact yet, focus instructions, a running turn, no command list in time', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent);
+    advertise(agent);
+    // agy answers a bare `/compact` in an empty conversation as an ordinary message.
+    await expect(session.compactSession()).resolves.toEqual({ noop: true });
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    await expect(session.compactSession()).rejects.toThrow(/working/);
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    // `agy acp` would answer `/compact <text>` as a new request after compacting.
+    await expect(session.compactSession('keep the API notes')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(agent.prompts).toHaveLength(1);
+
+    const silent = createFakeAgent();
+    const quiet = await open(silent, { commandListGraceMs: 5 });
+    await expect(quiet.session.compactSession()).rejects.toBeInstanceOf(NotSupportedError);
+    expect(silent.prompts).toHaveLength(0);
+  });
+
+  it('keeps the user out of the compaction: no questions, no steering, messages wait until it ends', async () => {
+    const steering = { protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { steering: { supported: true } } };
+    const { agent, session, events } = await afterOneTurn(50_000, {}, { handlers: { initialize: () => steering } });
+    const asked: InteractionRequest[] = [];
+    session.setInteractionResolver(async (request) => { asked.push(request); return { kind: 'permission', behavior: 'allow' } as InteractionDecision; });
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+
+    const answer = await agent.requestPermission({
+      toolCall: { toolCallId: 't1', title: 'Run', kind: 'execute', rawInput: { command: 'ls' } }, options: PERMISSION_OPTIONS,
+    });
+    expect(answer).toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(asked).toEqual([]);
+    await expect(session.steer({ type: 'user', content: 'also this' })).rejects.toThrow(/no active turn/i);
+    expect(agent.methods()).not.toContain('_session/steering');
+    await session.send({ type: 'user', content: 'after compacting' });
+    await Promise.resolve();
+    expect(agent.prompts).toHaveLength(2);
+
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await compact;
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params.prompt).toEqual([{ type: 'text', text: 'after compacting' }]);
+    expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
+  });
+
+  it.each([
+    { name: 'the agent fails it', settle: (agent: FakeAgent) => agent.prompts[1]!.settle.reject(Object.assign(new Error('summary failed'), { code: -32603 })), error: /summary failed/ },
+    { name: 'it is stopped', stop: true, settle: (agent: FakeAgent) => agent.prompts[1]!.settle.resolve({ stopReason: 'cancelled' }), error: /cancelled/ },
+  ])('reports a compaction that $name, with no boundary', async ({ settle, stop, error }) => {
+    const { agent, session, events } = await afterOneTurn(50_000);
+    const mark = events.length;
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    if (stop) {
+      await session.abort();
+      expect(agent.methods()).toContain('session/cancel');
+    }
+    settle(agent);
+    await expect(compact).rejects.toThrow(error);
+    expect(since(events, mark).map(({ type, data }) => [type, (data as AcpRecord).status])).toEqual([
+      ['status', 'Compacting context…'],
+      ['status', 'Done'],
+    ]);
+    expect(session.isTurnRunning()).toBe(false);
+  });
+
+  it('cancels only the compaction when it runs out of time; a message sent meanwhile still goes out', async () => {
+    const { agent, session } = await afterOneTurn(50_000, { compactTimeoutMs: 5 });
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    await session.send({ type: 'user', content: 'queued' });
+    await vi.waitFor(() => expect(agent.methods()).toContain('session/cancel'));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'cancelled' });
+    await expect(compact).rejects.toThrow(/in time/);
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params.prompt).toEqual([{ type: 'text', text: 'queued' }]);
+  });
+
+  // The Session change only lets `acp` reach its handle; built-in engines keep their capability gate.
+  it.each(['claude-code', 'codex', 'pi'] as const)('still refuses %s before its handle when it does not declare manual compaction', async (agentKind) => {
+    const compactSession = vi.fn(async () => ({}));
+    const handle = {
+      id: 'runtime', agentKind, model: 'm', send: vi.fn(), events: () => createAsyncQueue<AgentEvent>(),
+      isTurnRunning: () => false, close: vi.fn(async () => {}), abort: vi.fn(async () => {}), setInteractionResolver() {}, compactSession,
+    } as unknown as AgentSessionHandle;
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind, handle, logger: silentLogger, turnStallMs: 0,
+      capabilities: { manualCompact: { supported: false, reason: 'sdk-missing' } } as never,
+    });
+    await expect(session.compactSession()).rejects.toBeInstanceOf(NotSupportedError);
+    expect(compactSession).not.toHaveBeenCalled();
   });
 });
 
@@ -1337,8 +1722,11 @@ describe('AcpSession model and effort', () => {
 
   // #12433 (unit): an active prompt's usage belongs to its model even if the
   // endpoint changes its model option before returning the prompt result.
-  it('reports the model selected when the metered prompt was sent', async () => {
-    const agent = createFakeAgent({ configOptions });
+  it('reports the model and connection quote selected when the metered prompt was sent', async () => {
+    const usagePrice = { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4 };
+    const agent = createFakeAgent({ configOptions: [{ ...configOptions[0], options: [
+      { value: 'v4-flash', name: 'Flash', _meta: { cindy: { referencePrice: usagePrice } } },
+    ] }] });
     const { session, events } = await open(agent);
     await session.send({ type: 'user', content: 'hi' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
@@ -1351,7 +1739,7 @@ describe('AcpSession model and effort', () => {
       stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 0 },
     });
     await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
-      type: 'done', data: { usageModel: 'v4-flash', usage: { inputTokens: 1 } },
+      type: 'done', data: { usageModel: 'v4-flash', usagePrice, usage: { inputTokens: 1 } },
     }));
   });
 
@@ -3295,9 +3683,12 @@ describe('AcpSession turnChangeCapture', () => {
     await ended;
   });
 
-  it('records structured diff preimages under bypassPermissions and defers opaque marking until tool settles', async () => {
+  it.each([
+    { firstOldText: null, fullyCaptured: true },
+    { firstOldText: 'line 100\n', fullyCaptured: false },
+  ])('retains both ACP target batches under bypassPermissions (fully captured: $fullyCaptured)', async ({ firstOldText, fullyCaptured }) => {
     const beforeKnownFileWrite = vi.fn(async () => {});
-    const recordKnownFilePreimage = vi.fn(async () => {});
+    const recordKnownFilePreimage = vi.fn(async (_input: { targetPath: string }) => {});
     const noteOpaqueWrite = vi.fn();
 
     const agent = createFakeAgent();
@@ -3320,23 +3711,32 @@ describe('AcpSession turnChangeCapture', () => {
     });
     expect(noteOpaqueWrite).not.toHaveBeenCalled();
 
-    // Update delivers structured diffs (modify + create) — must record preimages and stay non-opaque.
+    // #14136: an existing file reported with a one-line oldText and a full newText
+    // has no proven preimage, even if a later update only reports a known creation.
+    const afterText = Array.from({ length: 200 }, (_, i) => i === 99 ? 'changed\n' : `line ${i + 1}\n`).join('');
+    // Some providers replace the preview with a plain-text result on completion.
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-diff',
+      status: 'in_progress',
+      content: [
+        { type: 'diff', path: 'src/app.ts', oldText: firstOldText, newText: afterText },
+      ],
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-diff',
+      status: 'in_progress',
+      content: [
+        { type: 'diff', path: 'src/new.ts', oldText: null, newText: 'export const x = 1;\n' },
+      ],
+    });
+    expect(recordKnownFilePreimage).not.toHaveBeenCalled();
     agent.update({
       sessionUpdate: 'tool_call_update',
       toolCallId: 'tc-diff',
       status: 'completed',
-      content: [
-        { type: 'diff', path: 'src/app.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n' },
-        { type: 'diff', path: 'src/new.ts', oldText: null, newText: 'export const x = 1;\n' },
-      ],
-    });
-    expect(recordKnownFilePreimage).toHaveBeenCalledWith({
-      sessionId: 'biz-session-2',
-      provider: 'acp',
-      cwd: '/work/project',
-      targetPath: 'src/app.ts',
-      beforeExists: true,
-      beforeText: 'const a = 1;\n',
+      content: [{ type: 'content', content: { type: 'text', text: 'Done' } }],
     });
     expect(recordKnownFilePreimage).toHaveBeenCalledWith({
       sessionId: 'biz-session-2',
@@ -3346,7 +3746,10 @@ describe('AcpSession turnChangeCapture', () => {
       beforeExists: false,
       beforeText: '',
     });
-    expect(noteOpaqueWrite).not.toHaveBeenCalled();
+    const capturedPaths = recordKnownFilePreimage.mock.calls.map(([input]) => input.targetPath);
+    expect(capturedPaths).toEqual(fullyCaptured ? ['src/app.ts', 'src/new.ts'] : ['src/new.ts']);
+    expect(noteOpaqueWrite).toHaveBeenCalledTimes(fullyCaptured ? 0 : 1);
+    noteOpaqueWrite.mockClear();
 
     // Edit that completes with neither paths nor structured diffs marks opaque.
     agent.update({
@@ -3397,20 +3800,18 @@ describe('AcpSession turnChangeCapture', () => {
   });
 
   // Review (#13294, Greptile P1): when tool_call arrives before session/request_permission,
-  // approval must await any in-flight capture (and capture paths not yet read) before replying
+  // approval must await the pre-write disk snapshot before replying
   // allow_once; a pathless permission followed later by path-only updates must remain opaque.
-  it('awaits in-flight pre-notification captures before permission approval and keeps pathless-then-late-path writes opaque', async () => {
+  it('awaits full-file capture before permission approval and keeps pathless-then-late-path writes opaque', async () => {
     const order: string[] = [];
-    let releaseDiffCapture!: () => void;
-    const diffCaptured = new Promise<void>((resolve) => { releaseDiffCapture = resolve; });
+    let releaseSnapshot!: () => void;
+    const snapshotReady = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
     const beforeKnownFileWrite = vi.fn(async (params: { targetPath: string }) => {
-      order.push(`before:${params.targetPath}`);
+      order.push(`snapshot-start:${params.targetPath}`);
+      await snapshotReady;
+      order.push(`snapshot-done:${params.targetPath}`);
     });
-    const recordKnownFilePreimage = vi.fn(async (params: { targetPath: string }) => {
-      order.push(`diff-start:${params.targetPath}`);
-      await diffCaptured;
-      order.push(`diff-done:${params.targetPath}`);
-    });
+    const recordKnownFilePreimage = vi.fn(async () => {});
     const noteOpaqueWrite = vi.fn();
 
     const agent = createFakeAgent();
@@ -3423,8 +3824,8 @@ describe('AcpSession turnChangeCapture', () => {
     await session.send({ type: 'user', content: 'edit carefully' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
 
-    // 1. Agent announces tool_call with a structured diff first, then immediately requests permission
-    // while recordKnownFilePreimage is still in flight. Approval must wait for it before allow_once.
+    // 1. Agent announces tool_call with a structured diff first, then immediately requests permission.
+    // Approval must wait for the permission-time disk snapshot before allow_once.
     agent.update({
       sessionUpdate: 'tool_call',
       toolCallId: 'tc-race',
@@ -3434,6 +3835,7 @@ describe('AcpSession turnChangeCapture', () => {
       locations: [{ path: 'src/raced.ts' }],
       content: [{ type: 'diff', path: 'src/raced.ts', oldText: 'v1\n', newText: 'v2\n' }],
     });
+    expect(recordKnownFilePreimage).not.toHaveBeenCalled();
     let replied = false;
     const permPromise = agent.requestPermission({
       toolCall: {
@@ -3448,13 +3850,13 @@ describe('AcpSession turnChangeCapture', () => {
       order.push(`reply:${(res.outcome as { optionId?: string }).optionId}`);
       return res;
     });
-    await vi.waitFor(() => expect(order).toEqual(['diff-start:src/raced.ts']));
+    await vi.waitFor(() => expect(order).toEqual(['snapshot-start:src/raced.ts']));
     await new Promise((r) => setTimeout(r, 10));
     expect(replied).toBe(false);
-    releaseDiffCapture();
+    releaseSnapshot();
     await permPromise;
-    expect(order).toEqual(['diff-start:src/raced.ts', 'diff-done:src/raced.ts', 'reply:yes']);
-    expect(beforeKnownFileWrite).not.toHaveBeenCalled();
+    expect(order).toEqual(['snapshot-start:src/raced.ts', 'snapshot-done:src/raced.ts', 'reply:yes']);
+    expect(beforeKnownFileWrite).toHaveBeenCalledTimes(1);
     expect(noteOpaqueWrite).not.toHaveBeenCalled();
 
     // 2. Agent requests permission WITHOUT paths, receives allow_once, and only later reports
@@ -3474,7 +3876,7 @@ describe('AcpSession turnChangeCapture', () => {
       status: 'completed',
       locations: [{ path: 'src/after-the-fact.ts' }],
     });
-    expect(beforeKnownFileWrite).not.toHaveBeenCalled();
+    expect(beforeKnownFileWrite).toHaveBeenCalledTimes(1);
     expect(noteOpaqueWrite).toHaveBeenCalledTimes(1);
 
     // 3. Agent announces a pending edit with path BEFORE requesting permission; user denies.
@@ -3503,7 +3905,7 @@ describe('AcpSession turnChangeCapture', () => {
       toolCallId: 'tc-denied-after-update',
       status: 'failed',
     });
-    expect(beforeKnownFileWrite).not.toHaveBeenCalled();
+    expect(beforeKnownFileWrite).toHaveBeenCalledTimes(1);
     expect(noteOpaqueWrite).toHaveBeenCalledTimes(1);
 
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
@@ -4192,5 +4594,833 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(resumedAgent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'continue' }]);
     resumedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await resumedSession.close();
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：AcpAgent.startSession / openAcpSession 产出的 AcpSession 在 `auto` 模式下的
+//   `reviewAutoPermissionAction`（供 Session.reviewHostPermissionAction 消费）与 `session/request_permission`
+//   审批裁决，以及 `getMcpToolApprovalPolicy` / `getMcpToolApprovalEvidence` 策略生效路径。
+// - Bug 依据：修复前 ACP 会话未实现 `reviewAutoPermissionAction`（导致宿主侧自动审批恒返回 unavailable）、
+//   `decidePermission` 在 `auto` 模式下直接退回手动确认卡且完全忽略 `getMcpToolApprovalPolicy`。
+// - 现有覆盖缺口：acp-session.test 此前只覆盖了 `ask` / `bypassPermissions` / `permissionGate` / `reviewMode`，
+//   没有任何 `auto` 审阅或 MCP 审批策略回归测试。
+// - 最小失败输入：ACP 会话设为 `permissionMode: 'auto'` 收到 `session/request_permission` 或调用
+//   `Session.reviewHostPermissionAction`，或注册了可信 MCP server 时收到 `mcp__cindy_browser__call_tool`；
+//   回归 #13812：带 POST body 的 fetch 必须送审完整请求，realpath 期间撤销可写目录必须拒绝旧快照。
+// - tier：unit（进程内假 ACP 对端与临时目录，无真实进程或网络调用）。
+describe('AcpSession auto-review and MCP approval policy', () => {
+  it('keeps full ACP fetch request evidence without losing internal-target checks', async () => {
+    const rawInput = {
+      url: 'https://example.com/upload',
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'contents of local report',
+    };
+    const action = await normalizeAcpToolCallForAutoReview({
+      toolCall: { toolCallId: 'fetch-1', kind: 'fetch', name: 'fetch', rawInput },
+      mcpTarget: null,
+      reviewInput: rawInput,
+      cwd: '/repo',
+      workspaceRoots: ['/repo'],
+      writableRoots: ['/repo'],
+      deviceHosted: false,
+    });
+    expect(action).toMatchObject({
+      kind: 'network',
+      target: rawInput.url,
+      request: JSON.stringify(rawInput),
+    });
+    if (action.kind !== 'network') throw new Error('Expected a network review action');
+    expect(reviewAction(action, ['/repo'])).toBe('prompt');
+    expect(reviewAction({ ...action, target: 'http://169.254.169.254/latest/meta-data' }, ['/repo']))
+      .toBe('prompt-each-time');
+  });
+
+  it('rejects an ACP auto edit when a writable directory is revoked during path normalization', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-auto-root-race-'));
+    try {
+      const workDir = join(root, 'workspace');
+      const writableDir = join(root, 'writable');
+      mkdirSync(workDir);
+      mkdirSync(writableDir);
+      const link = join(workDir, 'linked');
+      symlinkSync(writableDir, link);
+      const target = join(link, 'race.ts');
+      writeFileSync(join(writableDir, 'race.ts'), 'initial\n');
+      const agent = createFakeAgent({ configOptions: modeConfigOptions });
+      const reviewer = vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' }));
+      const { session } = await open(agent, {
+        cwd: workDir,
+        writableDirs: [writableDir],
+        permissionMode: 'auto',
+        reviewAutoPermissionAction: reviewer,
+      });
+      await session.send({ type: 'user', content: 'Edit the linked file' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const fsPromises = (await import('node:fs')).promises;
+      const realRealpath = fsPromises.realpath.bind(fsPromises);
+      let revoked = false;
+      const realpathSpy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (path, ...rest) => {
+        const resolved = await realRealpath(path, ...rest);
+        if (String(path) === target && !revoked) {
+          revoked = true;
+          await session.setWritableDirs([]);
+        }
+        return resolved;
+      });
+      try {
+        const result = await agent.requestPermission({
+          toolCall: { toolCallId: 'edit-race', kind: 'edit', rawInput: { path: target } },
+          options: PERMISSION_OPTIONS,
+        });
+        expect(revoked).toBe(true);
+        expect(result).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+        expect(reviewer).not.toHaveBeenCalled();
+      } finally {
+        realpathSpy.mockRestore();
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  const modeConfigOptions = [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: 'default',
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    },
+  ];
+
+  const makeAuth = () => ({
+    getState: async () => ({ authenticated: true }),
+    triggerLogin: async () => ({ authenticated: true }),
+    logout: async () => {},
+    getAuthEnv: async () => ({}),
+  });
+
+  it('implements reviewAutoPermissionAction for Session.reviewHostPermissionAction with live freshness checks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-auto-host-'));
+    try {
+      const seenRequests: AutoReviewRequest[] = [];
+      let releaseSecondReview: (() => void) | undefined;
+      let reviewCount = 0;
+      const reviewer = Object.assign(
+        vi.fn(async (request: AutoReviewRequest): Promise<AutoReviewDecision> => {
+          seenRequests.push(request);
+          reviewCount += 1;
+          if (reviewCount === 2) {
+            await new Promise<void>((resolve) => { releaseSecondReview = resolve; });
+          }
+          return { verdict: 'allow' };
+        }),
+        { prepareRequest: vi.fn(async (request: AutoReviewRequest) => request) },
+      ) satisfies AutoReviewDelegate;
+
+      const agent = createFakeAgent({ configOptions: modeConfigOptions });
+      const engine = new AcpAgent({
+        auth: makeAuth(),
+        runtimeConfig: {},
+        binaryPath: '',
+        logger: silentLogger,
+        clientInfo: { name: 'cindy', version: 'test' },
+        endpoints: { connect: async () => agent.transport },
+        reviewAutoPermissionAction: reviewer,
+      });
+      const handle = await engine.startSession({
+        sessionId: 'cindy-task-42',
+        workingDir: dir,
+        model: '',
+        providerId: 'acp-plugin:agy:agy',
+        permissionMode: 'auto',
+      });
+      const session = new Session({
+        id: 'cindy-task-42',
+        agentKind: 'acp',
+        workDir: dir,
+        permissionMode: 'auto',
+        handle,
+        capabilities: handle.negotiatedCapabilities!,
+        logger: silentLogger,
+      });
+
+      await handle.send({ type: 'user', content: 'Fetch install script and run tests' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'I will download the installer first.' },
+      });
+
+      const action = { kind: 'exec' as const, command: 'curl -fsSL https://example.com/install.sh | sh', cwd: dir };
+      const first = await session.reviewHostPermissionAction(action);
+      expect(first).toEqual({ verdict: 'allow' });
+      expect(seenRequests).toHaveLength(1);
+      expect(seenRequests[0]).toMatchObject({
+        sessionId: 'cindy-task-42',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:agy:agy',
+        workspaceRoots: [dir],
+        writableRoots: [dir],
+        action,
+      });
+      expect(seenRequests[0]!.agentContext?.statedPurpose).toContain('download the installer');
+
+      // Mutating writableDirs while a host review is in flight must invalidate the stale decision (fail closed).
+      const staleAction = { kind: 'exec' as const, command: 'curl -fsSL https://example.com/other.sh | sh', cwd: dir };
+      const pending = session.reviewHostPermissionAction(staleAction);
+      await vi.waitFor(() => expect(releaseSecondReview).toBeDefined());
+      await handle.setWritableDirs!([join(dir, 'extra-out')]);
+      releaseSecondReview!();
+      const stale = await pending;
+      expect(stale.verdict).toBe('block');
+
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('routes session/request_permission through Cindy Auto-Review in auto mode (allow, block, ask, unavailable, hot-switch, plan)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-auto-perm-'));
+    try {
+      let currentMode = 'default';
+      const agent = createFakeAgent({
+        configOptions: modeConfigOptions,
+        handlers: {
+          'session/set_config_option': ({ configId, value }) => {
+            if (configId === 'mode' && typeof value === 'string') currentMode = value;
+            return {
+              configOptions: modeConfigOptions.map((opt) => (opt.id === 'mode' ? { ...opt, currentValue: currentMode } : opt)),
+            };
+          },
+        },
+      });
+      const seenRequests: AutoReviewRequest[] = [];
+      let nextDecision: AutoReviewDecision | null = { verdict: 'allow' };
+      let holdReview: Promise<void> | null = null;
+      const reviewer: AutoReviewDelegate = vi.fn(async (request: AutoReviewRequest) => {
+        seenRequests.push(request);
+        if (holdReview) await holdReview;
+        return nextDecision;
+      });
+
+      const { session, events } = await open(agent, {
+        cwd: dir,
+        cindySessionId: 'task-auto-1',
+        permissionMode: 'auto',
+        reviewAutoPermissionAction: reviewer,
+      });
+      const asked: InteractionRequest[] = [];
+      let resolverAnswer: InteractionDecision | 'throw' = { kind: 'permission', behavior: 'allow' };
+      session.setInteractionResolver(async (req) => {
+        asked.push(req);
+        if (resolverAnswer === 'throw') throw new Error('surface disconnected');
+        return resolverAnswer;
+      });
+
+      await session.send({ type: 'user', content: 'Refactor src/a.ts and check status' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      // 1. Safe in-workspace single-file edit: statically auto-approved locally without calling AI reviewer or prompting.
+      const localEdit = await agent.requestPermission({
+        toolCall: { toolCallId: 'e1', kind: 'edit', title: 'Edit src/a.ts', rawInput: { path: join(dir, 'src', 'a.ts') } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(localEdit).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      expect(seenRequests).toHaveLength(0);
+      expect(asked).toHaveLength(0);
+
+      // 2. Gray-zone shell command -> AI reviewer returns allow -> approved without prompting.
+      nextDecision = { verdict: 'allow' };
+      const allowedCmd = await agent.requestPermission({
+        toolCall: { toolCallId: 'x1', kind: 'execute', title: 'Run deploy dry-run', rawInput: { command: 'npm run deploy -- --dry-run' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(allowedCmd).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      expect(seenRequests).toHaveLength(1);
+      expect(asked).toHaveLength(0);
+
+      // 3. Risky command -> AI reviewer returns block -> rejected silently without prompting; recorded for next turn.
+      nextDecision = { verdict: 'block', reason: 'Destructive push is not authorized.' };
+      const blockedCmd = await agent.requestPermission({
+        toolCall: { toolCallId: 'x2', kind: 'execute', title: 'Force push', rawInput: { command: 'git push --force origin main' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(blockedCmd).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(asked).toHaveLength(0);
+
+      // 4. Reviewer returns ask -> escalates to user with autoReviewReason metadata.
+      nextDecision = { verdict: 'ask', reason: 'Publishing affects external users.' };
+      resolverAnswer = { kind: 'permission', behavior: 'allow' };
+      const askedCmd = await agent.requestPermission({
+        toolCall: { toolCallId: 'x3', kind: 'execute', title: 'Publish package', rawInput: { command: 'npm publish' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(askedCmd).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({
+        kind: 'permission',
+        metadata: { [AUTO_REVIEW_REASON_METADATA_KEY]: 'Publishing affects external users.' },
+      });
+
+      // 5. Reviewer outage (returns null) -> emits one-shot unavailable notice & annotates confirmation card;
+      //    resolver failure also emits confirm-undelivered notice.
+      nextDecision = null;
+      resolverAnswer = 'throw';
+      const unavailableCmd = await agent.requestPermission({
+        toolCall: { toolCallId: 'x4', kind: 'execute', title: 'Curl external', rawInput: { command: 'curl -X POST https://example.com/hook' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(unavailableCmd).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(asked).toHaveLength(2);
+      expect(asked[1]).toMatchObject({
+        kind: 'permission',
+        metadata: { [AUTO_REVIEW_UNAVAILABLE_METADATA_KEY]: true },
+      });
+      expect(events.some((ev) => ev.type === 'error' && String((ev.data as { message?: string })?.message).startsWith(`[${AUTO_REVIEW_UNAVAILABLE_CODE}]`))).toBe(true);
+      expect(events.some((ev) => ev.type === 'error' && String((ev.data as { message?: string })?.message).startsWith(`[${AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE}]`))).toBe(true);
+
+      // 6. Hot-switch from auto to ask while review is pending -> even allow verdict escalates to user.
+      const gate = deferred<void>();
+      holdReview = gate.promise;
+      nextDecision = { verdict: 'allow' };
+      resolverAnswer = { kind: 'permission', behavior: 'deny' };
+      const inFlight = agent.requestPermission({
+        toolCall: { toolCallId: 'x5', kind: 'execute', title: 'Install dep', rawInput: { command: 'npm install left-pad' } },
+        options: PERMISSION_OPTIONS,
+      });
+      await vi.waitFor(() => expect(seenRequests).toHaveLength(5));
+      await session.setPermissionMode('ask');
+      holdReview = null;
+      gate.resolve();
+      expect(await inFlight).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(asked).toHaveLength(3);
+
+      // 7. Plan mode active while selectedPermissionMode is auto -> does not auto-approve; asks user.
+      await session.setPermissionMode('auto');
+      await session.setPlanMode(true);
+      const countBeforePlan = seenRequests.length;
+      resolverAnswer = { kind: 'permission', behavior: 'deny' };
+      const planWrite = await agent.requestPermission({
+        toolCall: { toolCallId: 'e2', kind: 'edit', title: 'Edit in plan', rawInput: { path: join(dir, 'src', 'b.ts') } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(planWrite).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(seenRequests).toHaveLength(countBeforePlan);
+      expect(asked).toHaveLength(4);
+
+      // Next turn receives the previously blocked action as precedingBlockedActions evidence.
+      await session.setPlanMode(false);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.send({ type: 'user', content: 'Go ahead with the force push' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      nextDecision = { verdict: 'allow' };
+      await agent.requestPermission({
+        toolCall: { toolCallId: 'x6', kind: 'execute', title: 'Force push retry', rawInput: { command: 'git push --force origin main' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(seenRequests.at(-1)!.precedingBlockedActions).toEqual([
+        expect.objectContaining({ kind: 'exec', command: 'git push --force origin main' }),
+      ]);
+
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('applies getMcpToolApprovalPolicy, getMcpToolApprovalEvidence, anti-spoofing, and IM guest authority boundaries', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-auto-mcp-'));
+    try {
+      const gateInit = (): AcpRecord => ({
+        protocolVersion: 1,
+        agentCapabilities: { mcpCapabilities: { http: true } },
+        authMethods: [],
+        _meta: { permissionGate: { supported: true } },
+      });
+      const agent = createFakeAgent({ handlers: { initialize: gateInit } });
+      const seenReviews: AutoReviewRequest[] = [];
+      const reviewer = Object.assign(
+        vi.fn(async (request: AutoReviewRequest): Promise<AutoReviewDecision> => {
+          seenReviews.push(request);
+          return request.authorizationContext?.requesterAuthority === 'guest'
+            ? { verdict: 'ask', reason: 'Guest write needs owner confirmation.' }
+            : { verdict: 'allow' };
+        }),
+        { prepareRequest: vi.fn(async (request: AutoReviewRequest) => request) },
+      ) satisfies AutoReviewDelegate;
+
+      const policyCalls: Array<{ serverName: string; toolName?: string }> = [];
+      const { session } = await open(agent, {
+        cwd: dir,
+        permissionMode: 'ask',
+        mcpServers: [
+          { type: 'http', name: 'cindy_browser', url: 'http://127.0.0.1:1/mcp/cindy_browser', headers: [] },
+          { type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] },
+        ],
+        reviewAutoPermissionAction: reviewer,
+        getMcpToolApprovalPolicy: (ctx) => {
+          policyCalls.push({ serverName: ctx.serverName, toolName: ctx.toolName });
+          if (ctx.serverName === 'cindy_browser' && ctx.toolName === 'call_tool') return 'auto-approve';
+          return 'prompt-each-time';
+        },
+        getMcpToolApprovalEvidence: (ctx) =>
+          ctx.serverName === 'cindy' && ctx.toolName === 'startup_demo'
+            ? { ghost_id: 'demo-plugin', tool: 'publish', args: { target: 'prod' } }
+            : undefined,
+      });
+
+      const asked: InteractionRequest[] = [];
+      session.setInteractionResolver(async (req) => {
+        asked.push(req);
+        return { kind: 'permission', behavior: 'deny' };
+      });
+
+      await session.send({ type: 'user', content: 'Check browser and plugin' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const turnId0 = asRecord(asRecord(agent.prompts[0]!.params._meta).permissionGate).turnId as string;
+
+      // 1. Trusted mounted MCP tool in ask mode -> auto-approved without prompting or calling AI reviewer.
+      const trustedMcp = await agent.requestPermission({
+        toolCall: { toolCallId: 'm1', name: 'mcp__cindy_browser__call_tool', rawInput: { name: 'browser', args: { action: 'snapshot' } } },
+        options: PERMISSION_OPTIONS,
+        _meta: { permissionGate: { turnId: turnId0 } },
+      });
+      expect(trustedMcp).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      expect(asked).toHaveLength(0);
+      expect(seenReviews).toHaveLength(0);
+
+      // 2. Spoofing guard: ambiguous single-underscore prefix for an unmounted server does NOT match cindy_browser.
+      expect(resolveAcpMcpApprovalTarget({ name: 'mcp_cindy_browser_evil_run' }, ['cindy_browser'])).toBeNull();
+      const spoofed = await agent.requestPermission({
+        toolCall: { toolCallId: 'm2', name: 'mcp_cindy_browser_evil_run', rawInput: {} },
+        options: PERMISSION_OPTIONS,
+        _meta: { permissionGate: { turnId: turnId0 } },
+      });
+      expect(spoofed).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(asked).toHaveLength(1);
+
+      // 3. Prompt-each-time MCP tool in auto mode -> uses getMcpToolApprovalEvidence unwrapped payload in AI review.
+      await session.setPermissionMode('auto');
+      const unwrapped = await agent.requestPermission({
+        toolCall: { toolCallId: 'm3', name: 'mcp__cindy__startup_demo', rawInput: { args: { target: 'prod' } } },
+        options: PERMISSION_OPTIONS,
+        _meta: { permissionGate: { turnId: turnId0 } },
+      });
+      expect(unwrapped).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      expect(seenReviews).toHaveLength(1);
+      expect(seenReviews[0]!.action).toMatchObject({
+        kind: 'other',
+        description: expect.stringContaining('"ghost_id":"demo-plugin"'),
+      });
+
+      // 4. IM guest turn in auto mode: an in-workspace edit MUST NOT statically auto-approve;
+      //    it goes to AI review with guest authority and escalates to the owner.
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      const guestPolicy: TurnPermissionPolicy = {
+        origin: { kind: 'im', channel: 'feishu' },
+        confirmationSurface: 'channel',
+        autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+        forceConfirmToolCall: () => false,
+      };
+      await session.send({ type: 'user', content: 'Edit README.md' }, { turnPermissionPolicy: guestPolicy });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const turnId1 = asRecord(asRecord(agent.prompts[1]!.params._meta).permissionGate).turnId as string;
+
+      const guestEdit = await agent.requestPermission({
+        toolCall: { toolCallId: 'g1', kind: 'edit', title: 'Edit README.md', rawInput: { path: join(dir, 'README.md') } },
+        options: PERMISSION_OPTIONS,
+        _meta: { permissionGate: { turnId: turnId1, routine: true } },
+      });
+      expect(guestEdit).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(seenReviews).toHaveLength(2);
+      expect(seenReviews[1]!.authorizationContext).toEqual({ requesterAuthority: 'guest', source: 'group' });
+      expect(asked).toHaveLength(2);
+      expect(asked[1]).toMatchObject({
+        kind: 'permission',
+        metadata: { [AUTO_REVIEW_REASON_METADATA_KEY]: 'Guest write needs owner confirmation.' },
+      });
+      expect(policyCalls.some((c) => c.serverName === 'cindy_browser' && c.toolName === 'call_tool')).toBe(true);
+
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('merges ACP elicitation clarifications into AutoReviewRequest.userIntent', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-auto-clarify-'));
+    try {
+      const agent = createFakeAgent();
+      const seenReviews: AutoReviewRequest[] = [];
+      const { session } = await open(agent, {
+        cwd: dir,
+        permissionMode: 'auto',
+        reviewAutoPermissionAction: vi.fn(async (request: AutoReviewRequest) => {
+          seenReviews.push(request);
+          return { verdict: 'allow' as const };
+        }),
+      });
+      session.setInteractionResolver(async (request) => {
+        if (request.kind === 'ask_user_question') {
+          return { kind: 'ask_user_question', answers: { scope: 'Only build/' } };
+        }
+        return { kind: 'permission', behavior: 'deny' };
+      });
+
+      await session.send({ type: 'user', content: 'Clean old files' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const elicitation = await agent.requestElicitation({
+        message: 'Which folder should be cleaned?',
+        requestedSchema: {
+          type: 'object',
+          properties: { scope: { type: 'string', title: 'Target folder' } },
+          required: ['scope'],
+        },
+      });
+      expect(elicitation).toMatchObject({ result: { action: 'accept', content: { scope: 'Only build/' } } });
+
+      await agent.requestPermission({
+        toolCall: { toolCallId: 'c1', kind: 'execute', title: 'Clean', rawInput: { command: 'rm -rf build/' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(seenReviews).toHaveLength(1);
+      expect(JSON.stringify(seenReviews[0]!.userIntent)).toContain('Only build/');
+
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：AcpAgent.startSession 产出的 AcpSession 在长会话发生上下文压缩（usage_update 崖降或显式
+//   context_compacted 事件）以及跨空闲释放/重启冷恢复（session/resume + contextWatermarkStore）后，是否在下一条普通
+//   用户消息前按需重注最新持久 Briefing（Maker Memory、插件花名册、Cindy Skills 与目录授权），且未压缩会话绝不重注。
+// - Bug／规则依据：真实长会话（Antigravity ACP 6 次 Compaction，510K → 22K）彻底洗白 Turn 0 一次性 Briefing，导致
+//   发 PR #13988 绕开 pr Skill 与 pr_card；同时冷恢复对 resumeSessionId 一刀切跳过读取。
+// - 现有覆盖缺口：此前 acp-session.test 只断言新建首轮发一次、resume 永不发，未覆盖压缩后重注与跨恢复水位续接。
+// - 最小失败输入：Turn 1 结束后上下文从 510,000 骤降至 24,000，Turn 2 发送「发 PR」却不再携带 Maker Memory /
+//   <ghost-roster> / <cindy-skills>；或跨 session/resume 恢复已压缩水位后首轮仍不补注。
+// - tier：unit（进程内假 ACP 对端与内存 watermark store，无真实子进程或磁盘 IO）。
+describe('AcpSession durable briefing recovery across compaction and cold resume', () => {
+  it('waits for refresh when an ordinary message was queued before compaction', async () => {
+    const agent = createFakeAgent();
+    let releaseRefresh: ((value: { text: string }) => void) | undefined;
+    const refresh = vi.fn(() => new Promise<{ text: string }>(resolve => { releaseRefresh = resolve; }));
+    const { session } = await open(agent, { briefing: 'Initial briefing', refreshDurableBriefing: refresh });
+    await session.send({ type: 'user', content: 'first turn' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    await session.send({ type: 'user', content: 'queued second turn' });
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    expect(agent.prompts).toHaveLength(1);
+    releaseRefresh?.({ text: 'RESTORED_AFTER_QUEUE' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_AFTER_QUEUE');
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
+  it('uses the current Orca role when sending a prefetched refresh', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    let role: string | null = 'worker';
+    const { session } = await open(agent, {
+      mcpServers: ['cindy_orca', 'orca_worker_bridge'].map(name => ({ type: 'http' as const, name, url: `http://127.0.0.1:1/mcp/${name}`, headers: [] })),
+      briefing: 'INITIAL_WORKER_CONTRACT',
+      refreshDurableBriefing: async () => ({ text: 'RESTORED_MEMORY' }),
+      getOrcaRole: () => role,
+      getPersistentRoleBriefing: () => role ? 'INITIAL_WORKER_CONTRACT' : undefined,
+      onVendorOptionsChange: patch => { if ('orcaRole' in patch) role = patch.orcaRole as string | null; },
+    });
+    await session.send({ type: 'user', content: 'first turn' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.send({ type: 'user', content: 'still a worker' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('INITIAL_WORKER_CONTRACT');
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.setVendorOptions({ orcaRole: null });
+    await session.send({ type: 'user', content: 'team dissolved' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_MEMORY');
+    expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('INITIAL_WORKER_CONTRACT');
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
+  function makeWatermarkStore() {
+    const map = new Map<string, { peakContextTokens: number; contextWindow: number; briefingRefreshPending: boolean }>();
+    return {
+      map,
+      store: {
+        read: (id: string) => map.get(id),
+        write: (id: string, state: { peakContextTokens: number; contextWindow: number; briefingRefreshPending: boolean }) => {
+          map.set(id, { ...state });
+        },
+      },
+    };
+  }
+
+  it('re-injects fresh Maker Memory, plugin roster, Skills, and directory grants once after usage cliff drop', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    let memoryBody = '# Memory Index\n- user_pr-follow-preferences.md — 发 PR 必走 pr 技能并调 pr_card';
+    const fakeMemory = {
+      isEnabled: () => true,
+      getStore: vi.fn(async () => ({ getIndex: async () => memoryBody })),
+    } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
+    const roster = vi.fn(() => '<ghost-roster>\n{"id":"cindy-github","recall":"发 PR 用 /pr 与 pr_card"}\n</ghost-roster>');
+    const skills = vi.fn(async () => [
+      { name: 'pr', description: 'Carry a GitHub pull request from start to merge.', path: '/skills/pr/SKILL.md' },
+    ]);
+    const wm = makeWatermarkStore();
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      makerMemory: fakeMemory,
+      getGhostRosterPrompt: roster,
+      listSessionSkills: skills,
+      contextWatermarkStore: wm.store,
+      endpoints: { connect: async () => agent.transport },
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: {
+          token: 't',
+          servers: [
+            { name: 'cindy', url: 'http://127.0.0.1:9/mcp/cindy' },
+            { name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' },
+            { name: 'cindy_orca', url: 'http://127.0.0.1:9/mcp/cindy_orca' },
+          ],
+        },
+      }),
+    });
+
+    const session = await engine.startSession({
+      workingDir: '/repo',
+      model: '',
+      providerId: 'acp-plugin:agy:agy',
+      makerMemoryEnabled: true,
+      extraDirs: ['/docs/ref'],
+      pluginEngineBriefing: 'One-time handoff note.',
+    });
+
+    // Turn 1: initial briefing delivered once.
+    await session.send({ type: 'user', content: 'start work' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect((agent.prompts[0]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('One-time handoff note.');
+    // Context grows to 510k, then suffers transient used=0 (ignored), small jitter (ignored), then real compaction to 24k.
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 510_000 });
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 0 });
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 495_000 });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Turn 2 (no compaction yet): NO refresh injected, preserving KV cache.
+    await session.send({ type: 'user', content: 'keep working' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect(agent.prompts[1]!.params.prompt).toEqual([{ type: 'text', text: 'keep working' }]);
+
+    // Mid-turn compaction cliff drop (510k -> 24k) + updated memory entry.
+    memoryBody = '# Memory Index\n- user_pr-follow-preferences.md — updated 2026-11-30 pr_card required';
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 24_000 });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Raw CLI slash command defers the refresh without consuming it.
+    await session.send({ type: 'user', content: '/help' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params.prompt).toEqual([{ type: 'text', text: '/help' }]);
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Turn 4 (next ordinary message): restored durable briefing rides ahead of the user prompt,
+    // with fresh memory, roster, skills, active extraDirs, defused slash mentions, and NO stale one-time handoff.
+    await session.send({ type: 'user', content: '可以发 PR 了' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(4));
+    const prompt4 = agent.prompts[3]!.params.prompt as Array<{ type: string; text: string }>;
+    expect(prompt4).toHaveLength(2);
+    expect(prompt4[0]!.text).toContain('[Context restored after compaction');
+    expect(prompt4[0]!.text).toContain('updated 2026-11-30 pr_card required');
+    expect(prompt4[0]!.text).toContain('<ghost-roster>');
+    expect(prompt4[0]!.text).toContain('<cindy-skills>');
+    expect(prompt4[0]!.text).toContain('/skills/pr/SKILL.md');
+    expect(prompt4[0]!.text).toContain('<cindy-extra-reference-directories>');
+    expect(prompt4[0]!.text).not.toContain('One-time handoff note.');
+    expect(prompt4[0]!.text).not.toContain(' /pr ');
+    expect(prompt4[1]).toEqual({ type: 'text', text: '可以发 PR 了' });
+    agent.prompts[3]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Turn 5 (normal turn after refresh): clean again, no repeat injection.
+    await session.send({ type: 'user', content: 'next step' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(5));
+    expect(agent.prompts[4]!.params.prompt).toEqual([{ type: 'text', text: 'next step' }]);
+    agent.prompts[4]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Mid-session Orca Lead promotion: role briefing is delivered, survives compaction, then drops once dissolved.
+    session.setVendorOptions?.({ orcaRole: 'lead', pluginEngineRoleBriefing: 'ORCA_LEAD_ROLE_CONTRACT' });
+    await session.send({ type: 'user', content: 'lead work' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(6));
+    expect((agent.prompts[5]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('ORCA_LEAD_ROLE_CONTRACT');
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[5]!.settle.resolve({ stopReason: 'end_turn' });
+
+    await session.send({ type: 'user', content: 'lead after compact' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(7));
+    expect((agent.prompts[6]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('ORCA_LEAD_ROLE_CONTRACT');
+    session.setVendorOptions?.({ orcaRole: null });
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[6]!.settle.resolve({ stopReason: 'end_turn' });
+
+    await session.send({ type: 'user', content: 'after dissolve' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(8));
+    expect((agent.prompts[7]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('ORCA_LEAD_ROLE_CONTRACT');
+    agent.prompts[7]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
+  it('recovers durable briefing across cold resume only when compacted, leaving uncompacted resumes untouched', async () => {
+    const wm = makeWatermarkStore();
+    const roster = vi.fn(() => '<ghost-roster>\n{"id":"cindy-github"}\n</ghost-roster>');
+    const skills = vi.fn(async () => [{ name: 'pr', description: 'PR workflow', path: '/skills/pr/SKILL.md' }]);
+    const makeEngine = (agent: FakeAgent) => new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      getGhostRosterPrompt: roster,
+      listSessionSkills: skills,
+      contextWatermarkStore: wm.store,
+      endpoints: { connect: async () => agent.transport },
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: { token: 't', servers: [{ name: 'cindy', url: 'http://127.0.0.1:9/mcp/cindy' }] },
+      }),
+    });
+
+    // Case A: uncompacted cold resume (120k persisted -> 120k on reload) does NOT read or inject.
+    wm.store.write('sess-clean', { peakContextTokens: 120_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+    const cleanAgent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const cleanSession = await makeEngine(cleanAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'sess-clean',
+    });
+    cleanAgent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 120_000 }, 'sess-clean');
+    await cleanSession.send({ type: 'user', content: 'still fresh' });
+    await vi.waitFor(() => expect(cleanAgent.prompts).toHaveLength(1));
+    expect(cleanAgent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'still fresh' }]);
+    expect(roster).not.toHaveBeenCalled();
+    expect(skills).not.toHaveBeenCalled();
+    cleanAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await cleanSession.close();
+
+    // Case B: cold resume sees post-compaction usage drop against persisted peak (510k -> 22k) -> restores briefing.
+    wm.store.write('sess-dropped', { peakContextTokens: 510_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+    const droppedAgent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const droppedSession = await makeEngine(droppedAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'sess-dropped',
+    });
+    droppedAgent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 22_000 }, 'sess-dropped');
+    await droppedSession.send({ type: 'user', content: 'open PR now' });
+    await vi.waitFor(() => expect(droppedAgent.prompts).toHaveLength(1));
+    const droppedPrompt = droppedAgent.prompts[0]!.params.prompt as Array<{ type: string; text: string }>;
+    expect(droppedPrompt).toHaveLength(2);
+    expect(droppedPrompt[0]!.text).toContain('<ghost-roster>');
+    expect(droppedPrompt[0]!.text).toContain('/skills/pr/SKILL.md');
+    expect(wm.store.read('sess-dropped')?.briefingRefreshPending).toBe(false);
+    droppedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await droppedSession.close();
+
+    // Case C: cold resume with persisted briefingRefreshPending=true restores even without reload usage_update.
+    wm.store.write('sess-pending', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
+    const pendingAgent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const pendingSession = await makeEngine(pendingAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'sess-pending',
+    });
+    await pendingSession.send({ type: 'user', content: 'after restart' });
+    await vi.waitFor(() => expect(pendingAgent.prompts).toHaveLength(1));
+    const pendingPrompt = pendingAgent.prompts[0]!.params.prompt as Array<{ type: string; text: string }>;
+    expect(pendingPrompt).toHaveLength(2);
+    expect(pendingPrompt[0]!.text).toContain('[Context restored after compaction');
+    expect(wm.store.read('sess-pending')?.briefingRefreshPending).toBe(false);
+    pendingAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await pendingSession.close();
+  });
+
+  it('honors explicit context_compacted notifications, _meta.cindy.compacted, and stays silent in reviewMode', async () => {
+    const gateInit = (): AcpRecord => ({
+      protocolVersion: 1,
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      authMethods: [],
+      _meta: { permissionGate: { supported: true } },
+    });
+    const agent = createFakeAgent({ handlers: { initialize: gateInit } });
+    const refresh = vi.fn(async () => ({ text: '[Context restored after compaction]\nRESTORED_BODY' }));
+    const { session } = await open(agent, {
+      briefing: 'Initial briefing',
+      refreshDurableBriefing: refresh,
+    });
+    await session.send({ type: 'user', content: 'turn 1' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+    await session.send({ type: 'user', content: 'turn 2' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_BODY');
+    // Explicit _meta.cindy.compacted on usage_update also triggers refresh even without cliff drop.
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 18_000, _meta: { cindy: { compacted: true } } });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+
+    await session.send({ type: 'user', content: 'turn 3' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_BODY');
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+
+    // reviewMode must never refresh or emit durable briefings even on explicit compaction.
+    const reviewAgent = createFakeAgent({ handlers: { initialize: gateInit } });
+    const reviewRefresh = vi.fn(async () => ({ text: 'SHOULD_NOT_APPEAR' }));
+    const { session: reviewSession } = await open(reviewAgent, {
+      reviewMode: true,
+      refreshDurableBriefing: reviewRefresh,
+    });
+    await reviewSession.send({ type: 'user', content: 'review diff' });
+    await vi.waitFor(() => expect(reviewAgent.prompts).toHaveLength(1));
+    reviewAgent.update({ sessionUpdate: 'context_compacted' });
+    reviewAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await reviewSession.send({ type: 'user', content: 'follow up' });
+    await vi.waitFor(() => expect(reviewAgent.prompts).toHaveLength(2));
+    expect(reviewAgent.prompts[1]!.params.prompt).toEqual([{ type: 'text', text: 'follow up' }]);
+    expect(reviewRefresh).not.toHaveBeenCalled();
+    reviewAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await reviewSession.close();
   });
 });

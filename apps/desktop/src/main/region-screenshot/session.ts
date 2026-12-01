@@ -15,7 +15,7 @@ import { onScreenshotTranslationPreferenceChanged, readScreenshotTranslationPref
 import { isScreenshotTranslationLanguage, resolveScreenshotTranslationLanguage, type ScreenshotTranslationLanguage } from '../../shared/screenshotTranslation';
 import { acquireOverlayEscape } from '../overlayEscape';
 import { throwIpcError } from '../utils/ipcValidate';
-import { recordingControlsBounds, scrollCaptureLayout, scrollPreviewBounds, validRecordingBytes, type ScrollCaptureLayout, type RegionCaptureBegin, type RegionCaptureFrame, type RegionCaptureMode } from '../../shared/regionCapture';
+import { recordingControlsBounds, scrollCaptureLayout, scrollPreviewBounds, validRecordingBytes, type ScrollCaptureLayout, type RegionCaptureBegin, type RegionCaptureCapabilities, type RegionCaptureFrame, type RegionCaptureMode } from '../../shared/regionCapture';
 import { captureLiveRegion, RegionVideoCapture } from './liveCapture';
 import { saveRegionRecording } from './save';
 import { RecordingAudioHost } from './recordingAudio';
@@ -108,7 +108,7 @@ export class RegionScreenshotSession {
   private audioCapture: RecordingAudioHost | null = null;
   private recordingControls: RegionRect | null = null;
   private draggingControls = false;
-  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; editing: boolean; layout: ScrollCaptureLayout | null; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; ignoring: boolean; previewHeight: number } | null = null;
+  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; ignoring: boolean; previewHeight: number } | null = null;
   private scrollPointerTimer: ReturnType<typeof setInterval> | null = null;
   private revealTimer: ReturnType<typeof setTimeout> | null = null;
   private revealed = false;
@@ -364,6 +364,10 @@ export class RegionScreenshotSession {
     if (this.member(sender, frame, token)) this.close();
   }
 
+  private helperAvailable(): boolean {
+    return typeof this.deps.helper.isAvailable === 'function' ? this.deps.helper.isAvailable() : true;
+  }
+
   startLive(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, mode: unknown, rawSelection: unknown): RegionCaptureBegin | null {
     const member = this.member(sender, frame, token);
     if (!member || this.live || this.exporting || typeof mode !== 'string' || !['scroll', 'video', 'gif'].includes(mode)) return null;
@@ -380,10 +384,17 @@ export class RegionScreenshotSession {
     const crop = image.crop(mapping.crop).resize(mapping.output);
     const croppedSize = crop.getSize();
     if (croppedSize.width * croppedSize.height > 32_000_000) return null;
+    const helperReady = this.helperAvailable();
     const center = { x: display.bounds.x + selection.x + selection.width / 2, y: display.bounds.y + selection.y + selection.height / 2 };
     const physical = process.platform === 'win32' ? screen.dipToScreenPoint(center) : center;
-    const target = this.deps.windows.find(({ rect }) => physical.x >= rect[0] && physical.x < rect[2] && physical.y >= rect[1] && physical.y < rect[3]) ?? null;
-    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, editing: false, layout, automatic: false, target, targetResolved: process.platform !== 'darwin', ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
+    const target = helperReady
+      ? (this.deps.windows.find(({ rect }) => physical.x >= rect[0] && physical.x < rect[2] && physical.y >= rect[1] && physical.y < rect[3]) ?? null)
+      : null;
+    const capabilities: RegionCaptureCapabilities = {
+      autoScroll: mode === 'scroll' && helperReady && Boolean(target),
+      keys: mode !== 'scroll' && helperReady,
+    };
+    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin', ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
     for (const other of this.members.values()) {
       if (other === member) continue;
       hideScreenshotOverlay(other.overlay.window);
@@ -396,7 +407,7 @@ export class RegionScreenshotSession {
     if (process.platform !== 'darwin') member.overlay.window.blur();
     this.updateScrollHitTest();
     this.scrollPointerTimer = setInterval(() => this.updateScrollHitTest(), 30);
-    return { mode: mode as RegionCaptureMode, selection, first: { ...croppedSize, data: new Uint8Array(crop.toBitmap()) }, ...(layout ? { scrollLayout: layout } : {}), ...(controls ? { recordingLayout: { viewport: display.bounds, controls, area } } : {}) };
+    return { mode: mode as RegionCaptureMode, selection, first: { ...croppedSize, data: new Uint8Array(crop.toBitmap()) }, capabilities, ...(layout ? { scrollLayout: layout } : {}), ...(controls ? { recordingLayout: { viewport: display.bounds, controls, area } } : {}) };
   }
 
   updateRecordingControls(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, expanded: unknown, point: unknown, dragging: unknown): RegionRect | null {
@@ -435,7 +446,9 @@ export class RegionScreenshotSession {
     const point = screen.getCursorScreenPoint();
     const { bounds } = live.member.capture.display;
     const x = point.x - bounds.x, y = point.y - bounds.y;
-    const areas = live.layout ? [scrollPreviewBounds(live.layout, live.previewHeight), live.layout.auto, live.layout.actions] : [this.recordingControls!];
+    const areas = live.layout
+      ? [scrollPreviewBounds(live.layout, live.previewHeight), ...(live.autoScrollAvailable ? [live.layout.auto] : []), live.layout.actions]
+      : [this.recordingControls!];
     const interactive = this.draggingControls || areas.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
     if (live.ignoring === !interactive) return;
     live.ignoring = !interactive;
@@ -447,7 +460,7 @@ export class RegionScreenshotSession {
     const member = this.member(sender, frame, token);
     const live = this.live;
     if (!member || !live || live.member !== member || live.mode !== 'scroll' || live.editing || this.exporting || typeof enabled !== 'boolean') return false;
-    if (enabled && !live.target) return false;
+    if (enabled && (!live.autoScrollAvailable || !live.target || !this.helperAvailable())) return false;
     // 自动滚动向源应用投递滚轮事件, macOS 需要辅助功能权限; 没有时说明原因而不是静默失败。
     if (enabled && process.platform === 'darwin' && !systemPreferences.isTrustedAccessibilityClient(false)) {
       systemPreferences.isTrustedAccessibilityClient(true);
@@ -479,7 +492,9 @@ export class RegionScreenshotSession {
         live.mode === 'scroll'
           ? captureLiveRegion(member.capture.display, live.selection, live.mode, this.deps.helper)
           : (this.videoCapture ??= new RegionVideoCapture(this.deps.helper)).frame(member.capture.display, live.selection, live.mode),
-        showKeys === true && live.mode !== 'scroll' ? this.deps.helper.keys() : Promise.resolve([]),
+        showKeys === true && live.mode !== 'scroll'
+          ? (this.helperAvailable() ? this.deps.helper.keys() : Promise.resolve(null))
+          : Promise.resolve([]),
       ]);
       if (this.closed || this.live !== live || live.editing) return null;
       if (live.automatic && live.target) {
