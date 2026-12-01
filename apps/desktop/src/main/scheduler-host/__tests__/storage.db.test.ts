@@ -1067,6 +1067,103 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
+  it('coalesces concurrent listSidebarIndexRuns reads without parallel fan-out and isolates post-write reads', async () => {
+    const harness = createStorageHarness();
+    try {
+      await harness.storage.insert(baseSchedule({ id: 'sch-sf' }));
+      await harness.storage.insertRun({
+        id: 'run-sf-1',
+        scheduleId: 'sch-sf',
+        status: 'success',
+        firedAt: 1,
+      });
+
+      let rawAllCalls = 0;
+      let active = 0;
+      let peak = 0;
+      let gate: PromiseWithResolvers<void> | null = null;
+      let failNextRawAll = false;
+      const transport: DbTransport = {
+        async send<R>(op: string, args: unknown): Promise<R> {
+          const { sql: querySql, params } = args as { sql: string; params: unknown[] };
+          if (op === 'rawAll') {
+            rawAllCalls += 1;
+            if (failNextRawAll) {
+              failNextRawAll = false;
+              throw new Error('transient worker read error');
+            }
+            peak = Math.max(peak, ++active);
+            try {
+              if (gate) {
+                const currentGate = gate;
+                gate = null;
+                await currentGate.promise;
+              }
+              const rows = harness.sqlite.prepare(querySql).raw().all(...params);
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              return rows as R;
+            } finally {
+              active -= 1;
+            }
+          }
+          if (op === 'run' || op === 'rawRun') {
+            const info = harness.sqlite.prepare(querySql).run(...params);
+            return { changes: info.changes, lastInsertRowid: Number(info.lastInsertRowid) } as R;
+          }
+          throw new Error(`unexpected operation: ${op}`);
+        },
+        on() {},
+        onTerminated() {},
+        async close() {},
+      };
+      const storage = new DrizzleScheduleStorage(() => createDrizzleProxy(transport) as SchedulerDrizzleDb);
+
+      // 1) 8 concurrent callers share a single read pass and keep peak DB RPC concurrency at 1.
+      const firstGate = Promise.withResolvers<void>();
+      gate = firstGate;
+      const concurrent = Array.from({ length: 8 }, () => storage.listSidebarIndexRuns());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      firstGate.resolve();
+      const results = await Promise.all(concurrent);
+      for (const runs of results) expect(runs).toBe(results[0]);
+      expect(results[0].map((r) => r.runId)).toEqual(['run-sf-1']);
+      const singlePassCalls = rawAllCalls;
+      expect(singlePassCalls).toBeLessThanOrEqual(12);
+      expect(peak).toBe(1);
+
+      // 2) A local write while a read is in-flight detaches the pre-write flight so post-write reads see fresh rows.
+      rawAllCalls = 0;
+      const staleGate = Promise.withResolvers<void>();
+      gate = staleGate;
+      const preWriteRead = storage.listSidebarIndexRuns();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      await storage.insertRun({
+        id: 'run-sf-2',
+        scheduleId: 'sch-sf',
+        status: 'failed',
+        firedAt: 3,
+      });
+      const postWriteRead = storage.listSidebarIndexRuns();
+      const postWriteRuns = await postWriteRead;
+      expect(postWriteRuns.some((r) => r.runId === 'run-sf-2')).toBe(true);
+
+      staleGate.resolve();
+      await preWriteRead;
+      // Stale pre-write flight must not overwrite the fresher post-write cache entry.
+      const afterSettled = await storage.listSidebarIndexRuns();
+      expect(afterSettled.some((r) => r.runId === 'run-sf-2')).toBe(true);
+
+      // 3) A failed in-flight read does not stick; the next caller recovers cleanly.
+      failNextRawAll = true;
+      await expect(storage.listSidebarIndexRuns()).rejects.toThrow('transient worker read error');
+      const recovered = await storage.listSidebarIndexRuns();
+      expect(recovered.some((r) => r.runId === 'run-sf-2')).toBe(true);
+    } finally {
+      harness.close();
+    }
+  });
+
   it('rebuilds sidebar index when another writer changes run status or nextFireAt', async () => {
     const harness = createStorageHarness();
     try {
