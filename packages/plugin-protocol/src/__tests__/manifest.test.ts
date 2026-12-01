@@ -2450,6 +2450,23 @@ describe('interactive page declarations', () => {
     } };
     expect(validateGhostManifest({ ...base, mcpApps })).toMatchObject({ ok: true, manifest: { mcpApps } });
   });
+  // Review P1, unit: authoring validates the opt-in while installed manifests
+  // and their existing authority can retain older unknown metadata.
+  it('validates task-only document readiness without changing approval subjects', () => {
+    const page = { id: 'page', title: 'Page', resourceUri: 'ui://planner', scope: 'task' as const };
+    const view = { ...page, readyWhen: 'document-load' as const };
+    const manifestWith = (declaration: unknown) => ({ ...base,
+      mcpApps: { ...base.mcpApps, host: { views: [declaration] } } });
+    expect(validateGhostManifest(manifestWith(view))).toMatchObject({
+      ok: true, manifest: { mcpApps: { host: { views: [view] } } },
+    });
+    expect(hostUiApprovalSubjects({ views: [view] })).toEqual(hostUiApprovalSubjects({ views: [page] }));
+    expect(validateGhostManifest(manifestWith({ ...view, scope: 'global' })).ok).toBe(false);
+    const legacy = manifestWith({ ...page, readyWhen: 'vendor-value' });
+    expect(validateGhostManifest(legacy).ok).toBe(false);
+    expect(validateStoredGhostManifest(legacy)).toMatchObject({ ok: true });
+    expect(hostUiApprovalSubjects(getPluginHostUi(legacy)!)).toEqual(hostUiApprovalSubjects({ views: [page] }));
+  });
   it('includes a declared message menu action in explicit host approval', () => {
     const host = { contributions: [{ id: 'help-menu', title: 'Help', position: 'message.menu', tool: 'help' }] };
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(true);

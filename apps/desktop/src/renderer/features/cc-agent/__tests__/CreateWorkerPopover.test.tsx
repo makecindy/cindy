@@ -285,7 +285,7 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
     permissionMode: 'auto' | 'bypassPermissions';
     onPermissionModeChange: (mode: 'auto' | 'bypassPermissions') => void;
     allowedModes?: string[];
-    footer?: import('react').ReactNode;
+    footer?: (close: () => void) => import('react').ReactNode;
   }) => (
     <><button
       type="button"
@@ -299,7 +299,7 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
       }
     >
       {props.permissionMode}
-    </button>{props.footer}</>
+    </button>{props.footer?.(() => {})}</>
   ),
 }));
 
@@ -1178,6 +1178,31 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]?.[0]).not.toHaveProperty('workerPermissionMode');
     await act(async () => refresh.resolve({ defaultMode: 'bypassPermissions', override: null }));
+  });
+
+  // Unit/jsdom: the remote reset button must surface the action that lets the
+  // task computer accept writes when its main window is unavailable.
+  it('asks to open Cindy on the task computer when the remote reset has no writable window', async () => {
+    setDataOwnerGeneration('worker-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerPermissionMode: true,
+    };
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel !== 'maker:worker-permission-preference') return undefined;
+      if (args.length === 0) return { defaultMode: 'auto', override: 'bypassPermissions' };
+      throw new Error("Error invoking remote method 'device-link:invoke': [PRECONDITION_FAILED] worker-prefs-window-unavailable");
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    render(<CreateWorkerPopover open deviceId="task-computer" onClose={vi.fn()} onCreate={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.permissionRestoreDefault' }));
+
+    expect(await screen.findByText('orca.createWorker.permissionRestoreWindowUnavailable')).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith('task-computer', 'maker:worker-permission-preference', [
+      { kind: 'reset', confirmedFullAccess: false },
+    ]);
   });
 
   it('keeps a manually saved Auto-review preference after the product default changes', async () => {
@@ -3019,7 +3044,7 @@ describe('CreateWorkerPopover remote providers', () => {
     } as typeof mocks.capabilitiesByAgent.codex;
     // 整台电脑的协议位按那台一定注册的 Claude Code 读，不按 Worker 选的 Agent 读。
     mocks.capabilitiesByAgent['claude-code'] = {
-      ...mocks.capabilitiesByAgent['claude-code'],
+      availableModels: [{ id: 'claude-opus-4-7' }],
       supportsOrcaWorkerPermissionMode: true,
       supportsOrcaWorkerAgentDevice: true,
     } as typeof mocks.capabilitiesByAgent['claude-code'];

@@ -10,6 +10,7 @@ import {
 
 import type { OrcaWorkerRoles, OrcaWorkerRolesMutation } from '@cindy/device-link';
 import {
+  DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   isOrcaWorkerPermissionMode,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
@@ -572,6 +573,15 @@ export function setWorkerPermissionModePreference(mode: OrcaWorkerPermissionMode
   const prefs = readWorkerCreationPrefs();
   if (workerPermissionOverride(prefs, ownerId) === mode) return;
   writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, mode));
+}
+
+export function restoreWorkerPermissionModePreference(ownerId: string | null, confirmedFullAccess: boolean): void {
+  const prefs = readWorkerCreationPrefs();
+  const override = workerPermissionOverride(prefs, ownerId);
+  if (override === null) return;
+  if (DEFAULT_ORCA_WORKER_PERMISSION_MODE === 'bypassPermissions' &&
+    !confirmedFullAccess && override !== 'bypassPermissions') return;
+  writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, null));
 }
 
 export function subscribeWorkerCreationPrefs(listener: () => void): () => void {

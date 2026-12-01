@@ -830,7 +830,11 @@
     "offline": "請重新連接 {{deviceName}} 後繼續，未儲存的編輯已保留。",
     "hostUpgrade": "請更新 {{deviceName}} 上的 Cindy 後重試，或在那台電腦上編輯夥伴設定。",
     "readFailed": "暫時無法確認最新狀態。請重新整理後再試，操作可能已經完成。你的編輯已保留。",
-    "deleteFailed": "刪除沒有完成。",
+    "deleteFailed": "未能刪除夥伴",
+    "deleteUnconfirmed": "刪除結果未確認",
+    "deleteSucceeded": "夥伴已刪除",
+    "deleteReceiptMissing": "未收到刪除回覆，夥伴可能已刪除。",
+    "deleteCheckList": "請回到夥伴清單重新整理，確認夥伴仍在後再試。",
     "artifactsEmpty": "還沒有成果，可以讓夥伴創作一些內容。",
     "openSourceTask": "開啟來源任務",
     "modelFollowsDefault": "跟隨目前預設模型鏈",
@@ -863,7 +867,8 @@
       "wecom": "企業微信",
       "dingtalk": "釘釘",
       "discord": "Discord"
-    }
+    },
+    "voice": "語音通話"
   },
   "companionImport": {
     "title": "匯入夥伴",

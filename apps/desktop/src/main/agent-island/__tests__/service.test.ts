@@ -7759,6 +7759,24 @@ describe('会话关闭原因决定条目去留', () => {
     }
   });
 
+  // The existing error-ledger tests start an Agent. A page only reports metadata
+  // and still needs the same deliberate error acknowledgement.
+  it('retains plugin page error attention until an explicit read', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    service.handlePageSessionUpdate('page', 'error');
+    service.handlePageSessionUpdate('page', 'running');
+    expect(service.getSessionActivitySnapshot('page')).toMatchObject({ phase: 'error', attention: true });
+    service.handleSessionAttentionCleared('page', 'passive');
+    expect(service.getSessionActivitySnapshot('page')?.attention).toBe(true);
+    service.handleSessionAttentionCleared('page', 'explicit');
+    expect(service.getSessionActivitySnapshot('page')).toBeNull();
+  });
+
   it('ledger-only error 在新一轮 running 被 App badge 镜像后,passive 仍免疫', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));

@@ -57,7 +57,12 @@ const memberNotes = vi.hoisted(() => ({ read: vi.fn(), readStrict: vi.fn(), set:
 const reshareList = vi.hoisted(() => vi.fn());
 vi.mock('../providerShareQuota.js', () => ({ readProviderShareQuota: vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
 const visibility = vi.hoisted(() => ({ read: vi.fn(), set: vi.fn() }));
-const modelAccess = vi.hoisted(() => ({ subscribe: () => () => undefined, read: vi.fn(), set: vi.fn(), allows: vi.fn() }));
+const modelAccess = vi.hoisted(() => ({
+  listeners: new Set<() => void>(),
+  subscribe: (fn: () => void) => { modelAccess.listeners.add(fn); return () => { modelAccess.listeners.delete(fn); }; },
+  read: vi.fn(), set: vi.fn(), allows: vi.fn(),
+}));
+const agentNetRoutes = vi.hoisted(() => ({ routes: new Map<string, { v: number; resourceId: string }>() }));
 const fastPolicy = vi.hoisted(() => ({ allows: vi.fn(), set: vi.fn(), changed: vi.fn(), publish: vi.fn() }));
 const localBroadcast = vi.hoisted(() => vi.fn());
 vi.mock('../index.js', () => ({ broadcast: localBroadcast }));
@@ -113,7 +118,10 @@ vi.mock('../settings-store.desktop.js', () => ({ onDeviceLinkSettingChanged: () 
 vi.mock('../agentNetRuntime.js', () => ({
   agentNetSelectionKey: () => 'test-legacy', isAgentNetActive: () => false, agentNetAllowsLegacy: () => true,
 }));
-vi.mock('../agentNetSharing.js', () => ({ selectedAgentNetSharingRoute: () => null }));
+vi.mock('../agentNetSharing.js', () => ({
+  selectedAgentNetSharingRoute: () => null,
+  agentNetSharingRoute: (_kind: string, resourceId: string) => agentNetRoutes.routes.get(resourceId) ?? null,
+}));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://share.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
   serverApiFetch(resource: string, options: { baseUrl(): string; body: unknown }) {
@@ -134,6 +142,7 @@ vi.mock('../providerShareApi.js', async (importOriginal) => {
   };
 });
 vi.mock('../dispatch.desktop.js', () => ({
+  invalidateSharedProviderCatalogCache: vi.fn(),
   notifyProviderShareCatalogChanged: fastPolicy.publish,
   getControllerDisplayName: vi.fn(), providerShareActiveControllers: vi.fn(),
   revalidateRemoteModelAccess: vi.fn(async () => undefined), revokeProviderShareControllers: vi.fn(async () => undefined), setProviderShareAccess: vi.fn(),
@@ -183,12 +192,17 @@ import { runDeviceLinkInvokeContext } from '../invoke-context';
 import { startProviderShareHost } from '../providerShareHost';
 import { startProviderShareGuest } from '../providerShareGuest';
 import { setBroadcastTapListener } from '../broadcast-tap';
+import { broadcast } from '../windowBroadcast';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../shared/controlledModelCatalog';
 import { PROVIDER_SHARE_IPC } from '../../../shared/providerShare';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { createProviderShareUsageStore } from '../providerShareUsageStore';
 import { providerShareActiveControllers, revalidateRemoteModelAccess, revokeProviderShareControllers } from '../dispatch.desktop';
+import {
+  standbyPublishBackoff,
+  standbyUsageImportBackoff,
+} from '../providerShareAvailabilityBackoff';
 import {
   clearAllProviderShareCatalogs,
   getCachedProviderShareCatalogs,
@@ -225,6 +239,7 @@ beforeEach(() => {
   windowRouting.focusMain.mockReturnValue(true);
   state.owner = 'owner-a';
   state.boundaryPending = false;
+  agentNetRoutes.routes.clear();
   usageStores.actual = null;
   activeCatalogOverride.value = null;
   listProviders.mockResolvedValue([{ id: 'anthropic', name: 'Anthropic', connected: true, agents: ['claude-code'] }]);
@@ -587,6 +602,28 @@ it.each(['background', 'helper-focused', 'app-focused'] as const)(
     expect(helper.focus).not.toHaveBeenCalled();
   },
 );
+
+// #14026 / unit: the teardown previously had only a stub local callback. Exercise
+// a still-open window with a disposed frame alongside a live, owner-stamped receiver.
+it('delivers teardown invalidation only to live local frames', () => {
+  const target = (destroyed: boolean, detached: boolean) => {
+    const send = vi.fn();
+    return { isDestroyed: () => false, webContents: {
+      isDestroyed: () => false, isCrashed: () => false, send,
+      mainFrame: { isDestroyed: () => destroyed, detached, send },
+    } };
+  };
+  const disposed = target(true, false);
+  const detached = target(false, true);
+  const live = target(false, false);
+  startProviderShareRuntime(broadcast);
+  windowRouting.windows = [disposed, detached, live] as unknown as BrowserWindow[];
+  stopProviderShareRuntime();
+  expect(disposed.webContents.send).not.toHaveBeenCalled();
+  expect(detached.webContents.send).not.toHaveBeenCalled();
+  expect(live.webContents.send).toHaveBeenCalledWith(CONTROLLED_MODEL_CATALOG_CHANGED, {},
+    { dataOwnerId: 'owner-a', ownerGeneration: 1 });
+});
 
 // #8010 review / unit: real runtime callbacks must reach the device-link tap,
 // not just local windows. Existing management tests only observed local delivery.
@@ -1585,4 +1622,50 @@ it('coalesces pending syncs, ignores unchanged polling and retains periodic refr
     await vi.advanceTimersByTimeAsync(60_000);
     expect(standby.publish).toHaveBeenCalledTimes(4);
   } finally { finish(); stopProviderShareRuntime(); vi.useRealTimers(); }
+});
+
+// Unit: native Agent-Net shares do not exist on device-link-server and must not
+// hit legacy availability policy/usage-read endpoints; policy edits clear only
+// bad_request backoff, share snapshot changes clear per-share backoff, and reconnect clears all.
+it('skips native Agent-Net and foreign-host shares in standby sync and resets backoff on policy change, snapshot change, and reconnect', async () => {
+  const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+  agentNetRoutes.routes.set('native-v2', { v: 2, resourceId: 'native-v2' });
+  const legacyShare = { shareId: 'legacy-v1', hostDeviceId: 'host-device', providerId: 'group-a', members: [{ memberId: 'm1', joinedAt: '1', status: 'active' }] };
+  const nativeShare = { shareId: 'native-v2', hostDeviceId: 'host-device', providerId: 'group-b', members: [{ memberId: 'm2', joinedAt: '1', status: 'active' }] };
+  const foreignShare = { shareId: 'foreign-v1', hostDeviceId: 'other-device', providerId: 'group-c', members: [{ memberId: 'm3', joinedAt: '1', status: 'active' }] };
+  host.snapshot.mockReturnValue([legacyShare, nativeShare, foreignShare]);
+  const events = vi.mocked(startProviderShareHost).mock.lastCall![0];
+  events.changed(host.snapshot());
+  await flush();
+  expect(standby.publish).toHaveBeenCalledTimes(1);
+  expect(standby.publish.mock.lastCall![0].map((s: { shareId: string }) => s.shareId)).toEqual(['legacy-v1']);
+  expect(standby.usage).toHaveBeenCalledTimes(1);
+  expect(standby.usage).toHaveBeenCalledWith('legacy-v1');
+
+  const key400 = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'legacy-v1']);
+  const key404 = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'missing-v1']);
+  standbyPublishBackoff.fail(key400, 'bad_request');
+  standbyPublishBackoff.fail(key404, 'not_found');
+  standbyUsageImportBackoff.fail(key404, 'not_found');
+
+  // Policy change clears bad_request only; not_found stays backed off.
+  for (const listener of modelAccess.listeners) listener();
+  await flush();
+  expect(standbyPublishBackoff.remaining(key400)).toBe(0);
+  expect(standbyPublishBackoff.remaining(key404)).toBeGreaterThan(0);
+
+  // Share snapshot change clears backoff only for the changed share.
+  standbyPublishBackoff.fail(key400, 'not_found');
+  standbyUsageImportBackoff.fail(key400, 'not_found');
+  host.snapshot.mockReturnValue([{ ...legacyShare, members: [{ memberId: 'm1', joinedAt: '2', status: 'active' }] }]);
+  events.changed(host.snapshot());
+  await flush();
+  expect(standbyPublishBackoff.remaining(key400)).toBe(0);
+  expect(standbyUsageImportBackoff.remaining(key400)).toBe(0);
+  expect(standbyPublishBackoff.remaining(key404)).toBeGreaterThan(0);
+
+  // Reconnect (startProviderShareRuntime) clears all backoff entries.
+  startProviderShareRuntime(vi.fn());
+  expect(standbyPublishBackoff.remaining(key404)).toBe(0);
+  expect(standbyUsageImportBackoff.remaining(key404)).toBe(0);
 });

@@ -66,7 +66,7 @@ const provider = { id: 'orca-fixture-provider', name: 'Fixture route', source: '
 const ownerId = 'orca-fixture-owner';
 
 async function until(read) {
-  const untilMs = Date.now() + 3000;
+  const untilMs = Date.now() + 10_000;
   do {
     const value = await read();
     if (value) return value;
@@ -121,11 +121,11 @@ async function openController(url, id, topics, trace = []) {
     client.start();
     await until(() => client.getStatus() === 'online');
     if (id === 'guest') return { client, invoke: (channel, ...args) => client.invoke(
-      providerShareHostPeer('fixture-share', 'host'), { channel, args }, 3500) };
+      providerShareHostPeer('fixture-share', 'host'), { channel, args }, 10_000) };
     await client.openLink('host', { controllerName: id, protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
     const invoke = async (channel, ...args) => {
       const prior = trace.length;
-      try { return await client.invoke('host', { channel, args }, 3500); }
+      try { return await client.invoke('host', { channel, args }, 10_000); }
       catch (error) {
         // The relay sees encrypted payloads; correlate the transport request id
         // with the channel known by this caller, without inspecting ciphertext.
@@ -170,6 +170,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', ownerId, true);
   const sql = new Database(path.join(profile, 'orca.sqlite'));
+  // Match production localDb pragmas (startupCore.ts): default DELETE + FULL
+  // syncs a journal file on every write, which stalls multi-write Orca flows
+  // under concurrent Windows CI disk I/O.
+  sql.pragma('journal_mode = WAL');
+  sql.pragma('synchronous = NORMAL');
   for (const table of [sessions, messages, orcaTeams, orcaWorkers, orcaWorkerCreationReservations, orcaRemoteOpens, agentInputQueueSnapshots, botSessionLinks, botProfiles]) {
     const name = getTableName(table);
     const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`);
@@ -345,7 +350,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
             agentDeviceId: id === 'local-group' ? null : 'ios' } };
         },
       }, assertProviderExecutionSupported() {}, admitLocalRoute: async () => {}, publish: hub.publish }, request),
-      remoteWorkerDelivery: input.remoteWorkerDelivery,
+      inputDelivery: input.inputDelivery,
       listAccountDeviceViews: async () => ({ devices: ['host', 'desktop', 'ios'].map(id => ({
         deviceId: id, name: id, platform: id === 'ios' ? 'ios' : 'darwin', appVersion: 'test',
         lastSeenAt: new Date().toISOString(), online: true, busy: false, remoteControlEnabled: true, isSelf: id === 'host',
@@ -625,6 +630,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     target_session_id: first.workerSessionId, message: 'check the fixture',
   });
   assert.equal(dispatch.ok, true, JSON.stringify(dispatch));
+  await until(() => runtime.maker.getSession(first.workerSessionId)?.sent.some(text => typeof text === 'string' && text.includes('check the fixture')));
   runtime.terminal(runtime.maker.getSession(first.workerSessionId), 'checked the fixture');
   await until(() => runtime.maker.getSession('lead')?.sent.some(text => typeof text === 'string' && text.includes('checked the fixture')));
 
@@ -684,20 +690,20 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const preferencePath = path.join(profile, 'orca-worker-creation.json');
   const resetPreference = { kind: 'reset', confirmedFullAccess: true };
   assert.deepEqual(await call(phone, preferenceChannel), {
-    defaultMode: 'bypassPermissions', override: 'bypassPermissions',
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: 'bypassPermissions',
   });
   const preferenceGuest = await open('guest', []);
   assert.equal((await preferenceGuest.invoke(preferenceChannel, resetPreference)).error?.code, 'ACCESS_REVOKED');
-  assert.deepEqual(await call(phone, preferenceChannel, resetPreference), {
-    defaultMode: 'bypassPermissions', override: null,
+  assert.deepEqual(await call(phone, preferenceChannel, { kind: 'reset', confirmedFullAccess: false }), {
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: null,
   });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
   assert.equal((await fromAgent(runtime.mcp, 'unattended', 'start_team', { worker_permission_mode: 'auto' })).ok, true);
-  const missingConfirmation = await phone.invoke(preferenceChannel, { kind: 'reset' });
+  const missingConfirmation = await phone.invoke(preferenceChannel, { kind: 'reset', confirmedFullAccess: false });
   assert.equal(missingConfirmation.ok, false);
   assert.equal(JSON.parse(await fs.readFile(preferencePath, 'utf8')), 'auto');
   assert.deepEqual(await call(desktop, preferenceChannel, resetPreference), {
-    defaultMode: 'bypassPermissions', override: null,
+    defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, override: null,
   });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
@@ -789,7 +795,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   await until(() => sql.prepare('SELECT count(*) AS count FROM messages WHERE client_id = ?').get(reportClientId).count === 1);
   assert.equal(runtime.maker.getSession('lead').sent.length, 1);
   assert.equal(runtime.maker.getSession('lead').options.vendorOptions.orcaRole, 'lead');
-  assert.deepEqual(await call(phone, preferenceChannel), { defaultMode: 'bypassPermissions', override: null });
+  assert.deepEqual(await call(phone, preferenceChannel), { defaultMode: 'bypassPermissions', override: null, canSkipFullAccessConfirmation: true });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
   // Real registry calls remain readable while a desktop holds the profile.

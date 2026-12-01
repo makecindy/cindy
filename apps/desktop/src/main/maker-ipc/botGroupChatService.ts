@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { groupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
+import { groupTaskName } from './groupTaskNaming.desktop.js';
+import type { GroupTaskTopic } from './groupTaskNaming.js';
 import { messageSourceSenderFromMeta, parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import path from 'node:path';
 
@@ -110,6 +111,8 @@ export interface BotGroupLaneTerminal {
   resultText: string;
   resultMessageClientId?: string | null;
   failureCode?: BotGroupRuntimeFailureCode;
+  /** Executor-only redacted diagnostic; kept local and never uploaded to Chat Server. */
+  failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   /** Delivery failed before an Agent turn existed; discard the hidden queued input. */
   undispatched?: boolean;
 }

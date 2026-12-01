@@ -1,0 +1,45 @@
+# Mobile Companion Realtime Voice Call Protocol Compatibility
+
+**Date:** 2026-11-30
+**Scope:** Mobile companion realtime voice call over Device-Link (official + self-hosted relay) and Agent-Net encrypted peer sessions.
+
+## Wire Surface
+
+1. **Invoke channel:** `device-link:voice:call` (`DL_VOICE_CALL_CHANNEL`)
+   - Registered in `REMOTE_INVOKE_ALLOWLIST` (same-account controllers only; explicitly excluded from `SHARED_TASK_INVOKE_ALLOWLIST` and `PROVIDER_SHARE_INVOKE_ALLOWLIST`).
+   - Request payload is a single tagged object (`RemoteVoiceCallRequest`) with `op` in:
+     - `probe`: `{ op: 'probe', botId, sessionId }`
+     - `get-settings`: `{ op: 'get-settings', botId }` (returns desktop-hosted available realtime models—including Cindy AI `cindy/realtime`, `cindy/realtime-pro`, and local BYOK models—with system voices, current/previous selection including optional OpenAI Realtime `speed`, and resolved default; zero secrets)
+     - `set-settings`: `{ op: 'set-settings', botId, selection: RemoteVoiceCallSelection | null }` (validates companion ownership, optional OpenAI Realtime `speed` within `0.25–1.5`, and desktop connection eligibility before persisting and returning refreshed settings; older mobile clients omitting `speed` stay compatible and use Desktop's default)
+     - `start`: `{ op: 'start', callId, botId, sessionId, locale? }`
+     - `audio`: `{ op: 'audio', callId, inputGeneration, pcmBase64 }` (base64 PCM16 mono 16 kHz, bounded to `REMOTE_VOICE_CALL_AUDIO_MAX_BYTES = 32_000`)
+     - `set-muted`: `{ op: 'set-muted', callId, muted }`
+     - `interrupt`: `{ op: 'interrupt', callId, position?: { itemId, playedMs }, throughResponse?: number }` (mobile returns the native playback position and the interrupted response boundary)
+     - `set-question`: `{ op: 'set-question', callId, pending }`
+     - `ping`: `{ op: 'ping', callId }`
+     - `end`: `{ op: 'end', callId }`
+   - Priority & Agent-Net lane mapping:
+     - `isInteractiveInvoke` returns `true` for live voice ops (`start`/`audio`/`set-muted`/`interrupt`/`set-question`/`ping`/`end`), automatically mapping them to Agent-Net's highest-priority `'control'` lane (`agentNetSessionLane`).
+     - `bypassInvokeScheduling` returns `true` for `ping`, `interrupt`, and `end` so keepalives, barge-ins, and hangups never queue behind background reads.
+     - `AgentNetSessionLinks` excludes ephemeral `audio` and `ping` frames from stale replay on session interruption (`continuable = false`), preventing stale PCM audio from being replayed after a network handover.
+   - Timeout overrides: `start` = 30 s, `audio` / `ping` = 8 s; channel is marked circuit-breaker neutral (`BREAKER_NEUTRAL_INVOKE_CHANNELS`) on both Desktop and Mobile.
+
+2. **Push event channel:** `device-link:voice:call:event` (`DL_VOICE_CALL_EVENT_CHANNEL`)
+   - Payload shape (`RemoteVoiceCallPushPayload`): `{ callId, event }`, carrying `call-record`, `draft`, `utterance`, `realtime-input-start`, `realtime-utterance`, `realtime-thinking`, `realtime-interrupt`, `realtime-audio-chunk` (coalesced 24 kHz mono PCM16, ~100 ms chunks), `realtime-reconnecting`, `realtime-reconnected`, `speaker-filtered`, `error`, and `ended`.
+   - `encodePushTransfer` skips synchronous raw-DEFLATE compression for `realtime-audio-chunk` frames so streaming PCM stays low-latency and low-CPU on both Device-Link and Agent-Net.
+   - Mobile `routeFrame` restricts `DL_VOICE_CALL_EVENT_CHANNEL` to same-account peers (`!isScopedPeer`) and dispatches before diagnostic push recording so raw audio and transcripts never enter push logs.
+
+## Compatibility & Degradation Matrix
+
+| Mobile Client | Desktop Host | Self-Hosted Relay / Agent-Net | Behavior |
+| --- | --- | --- | --- |
+| New binary (full-duplex `XdtMobileRealtimeAudio`) | New Desktop (`RemoteVoiceCallBridge`) | Official Relay, Self-Hosted Relay, or Agent-Net | Full realtime voice call with hardware AEC, 24 kHz streaming playback, live subtitles, auto-reconnect, and task handoff. |
+| New JS OTA on **older native binary** (pre-full-duplex) | New Desktop | Any | `isMobileVoiceCallAudioSupported()` detects missing native `enqueuePlayback`/`stopPlayback` methods and surfaces a clear upgrade prompt (`unsupported_native`) without breaking dictation or crashing. |
+| New Mobile | **Older Desktop** (without `DL_VOICE_CALL_CHANNEL`) | Any | Older Desktop rejects with `CHANNEL_NOT_ALLOWED`; Mobile classifies as `unsupported_host` and prompts the user to update Desktop. |
+| Older Mobile | New Desktop | Any | Older Mobile never invokes `DL_VOICE_CALL_CHANNEL`; zero impact on existing sessions or dictation. |
+| Any | New Desktop | **Unupgraded Self-Hosted Relay** | Relay forwards opaque `invoke` / `push` envelopes blindly without channel inspection; verified via `@cindy/device-link-relay` `interop`. |
+
+## Cold-Update Boundary & Rollout Order
+
+- Native full-duplex AEC capture and 24 kHz streaming playback live in `apps/mobile/modules/xdt-mobile-realtime-audio` (iOS & Android) and therefore require a native app store / build update (cold update). JS OTA bundles check `isMobileVoiceCallAudioSupported()` at runtime and degrade cleanly on older native binaries.
+- Rollout order: Desktop Host and Mobile can ship independently in either order; full functionality activates once both sides (and a full-duplex Mobile native build) are installed. No self-hosted relay upgrade is required.

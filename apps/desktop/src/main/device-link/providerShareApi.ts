@@ -16,7 +16,7 @@ import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending }
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import type { IpcErrorCode } from '../../shared/ipc-errors.js';
+import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createProviderShareDelegationChecks, type DelegationCheckInput,
   type DelegationCheckResult } from './providerShareDelegationChecks.js';
@@ -61,11 +61,32 @@ function captureScope() {
 }
 
 export function rethrowProviderShareError(error: unknown): never {
-  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  const row = error && typeof error === 'object'
+    ? error as { code?: unknown; statusCode?: unknown; status?: unknown; httpStatus?: unknown; retryAt?: unknown }
+    : {};
+  const code = row.code;
   // Error 属性过不了 Electron 序列化：只保留可行动的错误码，不带服务端原文与口令。
   const mapped = typeof code === 'string' && Object.hasOwn(ACTIONABLE_CODES, code) ? ACTIONABLE_CODES[code] : undefined;
-  if (mapped) throwIpcError(mapped, 'Provider share request rejected');
-  if (code === 'NETWORK_ERROR') throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share service unreachable');
+  const status = typeof row.statusCode === 'number' ? row.statusCode
+    : typeof row.status === 'number' ? row.status
+      : typeof row.httpStatus === 'number' ? row.httpStatus : undefined;
+  const retryAt = typeof row.retryAt === 'number' && Number.isFinite(row.retryAt) ? row.retryAt : undefined;
+  const rateLimited = code === 'RATE_LIMITED' || status === 429;
+  if (mapped) {
+    const ipcError = createIpcError(mapped, 'Provider share request rejected');
+    // 仅在进程内保留 429 限流元数据供退避与冷却判定；IPC 边界仍只序列化 message。
+    if (rateLimited) {
+      Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
+    }
+    throw ipcError;
+  }
+  if (code === 'NETWORK_ERROR') {
+    const ipcError = createIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share service unreachable');
+    if (rateLimited) {
+      Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
+    }
+    throw ipcError;
+  }
   throw error;
 }
 
@@ -179,6 +200,13 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink'> & {
  * never pinned to V2 is blocked by that switch on this computer, not removed by its owner. */
 export function providerShareHiddenByEncryptedOnly(shareId: string): boolean {
   return agentNetOnlyEncryptedByUser() && !agentNetSharingRoute('provider-share', shareId);
+}
+
+/** True when the share lives on a native Agent-Net sharing service (V2/V3) rather than legacy Device Link (including linked V1 shares). */
+export function isAgentNetProviderShare(shareId: string | undefined): boolean {
+  if (!shareId) return false;
+  try { return Boolean(agentNetSharingRoute('provider-share', shareId)); }
+  catch { return false; }
 }
 
 /** A V2 invitation carries its public root and service. Validate before pinning;

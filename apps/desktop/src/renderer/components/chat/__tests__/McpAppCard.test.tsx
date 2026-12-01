@@ -5,6 +5,7 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 const state = vi.hoisted(() => ({
+  realController: false,
   deviceId: undefined as string | undefined,
   openError: undefined as Error | undefined,
   openDeferred: undefined as Promise<{ viewId: string; prefersBorder: boolean }> | undefined,
@@ -41,10 +42,9 @@ vi.mock('@/components/ui/button', () => ({
 }));
 vi.mock('../McpAppPermissionPrompt', () => ({ McpAppPermissionPrompt: () => null }));
 vi.mock('@/components/ui/spinner', () => ({ Spinner: () => <span data-testid="spinner" /> }));
-vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => ({
-  ...await importOriginal<typeof import('@cindy/maker-shared/mcp-app-controller')>(),
-  mcpAppFailureKey: () => 'mcpApps.loadFailed',
-  McpAppController: class {
+vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => {
+  const actual = await importOriginal<typeof import('@cindy/maker-shared/mcp-app-controller')>();
+  class StubController {
     document?: { viewId: string; prefersBorder: boolean };
     open = vi.fn(async () => {
       if (state.openError) throw state.openError;
@@ -68,8 +68,15 @@ vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => ({
       readonly message: (message: { method: string; params?: Record<string, unknown> }) => void,
       readonly fail: (error: unknown) => void,
     ) { state.controllers.push(this); }
-  },
-}));
+  }
+  return {
+    ...actual,
+    mcpAppFailureKey: () => 'mcpApps.loadFailed',
+    McpAppController: function (...args: ConstructorParameters<typeof actual.McpAppController>) {
+      return state.realController ? new actual.McpAppController(...args) : Reflect.construct(StubController, args);
+    },
+  };
+});
 import { McpAppCard } from '../McpAppCard';
 import { desktopMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
@@ -331,6 +338,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  state.realController = false;
   state.controllers = [];
   state.intersections.clear();
   state.deviceId = undefined;
@@ -494,6 +502,88 @@ it('reveals static pages quickly and enforces the total reveal deadline', async 
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
+// Review P1, unit: the real card and controller share the bound document lifecycle.
+it.each([undefined, 'document-load'] as const)('uses the bound Session readiness mode %s', async (readyWhen) => {
+  vi.useFakeTimers();
+  state.realController = true;
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('electronAPI', { maker: { mcpApps: vi.fn(async (_id, input) =>
+    input.op === 'open-session' ? { viewId: 'session-view', transport: 'sandbox', prefersBorder: true, readyWhen } : {}) } });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const onPageReady = vi.fn();
+  try {
+    await act(async () => root.render(<McpAppCard sessionId="page-task" source="session"
+      clientId="session-page" title="Page" onPageReady={onPageReady} />));
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    const frame = container.querySelector('iframe')!;
+    expect(frame).toBeTruthy();
+    const send = (method: string) => window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow, origin: 'cindy-mcp-app://session-view', data: { jsonrpc: '2.0', method },
+    }));
+    await act(async () => {
+      frame.dispatchEvent(new Event('load'));
+      send('ui/notifications/sandbox-resource-loaded');
+    });
+    if (readyWhen) {
+      expect(onPageReady).toHaveBeenLastCalledWith(true);
+      expect(frame.style.opacity).toBe('1');
+    } else {
+      await act(() => vi.advanceTimersByTimeAsync(370));
+      expect(frame.style.opacity).toBe('1');
+      await act(async () => {
+        send('ui/notifications/sandbox-handshake-started');
+        send('ui/notifications/sandbox-failed');
+      });
+      expect(container.textContent).toContain('mcpApps.loadFailed');
+      expect(onPageReady).not.toHaveBeenCalledWith(true);
+    }
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+// 2026-11-27 page chrome correction (unit): a visible task App uses the native
+// recovery action only when its provider becomes unavailable, with no View or
+// passive read confirmation left. The normal readiness tests do not cover this surface.
+it.each(['Disabled', 'Uninstalled'])('offers plugin management only when the page provider is %s', async (reason) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  state.openError = new Error('MCP_APP_PLUGIN_' + reason.toUpperCase());
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const onManagePlugin = vi.fn();
+  const onPageReady = vi.fn();
+  try {
+    await act(async () => root.render(<McpAppCard sessionId="page-task" source="session" chrome="panel"
+      clientId="session-page" title="Page" onPageReady={onPageReady} onManagePlugin={onManagePlugin} />));
+    expect(container.textContent).not.toContain('mcpApps.sessionPluginDetails');
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('mcpApps.session' + reason);
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(onPageReady).not.toHaveBeenCalledWith(true);
+    const manage = [...container.querySelectorAll('button')].find(button => button.textContent === 'mcpApps.sessionPluginDetails');
+    expect(manage).toBeDefined();
+    await act(async () => manage!.click());
+    expect(onManagePlugin).toHaveBeenCalledOnce();
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
 it('restores remembered heights and evicts the oldest cards at the cache limit', async () => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -516,6 +606,60 @@ it('restores remembered heights and evicts the oldest cards at the cache limit',
     await act(async () => root.render(<McpAppCard sessionId="height-task" clientId="height-0" title="App" />));
     expect(container.querySelector('iframe')?.parentElement?.style.height).toBe('320px');
   } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+// 7affa20c883 removed sidebar height reuse. The chat-cache tests do not render
+// plugin panels. Unit: mount a sidebar View, measure it, then reopen before
+// the fresh iframe reports a size. A second owner must start at the cold height.
+it('reopens the same sidebar section at its measured height in memory', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const height = () => container.querySelector<HTMLElement>('dialog > div:last-child')?.style.height;
+  const section = (placement: string) => (
+    <McpAppCard sessionId={null} clientId="demo:sidebar" title="Sidebar"
+      chrome="panel" sizing="sidebar-section" composerPlacement={placement}
+      source={{ instanceId: 'demo', viewId: 'sidebar' }} />
+  );
+  setDataOwnerGeneration('sidebar-owner');
+  const persist = vi.spyOn(Storage.prototype, 'setItem');
+  try {
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('48px');
+    const dialog = container.querySelector('dialog')!;
+    await act(async () => state.intersections.get(dialog)!([{ isIntersecting: true }]));
+    const controller = state.controllers.at(-1)!;
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 132 } });
+    });
+    expect(height()).toBe('132px');
+    await act(async () => root.render(null));
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('132px');
+    await act(async () => root.render(section('other')));
+    expect(height()).toBe('48px');
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(persist).not.toHaveBeenCalled();
+    await act(async () => root.render(null));
+    setDataOwnerGeneration('another-sidebar-owner');
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('48px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+  }
 });
 
 // Regression for Windows reconnects: a pre-result size is a transient loading

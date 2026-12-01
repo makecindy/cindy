@@ -34,8 +34,15 @@ async function startGatewayProxy(t, acceptUpgrade) {
   const directLookups = [];
   const tunnels = new Set();
   const proxy = createServer();
+  const proxyUser = 'synthetic-discord-proxy-user';
+  const proxyPassword = 'synthetic-discord-proxy-password';
+  const encodedCredentials = Buffer.from(`${proxyUser}:${proxyPassword}`).toString('base64');
   proxy.on('connect', (request, client, head) => {
     connects.push(request.url);
+    if (request.headers['proxy-authorization'] !== `Basic ${encodedCredentials}`) {
+      client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="fixture"\r\n\r\n');
+      return;
+    }
     if (![initial, resume].includes(request.url)) { client.destroy(); return; }
     const upstream = connect(targetPort, '127.0.0.1', () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -73,10 +80,11 @@ async function startGatewayProxy(t, acceptUpgrade) {
     for (const [key, value] of saved) if (value !== undefined) process.env[key] = value;
   });
   useDirect();
-  process.env.HTTPS_PROXY = `http://127.0.0.1:${proxyPort}`;
+  process.env.HTTPS_PROXY = `http://${proxyUser}:${proxyPassword}@127.0.0.1:${proxyPort}`;
 
   return {
     initial, resume, connects, directLookups, useDirect,
+    canaries: [proxyUser, proxyPassword, encodedCredentials],
     async close() {
       for (const client of tunnels) client.destroy();
       await Promise.all([stop(proxy), stop(target)]);
@@ -97,6 +105,7 @@ export async function createDiscordPlatformFixture() {
   const member = { roles: [], joined_at: '2026-01-01T00:00:00.000Z', mute: false, deaf: false, flags: 0 };
   const sockets = new Map();
   const posted = new Map();
+  const history = new Map();
   const terminal = [];
   const unexpected = [];
   let opens = 0;
@@ -141,7 +150,7 @@ export async function createDiscordPlatformFixture() {
         body = message(String(nextId++), bot, post.content ?? '', channel);
         posted.set(body.id, body);
       } else {
-        body = [];
+        body = history.get(channel.id) ?? [];
       }
     } else if (channel && endpoint.startsWith('/channels/' + channel.id + '/messages/')) {
       if (req.method === 'DELETE' || req.method === 'PUT') { res.writeHead(204).end(); return; }
@@ -210,6 +219,11 @@ export async function createDiscordPlatformFixture() {
       const nativeId = String(nextId++);
       for (const dispatch of sockets.values()) dispatch('MESSAGE_CREATE', message(nativeId, user, text));
       return nativeId;
+    },
+    addHistoryMessage(channelId, text, attachments) {
+      const channel = channels.get(channelId);
+      const entry = { ...message(String(nextId++), owner, text, channel), attachments };
+      history.set(channelId, [entry, ...(history.get(channelId) ?? [])]);
     },
     mention(channelId, text) {
       const channel = channels.get(channelId);

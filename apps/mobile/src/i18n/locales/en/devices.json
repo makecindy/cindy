@@ -830,7 +830,11 @@
     "offline": "Reconnect to {{deviceName}} to continue. Your edits are retained.",
     "hostUpgrade": "Update Cindy on {{deviceName}} and retry, or edit this buddy’s settings there.",
     "readFailed": "Couldn’t confirm the latest state. Refresh before retrying; the action may already have completed. Your edits are retained.",
-    "deleteFailed": "The buddy was not deleted.",
+    "deleteFailed": "Couldn’t delete the buddy",
+    "deleteUnconfirmed": "Deletion wasn’t confirmed",
+    "deleteSucceeded": "Buddy deleted",
+    "deleteReceiptMissing": "The computer hasn’t confirmed the deletion. The buddy may already be deleted.",
+    "deleteCheckList": "Return to the list and refresh it. Check whether the buddy is still listed before trying again.",
     "artifactsEmpty": "No artifacts yet. Ask your buddy to create something.",
     "openSourceTask": "Open Source Session",
     "modelFollowsDefault": "Follow the default model chain",
@@ -863,7 +867,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Voice Call"
   },
   "companionImport": {
     "title": "Import a buddy",

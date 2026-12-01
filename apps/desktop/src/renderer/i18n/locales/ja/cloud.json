@@ -271,6 +271,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "クラウド Cindy の上限に達しています。管理者に上限の引き上げを依頼してください。",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "このクラウド Cindy は他のユーザーに引き継がれたため、起動できなくなりました。引き続き必要な場合は管理者にお問い合わせください。",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "引き継いだファイルをコピーしています。数分後に再び利用できます。"
+    },
+    "piKernel": {
+      "title": "Pi バージョン管理",
+      "selectionInvalid": "選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。",
+      "current": "現在のバージョン: {{version}}",
+      "notInstalled": "Pi バージョンがインストールされていません",
+      "restartRequired": "インストール後に Cindy バックグラウンドサービスを再起動してください。",
+      "refresh": "更新",
+      "source": "ソース",
+      "official": "公式",
+      "upstream": "アップストリーム",
+      "version": "バージョン",
+      "versionPlaceholder": "例: 0.1.2",
+      "install": "インストール",
+      "error": "Pi バージョン管理を読み込めません。",
+      "installFailed": "インストールに失敗しました。"
     }
   }
 }

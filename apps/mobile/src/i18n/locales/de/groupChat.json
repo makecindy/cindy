@@ -37,6 +37,7 @@
     "running": "Ein Freund arbeitet"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Freunde, die auf einem Cloud-Computer laufen, können der Gruppe beitreten. Im Gruppenchat können sie noch nicht antworten.",
     "title": "Neuer Gruppenchat",
     "nameLabel": "Gruppenname",
     "namePlaceholder": "z. B. Wochenendtrip",
@@ -371,6 +372,7 @@
     "failedStep": "Schritt {{step}} wurde nicht abgeschlossen"
   },
   "server": {
+    "cloudReadOnly": "Dieser Computer kann noch nicht in Gruppenchats antworten. Du kannst die Gruppe weiterhin ansehen und verwalten.",
     "attachmentTooLarge": "Gruppenanhänge dürfen höchstens {{size}} MB groß sein. Wähle eine kleinere Datei.",
     "offline": "Keine Verbindung zum Gruppenchat möglich. Versuch es erneut.",
     "loadFailed": "Dieser Gruppenchat kann gerade nicht geladen werden. Versuch es erneut.",
@@ -480,7 +482,9 @@
       "file": "Datei",
       "share": "Geteilte Antwort",
       "card": "Karte"
-    }
+    },
+    "selectText": "Text auswählen",
+    "repliedToTopic": "Auf Thema geantwortet"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
@@ -709,5 +713,18 @@
     "add": "Reaktion hinzufügen",
     "count": "{{emoji}} · {{count}} Reaktionen",
     "failed": "Die Reaktion konnte nicht aktualisiert werden. Versuche es erneut."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} weitere Reaktionen",
+    "morePicker": "Weitere Reaktionen",
+    "pickerTitle": "Reaktion hinzufügen",
+    "detailsTitle": "Reaktionen",
+    "addMine": "Mit {{emoji}} reagieren",
+    "removeMine": "{{emoji}} entfernen",
+    "loadReactorsFailed": "Reaktionen konnten nicht geladen werden",
+    "unknownMember": "Mitglied",
+    "you": "Du",
+    "formerMember": "Ehemaliges Mitglied"
   }
 }

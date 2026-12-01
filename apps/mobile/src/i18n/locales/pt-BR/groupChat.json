@@ -38,6 +38,7 @@
     "running": "Um amigo está trabalhando"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Os amigos que funcionam em um computador na nuvem podem entrar no grupo, mas ainda não podem responder na conversa.",
     "title": "Nova conversa em grupo",
     "nameLabel": "Nome do grupo",
     "namePlaceholder": "Ex.: Viagem de fim de semana",
@@ -378,6 +379,7 @@
     "failedStep": "A etapa {{step}} não foi concluída"
   },
   "server": {
+    "cloudReadOnly": "Este computador ainda não pode responder em conversas em grupo. Você pode ver e gerenciar este grupo.",
     "attachmentTooLarge": "Os anexos do grupo devem ter no máximo {{size}} MB. Escolha um arquivo menor.",
     "offline": "Não foi possível conectar à conversa em grupo. Tente novamente.",
     "loadFailed": "Não foi possível carregar esta conversa em grupo agora. Tente novamente.",
@@ -490,7 +492,9 @@
       "file": "Arquivo",
       "share": "Resposta compartilhada",
       "card": "Cartão"
-    }
+    },
+    "selectText": "Selecionar texto",
+    "repliedToTopic": "Respondeu ao tópico"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",
@@ -720,5 +724,18 @@
     "add": "Adicionar reação",
     "count": "{{emoji}} · {{count}} reações",
     "failed": "Não foi possível atualizar a reação. Tente novamente."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "Mais {{count}} reações",
+    "morePicker": "Mais reações",
+    "pickerTitle": "Adicionar reação",
+    "detailsTitle": "Reações",
+    "addMine": "Reagir com {{emoji}}",
+    "removeMine": "Remover {{emoji}}",
+    "loadReactorsFailed": "Não foi possível carregar quem reagiu",
+    "unknownMember": "Membro",
+    "you": "Você",
+    "formerMember": "Ex-membro"
   }
 }

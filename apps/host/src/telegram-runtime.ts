@@ -289,7 +289,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       media: imMedia,
       files: imFiles,
       attach(transport) {
-        const orchestrator = wireTelegramOrchestrator(transport, TELEGRAM_ORCHESTRATOR_CONFIG, { ambientReplyJudge: judge });
+        const orchestrator = wireTelegramOrchestrator(transport, TELEGRAM_ORCHESTRATOR_CONFIG, { ambientReplyJudge: judge, supportsChannelTools: false });
         return {
           async drain() {
             if (closingGeneration !== null) await waitForImAccountGenerationIdle(closingGeneration);
@@ -324,6 +324,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
               ),
               log: { warn: () => log.warn('Feishu group context request failed') },
               contextFailureDetail: () => 'The platform request failed.',
+              historyMediaToolsAvailable: false,
             },
             companionBotId: () => readPersonalChannelChoice('feishu', ports.ownerRoot).companionBotId,
           });
@@ -375,6 +376,10 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         return { bots: [...a.bots, ...(b?.bots ?? []), ...(c?.bots ?? [])] };
       },
       discordControl(input: Record<string, unknown>) {
+        if (typeof input.action === 'string' && input.action.startsWith('official-')) {
+          if (!official) throwIpcError('PRECONDITION_FAILED', 'Official Discord is unavailable');
+          return official.discordControl(input.action, input.bindingId);
+        }
         if (!discord) throwIpcError('PRECONDITION_FAILED', 'Discord is unavailable');
         return discord.control(input);
       },

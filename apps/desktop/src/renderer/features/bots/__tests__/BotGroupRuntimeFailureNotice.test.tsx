@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BotGroupCapabilityNotice } from '../BotGroupCapabilityNotice';
 import { BotGroupRuntimeFailureNotice } from '../BotGroupRuntimeFailureNotice';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, { name }: { name: string }) => {
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: { name?: string }) => {
   const code = key.split('.').at(-1)!;
   const values = key.includes('.capability.') ? zhCN.bots.groupChat.notice.capability
     : key.includes('.runtimeFailureReason.') ? zhCN.bots.groupChat.notice.runtimeFailureReason
+    : key.includes('.runtimeFailureDiagnostic.') ? zhCN.bots.groupChat.notice.runtimeFailureDiagnostic
     : zhCN.bots.groupChat.notice.runtimeFailure;
-  return (values[code as keyof typeof values] as string).replace('{{name}}', name);
+  return (values[code as keyof typeof values] as string).replace('{{name}}', params?.name ?? '');
 } }) }));
 afterEach(cleanup);
 
@@ -55,6 +56,27 @@ describe('group failure notice', () => {
     render(<BotGroupRuntimeFailureNotice name="m" code="UPSTREAM_OVERLOADED" />);
     expect(screen.getByText(/模型服务暂时繁忙/).textContent).toContain('稍后重新发送');
     expect(screen.getByText(/模型服务暂时繁忙/).textContent).toContain('其他可用模型');
+  });
+  it('toggles executor-local redacted error details only when localDiagnostic is present', () => {
+    render(
+      <BotGroupRuntimeFailureNotice
+        name="Cindy"
+        code="RUNTIME_ERROR"
+        diagnostic={{
+          stage: 'runtime',
+          httpStatus: 400,
+          errorCode: 'context_length_exceeded',
+          summary: 'maximum context length exceeded',
+          recordedAt: 1,
+        }}
+      />,
+    );
+    expect(screen.queryByText(/maximum context length exceeded/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看错误详情' }));
+    expect(screen.getByText(/maximum context length exceeded/).textContent).toContain('http=400');
+    expect(screen.getByText(/maximum context length exceeded/).textContent).toContain('code=context_length_exceeded');
+    fireEvent.click(screen.getByRole('button', { name: '收起错误详情' }));
+    expect(screen.queryByText(/maximum context length exceeded/)).toBeNull();
   });
 });
 

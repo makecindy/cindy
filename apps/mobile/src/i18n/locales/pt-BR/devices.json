@@ -338,7 +338,7 @@
       "actionFailed": "Falha na ação",
       "renameFailed": "Falha ao renomear",
       "deleteTitle": "Excluir sessão?",
-      "deleteMessage": "Isso exclui \"{{title}}\" e não pode ser desfeito."
+      "deleteMessage": "Isso exclui “{{title}}” e não pode ser desfeito."
     },
     "a11y": {
       "selectScope": "Selecionar escopo das sessões",
@@ -556,7 +556,7 @@
     },
     "revoked": {
       "title": "Acesso revogado",
-      "body": "\"{{deviceName}}\" revogou o acesso remoto deste dispositivo. Autorize este dispositivo novamente nas configurações do {{appName}} nesse computador e toque em \"Tentar acessar novamente\".",
+      "body": "“{{deviceName}}” revogou o acesso remoto deste dispositivo. Autorize este dispositivo novamente nas configurações do {{appName}} nesse computador e toque em “Tentar acessar novamente”.",
       "retry": "Tentar acessar novamente"
     },
     "viewAllConversations": "Ver todas as {{count}} sessões",
@@ -838,7 +838,11 @@
     "offline": "Reconecte-se a {{deviceName}} para continuar. Suas edições foram mantidas.",
     "hostUpgrade": "Atualize o Cindy em {{deviceName}} e tente novamente, ou edite as configurações deste amigo lá.",
     "readFailed": "Não foi possível confirmar o estado mais recente. Atualize antes de tentar novamente; a ação pode já ter sido concluída. Suas edições foram mantidas.",
-    "deleteFailed": "O amigo não foi excluído.",
+    "deleteFailed": "Não foi possível excluir o amigo",
+    "deleteUnconfirmed": "Exclusão não confirmada",
+    "deleteSucceeded": "Companheiro excluído",
+    "deleteReceiptMissing": "A confirmação da exclusão não chegou. O amigo pode já ter sido excluído.",
+    "deleteCheckList": "Volte à lista e atualize-a. Confira se o companheiro ainda aparece antes de tentar novamente.",
     "artifactsEmpty": "Ainda não há artefatos. Peça ao seu amigo para criar algo.",
     "openSourceTask": "Abrir sessão de origem",
     "modelFollowsDefault": "Seguir a cadeia de modelos padrão",
@@ -871,7 +875,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Chamada de voz"
   },
   "companionImport": {
     "title": "Importar um amigo",

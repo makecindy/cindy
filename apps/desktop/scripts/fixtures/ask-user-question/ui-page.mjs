@@ -38,6 +38,8 @@ export default {
     'voice-speaker-filtered': { about: 'Call bar explains that the voiceprint filter ignored someone else', data: { question: '你希望采用哪种方案？', voice: true, speakerFiltered: true } },
     'option-preview': { about: 'Option preview renders readable markdown outside the option button', viewport: { width: 760, height: 760 }, data: { question: '发出预览这条现状说明，要发吗？', preview: true } },
     'option-preview-narrow': { about: 'Option preview remains readable and scrollable at 320 px', viewport: { width: 320, height: 640 }, data: { question: '发出预览这条现状说明，要发吗？', preview: true } },
+    'async-image-compose': { about: 'Async question supports single-select option, note, image thumbnails, and removal', viewport: { width: 800, height: 700 }, data: { question: '你希望按哪一版调整？', asyncImages: true } },
+    'answered-images': { about: 'Answered bubbles show pure-image answers without Skipped and combined option + note + image', viewport: { width: 800, height: 640 }, data: { question: '' } },
   },
   async ready(page) {
     await page.locator('main').waitFor();
@@ -153,6 +155,26 @@ export default {
       radius: parseFloat(getComputedStyle(node).borderTopLeftRadius),
       width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height,
     }));
+    if (ui.case === 'async-image-compose') {
+      await page.getByTestId('ask-user-image-strip').waitFor();
+      assert.equal(await page.getByAltText('layout-a.png').count(), 1);
+      assert.equal(await page.getByAltText('layout-b.png').count(), 1);
+      await page.getByRole('button', { name: 'Remove layout-a.png' }).click();
+      assert.equal(await page.getByAltText('layout-a.png').count(), 0);
+      assert.equal(await page.getByAltText('layout-b.png').count(), 1);
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.submit'), exact: true }).click();
+      await page.getByTestId('mcp-form-receipt').waitFor();
+      const parsed = JSON.parse(await page.getByTestId('mcp-form-receipt').textContent());
+      assert.deepEqual(parsed.images, ['layout-b.png']);
+      return;
+    }
+    if (ui.case === 'answered-images') {
+      assert.equal(await page.getByTestId('ask-user-answer-images').count(), 2);
+      assert.equal(await page.getByText(await ui.t('chat.askUserQuestion.skippedAnswer'), { exact: true }).count(), 0);
+      assert.equal(await page.getByText('可以，按这版实现', { exact: true }).count(), 1);
+      assert.equal(await page.getByText('按钮位置参考附图 MARK-B', { exact: true }).count(), 1);
+      return;
+    }
     if (ui.case.startsWith('option-preview')) {
       const previewBox = page.getByTestId('ask-user-option-preview-1');
       await previewBox.waitFor();
