@@ -976,9 +976,14 @@ export const sessionsStore = {
    * 每个已加载的桶（all / archived 各上千行）叠一轮查询；一台高负载机器上 6 小时触发近两千次列表读取，
    * 慢的拖到数秒。合并后一串通知最多变成「当前一轮 + 一轮补读」。
    */
-  refreshAllAfterChange(isCurrent?: () => boolean): void {
+  refreshAllAfterChange(
+    isCurrent?: () => boolean,
+    options?: { exclude?: readonly ListStatusFilter[] },
+  ): void {
     const now = Date.now();
+    const exclude = options?.exclude?.length ? new Set(options.exclude) : null;
     for (const filter of new Set([...cache.keys(), ...inflight.keys()])) {
+      if (exclude?.has(filter)) continue;
       const pending = inflight.get(filter);
       if (pending && now - pending.startedAt < NOTIFICATION_REFRESH_COALESCE_MAX_AGE_MS) {
         markTrailingFilterRefresh(filter, isCurrent);
@@ -1438,13 +1443,13 @@ function refreshAfterNotification(options?: { exclude?: readonly ListStatusFilte
   // 读结果写进另一个账号的缓存；同账号的代次变化不丢弃这次刷新。
   // 连续通知在途合并（见 refreshAllAfterChange）；读取失败静默，等下一次通知或用户操作。
   const owner = getDataOwnerGeneration();
-  sessionsStore.refreshAllAfterChange(() => isDataOwnerIdCurrent(owner));
+  sessionsStore.refreshAllAfterChange(() => isDataOwnerIdCurrent(owner), options);
 }
 
 /** 目录变更（标签）必须压过变更前发出的旧列表读：旧响应会把刚对齐的标签冲回去。 */
 function supersedeAfterDirectoryChange(): void {
   const owner = getDataOwnerGeneration();
-  void sessionsStore.forceRefreshAll(() => isDataOwnerIdCurrent(owner), options).catch(() => {
+  void sessionsStore.forceRefreshAll(() => isDataOwnerIdCurrent(owner)).catch(() => {
     // 加载等待者会收到当前请求的错误；事件通知本身没有接收返回值的调用方。
   });
 }
