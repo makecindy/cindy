@@ -81,6 +81,7 @@ import {
 } from '../device-link/broadcast-tap.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { onDeviceLinkControllerReleased } from '../device-link/dispatch.desktop.js';
+import { watcherHostClient } from '../watcher-host/index.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
@@ -351,6 +352,8 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       broadcastToAllWindows(GIT_CONTEXT_PUSH.CHANGED, snapshot, ownerStamp);
       tapWindowBroadcast(GIT_CONTEXT_PUSH.CHANGED, snapshot, ownerStamp);
     },
+    subscribeFn: (dir, ignore, onEvents, onError) =>
+      watcherHostClient.subscribe(dir, ignore, onEvents, onError),
     resolveRemoteGitHost: resolveDesktopRemoteGitHost,
     watchOwnerScope: {
       capture: () => captureDataOwnerBroadcastScope(),

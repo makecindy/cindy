@@ -44,13 +44,8 @@ export type GitWatchSubscribeFn = (
   onError: (message: string) => void,
 ) => Promise<WatcherHostSubscription>;
 
-/**
- * 默认订阅实现。动态 import 保证本模块在单测环境可加载(watcher-host/index
- * 顶层 import electron;运行时 main 进程首次 watch 时才真正加载)。
- */
-const defaultSubscribeFn: GitWatchSubscribeFn = async (dir, ignore, onEvents, onError) => {
-  const { watcherHostClient } = await import('../watcher-host/index.js');
-  return watcherHostClient.subscribe(dir, ignore, onEvents, onError);
+const defaultSubscribeFn: GitWatchSubscribeFn = async () => {
+  throw new Error('GitContextService requires subscribeFn');
 };
 
 /** 广播给 renderer 的分支上下文(null = 非 git 目录)。 */
