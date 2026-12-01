@@ -4769,14 +4769,17 @@ async function syncLibraryReadonlyExtraDir(
   const key = grantRoot && owner && maker
     ? [owner, grantRoot, focused, focused ? maker.getSession(focused) : undefined, ...maker.listActiveSessions()]
     : null;
-  return libraryExtraDirSyncCoalescer.run(key, () => queueLibraryReadonlyExtraDirSync(grantRoot));
+  return libraryExtraDirSyncCoalescer.run(key, () => queueLibraryReadonlyExtraDirSync(grantRoot, focused));
 }
 
-function queueLibraryReadonlyExtraDirSync(grantRoot: string | null): Promise<LibraryExtraDirSyncResult> {
+// `focused` is the snapshot the coalescing key was built from: a merged caller must get the grant decision it asked
+// for, not whatever the focus is when the queued run finally starts. A later focus change triggers its own sync.
+function queueLibraryReadonlyExtraDirSync(
+  grantRoot: string | null,
+  focused: string | null,
+): Promise<LibraryExtraDirSyncResult> {
   const generation = ++libraryExtraDirSyncGeneration;
   const run = async (): Promise<LibraryExtraDirSyncResult> => {
-    if (generation !== libraryExtraDirSyncGeneration) return 'superseded';
-    const focused = getFocusedGhostSessionId();
     if (generation !== libraryExtraDirSyncGeneration) return 'superseded';
     const visible = await listVisibleActiveSessionDirectoryGrants();
     if (generation !== libraryExtraDirSyncGeneration) return 'superseded';
