@@ -9,7 +9,7 @@ export function useMenubarSetting() {
   const mounted = useRef(false);
   const generation = useRef(0);
   const platform = window.electronAPI?.platform;
-  const supported = platform === 'darwin' || platform === 'win32';
+  const supported = platform === 'darwin' || platform === 'win32' || platform === 'linux';
 
   const refresh = useCallback(async () => {
     const current = ++generation.current;

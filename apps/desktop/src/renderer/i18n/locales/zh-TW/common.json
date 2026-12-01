@@ -2449,6 +2449,10 @@
         "label": "系統匣懸浮卡片",
         "hint": "將滑鼠停在 Cindy 系統匣圖示上，即可查看剩餘配額和未讀任務。"
       },
+      "linuxTrayCard": {
+        "label": "系統匣配額卡片",
+        "hint": "點擊 Cindy 系統匣圖示時，顯示剩餘配額和未讀任務。"
+      },
       "menubar": {
         "label": "在選單列顯示餘量",
         "hint": "在 macOS 選單列放一個 Cindy 圖示，點開查看訂閱餘量、Cindy 餘額和今天的用量。"
@@ -2479,6 +2483,7 @@
         "linuxDetail": "收起視窗後，任務會繼續執行；再次開啟 Cindy 即可恢復視窗，也可以稍後在設定中修改。"
       },
       "trayMenu": {
+        "quota": "配額與任務",
         "show": "開啟 Cindy",
         "quit": "退出 Cindy"
       },

@@ -2449,6 +2449,10 @@
         "label": "托盘悬浮卡片",
         "hint": "鼠标停在 Cindy 托盘图标上时，显示剩余配额和未读任务。"
       },
+      "linuxTrayCard": {
+        "label": "托盘配额卡片",
+        "hint": "点击 Cindy 托盘图标时，显示剩余配额和未读任务。"
+      },
       "menubar": {
         "label": "在菜单栏显示余量",
         "hint": "在 macOS 菜单栏放一个 Cindy 图标，点开查看订阅余量、Cindy 余额和今天的用量。"
@@ -2479,6 +2483,7 @@
         "linuxDetail": "收起窗口后，任务会继续运行；再次打开 Cindy 即可恢复窗口，也可以稍后在设置中修改。"
       },
       "trayMenu": {
+        "quota": "配额与任务",
         "show": "打开 Cindy",
         "quit": "退出 Cindy"
       },

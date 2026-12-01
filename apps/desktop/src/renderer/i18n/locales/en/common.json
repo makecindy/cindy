@@ -2479,6 +2479,10 @@
         "label": "Tray hover card",
         "hint": "Hover over the Cindy tray icon to see remaining quota and unread tasks."
       },
+      "linuxTrayCard": {
+        "label": "Tray quota card",
+        "hint": "Click the Cindy tray icon to see remaining quota and unread tasks."
+      },
       "menubar": {
         "label": "Show remaining usage in the menu bar",
         "hint": "Adds a Cindy icon to the macOS menu bar. Click it to see what's left on your subscriptions, your Cindy balance and today's usage."
@@ -2509,6 +2513,7 @@
         "linuxDetail": "Tasks keep running with the window out of the way. Open Cindy again to bring the window back, or change this choice later in Settings."
       },
       "trayMenu": {
+        "quota": "Quota & tasks",
         "show": "Open Cindy",
         "quit": "Quit Cindy"
       },

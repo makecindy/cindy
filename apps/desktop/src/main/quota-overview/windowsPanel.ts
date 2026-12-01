@@ -63,7 +63,11 @@ export class WindowsQuotaPanel {
     onUnavailable: focusMainWindow,
   });
 
-  constructor(private readonly owner: () => BrowserWindow | null, private readonly openNewTask: () => void) {
+  constructor(
+    private readonly owner: () => BrowserWindow | null,
+    private readonly openNewTask: () => void,
+    private readonly onEnabledChanged?: (enabled: boolean) => void,
+  ) {
     ipcMain.on(TRAY_EVENT, this.onEvent);
   }
 
@@ -81,6 +85,7 @@ export class WindowsQuotaPanel {
         // Reuse the mounted renderer on the next enable, without retaining account data.
         this.send(null);
       }
+      this.onEnabledChanged?.(this.panel.settings.enabled);
     }
     return this.state;
   }
@@ -146,6 +151,12 @@ export class WindowsQuotaPanel {
     if (!this.panel.settings.enabled) return;
     this.clearHover();
     this.present(anchor);
+  }
+
+  toggle(anchor?: Rectangle): void {
+    if (!this.panel.settings.enabled) return;
+    if (this.active || this.window?.isVisible()) this.dismiss();
+    else this.open(anchor);
   }
 
   private present(anchor?: Rectangle): void {

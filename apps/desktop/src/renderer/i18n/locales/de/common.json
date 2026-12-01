@@ -2479,6 +2479,10 @@
         "label": "Infokarte im Infobereich",
         "hint": "Beim Zeigen auf das Cindy-Symbol im Infobereich werden das verbleibende Kontingent und ungelesene Aufgaben angezeigt."
       },
+      "linuxTrayCard": {
+        "label": "Infokarte im Infobereich",
+        "hint": "Beim Klicken auf das Cindy-Symbol im Infobereich werden das verbleibende Kontingent und ungelesene Aufgaben angezeigt."
+      },
       "menubar": {
         "label": "Restkontingent in der Menüleiste anzeigen",
         "hint": "Fügt der macOS-Menüleiste ein Cindy-Symbol hinzu. Klicke darauf, um dein verbleibendes Abokontingent, dein Cindy-Guthaben und die heutige Nutzung zu sehen."
@@ -2509,6 +2513,7 @@
         "linuxDetail": "Aufgaben laufen weiter, während das Fenster ausgeblendet ist. Öffne Cindy erneut, um das Fenster wieder anzuzeigen, oder ändere diese Auswahl später in den Einstellungen."
       },
       "trayMenu": {
+        "quota": "Kontingent & Aufgaben",
         "show": "Cindy öffnen",
         "quit": "Cindy beenden"
       },

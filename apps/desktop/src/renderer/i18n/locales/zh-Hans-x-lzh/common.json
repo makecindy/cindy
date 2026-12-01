@@ -2449,6 +2449,10 @@
         "label": "盘中浮笺",
         "hint": "移标驻 Cindy 盘中图记，可览余额及未阅之务。"
       },
+      "linuxTrayCard": {
+        "label": "盘中余量笺",
+        "hint": "点 Cindy 盘中图记，可览余额及未阅之务。"
+      },
       "menubar": {
         "label": "于菜单栏显余量",
         "hint": "于 macOS 菜单栏置一 Cindy 图标，点之可观订阅余量、Cindy 余资与今日耗用。"
@@ -2479,6 +2483,7 @@
         "linuxDetail": "收起窗口后，差事照行；再启 Cindy 即复窗口，日后亦可于规制中改之。"
       },
       "trayMenu": {
+        "quota": "余额与务",
         "show": "启 Cindy",
         "quit": "退 Cindy"
       },
