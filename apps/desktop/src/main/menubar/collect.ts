@@ -1,4 +1,10 @@
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  effectivePluginWindowMinutes,
+  pickPluginEngineQuotaPools,
+  selectPluginWindowsForModel,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
 import { isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -206,7 +212,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       return pluginEnginePoolSources(base ? { ...engine, name: base.name } : engine, pool, deps.nowMs);
     }
     const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key), null);
-    return usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [];
+    return usage ? pluginEngineQuotaSources(engine, usage, deps.nowMs) : [];
   });
   for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...(await Promise.all(pluginEngineReads)).flat()]) {
     if (source) sources.push(source);
@@ -228,6 +234,32 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       ? { ...task, logoSvg: ANTIGRAVITY_LOGO }
       : task);
   const consuming = consumingSourceIds(tasks, providers, pluginEngines);
+  const runningPluginModels = new Map<string, string[]>();
+  for (const task of tasks) {
+    if (!task.running || !isPluginEngineKind(task.routeAgentKind)) continue;
+    const providerId = task.providerId?.trim();
+    const routeModel = task.routeModel?.trim();
+    if (!providerId || !routeModel) continue;
+    const list = runningPluginModels.get(providerId);
+    if (list) list.push(routeModel);
+    else runningPluginModels.set(providerId, [routeModel]);
+  }
+  const poolGroupWindows = new Map<string, PluginQuotaWindow[]>();
+  for (const source of sources) {
+    if (source.kind !== 'subscription' || !source.poolId) continue;
+    const groupKey = source.poolBaseId ?? source.id;
+    const list = poolGroupWindows.get(groupKey) ?? [];
+    for (const window of source.windows) {
+      list.push({
+        label: window.label ?? '',
+        remainingPercent: Math.max(0, Math.min(100, 100 - window.usedPercent)),
+        ...(window.resetsAtMs !== null ? { resetsAt: window.resetsAtMs } : {}),
+        ...(window.windowMinutes > 0 ? { windowMinutes: window.windowMinutes } : {}),
+        ...(window.models ? { models: window.models } : {}),
+      });
+    }
+    poolGroupWindows.set(groupKey, list);
+  }
   const collectedAt = deps.now?.() ?? deps.nowMs;
   const currentRemote = remote.map(source => source.family === 'zhipu'
     ? currentZhipuQuota(source, collectedAt) : source);
@@ -235,6 +267,29 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     // A GLM window may have reset while another provider or task was still loading.
     if (source.kind === 'subscription' && source.family === 'zhipu') {
       Object.assign(source, currentZhipuQuota(source, collectedAt));
+    }
+    if (source.kind === 'subscription' && source.poolId) {
+      const models = runningPluginModels.get(source.providerId);
+      if (models?.length) {
+        const allWindows = poolGroupWindows.get(source.poolBaseId ?? source.id) ?? [];
+        const matchedLabels = new Set<string>();
+        for (const modelId of models) {
+          const selected = selectPluginWindowsForModel(allWindows, { id: modelId }, collectedAt, {
+            strictModelMatch: true,
+            includeExpired: false,
+          });
+          for (const row of selected.windows) matchedLabels.add(row.label);
+        }
+        const matched = source.windows.some((window) => matchedLabels.has(window.label ?? ''));
+        if (source.pooled) {
+          if (!matched) source.consuming = false;
+        } else if (consuming.has(source.providerId) && matched) {
+          source.consuming = true;
+        }
+      } else if (!source.pooled && consuming.has(source.providerId)) {
+        source.consuming = true;
+      }
+      continue;
     }
     if (consuming.has(source.id) && !(source.kind === 'subscription' && source.pooled)) source.consuming = true;
   }
@@ -953,6 +1008,42 @@ export function zhipuSource(provider: ProviderView, result: ProviderAccountUsage
   };
 }
 
+const PLUGIN_SHORT_WINDOW_MAX_MINUTES = 6 * 60;
+const PLUGIN_WEEKLY_WINDOW_MIN_MINUTES = 6 * 24 * 60;
+const PLUGIN_WEEKLY_WINDOW_MAX_MINUTES = 8 * 24 * 60;
+
+function pluginWindowToMenubarWindow(row: PluginQuotaWindow): MenubarWindowInput {
+  const minutes = effectivePluginWindowMinutes(row) ?? 0;
+  const kind: MenubarWindowInput['kind'] =
+    minutes >= PLUGIN_WEEKLY_WINDOW_MIN_MINUTES && minutes <= PLUGIN_WEEKLY_WINDOW_MAX_MINUTES
+      ? 'week'
+      : minutes > 0 && minutes <= PLUGIN_SHORT_WINDOW_MAX_MINUTES
+        ? 'session'
+        : 'custom';
+  return {
+    kind,
+    label: row.label,
+    usedPercent: clampPercent(100 - row.remainingPercent),
+    resetsAtMs: row.resetsAt ?? null,
+    windowMinutes: minutes,
+    ...(row.models ? { models: row.models } : {}),
+  };
+}
+
+function pluginPoolSlug(poolId: string, label: string, seen: Set<string>): string {
+  const raw = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    || poolId.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    || 'pool';
+  let slug = raw;
+  let suffix = 2;
+  while (seen.has(slug)) {
+    slug = `${raw}-${suffix}`;
+    suffix += 1;
+  }
+  seen.add(slug);
+  return slug;
+}
+
 /** Account ids belong to the base engine and survive moves between its providers. */
 export function pluginEnginePoolSources(
   engine: PluginEngineView, pool: SubscriptionPoolView, nowMs: number, scopeKey = 'local',
@@ -964,17 +1055,54 @@ export function pluginEnginePoolSources(
     if (account.paused || (account.status !== 'ready' && account.status !== 'limited')) return [];
     const usage = parseGhostHarnessUsage(account.usage?.plugin);
     if (!usage) return [];
-    const source = pluginEngineSource(engine, usage, nowMs, scopeKey);
-    if (!source.windows.length && !source.balances?.length) return [];
-    return [{
-      ...source,
-      id: account.id === 'default' ? baseId : `${baseId}:account:${account.id}`,
-      account: typeof account.identity === 'string' ? account.identity.trim() || null : null,
-      plan: typeof account.plan === 'string' ? account.plan : null,
-      accountKeys: [`plugin:account:${scopeKey}:${baseKey}:${account.id}`],
-      pooled: true,
-      consuming: account.running > 0,
-    }];
+    const accountBaseId = account.id === 'default' ? baseId : `${baseId}:account:${account.id}`;
+    const accountBaseKey = `plugin:account:${scopeKey}:${baseKey}:${account.id}`;
+    return pluginEngineQuotaSources(engine, usage, nowMs, scopeKey).flatMap((source) => {
+      if (!source.windows.length && !source.balances?.length) return [];
+      const poolSuffix = source.poolId ? `:pool:${source.poolId}` : '';
+      return [{
+        ...source,
+        id: `${accountBaseId}${poolSuffix}`,
+        ...(source.poolId ? { poolBaseId: accountBaseId } : {}),
+        account: typeof account.identity === 'string' ? account.identity.trim() || null : null,
+        plan: typeof account.plan === 'string' ? account.plan : null,
+        accountKeys: [`${accountBaseKey}${poolSuffix}`],
+        pooled: true,
+        consuming: account.running > 0,
+      }];
+    });
+  });
+}
+
+/**
+ * Splits a multi-pool plugin engine snapshot (e.g. Antigravity's "Gemini Models" vs
+ * "Claude and GPT models") into one independent quota source per pool so the menu bar,
+ * tray, Agent Island and widgets display and rank each pool separately instead of
+ * collapsing the engine to its tightest pool. Single-pool engines stay a single source.
+ */
+export function pluginEngineQuotaSources(
+  engine: Pick<PluginEngineView, 'key' | 'providerId' | 'name'> & Partial<Pick<PluginEngineView, 'ghostId'>>,
+  usage: GhostHarnessUsage | null,
+  nowMs: number,
+  scopeKey = 'local',
+): MenubarSubscriptionInput[] {
+  const base = pluginEngineSource(engine, usage, nowMs, scopeKey);
+  const pools = pickPluginEngineQuotaPools(usage, nowMs);
+  if (!pools || pools.length <= 1) return [base];
+  const seenSlugs = new Set<string>();
+  return pools.map((pool, index) => {
+    const slug = pluginPoolSlug(pool.id, pool.label, seenSlugs);
+    const poolWindows = pool.overview.liveWindows.map(pluginWindowToMenubarWindow);
+    return {
+      ...base,
+      id: `${base.id}:pool:${slug}`,
+      poolBaseId: base.id,
+      poolId: slug,
+      poolLabel: pool.label,
+      windows: poolWindows,
+      ...(index > 0 ? { balances: undefined } : {}),
+      accountKeys: (base.accountKeys ?? []).map((key) => `${key}:pool:${slug}`),
+    };
   });
 }
 
@@ -991,13 +1119,7 @@ export function pluginEngineSource(
 ): MenubarSubscriptionInput {
   const windows: MenubarWindowInput[] = (usage?.windows ?? [])
     .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs)
-    .map((row) => ({
-      kind: 'custom',
-      label: row.label,
-      usedPercent: clampPercent(100 - row.remainingPercent),
-      resetsAtMs: row.resetsAt ?? null,
-      windowMinutes: 0,
-    }));
+    .map(pluginWindowToMenubarWindow);
   const balances = (usage?.balances ?? []).flatMap((row) => {
     const amount = Number(row.amount);
     return Number.isFinite(amount) ? [{ currency: row.currency, amount }] : [];

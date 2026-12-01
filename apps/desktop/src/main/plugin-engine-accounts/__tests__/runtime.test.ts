@@ -88,7 +88,9 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  pluginUsageState,
   readPluginEnginePoolAccountUsages,
+  readPluginEnginePoolView,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   runPluginEngineAccountCommand,
@@ -605,6 +607,64 @@ describe('plugin engine account pool', () => {
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toBe('unsupported');
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, availability: { state: 'unavailable' } }];
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+  });
+
+  // Bug 依据：Antigravity 多池快照未带显式 models[] 时，pluginUsageState 曾放行所有窗口且不解析 label 时长，
+  // 导致 Claude & GPT 归零时把 Gemini 模型与整号状态都误判为 limited。
+  // 生产入口：pluginUsageState + readPluginEnginePoolView + acquirePluginEngineAccount。
+  // 最小失败输入：Gemini Models=100%、Claude and GPT models=0%（靠 label 分组），分别评估 Gemini、Claude 与整号状态。
+  it('isolates Antigravity Gemini and Claude/GPT quota pools for per-model scheduling and account status', async () => {
+    const now = Date.now();
+    const hour = 3_600_000;
+    const partialExhausted = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: now + 4 * hour },
+        { label: 'Gemini Models · weekly', remainingPercent: 90, resetsAt: now + 5 * 24 * hour },
+        { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 2 * hour },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 3 * 24 * hour },
+      ],
+    };
+    const bothExhausted = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: now + 4 * 24 * hour },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * 24 * hour },
+      ],
+    };
+
+    expect(pluginUsageState(partialExhausted, 'gemini-4-neon', now)).toMatchObject({
+      limited: false,
+      fiveHourTight: false,
+      headroom: 90,
+    });
+    expect(pluginUsageState(partialExhausted, 'claude-sonnet-5-5', now)).toMatchObject({
+      limited: true,
+    });
+    // Account-level status stays ready while at least one pool still has quota, and becomes limited once all pools hit 0%.
+    expect(pluginUsageState(partialExhausted, undefined, now).limited).toBe(false);
+    expect(pluginUsageState(bothExhausted, undefined, now)).toMatchObject({
+      limited: true,
+      resetAtMs: now + 2 * 24 * hour,
+    });
+
+    h.usage.clear();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.usage.set('default', partialExhausted);
+    h.usage.set(A, bothExhausted);
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => ({ ...account, paused: account.id === B })),
+    }));
+
+    const view = await readPluginEnginePoolView(PROVIDER);
+    expect(view.accounts.find(account => account.id === 'default')?.status).toBe('ready');
+    expect(view.accounts.find(account => account.id === A)?.status).toBe('limited');
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['task:ag-gemini'], { resuming: false });
+    expect(lease?.accountId).toBe('default');
+    lease?.release();
   });
 
   // 2026-11-28 regression: canSwitchPluginEngineTaskAccount previously only read `task:${id}` inside

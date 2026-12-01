@@ -1,6 +1,7 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { providerShareHostPeer } from '@cindy/device-link';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
+import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
@@ -1026,7 +1027,7 @@ describe('plugin engine quota collection', () => {
       family: 'plugin',
       brand: 'DeepSeek Harness',
       consuming: true,
-      windows: [{ kind: 'custom', label: 'Weekly', usedPercent: 28, resetsAtMs: NOW + 86_400_000 }],
+      windows: [{ kind: 'week', label: 'Weekly', usedPercent: 28, resetsAtMs: NOW + 86_400_000, windowMinutes: 10_080 }],
       balances: [{ currency: 'CNY', amount: 18.5 }],
     });
     expect(gemSource).toMatchObject({
@@ -1162,5 +1163,141 @@ describe('plugin engine quota collection', () => {
     } as RemoteSubscriptionDeps);
     expect(unsupported.incomplete).toBe(false);
     expect(retainRemoteSubscriptions(previousSeen, unsupported, NOW + 120_000).sources).toEqual([]);
+  });
+
+  // Bug 依据：Antigravity 的 Gemini 与 Claude/GPT 额度相互独立，此前在菜单栏/托盘/灵动岛/小组件中合为一根管子
+  // 直接取最小值，导致 Claude/GPT 归零时把整个 Antigravity 展示成 0% 甚至触发「已全部用完」。
+  // 生产入口：collectMenubarInputs -> buildMenubarView -> buildUsageWidgetSnapshot & buildAgentIslandQuota。
+  // 最小失败输入：Antigravity 快照中 Gemini Models=100%、Claude and GPT models=0%，同时有一个运行中的 Gemini 任务。
+  it('splits multi-pool Antigravity usage into separate tubes across panel, widget and island without collapsing to minimum', async () => {
+    const agy = {
+      key: 'agy:agy',
+      providerId: 'acp-plugin:agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      reportsUsage: true as const,
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+    };
+    const agyUsage = {
+      updatedAt: NOW - 10_000,
+      windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: NOW + 4 * 3_600_000 },
+        { label: 'Gemini Models · weekly', remainingPercent: 95, resetsAt: NOW + 5 * 86_400_000 },
+        { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: NOW + 2 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: NOW + 3 * 86_400_000 },
+      ],
+    };
+
+    const collected = await collectMenubarInputs({
+      nowMs: NOW,
+      listProviders: async () => [],
+      listPluginEngines: () => [agy],
+      readPluginEngineUsage: async (key) => (key === agy.key ? agyUsage : null),
+      readCodex: async () => null,
+      readClaude: async () => null,
+      readXai: async () => null,
+      readBalance: async () => null,
+      readUsage: async () => null,
+      activities: () => [{ sessionId: 'run-gemini', phase: 'running' } as never],
+      sessionRow: async () => ({
+        title: 'Gemini task',
+        model: 'gemini-4-neon',
+        agentKind: 'acp',
+        providerId: agy.providerId,
+      }),
+      selfDeviceName: 'Mac',
+    });
+
+    expect(collected.sources).toHaveLength(2);
+    expect(collected.sources).toMatchObject([
+      { id: `${agy.providerId}:pool:gemini`, poolLabel: 'Gemini', consuming: true },
+      { id: `${agy.providerId}:pool:claude-gpt`, poolLabel: 'Claude & GPT' },
+    ]);
+    expect(collected.sources[1]?.consuming).toBeFalsy();
+
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({
+      ...collected,
+      nowMs: NOW,
+      locale: 'en',
+      moneySymbol: '$',
+      settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+
+    expect(view.sources.map((cell) => ({ id: cell.id, name: cell.name, value: cell.value, active: cell.active }))).toEqual([
+      { id: `${agy.providerId}:pool:gemini`, name: 'Gemini', value: '95', active: true },
+      { id: `${agy.providerId}:pool:claude-gpt`, name: 'Claude & GPT', value: '0', active: false },
+    ]);
+    expect(view.headlinePrimary).toContain('Antigravity · Gemini');
+    expect(view.details[`${agy.providerId}:pool:gemini`]).toMatchObject({
+      title: 'Antigravity · Gemini',
+      bigValue: '95',
+    });
+    expect(view.details[`${agy.providerId}:pool:claude-gpt`]).toMatchObject({
+      title: 'Antigravity · Claude & GPT',
+      bigValue: '0',
+    });
+
+    const widget = buildUsageWidgetSnapshot(view, NOW, raw);
+    expect(widget?.sources.map((s) => [s.name, s.value])).toEqual([['Gemini', '95'], ['Claude & GPT', '0']]);
+    const island = buildAgentIslandQuota(view);
+    expect(island.map((item) => [item.id, item.text])).toEqual([
+      [`${agy.providerId}:pool:gemini`, '95%'],
+      [`${agy.providerId}:pool:claude-gpt`, '0%'],
+    ]);
+
+    // Multi-account + privacy mode masks the account handle while keeping pool labels readable.
+    const pooledCollected = await collectMenubarInputs({
+      nowMs: NOW,
+      listProviders: async () => [],
+      listPluginEngines: () => [{ ...agy, accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] } }],
+      readPluginEnginePool: async () => ({
+        providerId: agy.providerId,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [{
+          id: 'alpha',
+          identity: 'alice@example.test',
+          plan: 'Pro',
+          paused: false,
+          running: 0,
+          status: 'ready',
+          limit: 1,
+          weight: 1,
+          directory: '',
+          usage: { plugin: agyUsage },
+        }],
+      }),
+      readCodex: async () => null,
+      readClaude: async () => null,
+      readXai: async () => null,
+      readBalance: async () => null,
+      readUsage: async () => null,
+      activities: () => [],
+      sessionRow: async () => null,
+      selfDeviceName: 'Mac',
+    });
+    const privateView = buildMenubarView({
+      ...pooledCollected,
+      nowMs: NOW,
+      locale: 'en',
+      moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true },
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(privateView.sources.map((cell) => [cell.name, cell.value])).toEqual([
+      ['Gemini · a•••e', '95'],
+      ['Claude & GPT · a•••e', '0'],
+    ]);
+    expect(JSON.stringify(privateView.sources)).not.toContain('alice@example.test');
   });
 });

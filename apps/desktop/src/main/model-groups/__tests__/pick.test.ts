@@ -36,7 +36,8 @@ import {
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
-import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
+import { buildModelGroupQuotaWindows, createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
+import { pluginEnginePoolSources, pluginEngineQuotaSources } from '../../menubar/collect.js';
 import { createSshModelGroupSupport } from '../sshFilter.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
@@ -273,6 +274,132 @@ describe('createModelGroupResolver', () => {
       sourceName: 'Antigravity',
     });
     expect(resolved.trace[0]).toMatchObject({ state: 'skipped', why: 'unavailable' });
+  });
+
+  // Bug 依据：Antigravity 将 Gemini 与 Claude/GPT 分池计量；此前 pluginEngineSource 把窗口标为 custom + windowMinutes=0，
+  // 且 resolver 未按模型分池筛选，导致 Claude/GPT 归零时智能路由把 Gemini 候选也误判为 limited。
+  // 生产入口：pluginEngineQuotaSources / pluginEnginePoolSources -> buildModelGroupQuotaWindows -> createModelGroupResolver.resolve。
+  // 最小失败输入：Antigravity 快照中 Gemini Models=100%、Claude and GPT models=0%（无显式 models[]），分别路由 Gemini 与 Claude 候选。
+  it('routes Antigravity Gemini and Claude/GPT candidates against their own quota pools independently', async () => {
+    const AGY = 'acp-plugin:agy-acp:agy';
+    const agyEngine = {
+      key: 'agy-acp:agy',
+      providerId: AGY,
+      ghostId: 'agy-acp',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      reportsUsage: true as const,
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['high'] },
+      ],
+      permissionModes: [{ id: 'ask' }],
+      defaultPermissionMode: 'ask' as const,
+    };
+    const agyUsage = {
+      updatedAt: NOW,
+      windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: NOW + 4 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 92, resetsAt: NOW + 5 * 24 * HOUR },
+        { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: NOW + 2 * HOUR },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: NOW + 3 * 24 * HOUR },
+      ],
+    };
+    const menubarSources = pluginEngineQuotaSources(agyEngine, agyUsage, NOW);
+    const quotaMap = buildModelGroupQuotaWindows(menubarSources);
+
+    const geminiRoute: ModelGroupRoute = {
+      id: 'r-gemini',
+      name: 'Gemini',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon' },
+        { agentKind: 'codex', providerId: 'backup', model: 'gpt' },
+      ],
+    };
+    const claudeRoute: ModelGroupRoute = {
+      id: 'r-claude',
+      name: 'Claude',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'acp', providerId: AGY, model: 'claude-sonnet-5-5' },
+        { agentKind: 'codex', providerId: 'backup', model: 'gpt' },
+      ],
+    };
+
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [geminiRoute, claudeRoute] }),
+      views: async () => [view('backup', 'Backup')],
+      agents: () => ['codex'] as const,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => quotaMap,
+      pluginEngines: () => [agyEngine as never],
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+
+    // Gemini 池充裕：Antigravity 的 Gemini 候选正常命中，不被 Claude/GPT 归零拖死，且周窗口时长准确。
+    const pickedGemini = await resolver.resolve({ selection: { type: 'route', id: 'r-gemini' } });
+    expect(pickedGemini).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon' },
+      quota: { usedPercent: 8, windowMs: WEEK },
+    });
+
+    // Claude/GPT 池已耗尽：Antigravity 的 Claude 候选被判定 limited 跳过，自动切到 backup。
+    const pickedClaude = await resolver.resolve({ selection: { type: 'route', id: 'r-claude' } });
+    expect(pickedClaude).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'codex', providerId: 'backup', model: 'gpt' },
+    });
+    expect(pickedClaude.trace[0]).toMatchObject({ providerId: AGY, state: 'skipped', why: 'limited' });
+
+    // 多账号拆池后合并回 buildModelGroupQuotaWindows 时，各账号完整保留自己的两个池且互不串号。
+    const pooledSources = pluginEnginePoolSources(
+      { ...agyEngine, accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' }] } } as never,
+      {
+        providerId: AGY,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [
+          {
+            id: 'alpha', identity: 'alpha@example.test', paused: false, running: 0, status: 'ready', limit: 1, weight: 1, directory: '',
+            usage: { plugin: agyUsage },
+          },
+          {
+            id: 'bravo', identity: 'bravo@example.test', paused: false, running: 0, status: 'ready', limit: 1, weight: 1, directory: '',
+            usage: {
+              plugin: {
+                updatedAt: NOW,
+                windows: [
+                  { label: 'Gemini Models · weekly', remainingPercent: 40, resetsAt: NOW + 4 * 24 * HOUR },
+                  { label: 'Claude and GPT models · weekly', remainingPercent: 80, resetsAt: NOW + 4 * 24 * HOUR },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      NOW,
+    );
+    const pooledQuota = buildModelGroupQuotaWindows(pooledSources);
+    expect(pooledQuota.get(modelGroupQuotaKey(undefined, AGY, 'alpha'))?.map((w) => w.pluginLabel)).toEqual([
+      'Gemini Models · 5h',
+      'Gemini Models · weekly',
+      'Claude and GPT models · 5h',
+      'Claude and GPT models · weekly',
+    ]);
+    expect(pooledQuota.get(modelGroupQuotaKey(undefined, AGY, 'bravo'))?.map((w) => w.pluginLabel)).toEqual([
+      'Gemini Models · weekly',
+      'Claude and GPT models · weekly',
+    ]);
+    expect(pooledQuota.get(modelGroupQuotaKey(undefined, AGY))?.map((w) => w.pluginLabel)).toEqual([
+      'Gemini Models · 5h',
+      'Gemini Models · weekly',
+      'Claude and GPT models · 5h',
+      'Claude and GPT models · weekly',
+    ]);
   });
 
   it('advances rotation only after adoption, not on cancelled picks or previews (#10240)', async () => {

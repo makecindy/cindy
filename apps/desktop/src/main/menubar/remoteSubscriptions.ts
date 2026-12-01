@@ -34,7 +34,7 @@ import { DEFAULT_ACCOUNT_USAGE_SCOPE, SUBSCRIPTION_ACCOUNTS_CHANNEL, isSubscript
 import { readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
 import { mayServeBackgroundRead } from '../usage/peerUsageSync.js';
 import type { CodexAccountUsagePayload } from '../usageBroadcaster.js';
-import { claudeSource, codexSource, opencodeGoSource, pluginEnginePoolSources, pluginEngineSource, subscriptionPoolSources, xaiSource } from './collect.js';
+import { claudeSource, codexSource, opencodeGoSource, pluginEnginePoolSources, pluginEngineQuotaSources, subscriptionPoolSources, xaiSource } from './collect.js';
 import type { MenubarRemoteDevice, MenubarSubscriptionInput } from './snapshot.js';
 
 const MOBILE_PLATFORMS = new Set(['ios', 'android']);
@@ -234,7 +234,13 @@ async function readDevice(
             }
             const pool = parsePool(response.result, engine.providerId);
             return pluginEnginePoolSources(engine, pool, deps.nowMs, device.id)
-              .map(source => ({ ...source, id: `remote:${device.id}:${source.id}`, device, consuming: false }));
+              .map(source => ({
+                ...source,
+                id: `remote:${device.id}:${source.id}`,
+                ...(source.poolBaseId ? { poolBaseId: `remote:${device.id}:${source.poolBaseId}` } : {}),
+                device,
+                consuming: false,
+              }));
           }
           const response = await deps.invoke(device.id, PLUGIN_ENGINES_INVOKE.USAGE, [engine.key]);
           if (!response.ok) {
@@ -243,11 +249,12 @@ async function readDevice(
           }
           const usage = parseGhostHarnessUsage(response.result);
           if (!usage) return [];
-          return [{
-            ...pluginEngineSource(engine, usage, deps.nowMs, device.id),
-            id: key,
+          return pluginEngineQuotaSources(engine, usage, deps.nowMs, device.id).map((source) => ({
+            ...source,
+            id: `remote:${device.id}:${source.id}`,
+            ...(source.poolBaseId ? { poolBaseId: `remote:${device.id}:${source.poolBaseId}` } : {}),
             device,
-          }];
+          }));
         } catch (error) {
           deps.onError?.(key, error);
           failed.push(key);

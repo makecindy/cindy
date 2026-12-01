@@ -4,7 +4,7 @@
  */
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
-import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import type { ModelGroupAgentKind } from '../../shared/modelGroups.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -36,7 +36,7 @@ import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
 import type { ModelGroupInnerQuota } from './pick.js';
-import { modelGroupQuotaKey, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupLocalAccountFact } from './resolver.js';
+import { buildModelGroupQuotaWindows, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupLocalAccountFact } from './resolver.js';
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 
@@ -73,36 +73,7 @@ async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean; pass
   } else {
     build = await overview.fresh(options?.dryRun ? QUOTA_WAIT_MS : QUOTA_COLD_WAIT_MS);
   }
-  const byProvider = new Map<string, (ModelGroupTraceQuota & { scopedTo?: string | null })[]>();
-  for (const source of build?.input.sources ?? []) {
-    if (source.kind !== 'subscription' || (source.device && source.lastSeenAtMs != null)) continue;
-    const windows = source.windows.map((window) => ({
-      usedPercent: window.usedPercent,
-      resetAtMs: window.resetsAtMs,
-      windowMs: window.windowMinutes * 60_000,
-      ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
-    }));
-    const location = source.shared ? source.id : source.device?.id;
-    if (!location && source.pooled) {
-      const prefix = `${source.providerId}:account:`;
-      const accountId = source.id === source.providerId
-        ? 'default'
-        : source.id.startsWith(prefix)
-          ? source.id.slice(prefix.length)
-          : null;
-      if (accountId) {
-        const accountKey = modelGroupQuotaKey(undefined, source.providerId, accountId);
-        if (windows.length > 0 || !byProvider.has(accountKey)) byProvider.set(accountKey, windows);
-      }
-      if (!byProvider.has(modelGroupQuotaKey(undefined, source.providerId))) {
-        byProvider.set(modelGroupQuotaKey(undefined, source.providerId), windows);
-      }
-      continue;
-    }
-    const key = modelGroupQuotaKey(location, source.providerId);
-    if (windows.length > 0 || !byProvider.has(key)) byProvider.set(key, windows);
-  }
-  return byProvider;
+  return buildModelGroupQuotaWindows(build?.input.sources ?? []);
 }
 
 /** 取本进程的任务活动和已缓存的执行位置，不为选路查库或询问对端。 */

@@ -7,6 +7,11 @@
 import { randomUUID } from 'node:crypto';
 import { isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
+import {
+  effectivePluginWindowMinutes,
+  selectPluginWindowsForModel,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -53,6 +58,98 @@ export interface ModelGroupLocalAccountFact {
   payAsYouGo?: boolean;
 }
 
+export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
+  scopedTo?: string | null;
+  /** Original plugin window metadata when sourced from a plugin engine, enabling per-pool matching. */
+  pluginLabel?: string | null;
+  pluginModels?: readonly string[];
+  pluginWindowMinutes?: number;
+}
+
+export interface ModelGroupQuotaSourceInput {
+  kind: string;
+  id: string;
+  providerId?: string;
+  family?: string;
+  pooled?: boolean;
+  shared?: unknown;
+  device?: { id: string } | null;
+  lastSeenAtMs?: number | null;
+  poolId?: string | null;
+  poolBaseId?: string | null;
+  windows?: readonly {
+    kind: string;
+    label?: string | null;
+    usedPercent: number;
+    resetsAtMs: number | null;
+    windowMinutes: number;
+    models?: readonly string[];
+  }[];
+}
+
+/**
+ * Projects quota-overview sources into the resolver's `modelGroupQuotaKey -> windows` map.
+ * Multi-pool plugin accounts (e.g. Antigravity split into Gemini and Claude & GPT tubes) share
+ * `poolBaseId` and merge all of their pools back into the same key so routing can match per model.
+ */
+export function buildModelGroupQuotaWindows(
+  sources: readonly ModelGroupQuotaSourceInput[],
+): Map<string, ModelGroupQuotaWindow[]> {
+  const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
+  const ownerOfKey = new Map<string, string>();
+  const mergeKey = (key: string, owner: string, windows: ModelGroupQuotaWindow[], allowMergePools: boolean): void => {
+    const existing = byProvider.get(key);
+    if (!existing) {
+      byProvider.set(key, [...windows]);
+      ownerOfKey.set(key, owner);
+      return;
+    }
+    if (allowMergePools && ownerOfKey.get(key) === owner) {
+      if (windows.length > 0) existing.push(...windows);
+      return;
+    }
+    if (existing.length === 0 && windows.length > 0) {
+      byProvider.set(key, [...windows]);
+      ownerOfKey.set(key, owner);
+    }
+  };
+  for (const source of sources) {
+    if (source.kind !== 'subscription' || !source.providerId || (source.device && source.lastSeenAtMs != null)) continue;
+    const isPlugin = source.family === 'plugin';
+    const windows: ModelGroupQuotaWindow[] = (source.windows ?? []).map((window) => ({
+      usedPercent: window.usedPercent,
+      resetAtMs: window.resetsAtMs,
+      windowMs: window.windowMinutes * 60_000,
+      ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
+      ...(isPlugin
+        ? {
+            pluginLabel: window.label ?? null,
+            ...(window.models ? { pluginModels: window.models } : {}),
+            ...(window.windowMinutes > 0 ? { pluginWindowMinutes: window.windowMinutes } : {}),
+          }
+        : {}),
+    }));
+    const baseId = source.poolBaseId ?? source.id;
+    const isPoolSlice = Boolean(source.poolId);
+    const location = source.shared ? baseId : source.device?.id;
+    if (!location && source.pooled) {
+      const prefix = `${source.providerId}:account:`;
+      const accountId = baseId === source.providerId
+        ? 'default'
+        : baseId.startsWith(prefix)
+          ? baseId.slice(prefix.length)
+          : null;
+      if (accountId) {
+        mergeKey(modelGroupQuotaKey(undefined, source.providerId, accountId), baseId, windows, isPoolSlice);
+      }
+      mergeKey(modelGroupQuotaKey(undefined, source.providerId), baseId, windows, isPoolSlice);
+      continue;
+    }
+    mergeKey(modelGroupQuotaKey(location, source.providerId), baseId, windows, isPoolSlice);
+  }
+  return byProvider;
+}
+
 export interface ModelGroupResolverDeps {
   billingUnavailable?(providerId: string): boolean;
   config(): ModelGroupsConfig;
@@ -78,7 +175,7 @@ export interface ModelGroupResolverDeps {
    * 各订阅来源当前的额度窗口，键是 modelGroupQuotaKey：本机的按供应商连接 ID，别的电脑上的再加那台的设备 id。
    * 本机连接的额度不会拿去给别的电脑上同 ID 的连接用。
    */
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>>;
   /**
    * 本机近 14 天用量画像（纯内存读，绝不上传）：
    * 正式选路时同步 0ms 返回；仅 dryRun（「试一下」）冷启动时允许短等预热。
@@ -200,6 +297,56 @@ function scopedWindowApplies(scopedTo: string, modelId: string, modelName: strin
   const family = claudeModelFamily(modelId) ?? claudeModelFamily(modelName);
   if (family) return scopedWindowBelongsToFamily({ modelId: null, modelDisplayName: scopedTo } as Parameters<typeof scopedWindowBelongsToFamily>[0], family);
   return modelName.toLowerCase().includes(scopedTo.toLowerCase());
+}
+
+/**
+ * Selects only the quota windows that govern an ACP plugin engine candidate (e.g. Antigravity's
+ * "Gemini Models" vs "Claude and GPT models") so one exhausted pool never blocks models in another.
+ */
+function selectAcpQuotaWindows(
+  rawWindows: readonly ModelGroupQuotaWindow[] | undefined,
+  modelId: string,
+  modelName: string,
+  now: number,
+): ModelGroupTraceQuota[] | undefined {
+  if (!rawWindows || rawWindows.length === 0) return undefined;
+  const hasPluginMetadata = rawWindows.some(
+    (window) => window.pluginLabel !== undefined || window.pluginModels !== undefined,
+  );
+  if (!hasPluginMetadata) {
+    return rawWindows
+      .filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, modelId, modelName))
+      .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
+  }
+  const pluginWindows: PluginQuotaWindow[] = rawWindows.map((window) => {
+    const minutes =
+      typeof window.pluginWindowMinutes === 'number' && window.pluginWindowMinutes > 0
+        ? window.pluginWindowMinutes
+        : window.windowMs > 0
+          ? Math.round(window.windowMs / 60_000)
+          : undefined;
+    return {
+      label: window.pluginLabel ?? window.scopedTo ?? '',
+      remainingPercent: Math.max(0, Math.min(100, 100 - window.usedPercent)),
+      ...(window.resetAtMs !== null ? { resetsAt: window.resetAtMs } : {}),
+      ...(minutes !== undefined ? { windowMinutes: minutes } : {}),
+      ...(window.pluginModels ? { models: window.pluginModels } : {}),
+    };
+  });
+  const selected = selectPluginWindowsForModel(
+    pluginWindows,
+    { id: modelId, displayName: modelName },
+    now,
+    { strictModelMatch: true, includeExpired: false },
+  );
+  return selected.windows.map((row) => {
+    const minutes = effectivePluginWindowMinutes(row);
+    return {
+      usedPercent: Math.max(0, Math.min(100, 100 - row.remainingPercent)),
+      resetAtMs: typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) ? row.resetsAt : null,
+      windowMs: minutes && minutes > 0 ? minutes * 60_000 : 0,
+    };
+  });
 }
 
 /** 「按权重」计数对应的那份权重：来源或权重变了，旧计数按新比例算不对，从头开始。 */
@@ -380,9 +527,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const modelEntry = engine?.models.find((item) => item.id === candidate.model);
         const modelName = modelEntry?.displayName ?? candidate.model;
         const sourceName = engine?.name ?? candidate.providerId;
-        const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId))
-          ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
-          .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
+        const windows = selectAcpQuotaWindows(
+          quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId)),
+          candidate.model,
+          modelName,
+          deps.now(),
+        );
         const locationAllowed = !agentDeviceId
           || (!!locations && locations.locations.some((item) => item.agentDeviceId === agentDeviceId));
         const engineAvailable = !!engine
