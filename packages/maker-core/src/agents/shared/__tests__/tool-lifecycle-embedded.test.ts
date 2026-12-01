@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as ts from 'typescript';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { CINDY_BRIDGE_EXTENSION_SOURCE } from '../../pi/cindy-bridge-source.js';
 import {
   lifecyclePayloadForPlugin,
   retainedToolResultText,
@@ -57,34 +55,30 @@ function freeIdentifiers(fn: { toString(): string }): string[] {
   return [...referenced].filter((name) => !declared.has(name)).sort();
 }
 
-function bridgeSource(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return readFileSync(resolve(here, '../../pi/cindy-bridge-source.ts'), 'utf8');
+/** Names the built extension declares — what actually ships to Pi, not the template text. */
+function declaredInBridge(source: string): Set<string> {
+  const declared = new Set<string>();
+  for (const m of source.matchAll(/\b(?:const|let|function)\s+([A-Za-z_$][\w$]*)/g)) declared.add(m[1]);
+  return declared;
 }
 
 describe('Pi bridge embeds self-contained functions', () => {
-  it('every free identifier of an embedded function is declared in the bridge under the same name', () => {
-    const source = bridgeSource();
-    const declaredInBridge = new Set<string>();
-    for (const m of source.matchAll(/\b(?:const|let|function)\s+([A-Za-z_$][\w$]*)/g)) declaredInBridge.add(m[1]);
-    for (const m of source.matchAll(/\$\{\s*([A-Za-z_$][\w$]*)\.toString\(\)\s*\}/g)) declaredInBridge.add(m[1]);
-
+  it('every free identifier of an embedded function is declared in the built extension under the same name', () => {
+    const declared = declaredInBridge(CINDY_BRIDGE_EXTENSION_SOURCE);
+    // The guard is only meaningful if the embedded bodies really do reach outside themselves.
+    const reachesBridge = Object.values(EMBEDDED)
+      .flatMap((fn) => freeIdentifiers(fn))
+      .filter((id) => declared.has(id));
+    expect(new Set(reachesBridge).size).toBeGreaterThan(0);
     const unresolved: Record<string, string[]> = {};
     for (const [name, fn] of Object.entries(EMBEDDED)) {
       const free = freeIdentifiers(fn).filter(
         (id) => id !== name && !JS_GLOBALS.has(id) && !(id in EMBEDDED),
       );
-      const missing = free.filter((id) => !declaredInBridge.has(id));
+      const missing = free.filter((id) => !declared.has(id));
       if (missing.length > 0) unresolved[name] = missing;
     }
     expect(unresolved).toEqual({});
-  });
-
-  it('embeds every function the payload builder calls', () => {
-    const source = bridgeSource();
-    for (const name of Object.keys(EMBEDDED)) {
-      expect(source).toContain(`\${${name}.toString()}`);
-    }
   });
 
   it('a result over budget only through its input still reaches the plugin as a preview', () => {

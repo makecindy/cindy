@@ -176,7 +176,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { desktopPiAgentHome } from '../maker-host/pi-host.js';
+import { desktopPiAgentHome } from '../maker-host/pi-agent-home.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { GhostInstallConsentFacts } from '../../shared/ghostInstallConsent.js';
 
