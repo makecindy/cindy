@@ -458,6 +458,19 @@ function imageSourceKey(source: ImageSourceSnapshot): string {
   ]);
 }
 
+/** Freeze the collection that actually contains the accepted source. */
+function collectionForSource(
+  source: ImageSourceSnapshot,
+  collection: readonly AttachmentCollectionItem[] | null,
+): readonly AttachmentCollectionItem[] | null {
+  const openingSource = source.annotationFallbackSrc ?? source.src;
+  return collection &&
+    collection.length > 1 &&
+    collection.some((item) => item.source === openingSource)
+    ? collection
+    : null;
+}
+
 /** Single projection used by hosts to restore the displayed source identity after a rejected retarget. */
 export function imageSourceSnapshotFields(displayed: ImageSourceSnapshot) {
   return {
@@ -602,12 +615,14 @@ export function ImageLightbox(props: ImageLightboxProps) {
   const contentLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
   const collectionLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
   const liveCollection = useContext(AttachmentCollectionContext);
+  const liveCollectionRef = useRef(liveCollection);
+  liveCollectionRef.current = liveCollection;
   const sessionImages = useContext(ImageGalleryContext);
   const galleryScope = useContext(ImageGalleryScopeContext);
   // A task image browses every loaded image, across turns. The message's own
   // attachment list still serves files and videos opened from that message.
-  // Decided once: a reply finishing while the viewer is open must not swap the
-  // viewer into a different collection (and drop zoom or an unsaved annotation).
+  // Keep one collection snapshot per accepted source: ordinary live updates must
+  // not swap the viewer, but an accepted host retarget reselects its snapshot.
   const [browsesSession] = useState(
     () =>
       activeSource.enableGallery === true &&
@@ -619,14 +634,9 @@ export function ImageLightbox(props: ImageLightboxProps) {
         scope: galleryScope,
       }) >= 0,
   );
-  const [openingCollection] = useState<readonly AttachmentCollectionItem[] | null>(() => {
-    const openingSource = activeSource.annotationFallbackSrc ?? activeSource.src;
-    return liveCollection &&
-      liveCollection.length > 1 &&
-      liveCollection.some((item) => item.source === openingSource)
-      ? liveCollection
-      : null;
-  });
+  const [openingCollection, setOpeningCollection] = useState<
+    readonly AttachmentCollectionItem[] | null
+  >(() => collectionForSource(activeSource, liveCollection));
   const items: readonly AttachmentCollectionItem[] | null = useMemo(() => {
     if (!openingCollection) return null;
     return openingCollection.map((item): AttachmentCollectionItem => {
@@ -657,6 +667,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       pendingSourceRef.current = null;
       if (imageSourceKey(next) === imageSourceKey(activeSourceRef.current)) return;
       activeSourceRef.current = next;
+      setOpeningCollection(collectionForSource(next, liveCollectionRef.current));
       setActiveSource(next);
       setSourceToken((token) => token + 1);
     };
@@ -787,7 +798,11 @@ export function ImageLightbox(props: ImageLightboxProps) {
       ...imageProps,
       onLeaveSettled: requestSettleAfterLeave,
       pendingSourceRef,
-      draftOwnedByParent: Boolean(annotationEditSource?.onDraftChange),
+      // The accepted source owns committed draft ownership; a transient composer
+      // lock may remove the live writer, but the parent still owns the strokes.
+      draftOwnedByParent: Boolean(
+        contentProps.draftOwnedByParent || annotationEditSource?.onDraftChange,
+      ),
       annotationDisabled: collectionAnnotationDisabled,
       initialStrokes: liveInitialStrokes ?? contentProps.initialStrokes,
       annotationEdit,

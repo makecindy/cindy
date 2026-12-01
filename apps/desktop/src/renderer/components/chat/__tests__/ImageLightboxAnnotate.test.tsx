@@ -17,6 +17,8 @@
  *   写入器恢复，once-bound 快捷键不会沿用锁定首帧的空写入器。
  * - 异步换图保存期间返回当前图或再切到第三张时，结算最新宿主请求。
  * - 历史标注图原图丢失时退回烧录图,而不是提示丢失并关闭。
+ * - 宿主接受新增图片换源后重新选择集合快照；初始集合页在只读锁暂时移除
+ *   实时 writer 时仍保留已提交草稿的父级所有权。
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -1074,6 +1076,60 @@ describe('ImageLightbox annotate mode', () => {
     expect(onSave).not.toHaveBeenCalled();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：宿主换源被接受且集合追加新图后，浮窗重新选择包含新源的
+  //   集合快照；计数与上一项导航都在新集合内，而不是显示新源却沿用旧的 1/2。
+  // - Bug／规则依据：#11952 round 32 review PRRT_kwDOTgdRUs69-XwD；
+  //   docs/design-rules/attachment-preview.md「宿主把浮窗改指到新图时先走确认」。
+  // - 现有覆盖缺口：既有集合测试只覆盖删除无关附件和固定集合换源，未覆盖集合增长后
+  //   接受新源时重新选择快照。
+  // - 最小失败输入：A/B 集合打开 A -> 追加 C 并请求 C；修复前计数仍为 1/2，上一项不可用。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.06s 墙钟。
+  it('reselects the collection snapshot after an accepted appended source', async () => {
+    function Host() {
+      const [source, setSource] = useState(SRC);
+      const [items, setItems] = useState<AttachmentCollectionItem[]>([
+        { id: 'a', name: 'a.png', source: SRC, kind: 'image', media: true },
+        { id: 'b', name: 'b.png', source: NEXT_SRC, kind: 'image', media: true },
+      ]);
+      const openC = () => {
+        setItems((current) => [
+          ...current,
+          { id: 'c', name: 'c.png', source: THIRD_SRC, kind: 'image', media: true },
+        ]);
+        setSource(THIRD_SRC);
+      };
+      return (
+        <ConfirmDialogProvider>
+          <AttachmentCollectionContext.Provider value={items}>
+            <button type="button" onClick={openC}>
+              open C
+            </button>
+            <ImageLightbox
+              src={source}
+              onClose={vi.fn()}
+              onSourceChangeCancelled={(displayed) => setSource(displayed.src)}
+            />
+          </AttachmentCollectionContext.Provider>
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    loadImage(lightboxImage());
+    expect(screen.getByRole('button', { name: '1 / 2' })).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open C' }));
+    });
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(THIRD_SRC));
+    expect(screen.getByRole('button', { name: '3 / 3' })).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.previous') }));
+    });
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
+  });
+
   it('uses the clicked attachment ID for initial metadata when URLs repeat', () => {
     const editA = { initialStrokes: [], onDraftChange: vi.fn(), onSave: vi.fn() };
     const editB = { initialStrokes: [], onDraftChange: vi.fn(), onSave: vi.fn() };
@@ -1283,6 +1339,73 @@ describe('ImageLightbox annotate mode', () => {
         <ImageLightbox {...props} annotationDisabled />
       </ConfirmDialogProvider>,
     );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：初始集合页已把笔迹写回父级草稿后，后台只读锁临时移除
+  //   annotationEdit，标题栏关闭仍结束查看，不把已提交草稿误判为浮窗内未保存状态。
+  // - Bug／规则依据：#11952 round 32 review PRRT_kwDOTgdRUs69-XwR；
+  //   docs/design-rules/attachment-preview.md「笔迹一经提交就写回待发附件草稿」。
+  // - 现有覆盖缺口：既有 locked 测试只覆盖单图路径，未覆盖 mergeCollectionImageProps
+  //   在实时集合项存在时覆盖父级所有权标志。
+  // - 最小失败输入：A/B 集合初始页画一笔 -> 宿主与集合移除 annotationEdit 并锁只读
+  //   -> 点击关闭；修复前 onClose 不调用。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 7.06s 墙钟。
+  it('keeps parent draft ownership on the initial collection page through a lock', async () => {
+    const onDraftChange = vi.fn();
+    const onClose = vi.fn();
+    const editA = { initialStrokes: [], onDraftChange, onSave: vi.fn() };
+    const editB = { initialStrokes: [], onDraftChange: vi.fn(), onSave: vi.fn() };
+    function Host() {
+      const [locked, setLocked] = useState(false);
+      const [items, setItems] = useState<AttachmentCollectionItem[]>([
+        {
+          id: 'a', name: 'a.png', source: SRC, kind: 'image', media: true,
+          image: { annotationEdit: editA },
+        },
+        {
+          id: 'b', name: 'b.png', source: NEXT_SRC, kind: 'image', media: true,
+          image: { annotationEdit: editB },
+        },
+      ]);
+      const startDictation = () => {
+        setLocked(true);
+        setItems((current) => current.map((item) => ({
+          ...item,
+          image: item.image ? { initialStrokes: [] } : undefined,
+        })));
+      };
+      return (
+        <ConfirmDialogProvider>
+          <button type="button" onClick={startDictation}>start dictation</button>
+          <AttachmentCollectionContext.Provider value={items}>
+            <ImageLightbox
+              src={SRC}
+              initialItemId="a"
+              onClose={onClose}
+              annotationDisabled={locked}
+              annotationEdit={locked ? undefined : editA}
+            />
+          </AttachmentCollectionContext.Provider>
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+    expect(onDraftChange).toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'start dictation' }));
+    });
+    expect(
+      screen.queryByRole('button', { name: label('chat.media.annotate') }),
+    ).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
     });
