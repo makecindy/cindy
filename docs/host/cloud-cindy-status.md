@@ -153,6 +153,21 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 手动立即运行保留可见失败，不排自动重试。
 主力切换仍受[归属复查窗口](../dev-rules/protocol-compatibility/cloud-companion-host-entry.md#chat-server-归属切换窗口)约束。
 
+2026-11-30 联合验收已通过桌面 Agent 纯脚本计划的默认值、Host Agent 前置检查、手机对同一次运行的回读和在线交回。
+交回后桌面系统通知配置恢复，原计划只在桌面派发一次。通知显示未验证（开发实例没有通知权限）。
+删除伙伴时发现 Host 旧副本残留。新版 Host 核对账号删除标记与同一个 actor 的停用状态后清理伙伴档案、
+项目计划、运行记录和目录，任务历史保留为普通归档。仍由 Host 执行的伙伴可从远程设置删除。
+合并来源和旧版桌面已停用但缺少删除标记的伙伴照常降级归档，保留原资料和计划。
+本条修复已补隔离回环验证。2026-11-30 在 US Host 的 `2c01e76b2b` 部署实测两条路径：
+交云端再交回后在独立桌面删除，以及主力留在云端时从手机设置删除。按原 ID 核对，两条路径均
+清除了 Host 上的伙伴档案、项目计划、目录与声明，原主任务及消息保留为普通归档。
+手机提交后首次清理被主力归属复核拦下，Host 后续刷新补清。手机随即切到原资源不可用页面，
+未观察到删除成功提示。
+
+生产 Host 上的旧版删除现场仍保留。旧版删除不写永久删除标记并保留当时的主力登记，当前产品
+没有为已停用的同一 actor 安全重走永久删除的入口。该旧副本已降级，仍有原主任务、档案和声明，
+本轮只读检查未发现有效计划或计划运行。
+
 ## 剩余缺口
 
 按用户影响排序：
@@ -176,7 +191,7 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
    桌面的跨设备投递也沿用同一输入和回执。切号、资料占用或收到主力变更通知会使旧的写入
    权限失效。在线的云端主力会先结算队列、同步资料，再交出主力。主力切换仍有 Chat Server
    的旧租约窗口。伙伴运行时和项目调度器均已就绪后，云端声明接收版本 4。项目调度器未就绪
-   时仍按版本 3 显示旧版提示。完整的 V2 伙伴交接与项目计时器等待联合云端验收。保留副本由云端
+   时仍按版本 3 显示旧版提示。完整的 V2 伙伴交接与项目计时器见上文联合云端验收。保留副本由云端
    主力运行时，合并暂不可用，界面提示更新。
    群数据和非执行的控制入口已在 G1 合入客户端主线，仍待云上验收；群里发言和执行
    留给 G2，候选版只提供查看和群管理。G1 可以建群并加入以云端电脑为主力的伙伴，
@@ -243,11 +258,19 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
     macOS 自用验收中的重复告警在重启后消失，存量日志无法逐条确定触发通道，待独立取证。
     见 [Device Link 发送路径](../../packages/device-link/src/client.ts)、
     [传输回环](../../scripts/device-link/reconnect.test.ts)和 [Host 回环](../../apps/host/src/device-link.test.mjs)。
-10. **Agent 跨电脑查看和调整云端任务运行设置。** 桌面 Agent 经 `cindy_helper` 查询同账号云端任务时，
-    云端任务交接通道尚未声明 `sessionControlVersion`。`get_session_runtime`、`set_session_runtime`、
-    队列管理等会话控制动作都会在能力检查时返回 `REMOTE_UNSUPPORTED`。这会限制 Agent 查询有效运行路线或调整远端任务设置，
-    包括 Orca Worker 的执行任务。Orca 的创建、派活、回报、归档，以及从团队列表查看 Worker 模型，
-    均走各自已有的流程。云端 Agent 本机工具的装配缺口另见[个人版迁移放行表](personal-migration-release-table.md)第 22b 行。
+10. **Agent 跨电脑查看和调整云端任务运行设置（已解决，云上实机待验收）。** #13936 已让云端
+    Host 沿用现有跨电脑任务控制协议，声明 `sessionControlVersion: 1`。桌面 Agent 经 `cindy_helper`
+    可以查询和调整同账号云端任务，包括 Orca Worker 的执行任务。现有版本覆盖运行时读取与修改、停止和
+    暂停／恢复／重试／压缩、当前轮插话，以及队列读取、编辑、移动、插话和取消。Host 仍只接受同账号
+    Device Link，拒绝共享任务和受限 peer；读取遵守账号、撤权和设备代次，资料占用时保留只读查询并拒绝
+    写操作，Worker 代理任务不会被当作本机执行任务。旧端未声明该能力版本时，桌面继续返回
+    `REMOTE_UNSUPPORTED`，不降级到其他通道。
+
+    Host 真实 Device Link 回环用例 `desktop handoff negotiates catalogs, creates and queues with a live reverse receipt`
+    已通过，其中 `Desktop Agent controls all ten Host v1 actions through Device Link` 覆盖全部动作，完整
+    `apps/host/src/device-link.test.mjs` 共 57 项通过。US Host（main `2c01e76b2b`）已包含 #13936，尚未在云上
+    用 Agent 实机验证。Orca 的创建、派活、回报、归档，以及从团队列表查看 Worker 模型，均走各自已有的流程。
+    云端 Agent 本机工具的装配缺口另见[个人版迁移放行表](personal-migration-release-table.md)第 22b 行。
     通用通道见[跨电脑任务运行控制](../dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md#跨电脑任务运行控制队列管理与订阅用量2026-11-28)。
 11. **云主机的 Pi 版本恢复入口（待补）。** 目标是无图形云端 Host 时，桌面和手机会提示到目标电脑恢复
     可用的 Pi 版本。Host 网页端的 Pi 版本状态为空，安装操作也不受支持，用户目前没有可操作的恢复入口。

@@ -34,6 +34,14 @@ read history stay hidden unless the group is expanded.
 Implementation: `AutomationSessionGroupItem.tsx` and `automationSidebarGrouping.ts`; regression:
 `automationGroupCollapsedAlerts.test.tsx` and the `automation-unread` UI fixture.
 
+### Desktop task search
+
+In the project filter, keep “Pinned only” and “All projects” above the scrolling project list,
+in that order, with one separator between these controls and the project rows. The three scopes
+are exclusive: all projects, pinned items, or one or more specific projects. Selecting a project
+exits the pinned scope. Removing the final selection returns to all projects and preserves the
+search text. The expanded sidebar and the icon rail share the same search and scope.
+
 ### Desktop teammate sidebar
 
 The teammate display-style menu adds a separated “Show avatars when collapsed” checkbox. It defaults off on Desktop, preserving the existing attention-only collapse behavior, and stores explicit choices per account on this computer. Enabling it shows all visible chats as a single avatar strip while collapsed, regardless of the expanded icon/list preference; overflow uses the existing +N entry, which expands the section into the full list. Disabling it restores the existing attention exception without changing the fold or expanded display style. Mobile keeps its own existing default-on choice. Implementation and regressions: `TeammatesSection.tsx`, `teammatesSectionPrefs.ts`, their existing unit tests and the `collapse-attention` UI fixture.

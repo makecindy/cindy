@@ -110,6 +110,8 @@ export interface BotGroupLaneTerminal {
   resultText: string;
   resultMessageClientId?: string | null;
   failureCode?: BotGroupRuntimeFailureCode;
+  /** Executor-only redacted diagnostic; kept local and never uploaded to Chat Server. */
+  failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   /** Delivery failed before an Agent turn existed; discard the hidden queued input. */
   undispatched?: boolean;
 }

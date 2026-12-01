@@ -63,9 +63,10 @@ vi.mock('../useSettingsPluginEngines', () => ({
   }),
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ modelId, effort, onEffortChange, pluginEngines }: {
+  ModelSelector: ({ modelId, effort, onEffortChange, pluginEngines, fallbackOption }: {
     modelId: string;
     effort: string;
+    fallbackOption?: { active: boolean; label: string; onSelect: () => unknown };
     onEffortChange: (effort: string) => void;
     pluginEngines?: {
       active: { providerId: string; modelId: string; effort?: string } | null;
@@ -74,6 +75,9 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
   }) => (
     <>
       <span data-testid="model-trigger">{`${modelId}|${effort}`}</span>
+      {/* 列表首行「跟随…」(model-selector-unified §1.2)。 */}
+      <button data-testid="model-follow" data-active={String(fallbackOption?.active)}
+        onClick={() => void fallbackOption?.onSelect()}>{fallbackOption?.label}</button>
       <span data-testid="plugin-engine-active">
         {pluginEngines?.active ? `${pluginEngines.active.providerId}|${pluginEngines.active.modelId}|${pluginEngines.active.effort ?? ''}` : 'none'}
       </span>
@@ -203,9 +207,10 @@ it('收紧的档位直接保存; 选「跟随」清掉覆写, 跟随的档位更
   expect(state.confirm).toHaveBeenCalledTimes(1);
 });
 
-it('跟随时显示继承的模型与推理强度; 只改推理强度就存成这个群的模型设置, 之后可改回跟随', async () => {
+it('跟随时显示继承的模型与推理强度; 只改推理强度就存成这个群的模型设置, 之后可从首行改回跟随', async () => {
   await openGroup();
   expect(screen.getByTestId('model-trigger').textContent).toBe('gpt-6.2-sol|high');
+  expect(screen.getByTestId('model-follow').getAttribute('data-active')).toBe('true');
 
   fireEvent.click(screen.getByRole('button', { name: 'pick-low-effort' }));
   await waitFor(() =>
@@ -216,7 +221,7 @@ it('跟随时显示继承的模型与推理强度; 只改推理强度就存成�
       '项目群',
     ),
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.model.reset' }));
+  fireEvent.click(screen.getByTestId('model-follow'));
   await waitFor(() => expect(state.set).toHaveBeenLastCalledWith('feishu', 'oc_group1', { route: null }, '项目群'));
 });
 

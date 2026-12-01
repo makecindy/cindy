@@ -30,6 +30,7 @@ import {
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
+  CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   providerPickerListArgs,
@@ -353,6 +354,7 @@ const CONTROLLER_CAPABILITIES = [
   SHARED_TASK_CAPABILITY,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
+  CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   // maker:event 微批:被控端把同一会话的连续事件合并成一帧,本端拆包后逐条消费
   // (见 remoteSessionStore 的 MAKER_EVENT_BATCH_CHANNEL 分支)。
@@ -3352,7 +3354,9 @@ const mobileDeviceLinkLogger = {
 
 function logMobileDeviceLink(level: MobileDeviceLinkLogLevel, args: unknown[]): void {
   mobileDebugLog(level, 'device-link', ...args);
-  if (!__DEV__ && level === 'debug') return;
+  // Diagnostics go through mobileDebugLog above. In release builds console output only feeds
+  // the system log: formatting every reconnect/subscription line there costs JS time on resume.
+  if (!__DEV__ && level !== 'error') return;
   if (level === 'error') {
     console.error('[device-link]', ...args);
     return;

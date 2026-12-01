@@ -702,6 +702,8 @@ interface ChatInputProps {
   disabled?: boolean;
   /** Block submissions while a draft-local picker is open, without locking typing. */
   sendBlocked?: boolean;
+  draftModelStatus?: string | null;
+  draftModelUnavailable?: boolean;
   /** Keep the unavailable saved model visible and open the model picker for recovery. */
   preserveDraftModel?: boolean;
   /** Freeze model/provider/effort/permission controls for audit-only tasks. */
@@ -1264,6 +1266,8 @@ export function ChatInput({
   onWorkingDirChange,
   disabled: disabledProp,
   sendBlocked = false,
+  draftModelStatus,
+  draftModelUnavailable,
   preserveDraftModel = false,
   settingsLocked: settingsLockedProp = false,
   isStreaming = false,
@@ -10274,6 +10278,7 @@ export function ChatInput({
                   )}
                 >
                   {!sessionModelLoading && <ModelSelector
+                    purpose="chat"
                     draftModelPending={draftModelPending}
                     openRequest={modelPickerRequest}
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
@@ -10286,10 +10291,11 @@ export function ChatInput({
                     effort={activeEffort}
                     onModelChange={handleModelChange}
                     onEffortChange={handleEffortChange}
-                    showEffortShortcut={
-                      !!sessionId && deviceLinkDeviceId === null && !catalogDeviceId && !remoteHostId &&
-                      !noConnectedSource && !agentSwitchIntent
-                    }
+                    // 胶囊右侧的强度按钮:新任务草稿与已有任务都给,包括远程控制的任务、Agent 在另一台电脑上的
+                    // 任务,以及「下条消息」才生效的切换待定期间(那时调的是待切换目标的强度与速度,
+                    // handleEffortChange / handleFastModeChange 会重登记意图)。写入与面板里那一行同一条链路。
+                    // 任务归属尚未解析(冷启动)或没有任何已连接来源时不给。
+                    showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
                     fastMode={composerSelection.display.fastMode}
                     currentSelection={sessionId && runtimeAgentKind ? composerSelection.current : undefined}
                     onFastModeChange={handleFastModeChange}
@@ -10475,6 +10481,7 @@ export function ChatInput({
                     // 无意图才回到会话 runtime 的 selectedProviderId。
                     currentProviderId={activeProviderId}
                     sourceDisconnected={selectedSourceDisconnected}
+                    draftModelWarning={draftModelUnavailable ? draftModelStatus : null}
                     // Only the untouched saved selection follows the host's silent switch; a new
                     // pick goes through the ordinary source checks.
                     silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
@@ -10483,7 +10490,7 @@ export function ChatInput({
                     {...(taskSourceProvider ? { taskSourceProvider } : {})}
                     // 断开来源回落到默认来源后,面板会高亮同模型的回落行;点击该行必须重新
                     // 发出来源选择,把显示中的默认来源钉回会话的显式来源。
-                    reselectEmitsChange={selectedSourceDisconnected}
+                    reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable}
                     // 已建会话按实际路由口径解析当前来源(含停用拷贝,跟真实扣费路由);
                     // 草稿是新路由选择,保持准入口径(PR #744 review 第十轮)。
                     actualRoute={!!sessionId}
@@ -10618,12 +10625,16 @@ export function ChatInput({
                               : showStopButton
                                 ? `${t(`newChat.sendButton.${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`
                                 : !sendButtonDisabled
-                                  ? `${t('newChat.sendButton.send')} · ${composerSendShortcutLabel}`
+                                  ? composerSendShortcutPreference === 'modifier-enter'
+                                    ? t('settings.composer.sendShortcut.hintModifierEnter', {
+                                        shortcut: composerSendShortcutLabel,
+                                      })
+                                    : t('settings.composer.sendShortcut.hint')
                                   : selectedSourceDisconnected
                                     ? t('newChat.sourceDisconnected.sendBlocked')
                                     // Keep Tip mounted while the action is disabled: removing it
                                     // remounts the button, losing focus and motion.
-                                    : t('newChat.sendButton.send')
+                                    : draftModelStatus ?? t('newChat.sendButton.send')
                         }
                         side="top"
                         forceOpen={voiceReleaseToSendActive}
@@ -10657,7 +10668,7 @@ export function ChatInput({
                                 ? t('newChat.pendingQueue.editSaveAria')
                                 : showStopButton
                                   ? t(`newChat.sendButton.${runningDeliveryMode}`)
-                                  : t('newChat.sendButton.send')
+                                  : [t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
                             }
                             alternateGlyph={
                               deliveryChoiceAvailable && alternateSendPreview ? alternateDeliveryMode : null

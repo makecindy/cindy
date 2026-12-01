@@ -293,6 +293,8 @@ test('every engine the Host assembles gets the desktop runtime config: product p
   const claudeFlags = claude.behaviorFlags({ credentialMode: 'gateway-key', sessionProviderId: 'xd', spawnMode: 'local' });
   assert.equal(claudeFlags.CLAUDE_CODE_ATTRIBUTION_HEADER, '0');
   assert.ok('ENABLE_TOOL_SEARCH' in claudeFlags);
+  // Host 与桌面共用 runtimeConfigsCore;计划工具必须同样到位(#11024)。
+  assert.equal(claudeFlags.CLAUDE_CODE_ENABLE_TODO_TOOLS, '1');
   assert.equal(claude.autoCompactThresholdPct, DEFAULT_MODEL_COMPACTION_PCT);
   assert.equal(pi.piAutoCompactThresholdPct, DEFAULT_MODEL_COMPACTION_PCT);
   assert.equal(typeof claude.shouldHandoffAfterContextAssessment, 'function');
