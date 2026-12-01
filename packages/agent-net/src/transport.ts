@@ -29,8 +29,9 @@ import { UDP_RELAY_UP_OVERHEAD } from '@cindy/agent-net-relay/client';
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_CHANNEL_PENDING_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_KIND, SESSION_LANE_KINDS,
-  SESSION_LANE_PRIORITY as SESSION_PRIORITY, classifyNatMapping, formatTransportDiagnosticsLog,
-  type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
+  SESSION_LANE_PRIORITY as SESSION_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
+  formatTransportDiagnosticsLog, isPrivateCandidateAddress,
+  type DirectConnectBlocker, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
   type SessionBodyWriter, type SessionLaneName, type Transport, type TransportDiagnostics, type TransportOptions, type UdpRebindReason,
 } from './types.js';
 
@@ -136,6 +137,13 @@ class CoreChannel implements PeerChannel {
     private readonly webrtcOverlay: AgentNetWebRtcOverlay | null = null,
     private readonly webrtcDeviceId: string | null = null,
     private readonly deliverWebRtcDatagram?: (datagram: Uint8Array) => void,
+    onRelayDiagnostics?: (info: {
+      reason: DirectConnectBlocker;
+      peerPublicCandidates: number;
+      peerLocalCandidates: number;
+      directRttMs: number | null;
+      relayRttMs: number | null;
+    }) => void,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
     this.outbound = connection.openStream('normal');
@@ -162,6 +170,7 @@ class CoreChannel implements PeerChannel {
       setPreferRelay: (prefer) => connection.setPreferRelay(prefer),
       writeControl: (line) => this.control.write(Buffer.from(line)),
       localRelayVia,
+      ...(onRelayDiagnostics ? { onRelayDiagnostics } : {}),
     }, reprobeMs);
     this.announceCandidates();
     this.router.announceRelayVia();
@@ -298,7 +307,7 @@ class CoreChannel implements PeerChannel {
     this.router.setCandidates(message.candidates
       .filter((value): value is Address => !!value && typeof value.address === 'string' && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535)
       .filter((value) => !this.publicOnly || !isPrivate(value.address))
-      .sort((a, b) => Number(isPrivate(a.address)) - Number(isPrivate(b.address)))
+      .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
       .slice(0, MAX_CANDIDATES));
   }
   announceCandidates(): void {
@@ -684,6 +693,21 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       webrtcOverlay,
       peerDeviceId,
       peerDeviceId ? (datagram) => linkFor(peerDeviceId).deliver(datagram) : undefined,
+      options.onLog
+        ? (info) => {
+            const local = computeDiagnostics();
+            options.onLog!('info', formatPeerRelayDiagnosticsLog({
+              peer: peerDeviceId ?? remoteId,
+              reason: info.reason,
+              peerPublicCandidates: info.peerPublicCandidates,
+              peerLocalCandidates: info.peerLocalCandidates,
+              localPublicCandidates: local.publicCandidates,
+              localLocalCandidates: local.localCandidates,
+              directRttMs: info.directRttMs,
+              relayRttMs: info.relayRttMs,
+            }));
+          }
+        : undefined,
     );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
@@ -841,8 +865,13 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
           await endpoint.rebind({ address: bindAddress, port: 0 }, false);
         }
         if (closed) return;
+        const previousPort = dial.udp?.port;
         socketOpenedAt = performance.now();
         dial.udp = endpoint.address();
+        if (previousPort !== dial.udp.port) {
+          portMapped = null;
+          lastLoggedDiagnostics = '';
+        }
         options.onLocalPortChanged?.(dial.udp.port, reason);
         refreshAfterNetworkChange();
       } catch {
@@ -1024,12 +1053,12 @@ function normalizeCandidates(found: readonly Address[], publicOnly: boolean): Ad
   return found
     .filter((address) => {
       if (publicOnly && isPrivate(address.address)) return false;
-      const key = `${address.address}:${address.port}`;
+      const key = `${address.address}|${address.port}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     })
-    .sort((a, b) => Number(isPrivate(a.address)) - Number(isPrivate(b.address)))
+    .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
     .slice(0, MAX_CANDIDATES);
 }
 
@@ -1053,9 +1082,5 @@ function validBindPort(port: unknown): number | undefined {
   return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : undefined;
 }
 
-/** 私有地址：局域网、运营商 NAT、链路本地。 */
-function isPrivate(address: string): boolean {
-  if (address.includes(':')) return /^(fe80:|fc|fd)/i.test(address);
-  const [a, b] = address.split('.').map(Number);
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254);
-}
+/** 私有地址：局域网、运营商 NAT、ULA、链路本地。 */
+const isPrivate = isPrivateCandidateAddress;
