@@ -17369,6 +17369,7 @@
       "editStopTimeout": "O tempo de espera para a tarefa parar esgotou — tente novamente",
       "editQueueNotEmpty": "Esta sessão tem mensagens na fila — envie ou remova essas mensagens antes de editar",
       "editNotLast": "Há uma mensagem mais recente nesta sessão — esta não é mais a última e não pode ser editada",
+      "editPendingPersist": "Esta mensagem ainda não foi enviada e não pode ser editada",
       "editFailed": "Falha ao editar e reenviar. Tente novamente",
       "editCancel": "Cancelar",
       "editSend": "Enviar",

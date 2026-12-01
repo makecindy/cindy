@@ -17172,6 +17172,7 @@
       "editStopTimeout": "等待任务停止超时，请稍后重试",
       "editQueueNotEmpty": "任务有排队中的消息，先发送或移除队列内容后再编辑",
       "editNotLast": "任务里已有更新的消息，这条不再是最后一条，无法编辑重发",
+      "editPendingPersist": "这条消息尚未发出，暂无法编辑重发",
       "editFailed": "编辑重发失败，请重试",
       "editCancel": "取消",
       "editSend": "发送",

@@ -17369,6 +17369,7 @@
       "editStopTimeout": "Délai dépassé en attendant l'arrêt de la tâche : veuillez réessayer",
       "editQueueNotEmpty": "Cette session contient des messages en file d'attente : envoyez-les ou supprimez-les avant de modifier",
       "editNotLast": "Un message plus récent existe dans cette session : celui-ci n'est plus le dernier et ne peut pas être modifié",
+      "editPendingPersist": "Ce message n’a pas encore été envoyé et ne peut pas être modifié",
       "editFailed": "Échec de la modification et du renvoi, veuillez réessayer",
       "editCancel": "Annuler",
       "editSend": "Envoyer",

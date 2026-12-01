@@ -17163,6 +17163,7 @@
       "editStopTimeout": "候差事停止逾时，请稍后再试",
       "editQueueNotEmpty": "差事有排队之讯，请先遣出或移除，再修",
       "editNotLast": "差事中已有更新之讯，此条非末条，不能修而重遣",
+      "editPendingPersist": "此讯尚未遣出，暂不能修而重遣",
       "editFailed": "修而重遣未成，请再试",
       "editCancel": "罢",
       "editSend": "遣",

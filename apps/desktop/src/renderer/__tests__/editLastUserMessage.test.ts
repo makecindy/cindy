@@ -408,6 +408,33 @@ describe('commitEditAndResend', () => {
     expect(deps.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('目标消息仍处于乐观未落库态(isPendingPersist)时抛 EDIT_MESSAGE_NOT_PERSISTED,不误报 EDIT_NOT_LAST_MESSAGE', async () => {
+    const { deps } = makeDeps();
+    deps.isMessagePendingPersist = vi.fn(() => true);
+    await expect(
+      commitEditAndResend(
+        { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'edited', fallbackWorkingDir: '/repo' },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'EDIT_MESSAGE_NOT_PERSISTED' });
+    expect(deps.fetchLatestUserMessageClientId).not.toHaveBeenCalled();
+    expect(deps.rewindCommit).not.toHaveBeenCalled();
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('DB 无任何已落库 user 消息(返回 null)时抛 EDIT_MESSAGE_NOT_PERSISTED,不误报「已有更新的消息」', async () => {
+    const { deps } = makeDeps();
+    (deps.fetchLatestUserMessageClientId as unknown as Mock).mockResolvedValue(null);
+    await expect(
+      commitEditAndResend(
+        { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'edited', fallbackWorkingDir: '/repo' },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'EDIT_MESSAGE_NOT_PERSISTED' });
+    expect(deps.rewindCommit).not.toHaveBeenCalled();
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('rewindCommit 失败:不裁内存、不重发(整体未发生,调用方保持编辑态)', async () => {
     const { deps } = makeDeps();
     (deps.rewindCommit as unknown as Mock).mockRejectedValueOnce(new Error('SESSION_RUNNING'));
@@ -457,13 +484,14 @@ describe('commitEditAndResendWithRunningRetry', () => {
   const OPTS = { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'x', fallbackWorkingDir: '/repo' };
   const running = () => new ApiError('SESSION_RUNNING', 0, 'turn in flight');
 
-  it('SESSION_RUNNING 重试后成功(stop 尾差场景),sleep 走注入假时钟', async () => {
+  it('SESSION_RUNNING 重试后成功(stop 尾差场景),sleep 走注入假时钟且首次撞到时触发一次 onSessionRunning', async () => {
     const { deps } = makeDeps();
     (deps.rewindCommit as unknown as Mock)
       .mockRejectedValueOnce(running())
       .mockRejectedValueOnce(running());
     const sleeps: number[] = [];
-    await commitEditAndResendWithRunningRetry(OPTS, deps, {
+    const onSessionRunning = vi.fn();
+    await commitEditAndResendWithRunningRetry({ ...OPTS, onSessionRunning }, deps, {
       attempts: 4,
       delayMs: 250,
       sleep: async (ms) => {
@@ -471,6 +499,7 @@ describe('commitEditAndResendWithRunningRetry', () => {
       },
     });
     expect(deps.rewindCommit).toHaveBeenCalledTimes(3);
+    expect(onSessionRunning).toHaveBeenCalledTimes(1);
     expect(sleeps).toEqual([250, 250]);
     expect(deps.sendMessage).toHaveBeenCalledTimes(1);
   });
