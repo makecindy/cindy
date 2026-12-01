@@ -962,7 +962,11 @@ export class InputHandoffSession {
               this.end('failed', 'failure', 'permission');
               return;
             }
-            if (hidden?.windows.length) return;
+            // A known different hidden window cannot keep the bound QR window alive.
+            const boundId = target.window.windowId;
+            if (hidden?.windows.some((window) =>
+              boundId === undefined || window.windowId === undefined || window.windowId === boundId,
+            )) return;
           }
           this.submissions++;
           this.end('succeeded', 'detected');

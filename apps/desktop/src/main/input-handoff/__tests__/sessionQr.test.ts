@@ -273,18 +273,24 @@ describe('代输入 scan-to-sign-in', () => {
   });
 
   // #8640 unit: the production poll must keep the card when AX omits its ID or its app
-  // leaves the onscreen list. Closing the real window still ends the request.
+  // leaves the onscreen list. A hidden window with a different ID cannot mask closure,
+  // even when it reuses the bound title and index.
   it('waits for an unavailable bound QR window to return and detects actual closure', async () => {
     const desktop = qrDesktop({ windowId: 101 });
     const windows = desktop.driver.windows;
-    let appearance: 'visible' | 'unknown' | 'hidden' = 'visible';
+    let appearance: 'visible' | 'unknown' | 'hidden' | 'hidden-unknown' | 'replaced' = 'visible';
     desktop.driver.windows = async (options) => {
       const list = await windows(options);
       const app = list.apps[0];
       if (appearance === 'unknown') {
         app.windows = app.windows.map((window) => ({ ...window, windowId: undefined, minimized: true }));
-      } else if (appearance === 'hidden' && (!options?.background || options.targetPid !== app.pid)) {
-        list.apps = list.apps.filter((entry) => entry.pid !== app.pid);
+      } else if (appearance !== 'visible') {
+        if (!options?.background || options.targetPid !== app.pid) {
+          list.apps = list.apps.filter((entry) => entry.pid !== app.pid);
+        } else {
+          const windowId = appearance === 'replaced' ? 102 : appearance === 'hidden-unknown' ? undefined : 101;
+          app.windows = app.windows.map((window) => ({ ...window, windowId, focused: false, minimized: true }));
+        }
       }
       return list;
     };
@@ -295,12 +301,13 @@ describe('代输入 scan-to-sign-in', () => {
     appearance = 'hidden';
     desktop.front = 30;
     await watch();
+    expect(finished).toEqual([]);
+    appearance = 'hidden-unknown';
+    await watch();
     expect(latest()).toMatchObject({ phase: 'ready', qr: 'scan' });
     expect(finished).toEqual([]);
     expect(desktop.looks).toEqual([null]);
-    appearance = 'visible';
-    desktop.front = 10;
-    desktop.stage = 'closed';
+    appearance = 'replaced';
     await watch();
     expect(finished).toEqual([expect.objectContaining({ status: 'succeeded', reason: 'detected' })]);
   });
