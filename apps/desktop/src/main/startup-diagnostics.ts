@@ -355,7 +355,12 @@ export class RunMarkerStore {
         continue;
       }
       if (this.isPidAlive(marker.pid)) {
-        reports.push({ kind: 'still-running', file, marker });
+        reports.push({
+          kind: 'still-running',
+          file,
+          marker,
+          aliveAtLeastSec: aliveLowerBoundSec(marker) ?? undefined,
+        });
         continue;
       }
       reports.push({
