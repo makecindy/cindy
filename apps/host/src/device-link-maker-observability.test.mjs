@@ -47,6 +47,8 @@ import { reconcileStrandedOrcaLeads } from '../../desktop/src/main/localDb/orcaS
 import { getSessionRowSnapshotStrict } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { evaluateOrcaDeliveryScope } from '../../desktop/src/main/maker-ipc/orcaTeamService.ts';
+import { createOrcaTeamEnd } from '../../desktop/src/main/maker-ipc/orcaTeamEnd.ts';
+import { clearSessionProvider, getSessionProvider } from '../../desktop/src/main/maker-host/session-provider-store.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import {
   agentInputQueueSnapshots,
@@ -342,8 +344,11 @@ async function createObservabilityFixture(t) {
   const compactCalls = [];
   const sentTurns = [];
   const archiveCleanups = [];
+  const createdSessions = [];
+  const closedSessionInstances = [];
   let onFinishSideChatArchive = null;
   let onRestoreClaudeForContextUsage = null;
+  let onCreateSession = null;
   let ccTurnRunning = false;
   let held = null;
 
@@ -435,7 +440,34 @@ async function createObservabilityFixture(t) {
   const maker = {
     getSession: (id) => liveSessions.get(id),
     listActiveSessions: () => [...liveSessions.values()],
-    closeSession: async () => {},
+    createSession: async (opts) => {
+      if (onCreateSession) await onCreateSession(opts);
+      const created = {
+        id: opts.id,
+        agentKind: opts.agentKind,
+        remoteHostId: null,
+        capabilities: { manualCompact: { supported: false } },
+        listBackgroundTasks: () => [],
+        countPendingWakeContinuations: () => 0,
+        isTurnRunning: () => false,
+        onEvent: () => () => {},
+        getContextUsage: async () => ({ totalTokens: 777, maxTokens: 200_000 }),
+      };
+      liveSessions.set(opts.id, created);
+      createdSessions.push(created);
+      return created;
+    },
+    closeSession: async (id) => {
+      liveSessions.delete(id);
+    },
+    closeSessionIfCurrent: async (session) => {
+      closedSessionInstances.push(session);
+      if (liveSessions.get(session.id) === session) {
+        liveSessions.delete(session.id);
+        return true;
+      }
+      return false;
+    },
     getAgentMemoryStatus: async (agentKind) => ({
       agentKind,
       enabled: true,
@@ -457,6 +489,7 @@ async function createObservabilityFixture(t) {
     getMaker: () => maker,
     getOwner: getCurrentDbClientSnapshot,
     readSession: readRow,
+    admitLocalRoute: async () => {},
     hub,
     persistMessage: async () => {},
   });
@@ -540,8 +573,7 @@ async function createObservabilityFixture(t) {
         if (onRestoreClaudeForContextUsage) {
           return onRestoreClaudeForContextUsage(sessionId, check);
         }
-        await check();
-        return null;
+        return inputQueue.restoreSession(sessionId, check);
       },
       createSideChat: (sourceSessionId, childId, options) =>
         hostFork.createSideChat(sourceSessionId, childId, options),
@@ -596,6 +628,8 @@ async function createObservabilityFixture(t) {
     compactCalls,
     sentTurns,
     archiveCleanups,
+    createdSessions,
+    closedSessionInstances,
     setCcTurnRunning(running) {
       ccTurnRunning = running;
     },
@@ -604,6 +638,9 @@ async function createObservabilityFixture(t) {
     },
     setRestoreClaudeForContextUsageHook(hook) {
       onRestoreClaudeForContextUsage = hook;
+    },
+    setCreateSessionHook(hook) {
+      onCreateSession = hook;
     },
     setHeld(reason) {
       held = reason;
@@ -1037,5 +1074,170 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
     f.sentTurns.filter((entry) => entry.msg?.content === '/compact').length,
     0,
     'revoked controller must not dispatch queued /compact',
+  );
+});
+
+test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false, engine switch blocks queued /compact, and overlapping side-chat archive idempotency', async (t) => {
+  const f = await createObservabilityFixture(t);
+
+  // Round-3 Fix 2 (P1) + Round-3 Fix 4 (P2):
+  // 1) `endTeam` with `persistRole: false` archives workers & completes team while keeping `orcaRole = 'lead'`
+  //    intact until Phase 3 clears both `sideChatClosePending = false` and `orcaRole = null` atomically.
+  // 2) Two overlapping linked side-chat archive requests both succeed idempotently without PRECONDITION_FAILED
+  //    and broadcast `session_changed` only once.
+  const now = Date.now();
+  await f.database.drizzle.update(sessions).set({ orcaRole: 'lead' }).where(eq(sessions.id, 'side-promoted'));
+  await f.database.drizzle.insert(orcaTeams).values({
+    id: 'team-r3',
+    leadSessionId: 'side-promoted',
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const endTeamWithDeferredRole = createOrcaTeamEnd({
+    getActiveTeamByLead: async (leadId) => {
+      const [team] = await f.database.drizzle.select().from(orcaTeams).where(eq(orcaTeams.leadSessionId, leadId)).limit(1);
+      return team && team.status === 'active' ? team : null;
+    },
+    getSessionOrcaRole: async (leadId) => {
+      const [row] = await f.database.drizzle.select({ orcaRole: sessions.orcaRole }).from(sessions).where(eq(sessions.id, leadId)).limit(1);
+      return row?.orcaRole ?? null;
+    },
+    listWorkersByLead: async () => [],
+    clearAutoBridgeState: () => {},
+    cancelWorkerResume: () => {},
+    getSession: () => null,
+    closeSession: async () => {},
+    reconcileInactiveTeamWorkersForLead: async () => [],
+    captureSessionRecycleScope: () => ({}),
+    recycleSessionWorktreeForStatusChange: async () => {},
+    cleanupPendingInteractionsForSession: () => {},
+    forgetKnownOrcaWorkerSession: () => {},
+    markTeamEnded: async (teamId, status) => {
+      await f.database.drizzle.update(orcaTeams).set({ status, updatedAt: Date.now() }).where(eq(orcaTeams.id, teamId));
+    },
+    markWorkersStatusByTeam: async () => {},
+    archiveWorkersByTeam: async (_teamId, beforeWrite) => {
+      await beforeWrite?.();
+      return [];
+    },
+    clearLeadOrcaRoleState: async (leadId, assertCurrent, persistRole = true) => {
+      await assertCurrent?.();
+      if (persistRole) {
+        await f.database.drizzle.update(sessions).set({ orcaRole: null }).where(eq(sessions.id, leadId));
+      }
+    },
+    log: { info() {}, warn() {} },
+  });
+
+  let phase2Count = 0;
+  let bothInPhase2;
+  const phase2Barrier = new Promise((resolve) => { bothInPhase2 = resolve; });
+  let roleRightAfterEndTeam = null;
+  f.setFinishSideChatArchiveHook(async (sessionId, assertCurrent) => {
+    phase2Count += 1;
+    if (phase2Count === 1) {
+      await endTeamWithDeferredRole(sessionId, assertCurrent, true, false);
+      const [midRow] = await f.database.drizzle.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+      roleRightAfterEndTeam = midRow.orcaRole;
+      await phase2Barrier;
+    } else {
+      bothInPhase2();
+    }
+  });
+
+  const pushesBeforeOverlap = f.pushes.length;
+  const archiveReq1 = f.invoke('local-db:sessions:patch-meta', [
+    'side-promoted',
+    { status: 'archived', archiveSideChatParentId: 'sess-cc' },
+  ]);
+  await waitFor(() => phase2Count === 1, 'first archive reached phase 2');
+  const archiveReq2 = f.invoke('local-db:sessions:patch-meta', [
+    'side-promoted',
+    { status: 'archived', archiveSideChatParentId: 'sess-cc' },
+  ]);
+  const [res1, res2] = await Promise.all([archiveReq1, archiveReq2]);
+  assert.equal(res1.ok, true, JSON.stringify(res1.error));
+  assert.equal(res2.ok, true, JSON.stringify(res2.error));
+  assert.equal(res1.result.status, 'archived');
+  assert.equal(res2.result.status, 'archived');
+  assert.equal(roleRightAfterEndTeam, 'lead', 'persistRole: false must keep orcaRole intact until Phase 3');
+
+  const [finalSideChat] = await f.database.drizzle.select().from(sessions).where(eq(sessions.id, 'side-promoted')).limit(1);
+  assert.equal(finalSideChat.status, 'archived');
+  assert.equal(finalSideChat.sideChatClosePending, false);
+  assert.equal(finalSideChat.orcaRole, null);
+  await waitFor(
+    () => f.pushes
+      .slice(pushesBeforeOverlap)
+      .some((p) => p.channel === 'local-db:sessions:patched' && p.payload?.sessionId === 'side-promoted'),
+    'overlapping archive finalization broadcast',
+  );
+  const archiveBroadcasts = f.pushes
+    .slice(pushesBeforeOverlap)
+    .filter((p) => p.channel === 'local-db:sessions:patched' && p.payload?.sessionId === 'side-promoted');
+  assert.equal(archiveBroadcasts.length, 1, 'overlapping archives should broadcast finalization only once');
+
+  // Round-3 Fix 3 (P2): switching a task's engine away from Claude while `/compact` is queued
+  // must reject dispatch cleanly instead of sending literal `/compact` to the new engine.
+  f.setCcTurnRunning(true);
+  f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'engine-switch-test', true);
+  const queuedBeforeSwitch = await f.invoke(MAKER_INVOKE.INPUT_COMPACT, [
+    'sess-cc',
+    { agentKind: 'claude-code', model: 'claude-sonnet', workingDir: '/' },
+  ]);
+  assert.equal(queuedBeforeSwitch.ok, true, JSON.stringify(queuedBeforeSwitch.error));
+  assert.equal(f.inputQueue.hasPendingQueuedWork('sess-cc'), true);
+
+  await f.database.drizzle.update(sessions).set({ agentKind: 'pi' }).where(eq(sessions.id, 'sess-cc'));
+  f.setCcTurnRunning(false);
+  f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'engine-switch-test', false);
+  await waitFor(
+    () => !f.inputQueue.hasPendingQueuedWork('sess-cc'),
+    'queued compact rejected after engine switch',
+  );
+  const switchedProjection = f.inputQueue.orcaCoordinator().getProjection('sess-cc');
+  assert.match(switchedProjection.error ?? '', /compact only supports claude-code sessions/);
+  assert.equal(
+    f.sentTurns.filter((entry) => entry.msg?.content === '/compact').length,
+    0,
+    'queued /compact must not be sent after task switched away from claude-code',
+  );
+
+  // Round-3 Fix 1 (P1): revoking controller / acquiring profileHold DURING cold Claude startup
+  // inside `maker:get-context-usage` closes the exact newly spawned runtime and skips provider persistence.
+  clearSessionProvider('sess-cc-cold');
+  let startupEntered;
+  const startupReady = new Promise((resolve) => { startupEntered = resolve; });
+  let releaseStartup;
+  const startupGate = new Promise((resolve) => { releaseStartup = resolve; });
+  f.setCreateSessionHook(async (opts) => {
+    if (opts.id === 'sess-cc-cold') {
+      startupEntered();
+      await startupGate;
+    }
+  });
+  const pendingColdRestore = f.invoke(MAKER_INVOKE.GET_CONTEXT_USAGE, [
+    'sess-cc-cold',
+    { agentKind: 'claude-code' },
+  ]);
+  await startupReady;
+  await f.host.revoke('desktop');
+  releaseStartup();
+
+  const failedColdRestore = await pendingColdRestore.catch((err) => ({ ok: false, error: { message: err.message } }));
+  assert.equal(failedColdRestore.ok, false);
+  assert.equal(f.createdSessions.length, 1);
+  assert.equal(f.closedSessionInstances.length, 1);
+  assert.equal(
+    f.closedSessionInstances[0],
+    f.createdSessions[0],
+    'must close the exact runtime created by the expired restore',
+  );
+  assert.equal(
+    getSessionProvider('sess-cc-cold'),
+    null,
+    'must not persist/hydrate provider after access expired during startup',
   );
 });

@@ -826,7 +826,7 @@ export function createTurnExecutor(deps) {
         providerId: runtimeOverride ? undefined : opts.providerId,
         updateProviderId: async (targetSessionId, providerId) => {
           deps.assertCurrent();
-          assertAccess?.();
+          await assertAccess?.();
           await db.update(sessions).set({ providerId }).where(eq(sessions.id, targetSessionId));
         },
         readProviderId: async (targetSessionId) => {
@@ -835,9 +835,14 @@ export function createTurnExecutor(deps) {
             .from(sessions)
             .where(eq(sessions.id, targetSessionId))
             .limit(1);
+          await assertAccess?.();
           return pRow?.providerId;
         },
-        hydrateSessionProvider: (...args) => { assertAccess?.(); hydrateSessionProvider(...args); },
+        hydrateSessionProvider: (...args) => {
+          const checkResult = assertAccess?.();
+          if (checkResult && typeof checkResult.then === 'function') void checkResult.catch(() => {});
+          hydrateSessionProvider(...args);
+        },
       });
     } catch (err) {
       log.warn('session provider persistence failed; refusing task startup', {
@@ -1285,6 +1290,7 @@ export function createTurnExecutor(deps) {
       createOpts.planMode = queuedPlan;
       createOpts.workingDir = stored.workingDir || '';
       turn.dbKind = dbKind(createOpts.agentKind);
+      await sendOpts[MCP_APP_MESSAGE_GUARD]?.(createOpts);
       check();
       assertHostTaskExecutionSupported(createOpts);
       deps.assertProviderExecutionSupported?.(sessionId, createOpts.providerId);
@@ -1487,6 +1493,7 @@ export function createTurnExecutor(deps) {
       await assertCurrent();
       const maker = deps.getMaker();
       let session = maker.getSession(id);
+      let created = false;
       if (!session) {
         // As every runtime start (the bootstrap above): the start admission, then the start's provider
         // on the task row.
@@ -1496,10 +1503,33 @@ export function createTurnExecutor(deps) {
         await deps.admitLocalRoute(start);
         deps.assertCurrent(); await assertCurrent();
         session = await maker.createSession({ ...start });
-        await persistStartedSessionProvider(session, start, undefined, runtimeOverride);
+        created = true;
+        try {
+          deps.assertCurrent(); await assertCurrent();
+          await persistStartedSessionProvider(session, start, assertCurrent, runtimeOverride);
+          deps.assertCurrent(); await assertCurrent();
+        } catch (err) {
+          await maker.closeSessionIfCurrent(session, 'requested', { onlyIfIdle: true }).catch((closeError) => {
+            log.warn('failed to close restored session after access expiration', {
+              sessionId: id, error: String(closeError),
+            });
+          });
+          throw err;
+        }
         rememberLiveSessionSettings(session, start);
       }
-      deps.assertCurrent(); await assertCurrent();
+      try {
+        deps.assertCurrent(); await assertCurrent();
+      } catch (err) {
+        if (created) {
+          await maker.closeSessionIfCurrent(session, 'requested', { onlyIfIdle: true }).catch((closeError) => {
+            log.warn('failed to close restored session after access expiration', {
+              sessionId: id, error: String(closeError),
+            });
+          });
+        }
+        throw err;
+      }
       listen(id, session);
       return session;
     },

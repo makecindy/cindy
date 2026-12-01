@@ -832,10 +832,20 @@ export function createInputQueue(deps) {
           }
           const result = await coordinator.compact(id, storedSessionOptions(stored), {
             ...(userName !== undefined ? { userName } : {}),
-            beforeMutation: async () => {
+            beforeMutation: async (reconciledCreateOpts) => {
               assertCurrent();
               refuseWhileHeld();
               await beforeMutation?.();
+              if (reconciledCreateOpts && reconciledCreateOpts.agentKind !== 'claude-code') {
+                throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
+              }
+              const latest = await deps.readSession(id);
+              assertCurrent();
+              refuseWhileHeld();
+              if (!latest) throwIpcError('NOT_FOUND', 'Session does not exist');
+              if (makerKind(latest.agentKind) !== 'claude-code') {
+                throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
+              }
             },
           });
           return project(result);
@@ -907,8 +917,17 @@ export function createInputQueue(deps) {
       }),
       restoreSession: (id, check) => commandWithRouteLock(id, async () => {
         await check(); assertCurrent();
+        const previous = deps.getMaker()?.getSession(id);
         const session = await executor.restoreSession(id, storedSessionOptions(await deps.readSession(id)), check);
-        await check(); assertCurrent(); return session;
+        try {
+          await check(); assertCurrent();
+        } catch (err) {
+          if (!previous && session) {
+            await deps.getMaker()?.closeSessionIfCurrent?.(session, 'requested', { onlyIfIdle: true }).catch(() => {});
+          }
+          throw err;
+        }
+        return session;
       }),
       enqueueDurableWrite: (id, label, fn) => command(id, () => executor.enqueueDurableWrite(id, label, fn)),
       projection: id => project(coordinator.getProjection(id)),

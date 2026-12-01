@@ -3351,7 +3351,7 @@ function startDeviceLink(): void {
         await agentGraph?.maker.closeSession(sessionId);
         interactions.detach(sessionId, 'session_closed');
         await assertCurrent();
-        if (orca) await orca.endTeam(sessionId);
+        if (orca) await orca.endTeam(sessionId, { persistRole: false });
         eventHub.publish({ type: 'orca_worker_changed', sessionId, leadSessionId: sessionId });
       },
     },

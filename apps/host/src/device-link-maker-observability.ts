@@ -283,6 +283,7 @@ export function registerHostMakerObservabilityChannels(
       };
       try {
         sess = await ports.restoreClaudeSessionForContextUsage(sessionId, check);
+        await check();
       } catch (err) {
         if (isIpcError(err)) throw err;
         throwIpcError('INTERNAL', err instanceof Error ? err.message : 'context usage lazy create failed');
@@ -563,12 +564,17 @@ export async function archiveLinkedSideChatOnHost(
         eq(sessions.sideChatClosePending, true),
       ))
       .run();
+    const finalRow = await selectSessionWithCount(client.drizzle, sessionId);
+    assertArchiveCurrent();
     if (cleared.changes !== 1) {
+      // Idempotent overlap: a concurrent linked side-chat archive already cleared the
+      // pending marker and finalized the archived row (rather than restoring it to active).
+      if (finalRow && finalRow.status === 'archived' && !finalRow.sideChatClosePending) {
+        return sessionToCamel(finalRow);
+      }
       throwIpcError('PRECONDITION_FAILED', 'The follow-up archive changed during cleanup');
     }
-    const finalRow = await selectSessionWithCount(client.drizzle, sessionId);
     if (!finalRow) throwIpcError('NOT_FOUND', 'Session 不存在');
-    assertArchiveCurrent();
     const result = sessionToCamel(finalRow);
     ctx.publish?.({
       type: 'session_changed',
