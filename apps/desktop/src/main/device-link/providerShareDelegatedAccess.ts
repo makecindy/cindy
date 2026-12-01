@@ -488,8 +488,16 @@ export function locallyProvenProviderShareDelegation(controller: string): boolea
   prune();
   const tasks = leases.get(controller);
   if (!tasks?.size) return false;
-  const proof = executorProof(controller);
-  return !!proof && [...tasks.values()].some(lease => !lease.availability && lease.ownerDeviceId === proof.ownerDeviceId && leaseAllowed(lease));
+  let nativeProof: ReturnType<typeof executorProof> | undefined;
+  let linkedProof: ReturnType<typeof executorProof> | undefined;
+  const proofFor = (linkedShareAgentNet?: boolean) => linkedShareAgentNet
+    ? (linkedProof ??= executorProof(controller, true))
+    : (nativeProof ??= executorProof(controller, false));
+  return [...tasks.values()].some(lease => {
+    if (lease.availability || !leaseAllowed(lease)) return false;
+    const proof = proofFor(lease.linkedShareAgentNet);
+    return !!proof && lease.ownerDeviceId === proof.ownerDeviceId;
+  });
 }
 
 /** A delegated provider belongs to one task, even when the same guest uses another local provider concurrently. */
