@@ -86,9 +86,10 @@ async function directoryIdentity(dir: string): Promise<DirectoryIdentity | null>
 function isIdentity(value: unknown, version: 1 | 2): boolean {
   if (!value || typeof value !== 'object') return false;
   const identity = value as { dev?: unknown; ino?: unknown };
+  // Node's bigint stat uses signed 64-bit values, including high-bit inodes.
   const isPart = (part: unknown): boolean => version === 2
-    ? typeof part === 'string' && /^(0|[1-9][0-9]*)$/.test(part)
-    : typeof part === 'number' && Number.isInteger(part) && part >= 0;
+    ? typeof part === 'string' && /^(0|-?[1-9][0-9]*)$/.test(part)
+    : typeof part === 'number' && Number.isInteger(part);
   return isPart(identity.dev) && isPart(identity.ino);
 }
 

@@ -71,16 +71,18 @@ function plantDefaultPair(): void {
   plantLibrary(path.join(root, 'library-staging', TO), TO, 'new-staging');
 }
 
-function simulateDirectoryInodes(inode: (dir: string) => bigint | undefined): void {
+function simulateDirectoryInodes(inode: (dir: string) => bigint | undefined, dev?: bigint): void {
   const lstat = fs.promises.lstat.bind(fs.promises);
   vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
     const stat = await lstat(...args);
     const ino = inode(String(args[0]));
     if (ino === undefined) return stat;
     return new Proxy(stat, {
-      get: (target, key) => key === 'ino'
-        ? (typeof target.ino === 'bigint' ? ino : Number(ino))
-        : Reflect.get(target, key),
+      get: (target, key) => {
+        if (key === 'ino') return typeof target.ino === 'bigint' ? ino : Number(ino);
+        if (key === 'dev' && dev !== undefined) return typeof target.dev === 'bigint' ? dev : Number(dev);
+        return Reflect.get(target, key);
+      },
     });
   });
 }
@@ -155,13 +157,15 @@ describe('legacy library reattach', () => {
   it.each([
     ['libraries', 'native'], ['library-staging', 'native'],
     ['libraries', '64-bit'], ['library-staging', '64-bit'],
+    ['libraries', 'signed 64-bit'], ['library-staging', 'signed 64-bit'],
   ])(
     'does not trash a replacement in %s with %s inodes', async (kind, mode) => {
       plantDefaultPair();
       const current = path.join(root, kind, TO);
       let replaced = false;
-      if (mode === '64-bit') {
-        simulateDirectoryInodes((dir) => dir === current ? 2n ** 60n + (replaced ? 1n : 0n) : undefined);
+      if (mode !== 'native') {
+        const ino = mode === 'signed 64-bit' ? BigInt.asIntN(64, 9223372036854776191n) : 2n ** 60n;
+        simulateDirectoryInodes((dir) => dir === current ? ino + (replaced ? 1n : 0n) : undefined);
       }
       await interruptBeforeMoves();
       // Keep the original inode alive so the replacement cannot reuse it.
@@ -182,20 +186,22 @@ describe('legacy library reattach', () => {
   // Compatibility gap: the existing crash matrix writes only the latest journal.
   // Real start/read/finish with a v1 disk fixture must resume exact old numbers,
   // retain ambiguous old data, and still finish already-completed moves (below).
-  it.each(['exact', 'rounded library', 'rounded staging'] as const)(
+  it.each(['exact', 'signed exact', 'rounded library', 'rounded staging'] as const)(
     'replays a v1 journal safely with %s identities', async (scenario) => {
       plantDefaultPair();
       const current = path.join(root, 'libraries', TO);
       const staging = path.join(root, 'library-staging', TO);
       simulateDirectoryInodes((dir) => {
-        if (dir === current) return scenario === 'rounded library' ? 2n ** 60n : 41n;
-        if (dir === staging) return scenario === 'rounded staging' ? 2n ** 60n : 42n;
+        if (dir === current) return scenario === 'rounded library' ? 2n ** 60n : scenario === 'signed exact' ? -41n : 41n;
+        if (dir === staging) return scenario === 'rounded staging' ? 2n ** 60n : scenario === 'signed exact' ? -42n : 42n;
         return undefined;
       });
       await interruptBeforeMoves();
       const file = path.join(root, 'library-reattach.json');
       const written = await readLegacyLibraryReattachJournal(file);
-      expect(written).toMatchObject({ version: 2, newLibrary: { ino: scenario === 'rounded library' ? (2n ** 60n).toString() : '41' } });
+      const expectedIno = scenario === 'rounded library' ? (2n ** 60n).toString()
+        : scenario === 'signed exact' ? '-41' : '41';
+      expect(written).toMatchObject({ version: 2, newLibrary: { ino: expectedIno } });
       const legacy = {
         ...written, version: 1,
         newLibrary: { dev: Number(written!.newLibrary!.dev), ino: Number(written!.newLibrary!.ino) },
@@ -204,7 +210,7 @@ describe('legacy library reattach', () => {
       const raw = JSON.stringify(legacy);
       fs.writeFileSync(file, raw);
       const journal = await readLegacyLibraryReattachJournal(file);
-      if (scenario === 'exact') {
+      if (scenario === 'exact' || scenario === 'signed exact') {
         await finishLegacyLibraryReattach(journal!, deps());
         expectReattached();
       } else {
@@ -219,16 +225,20 @@ describe('legacy library reattach', () => {
     },
   );
 
-  it('replays an unchanged full-precision journal after a stop', async () => {
-    plantDefaultPair();
-    simulateDirectoryInodes((dir) => [path.join(root, 'libraries', TO), path.join(root, 'library-staging', TO)].includes(dir)
-      ? 2n ** 60n + 1n : undefined);
-    await interruptBeforeMoves();
-    const journal = await readLegacyLibraryReattachJournal(path.join(root, 'library-reattach.json'));
-    expect(journal).toMatchObject({ version: 2, newLibrary: { ino: '1152921504606846977' }, newStaging: { ino: '1152921504606846977' } });
-    await finishLegacyLibraryReattach(journal!, deps());
-    expectReattached();
-  });
+  // Node uses BigInt64Array for stat data: inode bit 63 can produce a negative
+  // bigint. Its own persisted journal must remain readable after interruption.
+  it.each([2n ** 60n + 1n, BigInt.asIntN(64, 9223372036854776191n)])(
+    'replays an unchanged full-precision journal after a stop (inode %s)', async (ino) => {
+      plantDefaultPair();
+      simulateDirectoryInodes((dir) => [path.join(root, 'libraries', TO), path.join(root, 'library-staging', TO)].includes(dir)
+        ? ino : undefined, ino < 0n ? -11n : undefined);
+      await interruptBeforeMoves();
+      const journal = await readLegacyLibraryReattachJournal(path.join(root, 'library-reattach.json'));
+      expect(journal).toMatchObject({ version: 2, newLibrary: { ino: ino.toString() }, newStaging: { ino: ino.toString() } });
+      await finishLegacyLibraryReattach(journal!, deps());
+      expectReattached();
+    },
+  );
 
   it('refuses to start another reattach while one is unfinished', async () => {
     fs.writeFileSync(path.join(root, 'library-reattach.json'), JSON.stringify({
@@ -353,6 +363,7 @@ describe('legacy library reattach', () => {
 
   it.each([
     { version: 2, newLibrary: { dev: '1', ino: '1e18' } },
+    { version: 2, newLibrary: { dev: '1', ino: '-01' } },
     { version: 2, newStaging: { dev: 1, ino: 2 } },
     { version: 1, newLibrary: { dev: 1, ino: 1.5 } },
   ])('retains an invalid identity journal: %j', async (change) => {
