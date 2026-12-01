@@ -730,9 +730,12 @@ it('backs off relay reprobe with bounded jitter and triggers throttled direct re
   // Inject deterministic random()=0.5 (1.0x jitter) so exact backoff multiples 1x -> 2x -> 4x -> 6x are asserted.
   // In auto mode on relay, `probeCandidates()` uses non-disruptive `measure()` first so slow direct never flaps.
   const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  // Ticks before any candidates arrive must not burn backoff steps.
+  vi.advanceTimersByTime(30_000);
+  expect(measures).toHaveLength(0);
   router.setCandidates([{ address: '198.51.100.1', port: 41000 }]);
   expect(measures).toHaveLength(1);
-  router.start();
 
   // Round 1: 10s (1x)
   vi.advanceTimersByTime(9_999);

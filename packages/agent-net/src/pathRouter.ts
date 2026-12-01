@@ -197,7 +197,7 @@ export class PathRouter<R> {
       if (current === 'direct') {
         this.resetRelayDiagnostics();
         this.reprobeStep = 0;
-      } else if (current === 'relay' && !this.effectivePreferRelay() && !probedOnDegrade && !autoSwitchedToDirect) {
+      } else if (current === 'relay' && !this.effectivePreferRelay() && !probedOnDegrade && !autoSwitchedToDirect && this.candidates.length > 0) {
         this.probeCandidates();
         this.reprobeStep = Math.min(this.reprobeStep + 1, REPROBE_BACKOFF_MULTIPLIERS.length - 1);
       }
@@ -219,9 +219,14 @@ export class PathRouter<R> {
     if (this.port.path() !== 'relay') return false;
     const now = this.now();
     if (now - this.lastRelayDegradeProbeAt < this.reprobeMs) return false;
+    if (this.effectivePreferRelay()) {
+      this.lastRelayDegradeProbeAt = now;
+      this.measureStandbyPath();
+      return true;
+    }
+    if (this.candidates.length === 0) return false;
     this.lastRelayDegradeProbeAt = now;
-    if (this.effectivePreferRelay()) this.measureStandbyPath();
-    else this.probeCandidates();
+    this.probeCandidates();
     return true;
   }
 
