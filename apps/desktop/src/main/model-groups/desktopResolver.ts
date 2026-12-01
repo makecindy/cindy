@@ -4,7 +4,7 @@
  */
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
-import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import type { ModelGroupAgentKind } from '../../shared/modelGroups.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -36,7 +36,7 @@ import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
 import type { ModelGroupInnerQuota } from './pick.js';
-import { modelGroupQuotaKey, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupLocalAccountFact } from './resolver.js';
+import { modelGroupQuotaKey, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupLocalAccountFact, type ModelGroupQuotaWindow } from './resolver.js';
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 
@@ -73,13 +73,14 @@ async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean; pass
   } else {
     build = await overview.fresh(options?.dryRun ? QUOTA_WAIT_MS : QUOTA_COLD_WAIT_MS);
   }
-  const byProvider = new Map<string, (ModelGroupTraceQuota & { scopedTo?: string | null })[]>();
+  const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
   for (const source of build?.input.sources ?? []) {
     if (source.kind !== 'subscription' || (source.device && source.lastSeenAtMs != null)) continue;
     const windows = source.windows.map((window) => ({
       usedPercent: window.usedPercent,
       resetAtMs: window.resetsAtMs,
       windowMs: window.windowMinutes * 60_000,
+      ...(window.models !== undefined ? { models: window.models } : {}),
       ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
     }));
     const location = source.shared ? source.id : source.device?.id;
