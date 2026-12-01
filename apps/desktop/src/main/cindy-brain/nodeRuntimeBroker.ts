@@ -196,7 +196,10 @@ export interface GhostNodeRuntimeBrokerDeps {
     ghostId: string,
     args: string[],
     inheritEnv?: boolean,
+    harnessProxy?: string,
   ) => NodeWorkerProcess;
+  /** Desktop local ACP only. Resolve the loopback listener before the synchronous checked fork. */
+  prepareLocalHarnessProxy?: () => Promise<string | undefined> | undefined;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
   /** Optional host activity timestamp hook for idle-time update cooldowns. */
   onActivity?(ghostId: string): void;
@@ -1499,6 +1502,13 @@ export class GhostNodeRuntimeBroker {
     const identity = harnessIdentity(ghost);
     const generation = this.stopGeneration.get(ghostId) ?? 0;
 
+    const stillApproved = (): boolean => {
+      const current = this.deps.getGhost(ghostId);
+      return !this.destroyed && !this.harnessSpawnBlocked.has(ghostId)
+        && (this.stopGeneration.get(ghostId) ?? 0) === generation
+        && this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
+        && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId);
+    };
     let proc: NodeWorkerProcess;
     try {
       // 唯一的启动参数由宿主固定给出(任务的文件与命令在另一台电脑，以及是否为跨账号分享访客),插件仍然没有参数面。
@@ -1511,7 +1521,12 @@ export class GhostNodeRuntimeBroker {
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
       ];
-      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs, ghost.manifest.node?.inheritEnv === true);
+      const pendingProxy = !options?.remoteWorkspace && !options?.guestWorkspace
+        ? this.deps.prepareLocalHarnessProxy?.() : undefined;
+      const harnessProxy = pendingProxy ? await pendingProxy : undefined;
+      if (pendingProxy && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
+      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+        ghost.manifest.node?.inheritEnv === true, harnessProxy);
     } catch (error) {
       return reject(error instanceof Error ? error.message : 'Task engine failed to start');
     }
@@ -1549,13 +1564,7 @@ export class GhostNodeRuntimeBroker {
         proc.once('exit', (code) => settle(() => fail(new Error(`Task engine exited before it was ready (code=${code})`))));
       });
       // Recheck admission after the handshake, before yielding the process.
-      const current = this.deps.getGhost(ghostId);
-      if (
-        this.destroyed || exited || entry.stopping || this.harnessSpawnBlocked.has(ghostId)
-        || (this.stopGeneration.get(ghostId) ?? 0) !== generation
-        || !this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
-        || !current || harnessIdentity(current) !== identity || !this.resolveHarness(current, harnessId)
-      ) {
+      if (exited || entry.stopping || !stillApproved()) {
         throw new Error('The plugin changed while the task engine was starting');
       }
     } catch (error) {
