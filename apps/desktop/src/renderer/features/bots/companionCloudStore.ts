@@ -15,6 +15,7 @@ import {
   EMPTY_COMPANION_CLOUD_SNAPSHOT,
   type CompanionCloudSnapshot,
 } from '../../../shared/companionCloud';
+import { extractIpcError } from '../../../shared/ipcError';
 
 type MakerApi = Window['electronAPI']['maker'];
 
@@ -29,7 +30,7 @@ let hydration: Promise<boolean> | null = null;
 // one in-flight write so the same removal is not replayed after a successful receipt.
 let pendingRetirements = new Map<string, { version: number; fence: number | undefined }>();
 let pendingRevivals = new Map<string, { version: number; fence: number | undefined }>();
-let pendingWrite: { roster: CompanionCloudSnapshot; fence: number | undefined } | null = null;
+let pendingWrite: { roster: CompanionCloudSnapshot; fence: number | undefined; mayReconfirm: boolean } | null = null;
 let writing: object | null = null;
 let retiredBotIds = new Set<string>();
 // Hydration may succeed after a live roster was already displayed. Remember its
@@ -60,7 +61,7 @@ function persist(): void {
   if (!hydratedOwner || next.fence !== retirementRevision
     || [...pendingRetirements.values(), ...pendingRevivals.values()].some(intent => intent.fence !== retirementRevision)) {
     hydratedOwner = '';
-    void refreshCompanionCloudSettled();
+    if (next.mayReconfirm) void readCompanionCloud(false);
     return;
   }
   const requestOwner = owner;
@@ -80,7 +81,7 @@ function persist(): void {
       // Main kept newer on-disk entries. Re-read the live roster before writing
       // fields which may have been ignored, even if no other snapshot is queued.
       hydratedOwner = '';
-      pendingWrite ??= next;
+      if (next.mayReconfirm) pendingWrite ??= next;
     }
     // A newer removal/revival of the same identity still needs its own receipt.
     for (const [id, version] of retirements) if (pendingRetirements.get(id) === version) pendingRetirements.delete(id);
@@ -93,11 +94,14 @@ function persist(): void {
     const changed = merged.size !== retiredBotIds.size || [...merged].some(id => !retiredBotIds.has(id));
     retiredBotIds = merged;
     if (changed) apply({ ...snapshot, actors: snapshot.actors.filter(actor => !retiredBotIds.has(actor.externalId)) });
-  }).catch(() => {
+  }).catch(error => {
     if (!isDataOwnerGenerationCurrent(requestOwner) || writing !== flight) return;
     // The write may have failed or committed without a receipt. Require a
     // cache read before persisting any newer queued work.
     hydratedOwner = '';
+    // A rejected revision means Main did not save this decision. Reconfirm
+    // once even if no newer push was queued.
+    if (next.mayReconfirm && extractIpcError(error)?.code === 'PRECONDITION_FAILED') pendingWrite ??= next;
   }).finally(() => {
     if (!isDataOwnerGenerationCurrent(requestOwner) || writing !== flight) return;
     writing = null;
@@ -106,7 +110,7 @@ function persist(): void {
   });
 }
 
-function accept(next: CompanionCloudSnapshot, cacheReady: boolean): void {
+function accept(next: CompanionCloudSnapshot, cacheReady: boolean, mayReconfirm = true): void {
   // A process starts with an empty registry before /me and /actors return.
   // That is not an authoritative deletion of the saved companion list.
   if (!next.enabled && !next.humanActorId && snapshot.actors.length) return;
@@ -136,7 +140,7 @@ function accept(next: CompanionCloudSnapshot, cacheReady: boolean): void {
   }
   apply(next);
   if (cacheReady && (next.enabled || next.humanActorId)) {
-    pendingWrite = { roster: next, fence: retirementRevision };
+    pendingWrite = { roster: next, fence: retirementRevision, mayReconfirm };
     persist();
   }
 }
@@ -183,8 +187,7 @@ function ensureOwner(): void {
   writing = null;
 }
 
-/** Re-reads the snapshot; resolves once the answer is applied (or dropped as superseded), never rejects. */
-export function refreshCompanionCloudSettled(): Promise<void> {
+function readCompanionCloud(mayReconfirm: boolean): Promise<void> {
   ensureOwner();
   const api = companionCloudApi();
   if (!api) return Promise.resolve();
@@ -197,8 +200,13 @@ export function refreshCompanionCloudSettled(): Promise<void> {
     if (!isDataOwnerGenerationCurrent(requestOwner) || pushes !== requestPushes) return null;
     return api.getCompanionCloudState();
   }).then((next) => {
-    if (isDataOwnerGenerationCurrent(requestOwner) && pushes === requestPushes && next) accept(next, cacheReady);
+    if (isDataOwnerGenerationCurrent(requestOwner) && pushes === requestPushes && next) accept(next, cacheReady, mayReconfirm);
   }).catch(() => undefined);
+}
+
+/** Re-reads the snapshot; resolves once the answer is applied (or dropped as superseded), never rejects. */
+export function refreshCompanionCloudSettled(): Promise<void> {
+  return readCompanionCloud(true);
 }
 
 export function refreshCompanionCloud(): void {

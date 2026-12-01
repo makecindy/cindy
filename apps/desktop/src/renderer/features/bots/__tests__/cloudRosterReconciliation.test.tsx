@@ -344,18 +344,20 @@ it.each([true, false])('reconfirms a rejected deletion against a fresh roster (a
   const cache = vi.fn(async (request: { action: string; key: string; value?: unknown }) => {
     if (request.key !== 'cloud-homes') return null;
     if (request.action === 'read') return { ...old, retirementRevision: ++reads };
-    if (++attempts === 1) throw new Error('PRECONDITION_FAILED: newer identity decision');
+    if (++attempts === 1) {
+      fresh = active ? old : { ...old, actors: [] };
+      throw new Error('[PRECONDITION_FAILED] newer identity decision');
+    }
     saved = request.value;
     return { retiredBotIds: active ? [] : ['mia'], retirementRevision: 3 };
   });
   window.electronAPI.maker.chatDisplayCache = cache as never;
   await act(async () => refreshCompanionCloudSettled());
-  expect(attempts).toBe(1);
-  expect(reads).toBe(1);
-  fresh = active ? old : { ...old, actors: [] };
-  await act(async () => refreshCompanionCloudSettled());
+  await waitFor(() => expect(saved).toMatchObject({
+    actors: fresh.actors, newlyRetiredBotIds: active ? [] : ['mia'], retirementRevision: 2,
+  }));
+  expect(attempts).toBe(2);
   expect(reads).toBe(2);
-  expect(saved).toMatchObject({ actors: fresh.actors, newlyRetiredBotIds: active ? [] : ['mia'], retirementRevision: 2 });
 });
 
 // #11303 / discussion_r4643468709: unit tier, real registry + cache + renderer.
