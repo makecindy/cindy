@@ -10,6 +10,49 @@ function fixture() {
   return { storage, ledger: new FileDeliveryLedger(storage), state: () => JSON.parse(raw!).entries[0] };
 }
 describe('attachment delivery receipts', () => {
+  // PR #14217 review, unit: production deliver/recovery must admit a new attachment
+  // at the old 4096-receipt ceiling without losing duplicate protection. Existing
+  // cases had only one receipt and no interrupted compaction or expired snapshot.
+  it('compacts confirmed receipts without resending them after reconstruction', async () => {
+    const h = fixture();
+    const receipts = new Map<string, string>();
+    const storage = { ...h.storage, readReceipt: (key: string) => receipts.get(key) ?? null,
+      writeReceipt: (key: string, id: string) => { receipts.set(key, id); } };
+    h.storage.write(JSON.stringify({ version: 1, entries: Array.from({ length: 4096 }, (_, i) =>
+      ({ key: 'old-' + i, state: 'sent', messageId: 'receipt-' + i })) }));
+    const send = vi.fn(async () => ({ ok: true, messageId: 'new-receipt' }));
+    expect(await new FileDeliveryLedger(storage).deliver('new', () => {}, send)).toEqual({ ok: true, messageId: 'new-receipt' });
+    expect(receipts.size).toBe(32); // bounded synchronous work per admission
+    expect(JSON.parse(storage.read()!).version).toBe(2); // old readers fail closed after compaction
+    expect(await new FileDeliveryLedger(storage).deliver('old-0', () => {}, send)).toEqual({ ok: true, messageId: 'receipt-0' });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it.each([true, false])('keeps active receipt evidence if archive publication fails (throws: %s)', async throws => {
+    const h = fixture();
+    h.storage.write(JSON.stringify({ version: 1, entries: [{ key: 'old', state: 'sent', messageId: 'receipt' }] }));
+    const storage = { ...h.storage, readReceipt: () => null, writeReceipt: () => { if (throws) throw new Error('archive unavailable'); } };
+    const send = vi.fn();
+    await expect(new FileDeliveryLedger(storage).deliver('new', () => {}, send))
+      .rejects.toThrow(throws ? 'archive unavailable' : 'DELIVERY_STORAGE_FAILED');
+    expect(h.state()).toMatchObject({ key: 'old', state: 'sent', messageId: 'receipt' });
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('reclaims expired bytes while retaining pending and unknown evidence', async () => {
+    const h = fixture();
+    h.storage.write(JSON.stringify({ version: 1, entries: ['pending', 'uncertain'].map(state => ({
+      key: state, state, messageId: state === 'uncertain' ? 'accepted' : undefined,
+      payload: { createdAt: Date.now() - 25 * 60 * 60 * 1000, base64: 'c25hcHNob3Q=', digest: 'digest', lane: 'original' },
+    })) }));
+    const entries = await h.ledger.recoveryEntries();
+    expect(entries).toHaveLength(2);
+    expect(entries.map(e => e.payload)).toEqual([
+      expect.objectContaining({ base64: '', digest: 'digest', lane: 'original' }),
+      expect.objectContaining({ base64: '', digest: 'digest', lane: 'original' }),
+    ]);
+    const send = vi.fn();
+    expect(await new FileDeliveryLedger(h.storage).deliver('uncertain', () => {}, send)).toEqual({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+    expect(send).not.toHaveBeenCalled();
+  });
   // Unit regression: an accepted POST whose location lookup failed must be reconciled
   // after restart by GET, without a second upload/POST. Existing tests only hold unknowns.
   it('retains an unverified receipt and completes only after authorized read-only reconciliation', async () => {

@@ -7,7 +7,7 @@ import { ScheduleReplyOrigins } from './replyOrigin';
 import { hasFeishuOutputAssociation, readFeishuReplyInput } from '../im/feishu/notificationOrigin';
 import { ChannelReplyUnavailableError } from '../maker-ipc/channelTurnSignal';
 
-/** Unknown legacy associations fail visibly; never guess a topic from the task's latest activity. */
+/** Missing legacy provenance permits execution, but supplies no output authority. */
 export async function scheduledReplyRequest(schedule: { id: string; targetSessionId?: string }) {
   if (!schedule.targetSessionId) return undefined;
   const request = await scheduleReplyOrigins.read(schedule.id, schedule.targetSessionId);
@@ -20,7 +20,8 @@ export async function scheduledReplyRequest(schedule: { id: string; targetSessio
     if (await hasFeishuOutputAssociation(schedule.targetSessionId)) throw new ChannelReplyUnavailableError();
     return undefined;
   }
-  if (await hasFeishuOutputAssociation(schedule.targetSessionId)) throw new ChannelReplyUnavailableError();
+  // Legacy schedules predate this store. Let dispatch restore an existing dedicated
+  // lane, or run locally with a visible delivery failure; never guess a shared topic.
   return undefined;
 }
 

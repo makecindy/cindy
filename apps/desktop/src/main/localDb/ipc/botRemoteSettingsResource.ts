@@ -125,11 +125,21 @@ export function botDeleteAction(id: string) {
     fields: [{ id: 'confirmName', label: copy.name, kind: 'text', required: true }] } satisfies RemoteActionDescriptor;
 }
 
-export function botDeleteResponse(cleanupPending: boolean): RemoteActionInvokeResponse {
-  return { effects: [
+// Keep the trusted receipt identity in this process. The response carries only
+// static copy and a collection refresh, so it can outlive the deleted resource.
+const botDeletionReceipts = new WeakMap<object, string>();
+
+export function botDeleteResponse(botId: string, cleanupPending: boolean): RemoteActionInvokeResponse {
+  const receipt: RemoteActionInvokeResponse = { effects: [
     { kind: 'refresh-collection', collectionId: 'teammates' },
     { kind: 'toast', message: cleanupPending ? copy.warning : copy.deleted },
   ] };
+  botDeletionReceipts.set(receipt, botId);
+  return receipt;
+}
+
+export function isBotDeletionReceipt(response: unknown, botId: string): boolean {
+  return response !== null && typeof response === 'object' && botDeletionReceipts.get(response) === botId;
 }
 
 export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
@@ -298,7 +308,7 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       ({ warnings } = await deps.lifecycle(grant.botId, grant.operation, grant.operation === 'delete' ? string('confirmName', 200) : undefined, guard));
     else throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Action unavailable');
     deps.assertOwner(grant.owner);
-    if (grant.operation === 'delete') return botDeleteResponse(!!warnings?.length);
+    if (grant.operation === 'delete') return botDeleteResponse(grant.botId, !!warnings?.length);
     return { effects: [
       { kind: 'refresh-collection', collectionId: request.collectionId },
       { kind: 'refresh-resource', ref: request.resourceRef! },

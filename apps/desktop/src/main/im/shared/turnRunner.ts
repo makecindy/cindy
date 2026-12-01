@@ -462,6 +462,8 @@ interface SessionState {
    * 桌面输入等其它来源不回传；在该轮终态清除，避免沿用到下一轮。
    */
   relayedTurn: boolean;
+  /** Execution is permitted, but no external destination was verified for this input. */
+  suppressChannelOutput?: boolean;
   /** This one callback was reauthorized against its exact original private-topic input. */
   replyInputBound?: boolean;
   replyInputRequest?: ChannelReplyRequest;
@@ -2651,7 +2653,7 @@ export function createTurnRunner(
   function updateReplyMediaScope(state: SessionState): void {
     state.replyMediaRelease?.();
     state.replyMediaRelease = undefined;
-    if (!state.relayedTurn || !(ownsChannelOutput(state) || state.replyInputBound) || state.queue.length ||
+    if (state.suppressChannelOutput || !state.relayedTurn || !(ownsChannelOutput(state) || state.replyInputBound) || state.queue.length ||
         state.makerSession.remoteHostId) return;
     const session = state.makerSession;
     if (adapter.replyFileTransport) {
@@ -3459,11 +3461,11 @@ export function createTurnRunner(
         // 收口(含 silent-stop 自动续跑)。伙伴 channel 专线只服务这个渠道, 同样回传;
         // 伙伴主任务与桌面共用, 不回传。
         const channelOwned = ownsChannelOutput(state);
-        if (
+        if (!state.suppressChannelOutput && (
           state.scheduledTranspond !== null ||
           (event.turnOrigin?.kind === 'scheduler' && (channelOwned || state.attached)) ||
           ((channelOwned || state.replyInputBound) && state.relayedTurn)
-        ) {
+        )) {
           transpondScheduledEvent(state, event);
         }
         // done / 终止型 error 同时是"session 空闲了"的信号 — 触发排队消息派发。
@@ -5694,6 +5696,7 @@ export function createTurnRunner(
           throw new ChannelReplyUnavailableError();
         }
         existing.replyRequesterIsOwner = undefined;
+        existing.suppressChannelOutput = false;
         existing.replyInputBound = route?.replyInputBound === true;
         existing.replyInputRequest = route?.replyRequest;
         existing.replyInputGeneration = route?.replyInputBound ? captureImAccountGeneration() : undefined;
@@ -5749,6 +5752,8 @@ export function createTurnRunner(
       // An IM turn still in the queue owns whatever runs now; it is delivered once, as itself.
       if (state?.makerSession !== session) return false;
       if (state.queue.length > 0) return true;
+      state.suppressChannelOutput = source === 'local-only' ||
+        ((source === 'provider-wake' || source === 'provider-wake-local') && state.suppressChannelOutput === true);
       // A provider wake has no async admission window. Reuse only the exact live
       // input already reauthorized for this runtime/account; never restore a cold
       // route or borrow the most recent topic for an unrelated input.

@@ -358,7 +358,6 @@ function createOutState() {
     // 被飞书拒过 reply_in_thread 的回复根(聚合消息/不支持话题的单聊): 记住后
     // 后续出站直接普通回复, 不再每次先失败一次再降级(#9313 review)。
     threadReplyUnsupported: new Set<string>(),
-    unverifiedTopics: new Map<string, string | undefined>(),
     patchableOpeners: new Map<string, string>(),
     openerTriggers: new Map<string, string>(),
     deferredOpenerConsumes: [] as DeferredOpenerConsume[],
@@ -389,7 +388,6 @@ function clearAccountScopedOutboundState(): void {
   S().patchableOpeners.clear();
   S().openerTriggers.clear();
   S().threadReplyUnsupported.clear();
-  S().unverifiedTopics.clear();
   clearDeferredOpenerConsumes();
   S().accountEpoch += 1;
 }
@@ -763,37 +761,33 @@ async function createMessage(
       },
     });
     const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
-    if (topicKey && ((S().unverifiedTopics.has(topicKey) && S().unverifiedTopics.get(topicKey) === undefined) || S().unverifiedTopics.size >= 4096)) {
-      throw new Error('[feishu/outbound] topic delivery requires reconciliation; no automatic resend');
-    }
     const topicReceipts = topicKey ? unknownTopicReceipts() : undefined;
-    const receiptKey = topicKey ? createHash('sha256').update(JSON.stringify([replyFileIdentity(), topicKey])).digest('hex') : undefined;
-    const digest = createHash('sha256').update(JSON.stringify([msgType, content])).digest('hex');
+    const digest = createHash("sha256").update(JSON.stringify([msgType, content, uuid])).digest("hex");
+    const legacyDigest = createHash("sha256").update(JSON.stringify([msgType, content])).digest("hex");
+    const legacyKey = topicKey ? createHash("sha256").update(JSON.stringify([replyFileIdentity(), topicKey])).digest("hex") : undefined;
+    const receiptKey = legacyKey ? createHash("sha256").update(JSON.stringify([legacyKey, digest])).digest("hex") : undefined;
     if (topicReceipts && receiptKey && target.expectedThread) {
-      const previous = topicReceipts.get(receiptKey);
+      const legacy = topicReceipts.get(legacyKey!);
+      const previous = topicReceipts.get(receiptKey) ?? (legacy?.digest === legacyDigest ? legacy : undefined);
       if (previous) {
         if (!previous.messageId) throw new Error('[feishu/outbound] topic delivery requires reconciliation; no message receipt, no automatic resend');
-        S().unverifiedTopics.set(topicKey!, undefined);
         try {
           const read = await ensureClient().im.v1.message.get({ path: { message_id: previous.messageId } });
           ensureClient();
           const message = read.data?.items?.find(item => item.message_id === previous.messageId && !item.deleted);
           if ((read.code && read.code !== 0) || message?.chat_id !== target.expectedThread.chatId ||
               message.thread_id !== target.expectedThread.threadId) throw new UnverifiedMessageReceipt(previous.messageId);
-          topicReceipts.remove(receiptKey);
-          S().unverifiedTopics.delete(topicKey!);
+          topicReceipts.remove(previous.key);
           // The same retry receives proof of its original write, never a second POST.
-          if (previous.digest === digest) return { messageId: previous.messageId };
+          if (previous.digest === digest || previous.digest === legacyDigest) return { messageId: previous.messageId };
         } catch {
           ensureClient();
-          S().unverifiedTopics.set(topicKey!, previous.messageId);
           throw new UnverifiedMessageReceipt(previous.messageId);
         }
       }
       topicReceipts.put({ key: receiptKey, digest });
     }
     const inThread = target.replyInThread === true;
-    if (topicKey) S().unverifiedTopics.set(topicKey, undefined);
     let res: { code?: number; data?: { message_id?: string; thread_id?: string; chat_id?: string } };
     let retriedWithoutThread = false;
     try {
@@ -802,7 +796,6 @@ async function createMessage(
       if (topicKey && thrownBusinessCode(err) !== undefined) {
         ensureClient();
         topicReceipts!.remove(receiptKey!);
-        S().unverifiedTopics.delete(topicKey);
       }
       // 话题回复被拒时改成普通回复再发一次, 否则「不支持」提示会跟这次失败一起被吞(#9245)。
       if (target.requireThread || !inThread || thrownBusinessCode(err) !== REPLY_IN_THREAD_UNSUPPORTED_CODE) throw err;
@@ -827,7 +820,6 @@ async function createMessage(
       if (topicKey && !res.data?.message_id) {
         ensureClient();
         topicReceipts!.remove(receiptKey!);
-        S().unverifiedTopics.delete(topicKey);
       }
       throw new Error('[feishu/outbound] reply failed: ' + res.code);
     }
@@ -837,7 +829,6 @@ async function createMessage(
       // A message id alone proves acceptance, not delivery to the intended topic.
       // Query at most once if the reply receipt omits location; never repeat POST.
       ensureClient();
-      S().unverifiedTopics.set(topicKey!, id);
       topicReceipts!.put({ key: receiptKey!, digest, messageId: id });
       let location = res.data;
       if (!location?.thread_id || !location.chat_id) {
@@ -853,7 +844,6 @@ async function createMessage(
       }
       ensureClient();
       topicReceipts!.remove(receiptKey!);
-      S().unverifiedTopics.delete(topicKey!);
     }
     return { messageId: id };
   }
@@ -1493,7 +1483,21 @@ function replyFileLedger(): FileDeliveryLedger {
   return scopeSlot(replyFileLedgerSlot, () => {
     const secrets = getHost().secrets;
     const storageKey = getScope().secretKeyPrefix + 'feishu_reply_file_deliveries_v1';
+    const receiptKey = (key: string) => storageKey + '_sent_' + createHash('sha256').update(key).digest('hex');
     return new FileDeliveryLedger({
+      readReceipt: key => {
+        const result = secrets.readResult?.(receiptKey(key));
+        if (!result || result.kind === 'error') throw new Error('DELIVERY_STORAGE_UNAVAILABLE');
+        if (result.kind === 'missing') return null;
+        const value = JSON.parse(result.value);
+        if (value?.version !== 1 || value.key !== key || typeof value.messageId !== 'string' || !value.messageId)
+          throw new Error('DELIVERY_STORAGE_INVALID');
+        return value.messageId;
+      },
+      writeReceipt: (key, messageId) => {
+        if (!secrets.write(receiptKey(key), JSON.stringify({ version: 1, key, messageId })))
+          throw new Error('DELIVERY_STORAGE_FAILED');
+      },
       read: () => {
         const result = secrets.readResult?.(storageKey);
         if (!result || result.kind === 'error') throw new Error('DELIVERY_STORAGE_UNAVAILABLE');
@@ -1556,13 +1560,9 @@ export async function recoverReplyFiles(authorize: (payload: FileDeliveryPayload
         return verified && await authorize(payload);
       });
       const topic = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(payload.lane);
-      if (reconciled.ok && topic) {
-        const key = topic[1] + ':' + topic[2] + ':' + topic[3];
-        const receipts = unknownTopicReceipts();
-        const receiptKey = createHash('sha256').update(JSON.stringify([replyFileIdentity(), key])).digest('hex');
-        if (receipts.get(receiptKey)?.messageId === reconciled.messageId) receipts.remove(receiptKey);
-        // Never clear a different in-flight/unknown send, including after restart.
-        if (S().unverifiedTopics.get(key) === reconciled.messageId) S().unverifiedTopics.delete(key);
+      if (reconciled.ok && reconciled.messageId && topic) {
+        // Never clear another in-flight/unknown send in the same topic.
+        unknownTopicReceipts().removeVerifiedMessage(reconciled.messageId);
       }
       continue;
     }

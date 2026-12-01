@@ -54,6 +54,8 @@ export interface FeishuAdapterPorts {
   /** Describe the channel tools actually available in this runtime. */
   channelToolsHint?(service: 'feishu' | 'lark'): string;
   reportDeliveryFailure(sessionId: string, text: string): Promise<void>;
+  /** Host runtimes do not expose the desktop-only group history MCP. */
+  historyMediaToolsAvailable?: boolean;
 }
 
 /** lane userId 含 `/`, 会话 id 场景统一替换成 `-`(telegram 同款)。 */
@@ -430,6 +432,7 @@ export function buildFeishuAdapterCore(
         reservedImages: [...event.attachments, ...contextAttachments].filter((a) => a.kind === 'image').length,
         reservedFiles: [...event.attachments, ...contextAttachments].filter((a) => a.kind !== 'image').length,
         reservedMessages: safeReply ? 1 : 0,
+        historyMediaToolsAvailable: ports.historyMediaToolsAvailable,
         deps: {
           fetchPage: (args) => feishuIm.fetchChatHistoryPage(args),
           download: (messageId, refs) => feishuIm.downloadMessageAttachments(messageId, refs),

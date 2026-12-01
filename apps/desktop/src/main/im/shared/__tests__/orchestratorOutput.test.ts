@@ -103,16 +103,17 @@ describe('background output route recovery', () => {
     expect(mocks.deliveryFailure).toHaveBeenCalledTimes(current ? 1 : 0);
     expect(mocks.attach).not.toHaveBeenCalled();
   });
-  // Unit: restored legacy queue items have no input reference. They must fail
-  // before provider output, rather than borrowing the last shared-task topic.
-  it('rejects a restored scheduler input without a verifiable shared-task source', async () => {
-    mocks.limit.mockResolvedValue([{ source: 'bot', status: 'active' }]);
+  // PR #14217 review: legacy text schedules must still execute, but cannot borrow
+  // a shared task's last topic. Unit: production dispatch admission with no provenance.
+  it.each(['bot', 'desktop'])('runs a legacy %s schedule locally with visible undelivered status', async rowSource => {
+    mocks.limit.mockResolvedValue([{ source: rowSource, status: 'active' }]);
     mocks.hasFeishuAssociation.mockResolvedValue(true);
     const source = channelTurnSourceFor({ kind: 'scheduler', scheduleId: 'old' }, false);
     expect(source).toBe('scheduled-followup');
     await expect(withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting')))
-      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      .resolves.toBeUndefined();
     expect(mocks.attach).not.toHaveBeenCalled();
+    expect(mocks.deliveryFailure).toHaveBeenCalledWith(session.id);
   });
   // Unit regression: a registered notification task has several topics; completion
   // for input A must not reuse B's cached destination or a missing-source DM fallback.
@@ -188,7 +189,7 @@ describe('background output route recovery', () => {
   // User-reported async private-topic regression. Production channel-start recovery
   // must use the persisted topic without any incoming human event. Existing group
   // recovery cannot prove owner/root/thread preservation. Tier: unit.
-  it.each(['other-task', undefined] as const)('restores a private topic for background source %s', async source => {
+  it.each(['other-task', 'scheduled-followup', undefined] as const)('restores a private topic for background source %s', async source => {
     const topic = 'feishu-topic:om_root:omt_topic:oc_private';
     const output = createImOrchestrator({
       channel: 'feishu', im: { getStatus: mocks.status }, sessions: { source: 'feishu' },

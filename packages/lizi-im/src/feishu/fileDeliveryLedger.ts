@@ -30,6 +30,10 @@ export class UnknownTopicReceipts {
   remove(key: string): void {
     this.storage.write(JSON.stringify({ version: 1, entries: this.read().filter(entry => entry.key !== key) }));
   }
+  /** Only after the caller verified this exact message in its bound connection. */
+  removeVerifiedMessage(messageId: string): void {
+    this.storage.write(JSON.stringify({ version: 1, entries: this.read().filter(entry => entry.messageId !== messageId) }));
+  }
 }
 export interface FileDeliveryPayload {
   sessionId: string; lane: string; root: string; name: string; filePath: string;
@@ -47,11 +51,14 @@ export class FileDeliveryLedger {
   constructor(private readonly storage: {
     read(): string | null;
     write(value: string): void;
+    /** Compact confirmed receipts outside the bounded active/snapshot ledger. */
+    readReceipt?(key: string): string | null;
+    writeReceipt?(key: string, messageId: string): void;
   }) {}
   private read(): { version: number; entries: FileDeliveryEntry[] } {
     const raw = this.storage.read();
     const ledger = raw ? JSON.parse(raw) : { version: 1, entries: [] };
-    if (ledger?.version !== 1 || !Array.isArray(ledger.entries) || ledger.entries.length > 4096 ||
+    if (![1, 2].includes(ledger?.version) || !Array.isArray(ledger.entries) || ledger.entries.length > 4096 ||
         ledger.entries.some((e: FileDeliveryEntry) => !e || typeof e.key !== 'string' ||
           !['pending', 'sending', 'sent', 'uncertain'].includes(e.state) ||
           (e.messageId !== undefined && (typeof e.messageId !== 'string' || !e.messageId)))) {
@@ -61,6 +68,31 @@ export class FileDeliveryLedger {
       throw new Error('DELIVERY_STORAGE_INVALID');
     return ledger;
   }
+  private compact(ledger: { version: number; entries: FileDeliveryEntry[] }): boolean {
+    let changed = false;
+    let archived = 0;
+    ledger.entries = ledger.entries.filter(entry => {
+      if (archived < 32 && entry.state === 'sent' && entry.messageId && this.storage.writeReceipt && this.storage.readReceipt) {
+        // Publish and read back before removing the active copy. Interrupted compaction
+        // leaves both copies, never an absent receipt that could authorize a resend.
+        this.storage.writeReceipt(entry.key, entry.messageId);
+        if (this.storage.readReceipt(entry.key) !== entry.messageId) throw new Error('DELIVERY_STORAGE_FAILED');
+        changed = true;
+        archived++;
+        // Older clients must fail closed instead of treating compacted keys as new.
+        ledger.version = 2;
+        return false;
+      }
+      if (entry.payload?.base64 && Date.now() - entry.payload.createdAt > 24 * 60 * 60 * 1000) {
+        // Retain status, digest, destination and receipt evidence; only expired bytes
+        // are reclaimed. Unknown outcomes are still never eligible for another POST.
+        entry.payload.base64 = '';
+        changed = true;
+      }
+      return true;
+    });
+    return changed;
+  }
   pending(): Promise<FileDeliveryEntry[]> {
     return this.recoveryEntries().then(entries => entries.filter(e => e.state === 'pending' && e.payload));
   }
@@ -68,7 +100,7 @@ export class FileDeliveryLedger {
   recoveryEntries(): Promise<FileDeliveryEntry[]> {
     const run = this.tail.then(() => {
       const ledger = this.read();
-      let changed = false;
+      let changed = this.compact(ledger);
       for (const entry of ledger.entries) {
         if (entry.state === 'sending') { entry.state = 'uncertain'; entry.reason = 'DELIVERY_UNKNOWN'; changed = true; }
       }
@@ -83,6 +115,8 @@ export class FileDeliveryLedger {
     const run = this.tail.then(async () => {
       assertCurrent();
       const ledger = this.read();
+      const archived = this.storage.readReceipt?.(key);
+      if (archived) return { ok: true, messageId: archived };
       const entry = ledger.entries.find(e => e.key === key);
       if (entry?.state === 'sent' && entry.messageId) return { ok: true, messageId: entry.messageId };
       if (!entry?.messageId || !['sending', 'uncertain'].includes(entry.state))
@@ -103,6 +137,9 @@ export class FileDeliveryLedger {
       assertCurrent();
       const ledger = this.read();
       const save = () => { assertCurrent(); this.storage.write(JSON.stringify(ledger)); };
+      if (this.compact(ledger)) save();
+      const archived = this.storage.readReceipt?.(key);
+      if (archived) return { ok: true, messageId: archived };
       let entry = ledger.entries.find(e => e.key === key);
       if (entry?.state === 'sent') return entry.messageId
         ? { ok: true, messageId: entry.messageId } : { ok: false, reason: 'DELIVERY_UNKNOWN' };

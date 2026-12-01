@@ -1123,6 +1123,27 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { await fileRunner.disposeAllSessions(); }
   });
 
+  // PR #14217 review, unit: an unbound legacy scheduler may compute locally but
+  // even a previously attached output route and subsequent provider wake must stay
+  // silent. Existing desktop-input tests did not exercise a scheduler-origin event.
+  it('suppresses stale scheduler output until a new verified route is attached', async () => {
+    const h = await channelAndIdle('desktop');
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    runner.noteChannelTurnSource(h.session, 'local-only');
+    h.emit({ type: 'text', data: { text: 'local result', isFinal: true },
+      turnOrigin: { kind: 'scheduler', scheduleId: 'legacy', scheduleName: 'legacy', runId: 'run' } });
+    h.emit({ type: 'done', data: {} });
+    runner.noteChannelTurnSource(h.session, 'provider-wake');
+    h.emit({ type: 'text', data: { text: 'local continuation', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    h.emit({ type: 'text', data: { text: 'verified route', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('verified route'));
+  });
+
   it('桌面输入发起的轮次不回传，下一次其它任务来信仍回传', async () => {
     const h = await channelAndIdle('desktop');
     const stub = streamingHandleStub();

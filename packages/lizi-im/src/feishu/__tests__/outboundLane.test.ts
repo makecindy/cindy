@@ -1058,6 +1058,16 @@ describe('private notification topic output', () => {
     expect(larkMocks.reply).toHaveBeenCalledTimes(1);
     expect(larkMocks.create).not.toHaveBeenCalled();
     if (!hasReceipt) expect(larkMocks.getMessage).not.toHaveBeenCalled();
+    // Review #14217: one unknown write must not freeze this entire topic.
+    larkMocks.reply.mockResolvedValueOnce({ data: { ...location, message_id: 'om_new_answer' } });
+    await enter(async () => {
+      await expect(outbound.sendText('ou_owner', 'a new response', options))
+        .resolves.toEqual({ messageId: 'om_new_answer' });
+      if (!hasReceipt) await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options))
+        .rejects.toThrow(/reconciliation/);
+    });
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create).not.toHaveBeenCalled();
     larkMocks.getMessage.mockReset();
   });
 
@@ -1151,7 +1161,7 @@ describe('private notification topic output', () => {
       } else {
         await expect(result).rejects.toThrow();
         if (shape !== 'unsupported') {
-          await expect(outbound.sendText('ou_owner', 'automatic fallback', {
+          await expect(outbound.sendText('ou_owner', 'verification', {
             threadTs: 'feishu-topic:om_root:omt_private:oc_private',
           })).rejects.toThrow(/reconciliation/);
         }

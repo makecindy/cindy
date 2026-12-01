@@ -11,7 +11,7 @@ vi.mock('../../appSessionState', () => ({
 vi.mock('../../im/feishu/notificationOrigin', () => ({
   hasFeishuOutputAssociation: vi.fn(), readFeishuReplyInput: vi.fn(),
 }));
-import { createScheduleReplyOriginFiles } from '../replyOrigin.desktop';
+import { createScheduleReplyOriginFiles, scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
 
 // Unit: scheduler storage admission persists the accepted input before a rule becomes
 // runnable. Existing scheduler tests have no topic provenance. Minimal failures are two
@@ -27,6 +27,18 @@ function fixture() {
   return { capture, store: new ScheduleReplyOrigins(capture), records, revoke: () => { current = false; } };
 }
 describe('scheduled reply provenance', () => {
+  // PR #14217 review, unit: old schedule admission must not invoke the live owner
+  // store or reject text generation merely because its newer source record is absent.
+  it('lets missing legacy provenance reach dispatch without granting a reply request', async () => {
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue(null);
+    try {
+      expect(await scheduledReplyRequest({ id: 'old', targetSessionId: 'task' })).toBeUndefined();
+      expect(read).toHaveBeenCalledWith('old', 'task');
+      read.mockRejectedValueOnce(new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'));
+      await expect(scheduledReplyRequest({ id: 'interrupted', targetSessionId: 'task' }))
+        .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    } finally { read.mockRestore(); }
+  });
   // Filesystem integration: exercise the actual persisted-source store after reconstruction.
   // In-memory tests cannot expose symlink/hardlink escapes, oversize files or owner revocation.
   // Unique temporary directory only; never read the running profile or application database.

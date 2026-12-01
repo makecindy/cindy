@@ -147,12 +147,26 @@ onChannelTurn(async (session, phase, source, request) => {
         if (adapter.channel === 'feishu') feishuRouteRestored = true;
       } else turnRunner.noteChannelTurnSource(session, requiresFeishuRoute ? undefined : source);
     }
-    if (requiresFeishuRoute && !feishuRouteRestored) throw new ChannelReplyUnavailableError();
+    if (requiresFeishuRoute && !feishuRouteRestored) {
+      if (source !== 'scheduled-followup' || request) throw new ChannelReplyUnavailableError();
+      // Old schedules can still compute their result locally. No route is inferred
+      // from recent activity and the missing delivery remains visible in the task.
+      for (const { turnRunner } of registry.values()) turnRunner.noteChannelTurnSource(session, 'local-only');
+      const adapter = [...registry.values()].find(o => o.adapter.channel === 'feishu')?.adapter;
+      await adapter?.reportDeliveryFailure?.(session.id);
+    }
     return;
   }
   const binding = bindingStore.findByTarget(session.id);
   if (!binding && row.source !== 'feishu' && (source === 'other-task' || source === 'scheduled-followup') &&
-      await hasFeishuOutputAssociation(session.id)) throw new ChannelReplyUnavailableError();
+      await hasFeishuOutputAssociation(session.id)) {
+    if (source !== 'scheduled-followup' || request) throw new ChannelReplyUnavailableError();
+    for (const { adapter, turnRunner } of registry.values()) {
+      turnRunner.noteChannelTurnSource(session, 'local-only');
+      if (adapter.channel === 'feishu') await adapter.reportDeliveryFailure?.(session.id);
+    }
+    return;
+  }
   const orchestrator = registry.get((binding?.channel ?? row.source) as ImChannelName);
   if (!orchestrator) return;
   const status = orchestrator.adapter.im.getStatus();

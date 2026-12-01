@@ -241,20 +241,34 @@ export function shouldPreserveRuntimeFallbackAutoResume(input: {
 
 /**
  * Keep an in-flight pre-send auto-resume across its own planned runtime
- * close/rebuild (subscription account failover, native-session recovery,
- * project-resource drift recycle, or active-session rehydrate). Explicit
- * closes outside the rehydrate suppression window, account boundaries,
- * deletes, app quit, and unexpected crashes still tear down auto-resume.
+ * close/rebuild (subscription/plugin account failover, native-session
+ * recovery, project-resource drift recycle, active-session rehydrate, or
+ * closing/error session rebuild).
+ *
+ * Requires the intersection of all three runtime fences so explicit closes
+ * outside the rehydrate suppression window, unrelated concurrent closes
+ * outside the auto-resume send scope, account boundaries, deletes, app quit,
+ * and unexpected crashes still tear down auto-resume.
  */
 export function shouldPreservePreSendAutoResumeRebuild(input: {
   closeReason: unknown;
   isRehydrateCloseSuppressed: boolean;
+  isPreSendAutoResumeRebuild: boolean;
   hasInFlightPreSendAutoResume: boolean;
 }): boolean {
-  if (!input.hasInFlightPreSendAutoResume) return false;
-  if (input.closeReason === 'runtime-refresh') return true;
-  return input.isRehydrateCloseSuppressed &&
-    (input.closeReason === 'requested' || input.closeReason === 'agent-switch' || input.closeReason === 'unexpected');
+  if (
+    !input.hasInFlightPreSendAutoResume ||
+    !input.isPreSendAutoResumeRebuild ||
+    !input.isRehydrateCloseSuppressed
+  ) {
+    return false;
+  }
+  return (
+    input.closeReason === 'requested' ||
+    input.closeReason === 'runtime-refresh' ||
+    input.closeReason === 'agent-switch' ||
+    input.closeReason === 'unexpected'
+  );
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {

@@ -13,7 +13,7 @@ export type ChannelTurnPhase = 'starting' | 'undispatched';
  * IM input and internal delegation coordination are not marked. Scheduler turns are recognised by
  * their own turnOrigin instead.
  */
-export type ChannelTurnSource = 'other-task' | 'scheduled-followup' | 'provider-wake' | 'provider-wake-local';
+export type ChannelTurnSource = 'other-task' | 'scheduled-followup' | 'provider-wake' | 'provider-wake-local' | 'local-only';
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from './channelReplyRequest';
 export { ChannelReplyUnavailableError, type ChannelReplyRequest } from './channelReplyRequest';
 export function channelReplyRequestFor(receipt: unknown): ChannelReplyRequest | undefined {
