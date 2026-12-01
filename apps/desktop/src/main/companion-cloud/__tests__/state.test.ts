@@ -28,6 +28,29 @@ describe('companion sync state file', () => {
     expect(reread.bot('a')).toEqual({ actorId: 'actor-b', prefs: {} });
   });
 
+  // A downgraded reader must keep demotion and restore guards even if the new reason is unknown.
+  // The adjacent corrupt-file case does not cover valid state written by a newer build (unit).
+  it('retains demotion and protected restore keys when a newer build writes a new reason', () => {
+    const restoreBlockedKeys = ['automation:known', 'automation:future'];
+    const automationRestoreIssues = {
+      'automation:known': 'agent-location',
+      'automation:future': 'future-reason',
+    };
+    let stored = JSON.stringify({ version: 1, bots: {
+      a: { actorId: 'actor', demoted: true, restoreBlockedKeys, automationRestoreIssues },
+    } });
+    const open = () => createCompanionCloudState({ filePath: 'state.json', io: {
+      read: () => stored,
+      write: (_filePath, contents) => { stored = contents; },
+    } });
+
+    const state = open();
+    expect(state.isDemoted('a')).toBe(true);
+    expect(state.bot('a')?.restoreBlockedKeys).toEqual(restoreBlockedKeys);
+    state.update('a', 'actor', entry => { entry.roomId = 'room'; });
+    expect(open().bot('a')).toMatchObject({ demoted: true, restoreBlockedKeys, automationRestoreIssues });
+  });
+
   it('applies an update in this run when the disk write fails, and saves it with the next one', () => {
     const writes: string[] = [];
     let failing = true;

@@ -29,7 +29,7 @@ function Page() {
 
 void mountPage({
   host: (ctx) => {
-    const claimed = (ctx.data as { claimed?: boolean }).claimed === true;
+    const { claimed = false, linked = false } = ctx.data as { claimed?: boolean; linked?: boolean };
     const expiresAt = () => new Date(Date.now() + 110_000).toISOString();
     return {
       clientEndpoints: { websiteUrl: 'https://cindy.example' },
@@ -52,6 +52,13 @@ void mountPage({
               deviceId: 'desktop-device-1', name: 'MacBook Pro', platform: 'darwin', appVersion: '1.0.0',
               lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true,
             },
+            // 已连过手机：弹窗换成紧凑布局，码仍是登录码。
+            ...(linked
+              ? [{
+                  deviceId: 'mobile-device-1', name: 'iPhone', platform: 'ios', appVersion: '1.0.0',
+                  lastSeenAt: null, online: false, busy: false, remoteControlEnabled: false, controlEnabled: true, isSelf: false,
+                }]
+              : []),
           ],
         }),
         onPresenceChanged: subscription('presenceChanged'),

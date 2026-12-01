@@ -9,6 +9,13 @@ import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } 
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
+import {
+  inboxCelebrationRowKey,
+  recordInboxOrigin,
+  resetInboxClearCelebrationForTest,
+  takeInboxClear,
+} from '@/session/inboxClearCelebration';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() }, Platform: { OS: 'ios' } }));
@@ -41,6 +48,7 @@ async function markRead(session = task) {
 beforeEach(() => {
   vi.clearAllMocks();
   resetScheduleIndexThrottleForTesting();
+  resetInboxClearCelebrationForTest();
   remoteSessionStore.clear();
   mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
     if (channel === 'maker:schedule:list') return [];
@@ -338,5 +346,119 @@ it.each([
   expect(remoteSessionStore.getSessions().find(s => s.id === 'archive-task')).toMatchObject({
     status: 'active',
     archivedAt: null,
+  });
+});
+
+// Unit, native alert and list projection after the same receipt the remote
+// transport returns. A timeout used to replay an ordinary delete in this hook.
+it.each(['confirmed', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {
+  const original = { ...task, title: 'Fixture', status: 'active' } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
+  vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  mocks.invoke.mockImplementation(async (_host, channel) => {
+    if (channel !== 'local-db:sessions:patch-meta') return;
+    if (outcome === 'revoked') {
+      markDeviceAccessRevoked('host');
+      clearDeviceAccessRevoked('host');
+    }
+    if (outcome === 'unknown' || outcome === 'revoked') {
+      throw new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed');
+    }
+    if (outcome === 'timeout') throw new Error('[INVOKE_TIMEOUT] original response lost');
+    return { id: original.id, status: 'deleted' };
+  });
+  mount();
+  await act(async () => { actions.showSessionOptions(original); });
+  await act(async () => { actions.handleSessionSheetAction('delete'); });
+  await act(async () => { actions.handleSessionSheetClosed(); });
+  const confirm = vi.mocked(Alert.alert).mock.calls[0]?.[2]?.find(button => button.style === 'destructive');
+  vi.mocked(Alert.alert).mockClear();
+  const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
+  try {
+    await act(async () => { confirm?.onPress?.(); });
+    if (outcome === 'unknown') expect(reseed).not.toHaveBeenCalled();
+  } finally {
+    reseed.mockRestore();
+  }
+  const writes = mocks.invoke.mock.calls.filter(call => call[1] === 'local-db:sessions:patch-meta');
+  expect(writes).toHaveLength(1);
+  if (outcome === 'unknown') {
+    expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('session.screen.deleteUnconfirmed');
+  } else if (outcome === 'timeout') {
+    expect(Alert.alert).toHaveBeenCalledOnce();
+  } else {
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getSessions().some(s => s.id === original.id)).toBe(false);
+  }
+});
+
+describe('inbox clear celebration disposition settling', () => {
+  it('waits for Done RPC before settling success and keeps the touch origin', async () => {
+    const original = { ...task, id: 'inbox-done', status: 'active' } as RemoteSession;
+    const key = inboxCelebrationRowKey(original);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    let resolvePatch!: (value: RemoteSession) => void;
+    mocks.invoke.mockImplementation((_host, channel) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        return new Promise<RemoteSession>((resolve) => { resolvePatch = resolve; });
+      }
+      return Promise.resolve([]);
+    });
+    function InboxProbe() {
+      actions = useSessionListActions({ inboxMode: true });
+      return null;
+    }
+    act(() => root.render(createElement(InboxProbe)));
+    recordInboxOrigin({ x: 310, y: 260 });
+    await act(async () => {
+      actions.sessionSwipeControls.onComplete?.(original);
+    });
+    await vi.waitFor(() => expect(resolvePatch).toBeDefined());
+    expect(takeInboxClear([key])).toEqual({ status: 'waiting' });
+
+    await act(async () => {
+      resolvePatch({ ...original, status: 'archived' });
+    });
+    expect(takeInboxClear([key])).toEqual({ status: 'success', origin: { x: 310, y: 260 } });
+  });
+
+  it('invalidates disposition when Done RPC fails and settles null origin after Snooze sheet closes', async () => {
+    const failedTask = { ...task, id: 'inbox-fail', status: 'active' } as RemoteSession;
+    const snoozeTask = { ...task, id: 'inbox-snooze', status: 'active' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', failedTask);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', snoozeTask);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    const until = '2026-12-05T09:00:00.000Z';
+    mocks.invoke.mockImplementation(async (_host, channel, args) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        if (args[0] === 'inbox-fail') throw new Error('WRITE_FAILED');
+        return { ...snoozeTask, snoozedUntil: until };
+      }
+      return [];
+    });
+    function InboxProbe() {
+      actions = useSessionListActions({ inboxMode: true });
+      return null;
+    }
+    act(() => root.render(createElement(InboxProbe)));
+    recordInboxOrigin({ x: 200, y: 200 });
+    await act(async () => {
+      actions.sessionSwipeControls.onComplete?.(failedTask);
+    });
+    expect(takeInboxClear([inboxCelebrationRowKey(failedTask)])).toEqual({ status: 'invalid' });
+
+    // Snooze via sheet settles with null origin so HomeSurface uses the Pending header center.
+    recordInboxOrigin({ x: 99, y: 99 });
+    await act(async () => {
+      actions.sessionSwipeControls.onSnooze?.(snoozeTask);
+    });
+    await act(async () => {
+      actions.confirmSnooze(until);
+    });
+    await act(async () => {
+      actions.handleSnoozeClosed();
+    });
+    expect(takeInboxClear([inboxCelebrationRowKey(snoozeTask)])).toEqual({ status: 'success', origin: null });
   });
 });

@@ -1,17 +1,24 @@
-import { activeScheduleFailures } from '@cindy/maker-shared/schedule-model';
+import {
+  activeScheduleFailures,
+  isScheduleFailureSupersededBySession,
+  isScheduleModelOverloaded,
+  type ScheduleSessionProgress,
+} from '@cindy/maker-shared/schedule-model';
 import type { ScheduleSidebarIndexRun } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 import {
   AUXILIARY_MODEL_SETTINGS_PATH,
   auxiliaryModelHealthFingerprint,
   type AuxiliaryModelHealth,
 } from '../../../../shared/auxiliaryModelHealth';
+import type { WorktreeRecycleStatus } from '../../../../shared/worktreeRecycle';
 
 export type EnvironmentHealthAlertKind =
   | 'provider-auth'
   | 'github-auth'
   | 'gitlab-auth'
   | 'auxiliary-model'
-  | 'automation-stalled';
+  | 'automation-stalled'
+  | 'worktree-recycle';
 
 export type EnvironmentHealthSeverity = 'error' | 'warning';
 
@@ -38,9 +45,10 @@ export interface PrAuthAlertSummary {
     affectedPrCount: number;
   };
   gitlab?: {
-    reason: 'glab-missing' | 'glab-not-logged-in';
+    reason: 'glab-not-logged-in';
     affectedPrCount: number;
     host?: string;
+    hosts?: readonly string[];
   };
 }
 
@@ -63,19 +71,43 @@ export interface AuxiliaryHealthInput {
   auxiliaryRef?: string;
 }
 
+export interface EnvironmentHealthSessionInput extends ScheduleSessionProgress {
+  id: string;
+}
+
 export interface EnvironmentHealthInputs {
   providers?: readonly ProviderAuthHealthInput[];
   prAuth?: PrAuthAlertSummary;
   auxiliaryHealth?: AuxiliaryModelHealth | null;
   auxiliaryRoutes?: readonly AuxiliaryHealthInput[];
   scheduleRuns?: readonly ScheduleSidebarIndexRun[];
+  scheduleSessions?: readonly EnvironmentHealthSessionInput[];
   scheduleFocusPath?: (scheduleId: string) => string;
+  worktreeRecycles?: readonly WorktreeRecycleStatus[];
 }
 
 export const PROVIDERS_SETTINGS_PATH = '/settings?tab=providers';
 export const GITHUB_PLUGIN_SETTINGS_PATH = '/plugins?ghost=cindy-github';
 export const GITLAB_PLUGIN_SETTINGS_PATH = '/plugins?ghost=cindy-gitlab';
 export const AUTOMATIONS_PAGE_PATH = '/cc-agent/scheduled';
+export const STORAGE_SETTINGS_PATH = '/settings?tab=storage';
+
+function worktreeRecycleDescriptionKey(reason: WorktreeRecycleStatus['reason']): string {
+  switch (reason) {
+    case 'conflict':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc';
+    case 'submodule':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc';
+    case 'identity':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleIdentityDesc';
+    case 'storage':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleStorageDesc';
+    case 'integrity':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleIntegrityDesc';
+    default:
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleFailedDesc';
+  }
+}
 
 const DEFAULT_SCHEDULE_FOCUS_PATH = (scheduleId: string) =>
   `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`;
@@ -87,8 +119,9 @@ function formatNamePreview(names: readonly string[], maxVisible = 2): string {
 
 /**
  * Pure aggregator for Desktop Inbox environment-level health alerts.
- * Only surfaces persistent, user-actionable blockers; transient network/rate-limit
- * errors are intentionally excluded to preserve zero-noise calm.
+ * Only surfaces persistent, user-actionable blockers; transient network/rate-limit/
+ * model-overload errors and superseded auto-resume failures are intentionally excluded
+ * to preserve zero-noise calm.
  */
 export function buildEnvironmentHealthAlerts(
   inputs: EnvironmentHealthInputs,
@@ -157,18 +190,20 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 3. GitLab connection missing or expired while active MR references exist (plugin-first flow).
+  // 3. Configured GitLab connection expired (401) while active MR references exist.
+  // Unconfigured GitLab hosts are not escalated here because self-hosted MR URLs are an open set.
   const glAuth = inputs.prAuth?.gitlab;
   if (glAuth && glAuth.affectedPrCount > 0) {
+    const rawHosts = glAuth.hosts?.length ? glAuth.hosts : glAuth.host ? [glAuth.host] : [];
+    const expiredHosts = [
+      ...new Set(rawHosts.map((host) => host.trim().toLowerCase()).filter(Boolean)),
+    ].sort();
     alerts.push({
       id: 'gitlab-auth',
       kind: 'gitlab-auth',
       severity: 'warning',
-      fingerprint: `gitlab-auth:${glAuth.reason}:${glAuth.host ?? ''}:${glAuth.affectedPrCount}`,
-      titleKey:
-        glAuth.reason === 'glab-missing'
-          ? 'ccAgent.sidebar.inbox.health.gitlabMissingTitle'
-          : 'ccAgent.sidebar.inbox.health.gitlabNotLoggedInTitle',
+      fingerprint: `gitlab-auth:${glAuth.reason}:${expiredHosts.join(',')}`,
+      titleKey: 'ccAgent.sidebar.inbox.health.gitlabNotLoggedInTitle',
       descriptionKey: 'ccAgent.sidebar.inbox.health.prAffectedDesc',
       descriptionParams: { count: glAuth.affectedPrCount },
       actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.configureGitlab',
@@ -215,18 +250,40 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 5. Active automations blocked / failing (exclude transient rate limits and recovered runs).
+  // 5. Active automations blocked / failing (exclude transient rate limits, 24h quiet
+  // transient prechecks, upstream model overloads, app-restart interruptions, execution
+  // failures superseded by newer clean session progress, and recovered runs).
   const scheduleRuns = inputs.scheduleRuns ?? [];
   if (scheduleRuns.length > 0) {
     const activeFailureIds = activeScheduleFailures(
       scheduleRuns.map((run) => ({ ...run, id: run.runId })),
     );
+    const scheduleSessionById =
+      inputs.scheduleSessions && inputs.scheduleSessions.length > 0
+        ? new Map(inputs.scheduleSessions.map((session) => [session.id, session]))
+        : null;
     const brokenBySchedule = new Map<string, ScheduleSidebarIndexRun>();
     for (const run of scheduleRuns) {
       if (run.scheduleStatus !== 'active') continue;
       if (run.failureRecovered) continue;
       if (!activeFailureIds.has(run.runId)) continue;
+      if (run.status === 'interrupted') continue;
       if (run.failureKind === 'rate-limit') continue;
+      if (run.preRunTransientQuiet === true) continue;
+      if (
+        (!run.failureKind || run.failureKind === 'execution') &&
+        !run.preRunBlocked &&
+        isScheduleModelOverloaded(run.errorMsg)
+      ) {
+        continue;
+      }
+      if (
+        run.sessionId &&
+        scheduleSessionById &&
+        isScheduleFailureSupersededBySession(run, scheduleSessionById.get(run.sessionId))
+      ) {
+        continue;
+      }
       const existing = brokenBySchedule.get(run.scheduleId);
       const firedAt = run.firedAt ?? 0;
       const existingFiredAt = existing?.firedAt ?? -1;
@@ -278,6 +335,38 @@ export function buildEnvironmentHealthAlerts(
     }
   }
 
+  // 6. Paused local worktree cleanup requests that require user review or retry.
+  const pausedRecycles = (inputs.worktreeRecycles ?? [])
+    .filter((item) => item.state === 'paused')
+    .sort((a, b) => a.id.localeCompare(b.id));
+  if (pausedRecycles.length === 1) {
+    const target = pausedRecycles[0];
+    alerts.push({
+      id: 'worktree-recycle',
+      kind: 'worktree-recycle',
+      severity: 'warning',
+      fingerprint: `worktree-recycle:${target.id}:${target.generation}:${target.reason}`,
+      titleKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSingleTitle',
+      titleParams: { name: target.name },
+      descriptionKey: worktreeRecycleDescriptionKey(target.reason),
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
+      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+    });
+  } else if (pausedRecycles.length > 1) {
+    alerts.push({
+      id: 'worktree-recycle',
+      kind: 'worktree-recycle',
+      severity: 'warning',
+      fingerprint: `worktree-recycle:${pausedRecycles.map((item) => `${item.id}:${item.generation}:${item.reason}`).join(',')}`,
+      titleKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiTitle',
+      titleParams: { count: pausedRecycles.length },
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiDesc',
+      descriptionParams: { names: formatNamePreview(pausedRecycles.map((item) => item.name)) },
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
+      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+    });
+  }
+
   return alerts.sort((a, b) => {
     if (a.severity !== b.severity) return a.severity === 'error' ? -1 : 1;
     return 0;
@@ -290,4 +379,11 @@ export function filterDismissedEnvironmentHealthAlerts(
 ): EnvironmentHealthAlert[] {
   if (dismissedFingerprints.size === 0) return [...alerts];
   return alerts.filter((alert) => !dismissedFingerprints.has(alert.fingerprint));
+}
+
+/** Viewing an automation alert dismisses it from the inbox strip until a newer failure arrives. */
+export function shouldDismissEnvironmentHealthAlertOnAction(
+  alert: Pick<EnvironmentHealthAlert, 'kind'>,
+): boolean {
+  return alert.kind === 'automation-stalled';
 }

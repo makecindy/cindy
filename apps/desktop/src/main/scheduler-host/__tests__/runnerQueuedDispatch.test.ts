@@ -1,3 +1,4 @@
+import { ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
 /**
  * 心跳撞忙排队派发(fireHeartbeatViaQueue)单测。
  *
@@ -30,6 +31,7 @@ vi.mock('original-fs', async () => {
 });
 
 import { AcceptedCallbackDispatchCancelled } from '../../maker-ipc/acceptedCallbackRunner.js';
+import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../maker-ipc/interruptedTurnAutoResume.js';
 
 import { Session as RealSession } from '@cindy/maker-core';
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
@@ -118,6 +120,7 @@ vi.mock('../runners/_shared', async (importOriginal) => {
 
 import {
   MakerScheduleRunner,
+  ScheduledFireDeferredError,
   QUEUED_DISPATCH_MAX_WAIT_MS,
   QUEUED_DISPATCH_TRACK_POLL_MS,
   type MakerScheduleRunnerDeps,
@@ -2475,7 +2478,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   // Minimal input: one accepted Schedule turn, terminal quota error, usable group.
   it.each(['switch', 'exhausted', 'unknown-reset', 'cancelled', 'consecutive-budget', 'episode-budget'] as const)(
     'tries the selected provider group before scheduled quota waiting: %s', async outcome => {
-    const budgetLimit = outcome === 'consecutive-budget' ? 5 : outcome === 'episode-budget' ? 10 : 0;
+    const budgetLimit = outcome === 'consecutive-budget'
+      ? 5
+      : outcome === 'episode-budget'
+        ? INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
+        : 0;
     const guard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug: vi.fn(), warn: vi.fn() } });
     const pending = new Map<string, { retryClientId?: string }>();
     let releaseGroup!: () => void;
@@ -3081,6 +3088,38 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       { model: 'old-model', providerId: 'byom-a' }, { refreshPiConfiguration: true, source: 'agent' });
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  // A host deferral can also arrive during the final route check, after preparation.
+  it('cancels queued acceptance when the final route check requests deferral', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'pi', model: 'bound-model' });
+    mocks.getSessionProvider.mockReturnValue('byom-a');
+    const queue = createQueueHarness({ busy: true });
+    const deferred = new ScheduledFireDeferredError();
+    let prepared = false;
+    const { runner, notifier } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'bound-model',
+      checkModelRoute: async () => {
+        if (prepared) throw deferred;
+        return { kind: 'pass' };
+      },
+      applyPiModelSelectionUnderLock: async () => {
+        prepared = true;
+        return { status: 'applied' };
+      },
+    });
+    const outcome = runner.fire(heartbeatSchedule({ agentKind: 'pi' }), createFireContext())
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    try {
+      await expect(queue.acceptRaw()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
+    } finally {
+      // Let the negative case settle, too, so its runner cannot leak across tests.
+      h.emit({ type: 'done', data: {}, source: 'pi' });
+    }
+    expect(await outcome).toBe(deferred);
+    expect(notifier.notify).not.toHaveBeenCalled();
   });
 
   it('允许 provider-thread relink 期间暂时没有 live session 的排队心跳继续派发', async () => {
@@ -4105,9 +4144,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(queue.removeCalls.length).toBe(1);
   });
 
-  it('fails the run when the queued prompt silently disappears from the coordinator', async () => {
+  it('settles the run as interrupted when the queued prompt silently disappears from the coordinator', async () => {
     // 存活探测:coordinator 的静默放弃路径(新输入顶掉 recovery / 清会话)不发
-    // onDiscarded,靠轮询发现项消失后按失败收口,防 run 永久挂起(review P1)。
+    // onDiscarded,靠轮询发现项消失后收口,防 run 永久挂起(review P1)。这是用户自己的
+    // 输入或停止接管了队列，与 onDiscarded 一样按中断（错误文案含 aborted）记，不记成失败。
     vi.useFakeTimers();
     try {
       const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -4116,7 +4156,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const { runner } = createRunnerHarness(harness.session, queue.deps);
 
       const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
-      const rejection = expect(firePromise).rejects.toThrow(/dropped before dispatch/i);
+      const rejection = expect(firePromise).rejects.toMatchObject({
+        constructor: ScheduleQueueInterruptedError,
+        message: expect.stringMatching(/dropped before dispatch \(aborted/i),
+      });
       await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
 
       tracked = false;

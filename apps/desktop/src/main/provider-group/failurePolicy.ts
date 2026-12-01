@@ -244,7 +244,19 @@ export function providerGroupFailureSignals(error: unknown): InterruptedTurnErro
   if (error instanceof Error) {
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');
-    return { message, ...(error instanceof AgentNotAuthenticatedError ? { sdkError: 'authentication_failed' } : {}) };
+    // Native send can reject with the same structured limit/rejection fields as a terminal event.
+    // Error.message is non-enumerable. Keep classifier inputs without copying arbitrary error details.
+    const detail = error as Error & InterruptedTurnErrorSignals;
+    return {
+      message,
+      ...(typeof detail.sdkError === 'string' ? { sdkError: detail.sdkError } : {}),
+      ...(typeof detail.codexErrorInfo === 'string' ? { codexErrorInfo: detail.codexErrorInfo } : {}),
+      ...(typeof detail.reason === 'string' ? { reason: detail.reason } : {}),
+      ...(typeof detail.errorStatus === 'number' ? { errorStatus: detail.errorStatus } : {}),
+      ...(detail.usageLimit === true ? { usageLimit: true } : {}),
+      ...(typeof detail.usageResetAt === 'number' ? { usageResetAt: detail.usageResetAt } : {}),
+      ...(error instanceof AgentNotAuthenticatedError ? { sdkError: 'authentication_failed' } : {}),
+    };
   }
   if (typeof error === 'string') return { message: error };
   if (error && typeof error === 'object') return error as InterruptedTurnErrorSignals;
@@ -357,22 +369,22 @@ export function providerGroupSwitchCause(
   return decision.action === 'switch' ? decision.cause : null;
 }
 
-/** A current mixed-pool terminal may be retried only with explicit rejection
- * evidence. A Worker with observed output can keep its assignment via the
- * continuation-only path; it must never replay the original task. */
+/** A current mixed-pool terminal may be retried only with explicit rejection or
+ * capacity-overload evidence. A Worker with observed output can keep its assignment
+ * via the continuation-only path; it must never replay the original task. */
 export function mixedPoolRecoveryDisposition(
   signals: InterruptedTurnErrorSignals,
   delivered: boolean | undefined,
   workerPoolTurn = false,
 ): 'retry' | 'continue' | null {
   const cause = providerGroupSwitchCause(signals, 'run');
-  if (!cause || delivered === undefined
-    || !(signals.errorStatus === 401 || signals.errorStatus === 402 || signals.errorStatus === 429
-      || signals.sdkError === 'billing_error' || signals.sdkError === 'rate_limit'
-      || signals.codexErrorInfo === 'usageLimitExceeded'
-      || readProviderBillingCode(undefined, signals.message ?? '') !== undefined)) return null;
+  const explicitAccountRejection = signals.errorStatus === 401 || signals.errorStatus === 402 || signals.errorStatus === 429
+    || signals.sdkError === 'billing_error' || signals.sdkError === 'rate_limit'
+    || signals.codexErrorInfo === 'usageLimitExceeded'
+    || readProviderBillingCode(undefined, signals.message ?? '') !== undefined;
+  if (!cause || delivered === undefined || (cause !== 'overload' && !explicitAccountRejection)) return null;
   if (!delivered) return 'retry';
-  return workerPoolTurn && cause === 'usage-limit' ? 'continue' : null;
+  return workerPoolTurn && (cause === 'usage-limit' || cause === 'overload') ? 'continue' : null;
 }
 
 /**

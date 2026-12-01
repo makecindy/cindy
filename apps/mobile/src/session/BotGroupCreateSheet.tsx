@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
 import { Check } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import { resolveRemoteText } from '@cindy/device-link';
+import { isCloudDeviceId, resolveRemoteText } from '@cindy/device-link';
 import {
   BOT_GROUP_MAX_MEMBERS,
   BOT_GROUP_NAME_MAX_CHARS,
@@ -75,6 +75,8 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
   // Speaking order follows the list order, not the tap order.
   const ordered = candidates.map(row => row.id).filter(botId => selected.includes(botId));
   const atLimit = ordered.length >= BOT_GROUP_MAX_MEMBERS;
+  const cloudHomeIds = new Set(cloud.rows.filter(row => isCloudDeviceId(row.homeDeviceId)).map(row => row.externalId));
+  const selectedCloudBuddy = candidates.some(row => selected.includes(row.id) && (cloudHomeIds.has(row.id) || isCloudDeviceId(row.deviceId)));
   const dirty = !!name.trim() || selected.length > 0;
 
   const toggle = (botId: string) => {
@@ -161,6 +163,7 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
             </Pressable>;
           })}
         </View> : null}
+        {selectedCloudBuddy ? <Text style={styles.note}>{t('groupChat.create.cloudBuddyReplyLimit')}</Text> : null}
         {(teammates.loading || cloud.loading) && candidates.length === 0 ? <ActivityIndicator color={colors.textSecondary} style={styles.spinner} /> : null}
         {teammates.failed || cloud.failed ? <Text style={styles.note}>{t('devices.resources.loadFailed')}</Text> : null}
       </View>

@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { PluginTaskError, readPluginTaskPlanReceipt } from '../pluginTaskService.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
+import { modelGroupCandidateKey } from '../../../shared/modelGroups.js';
 import { resolvePluginWorkerDirectory } from '../pluginWorkerDirectory.js';
 import { pluginTaskRouteAttempts, pluginTaskSelectionIsOpen } from '../pluginTaskDefaultRoute.js';
 
@@ -214,6 +215,66 @@ it('ties the progress page to the authorized run and its own task', async () => 
     .toEqual({ progressForRun: 'r', items: [], nextCursor: null });
   expect(read).toHaveBeenCalledWith(expect.objectContaining({ sessionIds: ['chat-a'],
     pluginProgressInputId: 'plugin-task:r', fromMs: 123 }));
+});
+
+// #13866: exercise the production resolver and writer together. Existing remote
+// admission tests pass a concrete route, so they miss inherited effort and lost binding.
+it('binds a deferred plugin task switch to the remote ACP route using its default effort', async () => {
+  const resolveStart = source.indexOf('    const resolveRoute = async');
+  const resolveSource = source.slice(resolveStart, source.indexOf('    const readExecution', resolveStart));
+  const applyStart = source.indexOf('      setModel: async (');
+  const applySource = source.slice(applyStart, source.indexOf('      assertTeamPlanUnstarted:', applyStart)).trim().replace(/,$/, '');
+  const groupId = 'route:test';
+  const picked = { agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine', model: 'new-model', agentDeviceId: 'remote' };
+  const fallback: PluginTaskRoute = {
+    agentKind: 'acp', providerId: picked.providerId, model: 'old-model', agentDeviceId: 'remote', effort: 'high',
+    fastMode: false, modelGroup: groupId,
+  };
+  const engines: PluginEngineView[] = [{
+    key: 'fixture:engine', providerId: picked.providerId, ghostId: 'fixture', harnessId: 'engine', name: 'Fixture',
+    availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+    models: [
+      { id: 'old-model', displayName: 'Old', efforts: ['high'] },
+      { id: 'new-model', displayName: 'New', efforts: ['low'] },
+    ],
+  }];
+  const pending = sessionAgentSwitch.createPendingAgentSwitchRegistry();
+  const bind = vi.fn(() => true);
+  const prepare = vi.fn(async () => ({ route: picked, token: 'prepared' }));
+  const api = compile(`${resolveSource}\nreturn { resolveRoute, setModel: ({${applySource}}).setModel };`, {
+    assertPlugin: () => {}, assertCurrent: () => {}, getPluginTaskDefaults: () => fallback,
+    modelGroupSessionStart: { prepare },
+    PLUGIN_ENGINE_DEFAULT_MODEL: 'default', resolveRemotePluginTaskRoute, readRemotePluginEngines: async () => engines,
+    readPluginRouteProviders: async () => [], pendingPluginGroupStarts: new Map(), pluginGroupKey: () => 'start',
+    agentSwitchPending: pending, agentSwitchDeps: {},
+    performSessionAgentSwitch: async (_deps: unknown, params: {
+      sessionId: string;
+      targetAgentKind: sessionAgentSwitch.PendingAgentSwitchIntent['targetAgentKind'];
+      model: string;
+      effort?: string | null;
+      beforeMutation?: () => Promise<void>;
+    }) => {
+      await params.beforeMutation?.();
+      pending.set(params.sessionId, {
+        targetAgentKind: params.targetAgentKind, model: params.model, providerId: picked.providerId,
+        targetAgentDeviceId: picked.agentDeviceId, ...(params.effort ? { effort: params.effort } : {}),
+      });
+      return { deferred: true };
+    },
+    bindModelGroupSession: bind, modelGroupCandidateKey,
+  });
+  const route = await api.resolveRoute('plugin', undefined, undefined, 'switch');
+  await expect(api.setModel('task', route, async () => {})).resolves.toEqual({ status: 'deferred' });
+  expect(route).toEqual({ ...picked, modelGroup: groupId, effort: '', fastMode: false });
+  const pickedKey = modelGroupCandidateKey(picked);
+  expect(bind).toHaveBeenCalledWith('task', { type: 'route', id: groupId }, pickedKey);
+  expect(pending.get('task')).toMatchObject({ model: picked.model, modelGroupPickedKey: pickedKey });
+  expect(pending.get('task')?.effort).toBeUndefined();
+  expect(await api.resolveRoute('plugin')).toEqual({ ...picked, effort: '', fastMode: false });
+  // A deleted route still admits the explicit remote fallback, without binding it.
+  prepare.mockRejectedValueOnce(new Error('route unavailable'));
+  const { modelGroup: _group, ...concreteFallback } = fallback;
+  expect(await api.resolveRoute('plugin', fallback, undefined, 'switch')).toEqual(concreteFallback);
 });
 
 // PR #10988: the old live Agent must not veto a permission supported by the
@@ -638,6 +699,7 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
     maker: { getSession: () => undefined }, sessions: {}, eq: vi.fn(),
     createPluginTaskStore: () => ({ get: async () => ({ payload: '{}' }) }),
     readCollaborationSettings: () => ({ workerHardLimit: 4 }),
+    workerCapacitySnapshot: (limit: { workerHardLimit: number }) => ({ ...limit, occupiedSlots: 0, remainingSlots: limit.workerHardLimit }),
     inputCoordinator: {
       ensureQueueRestored: async () => {
         if (state === 'error') throw Error('queue unavailable');

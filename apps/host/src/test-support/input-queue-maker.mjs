@@ -32,6 +32,7 @@ export function createFakeMaker() {
         get stablePlanModeState() { return { enabled: session.options.planMode ?? false, generation: 0 }; },
         isTurnRunning() { return session.running; },
         getTurnGeneration() { return session.generation; },
+        getCurrentTurnOrigin() { return session.sendOptions.at(-1)?.origin; },
         options: opts,
         get model() { return session.options.model; },
         sent: [],

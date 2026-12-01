@@ -358,6 +358,7 @@ function createCollabService(overrides: Record<string, ReturnType<typeof vi.fn>>
     steerSession: vi.fn(),
     stopSessionTurn: vi.fn(),
     getSessionRuntime: vi.fn(),
+    getLocalSessionRuntime: vi.fn(),
     ...overrides,
   };
 }
@@ -391,7 +392,7 @@ describe('collab send outcome semantics', () => {
       controlSession: vi.fn(async ({ selfPiCaller }) => ({
         ok: true, result: selfPiCaller?.instanceId === 'fixture-instance' && selfPiCaller.signal === signal ? receipt : {},
       })),
-      getSessionRuntime: vi.fn(async ({ includeManualCompact }) => ({
+      getLocalSessionRuntime: vi.fn(async ({ includeManualCompact }) => ({
         ok: true, runtime: includeManualCompact ? { manualCompact: receipt } : {},
       })),
     };
@@ -1106,7 +1107,7 @@ describe('collab send outcome semantics', () => {
         code: 'HOST_NOT_READY',
         message: 'database owner unavailable',
       }),
-      getSessionRuntime: vi.fn().mockRejectedValue(new Error('storage read failed')),
+      getLocalSessionRuntime: vi.fn().mockRejectedValue(new Error('storage read failed')),
     });
 
     createDesktopMcpProviders({

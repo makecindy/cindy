@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { withXcodeProject } = require("@expo/config-plugins");
+const { AndroidConfig, withStringsXml, withXcodeProject } = require("@expo/config-plugins");
 const { patchIncomingShareFormats } = require("./with-incoming-share-formats");
 const { patchShareFeedback } = require("./with-incoming-share-feedback");
 
@@ -32,8 +32,8 @@ function patchShareExtension(source) {
     1,
   );
   replace(
-    "      try data.write(to: destinationURL)",
-    "      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)\n      try data.write(to: destinationURL)",
+    "      try data.write(to: destinationURL)\n    } catch {\n      return nil\n    }",
+    "      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)\n      try data.write(to: destinationURL)\n    } catch {\n      try? FileManager.default.removeItem(at: directory)\n      return nil\n    }",
     1,
   );
   replace(
@@ -75,8 +75,20 @@ function patchShareExtension(source) {
   );
 }
 
-module.exports = (config) =>
-  withXcodeProject(config, (mod) => {
+function resolveShareScheme(config) {
+  const raw = Array.isArray(config.scheme) ? config.scheme[0] : config.scheme;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : "cindy";
+}
+
+function withIncomingShareFiles(config) {
+  config = withStringsXml(config, (mod) => {
+    mod.modResults = AndroidConfig.Strings.setStringItem(
+      [{ $: { name: "cindy_incoming_share_scheme", translatable: "false" }, _: resolveShareScheme(config) }],
+      mod.modResults,
+    );
+    return mod;
+  });
+  return withXcodeProject(config, (mod) => {
     // Xcode mods run after expo-sharing's dangerous mod writes the fresh template.
     const file = path.join(
       mod.modRequest.platformProjectRoot,
@@ -88,6 +100,8 @@ module.exports = (config) =>
     const folder = path.dirname(file);
     const infoPath = path.join(folder, 'Info.plist');
     const info = plist.parse(fs.readFileSync(infoPath, 'utf8'));
+    const displayName = config.name || 'Cindy';
+    info.CFBundleDisplayName = displayName;
     const attributes = info.NSExtension.NSExtensionAttributes;
     // Match exportable representations, including mixed shares and custom data.
     // No TRUEPREDICATE: unsupported provider-only objects do not advertise Cindy.
@@ -100,6 +114,16 @@ module.exports = (config) =>
     const targets = project.pbxNativeTargetSection();
     const target = Object.keys(targets).find(key => !key.endsWith('_comment') && String(targets[key].name).replaceAll('"', '') === 'expo-sharing-extension');
     if (!target) throw new Error('expo-sharing extension target missing');
+    // Override expo-sharing's default INFOPLIST_KEY_CFBundleDisplayName = "expo-sharing-extension".
+    const configLists = project.hash.project.objects.XCConfigurationList;
+    const buildConfigs = project.hash.project.objects.XCBuildConfiguration;
+    const configList = configLists?.[targets[target].buildConfigurationList];
+    for (const ref of configList?.buildConfigurations ?? []) {
+      const cfg = buildConfigs?.[ref.value];
+      if (cfg?.buildSettings) {
+        cfg.buildSettings.INFOPLIST_KEY_CFBundleDisplayName = JSON.stringify(displayName);
+      }
+    }
     const resourcePath = 'expo-sharing-extension/' + jsName;
     const added = project.addResourceFile(resourcePath, { target });
     // Expo-created phases can lack the comments xcode's target lookup needs.
@@ -119,4 +143,8 @@ module.exports = (config) =>
     phase.files.push({ value: build, comment: jsName + ' in Resources' });
     return mod;
   });
+}
+
+module.exports = withIncomingShareFiles;
 module.exports.patchShareExtension = patchShareExtension;
+module.exports.resolveShareScheme = resolveShareScheme;

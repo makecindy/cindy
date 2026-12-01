@@ -1008,7 +1008,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
           // 请求可能已送达、只是回执丢了：按 clientId 查一次投递回执，已在队列或对话里就算送达，
           // 不重发(enqueue 按 clientId 幂等，但这里不做盲重试)。查不到再按失败处理。
           if (
-            errorCode(err) === 'INVOKE_TIMEOUT' ||
+            errorCode(err) === 'INVOKE_TIMEOUT' || errorCode(err) === 'DELIVERY_UNKNOWN' ||
             (err as { inFlight?: unknown })?.inFlight === true
           ) {
             const delivery = await readDelivery(ref, [params.clientId]).catch(() => null);

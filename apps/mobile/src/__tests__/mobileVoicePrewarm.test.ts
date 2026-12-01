@@ -306,4 +306,41 @@ describe('mobileVoicePrewarm', () => {
     await wrapped.rotateSession?.();
     expect(rotate).toHaveBeenCalledTimes(1);
   });
+
+  it('replays a parked connected event once on claim so asrConnectedMs is recorded', async () => {
+    const provider = new FakeProvider();
+    createCindyCredential.mockReturnValue(CREDENTIAL);
+    createProvider.mockReturnValue(provider);
+
+    prewarmMobileVoiceStart('device-1', AUTH);
+    await settle();
+    // Socket connects during pressIn while parked (before consumer calls onEvent/start).
+    provider.emit({ type: 'connected', at: 1234 });
+    provider.resolveStart();
+    await settle();
+
+    const claimed = await takePrewarmedMobileVoiceAsr('device-1');
+    const seen: Array<{ type: string; at?: number }> = [];
+    claimed!.asr.onEvent((event) => seen.push(event));
+    await claimed!.asr.start();
+    expect(seen).toEqual([{ type: 'connected', at: 1234 }]);
+  });
+
+  it('does not duplicate connected when the consumer attaches before prewarm finishes connecting', async () => {
+    const provider = new FakeProvider();
+    createCindyCredential.mockReturnValue(CREDENTIAL);
+    createProvider.mockReturnValue(provider);
+
+    prewarmMobileVoiceStart('device-1', AUTH);
+    await settle();
+
+    const claimed = await takePrewarmedMobileVoiceAsr('device-1');
+    const seen: Array<{ type: string; at?: number }> = [];
+    claimed!.asr.onEvent((event) => seen.push(event));
+    const starting = claimed!.asr.start();
+    provider.emit({ type: 'connected', at: 5678 });
+    provider.resolveStart();
+    await starting;
+    expect(seen).toEqual([{ type: 'connected', at: 5678 }]);
+  });
 });

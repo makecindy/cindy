@@ -1,5 +1,6 @@
 import { CLOUD_CLIENT_ERRORS, type CloudClientErrorCode } from './cloudSettingsErrors';
 import { CONTRIBUTION_ERROR_CODES } from './pluginContributionContract';
+import { PLUGIN_AUTHOR_IPC_ERROR_CODES } from './pluginAuthor';
 import { WRITABLE_DIRECTORY_GRANT_ERROR_CODES, type WritableDirectoryGrantErrorCode } from './writableDirectoryGrantError';
 import type { BrowserOpenForLoginErrorCode } from './browserBackend';
 
@@ -80,6 +81,8 @@ export type IpcErrorCode =
   | 'SUBSCRIPTION_CODEX_PROVIDER_AUTH'
   | 'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH'
   | 'SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN'
+  /** 2026-11-29 plugin engines: the CLI is still signed in as another account, so a sign-in cannot switch it. */
+  | 'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE'
   /** 2026-11-24 long-lived Claude token: the account needs its ordinary sign-in first. */
   | 'SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN'
   /** An organization policy forbids subscription tokens. */
@@ -89,6 +92,7 @@ export type IpcErrorCode =
   | WritableDirectoryGrantErrorCode
   | CloudClientErrorCode
   | (typeof CONTRIBUTION_ERROR_CODES)[number]
+  | (typeof PLUGIN_AUTHOR_IPC_ERROR_CODES)[number]
   | (typeof COMPANION_IMPORT_ERROR_CODES)[number]
   // 通用错误
   | 'INVALID_PARAMS'
@@ -127,6 +131,7 @@ export type IpcErrorCode =
   | 'SCHEDULER_NOT_READY'
   | 'PERMISSION_DENIED'
   | 'UNSUPPORTED_CAPABILITY'
+  | 'HOOK_ENDPOINT_UNAVAILABLE'
   | 'SSH_HARNESS_SWITCH_UNSUPPORTED'
   | 'MODEL_SELECTION_UNAVAILABLE'
   | 'MODEL_CATALOG_UNCONFIRMED'
@@ -265,6 +270,7 @@ export type IpcErrorCode =
   | 'FS_BROWSE_FAILED'
   // device-link(跨设备远程控制)
   | 'DEVICE_LINK_UNAVAILABLE' // relay 不可达 / server 未启用该功能
+  | 'REMOTE_RESULT_UNKNOWN'
   | 'DEVICE_LINK_NOT_CONNECTED' // 本机尚未连上 relay(未登录 / 断线中)
   | 'DEVICE_LINK_BUSY' // 请求队列繁忙，连接仍可能正常
   | 'DEVICE_LINK_STANDBY' // 本实例处于单持有者仲裁的被动态(同机另一实例持有 relay 连接)
@@ -303,6 +309,8 @@ export type IpcErrorCode =
   | 'GHOST_DOWNLOAD_TIMEOUT' // 市场包下载总时限或无进展超时
   | 'GHOST_DOWNLOAD_FAILED' // 市场包下载网络失败
   | 'GHOST_HOST_UNSUPPORTED' // 插件包使用了当前 Cindy 不认识的未来 schema
+  | 'GHOST_REINSTALL_CLEANUP_PENDING' // 插件上次卸载未完成，可再次尝试安装
+  | 'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING' // 等待下次启动续跑插件卸载
   | 'GHOST_COMMAND_CONFLICT' // 显式指令与已装意识撞名(装入拒绝)
   | 'GHOST_ID_RESERVED' // id 属 shared/ghost.ts 登记的官方保留前缀,用户通道拒装(防抢注蹭凭证别名)
   | 'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED' // 本地 .cindy 来源无权使用授权 broker
@@ -382,6 +390,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SUBSCRIPTION_CODEX_PROVIDER_AUTH',
   'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH',
   'SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN',
+  'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE',
   'SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN',
   'SUBSCRIPTION_CLAUDE_TOKEN_NOT_PERMITTED',
   'SUBSCRIPTION_CLAUDE_TOKEN_UNSUPPORTED',
@@ -389,6 +398,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   ...COMPANION_IMPORT_ERROR_CODES,
   ...CLOUD_CLIENT_ERRORS,
   ...CONTRIBUTION_ERROR_CODES,
+  ...PLUGIN_AUTHOR_IPC_ERROR_CODES,
   'INVALID_PARAMS',
   'NOT_FOUND',
   'INTERNAL',
@@ -421,6 +431,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SCHEDULER_NOT_READY',
   'PERMISSION_DENIED',
   'UNSUPPORTED_CAPABILITY',
+  'HOOK_ENDPOINT_UNAVAILABLE',
   'SSH_HARNESS_SWITCH_UNSUPPORTED',
   'MODEL_SELECTION_UNAVAILABLE',
   'MODEL_CATALOG_UNCONFIRMED',
@@ -519,6 +530,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'HOOK_MULTI_TEAM_UNSUPPORTED',
   'FS_BROWSE_FAILED',
   'DEVICE_LINK_UNAVAILABLE',
+  'REMOTE_RESULT_UNKNOWN',
   'DEVICE_LINK_NOT_CONNECTED',
   'DEVICE_LINK_BUSY',
   'DEVICE_LINK_STANDBY',
@@ -555,6 +567,8 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'GHOST_DOWNLOAD_TIMEOUT',
   'GHOST_DOWNLOAD_FAILED',
   'GHOST_HOST_UNSUPPORTED',
+  'GHOST_REINSTALL_CLEANUP_PENDING',
+  'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING',
   'GHOST_COMMAND_CONFLICT',
   'GHOST_ID_RESERVED',
   'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED',

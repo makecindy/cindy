@@ -45,9 +45,9 @@ export type SessionSteerErrorCode =
 
 export type SessionStopErrorCode = 'NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'INVALID_ARGS' | RemoteSessionControlErrorCode;
 
-export interface SessionRuntimeProfile {
+export interface SessionRuntimeProfile<Kind extends EngineKind = AgentKind> {
   agentDeviceId?: string | null;
-  agentKind: AgentKind;
+  agentKind: Kind;
   model: string;
   providerId: string | null;
   effort: Effort | null;
@@ -87,11 +87,11 @@ export interface SessionRuntimeRouteSource {
   managedBy?: 'model-group' | 'provider-group' | null;
 }
 
-export interface SessionRuntimeSnapshot extends SessionActivitySnapshot {
+export interface SessionRuntimeSnapshot<Kind extends EngineKind = AgentKind> extends SessionActivitySnapshot {
   permissionMode?: PermissionMode;
   runtimeGeneration?: number;
-  baselineProfile?: SessionRuntimeProfile;
-  effectiveProfile?: SessionRuntimeProfile;
+  baselineProfile?: SessionRuntimeProfile<Kind>;
+  effectiveProfile?: SessionRuntimeProfile<Kind>;
   pendingMutation?: {
     generation: number;
     /** user = 用户在面板里登记、下一次发送才生效的选择。 */
@@ -170,7 +170,7 @@ export interface SessionControlDeps {
     callerSessionId?: string;
     targetSessionId: string;
     includeManualCompact?: boolean;
-  }): Promise<ControlResult<{ runtime: SessionRuntimeSnapshot }, 'NOT_FOUND' | 'INVALID_ARGS' | RemoteSessionControlErrorCode>>;
+  }): Promise<ControlResult<{ runtime: SessionRuntimeSnapshot<EngineKind> }, 'NOT_FOUND' | 'INVALID_ARGS' | RemoteSessionControlErrorCode>>;
   setSessionRuntime(params: {
     callerSessionId?: string;
     targetSessionId: string;
@@ -588,7 +588,7 @@ function formatProviderDeviceId(agentDeviceId: string | null | undefined): strin
   return agentDeviceId ?? LOCAL_AGENT_DEVICE;
 }
 
-function runtimeProfilePayload(profile: SessionRuntimeProfile) {
+function runtimeProfilePayload(profile: SessionRuntimeProfile<EngineKind>) {
   return {
     harness: profile.agentKind,
     model: profile.model,

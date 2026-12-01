@@ -918,4 +918,38 @@ describe('createWorktree naming authority', () => {
       baseRepo,
     );
   });
+
+  it('reserves names from restorable recycle records even after a clean branch was deleted', async () => {
+    const { configureUserDataDir, configureAppDataDir } = await import('../userDataPath');
+    const { newRecycleRecord, writeRecycleRecord } = await import('../worktree/recycleJournal');
+    configureUserDataDir(profile.root);
+    configureAppDataDir(path.join(tmpRoot, 'app-data'));
+    const archivedMeta: WorktreeMeta = {
+      sessionId: 'archived-clean',
+      generation: 'archived-clean:1',
+      name: 'pensive-lederberg',
+      path: path.join(baseRepo, '.cindy-worktrees', 'pensive-lederberg'),
+      baseRepo,
+      branch: 'cindy/pensive-lederberg',
+      sourceBranch: 'main',
+      createdAt: '2026-11-30T00:00:00Z',
+    };
+    const record = await newRecycleRecord(archivedMeta);
+    record.phase = 'removed';
+    record.snapshot = {
+      head: 'a'.repeat(40),
+      headRef: 'refs/heads/cindy/pensive-lederberg',
+      tree: 'b'.repeat(40),
+      indexTree: 'b'.repeat(40),
+      commit: 'a'.repeat(40),
+      ref: '',
+      indexHash: 'c'.repeat(64),
+      untracked: true,
+    };
+    await writeRecycleRecord(record);
+
+    // Math.random is mocked to 0 -> first pick is 'pensive-lederberg'; collision avoidance must append -2.
+    await expect(manager.resolveAvailableWorktreeName(baseRepo, 'pensive-lederberg')).resolves.toBe('pensive-lederberg-2');
+    await expect(manager.suggestName(baseRepo)).resolves.toBe('pensive-lederberg-2');
+  });
 });

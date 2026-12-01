@@ -146,6 +146,8 @@ export type PrStatusResult =
       repo: string;
       prNumber: number;
       reason: PrStatusFailureReason;
+      /** Local-only flag: a previously configured credential for this host was rejected (401). */
+      authExpired?: boolean;
     };
 
 /**

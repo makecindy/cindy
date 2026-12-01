@@ -14,6 +14,8 @@ import { REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 export interface RemoteResourceHostContext {
   /** Server-stamped device id. Providers may use it for per-controller view state, never auth. */
   controllerDeviceId: string;
+  /** Internal host guard rechecked immediately before a provider commits a write. */
+  assertWrite?: () => void;
 }
 
 export interface RemoteResourceProvider {

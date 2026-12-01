@@ -115,6 +115,8 @@ it('selects a supported native detent when opening and rotating a menu', () => {
     expect(state.sheet.isPresented).toBe(true);
     state.width = 402; state.height = 874; render();
     expect(presentationDetents).toHaveBeenLastCalledWith(['medium', 'large'], { selection: 'medium' });
+    act(() => root.render(<CompanionSheet visible initialSnap="full" title="Transcript" onClose={onClose} onClosed={onClosed}><span>Conversation</span></CompanionSheet>));
+    expect(presentationDetents).toHaveBeenLastCalledWith(['medium', 'large'], { selection: 'large' });
     expect(onClose).not.toHaveBeenCalled();
     act(() => state.sheet.onIsPresentedChange(false));
     expect(onClose).toHaveBeenCalledOnce();
