@@ -36,6 +36,7 @@ vi.mock('@google/model-viewer', () => {
 
 import { ChatImageView } from '../components/chat/ChatImageView';
 import { ModelLightbox } from '../components/chat/ModelLightbox';
+import { activateLightboxLayer, lightboxOwnsShortcutTarget } from '@/lib/lightboxLayer';
 import { toast } from '@/lib/toast';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
@@ -160,5 +161,31 @@ describe('ChatImageView 键盘交互(真实 ImageLightbox / ModelLightbox)', () 
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(document.body.querySelector('model-viewer')).toBeNull();
     expect(screen.getByRole('button', { name: 'model-preview.png' })).toBeTruthy();
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：lightboxOwnsShortcutTarget 决定集合/图片方向键是否
+//   preventDefault；background body 目标必须把快捷键交还对话选区。
+// - Bug／规则依据：#11952 round 28 review PRRT_kwDOTgdRUs6933nt；
+//   docs/design-rules/attachment-preview.md「背景消息保持可选中」。
+// - 现有覆盖缺口：既有焦点测试只覆盖 panel 内焦点与 Esc，未覆盖 body 重定位。
+// - 最小失败输入：激活 panel 后 Shift+←/→ 的 KeyboardEvent target 为 document.body。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+describe('lightbox shortcut ownership', () => {
+  it('leaves body/documentElement keyboard targets to the background conversation', () => {
+    const panel = document.createElement('div');
+    panel.setAttribute('data-lightbox-layer', '');
+    const child = document.createElement('button');
+    panel.append(child);
+    document.body.append(panel);
+    activateLightboxLayer(panel);
+    try {
+      expect(lightboxOwnsShortcutTarget(document.body, panel)).toBe(false);
+      expect(lightboxOwnsShortcutTarget(document.documentElement, panel)).toBe(false);
+      expect(lightboxOwnsShortcutTarget(child, panel)).toBe(true);
+    } finally {
+      panel.remove();
+    }
   });
 });

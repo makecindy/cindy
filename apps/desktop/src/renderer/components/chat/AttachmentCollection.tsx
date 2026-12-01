@@ -15,7 +15,7 @@ export {
   type PreviewLeaveGuard,
   type PreviewLeaveOutcome,
 } from './AttachmentCollectionContext';
-import { ImageLightbox } from './ImageLightbox';
+import { ImageLightbox, type ImageSourceSnapshot } from './ImageLightbox';
 import { VideoLightbox } from './VideoLightbox';
 import { createPortal } from 'react-dom';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewScrim } from './PreviewChrome';
@@ -39,6 +39,8 @@ export function AttachmentCollectionPreview({
   initialLine,
   triggerRef,
   leaveGuardRef,
+  pendingSourceRef,
+  onLeaveSettled,
 }: {
   items: readonly AttachmentCollectionItem[];
   source: string;
@@ -48,6 +50,8 @@ export function AttachmentCollectionPreview({
   initialLine?: number;
   triggerRef?: React.RefObject<HTMLElement | null>;
   leaveGuardRef?: { current: PreviewLeaveGuard | null };
+  pendingSourceRef?: { current: ImageSourceSnapshot | null };
+  onLeaveSettled?: () => void;
 }) {
   const [snapshot] = useState(() => [...openingItems]);
   // Keep the opening order and identity, but read live annotation metadata for
@@ -158,6 +162,8 @@ export function AttachmentCollectionPreview({
                   filename={item.name}
                   {...item.image}
                   onClose={close}
+                  pendingSourceRef={pendingSourceRef}
+                  onLeaveSettled={onLeaveSettled}
                 />
               ) : item.media && (item.kind === 'video' || item.kind === 'audio') ? (
                 <VideoLightbox

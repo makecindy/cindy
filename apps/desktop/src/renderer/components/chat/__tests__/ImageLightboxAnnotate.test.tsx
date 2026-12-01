@@ -1449,6 +1449,97 @@ describe('ImageLightbox annotate mode', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(lightboxImage().getAttribute('src')).toBe(SRC);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：非初始集合页 B 的保存完成后，宿主待处理的 C 请求
+  //   继续结算并显示 C，而不是被 B 的 close 清空。
+  // - Bug／规则依据：#11952 round 28 review PRRT_kwDOTgdRUs6933nz；
+  //   docs/design-rules/attachment-preview.md「宿主把浮窗改指到新图时先走确认」。
+  // - 现有覆盖缺口：既有 independent close save 用例只覆盖初始页，没有集合翻页后的内部 ImageLightbox。
+  // - 最小失败输入：A→B 标注保存挂起 -> 宿主请求 C -> B 保存完成；修复前 close 清空请求。
+  // - tier：unit；复用现有 jsdom 文件，定向套件实测低于 10s。
+  it('settles a host source request after a non-initial collection save completes', async () => {
+    let resolveSave: (() => void) | undefined;
+    const saveB = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+    function Host() {
+      const [source, setSource] = useState(SRC);
+      const items: AttachmentCollectionItem[] = [
+        {
+          id: 'a',
+          name: 'a.png',
+          source: SRC,
+          kind: 'image',
+          media: true,
+          image: { annotationEdit: { onSave: vi.fn(), onDraftChange: vi.fn() } },
+        },
+        {
+          id: 'b',
+          name: 'b.png',
+          source: NEXT_SRC,
+          kind: 'image',
+          media: true,
+          image: { annotationEdit: { onSave: saveB, onDraftChange: vi.fn() } },
+        },
+      ];
+      return (
+        <ConfirmDialogProvider>
+          <AttachmentCollectionContext.Provider value={items}>
+            <button type="button" onClick={() => setSource(THIRD_SRC)}>
+              open third
+            </button>
+            <ImageLightbox
+              src={source}
+              onClose={onClose}
+              onSourceChangeCancelled={(displayed) => setSource(displayed.src)}
+            />
+          </AttachmentCollectionContext.Provider>
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    loadImage(lightboxImage());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.next') }));
+    });
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
+    });
+    const saveDialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(
+        within(saveDialog).getByRole('button', { name: label('chat.media.annotateSave') }),
+      );
+    });
+    await waitFor(() => expect(saveB).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('open third'));
+    });
+    await act(async () => {
+      resolveSave?.();
+    });
+    const pendingDialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(
+        within(pendingDialog).getByRole('button', {
+          name: label('chat.media.annotateDiscardConfirmAction'),
+        }),
+      );
+    });
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(THIRD_SRC));
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
 
 // #8356 r4436061975: selecting a persisted annotation from a mixed collection must

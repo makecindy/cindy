@@ -408,23 +408,38 @@ interface ImageLightboxProps {
   initialItemId?: string;
   /** Called when a source-retarget leave is rejected; hosts must restore their request to the displayed source snapshot. */
   onSourceChangeCancelled?: (displayed: ImageSourceSnapshot) => void;
+  /**
+   * Internal collection bridge: non-initial collection pages share the outer
+   * host-source settlement state so a pending retarget suppresses close and is
+   * settled when their independent annotation save completes.
+   */
+  pendingSourceRef?: { current: ImageSourceSnapshot | null };
+  onLeaveSettled?: () => void;
 }
 
 /** Source fields frozen until the mounted content accepts them. */
 export type ImageSourceSnapshot = Omit<
   ImageLightboxProps,
-  'onClose' | 'onSourceChangeCancelled' | 'initialItemId'
+  | 'onClose'
+  | 'onSourceChangeCancelled'
+  | 'initialItemId'
+  | 'pendingSourceRef'
+  | 'onLeaveSettled'
 >;
 
 function sourceSnapshotFromProps({
   onClose,
   onSourceChangeCancelled,
   initialItemId,
+  pendingSourceRef,
+  onLeaveSettled,
   ...source
 }: ImageLightboxProps): ImageSourceSnapshot {
   void onClose;
   void onSourceChangeCancelled;
   void initialItemId;
+  void pendingSourceRef;
+  void onLeaveSettled;
   return source;
 }
 
@@ -567,7 +582,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
   const requestedKey = imageSourceKey(requestedSourceRef.current);
   const [activeSource, setActiveSource] = useState(() => sourceSnapshotFromProps(props));
   const activeSourceRef = useRef(activeSource);
-  const pendingSourceRef = useRef<ImageSourceSnapshot | null>(null);
+  const ownPendingSourceRef = useRef<ImageSourceSnapshot | null>(null);
+  const pendingSourceRef = props.pendingSourceRef ?? ownPendingSourceRef;
   const sourceGuardInFlightRef = useRef(false);
   const settleSourceRef = useRef<(() => void) | null>(null);
   const sourceSettlementTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -575,8 +591,11 @@ export function ImageLightbox(props: ImageLightboxProps) {
   // source back immediately; the leave guard's onLeaveSettled must not reopen
   // the same confirmation before the host sends a genuinely new request.
   const cancelledSourceKeyRef = useRef<string | null>(null);
+  const onLeaveSettledRef = useRef(props.onLeaveSettled);
+  onLeaveSettledRef.current = props.onLeaveSettled;
   const requestSettleAfterLeave = useCallback(() => {
     settleSourceRef.current?.();
+    onLeaveSettledRef.current?.();
   }, []);
   const contentLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
   const collectionLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
@@ -691,7 +710,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       disposed = true;
       if (settleSourceRef.current === settle) settleSourceRef.current = null;
     };
-  }, [requestedKey, activeLeaveGuardRef]);
+  }, [requestedKey, activeLeaveGuardRef, pendingSourceRef]);
 
   const annotationDisabled = Boolean(requestedSourceRef.current.annotationDisabled);
   const latestAnnotationEdit = requestedSourceRef.current.annotationEdit;
@@ -779,6 +798,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
       initialItemId={props.initialItemId}
       onClose={props.onClose}
       leaveGuardRef={collectionLeaveGuardRef}
+      pendingSourceRef={pendingSourceRef}
+      onLeaveSettled={requestSettleAfterLeave}
       initial={(imageProps) => (
         <ImageLightboxContent
           key={contentKey}
