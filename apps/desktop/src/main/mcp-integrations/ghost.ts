@@ -267,6 +267,7 @@ export interface GhostGatewayPorts {
   getGhostHandoffStore: typeof import('../cindy-brain/index.js').getGhostHandoffStore;
   writeForgeScaffoldWithStableParent: typeof import('../cindy-brain/forgeScaffoldCapability.js').writeForgeScaffoldWithStableParent;
   currentPublisherIdentity: typeof import('../plugin-publisher/host.js').currentPublisherIdentity;
+  currentPublishTargets: typeof import('../plugin-publisher/host.js').currentPublishTargets;
   getPluginPublisherOrchestrator: typeof import('../plugin-publisher/host.js').getPluginPublisherOrchestrator;
   startPluginPublish: typeof import('../plugin-publisher/host.js').startPluginPublish;
   blobStore: typeof import('../cindy-media/blobStore.desktop.js');
@@ -289,7 +290,7 @@ interface LocalSettingsToolCall {
 
 /** Shared plugin discovery, authorization and tool execution. The launchers supply
  * their real platform services; all consent, identity and grant rules stay here. */
-type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
+type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
@@ -298,6 +299,18 @@ export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Part
   /** Optional read-only Goal activity probe injected by launchers that run GoalController. */
   isSessionGoalActive?: (sessionId: string) => Promise<boolean>;
 };
+
+/**
+ * Publish targets reported to the Agent (#1541). Only the launcher knows the auth state: a
+ * personal identity is public-only, so the Agent must not ask. A Host without the port (the
+ * headless Node Host) reports null ("unknown"), and so does a launcher that is signed out or has
+ * an unusable organization identity — never public-only (MagicLizi review on #12495).
+ */
+export function publishTargetsFromPort(
+  port: (() => Array<'organization' | 'public'> | null) | undefined,
+): Array<'organization' | 'public'> | null {
+  return port?.() ?? null;
+}
 
 export function createGhostGateway(ports: PluginGatewayPorts) {
 const { classifyGhostVisibility, classifyInstalledGhostVisibility, preferLatestLocalOrPublicGhosts } = createGhostVisibility(ports.t);
@@ -308,6 +321,10 @@ function requireService<K extends PlatformService>(key: K): GhostGatewayPorts[K]
   const service = ports[key];
   if (!service) throwIpcError('UNSUPPORTED_CAPABILITY', 'The execution Host has not connected this service: ' + key);
   return service as GhostGatewayPorts[K];
+}
+
+function forgePublishTargets(): Array<'organization' | 'public'> | null {
+  return publishTargetsFromPort(ports.currentPublishTargets);
 }
 
 
@@ -2297,7 +2314,10 @@ function getCindyGhostsMcpDeps(
         else if (input.action === 'submission') result = await requireService('community').myPluginSubmission(input.pluginId, input.submissionId);
         else if (input.action === 'detail') result = await requireService('community').myPluginDetail(input.pluginId, input.cursor);
         await authority.assert();
-        return { ok: true, result };
+        // ghost_my_plugins also tells the Agent which publish targets this identity has (#1541).
+        return input.action === 'list' || input.action === 'detail'
+          ? { ok: true, result, publishTargets: forgePublishTargets() }
+          : { ok: true, result };
       } catch (error) {
         try { requireService('community').mapContributionError(error); } catch (safe) {
           return {
@@ -3284,6 +3304,7 @@ function getCindyGhostsMcpDeps(
             name: packed.manifest.name,
             version: packed.manifest.version,
             publishToken: staged.ticket,
+            publishTargets: forgePublishTargets(),
             note: `${iconNote}已打包为待发布产物。仅企业组织成员可用 ghost_forge_publish 提交;个人账号不可用。`,
           };
         }
@@ -3294,6 +3315,7 @@ function getCindyGhostsMcpDeps(
           id: packed.manifest.id,
           name: packed.manifest.name,
           version: packed.manifest.version,
+          publishTargets: forgePublishTargets(),
           note: `${iconNote}已完成校验和打包；本工具不会安装或更新插件。`,
         };
       });
@@ -3358,6 +3380,7 @@ function getCindyGhostsMcpDeps(
           enabled: installed.ghost.enabled,
           instanceId: installedGhostStoragePart(installed.ghost),
           namespace: installed.ghost.namespace ?? null,
+          publishTargets: forgePublishTargets(),
           note:
             installed.action === 'installed'
               ? `${packedAttempt.iconNote}插件已完成校验、打包和安装，并已启用。`
@@ -3384,7 +3407,7 @@ function getCindyGhostsMcpDeps(
         };
       }
     },
-    async forgePublish({ token }): Promise<CindyForgePublishResult> {
+    async forgePublish({ token, audienceHint }): Promise<CindyForgePublishResult> {
       const boundaryPending = isAppSessionBoundaryPending();
       const consumed = consumeForgePackForPublish(getForgePackStagingController(), {
         token,
@@ -3412,18 +3435,25 @@ function getCindyGhostsMcpDeps(
       const ticket = consumed.ticket;
       if (!requireService('currentPublisherIdentity')()) {
         releaseForgePackStaging(ticket.stagingPath);
-        return {
-          ok: false,
-          errorCode: 'NOT_ORG_MEMBER',
-          message: '需要组织身份才能发布插件',
-        };
+        // Only an explicit personal identity is sent to the public market; an unknown one is not.
+        return forgePublishTargets()?.join() === 'public'
+          ? {
+              ok: false,
+              errorCode: 'NOT_ORG_MEMBER',
+              message: '当前是个人身份，只能发布到公开市场：按手册 §7.3 用 ghost_contribution_prepare 投稿，不要再询问发布目标。',
+            }
+          : {
+              ok: false,
+              errorCode: 'PUBLISHER_IDENTITY_UNAVAILABLE',
+              message: '无法确认当前的组织身份（可能未登录，或登录信息不完整）。请让用户确认已登录组织账号后重试；不要改为发布到公开市场。',
+            };
       }
       try {
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),
-        });
+        }, audienceHint);
         return {
           ok: true,
           transferId: started.transferId,

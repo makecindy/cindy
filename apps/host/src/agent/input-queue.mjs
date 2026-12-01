@@ -6,6 +6,7 @@ import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
+import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { assertHostTaskExecutionSupported } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
@@ -578,6 +579,20 @@ export function createInputQueue(deps) {
       state.commands = result;
       return result;
     }
+    function parseControlBoundary(id, opts) {
+      return {
+        expectedInputGeneration: coordinator.getGeneration(id),
+        expectedClearBoundary: readExpectedClearBoundary(opts),
+      };
+    }
+    function assertControlBoundary(id, check) {
+      if (!coordinator.isGenerationCurrent(id, check.expectedInputGeneration)) {
+        throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
+      }
+      const currentBoundary = coordinator.getClearBoundaryMs(id);
+      assertExpectedClearBoundary(id, check.expectedClearBoundary);
+      return currentBoundary;
+    }
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
     }
@@ -586,15 +601,19 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
-    async function mutate(id, fn) {
+    async function mutate(id, fn, boundary) {
       return command(id, async state => {
         // Editing, removing or moving a queued input writes the queue the desktop may be using.
         refuseWhileHeld();
+        if (boundary) assertControlBoundary(id, boundary);
         coordinator.setExecutionPaused(id, true);
-        const result = fn();
-        await flushed(id);
-        if (!state.persistenceError) unpause(id);
-        return project(result);
+        try {
+          const result = fn();
+          await flushed(id);
+          return project(result);
+        } finally {
+          if (!state.persistenceError) unpause(id);
+        }
       });
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
@@ -1207,18 +1226,13 @@ export function createInputQueue(deps) {
        * attached by the Device Link adapter and checked again by the turn executor.
        */
       assertRemoteInputControlBoundary(id, opts) {
-        const expectedInputGeneration = coordinator.getGeneration(id);
-        const expectedClearBoundary = readExpectedClearBoundary(opts);
+        const check = parseControlBoundary(id, opts);
         return command(id, () => {
-          if (!coordinator.isGenerationCurrent(id, expectedInputGeneration)) {
-            throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
-          }
-          const currentBoundary = coordinator.getClearBoundaryMs(id);
-          assertExpectedClearBoundary(id, expectedClearBoundary);
+          const currentBoundary = assertControlBoundary(id, check);
           return {
             expectedClearBoundaryMs: currentBoundary,
-            expectedInputGeneration,
-            inputAbortSignal: coordinator.getInputAbortSignal(id, expectedInputGeneration),
+            expectedInputGeneration: check.expectedInputGeneration,
+            inputAbortSignal: coordinator.getInputAbortSignal(id, check.expectedInputGeneration),
           };
         });
       },
@@ -1348,7 +1362,18 @@ export function createInputQueue(deps) {
           return { ...api.projection(id), inputDeliveryCancelled: cancelled };
         }, { restoreQueue: false });
       },
-      updateText: (id, clientId, text) => mutate(id, () => coordinator.updateText(id, clientId, text)),
+      async updateText(id, clientId, text, opts) {
+        if (typeof text !== 'string') throwIpcError('INVALID_PARAMS', 'newText required');
+        const remote = isDeviceLinkInvoke();
+        const source = readDeviceLinkInvokeSourceDevice();
+        const mobile = isMobileControllerInvoke();
+        // Host advertises no reference snapshots. Keep remote links as literal text.
+        return mutate(id, () => coordinator.updateText(id, clientId, text, undefined, undefined, remote,
+          remote ? updated => {
+            const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
+            return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
+          } : undefined), parseControlBoundary(id, opts));
+      },
       updateContent(id, clientId, item) {
         return command(id, async (state, admission) => {
           refuseWhileHeld();
@@ -1395,7 +1420,14 @@ export function createInputQueue(deps) {
         );
       },
       updateQueuedWorkingDir: (id, workingDir) => coordinator.updateQueuedWorkingDir(id, workingDir),
-      setEditLock: (id, clientId, locked) => command(id, () => coordinator.setEditLock(id, clientId, locked)),
+      setEditLock(id, clientId, locked, opts) {
+        const boundary = parseControlBoundary(id, opts);
+        return command(id, () => {
+          refuseWhileHeld();
+          assertControlBoundary(id, boundary);
+          return coordinator.setEditLock(id, clientId, locked);
+        });
+      },
       // This endpoint clears pending inputs, not persisted history. Only the
       // history service may advance the durable conversation clear boundary.
       clearSession: id => stop(id, { keepQueue: false }),
