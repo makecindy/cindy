@@ -188,7 +188,7 @@ test('every engine the Host assembles resolves per-model context the way the des
  *   Skill 清单（内置与插件提供，放行表第 2b 行），三个引擎拿到的是同一个函数。
  * - 规则依据：桌面三个构造点都注入 readDisabledSkillPaths（maker-host/index.ts、pi-host.ts）；
  *   Host 之前没有注入，用户在桌面禁用的 Skill 在 Host 任务里仍会被加载。
- * - 最小失败输入：任一引擎缺这个依赖。
+ * - 最小失败输入：任一引擎缺这个依赖，或宿主把已安装的 cua-driver Skill 强制停用在 Pi 上。
  * - tier：unit（只构造实例，偏好写进临时 profile）。
  */
 test('every engine the Host assembles skips the Skills the user disabled and gets the plugin roster and managed Skills', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -234,9 +234,9 @@ test('every engine the Host assembles skips the Skills the user disabled and get
   const disabled = skillActivationKey(skill);
   for (const [kind, agent] of [['claude-code', graph.agent], ['codex', graph.codex], ['pi', graph.pi]]) {
     assert.equal(typeof agent.deps.getDisabledSkillPaths, 'function', kind);
-    const disabledList = agent.deps.getDisabledSkillPaths();
+    const disabledList = await agent.deps.getDisabledSkillPaths();
     assert.ok(disabledList.includes(disabled), `${kind} sees the disabled Skill`);
-    assert.ok(disabledList.includes(cuaSkill), `${kind} suppresses the raw cua-driver Skill`);
+    assert.equal(disabledList.includes(cuaSkill), kind !== 'pi', `${kind} driver Skill routing`);
     // The desktop gives all three engines the plugin roster (maker-host/index.ts, pi-host.ts).
     assert.equal(agent.deps.getGhostRosterPrompt, rosterPrompt, `${kind} plugin roster`);
     // The desktop gives all three engines listCindyManagedSkills (maker-host/index.ts, pi-host.ts).

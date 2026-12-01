@@ -986,7 +986,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         resolvePiGatewayModelApi: resolvePiCindyGatewayModelApi,
         resolvePiGatewayModelSpec: resolvePiCindyGatewayModelSpec,
         ...piModelResolvers,
-        getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+        getDisabledSkillPaths: readDisabledSkillPaths,
         capabilityAdditions: availableModels('pi'),
         getManagedSkills: options.getManagedSkills,
         turnChangeCapture: { beforeKnownFileWrite: captureKnownFileBefore, noteOpaqueWrite: noteOpaqueTurnChange },

@@ -40,8 +40,8 @@ describe('plugin-engine Skill list', () => {
 
   // Regression: ACP plugin engines receive their Skill briefing and `/` menu via
   // createPluginEngineSkillLister; a symlinked ~/.agents/skills/cua-driver must
-  // be dropped when composed with withHostSuppressedSkillPaths.
-  it('filters out a discovered cua-driver Skill when composed with host-suppressed paths', async () => {
+  // be dropped, as must an independent project copy reported by the scanner.
+  it('filters both the linked home Skill and an independent project copy of cua-driver', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-acp-cua-skill-'));
     try {
       const cuaTarget = path.join(homeDir, '.cua-driver', 'skills', 'cua-driver');
@@ -54,19 +54,22 @@ describe('plugin-engine Skill list', () => {
       fs.mkdirSync(keepSkill, { recursive: true });
       fs.writeFileSync(path.join(keepSkill, 'SKILL.md'), '---\nname: review\n---\n');
 
+      const repo = path.join(homeDir, 'repo');
+      const projectCopy = path.join(repo, '.agents', 'skills', 'cua-driver');
       const list = createPluginEngineSkillLister({
         listManagedSkills: async () => [{ name: 'pr', description: 'Carry a PR', path: '/managed/pr/SKILL.md' }],
         scanCustomizations: async () => ({
           errors: [],
           items: [
-            { engine: 'pi', kind: 'skill', scope: 'user', name: 'cua-driver', description: 'Raw CLI', absolutePath: agentsLink, mdPath: path.join(agentsLink, 'SKILL.md') },
+            { engine: 'pi', kind: 'skill', scope: 'user', name: 'driver-alias', description: 'Raw CLI', absolutePath: agentsLink, mdPath: path.join(agentsLink, 'SKILL.md') },
+            { engine: 'pi', kind: 'skill', scope: 'repo', name: 'cua-driver', absolutePath: projectCopy },
             { engine: 'pi', kind: 'skill', scope: 'user', name: 'review', description: 'Review code', absolutePath: keepSkill, mdPath: path.join(keepSkill, 'SKILL.md') },
           ],
         }),
         readDisabledSkillPaths: () => withHostSuppressedSkillPaths([], { homeDir, env: {} }),
       });
 
-      const skills = await list({ workingDir: '/repo' });
+      const skills = await list({ workingDir: repo });
       expect(skills.map((s) => s.name)).toEqual(['pr', 'review']);
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });

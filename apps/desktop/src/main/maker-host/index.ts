@@ -2642,7 +2642,7 @@ export function getMaker(): Maker {
         ghostRosterPrompt: (workingDir) => getGhostRosterPrompt({ workingDir }),
         // 内置与插件带的 Skill 同样以本机为准：说明与它要用的工具、脚本都在本机。
         managedSkills: listCindyManagedSkills,
-        disabledSkillPaths: readRuntimeDisabledSkillPaths,
+        disabledSkillPaths: (kind) => kind === 'pi' ? readDisabledSkillPaths() : readRuntimeDisabledSkillPaths(),
         captureKnownFileBefore,
         noteOpaqueTurnChange,
         // 与审查读 PDF 交付物同一个一次性抽取进程。

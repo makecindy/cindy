@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {
@@ -377,20 +377,19 @@ export function buildDesktopCapabilityRoutingPolicy(opts: {
   };
 }
 
-const DESKTOP_DRIVER_SKILL_NAMES = ['cua-driver'] as const;
+export const DESKTOP_DRIVER_SKILL_NAME = 'cua-driver';
 
 export interface HostSuppressedSkillOptions {
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
 }
 
-function hasSkillEntryFile(dir: string): boolean {
-  try {
-    return fs.statSync(dir).isDirectory()
-      && (fs.existsSync(path.join(dir, 'SKILL.md')) || fs.existsSync(path.join(dir, 'skill.md')));
-  } catch {
-    return false;
+async function hasSkillEntryFile(dir: string): Promise<boolean> {
+  for (const name of ['SKILL.md', 'skill.md']) {
+    const entry = await fs.stat(path.join(dir, name)).catch(() => null);
+    if (entry?.isFile()) return true;
   }
+  return false;
 }
 
 /**
@@ -404,16 +403,13 @@ function hasSkillEntryFile(dir: string): boolean {
  * `USER_INPUT_ACTIVE` foreground yield — especially on harnesses without a
  * host Bash guard (ACP plugin engines, Pi full access).
  *
- * Applied unconditionally for Cindy sessions (matching
- * `CLAUDE_USER_DESKTOP_DRIVER_ROUTES` above) without modifying user files on
- * disk or persisting into SkillHub preferences. Returns both lexical discovery
- * paths and their resolved realpaths so Codex `skills.config`, Claude
- * `skillOverrides`, Pi `settings.json`, ACP briefings, and `/` palettes all
- * drop the driver Skill. Clean machines incur zero overhead (returns `[]`).
+ * Used by Claude, Codex, and Cindy's ACP Skill briefing and command list.
+ * Pi retains native Skill activation. Return lexical and physical identities
+ * without writing files or persisting these exclusions in SkillHub.
  */
-export function resolveHostSuppressedSkillPaths(
+export async function resolveHostSuppressedSkillPaths(
   opts: HostSuppressedSkillOptions = {},
-): string[] {
+): Promise<string[]> {
   const homeDir = opts.homeDir ?? os.homedir();
   const env = opts.env ?? process.env;
   const customCuaHome = env.CUA_DRIVER_RS_HOME?.trim();
@@ -431,30 +427,22 @@ export function resolveHostSuppressedSkillPaths(
     ...(customClaudeDir && path.isAbsolute(customClaudeDir) ? [path.join(customClaudeDir, 'skills')] : []),
     path.join(homeDir, '.codex', 'skills'),
     ...(customCodexHome && path.isAbsolute(customCodexHome) ? [path.join(customCodexHome, 'skills')] : []),
-    path.join(homeDir, '.pi', 'agent', 'skills'),
+    path.join(homeDir, '.pi', 'agent', 'skills'), // Also scanned for ACP briefings.
   ];
-  const results = new Set<string>();
-  for (const root of candidateRoots) {
-    for (const skillName of DESKTOP_DRIVER_SKILL_NAMES) {
-      const candidate = path.join(root, skillName);
-      if (!hasSkillEntryFile(candidate)) continue;
-      results.add(candidate);
-      try {
-        results.add(fs.realpathSync.native(candidate));
-      } catch {
-        /* retain lexical path when realpath fails */
-      }
-    }
-  }
-  return [...results];
+  const discovered = await Promise.all([...new Set(candidateRoots)].map(async (root) => {
+    const candidate = path.join(root, DESKTOP_DRIVER_SKILL_NAME);
+    if (!await hasSkillEntryFile(candidate)) return [];
+    return [candidate, await fs.realpath(candidate).catch(() => candidate)];
+  }));
+  return [...new Set(discovered.flat())];
 }
 
 /** Merge user-disabled Skill paths with host-suppressed desktop-driver Skill paths. */
-export function withHostSuppressedSkillPaths(
+export async function withHostSuppressedSkillPaths(
   disabledPaths: readonly string[],
   opts: HostSuppressedSkillOptions = {},
-): readonly string[] {
-  const suppressed = resolveHostSuppressedSkillPaths(opts);
+): Promise<readonly string[]> {
+  const suppressed = await resolveHostSuppressedSkillPaths(opts);
   if (suppressed.length === 0) return disabledPaths;
   return [...new Set([...disabledPaths, ...suppressed])];
 }

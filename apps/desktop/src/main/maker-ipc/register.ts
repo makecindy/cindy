@@ -8713,7 +8713,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const readActivation = async () => {
           descriptors = await measureTraceOperation('maker:list-agent-skills:identity',
             () => builtInSkillDescriptorsAsync(app.getPath('userData'), app.getPath('appData')));
-          const paths = withHostSuppressedSkillPaths(readDisabledSkillPaths(descriptors));
+          const userDisabledPaths = readDisabledSkillPaths(descriptors);
+          const paths = kind === 'claude-code' || kind === 'codex'
+            ? await withHostSuppressedSkillPaths(userDisabledPaths)
+            : userDisabledPaths;
           disabled = new Set(paths);
           return paths;
         };

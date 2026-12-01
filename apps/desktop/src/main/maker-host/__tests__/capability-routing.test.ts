@@ -198,7 +198,7 @@ describe('desktop capability routing stays enforceable', () => {
 
 // Regression: upstream `cua-driver connect` / `cua-driver skills install` links
 // ~/.cua-driver/skills/cua-driver into ~/.agents/skills and ~/.claude/skills,
-// prompting harnesses (especially ACP / Pi without a Bash guard) to run the raw
+// prompting harnesses (especially ACP without a Bash guard) to run the raw
 // cua-driver CLI in foreground mode instead of cindy_computer.
 describe('host-suppressed desktop-driver Skill paths', () => {
   const tempDirs: string[] = [];
@@ -213,14 +213,14 @@ describe('host-suppressed desktop-driver Skill paths', () => {
     return dir;
   };
 
-  it('returns empty on a clean home and leaves user-disabled paths untouched', () => {
+  it('returns empty on a clean home and leaves user-disabled paths untouched', async () => {
     const homeDir = mkHome();
-    expect(resolveHostSuppressedSkillPaths({ homeDir, env: {} })).toEqual([]);
+    expect(await resolveHostSuppressedSkillPaths({ homeDir, env: {} })).toEqual([]);
     const userDisabled = ['/user/disabled/skill'];
-    expect(withHostSuppressedSkillPaths(userDisabled, { homeDir, env: {} })).toBe(userDisabled);
+    expect(await withHostSuppressedSkillPaths(userDisabled, { homeDir, env: {} })).toBe(userDisabled);
   });
 
-  it('collects symlinked and standalone cua-driver Skills across agent roots while ignoring unrelated skills and empty dirs', () => {
+  it('collects symlinked and standalone cua-driver Skills across agent roots while ignoring unrelated skills and empty dirs', async () => {
     const homeDir = mkHome();
     const cuaSkill = path.join(homeDir, '.cua-driver', 'skills', 'cua-driver');
     const agentsLink = path.join(homeDir, '.agents', 'skills', 'cua-driver');
@@ -246,7 +246,7 @@ describe('host-suppressed desktop-driver Skill paths', () => {
     fs.writeFileSync(path.join(unrelatedSkill, 'SKILL.md'), '---\nname: my-skill\n---\n');
     fs.mkdirSync(emptyPiDir, { recursive: true });
 
-    const resolved = resolveHostSuppressedSkillPaths({
+    const resolved = await resolveHostSuppressedSkillPaths({
       homeDir,
       env: { CUA_DRIVER_RS_HOME: customCuaHome },
     });
@@ -260,7 +260,7 @@ describe('host-suppressed desktop-driver Skill paths', () => {
     expect(resolved).not.toContain(unrelatedSkill);
     expect(resolved).not.toContain(emptyPiDir);
 
-    const merged = withHostSuppressedSkillPaths(['/user/off'], {
+    const merged = await withHostSuppressedSkillPaths(['/user/off'], {
       homeDir,
       env: { CUA_DRIVER_RS_HOME: customCuaHome },
     });
