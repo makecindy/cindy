@@ -653,10 +653,10 @@ index 0000000000000000000000000000000000000000..fa533edbbbf5c18eb1b6bcd2f1a7bcda
 +#endif
 diff --git a/ios/RNUITextViewParagraph.mm b/ios/RNUITextViewParagraph.mm
 new file mode 100644
-index 0000000000000000000000000000000000000000..b1a3fde3cad31322baf504d43a418dd15b4794b1
+index 0000000000000000000000000000000000000000..5c618ea1b83bdc7f5a1c77dea6b559659cfcc908
 --- /dev/null
 +++ b/ios/RNUITextViewParagraph.mm
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,118 @@
 +#import "RNUITextViewParagraph.h"
 +#import <UIKit/UIKit.h>
 +#import <react/renderer/textlayoutmanager/RCTAttributedTextUtils.h>
@@ -669,7 +669,11 @@ index 0000000000000000000000000000000000000000..b1a3fde3cad31322baf504d43a418dd1
 +  if (![text containsAttachmentsInRange:range]) return [text.string substringWithRange:range];
 +  NSMutableString *result = [NSMutableString new];
 +  [text enumerateAttribute:ReferenceTitle inRange:range options:0 usingBlock:^(NSString *title, NSRange part, BOOL *) {
-+    [result appendString:title ?: [text.string substringWithRange:part]];
++    if (title) {
++      for (NSUInteger i = 0; i < part.length; i++) [result appendString:title];
++    } else {
++      [result appendString:[text.string substringWithRange:part]];
++    }
 +  }];
 +  return result;
 +}
@@ -678,7 +682,7 @@ index 0000000000000000000000000000000000000000..b1a3fde3cad31322baf504d43a418dd1
 +  __block NSUInteger source = offset;
 +  [text enumerateAttribute:ReferenceTitle inRange:NSMakeRange(0, MIN(offset, text.length)) options:0
 +      usingBlock:^(NSString *title, NSRange part, BOOL *) {
-+    if (title) source += title.length - part.length;
++    if (title) source += part.length * (title.length - 1);
 +  }];
 +  return source;
 +}

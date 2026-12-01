@@ -6528,7 +6528,7 @@ export function useLinkedSession(sessionId: string | undefined, deviceId: string
   const snapshot = useRef<{ title: string | null; status: MobileLinkedTaskStatus | null }>({ title: null, status: null });
   const read = useCallback(() => {
     const row = sessionId ? sessionById(sessionId) : undefined;
-    const session = !deviceId || row?.deviceLinkDeviceId === deviceId ? row : undefined;
+    const session = !deviceId || row?.deviceLinkDeviceId === deviceId || row?.canonicalDeviceId === deviceId ? row : undefined;
     const title = session?.title?.trim() || null;
     const status = showStatus && sessionId ? linkedTaskStatus(sessionId, deviceId, session) : null;
     if (title !== snapshot.current.title || status !== snapshot.current.status) snapshot.current = { title, status };

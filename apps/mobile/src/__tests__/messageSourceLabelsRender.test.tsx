@@ -1707,12 +1707,6 @@ it('renders companion started tasks in the reply footer and standalone card with
       deviceLinkDeviceId: 'dev-1',
     },
   ]);
-  remoteSessionStore.applySessionActivity('dev-1', {
-    sessionId: 'task-live',
-    phase: 'running',
-    attention: false,
-    updatedAt: Date.now(),
-  });
 
   const rawRows: RemoteMessage[] = [
     msg('u1', '整理模型入口', null),
@@ -1738,6 +1732,16 @@ it('renders companion started tasks in the reply footer and standalone card with
     const footer = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksFooter"]');
     expect(footer?.textContent).toContain('开了任务');
     expect(footer?.textContent).toContain('盘点模型配置入口的智能路由接入与切换方式');
+    expect(footer?.textContent).toContain('空闲');
+    act(() => remoteSessionStore.setDeviceIdentity([{ deviceId: 'relinked-mac', name: 'Mac' }]));
+    mounted.rerender({ remoteDeviceId: 'unrelated-mac' });
+    expect(footer?.textContent).toContain('旧标题');
+    expect(footer?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
+    mounted.rerender({ remoteDeviceId: 'relinked-mac' });
+    expect(footer?.textContent).toContain('盘点模型配置入口的智能路由接入与切换方式');
+    expect(footer?.textContent).toContain('空闲');
+    act(() => remoteSessionStore.batch(() =>
+      remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'task-live', phase: 'running', attention: false })));
     expect(footer?.textContent).toContain('运行中');
     act(() => remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'task-live', phase: 'error', attention: false }));
     expect(footer?.textContent).toContain('出错');
@@ -1760,5 +1764,6 @@ it('renders companion started tasks in the reply footer and standalone card with
   } finally {
     mounted.unmount();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', []);
+    remoteSessionStore.setDeviceIdentity([]);
   }
 });
