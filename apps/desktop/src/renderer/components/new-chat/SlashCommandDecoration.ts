@@ -280,7 +280,11 @@ export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
       },
       apply(tr, old, oldState): SlashCommandPluginState {
         const roster = tr.getMeta(META_KEY) as SlashCommandRoster | undefined;
-        if (roster) return { commands: roster, decorations: buildDecorations(tr.doc, roster) };
+        if (roster) return {
+          commands: roster,
+          decorations: buildDecorations(tr.doc, roster),
+          editingRange: trackEditedRange(tr, old, oldState),
+        };
         const editingRange = trackEditedRange(tr, old, oldState);
         return {
           commands: old.commands,
