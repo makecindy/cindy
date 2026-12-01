@@ -295,6 +295,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       const liveProjection = {
         isCompanion: (...args: Parameters<Identity['projection']['isCompanion']>) => (activeIdentity ?? person).projection.isCompanion(...args),
         memberName: (...args: Parameters<Identity['projection']['memberName']>) => (activeIdentity ?? person).projection.memberName(...args),
+        publicMemberName: (...args: Parameters<Identity['projection']['publicMemberName']>) => (activeIdentity ?? person).projection.publicMemberName(...args),
+        agentMemberName: (...args: Parameters<Identity['projection']['agentMemberName']>) => (activeIdentity ?? person).projection.agentMemberName(...args),
         messageView: (...args: Parameters<Identity['projection']['messageView']>) => (activeIdentity ?? person).projection.messageView(...args),
         isAssistant: (...args: Parameters<Identity['projection']['isAssistant']>) => (activeIdentity ?? person).projection.isAssistant(...args),
       };
