@@ -258,15 +258,14 @@ export function providerModelsForRoute(
   upstream: string,
   protocol?: ProviderWireProtocol | PiModelApi,
 ): ProviderModelRecord[] {
-  const api = protocol === "openai-chat" ? "openai-completions" : protocol;
-  const models = Object.values(PROVIDER_MODEL_CATALOG.providers)
-    .flat()
-    .filter(
-      (row) =>
-        normalize(row.upstream) === normalize(upstream) &&
-        (api === undefined || row.execution.pi.api === api),
-    );
-  return models.filter(
-    (row) => providerModelRecord(row.id, upstream, protocol) === row,
-  );
+  const catalogEndpoint = copilotCatalogEndpoint(normalize(upstream));
+  const ids = new Set(generationRows
+    .filter(row => normalize(row.upstream) === catalogEndpoint)
+    .map(row => row.id));
+  const models: ProviderModelRecord[] = [];
+  for (const id of ids) {
+    const record = providerModelRecord(id, upstream, protocol);
+    if (record) models.push(record);
+  }
+  return models;
 }

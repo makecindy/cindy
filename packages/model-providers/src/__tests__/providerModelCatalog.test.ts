@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   providerCatalogForPi,
   providerModelRecord,
+  providerModelsForRoute,
 } from "../providerModelCatalog.js";
 import { buildUserProvider } from "../user-provider.js";
 import { BUNDLED_CATALOG } from '../builtin.js';
@@ -51,6 +52,12 @@ describe("standard provider catalog", () => {
         compat: { supportsReasoningEffort: true } } },
     });
     expect(providerModelRecord('gemini-4-carbon', root + '.example.org' + path)).toBeUndefined();
+    const chatModels = providerModelsForRoute(upstream, 'openai-chat');
+    expect(chatModels.filter(row => row.id === 'gemini-4-carbon')).toEqual([
+      providerModelRecord('gemini-4-carbon', upstream, 'openai-chat'),
+    ]);
+    expect(chatModels.every(row => row.execution.pi.api === 'openai-completions')).toBe(true);
+    expect(providerModelsForRoute(root + '.example.org' + path)).toEqual([]);
   });
 
   // #10269, unit: discovery supplies only Carbon's ID on a Messages connection.
