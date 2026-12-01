@@ -809,7 +809,22 @@ export type GhostMessageHook = (typeof GHOST_MESSAGE_HOOKS)[number];
  * 新增节点 = 在本目录加一项 + 在 Host 对应流程按任务配置调用 screenControlPoint。
  */
 export const GHOST_CONTROL_POINT_FAILURE_ACTIONS = ['allow', 'skip', 'block'] as const;
-export type GhostControlPointFailureAction = (typeof GHOST_CONTROL_POINT_FAILURE_ACTIONS)[number];
+/**
+ * 只对纯优化类节点开放的第四档：插件超时或报错时按原始结果放行，而不是把已经跑完的
+ * 工具判为失败。它不是通用档位，`failureActions` 需逐点声明。
+ */
+export const GHOST_OPTIMIZING_FAILURE_ACTIONS = ['allow', 'skip-optimization', 'block'] as const;
+
+/**
+ * 出错处理档位的全集。新增一档只改这里（并入常量与联合类型），
+ * 分档开放仍由每个节点的 `failureActions` 决定——避免"值加了、类型没加"的分叉。
+ */
+export const GHOST_FAILURE_ACTIONS = [
+  ...GHOST_CONTROL_POINT_FAILURE_ACTIONS,
+  ...GHOST_OPTIMIZING_FAILURE_ACTIONS,
+] as const;
+export type GhostControlPointFailureAction = (typeof GHOST_FAILURE_ACTIONS)[number];
+export type GhostOptimizingFailureAction = (typeof GHOST_OPTIMIZING_FAILURE_ACTIONS)[number];
 
 export type GhostControlPointAction = 'allow' | 'skip' | 'block' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
 
@@ -873,7 +888,7 @@ export const GHOST_CONTROL_POINTS = {
   },
   'will-model-request': {
     actions: ['allow', 'route', 'transform', 'skip', 'block'],
-    failureActions: ['allow', 'skip', 'block'],
+    failureActions: ['allow', 'skip', 'block', 'skip-optimization'],
     defaultOnFailure: 'block',
     timeoutMs: 1_000,
     permissionKey: 'subscribe:hooks:model-request',
@@ -900,7 +915,14 @@ export const GHOST_CONTROL_POINTS = {
     labelKey: 'subscribeToolCall', detailKey: 'subscribeToolCallDetail',
   },
   'did-tool-result': {
-    actions: ['allow', 'block', 'tool'], failureActions: ['allow', 'block'],
+    actions: ['allow', 'block', 'tool'],
+    /**
+     * `skip-optimization`:这个节点只是纯优化(改写/补充工具结果),插件超时或报错时直接用
+     * 原始结果放行——工具本身已经跑完了,没有理由因为它改写不了而把已得的结果判失败。
+     * 默认仍是 `block`(插件自报的拒绝照旧生效)。只在本节点开放,其它控制点失错仍按
+     * 原三档处理。
+     */
+    failureActions: GHOST_OPTIMIZING_FAILURE_ACTIONS,
     defaultOnFailure: 'block', timeoutMs: 1_000, permissionKey: 'subscribe:hooks:tool-result',
     labelKey: 'subscribeToolResult', detailKey: 'subscribeToolResultDetail',
   },
@@ -9652,12 +9674,15 @@ export interface GhostRuntimePointData {
   route: GhostModelRoute;
   text?: string;
   attachmentCount?: number;
-  /** Pi selects the native model before serialization, then processes its payload. */
+  /** Pi selects the native model before serialization; Pi/Claude/Codex all expose `payload`. */
   phase?: 'select' | 'payload';
   request?: Record<string, unknown>;
+  /** Present when oversized string fields in `request` were replaced by `__cindy_retained__:<token>` placeholders. */
+  retained?: Array<{ token: string; chars: number; preview: string }>;
 }
 
-export const GHOST_MODEL_REQUEST_MAX_CHARS = 1_048_576;
+/** Upper frame ceiling for `will-model-request` (`phase: 'payload'`); compaction still triggers above 1 MiB. */
+export const GHOST_MODEL_REQUEST_MAX_CHARS = 4_194_304;
 
 export interface GhostMemorySearchPointData {
   sessionId: string;
@@ -9687,7 +9712,7 @@ export interface GhostPickerModel {
 export type GhostControlPointResult =
   | { action: 'allow' }
   | {
-      action: 'skip' | 'block';
+      action: 'skip' | 'block' | 'skip-optimization';
       ghostId: string;
       ghostName: string;
       reason: string;

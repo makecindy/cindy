@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具掛鉤僅支援本機 Claude Code 與 Pi。",
     "title": "任務插件",
     "description": "為這個任務選擇插件。修改從下一則訊息起生效。",
-    "unsupported": "每次請求前處理僅支援本機 Pi，目前任務的引擎不支援。",
+    "unsupported": "每次請求前處理支援本機 Pi、Claude Code 與 Codex，目前任務的引擎或執行位置不支援。",
     "failed": "無法讀取或儲存設定，請重新開啟此面板再試。"
   },
   "sharedTaskRecovery": {
@@ -9234,7 +9234,13 @@
         "localOidcUnavailable": "此開發副本不會取得企業身分。需要自測時，請透過 Forge 明確安裝到目前企業。",
         "personalTarget": "個人",
         "sourceChanged": "這次更新會改為本機來源。舊帳號和資料會隔離保留，需要重新連接帳號。",
-        "otherCopies": "已有 {{count}} 份同名插件；它們不會被覆蓋或停用。另裝的插件需要單獨連接帳號。"
+        "otherCopies": "已有 {{count}} 份同名插件；它們不會被覆蓋或停用。另裝的插件需要單獨連接帳號。",
+        "originRepository": "儲存庫 {{repository}}",
+        "originRepositoryRef": "儲存庫 {{repository}}（{{ref}}）",
+        "originLocalFolder": "本機資料夾",
+        "originSourceChanged": "這次更新的來源與已安裝的版本不同。舊帳號和資料會隔離保留，需要重新連接帳號。請確認你信任上面顯示的儲存庫後再繼續。",
+        "sourceChangedIsolated": "這次更新的來源與已安裝的版本不同。舊帳號和資料會隔離保留，需要重新連接帳號。",
+        "marketSourceChanged": "這次更新會改為插件市場裡的版本。舊帳號和資料會隔離保留，需要重新連接帳號。"
       },
       "trust": {
         "official": "Cindy 官方插件",
@@ -9315,6 +9321,8 @@
         "hostTools_handoffDetail": "透過 Cindy 的任務工具向現有任務傳送訊息。需要目前任務情境的操作須明確指定任務。",
         "hostTools_usage": "讀取用量與電腦組狀態",
         "hostTools_usageDetail": "讀取目前 Cindy 帳號在本機已連接的 Claude/Codex 帳號識別碼、方案、配額時段及更新時間，以及本機或同帳號已授權其他電腦上已記錄的每日/型號用量、估算費用、電腦組設定與狀態、可見的成員和裝置識別碼、名稱及頭像。無法讀取訂閱登入電子郵件、帳號目錄、內部指紋、憑證或檔案，也無法修改帳號或設定。還可讀取有權存取的任務配額，包括同帳號已授權的電腦及允許查看配額的分享供應商。",
+        "hostTools_github": "GitHub PR 與任務關聯",
+        "hostTools_githubDetail": "在本機或同一 Cindy 帳號下已連線的其他電腦上，讀取 GitHub PR 的狀態、變更和詳細資料，並尋找或管理任務的 PR 關聯。",
         "hostTools_settings": "應用程式設定",
         "hostTools_settingsDetail": "透過 Cindy 的設定工具讀取及修改應用程式設定；不傳回金鑰，也不代你完成機密輸入。",
         "hostTools_scheduler": "自動化管理",
@@ -9401,11 +9409,11 @@
         "subscribeStartTurn": "可在選定任務的每次回覆前選擇模型",
         "subscribeStartTurnDetail": "僅在你為任務選擇此插件時，讀取本則訊息並選擇已連接的模型、推理強度及 Fast。出錯按該任務的設定處理，不能替你批准操作。",
         "subscribeModelRequest": "可在選定任務中處理每次模型請求",
-        "subscribeModelRequestDetail": "僅在你為任務選擇此插件時，讀取並處理傳送給模型的請求內容，調整模型和參數。目前僅支援本機 Pi；出錯按任務設定處理，不包含連接憑證。",
+        "subscribeModelRequestDetail": "僅在你為任務選擇此插件時，讀取並改寫傳送給模型的完整對話上下文、工具輸出與參數（含大載荷），支援本機 Pi、Claude Code 與 Codex；出錯按任務設定處理，不包含連接憑證。",
         "subscribeToolCall": "可處理所選任務的工具呼叫",
         "subscribeToolCallDetail": "可讀取、修改或拒絕工具參數，實際支援隨引擎而異；不能替你批准操作。",
         "subscribeToolResult": "可處理所選任務的工具結果",
-        "subscribeToolResultDetail": "可讀取結果，按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
+        "subscribeToolResultDetail": "可讀取完整工具結果（含大載荷輸出），按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
         "subscribeStartTask": "可為新任務選模型",
         "subscribeStartTaskDetail": "新任務選了它提供的模型時，它會看第一則訊息，從你已連接的模型裡選一個。這個節點只在第一則訊息送出前執行一次。",
         "card": "渲染訊息卡片",
@@ -19095,6 +19103,7 @@
           }
         },
         "unresolved": "{{count}} 條未解決的 review 評論",
+        "checksFailed": "{{count}} 項檢查失敗",
         "summaryAria": "查看 PR #{{number}} 摘要",
         "unresolvedLabel": "未解決的 review 評論",
         "checks": "檢查",
@@ -19815,7 +19824,8 @@
         "onFailure": {
           "allow": "照常執行",
           "skip": "跳過這次",
-          "block": "停止並記為失敗"
+          "block": "停止並記為失敗",
+          "skip-optimization": "跳過最佳化並繼續"
         }
       },
       "validation": {
@@ -21761,6 +21771,19 @@
     },
     "rolePill": {
       "unread": "未讀更新",
+      "identifier": "Worker 識別碼",
+      "copyIdentifier": "複製 Worker 識別碼",
+      "identifierCopied": "已複製 Worker 識別碼",
+      "identifierCopyFailed": "無法複製 Worker 識別碼。",
+      "deviceLabel": "執行裝置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待處理",
+      "status": {
+        "idle": "閒置",
+        "running": "執行中",
+        "done": "已完成",
+        "error": "發生錯誤"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 執行中",
@@ -21778,9 +21801,8 @@
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左側的 Worker",
       "scrollWorkersRightEdge": "已是最右側的 Worker",
-      "errorBadge": "錯誤",
       "errorBadgeAria": "有 Worker 出錯",
-      "awaitingBadgeAria": "有 Worker 等待你回覆",
+      "awaitingBadgeAria": "有 Worker 待處理",
       "executionDevice": "在 {{device}} 執行",
       "deviceUnreachable": "暫時無法取得狀態",
       "unknownDevice": "另一台電腦",

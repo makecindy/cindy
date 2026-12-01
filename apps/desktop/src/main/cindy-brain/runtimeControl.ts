@@ -1,4 +1,4 @@
-import { GHOST_CONTROL_POINTS, type GhostRuntimeControlPointResult, type GhostControlPointData } from '../../shared/ghost.js';
+import { GHOST_CONTROL_POINTS, type GhostControlPointData, type GhostControlPointFailureAction, type GhostOptimizingFailureAction, type GhostRuntimeControlPointResult } from '../../shared/ghost.js';
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../shared/pluginRuntime.js';
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
@@ -23,7 +23,7 @@ type WaitBudget = ReturnType<typeof createWaitBudget>;
 
 export class RuntimePluginControlError extends Error {
   constructor(
-    readonly action: 'skip' | 'block',
+    readonly action: Exclude<GhostControlPointFailureAction, 'allow'> | GhostOptimizingFailureAction,
     readonly pluginId: string,
     readonly failure: boolean,
     readonly reason = '',
@@ -38,6 +38,7 @@ export function createRuntimePluginControl(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   captureOwner(): () => boolean;
   screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
+  warmSession?(sessionId: string): void;
   now?(): number;
 }) {
   const now = deps.now ?? (() => performance.now());
@@ -49,6 +50,7 @@ export function createRuntimePluginControl(deps: {
   };
   return {
     beginTurn,
+    warmSession: (sessionId: string) => { deps.warmSession?.(sessionId); },
     forgetSession: (sessionId: string) => { turns.delete(sessionId); },
     requestBudget: () => createWaitBudget(1_000, now),
     /** Undefined is deliberately synchronous: no selection adds no await or data lookup. */
@@ -107,7 +109,7 @@ export function createRuntimePluginControl(deps: {
               }
             };
             assertResultCurrent();
-            if (result.action === 'skip' || result.action === 'block') {
+            if (result.action === 'skip' || result.action === 'block' || result.action === 'skip-optimization') {
               throw new RuntimePluginControlError(result.action, target.pluginId, result.failure, result.reason);
             }
             data = await apply(result, data, assertResultCurrent) ?? data;

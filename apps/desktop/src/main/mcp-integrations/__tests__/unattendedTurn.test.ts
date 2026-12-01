@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   beginUnattendedTurn,
   isUnattendedTurn,
+  noteUnattendedAsyncQuestionOpened,
   noteUnattendedPlanReviewDeclined,
   takeUnattendedPlanReviewDeclines,
 } from '../unattendedTurn';
@@ -44,5 +45,30 @@ describe('unattended turn marker', () => {
     const second = beginUnattendedTurn('p');
     expect(takeUnattendedPlanReviewDeclines('p')).toBe(0);
     second();
+  });
+
+  it('notifies turn-scoped async question listeners until release and isolates errors', () => {
+    const healthy = vi.fn();
+    const broken = vi.fn(() => { throw new Error('boom'); });
+    const other = vi.fn();
+
+    const r1 = beginUnattendedTurn('q', { onAsyncQuestion: broken });
+    const r2 = beginUnattendedTurn('q', { onAsyncQuestion: healthy });
+    const rOther = beginUnattendedTurn('other', { onAsyncQuestion: other });
+
+    noteUnattendedAsyncQuestionOpened('q');
+    expect(broken).toHaveBeenCalledTimes(1);
+    expect(healthy).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+
+    r1();
+    noteUnattendedAsyncQuestionOpened('q');
+    expect(broken).toHaveBeenCalledTimes(1);
+    expect(healthy).toHaveBeenCalledTimes(2);
+
+    r2();
+    noteUnattendedAsyncQuestionOpened('q');
+    expect(healthy).toHaveBeenCalledTimes(2);
+    rOther();
   });
 });

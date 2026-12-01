@@ -1,6 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+
+// One registry for every temp directory this file creates, removed once at the end.
+const tempDirs: string[] = [];
+const tempDir = (prefix: string) => {
+  const created = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(created);
+  return created;
+};
+afterAll(() => {
+  for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
+});
 import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
@@ -8,6 +22,7 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { createSchedulerMcpServer, createXdtHelperMcpServer, type SchedulerMcpDeps } from '@cindy/mcps';
+import { createToolResultRetention } from '../toolResultRetention.js';
 import { Scheduler, type Schedule } from '@cindy/maker-scheduler';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
@@ -67,6 +82,36 @@ function fixture() {
   return { ports, invoke, result, call, closePage: () => { pageLive = false; }, get ghost() { return ghost!; }, remove: () => { ghost = null; }, changeOwner: () => { generation++; } };
 }
 const code = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) => JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}').errorCode;
+
+// Unit / whole-install Host tool permissions: the real registry and gateway
+// must admit GitHub only for enabled, approved installs that declare it.
+// Existing non-GitHub groups cannot prove that this new group reaches the handler.
+it('admits GitHub through the current whole-install approval and denies missing or revoked grants', async () => {
+  const f = fixture();
+  const call = vi.fn(async () => ({ ok: true, state: 'open' }));
+  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+    const server = createXdtHelperMcpServer({ github: { call }, authorizeCall: authorizePluginHostToolCall },
+      { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
+    return { ...server.hostTools, close: () => server.close() };
+  } };
+  const pr = { repo: 'example/repo', number: 1 };
+  const request = () => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'get_pr_status', args: { pr },
+  }, () => true, ports);
+  const approval = f.ghost.approval;
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  f.ghost.manifest.agent!.hostTools!.push('github');
+  f.ghost.approval = { state: 'invalid' };
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(call).not.toHaveBeenCalled();
+
+  f.ghost.approval = approval;
+  expect(await request()).toMatchObject({ content: [{ type: 'text', text: '{"ok":true,"state":"open"}' }] });
+  expect(call).toHaveBeenCalledExactlyOnceWith(undefined, 'get_pr_status', { pr });
+  f.ghost.enabled = false;
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(call).toHaveBeenCalledTimes(1);
+});
 
 // Unit: the quota endpoint is new; existing history tests cannot prove that settings
 // permission alone cannot read it. Exercise the actual helper registry through the plugin gateway.
@@ -812,4 +857,115 @@ describe('plugin scheduler command boundary', () => {
       await tool4;
     },
   );
+});
+
+// Unit, plugin rules「工具结果大载荷」: only a plugin that declared and was approved for
+// `did-tool-result` may page an oversized result back out of Host memory, and an
+// out-of-range read answers with an empty page instead of an error.
+describe('retained tool result readback', () => {
+  const TOKEN = 'aaaaaaaaaaaaaaaa';
+  const dir = tempDir('cindy-lifecycle-');
+  let seq = 0;
+  // The Host keeps only the handle; the original is the bridge-written utf16le file.
+  const keepFile = (text: string) => {
+    const file = join(dir, `keep-${++seq}.txt`);
+    writeFileSync(file, Buffer.from(text, 'utf16le'));
+    return file;
+  };
+  const lifecycleCall = (
+    f: ReturnType<typeof fixture>,
+    store: ReturnType<typeof createToolResultRetention>,
+    args: Record<string, unknown> = { token: TOKEN },
+    tool = 'original',
+    selected = true,
+  ) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'lifecycle', tool, args,
+  }, () => true, {
+    ...f.ports,
+    retainedToolResults: () => store,
+    isControlPointSelected: () => selected,
+  });
+  const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
+    JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
+
+  it('denies a plugin that never declared the result hook or is not selected on the task', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('original'), chars: 8 });
+    f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
+    expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
+
+    // Declaring `did-tool-result` alone does not grant access to another task's retained output.
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'original', false))).toBe('PERMISSION_DENIED');
+  });
+
+  it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, {
+      sessionId: 'session-1',
+      toolUseId: '',
+      file: keepFile('context-payload'),
+      chars: 15,
+      point: 'will-model-request',
+    });
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
+
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
+    expect(body(await lifecycleCall(f, store))).toEqual({
+      ok: true,
+      text: 'context-payload',
+      nextOffset: null,
+      chars: 15,
+    });
+
+    // Cross-owner entry returns an empty page without leaking handle existence.
+    const OTHER = 'cccccccccccccccc';
+    store.put(OTHER, {
+      sessionId: 'session-2',
+      toolUseId: '',
+      file: keepFile('other-owner-secret'),
+      chars: 18,
+      ownerId: 'different-owner-scope',
+      point: 'will-model-request',
+    });
+    expect(body(await lifecycleCall(f, store, { token: OTHER }))).toEqual({
+      ok: true,
+      text: '',
+      nextOffset: null,
+      chars: 0,
+    });
+  });
+
+  it('serves pages to the approved plugin and answers past the end with an empty page', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('x'.repeat(25_000)), chars: 25_000 });
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+
+    const first = await lifecycleCall(f, store);
+    expect(body(first)).toMatchObject({ ok: true, chars: 25_000, nextOffset: 20_000 });
+    expect((body(first) as { text: string }).text).toHaveLength(20_000);
+
+    const tail = await lifecycleCall(f, store, { token: TOKEN, offset: 20_000 });
+    expect(body(tail)).toMatchObject({ ok: true, nextOffset: null, chars: 25_000 });
+    expect((body(tail) as { text: string }).text).toHaveLength(5_000);
+
+    // Out of range and evicted handles are not errors: the plugin tells the model
+    // what it already saw instead of retrying.
+    const past = await lifecycleCall(f, store, { token: TOKEN, offset: 999_999 });
+    expect(body(past)).toEqual({ ok: true, text: '', nextOffset: null, chars: 25_000 });
+    expect(body(await lifecycleCall(f, store, { token: 'bbbbbbbbbbbbbbbb' })))
+      .toEqual({ ok: true, text: '', nextOffset: null, chars: 0 });
+  });
+
+  it('rejects a malformed handle or an unsupported operation', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
+    expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
+  });
 });
