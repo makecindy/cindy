@@ -318,7 +318,29 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    */
   async openAttested(dst: string, payload: unknown, timeoutMs: number | undefined,
     primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload> {
-    if (this.stopped || isScopedPeer(dst)) return primary();
+    if (this.stopped) return primary();
+    if (isScopedPeer(dst)) {
+      const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
+      const deadline = performance.now() + waitMs;
+      while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
+        if (this.options.agentNetPeer?.(dst) !== 'online') break;
+        if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        if (this.options.connect && this.options.connectedAt?.(dst) == null) {
+          await this.prepareSession(dst, Math.min(CONNECT_WAIT_MS, remaining), remaining);
+          if (this.available(dst) || this.stopped) break;
+          if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+          const afterConnect = deadline - performance.now();
+          if (afterConnect > 0) await this.awaitSession(dst, Math.min(150, afterConnect));
+        } else {
+          await this.awaitSession(dst, Math.min(100, remaining));
+        }
+      }
+      if (!this.available(dst)) return primary();
+      this.options.log.debug(`agent-net session took the attested re-open peer=${shortDeviceRef(dst)}`);
+      return this.openLink(dst, payload, timeoutMs);
+    }
     const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
     const deadline = performance.now() + waitMs;
     while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
@@ -353,19 +375,23 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    * 还没连着对方电脑时：先连上（受邀者按需拨号，同账号对方此刻在线才拨），连上后会话还没到就再等一小段（sessionPendingMs）。
    * 连不上、对方不在线、对方是旧版（连上了但不宣告会话）都按时放行，由调用方照旧走 Device Link；拨号本来也是 Device Link 那条路要等的。
    */
-  async prepareSession(deviceId: string): Promise<void> {
+  async prepareSession(deviceId: string, connectWaitMs = CONNECT_WAIT_MS, totalBudgetMs?: number): Promise<void> {
     if (this.stopped || this.available(deviceId) || !this.options.connect) return;
+    const deadline = totalBudgetMs === undefined ? undefined : performance.now() + Math.max(0, totalBudgetMs);
+    const dialBudget = deadline === undefined ? connectWaitMs : Math.min(connectWaitMs, Math.max(0, deadline - performance.now()));
+    if (dialBudget <= 0) return;
     let connected = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       connected = await Promise.race([this.options.connect(deviceId),
         new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), CONNECT_WAIT_MS);
+          timer = setTimeout(() => resolve(false), Math.max(0, dialBudget));
           (timer as { unref?: () => void }).unref?.();
         })]);
     } catch { return; } finally { clearTimeout(timer); }
     if (!connected || this.stopped || this.available(deviceId)) return;
-    const wait = this.sessionPendingMs(deviceId);
+    const pending = this.sessionPendingMs(deviceId);
+    const wait = deadline === undefined ? pending : Math.min(pending, Math.max(0, deadline - performance.now()));
     if (wait > 0) await this.awaitSession(deviceId, wait);
   }
 
@@ -780,6 +806,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (decoded !== push.payload) push = { ...push, payload: decoded };
     this.messageReuse.receive(src, push.channel, decoded);
     this.historyViewDelta.receive(src, push.channel, decoded);
+    this.listingReadCoalescer.onSourcePush(src, push.channel);
     const peer = this.peers.get(src);
     if (peer) peer.receivedAt = performance.now();
     return this.emit({ v: PROTOCOL_VERSION, kind: 'push', src, dst: this.options.selfDeviceId() ?? undefined, payload: push } as Envelope);

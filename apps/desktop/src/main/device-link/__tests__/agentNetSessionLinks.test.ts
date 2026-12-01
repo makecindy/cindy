@@ -1207,6 +1207,239 @@ describe('AgentNetSessionLinks', () => {
     expect(calls).toEqual(['device-link:openLink', 'device-link:invoke']);
   });
 
+  it('bypasses a recovering or return-stalled Device Link for scoped peer reads when a live session exists, retires old DL on handoff, and suppresses superseded host link-close', async () => {
+    const hostKey = providerShareHostPeer('share-1', 'a-host');
+    const guestKey = providerShareGuestPeer('share-1', 'member-1', 'g-guest');
+    const pureV1Key = providerShareHostPeer('share-v1-only', 'v1-host');
+    const { links } = pair({ hostKey, controllerKey: guestKey });
+    const sessionCalls: string[] = [];
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'session-host', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') {
+        const payload = env.payload as InvokePayload;
+        const op = (payload.args?.[0] as { op?: string } | undefined)?.op;
+        sessionCalls.push(op ? `${payload.channel}:${op}` : payload.channel);
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'agent-net-session' });
+      }
+    });
+
+    const dlCalls: string[] = [];
+    let pending = true;
+    let ready = true;
+    let needsRecovery = false;
+    let stallReturn = true;
+    const targetFrameHandlers = new Set<(env: Envelope) => unknown>();
+    const deviceLink = {
+      onPresenceChanged: () => () => {},
+      onFrame: (cb: (env: Envelope) => unknown) => { targetFrameHandlers.add(cb); return () => targetFrameHandlers.delete(cb); },
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      getPeerLinkGeneration: () => 1,
+      isLinkReady: (id: string) => id === hostKey ? ready : id === pureV1Key,
+      needsLinkRecovery: (id: string) => id === hostKey && needsRecovery,
+      hasPendingRequestsTo: (id: string) => id === hostKey && pending,
+      isOutboundExplicitlyClosed: () => false,
+      getReliableSendQueueDepth: () => 0,
+      closeLink: (dst: string, reason: string) => {
+        dlCalls.push(`device-link:closeLink:${dst}:${reason}`);
+        if (dst === hostKey) { ready = false; needsRecovery = false; }
+      },
+      openLink: async (dst: string) => { dlCalls.push(`device-link:openLink:${dst}`); return { appVersion: 'dl', allowlistHash: 'dl' }; },
+      invoke: async (dst: string, payload: InvokePayload) => {
+        dlCalls.push(`device-link:invoke:${dst}:${payload.channel}`);
+        if (dst === hostKey && stallReturn) {
+          throw new DeviceLinkError('INVOKE_TIMEOUT', 'stalled old DL return path');
+        }
+        return { ok: true, result: 'device-link' };
+      },
+      connectionFor: () => deviceLink,
+    } as unknown as DeviceLinkClient;
+
+    const handoffs: string[] = [];
+    const guest = routeSessionPeers(deviceLink, links.controller, undefined, {
+      onSessionHandoff: (dst) => handoffs.push(dst),
+    });
+
+    // 1. Return-path timeout on ready old DL marks scoped peer stalled -> subsequent idempotent reads bypass to live session.
+    await expect(guest.invoke(hostKey, { channel: 'local-db:sessions:list', args: [] })).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'poll', runs: [] }] })).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] })).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+    // Non-idempotent write stays on old DL until drained handoff.
+    stallReturn = false;
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'call', method: 'send' }] })).resolves.toEqual({ ok: true, result: 'device-link' });
+    // Pure V1 peer (no live session) never routes onto session.
+    await expect(guest.invoke(pureV1Key, { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] })).resolves.toEqual({ ok: true, result: 'device-link' });
+
+    // 2. Recovery-period read bypass for scoped peer with live session.
+    ready = false; needsRecovery = true;
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'poll', runs: [] }] })).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+
+    // 3. Drained handoff opens on Agent-Net session, retires old DL with 'transport-timeout', and fires onSessionHandoff.
+    ready = true; needsRecovery = false; pending = false;
+    await expect(guest.openLink(hostKey, openPayload)).resolves.toMatchObject({ appVersion: 'session-host' });
+    expect(links.controller.ownsOutbound(hostKey)).toBe(true);
+    expect(ready).toBe(false);
+    expect(handoffs).toEqual([hostKey]);
+    expect(dlCalls).toContain(`device-link:closeLink:${hostKey}:transport-timeout`);
+    expect(sessionCalls).toEqual(['maker:remote-agent:v1:poll', 'maker:remote-agent:v1:caps', 'maker:remote-agent:v1:poll']);
+
+    // 4. Host side: stale link-close arriving on superseded old DL while links.ownsInbound(guestKey) is true is suppressed;
+    // real user close on the Agent-Net session still delivers cleanly.
+    const hostTargetFrames = new Set<(env: Envelope) => unknown>();
+    const hostTarget = {
+      onPresenceChanged: () => () => {},
+      onFrame: (cb: (env: Envelope) => unknown) => { hostTargetFrames.add(cb); return () => hostTargetFrames.delete(cb); },
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+    } as unknown as DeviceLinkClient;
+    const hostRouter = routeSessionPeers(hostTarget, links.host);
+    const hostSeenCloses: string[] = [];
+    hostRouter.onFrame((env) => {
+      if (env.kind === 'link-close') hostSeenCloses.push(`${env.src}:${(env.payload as { reason?: string })?.reason}`);
+    });
+    expect(links.host.ownsInbound(guestKey)).toBe(true);
+    for (const cb of hostTargetFrames) cb({ v: 1, kind: 'link-close', src: guestKey, payload: { reason: 'user' } } as Envelope);
+    expect(hostSeenCloses).toEqual([]);
+    guest.closeLink(hostKey, 'user');
+    await vi.waitFor(() => expect(hostSeenCloses).toEqual([`${guestKey}:user`]));
+  });
+
+  it('opens attested scoped peers on their Agent-Net session when available or connecting, and falls back immediately for pure V1 scoped peers', async () => {
+    const hostKey = providerShareHostPeer('share-1', 'a-host');
+    const guestKey = providerShareGuestPeer('share-1', 'member-1', 'g-guest');
+    const pureV1Key = providerShareHostPeer('share-v1', 'v1-host');
+    const connectedAt = new Map<string, number>();
+    const { links, connect } = pair({
+      connected: false, hostKey, controllerKey: guestKey,
+      connectedAt: (id) => connectedAt.get(id) ?? null,
+      agentNetPeer: (id) => (id === hostKey ? 'online' : null),
+      connect: async (id) => {
+        if (id !== hostKey) return false;
+        connectedAt.set(id, performance.now());
+        queueMicrotask(connect);
+        return true;
+      },
+    });
+    answerOnSession(links.host);
+    let primaryOpens = 0;
+    const primary = async () => { primaryOpens += 1; return { appVersion: 'dl', allowlistHash: 'dl' }; };
+    // Pure V1 scoped peer falls back to primary immediately.
+    await expect(links.controller.openAttested(pureV1Key, openPayload, undefined, primary)).resolves.toMatchObject({ appVersion: 'dl' });
+    expect(primaryOpens).toBe(1);
+    // Migrated scoped peer connects and opens directly on its Agent-Net session.
+    await expect(links.controller.openAttested(hostKey, openPayload, undefined, primary)).resolves.toMatchObject({ appVersion: 'host' });
+    expect(primaryOpens).toBe(1);
+    expect(links.controller.ownsOutbound(hostKey)).toBe(true);
+  });
+
+  // Unit: openAttested bounds dial + post-dial session wait to one shared deadline before falling back to primary().
+  it('caps scoped openAttested total wait across dial and post-dial session wait to a single deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const hostKey = providerShareHostPeer('share-budget', 'a-host');
+      const guestKey = providerShareGuestPeer('share-budget', 'member-1', 'g-guest');
+      const connectedAt = new Map<string, number>();
+      const { links } = pair({
+        connected: false, hostKey, controllerKey: guestKey,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        agentNetPeer: (id) => (id === hostKey ? 'online' : null),
+        connect: async (id) => {
+          // Dial succeeds right before the 3s ATTESTED_SESSION_WAIT_MS deadline, but no session ever arrives.
+          await new Promise<void>((resolve) => setTimeout(resolve, 2_800));
+          connectedAt.set(id, performance.now());
+          return true;
+        },
+      });
+      const startedAt = performance.now();
+      let primaryOpens = 0;
+      const openPromise = links.controller.openAttested(hostKey, openPayload, undefined, async () => {
+        primaryOpens += 1;
+        return { appVersion: 'dl-fallback', allowlistHash: 'dl' };
+      });
+      // Advance just past the 3s deadline (must NOT wait an extra 1.5s–4s sessionPendingMs on top).
+      await vi.advanceTimersByTimeAsync(3_100);
+      await expect(openPromise).resolves.toMatchObject({ appVersion: 'dl-fallback' });
+      expect(primaryOpens).toBe(1);
+      expect(performance.now() - startedAt).toBeLessThanOrEqual(3_100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit: atomically blocks new writes from old DL during handoff and defers old DL retirement until send queue drains.
+  it('routes new writes to session atomically during handoff and defers retiring old DL until its send queue drains', async () => {
+    const hostKey = providerShareHostPeer('share-race', 'a-host');
+    const guestKey = providerShareGuestPeer('share-race', 'member-1', 'g-guest');
+    const { links } = pair({ hostKey, controllerKey: guestKey });
+    let releaseAccept: (() => void) | null = null;
+    const sessionCalls: string[] = [];
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        releaseAccept = () => links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'session-host', allowlistHash: 'h' });
+      }
+      if (env.kind === 'invoke') {
+        const p = env.payload as InvokePayload;
+        sessionCalls.push(p.channel);
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'agent-net-session' });
+      }
+    });
+
+    let ready = true;
+    let queueDepth = 0;
+    const sendProgressListeners = new Set<(peer: string) => void>();
+    const dlInvokes: string[] = [];
+    const dlCloses: string[] = [];
+    const deviceLink = {
+      onPresenceChanged: () => () => {},
+      onFrame: () => () => {},
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      onPeerSendProgress: (cb: (peer: string) => void) => { sendProgressListeners.add(cb); return () => sendProgressListeners.delete(cb); },
+      getPeerLinkGeneration: () => 1,
+      isLinkReady: (id: string) => id === hostKey && ready,
+      needsLinkRecovery: () => false,
+      hasPendingRequestsTo: () => false,
+      isOutboundExplicitlyClosed: () => false,
+      getReliableSendQueueDepth: (id: string) => (id === hostKey ? queueDepth : 0),
+      closeLink: (dst: string, reason: string) => {
+        dlCloses.push(`${dst}:${reason}`);
+        if (dst === hostKey) ready = false;
+      },
+      openLink: async () => ({ appVersion: 'dl', allowlistHash: 'dl' }),
+      invoke: async (_dst: string, payload: InvokePayload) => {
+        dlInvokes.push(payload.channel);
+        return { ok: true, result: 'device-link' };
+      },
+      connectionFor: () => deviceLink,
+    } as unknown as DeviceLinkClient;
+
+    const guest = routeSessionPeers(deviceLink, links.controller);
+    const handoffOpen = guest.openLink(hostKey, openPayload);
+    await vi.waitFor(() => expect(releaseAccept).not.toBeNull());
+
+    // 1. Atomic write-stop barrier: links.ownsOutbound flipped synchronously at openLink entry, so a
+    // non-idempotent write started during await links.openLink never enters old DL.
+    const duringHandoffWrite = guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'call', method: 'send' }] });
+    expect(dlInvokes).toEqual([]);
+
+    // 2. If old DL still has unsent bytes in its send queue when openLink completes, retirement is deferred.
+    queueDepth = 1;
+    releaseAccept!();
+    await expect(handoffOpen).resolves.toMatchObject({ appVersion: 'session-host' });
+    await expect(duringHandoffWrite).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+    expect(sessionCalls).toEqual(['maker:remote-agent:v1']);
+    expect(dlInvokes).toEqual([]);
+    expect(dlCloses).toEqual([]);
+
+    // 3. Once old DL's send queue drains, transport-timeout retirement fires cleanly.
+    queueDepth = 0;
+    for (const cb of sendProgressListeners) cb(hostKey);
+    expect(dlCloses).toEqual([`${hostKey}:transport-timeout`]);
+  });
+
   // Unit: one body starts before the timeout, completes after it, and serves both listing callers.
   it('lets coalesced Agent-Net listing callers receive a slowly arriving body', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });

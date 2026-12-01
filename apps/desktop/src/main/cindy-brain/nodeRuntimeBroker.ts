@@ -1047,11 +1047,16 @@ export class GhostNodeRuntimeBroker {
     const id = GhostNodeRuntimeBroker.instanceId(entry.ghost);
     const current = () => this.workerHostCurrent(entry);
     const denied = { isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"PERMISSION_DENIED"}' }] };
+    const callId = message.rpcId ? entry.pending.get(message.rpcId)?.callId : undefined;
+    const forwarded = {
+      type: message.type, server: message.server, tool: message.tool, args: message.args,
+      ...(callId ? { callId } : {}),
+    };
     this.clearIdleTimer(entry);
     entry.hostToolRequests += 1;
     this.deps.onActivity?.(id);
     try {
-      const result = current() && this.deps.hostToolRequest ? await this.deps.hostToolRequest(id, message, current) : denied;
+      const result = current() && this.deps.hostToolRequest ? await this.deps.hostToolRequest(id, forwarded, current) : denied;
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: current() ? result : denied });
     } catch {
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: denied });

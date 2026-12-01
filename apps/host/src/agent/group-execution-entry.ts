@@ -66,14 +66,14 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   let teammateMentions = me.capabilities?.groupTeammateMentions === 1;
   const projectFolders = createGroupProjectFolders({ ...ports.projects, chosen: id => local.workspaces().read(id)?.projectDir ?? null });
   const localBot = (id: string) => ports.directory.localBot(id);
-  const quoteSnapshot = createChatGroupQuote(request, projection.messageView);
+  const quoteSnapshot = createChatGroupQuote(request, projection);
   const controllerRoom = async (id: string) => (await controllerSnapshot(chatId.parse(id))).room.id;
   const send = createChatGroupSend({
     endpoint, current, self: () => selfId, api: controllerRequest, changed, localBot,
-    isCompanion: projection.isCompanion, memberName: projection.memberName,
+    isCompanion: projection.isCompanion, memberName: projection.memberName, publicMemberName: projection.publicMemberName,
     resolveGroup: async id => chatId.parse(id), resumeSend: async id => { await controllerRoom(id); },
     groupSnapshot: controllerSnapshot, directSnapshot: async () => { throw new Error('NOT_A_GROUP'); },
-    snapshotNeedsConfirmation: () => true, quoteSnapshot: createChatGroupQuote(controllerRequest, projection.messageView), media: local.media,
+    snapshotNeedsConfirmation: () => true, quoteSnapshot: createChatGroupQuote(controllerRequest, projection), media: local.media,
     markStartedHere: (...args) => executor.core.markStartedHere(...args),
     runtime: { ...runtime, decidePlan: ports.decidePlan, prepareAttachments: ports.prepareAttachments },
     caps: () => ({ groupDiscussionParity: me.capabilities?.groupDiscussionParity === 1, independentReplies, singleSpeaker,
