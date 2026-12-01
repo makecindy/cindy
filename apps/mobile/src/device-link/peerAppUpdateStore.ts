@@ -170,7 +170,7 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
   switch (status.state) {
     case 'available':
     case 'ready':
-      if (!status.targetVersion) return { kind: 'up-to-date', currentVersion: status.currentVersion };
+      if (!status.targetVersion) return { kind: 'unavailable' };
       return {
         kind: 'available',
         currentVersion: status.currentVersion,
@@ -181,11 +181,12 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
       };
     case 'downloading':
     case 'relaunching':
+      if (!status.targetVersion) return { kind: 'unavailable' };
       return {
         kind: 'updating',
         phase: status.state,
         currentVersion: status.currentVersion,
-        targetVersion: status.targetVersion ?? status.currentVersion,
+        targetVersion: status.targetVersion,
       };
     case 'up-to-date':
       return { kind: 'up-to-date', currentVersion: status.currentVersion };
@@ -413,7 +414,10 @@ function watchUpdatingPeer(
           phase = 'relaunching';
           ticks = 0;
         }
-        setEntry(deviceId, next);
+        // 缺少 targetVersion 时 next 退化为 unavailable；保留已知 updating 状态等下一轮轮询。
+        if (next.kind === 'updating') {
+          setEntry(deviceId, next);
+        }
         schedule();
         return;
       }

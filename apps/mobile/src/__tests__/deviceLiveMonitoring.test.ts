@@ -402,6 +402,22 @@ describe('peerAppUpdateStore', () => {
     expect(onBackgroundError).toHaveBeenCalledExactlyOnceWith('PEER_APP_UPDATE_DOWNLOAD_FAILED');
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-4')).toEqual({ kind: 'unavailable' });
   });
+
+  // PR #14415 r4758083636: 缺失或非法 targetVersion 的 available/ready/downloading/relaunching
+  // 必须记为 unavailable（与桌面端一致并允许重试），不得伪造 up-to-date 或 currentVersion。
+  it.each(['available', 'ready', 'downloading', 'relaunching'] as const)(
+    'treats %s status without targetVersion as unavailable instead of up-to-date or fabricating targetVersion',
+    async (state) => {
+      const invoke = vi.fn().mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state,
+        currentVersion: '2.3.1',
+      });
+      const entry = await probeMobilePeerUpdate(invoke, `mac-missing-${state}`);
+      expect(entry).toEqual({ kind: 'unavailable' });
+      expect(peerAppUpdateStore.getSnapshot().entries.get(`mac-missing-${state}`)).toEqual({ kind: 'unavailable' });
+    },
+  );
 });
 
 describe('machineStatusPresentation', () => {
