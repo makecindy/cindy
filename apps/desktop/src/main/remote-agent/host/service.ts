@@ -348,17 +348,17 @@ export function installRemoteAgentHost(options: {
   const DIRECT_ALLOCATION_MAX_ATTEMPTS = 3;
   const directExecutorCooldowns = new Map<string, number>();
   lifetime.signal.addEventListener('abort', () => directExecutorCooldowns.clear(), { once: true });
-  const directExecutorCooldownKey = (groupProviderId: string, memberKey: string) =>
-    JSON.stringify([providerShareOwnerKey(), groupProviderId, memberKey]);
+  const directExecutorCooldownKey = (groupProviderId: string, executorDeviceId: string) =>
+    JSON.stringify([providerShareOwnerKey(), groupProviderId, executorDeviceId]);
   const pruneDirectExecutorCooldowns = (now: number) => {
     for (const [key, until] of directExecutorCooldowns) {
       if (until <= now) directExecutorCooldowns.delete(key);
     }
   };
-  const markDirectExecutorCooldown = (groupProviderId: string, memberKey: string) => {
+  const markDirectExecutorCooldown = (groupProviderId: string, executorDeviceId: string) => {
     const now = Date.now();
     pruneDirectExecutorCooldowns(now);
-    const key = directExecutorCooldownKey(groupProviderId, memberKey);
+    const key = directExecutorCooldownKey(groupProviderId, executorDeviceId);
     directExecutorCooldowns.delete(key);
     while (directExecutorCooldowns.size >= DIRECT_EXECUTOR_COOLDOWN_MAX_ENTRIES) {
       const oldest = directExecutorCooldowns.keys().next().value;
@@ -367,15 +367,19 @@ export function installRemoteAgentHost(options: {
     }
     directExecutorCooldowns.set(key, now + DIRECT_EXECUTOR_COOLDOWN_MS);
   };
-  const clearDirectExecutorCooldown = (groupProviderId: string, memberKey: string) => {
-    directExecutorCooldowns.delete(directExecutorCooldownKey(groupProviderId, memberKey));
+  const clearDirectExecutorCooldown = (groupProviderId: string, executorDeviceId: string) => {
+    directExecutorCooldowns.delete(directExecutorCooldownKey(groupProviderId, executorDeviceId));
   };
-  const cooledDirectMemberKeys = (groupProviderId: string, members: ReadonlyArray<{ key: string }>) => {
+  const cooledDirectMemberKeys = (
+    groupProviderId: string,
+    members: ReadonlyArray<{ kind: string; key: string; agentDeviceId?: string | null }>,
+  ) => {
     const now = Date.now();
     pruneDirectExecutorCooldowns(now);
     const cooled = new Set<string>();
     for (const member of members) {
-      const until = directExecutorCooldowns.get(directExecutorCooldownKey(groupProviderId, member.key));
+      if (member.kind !== 'device' || !member.agentDeviceId) continue;
+      const until = directExecutorCooldowns.get(directExecutorCooldownKey(groupProviderId, member.agentDeviceId));
       if (until !== undefined && until > now) cooled.add(member.key);
     }
     return cooled;
@@ -1503,7 +1507,13 @@ export function installRemoteAgentHost(options: {
             ? new Set(group!.members.filter((member) => member.kind !== 'device'
               || member.agentDeviceId !== preferred).map((member) => member.key))
             : new Set<string>();
-        const attemptedFailedMembers = new Set<string>();
+        const attemptedFailedDevices = new Set<string>();
+        const failedMemberKeys = () => group
+          ? group.members
+            .filter((member) => member.kind === 'device' && !!member.agentDeviceId
+              && attemptedFailedDevices.has(member.agentDeviceId))
+            .map((member) => member.key)
+          : [];
         const maxAttempts = canFallbackExecutor ? DIRECT_ALLOCATION_MAX_ATTEMPTS : 1;
         const planSelected = async () => {
           if (location) {
@@ -1515,13 +1525,17 @@ export function installRemoteAgentHost(options: {
               memberKey: old.memberKey, sameAccount: true as const };
           }
           const cooled = canFallbackExecutor ? cooledDirectMemberKeys(access.providerId, group!.members) : new Set<string>();
-          const exclude = new Set([...baseExclude, ...attemptedFailedMembers, ...cooled]);
+          const failedMembers = failedMemberKeys();
+          const exclude = new Set([...baseExclude, ...failedMembers, ...cooled]);
           const planned = await groupRelay.plan({ kind: request.agentKind, model: request.model,
             direct: true, providerId: access.providerId, exclude, reserve: !preparing });
-          if (planned || !canFallbackExecutor || cooled.size === 0) return planned;
-          // If every remaining member is cooled down, try once without the cooldown
+          const hasSelectedMember = Boolean(planned && 'sameAccount' in planned && planned.sameAccount);
+          if (hasSelectedMember || !canFallbackExecutor || cooled.size === 0) return planned;
+          if (planned && 'load' in planned) planned.load?.release();
+          // Real `groupRelay.plan()` returns `{ kind: 'unavailable' }` (not `null`)
+          // when every remaining member is excluded. Retry once without the cooldown
           // exclusion so a single-executor group can recover instead of blackholing.
-          const fallbackExclude = new Set([...baseExclude, ...attemptedFailedMembers]);
+          const fallbackExclude = new Set([...baseExclude, ...failedMembers]);
           return groupRelay.plan({ kind: request.agentKind, model: request.model,
             direct: true, providerId: access.providerId, exclude: fallbackExclude, reserve: !preparing });
         };
@@ -1529,7 +1543,7 @@ export function installRemoteAgentHost(options: {
         const selected = await planSelected();
         if (!selected || !('sameAccount' in selected) || !selected.sameAccount
           || (preferred && selected.agentDeviceId !== preferred)
-          || attemptedFailedMembers.has(selected.memberKey)) {
+          || attemptedFailedDevices.has(selected.agentDeviceId)) {
           if (selected && 'load' in selected) selected.load?.release();
           if (attempt > 1) return null;
           if (!preferred && canPrepare()) return { canPrepareStandby: true as const };
@@ -1712,7 +1726,7 @@ export function installRemoteAgentHost(options: {
             if (previousReceipt) await retireDirectReceiptRoutes([previousReceipt]);
             assertCurrent(preparing ? undefined : receiptRoute.generation);
             assertCommittedDirectRoute(receiptRoute);
-            clearDirectExecutorCooldown(access.providerId, selected.memberKey);
+            clearDirectExecutorCooldown(access.providerId, selected.agentDeviceId);
             return { deviceId: selected.agentDeviceId, generation: granted.generation,
               ...(granted.linkedShareAgentNet ? { linkedShareExecutor: true as const } : {}),
               ...(standbyCurrent ? { standby: true as const } : {}),
@@ -1792,14 +1806,35 @@ export function installRemoteAgentHost(options: {
             attempt,
             error: String(error),
           });
-          const isExecutorFailure = (allocationProgress.step === 'caps'
-            || allocationProgress.step === 'bind-fast-policy'
-            || allocationProgress.step === 'delegate-grant')
-            && !allocationProgress.hadPreviousReceipt
-            && !(error instanceof Error && sharedTaskRecoveryReason(error.message));
+          const isExecutorFailure = (() => {
+            if (allocationProgress.hadPreviousReceipt) return false;
+            if (allocationProgress.step !== 'caps'
+              && allocationProgress.step !== 'bind-fast-policy'
+              && allocationProgress.step !== 'delegate-grant') {
+              return false;
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            if (sharedTaskRecoveryReason(message) || /\[REMOTE_AGENT_INVALID\]/.test(message)) return false;
+            const reason = sharedTaskFailureReason(error);
+            if (reason === 'rate' || reason === 'denied' || reason === 'policy' || reason === 'model'
+              || reason === 'budget' || reason === 'history' || reason === 'authorization') {
+              return false;
+            }
+            if (allocationProgress.step === 'bind-fast-policy') {
+              // `bindGroupFastPolicy` prepares owner-local storage before contacting M.
+              // Only retry when the failure carries a remote/transport error marker.
+              const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+              return /^\[(?:REMOTE_AGENT_[A-Z_]+|DEVICE_OFFLINE|TIMEOUT|INVOKE_TIMEOUT|DEVICE_UNRESPONSIVE|NOT_CONNECTED|LINK_NOT_OPEN|LINK_CLOSED|PEER_RESET)\]/.test(message)
+                || (typeof code === 'string' && [
+                  'DEVICE_OFFLINE', 'TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE',
+                  'NOT_CONNECTED', 'LINK_NOT_OPEN', 'LINK_CLOSED', 'PEER_RESET',
+                ].includes(code));
+            }
+            return true;
+          })();
           if (canFallbackExecutor && isExecutorFailure) {
-            markDirectExecutorCooldown(access.providerId, selected.memberKey);
-            attemptedFailedMembers.add(selected.memberKey);
+            markDirectExecutorCooldown(access.providerId, selected.agentDeviceId);
+            attemptedFailedDevices.add(selected.agentDeviceId);
             if (attempt < maxAttempts) continue;
           }
           if (requestedExecutor) {

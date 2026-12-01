@@ -70,7 +70,7 @@ export function sharedTaskFailureReason(error: unknown): SharedTaskRecoveryReaso
     case 'NOT_CONNECTED': case 'LINK_NOT_OPEN': case 'LINK_CLOSED': case 'PEER_RESET': return 'relay';
     case 'ACCESS_REVOKED': case 'PERMISSION_DENIED': case 'REMOTE_DISABLED': case 'UNAUTHORIZED': return 'denied';
     case 'REMOTE_AGENT_ACCOUNT_CHANGED': return 'denied';
-    case 'RATE_LIMITED': case 'BACKPRESSURE': return 'rate';
+    case 'RATE_LIMITED': case 'BACKPRESSURE': case 'REMOTE_AGENT_RATE_LIMITED': return 'rate';
     case 'NETWORK_ERROR': return 'service';
     case 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED': case 'REMOTE_AGENT_MODEL_NOT_ALLOWED': return 'model';
     case 'REMOTE_AGENT_GROUP_USAGE_LIMIT': case 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED': case 'USAGE_LIMIT_REACHED': case 'INSUFFICIENT_QUOTA': return 'budget';

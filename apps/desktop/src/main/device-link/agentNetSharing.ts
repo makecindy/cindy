@@ -16,7 +16,7 @@ import { getCurrentUserId, getDeviceId, getAuthState, getActiveAuthRealm } from 
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
+import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayConnected, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   outgoingAgentNetClient, outgoingAgentNetClientForRelay, setAgentNetScopedSessionRoute } from './agentNetRuntime.js';
 import { currentOfficialAgentNetClient, officialAgentNetBase, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
@@ -501,12 +501,14 @@ export function waitAgentNetProviderExecutorProof(
   const hasLiveRelay = () => {
     const currentRoute = agentNetSharingRoute('provider-share', input.shareId);
     if (currentRoute?.retired || currentRoute?.memberId) return false;
-    const active = currentAgentNetClient();
     const live = currentRoute ? owner().sockets.get(connectionKey(currentRoute)) : undefined;
+    if (live) {
+      return !live.api.delegation && live.socket.relayConnected?.() === true;
+    }
+    const active = currentAgentNetClient();
     const primary = active && (!currentRoute || currentRoute.rootPublicKey === active.rootPublicKey
       && currentRoute.networkId === active.certificate.networkId) ? active : null;
-    const api = live?.api ?? primary;
-    return !!api && !api.delegation;
+    return !!primary && !primary.delegation && agentNetRelayConnected() === true;
   };
   if (!hasLiveRelay()) return null;
   const immediate = agentNetProviderExecutorProof(input, generation);

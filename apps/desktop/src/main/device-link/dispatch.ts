@@ -6209,10 +6209,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const bracketed = /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message);
+      const record = error && typeof error === 'object'
+        ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
+        : null;
+      const rateLimited = record?.status === 429 || record?.statusCode === 429
+        || record?.code === 'RATE_LIMITED' || record?.code === 'BACKPRESSURE';
       if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
-        const record = error && typeof error === 'object'
-          ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
-          : null;
         log.warn('remote agent handler failed', {
           op: diagnosticOperation(payload),
           from: shortId(src),
@@ -6230,7 +6232,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
             ? message
             : message === 'REMOTE_AGENT_INVALID'
               ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+              : rateLimited
+                ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+                : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
         },
       };
     }

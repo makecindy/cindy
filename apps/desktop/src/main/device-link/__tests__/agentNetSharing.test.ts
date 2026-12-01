@@ -15,6 +15,7 @@ import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, 
 const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as any,
   relay: null as any, config: null as any, allowLegacy: false, privateSharing: false,
   files: new Map<string, string>(), writes: [] as string[], http: vi.fn(), card: vi.fn(), agentNetEnabled: true, onlyEncrypted: false,
+  relayConnected: true,
   sessionRoute: null as null | ((peer: string) => unknown),
   scopedTarget: vi.fn(),
 }));
@@ -46,6 +47,7 @@ vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => (
 // Production accessors refuse a pending account boundary; only the outgoing
 // variants used by the handover close still resolve the old owner's client.
 vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => state.privateSharing, currentAgentNetClient: () => state.pending ? null : state.api, isAgentNetActive: () => true,
+  agentNetRelayConnected: () => state.relayConnected,
   currentAgentNetScopedTarget: state.scopedTarget,
   outgoingAgentNetClient: () => state.api, outgoingAgentNetClientForRelay: () => { throw new Error('AGENT_NET_IDENTITY_MISMATCH'); },
   agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => 'selected-private', agentNetClientForRelay: () => null,
@@ -65,6 +67,7 @@ function unitIdentityCard() {
 beforeEach(() => {
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
+  state.relayConnected = true;
   state.privateSharing = false;
   state.http.mockReset(); state.card.mockReset();
   state.scopedTarget.mockReset();
@@ -129,6 +132,11 @@ it('waits briefly for a rotated signed executor proof on Agent-Net without delay
     let currentDelegation = signGen(oldGen);
     state.scopedTarget.mockImplementation(() => ({ delegation: currentDelegation }));
     state.http.mockRejectedValue(new TypeError('offline'));
+
+    // When the Agent-Net relay itself is disconnected, do not stall 1500ms waiting for a push.
+    state.relayConnected = false;
+    expect(waitAgentNetProviderExecutorProof(input, newGen)).toBeNull();
+    state.relayConnected = true;
 
     const pending = checkProviderShareDelegation(input, newGen);
     setTimeout(() => { currentDelegation = signGen(newGen); }, 50);

@@ -1692,18 +1692,30 @@ describe('directRoutes capacity governance and observability', () => {
 // unpinned direct allocation previously picked the same failing executor repeatedly
 // with no fallback or cooldown, while server-side errors must never fan out across
 // executors (`server-channel-review.md`).
-it('falls back to a healthy executor and cools a failing executor for unpinned direct allocations', async () => {
+it('falls back across physical computers and cools a failing computer for unpinned direct allocations', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const baseTime = 1_700_000_000_000;
   vi.setSystemTime(baseTime);
+  // Computer `one` has two provider members; failing on `one` must skip both
+  // members on `one` and fall back directly to healthy computer `two`.
+  state.config = {
+    strategy: 'expiring',
+    autoSwitch: true,
+    allowFast: false,
+    members: [
+      { key: 'device:one:openai', kind: 'device', agentDeviceId: 'one', providerId: 'openai', limit: 10, weight: 1, paused: false },
+      { key: 'device:one:openai-2', kind: 'device', agentDeviceId: 'one', providerId: 'openai-2', limit: 10, weight: 1, paused: false },
+      { key: 'device:two:openai', kind: 'device', agentDeviceId: 'two', providerId: 'openai', limit: 10, weight: 1, paused: false },
+    ],
+  };
   await installDirectHost();
-  const plannedDevices: string[] = [];
+  const plannedMembers: string[] = [];
   state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
-    const candidate = (['one', 'two'] as const).find((device) => !exclude?.has(`device:${device}:openai`));
-    if (!candidate) return null;
-    plannedDevices.push(candidate);
-    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
-      memberKey: `device:${candidate}:openai`, sameAccount: true };
+    const member = state.config!.members.find((m) => m.kind === 'device' && !exclude?.has(m.key));
+    if (!member) return { kind: 'unavailable' };
+    plannedMembers.push(member.key);
+    return { kind: 'member', agentDeviceId: member.agentDeviceId, providerId: member.providerId,
+      memberKey: member.key, sameAccount: true };
   });
   // Fail executor `one` during `delegate: grant`, while `two` succeeds normally.
   // (`authManager.getDeviceId` is pinned to `'one'` in this harness, so inspect `state.pair.executorDeviceId`.)
@@ -1717,43 +1729,86 @@ it('falls back to a healthy executor and cools a failing executor for unpinned d
 
   const first = await allocate('fallback-task-1');
   expect(first).toMatchObject({ deviceId: 'two' });
-  expect(plannedDevices).toEqual(['one', 'two']);
+  expect(plannedMembers).toEqual(['device:one:openai', 'device:two:openai']);
 
-  // During the 30s cooldown, the next unpinned allocation skips `one` immediately.
+  // During the 30s cooldown, the next unpinned allocation skips all members of `one`.
   const second = await allocate('fallback-task-2');
   expect(second).toMatchObject({ deviceId: 'two' });
-  expect(plannedDevices).toEqual(['one', 'two', 'two']);
+  expect(plannedMembers).toEqual(['device:one:openai', 'device:two:openai', 'device:two:openai']);
 
   // After the 30s cooldown expires and `one` recovers, `one` is eligible again.
   failOne = false;
   vi.setSystemTime(baseTime + 31_000);
   const third = await allocate('fallback-task-3');
   expect(third).toMatchObject({ deviceId: 'one' });
-  expect(plannedDevices).toEqual(['one', 'two', 'two', 'one']);
+  expect(plannedMembers).toEqual(['device:one:openai', 'device:two:openai', 'device:two:openai', 'device:one:openai']);
 });
 
-it('does not retry another executor on server grant failure or pinned executor failure', async () => {
+it('recovers a cooled single-executor group when groupRelay.plan returns unavailable', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(1_700_000_000_000);
+  state.config = {
+    strategy: 'expiring',
+    autoSwitch: true,
+    allowFast: false,
+    members: [
+      { key: 'device:one:openai', kind: 'device', agentDeviceId: 'one', providerId: 'openai', limit: 10, weight: 1, paused: false },
+    ],
+  };
+  await installDirectHost();
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const member = state.config!.members.find((m) => m.kind === 'device' && !exclude?.has(m.key));
+    if (!member) return { kind: 'unavailable' };
+    return { kind: 'member', agentDeviceId: member.agentDeviceId, providerId: member.providerId,
+      memberKey: member.key, sameAccount: true };
+  });
+  let failOne = true;
+  state.check.mockImplementation(async () => {
+    if (failOne) throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+    return state.pair ? { active: true, ...state.pair } : { active: false };
+  });
+
+  // First allocation fails and cools `one`; once `one` recovers, the next allocation
+  // must bypass cooldown exclusion even when the cooled plan returns `{ kind: 'unavailable' }`.
+  expect(await allocate('single-exec-1')).toBeNull();
+  failOne = false;
+  expect(await allocate('single-exec-2')).toMatchObject({ deviceId: 'one' });
+});
+
+it('does not retry another executor on server/executor rate-limit, owner policy storage failure, or pinned failure', async () => {
   await installDirectHost();
   const plannedDevices: string[] = [];
   state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
     const candidate = (['one', 'two'] as const).find((device) => !exclude?.has(`device:${device}:openai`));
-    if (!candidate) return null;
+    if (!candidate) return { kind: 'unavailable' };
     plannedDevices.push(candidate);
     return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
       memberKey: `device:${candidate}:openai`, sameAccount: true };
   });
 
-  // Server-side 429 during grantProviderShareDelegation must stop immediately (no fan-out).
+  // 1. Owner-side server 429 during grantProviderShareDelegation must stop immediately.
   state.failGrantError = Object.assign(new Error('rate limited'), { status: 429 });
   expect(await allocate('server-429-task')).toBeNull();
   expect(plannedDevices).toEqual(['one']);
   expect(state.grants).toBe(1);
-
-  // Pinned executor failure must NOT fall back to `two`.
   state.failGrantError = undefined;
+
+  // 2. Executor-side 429 (`[REMOTE_AGENT_RATE_LIMITED]`) during delegation check must NOT fan out or cool `one`.
+  state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'));
+  expect(await allocate('executor-429-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one']);
+  expect(state.grants).toBe(2);
+
+  // 3. Owner-local `groupFastPolicyStore.prepare()` error during bind-fast-policy must NOT fan out or cool `one`.
+  vi.spyOn(groupFastPolicyStore, 'prepare').mockRejectedValueOnce(new Error('disk full'));
+  expect(await allocate('owner-store-error-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one', 'one']);
+  expect(state.grants).toBe(3);
+
+  // 4. Pinned executor failure must NOT fall back to `two`.
   state.offline.add('one');
   await expect(state.hostDeps!.directGuestExecution!.allocate(guestPeer, {
     op: 'allocate', sessionId: 'pinned-task', agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
   })).rejects.toThrow();
-  expect(plannedDevices).toEqual(['one', 'one']);
+  expect(plannedDevices).toEqual(['one', 'one', 'one', 'one']);
 });

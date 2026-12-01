@@ -70,10 +70,19 @@ async function send(
   const invoke = async (request: Record<string, unknown>) => {
     try {
       return await remoteBackgroundInvoke(device, REMOTE_AGENT_CHANNEL, [request]);
-    } catch {
+    } catch (error) {
       // Transport failures can reject instead of returning an IPC error. Keep
-      // them retryable without disguising an owner change as a link failure.
+      // them retryable without disguising an owner change or rate limit as a link failure.
       assertCurrent();
+      const message = error instanceof Error ? error.message : String(error);
+      const record = error && typeof error === 'object'
+        ? error as { code?: unknown; status?: unknown; statusCode?: unknown }
+        : null;
+      if (record?.status === 429 || record?.statusCode === 429
+        || record?.code === 'RATE_LIMITED' || record?.code === 'BACKPRESSURE'
+        || /\[(?:REMOTE_AGENT_RATE_LIMITED|RATE_LIMITED|BACKPRESSURE)\]/.test(message)) {
+        throw new Error('[REMOTE_AGENT_RATE_LIMITED] Subscription Fast policy rate limited');
+      }
       throw new Error(
         '[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy executor is unreachable',
       );
@@ -108,6 +117,10 @@ async function send(
     ack.allowFast !== command.allowFast
   ) {
     if (bestEffort && parseRemoteAgentCaps(caps.result).subscriptionFastPolicyCache) return false;
+    const remoteMessage = !result.ok ? result.error?.message ?? '' : '';
+    if (/\[(?:REMOTE_AGENT_RATE_LIMITED|RATE_LIMITED|BACKPRESSURE)\]/.test(remoteMessage)) {
+      throw new Error('[REMOTE_AGENT_RATE_LIMITED] Subscription Fast policy rate limited');
+    }
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy has not been confirmed');
   }
   return true;
