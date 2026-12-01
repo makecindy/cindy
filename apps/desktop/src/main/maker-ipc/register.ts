@@ -1564,7 +1564,6 @@ import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute
 import {
   desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
-  desktopModelGroupRuntime,
   pickModelGroupRoute,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
