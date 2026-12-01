@@ -9,6 +9,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createHash, verify } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
+import { createHook } from 'node:async_hooks';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import WebSocket from 'ws';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -146,6 +147,25 @@ function diagnoseRelayRequests(run: () => Promise<void>): () => Promise<void> {
       events.push({ ms: Math.round(performance.now() - started), ...event });
       if (events.length > 64) events.shift();
     };
+    // A real worker-pool control reproduced this timeout with a responsive loop.
+    // Keep up to 64 pending filesystem resources, without their paths/arguments;
+    // callback entry marks completion, rather than waiting for resource GC.
+    const pendingFs = new Map<number, number>();
+    let maxCompletedFsMs = 0, fsSamplesOmitted = 0;
+    const completeFs = (id: number) => {
+      const at = pendingFs.get(id);
+      if (at === undefined) return;
+      maxCompletedFsMs = Math.max(maxCompletedFsMs, performance.now() - at);
+      pendingFs.delete(id);
+    };
+    const fsHook = createHook({
+      init(id, type) {
+        if (type !== 'FSREQPROMISE' && type !== 'FSREQCALLBACK') return;
+        if (pendingFs.size < 64) pendingFs.set(id, performance.now()); else fsSamplesOmitted++;
+      },
+      before: completeFs,
+      destroy: completeFs,
+    });
     const subscriptions = ['undici:request:create', 'undici:request:bodySent', 'undici:request:headers',
       'undici:request:trailers', 'undici:request:error', 'http.server.request.start', 'http.server.response.finish']
       .map(name => {
@@ -162,7 +182,9 @@ function diagnoseRelayRequests(run: () => Promise<void>): () => Promise<void> {
     const original = Store.prototype.transaction;
     const transaction = vi.spyOn(Store.prototype, 'transaction').mockImplementation(function (this: Store, update) {
       const id = ++nextId; note({ event: 'state-write:start', id });
-      return original.call(this, update).then(result => {
+      return original.call(this, state => {
+        note({ event: 'state-write:entered', id }); return update(state);
+      }).then(result => {
         note({ event: 'state-write:done', id }); return result;
       }, error => { note({ event: 'state-write:error', id }); throw error; });
     });
@@ -170,13 +192,17 @@ function diagnoseRelayRequests(run: () => Promise<void>): () => Promise<void> {
     let disposed = false;
     const dispose = () => {
       if (disposed) return; disposed = true;
+      fsHook.disable(); pendingFs.clear();
       delay.disable(); transaction.mockRestore(); for (const stop of subscriptions) stop();
     };
     cleanups.push(dispose); // Vitest's own deadline may end the test before run() settles.
+    fsHook.enable();
     try { await run(); }
     catch (error) {
       if (error instanceof Error) error.message += '\nNATIVE_RELAY_HTTP_DIAGNOSTICS ' + JSON.stringify({
         node: process.version, undici: process.versions.undici, maxLoopDelayMs: Math.round(delay.max / 1e6),
+        maxCompletedFsMs: Math.round(maxCompletedFsMs), fsSamplesOmitted,
+        pendingFsSamples: [...pendingFs].map(([id, at]) => ({ id, ageMs: Math.round(performance.now() - at) })),
       }) + '\n' + events.map(event => JSON.stringify(event)).join('\n');
       throw error;
     } finally { dispose(); }
