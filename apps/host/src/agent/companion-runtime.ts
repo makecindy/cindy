@@ -34,7 +34,7 @@ export function startHostCompanionRuntime(ports: {
   endpoint: string;
   selfDeviceId: string;
   current(): boolean;
-  request<T>(path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
+  request<T>(path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string, assertCurrent?: () => void | Promise<void>): Promise<T>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
   openSocket(url: URL): Promise<WebSocket>;
@@ -79,12 +79,17 @@ export function startHostCompanionRuntime(ports: {
   };
   const gate = createWorkRequestGate(error => error as { status?: number; retryAt?: number });
   const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string, options?: { assertCurrent?: () => void | Promise<void> }) => {
-    check();
-    assertActionAccess();
-    await options?.assertCurrent?.();
+    const assertHop = async () => {
+      check();
+      assertActionAccess();
+      await options?.assertCurrent?.();
+      check();
+      assertActionAccess();
+    };
+    await assertHop();
     gate.check();
     try {
-      const result = await ports.request<T>(path, shutdown.signal, method, body, actorId);
+      const result = await ports.request<T>(path, shutdown.signal, method, body, actorId, assertHop);
       check();
       return result;
     } catch (error) {

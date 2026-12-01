@@ -763,6 +763,52 @@ describe('Chat Server cloud companions', () => {
     expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
   });
 
+  // #11999 review (zqchris, P1), unit tier through Desktop withChatServer:
+  // when hand-over refreshes /actors and receives an unowned replacement (homeDeviceId: null)
+  // or the target botId has disappeared from /actors, the hand-over refresh must neither POST
+  // /actors to create a new companion nor PATCH /actors/:id to claim the unowned replacement.
+  it.each(['unowned-replacement', 'target-disappeared'] as const)(
+    'does not create or claim an actor when /actors returns %s during old-actor hand-over',
+    async serverState => {
+      const replacementActor = '20000000-0000-4000-8000-000000000099';
+      claimed = true;
+      home = 'desk-1';
+      host.isBotBusy = async () => false;
+      host.stopBotTurns = async () => undefined;
+      host.receiveCompanionVersion = async () => 6;
+      host.listDevices = async () => [
+        { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ];
+      await vi.advanceTimersByTimeAsync(2000);
+      const companion = activeCompanionCloud();
+      expect(companion).not.toBeNull();
+      const createActorCallsBefore = calls('/actors', 'POST').length;
+
+      fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: null, status: 'active' }];
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/actors' && method === 'GET') {
+          return {
+            body: serverState === 'unowned-replacement'
+              ? [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement', homeDeviceId: null }]
+              : [],
+          };
+        }
+        return respond(route, method, body);
+      });
+
+      const result = await companion!.transfer('local-bot', 'laptop', {
+        profileCorrection: { actorId: botActor, version: 'v1', values: { identitySource: 'trimmed' } },
+      });
+      expect(result).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+      expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+      expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+      expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(0);
+      expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+      expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+    },
+  );
+
   // #11999 review (zqchris, P1), unit tier through Desktop withChatServer + createChatMediaCore:
   // when a write receives a refreshable 401 and actor binding changes while token refresh is in
   // flight, refreshing the token must not replay the write (neither media /complete nor profile POST).

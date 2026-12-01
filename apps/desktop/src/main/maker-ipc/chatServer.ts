@@ -1051,7 +1051,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   async function register(
     mode: 'background' | 'foreground',
     foregroundApi: ChatApi = chatApi,
-    options: { skipProfilePublishForBotId?: string } = {},
+    options: { readOnlyForBotId?: string } = {},
   ): Promise<void> {
     const refreshActors = groupIdentity.pending();
     if (refreshActors) return mode === 'background' ? refreshActors : refreshActors.catch(error => {
@@ -1117,14 +1117,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       actors = await readChatActors(request);
       for (const actorId of reread) disabledUntilRead.delete(actorId);
       for (const profile of profiles.filter(p => p.status === 'active')) {
+        if (options.readOnlyForBotId === profile.id) continue;
         if (actors.some(a => a.kind === 'bot' && a.externalId === profile.id)) continue;
         actors.push(await request<Actor>('/actors', 'POST', { operationId: randomUUID(), kind: 'bot', externalId: profile.id, name: profile.displayName }));
       }
       // Homes first: only the home's own copy may publish the companion's name and avatar.
-      await syncCompanionHomes(request);
+      await syncCompanionHomes(request, options.readOnlyForBotId);
       const failures = new Map<string, unknown>();
       for (const profile of profiles.filter(p => p.status === 'active')) {
-        if (options.skipProfilePublishForBotId === profile.id) continue;
+        if (options.readOnlyForBotId === profile.id) continue;
         const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
         if (!found) continue;
         try { await publishActorProfile(profile, found, request); } catch (error) {
@@ -1156,7 +1157,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }), current);
   }
   /** Claim empty homes for this computer and publish where every companion runs. */
-  async function syncCompanionHomes(request: typeof workApi) {
+  async function syncCompanionHomes(request: typeof workApi, readOnlyForBotId?: string) {
     const host = deps.companionCloud;
     if (!host || !current()) return;
     if (!companionHome || !selfDeviceId) {
@@ -1214,9 +1215,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
     const runtime = companion;
     await registerCompanionHomes({ api: request, selfDeviceId: self, actors, log: deps.log,
-      botIds: profiles.filter(p => p.status === 'active').map(p => p.id), isDemoted: botId => runtime.state.isDemoted(botId) });
+      botIds: profiles.filter(p => p.status === 'active' && p.id !== readOnlyForBotId).map(p => p.id),
+      isDemoted: botId => runtime.state.isDemoted(botId) });
     if (!current()) return;
-    await runtime.reconcile(profiles.map(p => ({ id: p.id, status: p.status })));
+    await runtime.reconcile(
+      profiles.map(p => ({ id: p.id, status: p.status })),
+      readOnlyForBotId ? { skipBotId: readOnlyForBotId } : undefined,
+    );
     publishHomes();
   }
   function publishHomes() {
@@ -1241,13 +1246,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     options?.assertActor?.();
     if (options?.expectedActorId || options?.assertActor) {
       actorsStale = true;
-      await register('foreground', chatApi, { skipProfilePublishForBotId: botId });
-      options.assertActor?.();
+      await register('foreground', chatApi, { readOnlyForBotId: botId });
       const profile = profiles.find(p => p.id === botId && p.status === 'active');
       const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
       if (!profile || !found || (options.expectedActorId && found.id !== options.expectedActorId)) {
+        actorsStale = true;
         options.assertActor?.();
         throw new Error('NOT_HOME');
+      }
+      try {
+        options.assertActor?.();
+      } catch (error) {
+        actorsStale = true;
+        throw error;
       }
       await publishActorProfile(profile, found, chatApi, options);
       options.assertActor?.();

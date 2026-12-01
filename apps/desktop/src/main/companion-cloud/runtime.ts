@@ -136,7 +136,7 @@ export interface CompanionCloudRuntime {
   /** One full upload + mirror pass (tests and explicit refresh). */
   syncNow: () => Promise<void>;
   /** Demote local copies homed elsewhere and materialize companions handed to this computer. */
-  reconcile: (localProfiles: Array<{ id: string; status: string }>) => Promise<void>;
+  reconcile: (localProfiles: Array<{ id: string; status: string }>, options?: { skipBotId?: string }) => Promise<void>;
   takeOver: (
     botId: string,
     options?: CompanionTakeOverInternalOptions | (ProfileCorrection & { actorId: string; home: string | null }),
@@ -1387,11 +1387,11 @@ export function startCompanionCloud(input: {
     isDirectRoom: roomId => state.botForRoom(roomId) !== null,
     syncNow: async () => { await uploads.run(); await mirrors.run(); },
 
-    async reconcile(localProfiles) {
+    async reconcile(localProfiles, options) {
       const self = input.selfDeviceId;
       if (!self || !live()) return;
       for (const actor of input.actors?.() ?? []) {
-        if (actor.kind !== 'bot') continue;
+        if (actor.kind !== 'bot' || actor.externalId === options?.skipBotId) continue;
         const botId = actor.externalId;
         const waitingActor = missingModelActors.get(botId);
         if (waitingActor && (waitingActor !== actor.id || actor.disabled || actor.homeDeviceId !== self)) {

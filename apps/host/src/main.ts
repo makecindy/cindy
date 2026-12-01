@@ -3079,7 +3079,7 @@ function startDeviceLink(): void {
   };
   const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
   const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string,
-    assertCurrent?: () => void): Promise<T> => {
+    assertCurrent?: () => void | Promise<void>): Promise<T> => {
     const owner = getCurrentDbClientSnapshot();
     try {
       return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
@@ -3092,7 +3092,14 @@ function startDeviceLink(): void {
           signal.throwIfAborted();
           if (owner !== getCurrentDbClientSnapshot() || baseUrl !== chatEndpoint() || isAppSessionBoundaryPending())
             throw new Error('OWNER_CHANGED');
-          assertCurrent?.();
+          const pending = assertCurrent?.();
+          if (pending && typeof (pending as PromiseLike<void>).then === 'function') {
+            return Promise.resolve(pending).then(() => {
+              signal.throwIfAborted();
+              if (owner !== getCurrentDbClientSnapshot() || baseUrl !== chatEndpoint() || isAppSessionBoundaryPending())
+                throw new Error('OWNER_CHANGED');
+            });
+          }
         },
         headers: { 'X-Chat-Desktop': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) },
       });

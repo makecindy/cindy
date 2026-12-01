@@ -54,7 +54,7 @@ export interface ApiFetchOptions {
    * (Codex review #9360「Recheck cooldown after refresh changes endpoints」)。
    * 抛出即中止这一跳:异常原样抛给调用方,不会被归一成 status 0 的网络失败。
    */
-  beforeHop?: (resolvedBaseUrl: string) => void;
+  beforeHop?: (resolvedBaseUrl: string) => void | Promise<void>;
   /**
    * Observe a server-provided 429/503 Retry-After deadline as soon as headers arrive,
    * before reading the body. Read-specific throttles can share it with other callers.
@@ -162,7 +162,11 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
   // 每跳门禁在解析完这一跳的端点之后、发请求之前跑。必须放在下面的 try 之外:
   // 门禁抛出的是调用方自己的错误(如限流退避的 429),进 catch 会被归一成 status 0,
   // 调用方就分不出「服务端让我等」和「网络挂了」。
-  opts.beforeHop?.(baseUrl);
+  const hopGuard = opts.beforeHop?.(baseUrl);
+  if (hopGuard && typeof (hopGuard as PromiseLike<void>).then === 'function') {
+    await hopGuard;
+    opts.signal?.throwIfAborted();
+  }
   const url = baseUrl + apiPath;
   const method = opts.method ?? 'GET';
   const headers: Record<string, string> = {
