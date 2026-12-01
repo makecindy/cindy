@@ -20520,9 +20520,13 @@ function mirrorSessionFields(
     const nextKind = pluginEngineFlip ? 'claude-code' : builtInEngine ? dbToMakerAgentKind(patch.agentKind as string) : null;
     const intentTarget = pluginEngineFlip ? 'acp' : nextKind;
     setState(sessionId, (s) => {
-      const pluginModel = builtInEngine ? null : pluginEngineFlip || s.sessionPluginModel != null
-        ? nextModel ?? s.sessionPluginModel ?? ''
-        : s.sessionPluginModel;
+      // An untouched built-in session may not have a cached route at all.
+      // Keep that unknown value so a default patch remains a true no-op.
+      const pluginModel = builtInEngine
+        ? (s.sessionPluginModel == null ? s.sessionPluginModel : null)
+        : pluginEngineFlip || s.sessionPluginModel != null
+          ? nextModel ?? s.sessionPluginModel ?? ''
+          : s.sessionPluginModel;
       const providerId = nextProviderId === undefined ? s.sessionProviderId : nextProviderId;
       const agentDeviceId = nextAgentDeviceId === undefined ? s.sessionAgentDeviceId : nextAgentDeviceId;
       const routeChanged = pluginModel !== s.sessionPluginModel || providerId !== s.sessionProviderId ||
