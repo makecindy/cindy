@@ -121,6 +121,18 @@ async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { inte
   return { server, warnings, infos, socket, relay };
 }
 
+// Unit, real Main websocket close: a 4410 previously lost its server reason before
+// sharing diagnostics saw it. One known reason and one private input cover that gap.
+it.each(['access unavailable', 'PRIVATE_TOKEN user@example.test'])('reports only a fixed relay close category (%s)', async reason => {
+  const { server, infos, socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
+  const closed = once(socket, 'relay-closed');
+  server.close(4410, reason);
+  const category = reason === 'access unavailable' ? reason : 'other';
+  expect(await closed).toEqual([4410, category]);
+  expect(infos).toContain(`agent-net relay connection closed code=4410 reason=${category}`);
+  expect(JSON.stringify(infos)).not.toContain('PRIVATE_TOKEN');
+});
+
 it('drops a relay connection whose pings are never answered, so the worker reconnects it (2026-11-13)', async () => {
   const { server, warnings } = await openAgainstRelay({ autoPong: false });
   await new Promise<void>((resolve) => { server.on('close', () => resolve()); });

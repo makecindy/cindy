@@ -586,10 +586,18 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           this.options.log?.warn(`agent-net relay connection refused status=${response.statusCode}`);
           relay('unexpected-response', response.statusCode);
         });
-        ws.on('close', (code) => {
+        ws.on('close', (code, reason) => {
           this.network.delete(message.id);
           if (opened) this.relayCounted(-1);
-          if (!this.closed) this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code}`);
+          if (!this.closed) {
+            // The server's reason was previously lost here. Only fixed categories
+            // leave this boundary: a relay may put arbitrary content in its reason.
+            const text = reason.toString();
+            const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
+              ? text : text ? 'other' : 'empty';
+            this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code} reason=${category}`);
+            this.emit('relay-closed', code, category);
+          }
           relay('close', code);
         });
       }).catch(() => { if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event: 'error' }); });

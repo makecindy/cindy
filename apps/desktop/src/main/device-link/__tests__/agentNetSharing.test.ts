@@ -7,8 +7,9 @@
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { createDelegation, generateIdentity, createPrivateNetwork, issueCertificate, signature, verifyRequestProof } from '@cindy/agent-net-relay';
-import { delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
+import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net';
 import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
@@ -19,7 +20,9 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   selection: 'selected-private', endpoint: 'https://auth.example.test',
   sessionRoute: null as null | ((peer: string) => unknown),
   scopedTarget: vi.fn(),
+  diagnostic: vi.fn(),
 }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostic, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('node:fs', () => ({ default: {
   existsSync: (file: string) => state.files.has(file), statSync: (file: string) => ({ size: state.files.get(file)?.length ?? 0 }),
   readFileSync: (file: string) => state.files.get(file), mkdirSync() {},
@@ -59,6 +62,7 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest,
   waitAgentNetProviderExecutorProof } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
+import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 /** Account-service identity card shape: a JWT whose iat/exp the client reads for its lifetime. */
 const UNIT_CARD_SIGNATURE = 'unit-limited-identity-card';
 function unitIdentityCard() {
@@ -74,11 +78,94 @@ beforeEach(() => {
   state.privateSharing = false;
   state.http.mockReset(); state.card.mockReset();
   state.scopedTarget.mockReset();
+  state.diagnostic.mockClear(); vi.mocked(openScopedAgentNetAppSocket).mockReset();
   const identity = generateIdentity('self-device'), { bootstrap } = createPrivateNetwork('Unit fixture', identity);
   state.api = new AgentNetClient('https://private.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
   state.card.mockImplementation(async () => unitIdentityCard());
 });
-afterEach(() => stopAgentNetSharing());
+afterEach(() => { stopAgentNetSharing(); vi.useRealTimers(); });
+
+/** Test value: real Main guest admission, signed SDK leases and renewal timers.
+ * The reported two-Agent-Net/30-minute outage had no automatic-renewal coverage.
+ * Minimal input: one active guest, then a lease or socket replacement failure.
+ * Unit: fake network/socket/clock; verifies successful renewals and original retry cadence. */
+async function runningSharedTaskGuest(fail?: 'renew' | 'replace') {
+  vi.useFakeTimers();
+  const owner = generateIdentity('remote-host'), { bootstrap } = createPrivateNetwork('Remote test network', owner);
+  const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'renewing-task', invitation: 'Q'.repeat(43),
+    networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: owner.deviceId, region: 'global' as const };
+  let requests = 0;
+  state.http.mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member', status: 'joined', created: true });
+    if (!url.endsWith('/sharing/transport')) throw new Error('Unexpected test request');
+    requests++;
+    if (requests === 2 && fail === 'renew') return Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 503 });
+    const body = JSON.parse(String(options.body));
+    const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof owner;
+    const delegation = createDelegation(owner, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: receipt.resourceId,
+      guest, scope: { memberId: 'member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 } });
+    return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+      certificate: bootstrap.ownerCertificate, delegation });
+  });
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
+    replaceClient: vi.fn().mockResolvedValue(undefined),
+    send(raw: string) {
+      const frame = JSON.parse(raw);
+      if (frame.kind === 'hello') queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'hello-ack',
+        payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-owner-a', capabilities: ['shared-task-v1'] } })));
+      if (frame.kind === 'ping') queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+    },
+    close() { socket.readyState = 3; socket.emit('close', 1000); },
+    terminate() { socket.close(); },
+  });
+  if (fail === 'replace') socket.replaceClient.mockRejectedValueOnce(new Error('AGENT_NET_RENEW_TIMEOUT'));
+  vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => {
+    setTimeout(() => socket.emit('open'), 0);
+    return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+  });
+  await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindAgentNetSharing(primary, options);
+  const connection = primary.connectionFor(sharedTaskHostPeer(receipt.resourceId, owner.deviceId));
+  connection.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(connection.getStatus()).toBe('online');
+  return { socket, connection, stop, requests: () => requests };
+}
+
+it('renews an Agent-Net shared task twice without closing its running socket', async () => {
+  const h = await runningSharedTaskGuest();
+  try {
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(2);
+    expect(h.requests()).toBe(3);
+    expect(h.connection.getStatus()).toBe('online');
+    expect(h.connection.getConnectionIssue()).toBeNull();
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it.each(['renew', 'replace'] as const)('records a %s failure and keeps the five-second shared-task retry', async stage => {
+  const h = await runningSharedTaskGuest(stage);
+  try {
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    const records = state.diagnostic.mock.calls.map(([message]) => String(message));
+    expect(records.some(line => line.includes(`"stage":"${stage}"`) && line.includes('"outcome":"failed"') && line.includes('"retryMs":5000'))).toBe(true);
+    if (stage === 'renew') expect(records.some(line => line.includes('"status":503'))).toBe(true);
+    else expect(records.some(line => line.includes('"code":"AGENT_NET_RENEW_TIMEOUT"'))).toBe(true);
+    const before = h.socket.replaceClient.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(before + 1);
+    expect(h.connection.getStatus()).toBe('online');
+    const text = JSON.stringify(state.diagnostic.mock.calls);
+    expect(text).not.toMatch(/renewing-task|friend\.example|unit-limited-identity-card/);
+  } finally { h.connection.stop(); h.stop(); }
+});
 
 // Unit / production proof wait, fake time. #14319 review: a complete account,
 // endpoint or relay switch fits between two ticks; a healthy new session must

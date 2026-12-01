@@ -304,8 +304,27 @@ it.each([
   const sharing = createAgentNetSharingAuth({ issuer }, keys);
   sharing.providers.identityCards = { async verify() { return { displayName: 'Unit identity', avatarUrl: null, region: 'global' }; },
     async inspect() { throw new Error('No cross-region fixture'); } };
-  const f = await network(false, undefined, kind === 'provider-share', true, sharing); serve(f.host);
+  const f = await network(false, undefined, true, true, sharing); serve(f.host);
   const guest = generateIdentity('external-guest');
+  let guestOwnSocket: AgentNetWorkerSocket | undefined;
+  if (kind === 'shared-task') {
+    // The visitor also keeps its own Agent-Net enabled: same physical device,
+    // independent network/root/account, concurrent primary and shared workers.
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-guest-own-'));
+    cleanup.push(async () => {
+      if (!path.resolve(dataDir).startsWith(path.join(tmpdir(), 'cindy-agent-net-guest-own-'))) throw new Error('UNSAFE_TEST_DIRECTORY');
+      await rm(dataDir, { recursive: true, force: true });
+    });
+    const own = createPrivateNetwork('Guest own network', guest);
+    const relay = await startAgentNetRelay({ dataDir, bootstrap: own.bootstrap, udpPort: 0 });
+    cleanup.push(() => relay.close());
+    guestOwnSocket = await AgentNetWorkerSocket.open({ workerFile: new URL('../../dist/node-worker.mjs', import.meta.url),
+      client: new AgentNetClient(relay.url, guest, own.bootstrap.ownerCertificate, own.bootstrap.rootPublicKey),
+      module: f.module, userId: own.bootstrap.ownerCertificate.subject, udp: false, lanDiscovery: false });
+    const socket = guestOwnSocket;
+    cleanup.push(() => socket.close());
+    await vi.waitFor(() => expect(socket.relayConnected()).toBe(true));
+  }
   const signer = (identity: typeof guest) => ({ identity, sign: async (value: string) => signature(identity.signingPrivateKey, value),
     random: async () => randomBytes(18).toString('base64url') });
   const guestSigner = signer(guest), headers: string[] = [];
@@ -427,6 +446,24 @@ it.each([
     .resolves.toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
   expect(hostSocket.session!('b-controller')).toBeNull(); expect(memberSocket.session!('a-host')).toBeNull();
   expect(f.captured.some((packet) => packet.includes(Buffer.from('session scoped secret')))).toBe(false);
+  if (kind === 'shared-task') {
+    // Reported two-Agent-Net outage: real relay + workers + both session layers.
+    // Extend the existing integration case through a signed credential replacement;
+    // automatic 29-minute scheduling/failure retry is covered at the Main entry.
+    const requestedAt = Date.now();
+    await guestBusiness.request('/api/agent-net/sharing/transport', { method: 'POST', applicant: guestSigner, body: {
+      kind, resourceId, memberId, signingKey: guest.signingKey, transportKey: guest.transportKey,
+    } });
+    const renewed = await f.a.acceptDelegationRequest({ id: delegation.id, kind, resourceId, networkId: delegation.networkId,
+      hostDeviceId: delegation.hostDeviceId, guestDeviceId: guest.deviceId, guestSigningKey: guest.signingKey, guestTransportKey: guest.transportKey,
+      scope: delegation.scope!, requestedAt, expiresAt: requestedAt + MAX_GRANT_LIFETIME_MS }, () => undefined);
+    await visitorSocket.replaceClient(new AgentNetClient(api.base, guest, renewed.issuerCertificate, api.rootPublicKey, renewed));
+    await expect(visiting.request('test:echo', ['shared task after renewal'], { timeoutMs: 5000 }))
+      .resolves.toEqual({ ok: true, result: 'shared task after renewal' });
+    expect(visitor.getStatus()).toBe('online');
+    expect(guestOwnSocket!.relayConnected()).toBe(true);
+    expect(f.sockets.find(socket => socket.deviceId === 'a-host')).toBe(hostSocket);
+  }
   if (kind === 'provider-share') {
     // The old scoped-host case could only reach O. A real worker-backed G/M
     // link must use O's signed exact executor key, retain O when M is revoked,

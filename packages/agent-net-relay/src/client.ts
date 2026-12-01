@@ -363,7 +363,8 @@ export class AgentNetClient {
  * signatures stay on the host and never enter the relay or a worker broker. */
 export function createDelegationApprover(client: AgentNetClient, assertCurrent: () => void,
   authorize: (request: DelegationRequest) => Promise<boolean>,
-  onError: (code: string) => void = () => undefined) {
+  onError: (code: string, request: DelegationRequest, error: unknown) => void = () => undefined,
+  onIssued: (request: DelegationRequest, delegation: Delegation) => void = () => undefined) {
   let closed = false;
   const latest = new Map<string, DelegationRequest>(), pending = new Map<string, DelegationRequest>();
   const running = new Map<string, AbortController>(), attempted = new Set<string>(), retried = new Set<string>();
@@ -377,9 +378,11 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
       void Promise.resolve().then(async () => {
         if (!await authorize(request)) throw new Error('SHARING_AUTHORIZATION_DENIED');
         if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
-        return client.acceptDelegationRequest(request, () => {
-        if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
+        const delegation = await client.acceptDelegationRequest(request, () => {
+          if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
         }, controller.signal);
+        onIssued(request, delegation);
+        return delegation;
       }).catch(error => {
         if (closed || latest.get(request.id) !== request) return;
         if (!retried.has(key)) {
@@ -388,7 +391,7 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
             timers.delete(timer);
             if (!closed && latest.get(request.id) === request) { attempted.delete(key); pending.set(key, request); drain(); }
           }, 1000); unrefTimer(timer); timers.add(timer);
-        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED');
+        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED', request, error);
       }).finally(() => { running.delete(key); drain(); });
     }
   }
