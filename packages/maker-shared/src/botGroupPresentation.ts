@@ -76,15 +76,23 @@ export function chatGroupHumanDisplayName(member: {
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
+/**
+ * One's own companion used to read 「伙伴名 (主人)」, and companions still write that for a namesake:
+ * the spelling keeps naming it, in the composer and in sent messages alike.
+ */
+export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name'>): string[] {
+  const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
+  return owner && !member.name.endsWith(` (${owner})`) ? [`${member.name} (${owner})`] : [];
+}
+
 export function chatGroupMentionRoster(
   members: readonly BotGroupMemberView[], conversationKind?: 'direct',
 ): Array<BotGroupMemberView & { aliases?: string[] }> {
   const roster = conversationKind === 'direct' ? members.filter(member => !member.isSelf) : members;
   return roster.map(member => {
     const name = chatGroupHumanDisplayName(member);
-    // One's own companion used to read 「伙伴名 (主人)」; a draft or message typed that way still names it.
-    const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
-    const legacy = owner && !member.name.endsWith(` (${owner})`) ? { aliases: [`${member.name} (${owner})`] } : {};
+    const aliases = chatGroupOwnedCompanionLabels(member);
+    const legacy = aliases.length ? { aliases } : {};
     return name === member.name ? { ...member, ...legacy } : { ...member, name, displayName: member.name, ...legacy };
   });
 }
