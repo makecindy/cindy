@@ -76,6 +76,7 @@ import {
   buildAgentProxyMarkerContent,
   clearAgentProxyTunnelState,
   getAgentProxyTunnelState,
+  getInstallerProxySetup,
   getRemoteAgentProxyEnv,
   hasPendingAgentProxyReconcile,
   initAgentProxy,
@@ -217,6 +218,7 @@ describe('getRemoteAgentProxyEnv', () => {
   it('returns null when the pref is off', async () => {
     const { host } = makeFakeHost();
     expect(await getRemoteAgentProxyEnv(host)).toBeNull();
+    expect(getInstallerProxySetup(host)).toBeUndefined();
   });
 
   it('env mode returns the user URL without touching any tunnel', async () => {
@@ -224,6 +226,7 @@ describe('getRemoteAgentProxyEnv', () => {
     const { host, state } = makeFakeHost();
     const env = await getRemoteAgentProxyEnv(host);
     expect(env?.HTTPS_PROXY).toBe('http://127.0.0.1:7890');
+    expect(await getInstallerProxySetup(host)?.()).toBe(buildAgentProxyMarkerContent('http://127.0.0.1:7890'));
     expect(state.execCalls).toHaveLength(0);
   });
 
@@ -232,6 +235,7 @@ describe('getRemoteAgentProxyEnv', () => {
     setSshHostAgentProxy('test-host', TUNNEL_PREF);
     const { host } = makeFakeHost();
     await expect(getRemoteAgentProxyEnv(host)).rejects.toThrow();
+    await expect(getInstallerProxySetup(host)?.()).rejects.toThrow();
   });
 });
 

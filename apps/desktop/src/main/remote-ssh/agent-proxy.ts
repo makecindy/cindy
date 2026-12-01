@@ -234,6 +234,17 @@ export async function getRemoteAgentProxyEnv(
   return buildAgentProxyEnv(proxyUrl);
 }
 
+/** Resolve the active tunnel only when bootstrap actually needs to download.
+ * The shell exports travel in SSH stdin, never in the logged exec command.
+ */
+export function getInstallerProxySetup(host: RemoteHost): (() => Promise<string>) | undefined {
+  if (!getSshHostAgentProxy(host.id)?.enabled) return undefined;
+  return async () => {
+    const url = await ensureAgentProxyReady(host);
+    return url ? buildAgentProxyMarkerContent(url) : '';
+  };
+}
+
 /** one-shot quick test 路径 (envBlock 只收大写)。 */
 export async function getRemoteAgentProxyEnvUppercase(
   host: RemoteHost,

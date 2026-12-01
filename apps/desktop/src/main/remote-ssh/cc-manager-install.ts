@@ -47,6 +47,7 @@ import {
 } from '@cindy/maker-remote-ssh';
 import { PROTOCOL_VERSION as CC_MGR_PROTOCOL_VERSION } from '@cindy/maker-cc-manager/protocol';
 
+import { getInstallerProxySetup } from './agent-proxy.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 // 轮 22:不 import './index.js'(成环 —— index import pi-manager-client,
@@ -546,7 +547,7 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
           phase: 'progress',
           eventKind: e.kind,
         });
-      });
+      }, getInstallerProxySetup(host));
       if (!nodeInstall.ready) {
         throw new Error(`bundled node install failed: ${nodeInstall.error ?? 'unknown error'}`);
       }

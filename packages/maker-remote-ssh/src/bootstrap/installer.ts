@@ -269,8 +269,17 @@ export async function installRemoteAgent(
   host: RemoteHost,
   agentKind: RemoteAgentKind,
   onEvent: (event: InstallProgressEvent) => void = () => {},
+  getProxySetup?: () => Promise<string>,
 ): Promise<InstallResult> {
-  if (agentKind === 'pi') return installRemotePi(host, onEvent);
+  if (getProxySetup) {
+    const probe = await probeRemoteAgent(host, agentKind);
+    if (probe.installed && probe.installedVersion) {
+      onEvent({ kind: 'ready', version: probe.installedVersion });
+      return { ...probe, ready: true };
+    }
+  }
+  const proxySetup = await getProxySetup?.() ?? '';
+  if (agentKind === 'pi') return installRemotePi(host, onEvent, proxySetup);
   const state = blankState(agentKind);
   onEvent({ kind: 'probe' });
 
@@ -284,7 +293,7 @@ export async function installRemoteAgent(
   ].map(shellQuoteArg).join(' ');
 
   const result = await host.exec(`bash -l -s -- ${args}`, {
-    input: BOOTSTRAP_SH,
+    input: proxySetup + BOOTSTRAP_SH,
     timeoutMs: INSTALL_TIMEOUT_MS,
   });
 
@@ -433,7 +442,8 @@ async function probeRemotePi(host: RemoteHost): Promise<ProbeResult> {
  */
 async function installRemotePi(
   host: RemoteHost,
-  onEvent: (event: InstallProgressEvent) => void = () => {},
+  onEvent: (event: InstallProgressEvent) => void,
+  proxySetup: string,
 ): Promise<InstallResult> {
   const state = blankState('pi');
   onEvent({ kind: 'probe' });
@@ -449,7 +459,7 @@ async function installRemotePi(
   ].map(shellQuoteArg).join(' ');
 
   const result = await host.exec(`bash -l -s -- ${args}`, {
-    input: PI_INSTALL_SH,
+    input: proxySetup + PI_INSTALL_SH,
     timeoutMs: INSTALL_TIMEOUT_MS,
   });
   for (const line of result.stdout.split(/\r?\n/)) {

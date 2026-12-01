@@ -30,6 +30,10 @@ const {
   realShellQuoteRef: { fn: null as null | ((s: string) => string) },
 }));
 
+vi.mock('../../remote-ssh/agent-proxy.js', () => ({
+  getInstallerProxySetup: () => undefined,
+}));
+
 vi.mock('electron', () => ({
   app: {
     getAppPath: () => '/fake/test/app',
@@ -172,8 +176,8 @@ describe('ensurePiManagerInstalled (post-retirement: pi-manager only)', () => {
 
     // 自动装 node:exec 被调用且脚本来自 BUNDLED_NODE_INSTALL_SH
     expect(host.exec).toHaveBeenCalledWith(
-      expect.stringContaining('NODE_INSTALL_START'),
-      expect.objectContaining({ label: 'pi-manager-node-install' }),
+      'bash -s',
+      expect.objectContaining({ label: 'pi-manager-node-install', input: expect.stringContaining('NODE_INSTALL_START') }),
     );
     // 之后正常走 install + ensure daemon(不再抛「先装 CC/CX」)
     expect(mockProbePiManager).toHaveBeenCalledTimes(2);

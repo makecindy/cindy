@@ -115,6 +115,7 @@ import {
   getRemoteAgentProxyEnvUppercase,
   handleAgentProxyMainHostDown,
   initAgentProxy,
+  getInstallerProxySetup,
   killRemoteCodexDaemon,
   reconcileCodexAgentProxyEnv,
   teardownAgentProxyOnUserDisconnect,
@@ -164,7 +165,7 @@ async function installRemoteAgent(
     hasLiveTurn: () => getRemoteCodexLiveTurnChecker()?.(host.id) ?? true,
     stopDaemon: () => killRemoteCodexDaemon(host),
   });
-  return installRemoteAgentPackage(host, agentKind, onProgress);
+  return installRemoteAgentPackage(host, agentKind, onProgress, getInstallerProxySetup(host));
 }
 /**
  * pi-manager daemon 的空闲回收阈值(与 packages/maker-pi-manager 的
