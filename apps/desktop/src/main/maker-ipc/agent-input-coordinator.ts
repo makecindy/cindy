@@ -4281,7 +4281,8 @@ export class AgentInputCoordinator {
     if (
       !continueItem &&
       retryItem &&
-      isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError)
+      // Claude's Messages error explains how the user can recover with their attachment intact.
+      isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError, { includeAnthropicFeature: false })
     ) {
       retryItem = stripQueuedMessageImages(retryItem);
       if (!hasRetryableQueuedContent(retryItem)) {

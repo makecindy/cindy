@@ -32,7 +32,7 @@ import { AgentNetWorkerSocket, type AgentNetAppSocket } from '../workerSocket.js
 import { startRelayGateway } from '../gateway.js';
 import { StunClient } from '../stun.js';
 import { createCoreTransport } from '../transport.js';
-import { Endpoint, type Connection, type RecvStream } from '@cindy/agent-net-core/node';
+import { Connection, Endpoint, type RecvStream } from '@cindy/agent-net-core/node';
 import { LanDiscovery } from '../lan.js';
 import type { PeerChannel, UdpRebindReason } from '../types.js';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -659,6 +659,33 @@ it('tells a directly connected peer right away when the transport closes', async
   channel.onClose(() => { closed = true; });
   await source.close();
   await vi.waitFor(() => expect(closed).toBe(true), { timeout: 2_000 });
+});
+
+it('probes only usable UDP candidates on the IPv4 WASM transport', async () => {
+  const peer = await Endpoint.create({
+    identity: generateIdentity('dual-stack-peer').transportPrivateKey,
+    prologue: 'cindy/agent-net/device-link/2',
+    bind: { address: '127.0.0.1' },
+    accept: { admit: () => true },
+  });
+  cleanup.push(() => peer.close());
+  const peerAddress = peer.address();
+  const ipv6Address = { address: '2001:db8::1', port: peerAddress.port };
+  peer.on('connection', (connection: Connection) => {
+    const control = connection.openStream('interactive');
+    control.write(Buffer.from('C' + JSON.stringify({ candidates: [ipv6Address, peerAddress] }) + '\n'));
+  });
+
+  const probes = vi.spyOn(Connection.prototype, 'probe');
+  cleanup.push(() => probes.mockRestore());
+  const transport = await createCoreTransport({ bindAddress: '127.0.0.1', admit: () => true, onIncoming() {} });
+  cleanup.push(() => transport.close());
+  const id = Buffer.from(peer.publicKey).toString('hex');
+  const channel = await transport.connect({ id, dial: { udp: peerAddress } });
+  expect(channel.path?.()).toBe('direct');
+  await vi.waitFor(() => expect(probes).toHaveBeenCalledWith(peerAddress));
+  expect(probes).not.toHaveBeenCalledWith(ipv6Address);
+  await expect(transport.connect({ id, dial: { udp: ipv6Address } })).rejects.toThrow('no way to reach the peer');
 });
 /** 测试价值（Desktop 通道收正文流的边界）
  * - 生产入口与可观察结果：Desktop worker 与 Node Host 用的 createCoreTransport 通道（CoreChannel）收到对端开的正文流（0x33）。

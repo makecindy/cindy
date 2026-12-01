@@ -124,7 +124,7 @@ fn same_lan_goes_direct_over_the_local_address() {
     assert!(report.sides.iter().all(|side| side.direct_at_end && side.switches == 1), "{label}");
 }
 
-/// 直连中途断了（一端的 UDP 被挡）：连续两次超时后退回中继，数据接着走；恢复以后下一轮验证再换回直连。
+/// 直连中途断了（一端的 UDP 被挡）：连续超时且静默达到退回阈值后退回中继，数据接着走；恢复以后下一轮验证再换回直连。
 /// 每一端正好换三次：打通、退回、再打通。
 #[test]
 fn a_dead_direct_path_falls_back_to_the_relay_and_comes_back() {
@@ -140,6 +140,22 @@ fn a_dead_direct_path_falls_back_to_the_relay_and_comes_back() {
         let relay = side.connection_ids.get(&SimAddr::Relay).expect("relay ids");
         let overlap: usize = side.connection_ids.iter().filter(|(path, _)| **path != SimAddr::Relay).map(|(_, ids)| relay.intersection(ids).count()).sum();
         assert!(overlap as u64 <= side.security.connection_id_exhaustions, "unreported relay/direct id overlap: {label}");
+    }
+}
+
+/// 低 RTT 直连上出现 150ms Wi-Fi/5G 短暂抖动黑洞时，不能误判直连已死而退回中继。
+#[test]
+fn brief_wireless_jitter_stall_stays_on_direct_without_relay_fallback() {
+    let mut case = scenario(5, [Nat::PortRestricted, Nat::PortRestricted], 5_000, 40_000, [16 * MIB, 16 * MIB]);
+    // 模拟 macOS Wi-Fi/AWDL 与 5G 蜂窝切换中常见的 150ms 短暂停顿。
+    let outages = vec![(1_500_000, 1_650_000), (3_000_000, 3_150_000)];
+    case.direct[0].outages = outages.clone();
+    case.direct[1].outages = outages;
+    let report = run(&case);
+    let label = describe(&report);
+    assert!(report.finished && report.spurious_wakes == 0 && wasted_bounded(&case, &report), "{label}");
+    for side in &report.sides {
+        assert_eq!((side.direct_at_end, side.switches, side.security.fallback_probes), (true, 1, 0), "{label}");
     }
 }
 
