@@ -367,6 +367,17 @@ describe('bot group remote resources', () => {
     expect(share({ authorKind: 'user', isSelf: true })).toMatchObject({ fallback: 'You shared a thread reply', translations: { 'zh-CN': '你贴回了一条话题回复' } });
   });
 
+  // Rule: bot-group-chat.md「群里显示什么」第 2 条. Before 2026-12-01 a phone reading through this computer
+  // saw another person's message and its own with no speaker at all, and a task card as a bare title.
+  it('always names who spoke for the phone, and reads a task card as 「[任务] 标题」', () => {
+    const line = (lastMessage: Record<string, unknown>) => botGroupRemotePreview(summary({ openPlan: null,
+      lastMessage: { createdAt: 50, preview: '周五前能合吗', ...lastMessage } as never }));
+    expect(line({ authorKind: 'user', authorName: '小满', isSelf: false })).toMatchObject({ fallback: '小满: 周五前能合吗', translations: { 'zh-CN': '小满：周五前能合吗' } });
+    expect(line({ authorKind: 'user', authorName: '我', isSelf: true })).toMatchObject({ fallback: 'You: 周五前能合吗', translations: { 'zh-CN': '你：周五前能合吗', ja: 'あなた: 周五前能合吗' } });
+    expect(line({ authorKind: 'bot', authorName: '阿布', preview: '修登录', task: true }))
+      .toMatchObject({ fallback: '阿布: [Task] 修登录', translations: { 'zh-CN': '阿布：[任务] 修登录', 'zh-TW': '阿布：[任務] 修登录' } });
+  });
+
   it('sends the chat only to controllers that understand it, without host paths', async () => {
     const rich = await remoteResourceRegistry.get(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
     expect(rich.blocks?.[0]).toMatchObject({ primitive: BOT_GROUP_CHAT_PRIMITIVE });

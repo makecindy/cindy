@@ -2,15 +2,50 @@ import { describe, expect, it, vi } from 'vitest';
 import { connectGithubSignInResult, githubConnection } from '../git-context/githubConnection';
 
 describe('GitHub account verification', () => {
-  it('uses App user authorization only after existing gh and PAT credentials', async () => {
+  it('prefers App user authorization over backup PAT after local gh', async () => {
     const readApp = vi.fn(async () => 'synthetic-app');
-    const deps = { readGh: async () => null, readFallback: () => null, readApp,
+    const readFallback = vi.fn(() => 'synthetic-pat');
+    const deps = { readGh: async () => null, readFallback, readApp,
       fetch: vi.fn(async () => Response.json({ login: 'app-user' })) };
     expect(await githubConnection(deps)).toEqual({ status: 'connected', source: 'github-app', login: 'app-user' });
     expect(JSON.stringify(await githubConnection(deps))).not.toContain('synthetic-app');
-    readApp.mockClear();
-    await githubConnection({ ...deps, readFallback: () => 'synthetic-pat' });
-    expect(readApp).not.toHaveBeenCalled();
+    expect(readFallback).not.toHaveBeenCalled();
+    expect(await githubConnection({ ...deps, readApp: async () => null })).toEqual({
+      status: 'connected',
+      source: 'token',
+      login: 'app-user',
+    });
+    expect(readFallback).toHaveBeenCalledOnce();
+  });
+
+  // PR #14285 review regression (unit): when readApp() throws transiently, still fall back to a saved
+  // backup PAT (matching networkSlot / readGithubTokenDetailed); if no PAT exists, keep reporting
+  // `{ status: 'network', source: 'github-app' }` without prompting re-sign-in.
+  it('falls back to backup PAT when App token refresh throws, and reports network when no PAT exists', async () => {
+    const fetcher = vi.fn(async () => Response.json({ login: 'pat-user' }));
+    await expect(
+      githubConnection({
+        readGh: async () => null,
+        readApp: async () => { throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED'); },
+        readFallback: () => 'synthetic-pat',
+        fetch: fetcher,
+      }),
+    ).resolves.toEqual({ status: 'connected', source: 'token', login: 'pat-user' });
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://api.github.com/user',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer synthetic-pat' }) }),
+    );
+
+    fetcher.mockClear();
+    await expect(
+      githubConnection({
+        readGh: async () => null,
+        readApp: async () => { throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED'); },
+        readFallback: () => null,
+        fetch: fetcher,
+      }),
+    ).resolves.toEqual({ status: 'network', source: 'github-app' });
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it('verifies the selected credential without returning secrets or unrelated user data', async () => {
     const fallback = vi.fn(() => 'fake-fallback');

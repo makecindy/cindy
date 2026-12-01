@@ -45,6 +45,7 @@ export type MobileWorkGroupItem = MessageRenderWorkGroupItem<NormalizedRemoteMes
  */
 export interface MobileSubagentGroupItem {
   type: 'subagent_group';
+  runAlias?: string;
   sourceClientId?: string;
   deferred?: DeferredHistoryWork;
   key: string;

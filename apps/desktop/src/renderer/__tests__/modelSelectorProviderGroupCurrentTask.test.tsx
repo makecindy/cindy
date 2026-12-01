@@ -177,7 +177,7 @@ async function renderTask(options: {
   const onProviderChange = vi.fn();
   const readProviderGroup = vi.fn(async () => (options.bound ? { deviceId: 'mini', providerId: 'anthropic' } : null));
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'opus',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -286,7 +286,7 @@ describe('任务正跑在组里的某台电脑上', () => {
     // 被控电脑回答「归它自己建的组」：位置是任务所在电脑视角，null = 被控电脑自己的供应商。
     const readProviderGroup = vi.fn(async () => ({ deviceId: null, providerId: 'anthropic' }));
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'opus',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -365,7 +365,7 @@ describe('合并供应商路由的当前成员在其他电脑上时，实时档�
       function Harness() {
         const [effort, setEffort] = React.useState<'low' | 'high' | 'max'>('high');
         const [fastMode, setFastMode] = React.useState<boolean | 'ultrafast'>(false);
-        return React.createElement(ModelSelectorContent, {
+        return React.createElement(ModelSelectorContent, { purpose: 'chat',
           modelId: 'opus',
           effort,
           onModelChange: vi.fn(),
@@ -418,13 +418,14 @@ describe('合并供应商路由的当前成员在其他电脑上时，实时档�
       expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('最高');
       expect(within(row('Opus')).getByText('最高')).toBeTruthy();
 
-      const fastButton = document.querySelector('[data-fast-toggle]') as HTMLButtonElement;
-      expect(fastButton).toBeTruthy();
-      expect(fastButton.getAttribute('aria-pressed')).toBe('false');
-      await click(fastButton);
+      // 速度档 = 拉杆下面的分段单选:标准 / 快速,固定这个顺序。
+      const speed = () => [...document.querySelectorAll('[data-effort-quick-menu] [role="radiogroup"] [role="radio"]')] as HTMLButtonElement[];
+      expect(speed()).toHaveLength(2);
+      expect(speed()[1]!.getAttribute('aria-checked')).toBe('false');
+      await click(speed()[1]!);
 
       expect(onFastModeChange).toHaveBeenCalledWith(true);
-      expect((document.querySelector('[data-fast-toggle]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
+      expect(speed()[1]!.getAttribute('aria-checked')).toBe('true');
     },
   );
 });

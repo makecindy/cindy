@@ -10,11 +10,13 @@ import {
   findModelGroupRoute,
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
+  modelGroupAgentDeviceId,
   modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
   sanitizeModelGroupSelection,
   type ModelGroupAgentKind,
+  type ModelGroupDeferredChoice,
   type ModelGroupsConfig,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
@@ -36,6 +38,11 @@ export interface ModelGroupSessionBinding {
   /** 当前用着的候选：modelGroupCandidateKey。 */
   pickedKey: string;
   at: number;
+  /**
+   * 推理强度按任务自己的(新建时在底栏调过，2026-11-29 用户裁决「只改这一个任务」)：之后每轮换来源都沿用任务此刻的档位，
+   * 不退回来源 / 路由的推理强度。换到同一条路由的另一个来源时保留；改选别的路由或解除托管时随绑定一起清掉。
+   */
+  taskEffort?: true;
 }
 
 function filePath(): string | null {
@@ -50,6 +57,18 @@ function validSessionId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= SESSION_ID_MAX;
 }
 
+export function sanitizeModelGroupDeferredChoice(raw: unknown): ModelGroupDeferredChoice | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const { effort, fastMode, location } = raw as Record<string, unknown>;
+  const rawDeviceId = (location as { agentDeviceId?: unknown } | null)?.agentDeviceId;
+  const agentDeviceId = rawDeviceId === null ? null : modelGroupAgentDeviceId(rawDeviceId);
+  return {
+    ...(typeof effort === 'string' && /^[a-z]{1,32}$/.test(effort) ? { effort } : {}),
+    ...(typeof fastMode === 'boolean' || fastMode === 'ultrafast' ? { fastMode } : {}),
+    ...(rawDeviceId === null || agentDeviceId ? { location: { agentDeviceId } } : {}),
+  };
+}
+
 function binding(value: unknown): ModelGroupSessionBinding | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -58,7 +77,9 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
-  return selection && pickedKey && at !== null ? { selection, pickedKey, at } : null;
+  return selection && pickedKey !== null && at !== null
+    ? { selection, pickedKey, at, ...(raw.taskEffort === true ? { taskEffort: true as const } : {}) }
+    : null;
 }
 
 type Bindings = Map<string, ModelGroupSessionBinding>;
@@ -73,7 +94,7 @@ function emptyState(): BindingsState {
 }
 
 function cloneState(state: BindingsState): BindingsState {
-  return { bindings: new Map(state.bindings), detached: new Map(state.detached) };
+  return { ...state, bindings: new Map(state.bindings), detached: new Map(state.detached) };
 }
 
 function parseState(content: string | null): BindingsState {
@@ -98,9 +119,9 @@ function parseState(content: string | null): BindingsState {
   return out;
 }
 
-function readFrom(file: string): BindingsState {
+function readFrom(file: string, { repair = true }: { repair?: boolean } = {}): BindingsState {
   try {
-    return parseState(readAtomicFileSync(file));
+    return parseState(readAtomicFileSync(file, { repair }));
   } catch (error) {
     log.warn('model group session bindings unreadable; treating as none', { error: error instanceof Error ? error.name : 'unknown' });
     return emptyState();
@@ -191,6 +212,7 @@ function writeTo(file: string, state: BindingsState): boolean {
     .sort((a, b) => b[1] - a[1])
     .slice(0, MODEL_GROUP_SESSION_BINDINGS_MAX);
   const nextState: BindingsState = {
+    ...state,
     bindings: new Map(newestBindings),
     detached: new Map(newestDetached),
   };
@@ -208,19 +230,44 @@ function writeTo(file: string, state: BindingsState): boolean {
   }
 }
 
+function sameModelGroupSelection(a: ModelGroupSelection, b: ModelGroupSelection): boolean {
+  return a.type === b.type && a.id === b.id && (a.deviceId ?? null) === (b.deviceId ?? null);
+}
+
 /** 记下(或改写)这个任务来自哪个组、现在用着哪个候选。写盘失败只记日志。 */
 export function bindModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
+  options: { taskEffort?: boolean } = {},
 ): boolean {
   const file = filePath();
-  const entry = binding({ selection, pickedKey, at: now });
-  if (!file || !validSessionId(sessionId) || !entry) return false;
+  if (!file || !validSessionId(sessionId)) return false;
   const state = readFrom(file);
+  // 没说的时候沿用：同一条路由换来源(每轮选路、出错接替)不丢「按任务自己的推理强度」。
+  const previous = state.bindings.get(sessionId);
+  const keepTaskEffort = options.taskEffort ?? (!!previous?.taskEffort && sameModelGroupSelection(previous.selection, selection));
+  const entry = binding({ selection, pickedKey, at: now, ...(keepTaskEffort ? { taskEffort: true } : {}) });
+  if (!entry) return false;
   state.bindings.set(sessionId, entry);
   state.detached.delete(sessionId);
+  if (!writeTo(file, state)) return false;
+  notifyBindingChanged(sessionId);
+  return true;
+}
+
+/**
+ * 用户在托管中的任务里自己调了推理强度(输入框面板 / 底栏)：记下「按任务自己的推理强度」，之后换来源沿用它
+ * (2026-11-29「只改这一个任务」)。没有托管绑定或已标记时什么也不做。
+ */
+export function markModelGroupSessionTaskEffort(sessionId: string): boolean {
+  const file = filePath();
+  if (!file || !validSessionId(sessionId)) return false;
+  const state = readFrom(file);
+  const current = state.bindings.get(sessionId);
+  if (!current || current.taskEffort) return false;
+  state.bindings.set(sessionId, { ...current, taskEffort: true });
   if (!writeTo(file, state)) return false;
   notifyBindingChanged(sessionId);
   return true;
@@ -235,7 +282,7 @@ export function unbindModelGroupSession(sessionId: string, now: number = Date.no
   const wasDetached = state.detached.has(sessionId);
   state.detached.set(sessionId, now);
   if (hadBinding || !wasDetached) {
-    writeTo(file, state);
+    if (!writeTo(file, state)) return false;
     notifyBindingChanged(sessionId);
   }
   return hadBinding;
@@ -262,11 +309,11 @@ export function isModelGroupSessionDetached(sessionId: string): boolean {
   return syncCache.state.detached.has(sessionId);
 }
 
-export function readModelGroupSessionBinding(sessionId: string): ModelGroupSessionBinding | null {
+export function readModelGroupSessionBinding(sessionId: string, { repair = true }: { repair?: boolean } = {}): ModelGroupSessionBinding | null {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return null;
-  const state = readFrom(file);
-  syncCache = { file, state };
+  const state = readFrom(file, { repair });
+  if (repair) syncCache = { file, state };
   return state.bindings.get(sessionId) ?? null;
 }
 
@@ -281,6 +328,7 @@ export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessi
 }
 
 export interface ModelGroupSessionTarget {
+  status?: string;
   agentKind?: string | null;
   providerId?: string | null;
   model?: string | null;
@@ -293,7 +341,7 @@ export interface PendingModelGroupTarget extends ModelGroupSessionTarget {
   pickedKey?: string | null;
 }
 
-function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
+export function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
   if (!target || !target.providerId || !target.model) return false;
   const kind = target.agentKind === 'claude-code' ? 'cc' : target.agentKind;
   if (kind !== 'cc' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') return false;
@@ -339,11 +387,19 @@ export function projectModelGroupSessionBinding(params: {
   config: ModelGroupsConfig;
   current?: ModelGroupSessionTarget | null;
   pending?: PendingModelGroupTarget | null;
+  deferredRoute?: ModelGroupSelection;
 }): ModelGroupSessionBindingView | null {
-  const { binding: entry, config, current, pending } = params;
-  if (!entry) return null;
-  const route = findModelGroupRoute(config, entry.selection);
+  const { binding: entry, config, current, pending, deferredRoute } = params;
+  const selection = deferredRoute ?? entry?.selection;
+  if (!selection) return null;
+  const route = findModelGroupRoute(config, selection);
   if (!route) return null;
+  if (deferredRoute) return {
+    selection, routeName: route.parent?.name ?? route.name,
+    ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
+    autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
+  };
+  if (!entry) return null;
   const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
   // 手动选具体模型时立即退出托管展示，即使它正好是路由当前的模型。
   // 经路由切入其他成员时，发前即显示托管(带 pendingSwitch)。

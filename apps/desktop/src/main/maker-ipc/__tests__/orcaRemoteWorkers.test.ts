@@ -58,6 +58,7 @@ const fail = (code: string, message: string): InvokeResultPayload =>
 function setup(opts: {
   getOwnerToken?: () => unknown;
   devices?: DeviceLinkDeviceView[];
+  directoryState?: { stale?: boolean; partial?: boolean };
   handle?: (deviceId: string, channel: string, args: unknown[]) => InvokeResultPayload | undefined | Promise<InvokeResultPayload | undefined>;
   getTeamService?: () => OrcaTeamService | null;
 } = {}) {
@@ -101,7 +102,7 @@ function setup(opts: {
   const workers = createOrcaRemoteWorkers({
     getOwnerToken: opts.getOwnerToken,
     remoteInvoke,
-    listDevices: async () => ({ devices }),
+    listDevices: async () => ({ devices, ...opts.directoryState }),
     getTeamService: opts.getTeamService ?? (() => null),
     notifyBlockedInput: vi.fn(),
     broadcastOrcaWorkerChanged: vi.fn(),
@@ -226,6 +227,20 @@ describe('execution devices', () => {
       'b',
       'old-pc',
     ]);
+  });
+
+  // A usable display row from a degraded directory must not prove membership to Auto review.
+  it.each([
+    [{}, true],
+    [{ stale: true }, false],
+    [{ partial: true }, false],
+  ] as const)('keeps lookup provenance for directory state %j', async (directoryState, authoritative) => {
+    const { workers, remoteInvoke } = setup({ directoryState });
+    await expect(workers.listExecutionDirectory()).resolves.toEqual({
+      authoritative,
+      devices: [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', supported: true }],
+    });
+    expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('mac-mini', 'maker:orca:remote-worker:caps', []);
   });
 });
 
@@ -1734,6 +1749,19 @@ describe('remote open recovery', () => {
     const { workers } = setup({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:open' ? fail('INVOKE_TIMEOUT', 'reply lost') : undefined });
     await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({ ok: false });
+    expect(store.saveRemoteWorkerOpen).toHaveBeenCalledOnce();
+    expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
+    workers.stop();
+  });
+
+  // The cloud receiver returns this envelope after it may have written the
+  // remote row. It is enough to retain the receipt without making a new open.
+  it('keeps the receipt and does not replay an open that may have persisted', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:open'
+        ? fail('IPC_ERROR', '[DELIVERY_UNKNOWN] Worker creation was not confirmed') : undefined });
+    await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+    expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(1);
     expect(store.saveRemoteWorkerOpen).toHaveBeenCalledOnce();
     expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
     workers.stop();

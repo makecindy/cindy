@@ -14,6 +14,7 @@ vi.mock('../../../../main/cindy-media/ledger.js', () => ({}));
 import { createBotGroupOutboxStorage } from '../../../../main/maker-ipc/botGroupOutboxStorage';
 import * as atomic from '../../../../main/utils/atomicWriteFile';
 
+import { readBotGroupMentionRecency } from '../botGroupMentionRecency';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type {
   BotGroupAttachment,
@@ -60,6 +61,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => ({ dataOwnerId: mocks.owner === null ? null : `account-${mocks.owner}`, generation: mocks.generation }),
   isDataOwnerGenerationCurrent: (owner: { dataOwnerId: string | null; generation: number }) =>
     owner.dataOwnerId === (mocks.owner === null ? null : `account-${mocks.owner}`) && owner.generation === mocks.generation,
@@ -207,6 +209,21 @@ describe('botGroupOutbox', () => {
     expect(mocks.send).toHaveBeenCalledTimes(2);
     expect(mocks.send.mock.calls[1]![0]).toMatchObject({ clientId: 'c2', text: '二' });
     expect(visible('g1', [])).toEqual(['c1:sent', 'c2:sending']);
+  });
+
+  // bot-group-chat.md §9 (unit): queue admission and a refused send must not promote the
+  // target. The prior FIFO checks only observed bubble status, not the next mention list.
+  it('records only the confirmed targets in group mention recency', async () => {
+    const delivery = deferred();
+    const groupId = 'mention-receipt';
+    mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'PERMISSION_DENIED', message: '' }).mockReturnValueOnce(delivery.promise);
+    await enqueueBotGroupSend(draft({ groupId, clientId: 'refused', mentions: { all: false, botIds: ['a'] } }));
+    await enqueueBotGroupSend(draft({ groupId, clientId: 'accepted', mentions: { all: false, botIds: ['b'] } }));
+    await flush();
+    expect(readBotGroupMentionRecency(groupId)).toEqual({});
+    delivery.resolve({ ok: true, messageId: 'm1' });
+    await flush();
+    expect(readBotGroupMentionRecency(groupId)).toEqual({ b: expect.any(Number) });
   });
 
   it('swaps a receipt for the real message whether the receipt or the re-read comes first, and ignores repeats', async () => {
@@ -1268,4 +1285,62 @@ it('preserves the losing edit snapshot and source when another window consumes t
   expect(losing).toMatchObject({ draft: '我的未发送正文', editSource: source, enqueueOperationId: 'my-operation' });
   expect((await bridge.snapshot()).entries.map(row => row.input.clientId)).toEqual(['other']);
   expect(mocks.cleanupStaged).not.toHaveBeenCalled();
+});
+
+// Unit regression: an unauthorized/unassigned window previously retried outbox-command every 5s
+// forever on PERMISSION_DENIED. Production entry: startBotGroupOutbox() with fake timers.
+it('stops background outbox polling on PERMISSION_DENIED and resumes if a later push succeeds', async () => {
+  vi.useFakeTimers();
+  const events = new EventTarget();
+  vi.stubGlobal('window', events);
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  let denied = true;
+  const actions: string[] = [];
+  mocks.command = vi.fn(async request => {
+    actions.push(request.action);
+    if (denied) throw new Error("Error invoking remote method 'maker:bot-group:outbox-command': Error: [PERMISSION_DENIED] 此操作仅限 Cindy 完整应用窗口");
+    return { ok: true as const, owner: request.owner, instanceId: 'main', revision: 1, entries: [] };
+  });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    // Polling timer and online/focus events must stay quiet while denied.
+    await vi.advanceTimersByTimeAsync(30_000);
+    events.dispatchEvent(new Event('online'));
+    events.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    // Unmount while denied skips pointless release IPC.
+    stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    // A second lifecycle that becomes admitted later resumes polling on an authorized push.
+    const stop2 = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(actions).toEqual(['snapshot', 'snapshot']);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(actions).toEqual(['snapshot', 'snapshot']);
+
+      denied = false;
+      deliver?.({ owner: { dataOwnerId: 'account-1', generation: 0 }, instanceId: 'main', revision: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(actions).toEqual(['snapshot', 'snapshot', 'snapshot']);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(actions).toEqual(['snapshot', 'snapshot', 'snapshot', 'snapshot']);
+    } finally {
+      stop2();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions.at(-1)).toBe('release');
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

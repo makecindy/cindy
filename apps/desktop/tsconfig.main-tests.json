@@ -1,0 +1,16 @@
+// desktop typecheck 分片之三：主进程最大的四个测试目录（约 50 万行，占主进程测试的
+// 45%）。它们引用的主进程源码会被一并检查，所以本片与 tsconfig.main.json 有重叠，
+// 这是为了让每片都远离堆上限。拆分原因与实测数据见 tsconfig.main.json 开头。
+// 与 tsconfig.main.json 的 exclude 列表必须一致，scripts/check-typecheck-shards.mjs
+// 会校验所有分片的并集覆盖原 tsconfig.json。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/main/__tests__/**/*",
+    "src/main/maker-ipc/**/__tests__/**/*",
+    "src/main/maker-host/**/__tests__/**/*",
+    "src/main/cindy-brain/**/__tests__/**/*",
+    "src/renderer/vite-env.d.ts",
+    "*.d.ts"
+  ]
+}

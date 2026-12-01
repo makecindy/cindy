@@ -19,6 +19,8 @@ export interface HostSourceRouteMember {
   providerId: string;
   agentDeviceId?: string;
   off?: boolean;
+  /** 别家的插件引擎，只在与这一家同名的模型上参与：算一个来源，但不并进合并条目(手机不列插件引擎成员)。 */
+  sameModelsOnly?: boolean;
 }
 
 export interface HostSourceRoute {
@@ -40,6 +42,8 @@ export interface HostExpandedRoute {
   id: string;
   name: string;
   hidden?: boolean;
+  /** 用户在那台电脑上把这个模型在这条路由下点名为显示：不再按成员的显示开关收起。 */
+  shown?: boolean;
   parent: { id: string; name: string };
   candidates: HostExpandedCandidate[];
 }
@@ -77,6 +81,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
             providerId,
             ...(agentDeviceId ? { agentDeviceId } : {}),
             ...(member?.off === true ? { off: true } : {}),
+            ...(member?.sameModelsOnly === true ? { sameModelsOnly: true } : {}),
           }];
         });
         if (sources.length === 0) return [];
@@ -118,6 +123,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
           id,
           name,
           ...(entry.hidden === true ? { hidden: true } : {}),
+          ...(entry.shown === true ? { shown: true } : {}),
           parent: { id: parentId, name: parentName },
           candidates,
         }];
@@ -190,7 +196,7 @@ export function withMobileSourceRouteProviders(
   for (const route of routes) {
     // 已被用户取消参与路由的成员(source.off)不再并入合并条目，恢复在选择器里独立显示与选用。
     const members = route.sources
-      .filter((source) => !source.off)
+      .filter((source) => !source.off && !source.sameModelsOnly)
       .flatMap((source) =>
         viewsAt(source.agentDeviceId)
           .filter((provider) => provider.id === source.providerId)
@@ -237,7 +243,8 @@ export function withMobileSourceRouteProviders(
       }
     }
     const agents = Object.keys(models) as AgentKind[];
-    if (members.length === 0 || agents.length === 0) continue;
+    const children = payload.expandedRoutes.filter((child) => child.parent.id === route.id);
+    if (members.length === 0 || (agents.length === 0 && !(children.length > 0 && children.every((child) => child.hidden)))) continue;
     routeMembers.set(id, members);
     const usableMembers = members.filter((member) => isProviderMemberUsable(member.provider));
     const base = (usableMembers.find((member) => member.provider.hidden !== true)
@@ -249,7 +256,8 @@ export function withMobileSourceRouteProviders(
     virtual.push({
       ...base,
       id,
-      name: label ? label(route.name, members.length) : route.name,
+      // 来源数与电脑上写的相同：只并同名模型的来源没关掉的也算一个。
+      name: label ? label(route.name, members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length) : route.name,
       agents,
       logoKind: base.logoKind ?? resolveProviderLogoKind(base.id, base.routing) ?? undefined,
       models: models as ProviderView['models'],
@@ -298,6 +306,7 @@ export function withMobileSourceRouteProviders(
       const hit = hits.get(`${providerId}\u0000${modelId}`);
       const members = routeMembers.get(providerId);
       if (!hit || !members) return null;
+      if (hit.route.shown) return true;
       let checked = false;
       for (const candidate of hit.route.candidates) {
         if (candidate.off) continue;

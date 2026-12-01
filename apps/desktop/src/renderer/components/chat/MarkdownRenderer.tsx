@@ -30,6 +30,7 @@ import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from
 import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { remarkGroupMessageLines } from './remarkGroupMessageLines';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
 import { rehypeHighlightShared } from './rehypeHighlightShared';
@@ -100,7 +101,7 @@ import {
   isDeepLinkProtocol,
   isDeepLinkUrl,
 } from '../../../shared/deepLinkSchemes';
-import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { rewriteToRemoteMediaOrigin, REMOTE_MEDIA_SCHEME, type RemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
@@ -298,6 +299,7 @@ const REHYPE_PLUGINS: PluggableList = [
 ];
 // 流式分片各自解析，rehype-slug 的去重计数跨不了分片：同一位置改为只记录标题文本，
 // 提交后由 assignStreamingHeadingIds 按文档顺序统一分配 id（见 streamingHeadingIds.ts）。
+
 const STREAMING_REHYPE_PLUGINS: PluggableList = REHYPE_PLUGINS.map((plugin) =>
   plugin === rehypeSlug ? rehypeMarkHeadingSlugText : plugin,
 );
@@ -400,6 +402,7 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
 };
 
 interface MarkdownRendererProps {
+  preserveGroupMessageLines?: boolean;
   renderRichAnswers?: boolean;
   /**
    * The reply's client id. With it, an image shown more than once in the reply
@@ -909,6 +912,19 @@ export function markdownImageAddress(
 }
 
 /**
+ * 图片引用的兜底文件名(取路径末段;percent 编码解不开时按原样显示)。
+ * 占位卡与「远程取不到」占位共用同一口径。
+ */
+function imageFallbackName(src: string | undefined): string {
+  const name = src?.split(/[\\/]/).pop() ?? 'image';
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+/**
  * LightboxImage — module-level component for react-markdown img renderer.
  * Tracks per-image load errors; broken images get no zoom-in cursor or click.
  */
@@ -933,6 +949,11 @@ function LightboxImage({
 }) {
   const { t } = useTranslation();
   const { status: imageStatus, onError, canRetry, retry } = useImageLoadFailure(src, streaming);
+  // 远程来源的图片:字节在另一台机器上(经 cindy-remote-media 中转取回)。取回失败时
+  // 说明「图片在远程设备上」,而不是笼统的「图片暂时无法显示」——否则用户只看到一
+  // 张坏图,既不知道为什么,也会以为文件损坏或链接写错。
+  // 仍在自动重试(loading)时不用这句:那时结论还没定,说了等于提前判失败。
+  const isRemoteSrc = typeof src === 'string' && src.startsWith(`${REMOTE_MEDIA_SCHEME}:`);
   // Right-click → custom popover menu. We track cursor pos so a 0×0 virtual
   // trigger can anchor the Radix DropdownMenu wherever the user clicked.
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -952,12 +973,12 @@ function LightboxImage({
   // xdt-image:// 404, etc.), swap to the friendly placeholder card. The
   // filename is best-effort: derive it from the URL's last segment.
   if (imageStatus) {
-    let fallbackName = src?.split(/[\\/]/).pop() ?? 'image';
-    try { fallbackName = decodeURIComponent(fallbackName); } catch { /* malformed link */ }
+    const fallbackName = imageFallbackName(src);
     return (
       <ImageMissingPlaceholder
         filename={alt || fallbackName}
         status={imageStatus}
+        message={isRemoteSrc && imageStatus !== 'loading' ? t('chat.imageMissing.remote') : undefined}
         onRetry={canRetry ? retry : undefined}
         onOpen={allowLocalFileOpen && src?.startsWith('xdt-file://')
           ? () => void openLocalImage(src)
@@ -1662,7 +1683,17 @@ function MarkdownTargetLink({
             absPath,
           });
           if (verdict === 'nonfile') {
-            toast.error(t('chat.markdownRenderer.fileUnavailable'));
+            // 远端工作目录之外的引用:SSH 的文件服务只覆盖任务工作目录,这类路径既取不到
+            // 也验不了,verdict 与「文件不存在」同样回 nonfile。给出「在工作目录之外」
+            // 的真实原因,而不是笼统的「文件不可用」——否则用户只知道自己打不开,
+            // 不知道文件在远端、更不知道该怎么拿到它。
+            const outsideWorkdir =
+              fileCtx.origin.kind === 'ssh' && !toWorkdirRel(workingDir, absPath);
+            toast.error(
+              outsideWorkdir
+                ? t('chat.remoteFile.outsideWorkdir')
+                : t('chat.markdownRenderer.fileUnavailable'),
+            );
             return;
           }
           // Unknown may mean offline: the existing preview can still serve a
@@ -1906,6 +1937,7 @@ function InlineCodeWithTarget({
 }
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
+  preserveGroupMessageLines,
   workingDir,
   content,
   isStreaming = false,
@@ -1929,6 +1961,10 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   // 按渲染耗时退避，docs/design-rules/chat-surfaces.md「Stream pacing」）。这里不再叠加固定节流：
   // 叠加会把逐帧放出重新压回 ~10Hz 的成块跳变。
   const throttledContent = content;
+  const remarkPlugins = useMemo(() => {
+    const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
+    return preserveGroupMessageLines ? [...plugins, remarkGroupMessageLines] : plugins;
+  }, [allowPrivilegedLinks, preserveGroupMessageLines]);
   // 流式逐词淡入（DESIGN.md §14.4）：消息级 state 跨 parse / remount 保留，
   // 各稳定 Markdown 分片只维护自己的内容匹配状态，但共享同一条连续时间线。
   // isStreaming 翻 false 时整段回落到普通 Markdown，终版没有流式 span 包装。
@@ -2003,6 +2039,13 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   // 传入 remoteMediaOrigin prop。ssh 的 workdir 取 context 的 workingDir(与 props 的
   // workingDir 同源,聊天调用方都由 session 传入)。
   const sessionFileCtx = useChatSessionFile();
+  // 占位文案(远程取不到时说明原因)要在 components 闭包里取。
+  // 先在顶层算成字符串再进闭包:useTranslation 的 t 在每次渲染都可能是新引用
+  // (测试里就是这么替的),把 t 放进 components 的依赖会让 memo 每帧重建,
+  // 流式词淡入动画被重置、同名标题的节点被重建。字符串按值比较,依赖稳定。
+  const { t } = useTranslation();
+  const remoteOutsideWorkdirText = t('chat.remoteFile.outsideWorkdir');
+  const remoteDeviceImageText = t('chat.imageMissing.remote');
   const remoteMediaOrigin = useMemo(
     () =>
       remoteMediaOriginProp !== undefined
@@ -2149,6 +2192,23 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                     filename={markdownMediaFilename(normalized, alt)}
                     variant="tool-output"
                     sessionId={currentSessionId}
+                  />
+                );
+              }
+              // 远程来源、但本机取不到字节的图片(如 SSH 远端工作目录之外的图:字节在
+              // 远端 daemon 的数据目录里,file-service 取不到)。这类引用渲染期就没有
+              // 可用地址,继续往下走只会留下一个永远转圈的加载占位——用户既看不到图,
+              // 也拿不到任何原因说明。改成显式占位并说清「字节在远程设备上」。
+              if (mediaOrigin && !normalized) {
+                return (
+                  <ImageMissingPlaceholder
+                    filename={alt || imageFallbackName(localSrc)}
+                    status="unavailable"
+                    message={
+                      mediaOrigin.kind === 'ssh'
+                        ? remoteOutsideWorkdirText
+                        : remoteDeviceImageText
+                    }
                   />
                 );
               }
@@ -2321,6 +2381,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       clickedOccurrence,
       setLightboxSrc,
       sessionFileCtx.localConfirmed,
+      remoteOutsideWorkdirText,
+      remoteDeviceImageText,
     ],
   );
   const markdownRootRef = useRef<HTMLDivElement>(null);
@@ -2354,7 +2416,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         ))
       ) : (
         <ReactMarkdown
-          remarkPlugins={allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS}
+          remarkPlugins={remarkPlugins}
           rehypePlugins={REHYPE_PLUGINS}
           components={components}
           urlTransform={urlTransform}
@@ -2413,11 +2475,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
   );
   const section = (partKey: number, nodeId?: string) =>
     props.galleryMessageKey === undefined ? undefined : replySectionId(props.galleryMessageKey, partKey, nodeId);
-  const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} />;
-    const raw = richMediaSource(node);
-    if (!raw) return null;
-    if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
+  // One path for every answer media source: workspace-relative files, remote source devices
+  // and managed media resolve exactly as Markdown images do.
+  const resolveMediaFor = (raw: string, kind: 'image' | 'video' | 'audio', render: (src: string, remote: boolean) => ReactNode): ReactNode => {
     const allowPrivilegedLinks = props.allowPrivilegedLinks !== false;
     // 与 Markdown 图片同一条判定：只在本机会话消息里按任务目录搜索相对路径。
     const resolveInWorkspace = Boolean(props.currentSessionId) && allowPrivilegedLinks && sessionFileCtx.localConfirmed === true;
@@ -2431,19 +2491,26 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
           // Local audio has its own extension-checked protocol; xdt-file serves
           // images/documents/video and rejects MP3. Preserve the encoded path and
           // select the handler before wrapping the URL for a remote source device.
-          const playable = node.kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
-          const src = rewriteToRemoteMediaOrigin(playable, mediaOrigin);
-          // ChatVideoView 会按 sessionId 再改写一次;不改写的来源(file://host)不能让它补上。
-          return node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={mediaOrigin ? props.currentSessionId : undefined} />;
+          const playable = kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
+          return render(rewriteToRemoteMediaOrigin(playable, mediaOrigin), Boolean(mediaOrigin));
         }}
       </WorkspaceMediaSrc>
     );
+  };
+  const renderMediaFor = (partKey: number) => (node: RichNode) => {
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} />;
+    const raw = richMediaSource(node);
+    if (!raw) return null;
+    if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
+    return resolveMediaFor(raw, node.kind === 'audio' ? 'audio' : 'video', (src, remote) =>
+      // ChatVideoView 会按 sessionId 再改写一次;不改写的来源(file://host)不能让它补上。
+      node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
   // A reply without component blocks is one plain part starting at offset 0.
   if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
   return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
-    ? <RichAnswer renderMedia={renderMediaFor(part.key)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
+    ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
     : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;

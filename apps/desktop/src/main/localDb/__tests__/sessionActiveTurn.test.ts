@@ -497,17 +497,20 @@ describe('sessionActiveTurn', () => {
       await import('../sessionActiveTurn.js');
     const client = createTestDbClient();
     await seedSession(client, 's-notify');
-    const notified: Array<[string, number]> = [];
-    setOnSessionTurnEndedPersisted((sid, endedAt) => notified.push([sid, endedAt]));
+    const notified = vi.fn();
+    setOnSessionTurnEndedPersisted(notified);
 
     // 正常收尾:落库后必须通知(→ ipc 层广播 sessions:patched),否则 renderer
     // 在飞行中/空窗期取的 startedAt > endedAt 快照永不纠正,任务正常结束后切回
     // 会话仍弹「应用退出中断」假阳性(2026-07-07 实测 bug)。
     markSessionTurnStarted('s-notify');
     markSessionTurnEnded('s-notify');
-    await vi.waitFor(() => expect(notified.length).toBe(1));
+    await vi.waitFor(() => expect(notified).toHaveBeenCalledOnce());
     const row = await readMarks(client, 's-notify');
-    expect(notified[0]).toEqual(['s-notify', row!.last_turn_ended_at!]);
+    expect(notified).toHaveBeenCalledWith('s-notify', {
+      activeTurnStartedAt: row!.active_turn_started_at,
+      lastTurnEndedAt: row!.last_turn_ended_at,
+    }, undefined);
   });
 
   it('freezes the notify context before an async barrier settles', async () => {
@@ -518,7 +521,7 @@ describe('sessionActiveTurn', () => {
     let currentOwner = 'owner-a';
     const notifiedOwners: unknown[] = [];
     setOnSessionTurnEndedPersisted(
-      (_sid, _endedAt, context) => notifiedOwners.push(context),
+      (_sid, _patch, context) => notifiedOwners.push(context),
       () => currentOwner,
     );
 
@@ -540,7 +543,7 @@ describe('sessionActiveTurn', () => {
     const newerEndedAt = Date.now() - 1000;
     await seedSession(client, 's-notify-max', { startedAt: newerEndedAt - 500, endedAt: newerEndedAt });
     const notified: number[] = [];
-    setOnSessionTurnEndedPersisted((_sid, endedAt) => notified.push(endedAt));
+    setOnSessionTurnEndedPersisted((_sid, patch) => notified.push(patch.lastTurnEndedAt));
 
     // 延后定格写(值更旧)被 MAX 守卫挡下:广播必须发读回的生效值,盲播入参会把
     // renderer 快照的 ended 回退、复活假中断。
@@ -575,7 +578,7 @@ describe('sessionActiveTurn', () => {
     const client = createTestDbClient();
     await seedSession(client, 's-notify-ack');
     const notified: number[] = [];
-    setOnSessionTurnEndedPersisted((_sid, endedAt) => notified.push(endedAt));
+    setOnSessionTurnEndedPersisted((_sid, patch) => notified.push(patch.lastTurnEndedAt));
 
     // ack IPC handler 不再显式广播,完全依赖本回调:必须在 ack resolve 前发出,
     // 否则「忽略」后其它窗口的 banner / 红点收敛丢失。
@@ -834,7 +837,10 @@ describe('sessionActiveTurn', () => {
     await h.markers.drainSessionActiveTurnWrites(h.id);
     // The live clock and completion advance. The already closed durable pair
     // still belongs to the preceding segment whose start was saved.
-    expect(patch).toHaveBeenCalledExactlyOnceWith(h.id, h.oldEndedAt, undefined);
+    expect(patch).toHaveBeenCalledExactlyOnceWith(h.id, {
+      activeTurnStartedAt: h.startedAt,
+      lastTurnEndedAt: h.oldEndedAt,
+    }, undefined);
     expect(await readMarks(h.db, h.id)).toEqual({
       active_turn_started_at: h.startedAt, last_turn_ended_at: h.oldEndedAt,
     });

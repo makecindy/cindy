@@ -393,7 +393,6 @@ import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
-import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage, RemoteSession } from "@/session/types";
 
@@ -447,28 +446,29 @@ beforeAll(async () => {
 // Production MessageRenderer entrance, not a copied card predicate. A saved Pi
 // tool call must offer remote controls to the owner, while scoped guest peers
 // cannot use that same entrance. Minimal failure: one Pi tool-use row; UI tier.
-it('opens Pi subagent controls only for a same-account remote task', () => {
-  const tool = { ...msg('pi-tool', { toolUseId: 'pi-tool', toolName: 'subagent', input: { task: 'Check' } }, null),
-    role: 'tool_use' as const, toolUseId: 'pi-tool' };
-  const updates = new Map<string, AgentTaskUpdate>([['pi-tool', {
-    provider: 'pi', taskId: 'pi-run', parentToolUseId: 'pi-tool', status: 'running',
-  }]]);
-  const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true }, updates);
+it.each([
+  ['pi', 'subagent'],
+  ['codex', 'collab:spawnAgent'],
+] as const)('offers %s detail only for a same-account remote task', (provider, toolName) => {
+  const tool = { ...msg(provider + '-spawn', { toolUseId: provider + '-spawn', toolName, input: { task: 'Check' } }, null),
+    role: 'tool_use' as const };
+  const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
   const root = createRoot(host);
   try {
     act(() => root.render(<MessageRenderer items={items} sessionId="s" remoteDeviceId="owner-device" parentIsPi />));
+    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeTruthy();
     const toggle = host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]');
     expect(toggle).toBeTruthy();
     act(() => toggle?.click());
-    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeTruthy();
     act(() => root.render(<MessageRenderer items={items} sessionId="s"
       remoteDeviceId={sharedTaskGuestPeer('shared-task', 'guest', 'owner-device')} parentIsPi />));
-    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeNull();
+    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeNull();
     act(() => root.render(<MessageRenderer items={items} sessionId="s"
       remoteDeviceId={providerShareHostPeer('provider-share', 'owner-device')} parentIsPi />));
-    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeNull();
+    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeNull();
   } finally {
     act(() => root.unmount());
   }

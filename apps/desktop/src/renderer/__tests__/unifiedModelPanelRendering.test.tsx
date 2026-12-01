@@ -18,6 +18,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FastMode } from '@cindy/maker-shared';
+import type { Effort } from '@/lib/userPreferences.types';
 import { MemoryRouter } from 'react-router-dom';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { CreateWorkerPopover } from '@/features/cc-agent/CreateWorkerPopover';
@@ -33,6 +34,7 @@ import { BuddyModelPanel } from '@/components/settings/BuddyModelPanel';
 import { BotModelChainEditor } from '@/features/bots/BotModelChainEditor';
 import type { BotModelRoute } from '../../shared/botModelChain';
 import { MODEL_GROUPS_DEFAULTS } from '../../shared/modelGroups';
+import type { PluginEngineEffort } from '../../shared/pluginEngines';
 
 /** 统一面板发起的深度写入带上「面板已串行」标记(见 ModelSelector 的 onEffortChangeLive)。 */
 const FROM_PANEL = { serializedByPanel: true };
@@ -104,6 +106,12 @@ vi.mock('@/hooks/useApiKey', () => ({ useApiKey: () => ({
 vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()),
   useModelPickerAgents: () => ['claude-code', 'codex'],
+}));
+// Quick-config footer reads the shared device directory for the remote computer's online state.
+const linkedDevices = vi.hoisted(() => ({ list: null as null | Array<{ deviceId: string; name: string; online: boolean }> }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>()),
+  useDeviceLinkDeviceList: () => linkedDevices.list,
 }));
 vi.mock('@/hooks/useConnectedSource', () => ({
   useConnectedSource: () => ({ hasConnectedSource: true, loading: false }),
@@ -269,6 +277,7 @@ import {
   updateModelFavorite,
   setModelFavoritesOwner,
 } from '@/state/modelFavorites';
+import { __resetForTest as resetPickerView, readModelPickerView } from '@/state/modelPickerView';
 import {
   __resetForTest as resetRecentModels,
   listRecentModels,
@@ -405,7 +414,7 @@ function renderPanel(
   props: Partial<React.ComponentProps<typeof ModelSelectorContent>> = {},
 ): ReturnType<typeof render> {
   return render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'claude-opus-5',
       effort: 'medium',
       onModelChange: vi.fn(),
@@ -430,9 +439,9 @@ it('defers a large catalog arriving before the open picker has painted', async (
     return this.getAttribute('role') === 'listbox' ? 400 : 40;
   });
   onTestFinished(() => height.mockRestore());
-  const view = render(<ModelSelectorContent {...props} providersOverride={[]} />);
+  const view = render(<ModelSelectorContent purpose="chat" {...props} providersOverride={[]} />);
   const search = screen.getByRole('textbox');
-  view.rerender(<ModelSelectorContent {...props} providersOverride={[{ ...provider, models: { 'claude-code': models } }]} />);
+  view.rerender(<ModelSelectorContent purpose="chat" {...props} providersOverride={[{ ...provider, models: { 'claude-code': models } }]} />);
   expect(screen.getByRole('textbox')).toBe(search);
   expect(screen.queryByText('Late 79')).toBeNull();
   fireEvent.change(search, { target: { value: 'Late 79' } });
@@ -450,6 +459,29 @@ async function openRowFlyout(name: string): Promise<HTMLElement> {
     fireEvent.click(within(rowFor(name)).getByRole('button', { name: '自定义' }));
   });
   return screen.findByTestId('unified-model-config-flyout');
+}
+
+// 速度档 = 配置浮层 / 行尾小浮层里「推理强度」下面的分段单选:标准 / 快速(/ 超快),固定这个顺序。
+const SPEED_INDEX = { standard: 0, fast: 1, ultrafast: 2 } as const;
+function speedRadio(scope: ParentNode, mode: keyof typeof SPEED_INDEX): HTMLElement | null {
+  const radios = scope.querySelectorAll('[data-effort-quick-menu] [role="radiogroup"] [role="radio"]');
+  return (radios[SPEED_INDEX[mode]] as HTMLElement | undefined) ?? null;
+}
+const fastChecked = (scope: ParentNode): boolean => speedRadio(scope, 'fast')?.getAttribute('aria-checked') === 'true';
+/** 在 标准 / 快速 之间切一下(等价于原来的 Fast 开关)。 */
+const toggleFast = (scope: ParentNode): boolean =>
+  fireEvent.click(speedRadio(scope, fastChecked(scope) ? 'standard' : 'fast')!);
+
+/** 点一行行尾的强度标,返回就地弹出的「拉杆 + 速度档」小浮层。 */
+async function openRowQuickMenu(row: HTMLElement): Promise<HTMLElement> {
+  await act(async () => {
+    fireEvent.click(row.querySelector('[data-row-quick-config]') as HTMLElement);
+  });
+  return waitFor(() => {
+    const menu = document.querySelector('[data-row-quick-menu]');
+    expect(menu).not.toBeNull();
+    return menu as HTMLElement;
+  });
 }
 
 async function openFlyoutForRow(row: HTMLElement): Promise<HTMLElement> {
@@ -472,6 +504,7 @@ beforeEach(() => {
   resetEnginePrefs();
   resetFavorites();
   resetRecentModels();
+  resetPickerView();
 });
 
 // #10434, unit: the real unified picker previously dropped thinkingToggle and
@@ -492,7 +525,7 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     const write = vi.fn(async (_enabled: boolean) => {});
     function Picker() {
       const [enabled, setEnabled] = React.useState(true);
-      return <ModelSelectorContent remoteAgent={undefined} vendorKey="pi" unifiedAgents={['pi']}
+      return <ModelSelectorContent purpose="chat" remoteAgent={undefined} vendorKey="pi" unifiedAgents={['pi']}
         modelId="mimo-v2.6-pro" currentProviderId="mimo-fixture" effort="high"
         onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={vi.fn()}
         thinkingEnabled={enabled} onThinkingChange={async value => { await write(value); setEnabled(value); }}
@@ -551,7 +584,7 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     const resetFast = vi.fn(() => true);
     function Picker() {
       const [enabled, setEnabled] = React.useState(false);
-      return <ModelSelectorContent remoteAgent={undefined} vendorKey="pi" unifiedAgents={['pi']}
+      return <ModelSelectorContent purpose="chat" remoteAgent={undefined} vendorKey="pi" unifiedAgents={['pi']}
         {...(kind === 'session' ? { sessionEngineFilter: {
           currentAgent: 'pi' as const, runtimeAgent: 'pi' as const, onCrossEngineSelect: vi.fn(),
         } } : { onUnifiedSelect: configure })}
@@ -614,7 +647,7 @@ describe('MiMo thinking switch in the actual unified picker', () => {
       function Picker() {
         const [engine, setEngine] = React.useState<'codex' | 'pi'>('codex');
         const [, refreshMemory] = React.useReducer(value => value + 1, 0);
-        return <ModelSelectorContent remoteAgent={undefined} vendorKey={engine} unifiedAgents={['pi', 'codex']}
+        return <ModelSelectorContent purpose="chat" remoteAgent={undefined} vendorKey={engine} unifiedAgents={['pi', 'codex']}
           modelId={kind === 'draft' ? 'mimo-v2.6-pro' : 'other-model'} currentProviderId="mimo-fixture" effort="high"
           onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={vi.fn()}
           thinkingEnabled={remembered ?? true} onThinkingChange={onThinkingChange}
@@ -689,14 +722,14 @@ it('shows the model-groups rail only while modes exist', async () => {
   const props = { remoteAgent: undefined, modelId: 'claude-opus-5', effort: 'medium', onModelChange: vi.fn(), onEffortChange: vi.fn() };
   const view = renderPanel({ ...props, modelGroups: picker });
   expect(document.querySelector('[data-rail-item="model-groups"]')).toBeNull();
-  view.rerender(<ModelSelectorContent {...props} modelGroups={{ ...picker, config: {
+  view.rerender(<ModelSelectorContent purpose="chat" {...props} modelGroups={{ ...picker, config: {
     routes: [{ id: 'mode', name: 'My mode', strategy: 'order', candidates: [] }],
   } }} />);
   const rail = document.querySelector('[data-rail-item="model-groups"]');
   expect(rail).not.toBeNull();
   await act(async () => fireEvent.click(rail!));
   expect(screen.getByText('My mode')).toBeTruthy();
-  view.rerender(<ModelSelectorContent {...props} modelGroups={picker} />);
+  view.rerender(<ModelSelectorContent purpose="chat" {...props} modelGroups={picker} />);
   expect(document.querySelector('[data-rail-item="model-groups"]')).toBeNull();
   expect(document.querySelector('[data-rail-item="all"][aria-pressed="true"]')).not.toBeNull();
 });
@@ -834,6 +867,24 @@ describe('分享模型收藏', () => {
     await act(async () => fireEvent.click(within(rowFor('Opus 5')).getByRole('button', { name: '存为收藏' })));
     expect(failed).toHaveBeenCalledWith('newChat.modelSelector.unified.favoritesSaveFailed');
     expect(listModelFavorites()).toEqual([]);
+  });
+
+  // 任务在分享来的供应商上跑时,面板打开就停在那份目录:那一行照样是「正在用的那一行」,行尾强度标的
+  // 拉杆写的是实时深度(2026-11-29 Daily 回归 Chris:旧代码只要停在远程目录就当成没有 live 行)。
+  // 最小失败输入:草稿落在 share:s1、选中 Opus 5,点它行尾的强度标后 ArrowRight。
+  // tier: unit(真 ModelSelectorContent → UnifiedModelPanel → 行尾小浮层,写入是内存回调)。
+  it('草稿落在分享上:行尾强度标写实时深度', async () => {
+    const onEffortChange = vi.fn();
+    renderPanel({
+      remoteAgent: { devices: [{ deviceId: 'share:s1', name: '来自 Owner 的分享' }], selectedDeviceId: 'share:s1' },
+      onUnifiedSelect: vi.fn(),
+      onEffortChange,
+      quickConfig: {},
+    });
+    await screen.findAllByText('Opus 5');
+    const menu = await openRowQuickMenu(rowFor('Opus 5'));
+    await act(async () => fireEvent.keyDown(menu.querySelector('[role="slider"]') as HTMLElement, { key: 'ArrowRight' }));
+    expect(onEffortChange).toHaveBeenLastCalledWith('high', FROM_PANEL);
   });
 
   it('从分享供应商切到收藏侧栏仍保留分享来源，选择回传完整路由', async () => {
@@ -1115,7 +1166,7 @@ describe('统一模型选择器面板', () => {
     const flyout = await openRowFlyout('GPT-5.5');
     const cc = flyout.querySelector('[data-engine-capsule="cc"]');
     expect(cc?.getAttribute('aria-pressed')).toBe('true');
-    expect(flyout.querySelector('[role="slider"], [data-fast-toggle]')).toBeNull();
+    expect(flyout.querySelector('[role="slider"], [role="radio"]')).toBeNull();
     expect(within(flyout).queryByRole('button', { name: '存为收藏' })).toBeNull();
     await act(async () => fireEvent.click(flyout.querySelector('[data-engine-capsule="codex"]')!));
     expect(select).toHaveBeenCalledOnce();
@@ -1415,7 +1466,7 @@ describe('SSH 项目 · 远端 Codex 只替换 Codex 行', () => {
     const flyout = await openRowFlyout('GPT Remote');
     await act(async () => {
       if (setting === 'effort') fireEvent.keyDown(flyout.querySelector('[role="slider"]') as HTMLElement, { key: 'ArrowLeft' });
-      else fireEvent.click(flyout.querySelector('[data-fast-toggle]') as HTMLElement);
+      else toggleFast(flyout);
     });
     expect(onUnifiedSelect).toHaveBeenLastCalledWith(expect.objectContaining({
       engine: 'codex', providerId: 'openai', modelId: 'gpt-remote',
@@ -1526,7 +1577,7 @@ describe('统一面板 · 会话内形态', () => {
     expect(within(screen.getByRole('listbox')).getByText('Opus 5')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^仅 / })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Cindy AI' }));
-    rerender(React.createElement(ModelSelectorContent, { remoteAgent: undefined, ...props, sessionEngineFilter }));
+    rerender(React.createElement(ModelSelectorContent, { purpose: 'chat', remoteAgent: undefined, ...props, sessionEngineFilter }));
     expect(screen.getByRole('button', { name: '全部' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(screen.getByRole('listbox')).getByText('Opus 5')).toBeTruthy();
   });
@@ -2842,7 +2893,7 @@ describe('统一面板 · 改模型行的实时配置后收藏不再选中', () 
     });
     const flyout = await openModelRowFlyout('GPT-5.5');
     await act(async () => {
-      fireEvent.click(flyout.querySelector('[data-fast-toggle]') as HTMLElement);
+      toggleFast(flyout);
     });
     expect(onFastModeChange).toHaveBeenCalledWith(true);
     await waitFor(() => {
@@ -3191,7 +3242,7 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
     });
     const flyout = await openFavoriteFlyout();
     await act(async () => {
-      fireEvent.click(flyout.querySelector('[data-fast-toggle]') as HTMLElement);
+      toggleFast(flyout);
     });
     await waitFor(() => {
       expect(listModelFavorites()[0]?.fast).toBe(true);
@@ -3217,7 +3268,7 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
     });
     const flyout = await openFavoriteFlyout();
     await act(async () => {
-      fireEvent.click(flyout.querySelector('[data-fast-toggle]') as HTMLElement);
+      toggleFast(flyout);
     });
     expect(onFastModeChange).toHaveBeenCalledWith(true);
     await waitFor(() => {
@@ -3886,7 +3937,7 @@ describe('统一面板 · 新会话选中直通', () => {
   it('收藏配置是否匹配都只在模型本体标记选中', () => {
     const uid = addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex' });
     const { unmount } = render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'gpt-5.5',
         // 选中的收藏 = 草稿正在跑它的副本(2026-08-19 review P2 的完整配置校验):
@@ -3908,7 +3959,7 @@ describe('统一面板 · 新会话选中直通', () => {
 
     // 锚点在当前 owner 的收藏里查无此条(删除 / 切账号)→ 不许两头落空。
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'gpt-5.5',
         effort: 'medium',
@@ -3935,7 +3986,7 @@ describe('统一面板 · 新会话选中直通', () => {
       effort: 'high',
     });
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'gpt-5.5',
         vendorKey: 'cc',
@@ -4576,7 +4627,7 @@ describe('统一选择器 · 旧偏好与配置变更回归', () => {
       .getByRole('listbox')
       .querySelector(`[data-unified-anchor="fav::${uid}"]`) as HTMLElement;
     const flyout = await openFlyoutForRow(favorite);
-    expect(flyout.querySelector('[data-fast-toggle]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(fastChecked(flyout)).toBe(true);
     await act(async () => {
       fireEvent.click(favorite);
     });
@@ -4640,7 +4691,7 @@ describe('统一选择器 · 旧偏好与配置变更回归', () => {
       .querySelector(`[data-unified-anchor="fav::${uid}"]`) as HTMLElement;
     const flyout = await openFlyoutForRow(favorite);
     await act(async () => {
-      fireEvent.click(flyout.querySelector('[data-fast-toggle]') as HTMLElement);
+      toggleFast(flyout);
       fireEvent.keyDown(flyout.querySelector('[role="slider"]') as HTMLElement, {
         key: 'ArrowRight',
       });
@@ -4865,7 +4916,7 @@ describe('global default A contract', () => {
     renderPanel({ vendorKey: 'codex', modelId: 'gpt-5.5', currentProviderId: 'xd',
       onUnifiedSelect: select, onFastModeChange: undefined, fastModeConfigurable });
     const flyout = await openRowFlyout('GPT-5.5');
-    expect(flyout.querySelector('[data-fast-toggle]')).toBeNull();
+    expect(speedRadio(flyout, 'fast')).toBeNull();
     await act(async () => { fireEvent.click(rowFor('GPT-5.5')); });
     expect(select).toHaveBeenCalledWith(expect.objectContaining({ engine: 'codex', fast: false }));
   });
@@ -4907,7 +4958,7 @@ describe('settings configuration without shared memory', () => {
     expect(change).toHaveBeenCalledTimes(2);
     expect(dismiss).not.toHaveBeenCalled();
     expect(screen.getByTestId('unified-model-config-flyout')).toBe(flyout);
-    const fast = flyout.querySelector('[data-fast-toggle]') as HTMLElement;
+    const fast = speedRadio(flyout, 'fast') as HTMLElement;
     await act(async () => { fireEvent.click(fast); });
     expect(change).toHaveBeenLastCalledWith('xd', 'gpt-5.5', 'high', true);
     expect(dismiss).not.toHaveBeenCalled();
@@ -5067,10 +5118,13 @@ describe('Teammate settings with the real model picker', () => {
     type Route = { harness: 'codex'; providerId: string; model: string; effort: string; fastMode: boolean; modelGroup?: string };
     const route: Route = { harness: 'codex', providerId: 'xd', model: 'gpt-5.5', effort: 'high', fastMode: false };
     const previews: Array<(value: unknown) => void> = [];
+    let previewing = false;
     vi.stubGlobal('electronAPI', { ...window.electronAPI, modelGroups: {
       get: vi.fn(async () => ({ routes: [{ id: 'grp', name: 'Late group', strategy: 'order',
         candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.6' }] }] })),
-      resolve: vi.fn(() => new Promise((resolve) => { previews.push(resolve); })),
+      // The open picker also reads each route's balance through the same look-only resolve (mixed balance on the rail,
+      // 2026-11-30); only what is asked once a group has been picked is the preview this test holds back.
+      resolve: vi.fn(() => (previewing ? new Promise((resolve) => { previews.push(resolve); }) : Promise.resolve(null))),
     } });
     // The client caches the config per account: leave it empty for the following tests.
     onTestFinished(async () => {
@@ -5088,6 +5142,7 @@ describe('Teammate settings with the real model picker', () => {
     }
     const view = render(<Form />);
     const chooseGroup = async () => {
+      previewing = false;
       fireEvent.click(view.container.querySelector('button[aria-haspopup="listbox"]')!);
       const rail = await waitFor(() => {
         const item = document.querySelector('[data-rail-item="model-groups"]');
@@ -5095,6 +5150,7 @@ describe('Teammate settings with the real model picker', () => {
         return item;
       });
       await act(async () => fireEvent.click(rail));
+      previewing = true;
       await act(async () => fireEvent.click(screen.getByText('Late group')));
     };
 
@@ -5320,7 +5376,7 @@ describe('Teammate settings with the real model picker', () => {
     fireEvent.click(view.container.querySelector('button[aria-haspopup="listbox"]')!);
     await screen.findByRole('listbox');
     const flyout = await openRowFlyout('GPT-5.5');
-    const fast = await within(flyout).findByRole('button', { name: 'newChat.modelSelector.unified.fastTip' });
+    const fast = await waitFor(() => { const radio = speedRadio(flyout, 'fast'); expect(radio).not.toBeNull(); return radio!; });
     await act(async () => { fireEvent.click(fast); });
     await act(async () => { fireEvent.keyDown(within(flyout).getByRole('slider'), { key: 'ArrowLeft' }); });
     await act(async () => { fireEvent.click(within(rowFor('GPT-5.5')).getByText('GPT-5.5')); });
@@ -5360,7 +5416,7 @@ describe('harness configuration keeps the model menu open', () => {
     }));
     function Picker() {
       const [pendingTarget, setPendingTarget] = React.useState<'claude-code' | undefined>();
-      return <ModelSelector remoteAgent={undefined}
+      return <ModelSelector purpose="chat" remoteAgent={undefined}
         modelId="gpt-5.5" effort="high" vendorKey="codex"
         currentProviderId="xd" onModelChange={vi.fn()} onEffortChange={vi.fn()}
         sessionEngineFilter={{
@@ -5416,7 +5472,7 @@ describe('外层 ModelSelector · 取消当前选中的收藏先应用默认配�
     const onSessionFavoriteAnchorChange = vi.fn();
     function Picker() {
       return (
-        <ModelSelector remoteAgent={undefined}
+        <ModelSelector purpose="chat" remoteAgent={undefined}
           modelId="gpt-5.5"
           effort="low"
           fastMode={false}
@@ -5449,6 +5505,47 @@ describe('外层 ModelSelector · 取消当前选中的收藏先应用默认配�
       resetToRecommended: true,
     });
     expect(listModelFavorites()).toHaveLength(0);
+  });
+});
+
+// 2026-11-30 用户裁决(取代 2026-09-08「默认打开『全部』」，model-selector-unified.md §1.6)：选择器打开时停在上次停的那一格。
+// 真实入口：ModelSelectorContent + 左栏点击。覆盖缺口：此前每次挂载都从「全部」开始，没有任何记忆，也就没有测试约束
+// 「谁记、记什么、记着的那一格没了怎么办」。最小失败输入：对话入口点一格后重开；非对话入口点一格后重开；记着一个这次
+// 目录里没有的供应商。失效后果：设置页的选择器被对话里的习惯带偏、记着的格没了时打开是一片空白，或根本没记住。Tier: unit。
+describe('统一面板 · 打开时停在上次的那一格', () => {
+  const pressed = () => document.querySelector('[data-rail-item][aria-pressed="true"]')?.getAttribute('data-rail-item');
+  const railCell = (key: string) => document.querySelector<HTMLElement>(`[data-rail-item="${key}"]`)!;
+
+  it('对话入口点过的那一格，重开后还在；设置里的选择器不记也不受影响', async () => {
+    const first = renderPanel({ recordRecentUsage: true });
+    expect(pressed()).toBe('all');
+    await act(async () => { fireEvent.click(railCell('provider:openai')); });
+    expect(pressed()).toBe('provider:openai');
+    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
+    first.unmount();
+
+    // 重开(新的一次挂载)：停在上次那一格，列表里只有那一家的模型。
+    const again = renderPanel({ recordRecentUsage: true });
+    expect(pressed()).toBe('provider:openai');
+    expect(document.querySelector('[data-group-provider="anthropic"]')).toBeNull();
+    again.unmount();
+
+    // 不是对话入口(设置页、定时任务等共用这个面板)：照旧从「全部」开始，在里面点哪一格也不改记着的。
+    const settings = renderPanel();
+    expect(pressed()).toBe('all');
+    await act(async () => { fireEvent.click(railCell('provider:anthropic')); });
+    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
+    settings.unmount();
+  });
+
+  it('记着的那一格这次不在(供应商断开了)：显示「全部」，不是一片空白', async () => {
+    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'provider', providerId: 'gone-provider' }, subs: {} }));
+    renderPanel({ recordRecentUsage: true });
+    expect(pressed()).toBe('all');
+    expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
+    // 别的电脑上的格、认不出的形状都不恢复。
+    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'remote-provider', deviceId: 'mini', providerId: 'anthropic' } }));
+    expect(readModelPickerView().rail).toBeNull();
   });
 });
 
@@ -5998,5 +6095,238 @@ describe('providers hidden from the picker stay reachable', () => {
     renderPanel({ vendorKey: 'codex', currentProviderId: 'tucked', modelId: 'tucked-model', modelMemory: memory });
     expect(within(screen.getByRole('listbox')).getByText('Hidden Model')).toBeTruthy();
     expect(document.querySelector('[data-hidden-models-toggle]')!.getAttribute('aria-expanded')).toBe('true');
+  });
+});
+
+/**
+ * 测试价值(行尾强度标 · 对话入口单击即收起)
+ * - 生产入口与可观察结果:真实 ModelSelectorContent → UnifiedModelPanel → UnifiedModelRow / PluginEnginesSection
+ *   → EffortQuickMenu。点行尾的强度标就地弹出「拉杆 + 速度档」,写入真的落到草稿或任务并回显在那一行上,
+ *   不选中这一行、不收面板;单击 / Enter / 空格选中一行即收起且只写一次;对话入口的底栏只剩左侧入口
+ *   (「配置模型」/ 远程电脑名),没有拉杆与速度按钮。
+ * - Bug／规则依据:2026-11-30 用户裁决 —— 面板里不要双击、底栏不放拉杆与速度,强度和速度改从行尾标调
+ *   (docs/product-rules/model-selector-unified.md §1.2)。此前 #13878 的单击留面板 + 底栏拉杆与输入框旁的
+ *   强度菜单(#12952)并存,同一件事有两套入口。
+ * - 现有覆盖缺口:既有用例只覆盖配置浮层(「自定义」按钮)与旧底栏,没有行尾标这一入口。
+ * - 最小失败输入:草稿选中 Opus 5(中)→ 点它行尾的强度标 → 拉杆 ArrowRight;Codex 的 GPT-5.5 → 行尾标 → 快速。
+ * - tier:unit(jsdom 真组件,写入用内存回调,无网络 / 计时)。
+ */
+describe('统一面板 · 行尾强度标与对话入口', () => {
+  type DraftSelection = { providerId: string; modelId: string; effort?: Effort; engine: 'cc' | 'codex' | 'pi'; fast: FastMode };
+  function QuickDraft({ select, dismiss, quick = true }: {
+    select: (selection: DraftSelection) => void;
+    dismiss: () => void;
+    quick?: boolean;
+  }) {
+    const [current, setCurrent] = React.useState<DraftSelection>({
+      providerId: 'anthropic', modelId: 'claude-opus-5', effort: 'medium', engine: 'cc', fast: false,
+    });
+    return (
+      <ModelSelectorContent purpose="chat"
+        remoteAgent={undefined}
+        vendorKey={current.engine}
+        currentProviderId={current.providerId}
+        modelId={current.modelId}
+        effort={current.effort ?? 'medium'}
+        fastMode={current.fast}
+        onModelChange={vi.fn()}
+        onEffortChange={(effort) => setCurrent((value) => ({ ...value, effort }))}
+        onFastModeChange={(fast) => setCurrent((value) => ({ ...value, fast }))}
+        onProviderChange={vi.fn()}
+        onUnifiedSelect={(selection) => {
+          const next = { providerId: selection.providerId, modelId: selection.modelId, effort: selection.effort,
+            engine: selection.engine as DraftSelection['engine'], fast: selection.fast };
+          select(next);
+          setCurrent(next);
+          return true;
+        }}
+        onDismiss={dismiss}
+        {...(quick ? { quickConfig: {} } : {})}
+      />
+    );
+  }
+  const footer = () => document.querySelector('[data-model-quick-config]') as HTMLElement | null;
+  const menuSlider = (menu: HTMLElement) => menu.querySelector('[role="slider"]') as HTMLElement;
+
+  it('行尾强度标:拉杆写入草稿并当场回显,不选中、不收面板;底栏没有拉杆', async () => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    expect(footer()!.querySelector('[role="slider"], [data-quick-config-controls]')).toBeNull();
+    const menu = await openRowQuickMenu(rowFor('Opus 5'));
+    expect(menuSlider(menu).getAttribute('aria-valuenow')).toBe('1');
+    await act(async () => fireEvent.keyDown(menuSlider(menu), { key: 'ArrowRight' }));
+    // 松手后停在新档,不弹回推荐档;行尾标跟着变。
+    await waitFor(() => expect(menuSlider(menu).getAttribute('aria-valuenow')).toBe('2'));
+    expect(rowFor('Opus 5').querySelector('[data-unified-triple]')?.getAttribute('title')).toContain('高');
+    // Opus 5 不支持快速:小浮层里没有速度档。
+    expect(speedRadio(menu, 'fast')).toBeNull();
+    expect(select).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    // 再点一次行尾标 = 收起小浮层,面板还在。
+    await act(async () => fireEvent.click(rowFor('Opus 5').querySelector('[data-row-quick-config]') as HTMLElement));
+    await waitFor(() => expect(document.querySelector('[data-row-quick-menu]')).toBeNull());
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it('行尾强度标:速度档写实时 Fast,面板不收', async () => {
+    const onFastModeChange = vi.fn();
+    const dismiss = vi.fn();
+    renderPanel({ vendorKey: 'codex', modelId: 'gpt-5.5', currentProviderId: 'xd',
+      onUnifiedSelect: vi.fn(), onFastModeChange, onDismiss: dismiss, quickConfig: {} });
+    const menu = await openRowQuickMenu(rowFor('GPT-5.5'));
+    expect(fastChecked(menu)).toBe(false);
+    await act(async () => { toggleFast(menu); });
+    expect(onFastModeChange).toHaveBeenCalledExactlyOnceWith(true);
+    // 写入在途时先停在目标档,不弹回。
+    expect(fastChecked(menu)).toBe(true);
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['单击', 'click'],
+    ['Enter', 'enter'],
+    ['空格', 'space'],
+  ] as const)('%s 选中一次并收起', async (_label, gesture) => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    const row = rowFor('GPT-5.6');
+    await act(async () => {
+      if (gesture === 'click') fireEvent.click(row, { detail: 1 });
+      else fireEvent.keyDown(row, { key: gesture === 'enter' ? 'Enter' : ' ' });
+    });
+    await waitFor(() => expect(select).toHaveBeenCalledTimes(1));
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai', modelId: expect.stringContaining('gpt-5.6') }));
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+  });
+
+  it('其它入口不传 quickConfig:没有底栏,行尾强度标照样可点,单击即选中收起', async () => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} quick={false} />);
+    expect(footer()).toBeNull();
+    const menu = await openRowQuickMenu(rowFor('Opus 5'));
+    expect(menuSlider(menu)).toBeTruthy();
+    await act(async () => fireEvent.click(rowFor('Opus 5').querySelector('[data-row-quick-config]') as HTMLElement));
+    await act(async () => fireEvent.click(rowFor('GPT-5.6')));
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+  });
+
+  it('已有任务:行尾强度标的拉杆写实时深度,不换模型、不收面板', async () => {
+    const change = vi.fn();
+    const effortChange = vi.fn();
+    const dismiss = vi.fn();
+    function QuickSession() {
+      const [current, setCurrent] = React.useState({ providerId: 'openai', modelId: 'gpt-5.6', effort: 'medium' as Effort });
+      return (
+        <ModelSelectorContent purpose="chat"
+          remoteAgent={undefined}
+          vendorKey="codex"
+          currentProviderId={current.providerId}
+          modelId={current.modelId}
+          effort={current.effort}
+          fastMode={false}
+          onModelChange={vi.fn()}
+          onEffortChange={(effort, options) => { effortChange(effort, options); setCurrent((value) => ({ ...value, effort })); }}
+          onFastModeChange={vi.fn()}
+          onProviderChange={change}
+          actualRoute
+          sessionEngineFilter={{ currentAgent: 'codex', runtimeAgent: 'codex', onCrossEngineSelect: vi.fn() }}
+          onDismiss={dismiss}
+          quickConfig={{}}
+        />
+      );
+    }
+    render(<QuickSession />);
+    const menu = await openRowQuickMenu(rowFor('GPT-5.6'));
+    const before = Number(menuSlider(menu).getAttribute('aria-valuenow'));
+    await act(async () => fireEvent.keyDown(menuSlider(menu), { key: before > 0 ? 'ArrowLeft' : 'ArrowRight' }));
+    expect(effortChange).toHaveBeenLastCalledWith(expect.any(String), FROM_PANEL);
+    await waitFor(() => expect(Number(menuSlider(menu).getAttribute('aria-valuenow'))).not.toBe(before));
+    expect(change).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  // unit: 插件引擎的行没有速度档,行尾强度标只出拉杆;写入走选择器的调档出口(缺省 onSelect),
+  // 之后从配置浮层再改,行尾标与小浮层跟着同一个值。Repro: 运行中的引擎在「中」,待切换的另一个引擎在「低」。
+  it('插件引擎的行:行尾强度标调待切换目标的档位,与配置浮层同一个值', async () => {
+    const engines = ['running', 'target'].map((id) => ({
+      key: id,
+      providerId: `acp-plugin:${id}`,
+      ghostId: id,
+      harnessId: id,
+      name: id,
+      availability: { state: 'available' as const },
+      models: [{ id, displayName: id, efforts: ['low', 'medium', 'high'] as PluginEngineEffort[] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+    }));
+    const onSelect = vi.fn();
+    function PendingPluginPicker() {
+      const [effort, setEffort] = React.useState<PluginEngineEffort>('low');
+      return (
+        <ModelSelectorContent purpose="chat"
+          remoteAgent={undefined}
+          modelId="claude-opus-5"
+          effort="medium"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          quickConfig={{}}
+          pluginEngines={{
+            engines,
+            active: { providerId: engines[1]!.providerId, modelId: 'target', effort },
+            running: { providerId: engines[0]!.providerId, modelId: 'running', effort: 'medium' },
+            onSelect: (selection) => {
+              onSelect(selection);
+              if (selection.effort) setEffort(selection.effort);
+            },
+          }}
+        />
+      );
+    }
+    render(<PendingPluginPicker />);
+    expect(footer()!.querySelector('[role="slider"]')).toBeNull();
+    const targetRow = document.querySelector('[data-plugin-engine-model="acp-plugin:target#target"]') as HTMLElement;
+    const menu = await openRowQuickMenu(targetRow);
+    expect(speedRadio(menu, 'fast')).toBeNull();
+    expect(menuSlider(menu).getAttribute('aria-valuenow')).toBe('0');
+    await act(async () => fireEvent.keyDown(menuSlider(menu), { key: 'ArrowRight' }));
+    expect(onSelect).toHaveBeenCalledWith({ providerId: engines[1]!.providerId, modelId: 'target', effort: 'medium' });
+    await waitFor(() => expect(targetRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('medium'));
+
+    // 打开配置浮层会收起小浮层;浮层里的拉杆从同一个值接着调。
+    await act(async () => fireEvent.click(targetRow.querySelector<HTMLElement>('[data-row-customize]')!));
+    expect(document.querySelector('[data-row-quick-menu]')).toBeNull();
+    const flyout = await screen.findByTestId('unified-model-config-flyout');
+    expect(menuSlider(flyout).getAttribute('aria-valuenow')).toBe('1');
+    await act(async () => fireEvent.keyDown(menuSlider(flyout), { key: 'ArrowRight' }));
+    expect(onSelect).toHaveBeenLastCalledWith({ providerId: engines[1]!.providerId, modelId: 'target', effort: 'high' });
+    await waitFor(() => expect(targetRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('high'));
+  });
+
+  it.each([true, false])('远程控制:左侧写那台电脑的名字,不给「配置模型」(在线=%s)', (online) => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({ deviceId: 'device-b', onNavigateToProviders: vi.fn(), quickConfig: { device: { deviceId: 'device-b', name: null } } });
+    const label = footer()!.querySelector('[data-quick-config-device]') as HTMLElement;
+    expect(label.textContent).toContain('Studio Mac');
+    expect(label.getAttribute('title')).toBe('newChat.modelSelector.unified.deviceCatalog');
+    expect(label.textContent?.includes('taskMove.offline')).toBe(!online);
+    expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
+  });
+
+  // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。
+  it('names the other computer when the draft runs its agent there', async () => {
+    remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
+    linkedDevices.list = [{ deviceId: 'desk-2', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({
+      remoteAgent: { devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2' },
+      onUnifiedSelect: vi.fn(),
+      quickConfig: {},
+    });
+    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
   });
 });

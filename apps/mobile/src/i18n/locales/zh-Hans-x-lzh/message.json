@@ -19,6 +19,89 @@
       "accepted": "已交同伴处理",
       "failed": "交接未成，原话已留",
       "completed": "结果已归"
+    },
+    "startCall": "启语音对谈",
+    "inCallWith": "方与 {{name}} 通话",
+    "transcriptEmpty": "但言无妨，所言将即时录于此。",
+    "transcriptLiveSpeaker": "君 · 辨声中…",
+    "status": {
+      "connecting": "接续声路中…",
+      "microphone": "启受话器中…",
+      "listening": "静听中",
+      "thinking": "思索中…",
+      "preparing": "备答中…",
+      "speaking": "应答中",
+      "muted": "已缄声",
+      "paused": "通话暂止",
+      "reconnectingShort": "重续中…",
+      "error": "声路已断"
+    },
+    "hint": {
+      "speakNow": "直言即可",
+      "muted": "已静音，复击麦标以言"
+    },
+    "actions": {
+      "mute": "静音",
+      "unmute": "复音",
+      "interrupt": "止其言",
+      "end": "止通话",
+      "reconnect": "重连",
+      "dismiss": "闭示",
+      "showTranscript": "展通话录",
+      "hideTranscript": "收通话录",
+      "openConversation": "归对谈"
+    },
+    "notice": {
+      "reconnecting": "声路忽绝，方自动重连（{{attempt}}/{{max}}）…",
+      "pausedInBackground": "退居幕后已暂止通话，击重连可续。",
+      "speakerFiltered": "已略旁人之声"
+    },
+    "exit": {
+      "countdown": "既闻辞别，{{seconds}} 秒后毕通话",
+      "cancel": "续谈"
+    },
+    "error": {
+      "unsupportedNative": "此端版本尚不支持即时语音通话，请更新安装包。",
+      "unsupportedHost": "电脑端 {{appName}} 版本过旧，请升级后再试。",
+      "permission": "未得麦克风之权，请于系统设置启之再试。",
+      "microphone": "受话器启闭有碍，请检设备后再试。",
+      "busy": "另有语音通话未毕，请先止之。",
+      "modelUnavailable": "电脑端未备可用即时语音模型，请赴电脑端伙伴设置检视。",
+      "hostOffline": "电脑已离网或断连，俟复连再启。",
+      "invalidCompanion": "此对谈不支持伙伴语音通话。",
+      "connection": "声路已断，请击重连。"
+    },
+    "settings": {
+      "title": "语音通话之设",
+      "open": "启语音通话之设",
+      "refresh": "重览语音诸模",
+      "close": "阖语音通话之设",
+      "cindyProvider": "Cindy AI",
+      "cindyStandard": "实时语音 · Cindy AI",
+      "cindyPro": "实时语音·上阶 · Cindy AI",
+      "cindyStandardHint": "常阶轻便 · 应答迅捷，费省",
+      "cindyProHint": "上阶精敏 · 解意尤深，资费高于常阶，按实耗计",
+      "byokBadge": "自备密钥（BYOK）",
+      "modelSection": "实时语音模型",
+      "protocolSection": "实时接口规约",
+      "voiceSection": "通话声色",
+      "followDefault": "从电脑默认",
+      "followDefaultHint": "默认用 {{model}}",
+      "defaultNone": "暂无可用之模",
+      "modelUnavailable": "前所存之模今不可用，请另择。",
+      "noModelsHint": "请于「{{device}}」启 Cindy AI，或增设 OpenAI、阿里云百炼、智谱 GLM 等自备密钥。",
+      "byokDesktopHint": "兼纳 Cindy AI 与本机自备密钥；欲增新商，请往「{{device}}」模型供应商设之。",
+      "customVoiceActive": "今用自定声色",
+      "manualVoice": "手书声色编号",
+      "manualVoicePlaceholder": "书声色编号，如 marin",
+      "applyVoice": "存录",
+      "scopeFootnote": "所择仅存于此伙伴，手执与电脑同效。",
+      "nextCallHint": "今次通话无碍，所改于下通生效。",
+      "offline": "「{{device}}」今离线，复连后可改。",
+      "hostUpgrade": "「{{device}}」所行 Cindy 尚未通手执改设，请升电脑端后再试。",
+      "loadFailed": "读取语音设失，请重试。",
+      "saveFailed": "存录未成，请重试。",
+      "retry": "重试"
     }
   },
   "piSubagentControl": {
@@ -495,7 +578,42 @@
     "downloadVideo": "取下此影",
     "openVideoSource": "启原影",
     "calculationUnavailable": "此项暂不可算。",
-    "incomplete": "部分内容未能示。"
+    "incomplete": "部分内容未能示。",
+    "run": "行之",
+    "calling": "方行之…",
+    "callDone": "已呈",
+    "callUnavailable": "此钮之事不可行，请助手察之。",
+    "callFailed": "未成，所填尚存，可再试。",
+    "callNeedsDesktopUpdate": "请先更行此务之机上 Cindy，乃用此钮。",
+    "resultTooLarge": "已行之，然所得过繁，此处不能尽列。",
+    "addRow": "增一行",
+    "removeRow": "去此行",
+    "step": {
+      "done": "已毕",
+      "current": "方行",
+      "pending": "未始",
+      "failed": "未准"
+    },
+    "expand": "满屏观之",
+    "close": "闭",
+    "showMore": "尽展",
+    "showLess": "收",
+    "annotate": {
+      "select": "择",
+      "pan": "移图",
+      "point": "点",
+      "box": "框",
+      "brush": "笔",
+      "arrow": "矢",
+      "undo": "复前",
+      "redo": "再行",
+      "remove": "去此注",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "合窗",
+      "imageUnavailable": "此图不能示。"
+    },
+    "open": "启链"
   },
   "usageCost": {
     "title": "费用细目",

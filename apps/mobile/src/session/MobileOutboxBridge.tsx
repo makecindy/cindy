@@ -71,7 +71,7 @@ import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
 import type { DurableOutboxRecord } from "./durableOutbox";
-import type { RemoteSession } from "./types";
+import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
   clearOutboxSessionHandoffs,
@@ -120,9 +120,9 @@ export function MobileOutboxBridge() {
     const needsReconciliation = (record: DurableOutboxRecord) =>
       outboxNeedsReconciliation(record,
         findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
-    // Learned from this host's own projection / enqueue replies. A first send in
-    // a task whose boundary is known needs no projection round trip.
-    const durableHosts = new Map<string, number>();
+    // A Host can support durable input for only some tasks. Reuse evidence from
+    // this task and connection when its clear boundary is also known.
+    const durableTasks = new Map<string, number>();
     const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
     // What a host answered belongs to the connection it answered on: a host that
     // restarted or was replaced by an older build must be asked again.
@@ -133,10 +133,11 @@ export function MobileOutboxBridge() {
     const learnProjection = (r: DurableOutboxRecord, projection: unknown, epoch: number) => {
       if (!projection || typeof projection !== 'object') return;
       const value = projection as { inputDeliveryVersion?: unknown; clearBoundaryMs?: unknown };
-      if (value.inputDeliveryVersion === 1) durableHosts.set(r.deviceId, epoch);
+      const key = outboxSessionKey(r);
+      if (value.inputDeliveryVersion === 1) durableTasks.set(key, epoch);
       if (value.clearBoundaryMs === null
         || (typeof value.clearBoundaryMs === 'number' && Number.isFinite(value.clearBoundaryMs))) {
-        knownClearBoundaries.set(outboxSessionKey(r), { epoch, value: value.clearBoundaryMs });
+        knownClearBoundaries.set(key, { epoch, value: value.clearBoundaryMs });
       }
     };
     const { hidden, invokeOwned, readSessionOnce, canRun, sessionPolicy } = createOutboxSessionAccess({
@@ -258,8 +259,9 @@ export function MobileOutboxBridge() {
       },
       knownProjection: (r) => {
         const epoch = connectionEpochFor(r.deviceId);
-        if (durableHosts.get(r.deviceId) !== epoch) return undefined;
-        let boundary = knownClearBoundaries.get(outboxSessionKey(r));
+        const key = outboxSessionKey(r);
+        if (durableTasks.get(key) !== epoch) return undefined;
+        let boundary = knownClearBoundaries.get(key);
         if (boundary?.epoch !== epoch) {
           const handedOffBoundary = peekOutboxSessionClearBoundary({
             accountKey: owner.accountKey,
@@ -270,7 +272,7 @@ export function MobileOutboxBridge() {
           });
           if (handedOffBoundary === undefined) return undefined;
           boundary = { epoch, value: handedOffBoundary };
-          knownClearBoundaries.set(outboxSessionKey(r), boundary);
+          knownClearBoundaries.set(key, boundary);
         }
         return {
           ...EMPTY_INPUT_PROJECTION,
@@ -408,14 +410,23 @@ export function MobileOutboxBridge() {
         );
         return projection;
       },
-      cancel: async (r) => {
+      retainedInView: (r) => remoteSessionStore.getSessionDeviceId(r.item.sessionId) === r.deviceId
+        && remoteSessionStore.getInputProjection(r.item.sessionId).unsentInputs?.some(
+          ({ item }) => item.clientId === r.item.clientId,
+        ) === true,
+      cancel: async (r, unsentGeneration) => {
+        const apply = unsentGeneration ? bindOutboxProjection(
+          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+        ) : undefined;
         const result = await invokeOwned(r)<{
           inputDeliveryCancelled?: boolean;
-        }>(r.deviceId, "maker:input:remove", [
+        } & InputProjection>(r.deviceId, "maker:input:remove", [
           r.item.sessionId,
-          r.item.clientId,
-          { durableDelivery: true },
+          unsentGeneration ? null : r.item.clientId,
+          unsentGeneration ? { unsentInput: { action: 'delete', clientId: r.item.clientId, generation: unsentGeneration } }
+            : { durableDelivery: true },
         ]);
+        if (apply && isCurrent()) apply(result);
         return result.inputDeliveryCancelled === true;
       },
       history: async (r, fresh) => {

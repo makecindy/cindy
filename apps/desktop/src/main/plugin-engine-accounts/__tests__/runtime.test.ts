@@ -28,7 +28,7 @@ import {
  *   仅绑定 native 会话或旧默认登录的冷却账号查 canSwitchPluginEngineTaskAccount；控制端无本地池时远程 Agent 任务
  *   撞额度／暂停／移出／关闭远程调用／分享访客／旧端拒绝；
  *   空闲一分钟后绑定账号已退出登录再发送；重新登录只回「已登录」不回身份；插件登录失败的添加；
- *   各账号只列出自己的真实模型时用引擎默认模型（`default`）开任务；还没保存过账号设置时重启后重新登录原有登录；
+ *   各账号只列出自己的真实模型时用引擎默认模型（`default`）开任务；还没保存过账号设置时重启后重新登录原有登录；已登出时读过一次额度后重新登录；
  *   同一登录加了两次并暂停其中排前的那个；原有登录重新登录成别的账号后再点重新登录（命令行只回「已登录」）；
  *   状态预读仍未结束时取消重新登录。
  * - tier：unit(内存设置文件、内存冷却、假的插件 worker；只有账号目录在 mkdtemp 临时目录里创建)。
@@ -93,6 +93,7 @@ const {
   readPluginEngineSessionAccount,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
+  onPluginEngineAccountsChanged,
 } = await import('../runtime.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
@@ -203,6 +204,33 @@ describe('plugin engine account pool', () => {
     expect(await read(hosted)).toEqual(h.usage.get(B));
     expect(await read(hostSessionIdFor('other', 'same-id'))).toEqual(h.usage.get('default'));
     expect(await readPluginEngineTaskUsage(ENGINE, 'unassigned')).toBeNull();
+  });
+
+  // 2026-11-29: after a re-login the quota stayed empty for about a minute, because the read made
+  // while the account was signed out stayed cached. Minimal input: a signed-out account read once
+  // (no quota), then signed in again while the plugin now reports its quota.
+  it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    h.status.set(A, { state: 'signed-out' });
+    h.usage.delete(A);
+    const before = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(before.accounts.find(account => account.id === A)?.usage).toBeUndefined();
+    const quota = { updatedAt: 1234, windows: [{ label: 'Gemini Models · weekly', remainingPercent: 34 }] };
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'a@example.com' } });
+      h.usage.set(path.basename(dir), quota);
+      return { ok: true };
+    });
+    const usageChanged = vi.fn();
+    const stop = onPluginEngineAccountsChanged((_providerId, change) => { if (change === 'usage') usageChanged(); });
+    try {
+      await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: A, loginKey: 'k1', methodId: 'api-key', secret: 'sk-a' });
+      await vi.waitFor(() => expect(usageChanged).toHaveBeenCalled());
+      const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+      expect(after.accounts.find(account => account.id === A)?.usage).toEqual({ plugin: quota });
+    } finally {
+      stop();
+    }
   });
 
   it('spreads new tasks over signed-in accounts, keeps a bound task on its account and stops at the limit', async () => {
@@ -337,9 +365,17 @@ describe('plugin engine account pool', () => {
     expect(added.accounts.map(account => account.identity)).toEqual([undefined, 'a@example.com', 'b@example.com', 'c@example.com']);
     expect(added.pluginEngine?.methods.map(method => method.id)).toEqual(['api-key']);
 
-    h.login.mockResolvedValueOnce({ ok: false, error: 'invalid-secret' });
-    await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k2', methodId: 'api-key', secret: 'bad' }))
-      .rejects.toThrow('login_failed');
+    // #13706: a failed worker reply can include private data. Only the fixed reason may escape.
+    const privateText = 'fixture-key person@example.invalid /home/fixture/private';
+    for (const [error, reason] of [
+      ['invalid-secret', 'login_invalid_secret'], ['unsupported', 'login_unsupported'],
+      ['busy', 'login_in_progress'], ['timeout', 'timeout'], ['cancelled', 'login_cancelled'],
+      ['failed', 'login_failed'], [privateText, 'login_failed'],
+    ]) {
+      h.login.mockResolvedValueOnce({ ok: false, error, message: privateText });
+      await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k2', methodId: 'api-key', secret: 'bad' }))
+        .rejects.toMatchObject({ message: reason });
+    }
     const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     expect(after.accounts).toHaveLength(4);
   });

@@ -19,6 +19,89 @@
       "accepted": "已交给伙伴处理",
       "failed": "交接失败，原话已保留",
       "completed": "结果已返回"
+    },
+    "startCall": "开始语音对话",
+    "inCallWith": "正在与 {{name}} 通话",
+    "transcriptEmpty": "直接开口说话，对话内容会实时显示在这里。",
+    "transcriptLiveSpeaker": "你 · 正在识别…",
+    "status": {
+      "connecting": "正在连接语音…",
+      "microphone": "正在开启麦克风…",
+      "listening": "正在聆听",
+      "thinking": "正在思考…",
+      "preparing": "正在准备回复…",
+      "speaking": "正在回复",
+      "muted": "麦克风已静音",
+      "paused": "通话已暂停",
+      "reconnectingShort": "正在重连…",
+      "error": "通话已中断"
+    },
+    "hint": {
+      "speakNow": "直接开口说话即可",
+      "muted": "已静音，点击麦克风恢复发言"
+    },
+    "actions": {
+      "mute": "静音",
+      "unmute": "取消静音",
+      "interrupt": "打断",
+      "end": "结束通话",
+      "reconnect": "重新连接",
+      "dismiss": "关闭提示",
+      "showTranscript": "展开通话记录",
+      "hideTranscript": "收起通话记录",
+      "openConversation": "回到对话"
+    },
+    "notice": {
+      "reconnecting": "语音连接已断开，正在自动重连（{{attempt}}/{{max}}）…",
+      "pausedInBackground": "切到后台后通话已暂停，点击重新连接即可继续。",
+      "speakerFiltered": "已忽略其他人的声音"
+    },
+    "exit": {
+      "countdown": "已听到告别，{{seconds}} 秒后退出语音通话",
+      "cancel": "继续通话"
+    },
+    "error": {
+      "unsupportedNative": "当前客户端版本暂不支持实时语音通话，请升级到最新安装包。",
+      "unsupportedHost": "电脑端的 {{appName}} 版本过旧，请升级电脑端后重试。",
+      "permission": "未获得麦克风权限，请在系统设置中开启后重试。",
+      "microphone": "麦克风启动或采集异常，请检查设备后重试。",
+      "busy": "当前已有正在进行的语音通话，请先结束原通话。",
+      "modelUnavailable": "电脑端尚未配置可用的实时语音模型，请在电脑端伙伴语音设置中检查。",
+      "hostOffline": "电脑已离线或连接已断开，恢复连接后可重新开始。",
+      "invalidCompanion": "当前对话不支持伙伴语音通话。",
+      "connection": "语音连接已断开，请点击重新连接。"
+    },
+    "settings": {
+      "title": "语音通话设置",
+      "open": "打开语音通话设置",
+      "refresh": "刷新语音模型",
+      "close": "关闭语音通话设置",
+      "cindyProvider": "Cindy AI",
+      "cindyStandard": "实时语音 · Cindy AI",
+      "cindyPro": "实时语音 Pro · Cindy AI",
+      "cindyStandardHint": "标准轻量档 · 响应快、费用更低",
+      "cindyProHint": "高配进阶档 · 理解更强，单价高于标准档，按实际用量计费",
+      "byokBadge": "自带 API Key（BYOK）",
+      "modelSection": "实时语音模型",
+      "protocolSection": "实时接口协议",
+      "voiceSection": "通话音色",
+      "followDefault": "跟随电脑默认",
+      "followDefaultHint": "默认使用 {{model}}",
+      "defaultNone": "暂无可用模型",
+      "modelUnavailable": "之前保存的模型当前不可用，请重新选择。",
+      "noModelsHint": "请在「{{device}}」的设置中启用 Cindy AI，或添加 OpenAI / 阿里云百炼 / 智谱 GLM 等自带 API Key 供应商。",
+      "byokDesktopHint": "支持 Cindy AI 与本机自带 API Key（BYOK）；新增供应商请在「{{device}}」的模型供应商设置中完成。",
+      "customVoiceActive": "当前已选自定义音色",
+      "manualVoice": "手动输入音色 ID",
+      "manualVoicePlaceholder": "输入音色 ID，例如 marin",
+      "applyVoice": "保存",
+      "scopeFootnote": "模型与音色仅保存在当前伙伴，手机端与电脑端同步生效。",
+      "nextCallHint": "当前通话不受影响，修改将在下一通语音通话生效。",
+      "offline": "「{{device}}」当前离线，恢复连接后可修改语音设置。",
+      "hostUpgrade": "「{{device}}」上的 Cindy 版本暂不支持从手机修改语音设置，请升级电脑端后重试。",
+      "loadFailed": "未能读取语音设置，请重试。",
+      "saveFailed": "保存失败，请重试。",
+      "retry": "重试"
     }
   },
   "piSubagentControl": {
@@ -495,7 +578,42 @@
     "downloadVideo": "下载视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",
-    "incomplete": "部分内容未能显示。"
+    "incomplete": "部分内容未能显示。",
+    "run": "执行",
+    "calling": "正在处理…",
+    "callDone": "已提交",
+    "callUnavailable": "这个按钮的操作无法使用，请让助手检查。",
+    "callFailed": "没有成功，填写内容已保留，可以重试。",
+    "callNeedsDesktopUpdate": "请先更新运行这个任务的电脑上的 Cindy，再使用这个按钮。",
+    "resultTooLarge": "已执行，但结果太大，这里显示不下。",
+    "addRow": "添加一行",
+    "removeRow": "删除这一行",
+    "step": {
+      "done": "已完成",
+      "current": "进行中",
+      "pending": "未开始",
+      "failed": "未通过"
+    },
+    "expand": "全屏查看",
+    "close": "关闭",
+    "showMore": "展开全部",
+    "showLess": "收起",
+    "annotate": {
+      "select": "选择",
+      "pan": "移动画面",
+      "point": "打点",
+      "box": "框选",
+      "brush": "画笔",
+      "arrow": "箭头",
+      "undo": "撤销",
+      "redo": "重做",
+      "remove": "删除标注",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "适应窗口",
+      "imageUnavailable": "这张图片无法显示。"
+    },
+    "open": "打开链接"
   },
   "usageCost": {
     "title": "费用明细",

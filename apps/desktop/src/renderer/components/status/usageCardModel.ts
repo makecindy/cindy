@@ -1,4 +1,5 @@
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
+import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { TFunction } from 'i18next';
 import type { CodexRateLimitResetSummary } from '@cindy/maker-shared/session-controls';
@@ -42,6 +43,9 @@ export interface UsageCardWindow {
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
 }
 
+/** 一份快到期、照现在的速度还用不完的额度：是谁的、还剩多少、什么时候重置(epoch 秒)、有多急。 */
+export interface UsageCardExpiring { key: string; name: string; remaining: number; resetsAt: number; level: 'warn' | 'crit' }
+
 export interface UsageCardAccount {
   title?: string;
   identity?: string | null;
@@ -49,6 +53,8 @@ export interface UsageCardAccount {
   windows: UsageCardWindow[];
   details?: string[];
   notices?: Array<{ text: string; tone: 'warn' | 'crit' }>;
+  /** 这张卡片说的这几个成员里，快到期还没用完的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
+  expiring?: UsageCardExpiring[];
   emptyText?: string;
   updatedAt?: number | null;
   /** Optional recovery for a failed read; counters and other usage stay intact. */
@@ -448,5 +454,31 @@ export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | nul
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
     notices: snapshot?.windows.some(window => window.limited) ? [{ text: t('quotaCard.limitRejected'), tone: 'crit' }] : [],
+  };
+}
+
+/** Command Code exposes 5-hour, weekly, and optional monthly subscription windows. */
+export function buildCommandCodeUsageCard(
+  snapshot: CommandCodeUsageSnapshot | null,
+  t: TFunction,
+): UsageCardAccount {
+  const labels = {
+    fiveHour: 'providerAccountUsage.kimi.limit_5h',
+    weekly: 'providerAccountUsage.kimi.limit_7d',
+    monthly: 'providerAccountUsage.kimi.limit_month_total',
+  } as const;
+  const windows: UsageCardWindow[] = snapshot?.windows.map(window => ({
+    key: window.id,
+    title: t(labels[window.id]),
+    showRemaining: true,
+    window: { utilization: window.usedPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    paceWindowMinutes: window.id === 'fiveHour' ? 300 : window.id === 'weekly' ? 10_080 : undefined,
+  })) ?? [];
+  return {
+    title: 'Command Code',
+    planLabel: snapshot?.planId ? snapshot.planId.toUpperCase() : undefined,
+    windows,
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }
