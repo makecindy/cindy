@@ -66,7 +66,11 @@ const larkMocks = vi.hoisted(() => {
       return Promise.resolve({ data: { items: [] } });
     },
   );
-  return { request, list, create, reply, deleteMessage, getMessage, patch, replyOwners, getOwners, deleteOwners };
+  const upload = vi.fn(async ({ data }: { data: { file: AsyncIterable<unknown>; file_name: string } }) => {
+    for await (const _chunk of data.file) { /* consume the SDK upload stream */ }
+    return { file_key: 'synthetic_file' };
+  });
+  return { upload, request, list, create, reply, deleteMessage, getMessage, patch, replyOwners, getOwners, deleteOwners };
 });
 
 vi.mock('@larksuiteoapi/node-sdk', () => ({
@@ -85,7 +89,7 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
         messageReaction: { create: vi.fn(), delete: vi.fn() },
         image: { create: vi.fn() },
       },
-      file: { create: vi.fn() },
+      file: { create: larkMocks.upload },
     };
   },
   Domain: { Feishu: 'feishu-domain', Lark: 'lark-domain' },
@@ -214,6 +218,26 @@ describe('feishu outbound lane routing', () => {
     expect(JSON.parse(payload.content).body.elements[0].content).toBe(
       '@Alex_Dev / **@Alex**_Dev / [@Alex](https://example.test)_Dev / @Alex / <at id="ou_short"></at> / <at id="ou_full"></at>',
     );
+  });
+
+  // #14337 (unit): attachment labels are upload metadata, and font tags
+  // disappear from the visible name. Check the actual SDK upload and card.
+  it('preserves the managed file label in the final upload', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ name: 'Alex', member_id: 'ou_short' }], has_more: false } });
+    const url = new URL('../../../package.json', import.meta.url).href.replace(/^file:/, 'xdt-file:');
+    await (await start('g/oc_here')).finalize('[Notes for @Alex](' + url + ') Ping @Alex');
+    expect(larkMocks.upload.mock.lastCall?.[0].data.file_name).toBe('Notes for @Alex');
+    expect(JSON.parse(larkMocks.patch.mock.lastCall![0].data.content).body.elements[0].content.trim()).toBe('Ping <at id="ou_short"></at>');
+  });
+
+  it('preserves the visible name across font tags in the reply', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { name: 'Alex', member_id: 'ou_short' }, { name: 'Alexander', member_id: 'ou_long' },
+    ], has_more: false } });
+    const colored = "@Alex<font color='red'>ander</font>";
+    await outbound.replyMarkdownText('om_here', colored + ' / @Alex / @Alexander', 'g/oc_here');
+    const payload = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(colored + ' / <at id="ou_short"></at> / <at id="ou_long"></at>');
   });
 
   // #14337 review: a Markdown delimiter may wrap a name or be escaped

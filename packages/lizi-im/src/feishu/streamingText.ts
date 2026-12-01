@@ -374,11 +374,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const { deps } = this;
     const log = deps.log;
     if (!deps.isCurrent()) return false;
-    let text = this.buffer;
-    if (text.includes('@') && deps.resolveFinalMentions) {
-      text = await deps.resolveFinalMentions(text);
-      if (!deps.isCurrent()) return false;
-    }
+    const text = this.buffer;
     if (!text.trim() && this.extraImageAbsPaths.length === 0) {
       // A claimed opener is also the topic's reply anchor. Only its owning
       // account/round may restore that anchor after a successful recall.
@@ -475,7 +471,11 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     if (!deps.isCurrent()) return false;
 
     // 3. Strip xdt-file from card text (delivered separately, no placeholder).
-    const cardText = media ? stripXdtFileLinks(text) : text;
+    let cardText = media ? stripXdtFileLinks(text) : text;
+    if (cardText.includes('@') && deps.resolveFinalMentions) {
+      cardText = await deps.resolveFinalMentions(cardText);
+      if (!deps.isCurrent()) return false;
+    }
     const cardTextTrimmed = cardText.trim();
 
     // 4. Update the original card without a recall notice. Terminal shapes:

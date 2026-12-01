@@ -27,6 +27,9 @@ async function markdownSyntax(text: string) {
     const start = node.position!.start.offset!;
     const end = node.position!.end.offset!;
     if (node.type === 'text') textSpans.push({ start, end });
+    if (node.type === 'html' && /^<\/?font(?:\s|>)/i.test(node.value)) {
+      hiddenMarkdown.set(start, end);
+    }
     if (node.type === 'inlineCode') {
       // The card strips backticks. Consult the visible code when checking an
       // adjacent name, but never replace a name inside the protected span.
