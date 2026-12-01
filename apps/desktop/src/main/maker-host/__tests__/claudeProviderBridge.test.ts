@@ -101,7 +101,7 @@ describe('Claude Code custom provider translation', () => {
       expect(headers.has('x-api-key')).toBe(false);
       expect(JSON.stringify([...headers])).not.toContain('fixture-claude-subscription');
       const body = JSON.parse(String(init?.body));
-      expect(body).not.toHaveProperty('reasoning_effort');
+      expect(body.reasoning_effort).toBe('high');
       expect(body).not.toHaveProperty('store');
       requests.push(body);
     };
