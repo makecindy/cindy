@@ -158,8 +158,8 @@ import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotP
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { createPassiveRevealMarker } from '@/layout/passiveRevealMarker';
 import { createUserRevealMarker } from '@/layout/userRevealMarker';
-import { rightSidebarExpansionReady } from '@/layout/rightSidebarReadiness';
-import { isTasklessPageRoute, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
+import { rightSidebarExpansionReady, rightSidebarRetractOnUnready } from '@/layout/rightSidebarReadiness';
+import { isTaskSessionRoute, isTasklessPageRoute, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
 import { islandEntryRouteState, requestIslandEntryAlertDisposal } from '@/features/bots/islandEntryAlert';
@@ -2159,9 +2159,13 @@ export function MainLayout() {
               // 关掉最后一个全局具名页只是间接收起（面板要等 RightSidebarShell 的被动副作用
               // 才收），那次渲染的就绪先消失不能按「离开就绪区间」处理，否则用户亲手拉宽的
               // 窗口会被收回去（docs/dev-rules/desktop-development.md）。
-              rightTabsRetractOnUnready={
-                isSettingsRoute || rsbDetached || (!isRightSidebarCollapsed && !lastNamedGlobalPageClosed)
-              }
+              rightTabsRetractOnUnready={rightSidebarRetractOnUnready({
+                settingsRoute: isSettingsRoute,
+                detached: rsbDetached,
+                collapsed: isRightSidebarCollapsed,
+                lastNamedGlobalPageClosed,
+                taskSessionRoute: isTaskSessionRoute(location.pathname),
+              })}
               rightTabsTasklessRoute={isTasklessPageRoute(location.pathname)}
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed

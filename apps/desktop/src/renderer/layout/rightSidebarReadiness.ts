@@ -25,3 +25,31 @@ export function rightSidebarExpansionReady(ready: RightSidebarReadiness): boolea
   if (!ready.windowLoaded || ready.detached) return false;
   return ready.taskSidebarAvailable ? ready.tabsRestored : ready.globalViewAvailable;
 }
+
+/**
+ * 面板失去就绪时要不要把宽度还给窗口。
+ *
+ * 离开任务语境（设置页接管、分离到独立窗口、离开聊天视图）要还：窗口本来就没被这次
+ * 展示占宽。任务之间的加载空档不要还：切 A→B 时会话元数据还没投影，`CindyMakeSessionGate`
+ * 会先返回 null 让声明消失，这时按「离开就绪区间」收窄窗口，就成了「切任务改了窗口宽度」，
+ * 而 B 挂载后按被动的落地处理、不会再把宽度拉回来。关掉最后一个全局页签这类自动收起
+ * 也保持窗口矩形（见 LayoutRoot 的 settle 分支）。
+ */
+export interface RightSidebarRetraction {
+  /** 设置页接管：面板歇业但路由没变。 */
+  settingsRoute: boolean;
+  /** 面板正停在自己的独立窗口里。 */
+  detached: boolean;
+  /** 面板当前是收起的（收起的展示本来就没占窗口宽度）。 */
+  collapsed: boolean;
+  /** 刚刚关掉最后一个全局具名页，面板还在等被动收起。 */
+  lastNamedGlobalPageClosed: boolean;
+  /** 内容区仍在任务会话路由上（`isTaskSessionRoute`）。 */
+  taskSessionRoute: boolean;
+}
+
+export function rightSidebarRetractOnUnready(input: RightSidebarRetraction): boolean {
+  if (input.detached || input.settingsRoute) return true;
+  if (input.taskSessionRoute) return false;
+  return !input.collapsed && !input.lastNamedGlobalPageClosed;
+}

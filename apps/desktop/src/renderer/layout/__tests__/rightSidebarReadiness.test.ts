@@ -9,7 +9,7 @@
  * - tier：unit，纯函数。
  */
 import { expect, it } from 'vitest';
-import { rightSidebarExpansionReady } from '../rightSidebarReadiness';
+import { rightSidebarExpansionReady, rightSidebarRetractOnUnready } from '../rightSidebarReadiness';
 
 const ready = {
   windowLoaded: true,
@@ -45,4 +45,60 @@ it('is never ready before main reports the pane state or while detached', () => 
     false,
   );
   expect(rightSidebarExpansionReady(ready)).toBe(false);
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：MainLayout 喂给 LayoutRoot 的 `rightTabsRetractOnUnready`；
+ *   它为真时面板失去就绪会把窗口宽度还回去（`windowSidebarExpansion(0)`）。
+ * - 规则依据：docs/dev-rules/desktop-development.md「切任务不改变主窗口宽度」。
+ * - 现有覆盖缺口：LayoutRoot 用例直接传这个开关，没有覆盖 MainLayout 如何从路由推导它。
+ * - 最小失败输入：从展开的任务 A 直接切到 B，B 的会话元数据还没投影、
+ *   `CindyMakeSessionGate` 先返回 null，此时按「离开就绪区间」收窄窗口。
+ * - tier：unit，纯函数。
+ */
+it('keeps the window width through a task-to-task loading gap', () => {
+  expect(
+    rightSidebarRetractOnUnready({
+      settingsRoute: false,
+      detached: false,
+      collapsed: false,
+      lastNamedGlobalPageClosed: false,
+      taskSessionRoute: true,
+    }),
+  ).toBe(false);
+});
+
+it('still retracts when leaving the task route, detaching or opening settings', () => {
+  const base = {
+    settingsRoute: false,
+    detached: false,
+    collapsed: false,
+    lastNamedGlobalPageClosed: false,
+    taskSessionRoute: false,
+  };
+  expect(rightSidebarRetractOnUnready(base)).toBe(true);
+  expect(rightSidebarRetractOnUnready({ ...base, settingsRoute: true, taskSessionRoute: true })).toBe(true);
+  expect(rightSidebarRetractOnUnready({ ...base, detached: true, taskSessionRoute: true })).toBe(true);
+});
+
+it('keeps the window rect when the last global tab auto-collapses', () => {
+  expect(
+    rightSidebarRetractOnUnready({
+      settingsRoute: false,
+      detached: false,
+      collapsed: false,
+      lastNamedGlobalPageClosed: true,
+      taskSessionRoute: false,
+    }),
+  ).toBe(false);
+  expect(
+    rightSidebarRetractOnUnready({
+      settingsRoute: false,
+      detached: false,
+      collapsed: true,
+      lastNamedGlobalPageClosed: false,
+      taskSessionRoute: false,
+    }),
+  ).toBe(false);
 });

@@ -302,6 +302,16 @@ it('reads the startup route from the URL, not from the sidebar declaration', () 
     '/cc-agent/orca/session-a', '/settings', '/bots/roster']) {
     expect(isTaskSessionRoute(pathname)).toBe(false);
   }
+  // 伙伴聊天渲染的就是带右侧栏的 CCAgentSessionView：冷启动落在这些路由时，
+  // 「存档里右栏开着」也要按任务上下文占窗口宽度，不能当成落地跳过展开。
+  expect(isTaskSessionRoute('/bots/bot-a/session/session-a')).toBe(true);
+  expect(isTaskSessionRoute('/bots/remote/dev-a/bot-a/session/session-a')).toBe(true);
+  expect(isTasklessPageRoute('/bots/bot-a/session/session-a')).toBe(false);
+  expect(isTasklessPageRoute('/bots/remote/dev-a/bot-a/session/session-a')).toBe(false);
+  // 伙伴列表与伙伴历史仍是页面/跳转，不是任务会话。
+  expect(isTaskSessionRoute('/bots')).toBe(false);
+  expect(isTaskSessionRoute('/bots/bot-a')).toBe(false);
+  expect(isTaskSessionRoute('/bots/bot-a/history/session-a')).toBe(false);
   // Codex P1: 冷启动的 URL 不是恢复后的任务 URL——`/` 交给 MainEntryRedirect，
   // `/cc-agent` 再交给 CCAgentIndexRedirect 恢复上次任务。这两步都不是「用户落在
   // 无侧栏页面上」，不能记成无侧栏启动，否则每次普通重启都会把存档开着的侧栏挤窄。

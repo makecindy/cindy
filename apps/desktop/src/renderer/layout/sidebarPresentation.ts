@@ -46,10 +46,19 @@ const NON_SESSION_SEGMENTS = new Set(['new', 'new-dialogue', 'scheduled', 'files
  * 的判据。启动恢复与从无侧栏路由落地是两条不同的路，见 `useSidebarPresentation`。
  */
 export function isTaskSessionRoute(pathname: string): boolean {
+  if (BOT_SESSION_ROUTE.test(pathname)) return true;
   const [, root, segment, nested] = pathname.split('/');
   if (root !== 'cc-agent' || !segment || nested !== undefined) return false;
   return !NON_SESSION_SEGMENTS.has(segment);
 }
+
+/**
+ * 伙伴聊天的任务路由：`/bots/:botId/session/:sessionId` 与
+ * `/bots/remote/:deviceId/:botId/session/:sessionId`。两个视图都渲染带右栏的
+ * `CCAgentSessionView`，所以冷启动落在这里时跟任务会话一样有可恢复的右栏记忆；
+ * `/bots/:botId`、`/bots/:botId/history/:id` 等不是。
+ */
+const BOT_SESSION_ROUTE = /^\/bots\/(?:[^/]+\/session\/[^/]+|remote\/[^/]+\/[^/]+\/session\/[^/]+)$/;
 
 /**
  * 启动时先停在这些路径只是重定向：`/` 交给 MainEntryRedirect，`/cc-agent` 交给
