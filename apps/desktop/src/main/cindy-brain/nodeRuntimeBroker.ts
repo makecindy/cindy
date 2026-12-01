@@ -1507,6 +1507,9 @@ export class GhostNodeRuntimeBroker {
       logRejection(reason);
       throw new AgentStartupStoppedError(new Error(reason));
     };
+    // 请求的账号与停止代次在等出口之前取快照:等待期间换账号或停用(哪怕随即重新启用)都拒绝本次启动。
+    const ownerScopeSnapshot = this.captureOwnerScope();
+    const generation = this.stopGeneration.get(ghostId) ?? 0;
     // 出口先取好,下面的准入守门仍紧贴 fork 同步执行;没有该端口时不引入任何等待。
     const httpsProxy = this.deps.resolveHarnessHttpsProxy
       ? await this.harnessHttpsProxy(ghostId, harnessId)
@@ -1515,15 +1518,14 @@ export class GhostNodeRuntimeBroker {
     if (this.harnessSpawnBlocked.has(ghostId)) {
       reject('The plugin is stopping or updating; try again after it is enabled');
     }
-    const ownerScopeSnapshot = this.captureOwnerScope();
     if (!this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) reject('Plugin owner boundary changed');
+    if ((this.stopGeneration.get(ghostId) ?? 0) !== generation) reject('The plugin changed while the task engine was starting');
     const ghost = this.deps.getGhost(ghostId);
     const resolved = ghost ? this.resolveHarness(ghost, harnessId) : null;
     if (!ghost || !resolved) {
       return reject('This task engine is not enabled, approved and declared by the plugin');
     }
     const identity = harnessIdentity(ghost);
-    const generation = this.stopGeneration.get(ghostId) ?? 0;
 
     let proc: NodeWorkerProcess;
     try {

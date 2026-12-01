@@ -2968,22 +2968,24 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'],
     networkRequest?: GhostNodeRuntimeBrokerDeps['networkRequest'],
     onActivity?: GhostNodeRuntimeBrokerDeps['onActivity'],
+    resolveHarnessHttpsProxy?: GhostNodeRuntimeBrokerDeps['resolveHarnessHttpsProxy'],
   ) {
     const worker = new FakeControlProcess((message) => {
       if (message.id !== undefined && typeof message.method === 'string') {
         queueMicrotask(() => worker.send({ jsonrpc: '2.0', id: message.id, result: null }));
       }
     });
-    const spawned: Array<{ entryPath: string; args: string[]; child: FakeRawChild; inheritEnv?: boolean }> = [];
+    const spawned: Array<{ entryPath: string; args: string[]; child: FakeRawChild; inheritEnv?: boolean; httpsProxy?: string }> = [];
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       hostToolRequest,
       networkRequest,
       onActivity,
+      resolveHarnessHttpsProxy,
       spawnProcess: () => worker as unknown as NodeWorkerProcess,
-      spawnChildProcess: (entryPath, _cwd, _ghostId, args, inheritEnv) => {
+      spawnChildProcess: (entryPath, _cwd, _ghostId, args, inheritEnv, httpsProxy) => {
         const child = spawnChild?.() ?? new FakeRawChild();
-        spawned.push({ entryPath, args, child, inheritEnv });
+        spawned.push({ entryPath, args, child, inheritEnv, httpsProxy });
         if (autoSpawnChild) queueMicrotask(() => child.emit('spawn'));
         return child as unknown as NodeWorkerProcess;
       },
@@ -2992,14 +2994,19 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     return { broker, worker, spawned };
   }
 
-  it.each([false, true])('uses the same inheritance declaration for a managed child: %s', async inheritEnv => {
+  // #14456: the host HTTPS route is for approved task engines only; the plugin's own
+  // worker and the children it asks the host to start must never receive it.
+  it.each([false, true])('uses the same inheritance declaration for a managed child, without the engine route: %s', async inheritEnv => {
     const ghost = childSpawnGhost();
     ghost.manifest.node!.inheritEnv = inheritEnv;
-    const { broker, worker, spawned } = await bootWorker(ghost);
+    const route = vi.fn(async () => 'http://127.0.0.1:9');
+    const { broker, worker, spawned } = await bootWorker(ghost, undefined, true, undefined, undefined, undefined, route);
     try {
       worker.emitControl({ type: 'spawn-child', reqId: 'env-child', entry: 'node/maker.cjs' });
       await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'env-child', ok: true }));
       expect(spawned[0].inheritEnv).toBe(inheritEnv);
+      expect(spawned[0].httpsProxy).toBeUndefined();
+      expect(route).not.toHaveBeenCalled();
     } finally { broker.destroyAll(); }
   });
 
@@ -3689,8 +3696,10 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
    * - Bug／规则依据：#14456（GUI 启动、仅系统代理时 agy 直连超时）；plugin-security-and-authoring.md §2 的
    *   inheritEnv／代理兼容段落。
    * - 现有覆盖缺口：「passes safe CLI proxy routes」只覆盖显式代理变量透传，没有宿主仅系统代理 / PAC 的分支。
-   * - 最小失败输入：宿主没有任何代理变量；修复前两种 inheritEnv 模式下引擎环境都没有 HTTPS_PROXY。
+   * - 最小失败输入：宿主没有任何代理变量；修复前两种 inheritEnv 模式下引擎环境都没有 HTTPS_PROXY。取出口的等待
+   *   期间换账号或停用再启用，必须拒绝启动而不是沿用新状态。
    * - tier：unit（fork 假体 + 回环桥 listen(0)）。真实子进程与 HTTPS 夹具见 harnessProxyRoute.integration.test.ts。
+   * - 实测耗时：本块用例合计约 0.1 秒；整个文件单独运行约 8–9 秒墙钟，主要是收集阶段（Windows 执行机）。
    */
   describe('host HTTPS route for approved engines (#14456)', () => {
     const PROXY_KEYS = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];
@@ -3754,6 +3763,37 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const { env } = await startEngine(hostEnv, false);
       expect(env.HTTPS_PROXY).toBe(expected);
       expect(env.HTTPS_PROXY ?? '').not.toContain('synthetic-pass');
+    });
+
+    it('drops differently-cased inherited proxy keys so the engine reads one list with loopback', async () => {
+      const { env } = await startEngine({ No_Proxy: 'stale.test', Https_Proxy: '' }, true);
+      expect(Object.keys(env).filter(key => /^(?:https_proxy|no_proxy)$/i.test(key)).sort())
+        .toEqual(['HTTPS_PROXY', 'NO_PROXY', 'https_proxy', 'no_proxy']);
+      expect(env.NO_PROXY).toBe('localhost,127.0.0.1,::1');
+    });
+
+    it.each(['account switch', 'stop and re-enable'] as const)('refuses to fork after a %s while the route was resolving', async change => {
+      const ghost = harnessGhost();
+      let owner = 1;
+      let release: ((route: string | undefined) => void) | undefined;
+      const spawnChildProcess = vi.fn();
+      const broker = new GhostNodeRuntimeBroker({
+        getGhost: () => ghost,
+        spawnProcess: () => { throw new Error('worker must not start'); },
+        spawnChildProcess,
+        ownerScope: { capture: () => owner, isCurrent: captured => captured === owner, isStable: () => true },
+        resolveHarnessHttpsProxy: () => new Promise(resolve => { release = resolve; }),
+        log: { info: vi.fn(), warn: vi.fn() },
+      });
+      try {
+        const starting = broker.spawnHarness('node-ghost', 'dsh');
+        await vi.waitFor(() => expect(release).toBeDefined());
+        if (change === 'account switch') owner = 2;
+        else { broker.stop('node-ghost'); broker.resumeHarnesses('node-ghost'); }
+        release!('http://127.0.0.1:9');
+        await expect(starting).rejects.toBeInstanceOf(AgentStartupStoppedError);
+        expect(spawnChildProcess).not.toHaveBeenCalled();
+      } finally { broker.destroyAll(); }
     });
 
     it('starts the engine without a route when the bridge cannot start', async () => {

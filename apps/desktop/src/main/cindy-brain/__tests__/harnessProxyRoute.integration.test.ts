@@ -9,6 +9,7 @@
  *   这里串起引擎进程 → 桥 → PAC 判定 → 上游代理 → TLS 夹具整条链，并对照修复前的接线。
  * - 最小失败输入：宿主没有代理变量、PAC 让 proxied.test 走代理；修复前引擎直连，被阻断的目标连接失败。
  * - tier：integration（真实子进程 + 回环 socket，按 §3.1 不放默认 unit）。
+ * - 实测耗时：用例约 0.3–0.5 秒；单独运行 6–12 秒墙钟，主要是收集 broker 的依赖图（Windows 执行机）。
  *
  * 替身只有两处：Electron 的 utilityProcess.fork 换成 Node child_process（它在原样子进程模式下只恢复 argv、
  * 转发 stdio，与 Node Host 的 node-process.ts 同法）；Chromium 的 session.resolveProxy 换成固定的 PAC 答案。

@@ -81,6 +81,9 @@ function withHarnessHttpsProxy(env: NodeJS.ProcessEnv, bridge: string): NodeJS.P
   const lists = hostNoProxyEntries();
   if (!lists) return env;
   const noProxy = [...new Set([...lists.no_proxy ?? [], ...lists.NO_PROXY ?? [], ...LOOPBACK_HOSTS])].join(',');
+  // An inherited Windows environment may spell these keys in any case (e.g. No_Proxy);
+  // drop every variant so the child cannot read a stale list without loopback.
+  for (const key of Object.keys(env)) if (/^(?:https_proxy|no_proxy)$/i.test(key)) delete env[key];
   return Object.assign(env, { HTTPS_PROXY: bridge, https_proxy: bridge, NO_PROXY: noProxy, no_proxy: noProxy });
 }
 
