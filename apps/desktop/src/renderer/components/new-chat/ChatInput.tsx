@@ -456,7 +456,7 @@ import { VoiceInputButton, VOICE_INPUT_LONG_PRESS_MS } from '@/voice-input/Voice
 import { useVoiceMicrophonePermissionPrompt } from '@/voice-input/useVoiceMicrophonePermissionPrompt';
 import { useVoiceInput } from '@/voice-input/useVoiceInput';
 import { retainDictationInputContext } from '@/voice-input/retainDictationInputContext';
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { VoiceInputStatusNotice } from '@/voice-input/VoiceInputStatusNotice';
 import type { VoiceInputState } from '@cindy/voice-input-core';
@@ -2901,6 +2901,7 @@ export function ChatInput({
 
         // ESC — back out of the topmost thing the user is interacting with.
         if (event.key === 'Escape') {
+          if (hasOpenLightboxLayer()) return false;
           if (
             queueEditingClientIdRef.current &&
             queueEditCancelAllowedRef.current &&
@@ -3752,11 +3753,11 @@ export function ChatInput({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       const currentState = voiceInputStateRef.current;
-      // 文档预览 / 权限菜单 / 确认框是当前顶层交互面，应先消费 Esc；它们的 capture handler
-      // 注册在 document 或组件层，晚于本 window capture handler 执行。
+      // 预览浮层（图片 / 视频 / 3D / 文档 / Mermaid / Diff 等）/ 权限菜单 / 确认框是当前顶层交互面，
+      // 应先消费 Esc；它们的 handler 注册在 document 或组件层，晚于本 window capture handler 执行。
       if (
         event.key === 'Escape' &&
-        (getTextPreviewHost() || (
+        (hasOpenLightboxLayer() || (
           event.target instanceof Element &&
           event.target.closest('[role="alertdialog"], [data-morph-side]')
         ))

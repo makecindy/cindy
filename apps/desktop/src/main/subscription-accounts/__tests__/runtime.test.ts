@@ -59,6 +59,8 @@ const h = vi.hoisted(() => ({
   /** Providers Cindy created for subscription accounts (placement.ts), by provider id. */
   created: {} as Record<string, { kind: 'openai' | 'anthropic'; name: string; account: string }>,
   strategies: {} as Record<string, string>,
+  accountNames: {} as Record<string, string>,
+  accountNameWriteFails: false,
   apiMembers: [] as import('../apiKeyMembers.js').ApiKeyPoolMember[],
   apiAllowed: true,
   apiAutoSwitch: true,
@@ -119,7 +121,10 @@ vi.mock('../placement.js', () => {
     placeSubscriptionAccount: async (kind: string, accountId: string | readonly string[], providerId: string) => {
       for (const id of typeof accountId === 'string' ? [accountId] : accountId) place(kind, id, providerId);
     },
-    discardUnusedSubscriptionAccountPlacement: async (kind: string, id: string) => { delete h.placement[`${kind}:${id}`]; },
+    discardUnusedSubscriptionAccountPlacement: async (kind: string, id: string) => {
+      delete h.placement[`${kind}:${id}`];
+      delete h.accountNames[`${kind}:${id}`];
+    },
     createSubscriptionProvider: async (kind: Kind, accountId: string, name: string, createId: () => string, prepare?: (id: string) => void, additionalAccountIds: readonly string[] = []) => {
       const providerId = `${kind}-sub-${createId()}`;
       prepare?.(providerId);
@@ -130,10 +135,24 @@ vi.mock('../placement.js', () => {
     },
     deleteCreatedSubscriptionProvider: async (providerId: string) => {
       delete h.created[providerId];
-      for (const [key, id] of Object.entries(h.placement)) if (id === providerId) delete h.placement[key];
+      for (const [key, id] of Object.entries(h.placement)) {
+        if (id === providerId) {
+          delete h.placement[key];
+          delete h.accountNames[key];
+        }
+      }
     },
     renameCreatedSubscriptionProvider: async (providerId: string, name: string) => {
       if (h.created[providerId]) h.created[providerId] = { ...h.created[providerId], name };
+    },
+    readSubscriptionAccountName: (kind: string, accountId: string) => h.accountNames[`${kind}:${accountId}`],
+    writeSubscriptionAccountName: async (kind: string, accountIds: readonly string[], label: string | null) => {
+      if (h.accountNameWriteFails) throw new Error('placement write unavailable');
+      for (const id of accountIds) {
+        const key = `${kind}:${id}`;
+        if (label === null) delete h.accountNames[key];
+        else h.accountNames[key] = label.trim();
+      }
     },
     readProviderStrategy: (providerId: string) => h.strategies[providerId],
     writeProviderStrategy: async (providerId: string, strategy: string) => { h.strategies[providerId] = strategy; },
@@ -475,6 +494,8 @@ beforeEach(() => {
   h.placement = {};
   h.created = {};
   h.strategies = {};
+  h.accountNames = {};
+  h.accountNameWriteFails = false;
   h.copyOverrides.mockReset();
   h.storedUsage.clear();
   h.mkdir.mockReset();
@@ -1917,6 +1938,24 @@ it('distinguishes usage and load changes from sign-in, pause and removal', async
       expect(changed).toHaveBeenLastCalledWith('anthropic', undefined, undefined);
     }
   } finally { lease?.release(); unsubscribe(); }
+});
+
+// PR #13558 review (P1), unit: clearing a removed account's custom name ran after the pool
+// commit; a broken placement file threw there and skipped model/usage cleanup and the change
+// event. Real entry: runSubscriptionAccountCommand. Minimal failing input: remove one of two
+// accounts while the name write fails. Tier: unit.
+it('finishes account removal when clearing its custom name fails', async () => {
+  h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+  h.accountNames['anthropic:second'] = '主力号';
+  h.accountNameWriteFails = true;
+  const changed = vi.fn();
+  const unsubscribe = onSubscriptionAccountsChanged(changed);
+  try {
+    await expect(runSubscriptionAccountCommand({ action: 'remove', providerId: 'anthropic', accountId: 'second' }))
+      .resolves.toBeDefined();
+    expect(h.pools.anthropic?.accounts.map(a => a.id)).toEqual(['default']);
+    expect(changed).toHaveBeenLastCalledWith('anthropic', undefined, undefined);
+  } finally { unsubscribe(); }
 });
 
 // Unit, plugin quota contract (2026-11-16): existing UI reads expose native paths/identity and
@@ -5066,6 +5105,128 @@ describe('native account assignment on the executing computer', () => {
     })).toBe(true);
     expect(rebuild).toHaveBeenCalledOnce();
     expect(h.bindings.get('task:existing')?.accountId).toBe('second');
+  });
+
+  // Regression (2026-12-01, PR #559 ping-pong): when a plan-quota ChatGPT sibling hits upstream
+  // overload (2-minute cooldown), proactive `plan-exhausted` failovers bounced credit-backed tasks
+  // back onto it every 2 minutes, wiping native context on each rebuild. Keep credit-backed tasks
+  // on their working account during overload probation (backing off across repeated overloads)
+  // while still letting new tasks probe after 2 minutes and clearing probation once a turn succeeds.
+  it('avoids bouncing plan-exhausted ChatGPT tasks onto an overloading sibling until it recovers', async () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = Date.now();
+      h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+      h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+        codexUsage: { appServerBuckets: { codex: {
+          limitId: 'codex', updatedAt: Date.now(),
+          primary: { usedPercent: dir.endsWith('default') ? 100 : 20, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+          secondary: null,
+        } }, webSnapshot: null },
+        codexCredits: { hasCredits: true, unlimited: false, balance: '32402.89' },
+      }));
+      let eventsToYield: AgentEvent[] = [];
+      const makeAgent = (kind: 'codex' | 'pi') => withSubscriptionAccounts({
+        kind,
+        startSession: async (options: StartSessionOptions) => ({
+          id: `native-${options.sessionId}`, close: async () => {}, send: async () => {},
+          events: async function* () { for (const event of eventsToYield) yield event; },
+        }),
+      } as unknown as BaseAgent);
+      const agent = makeAgent('codex');
+      const consume = async (handle: AgentSessionHandle) => {
+        for await (const _event of handle.events()) { /* drive wrapper */ }
+      };
+
+      // Task runs on `second` (plan quota) and hits upstream overload -> moves to `default` (credits).
+      const handleB = await agent.startSession({ sessionId: 'task-b', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
+      expect(h.bindings.get('task:task-b')?.accountId).toBe('second');
+      eventsToYield = [{
+        type: 'error',
+        data: { message: 'Selected model is at capacity', reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded', isTerminal: true },
+      }, {
+        type: 'done',
+        data: { type: 'codex/event/task_complete' },
+      }];
+      await handleB.send({ type: 'user', content: 'go' });
+      await consume(handleB);
+      await handleB.close();
+
+      // Immediately after overload, `second` is unusable -> task moves to `default` (credits).
+      const row = { status: 'active', providerId: 'openai', agentKind: 'codex', model: 'gpt-6.1-sol', sdkSessionId: 'thread-1' };
+      const rebuild = vi.fn(async () => {});
+      expect(await prepareSubscriptionAccountFailover('task-b', {
+        readSession: async () => row, isRunning: () => false, rebuild,
+      })).toBe(true);
+      expect(h.bindings.get('task:task-b')?.accountId).toBe('default');
+      expect(rebuild).toHaveBeenCalledTimes(1);
+
+      // 2 minutes later: hard overload cooldown expires, but proactive `plan-exhausted` migration
+      // must NOT bounce `task-b` back onto `second` during its 15-minute probation.
+      vi.setSystemTime(t0 + 2 * 60_000 + 1);
+      expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
+      expect(await prepareSubscriptionAccountFailover('task-b', {
+        readSession: async () => row, isRunning: () => false, rebuild,
+      })).toBe(false);
+      expect(h.bindings.get('task:task-b')?.accountId).toBe('default');
+      expect(rebuild).toHaveBeenCalledTimes(1);
+
+      // A brand-new task CAN still probe `second` after the 2-minute cooldown.
+      // A cancelled turn must not clear probation, nor must an error-followed-by-done turn.
+      const probe = await agent.startSession({ sessionId: 'probe-1', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
+      expect(h.bindings.get('task:probe-1')?.accountId).toBe('second');
+      eventsToYield = [{ type: 'done', data: { type: 'codex/event/task_complete', cancelled: true } }];
+      await probe.send({ type: 'user', content: 'probe' });
+      await consume(probe);
+      expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
+
+      const piProbe = await makeAgent('pi').startSession({
+        sessionId: 'pi-probe', providerId: 'openai', model: 'chatgpt/gpt-6.1-sol',
+      } as StartSessionOptions);
+      expect(h.bindings.get('task:pi-probe')?.accountId).toBe('second');
+      for (const data of [
+        { type: 'pi/agent_settled', status: 'cancelled' },
+        { type: 'pi/auto_retry_end', status: 'failed' },
+        { type: 'pi/extension_command', result: '' },
+      ]) {
+        eventsToYield = [{ type: 'done', data, source: 'pi' }];
+        await piProbe.send({ type: 'user', content: 'probe' });
+        await consume(piProbe);
+        expect(await readSubscriptionAccountSwitch('task-b', async () => row), data.type).toBeNull();
+      }
+      await piProbe.close();
+
+      // A second overload after the 2-minute window escalates probation to 30 minutes.
+      eventsToYield = [{
+        type: 'error',
+        data: { message: 'Selected model is at capacity', reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded', isTerminal: true },
+      }];
+      await probe.send({ type: 'user', content: 'probe-2' });
+      await consume(probe);
+      await probe.close();
+      // Still held off 20 minutes after the second overload (30-minute escalated probation).
+      vi.setSystemTime(t0 + 22 * 60_000 + 1);
+      expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
+
+      // Once a real turn succeeds on `second` for this model, probation clears immediately.
+      const healthyProbe = await makeAgent('pi').startSession({
+        sessionId: 'pi-probe-2', providerId: 'openai', model: 'chatgpt/gpt-6.1-sol',
+      } as StartSessionOptions);
+      expect(h.bindings.get('task:pi-probe-2')?.accountId).toBe('second');
+      eventsToYield = [{ type: 'done', data: { type: 'pi/agent_settled', status: 'completed' }, source: 'pi' }];
+      await healthyProbe.send({ type: 'user', content: 'ok' });
+      await consume(healthyProbe);
+      await healthyProbe.close();
+
+      expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBe('local#openai:default');
+      expect(await prepareSubscriptionAccountFailover('task-b', {
+        readSession: async () => row, isRunning: () => false, rebuild,
+      })).toBe(true);
+      expect(h.bindings.get('task:task-b')?.accountId).toBe('second');
+      expect(rebuild).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Regression: a pinned exhausted account was reported as login-or-reset even

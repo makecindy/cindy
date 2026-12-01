@@ -27,7 +27,7 @@ import { getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js'
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, ghostEventSourceCandidates } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates } from '../cindy-brain/index.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
@@ -51,6 +51,7 @@ import { SSH_STATUS_COMMAND } from '../machines/sshStatus.js';
 import { readGithub, manageGithubPrs } from '../git-context/githubReadRuntime';
 import type { GithubReadMethod } from '@cindy/maker-shared';
 import { getDeviceId } from '../authManager.js';
+import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { t } from '../i18n.desktop.js';
@@ -221,7 +222,7 @@ export interface DesktopMcpProvidersDeps {
     deviceId: string,
     channel: string,
     args: unknown[],
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; beforeDispatch?: () => void },
   ) => ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   historyRemote?: import('@cindy/mcps').HistoryRemoteDeps;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
@@ -694,6 +695,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
       getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
+      getPluginPendingCallSessionIds: (pluginId) =>
+        getPendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId),
       // 其它电脑上的定时任务:与历史查询共用设备目录与 owner fence,走既有远程控制通道。
       ...(deps.historyRemote
         ? {
@@ -2228,6 +2231,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       instance: createCindyGhostsMcpServer(
         getCindyGhostsMcpDeps(ctx, {
           pluginMarket: getPluginMarketService(),
+          ...(deps.captureRemoteControlTargetAccess ? { pluginDevices: {
+            getLocalDeviceId: getDeviceId,
+            deviceLabel: id => readLastKnownDeviceNames()[id] ?? id,
+            captureCaller: context => {
+              const captured = sharedTaskCallerAccess.caller(context);
+              return () => {
+                const live = sharedTaskCallerAccess.caller(context);
+                if (!captured.accountScoped || !captured.current || !live.accountScoped ||
+                    !live.current || live.key !== captured.key) {
+                  throw createIpcError('PERMISSION_DENIED', 'Plugin management requires the account owner’s task input');
+                }
+              };
+            },
+            captureTarget: deps.captureRemoteControlTargetAccess,
+            invoke: deps.invokeRemote,
+            withAccountAccess: (sessionId, work) => withAccountDataAccess(sessionId, work),
+          } } : {}),
           getAppVersion: deps.getAppVersion,
           getLiveSessionGrantState: deps.getLiveSessionGrantState,
           requestHostPermission: deps.requestHostPermission,

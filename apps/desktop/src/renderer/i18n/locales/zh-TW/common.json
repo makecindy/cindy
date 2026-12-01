@@ -33,7 +33,7 @@
       "denied": "存取遭拒或遠端控制已關閉，重試不能繞過此限制。",
       "model": "此任務不允許使用該分享供應商或模型。",
       "budget": "供應商回報用量上限或配額不足。切換電腦後也可能使用同一份配額。",
-      "capacity": "任務或連線資源已達容量上限。可以關閉閒置任務或選擇其他電腦。",
+      "capacity": "分享供應商目前的任務或連線容量已滿。請稍後重試，或切換其他供應商、模型或電腦。",
       "unsupported": "執行電腦不支援此分享任務所需的能力。",
       "authorization": "無法安裝執行授權。這不能證明執行電腦已離線。",
       "history": "原任務位置無法使用，不能把原生歷史直接放到另一台電腦開啟。",
@@ -4698,6 +4698,7 @@
         "enableProvider": "啟用此供應商",
         "icon": "連線圖示",
         "appearance": "名稱與圖示",
+        "resetName": "恢復預設名稱",
         "ownImage": "選擇自己的圖片",
         "imageError": "請選擇 10 MB 以內的 PNG、JPG 或 WebP 圖片。",
         "connectionIcon": {
@@ -8866,7 +8867,6 @@
         "search": "搜尋插件",
         "clearSearch": "清除插件搜尋",
         "secondaryTabsAria": "插件頁內容",
-        "overviewTab": "總覽",
         "addPlugin": "新增插件",
         "addPluginAria": "插件新增選項",
         "githubInstall": {
@@ -9926,8 +9926,6 @@
         "skip": "跳過"
       },
       "publish": {
-        "section": "我的發佈",
-        "action": "發佈插件…",
         "confirmTitle": "發佈 {{name}}",
         "confirmDescription": "確認後開始上傳到目前組織。",
         "org": "組織",
@@ -9936,33 +9934,25 @@
         "size": "大小",
         "confirm": "發佈",
         "cancel": "取消",
-        "disabled": "此組織未開啟成員發佈，請聯絡管理員",
-        "loadFailed": "發佈列表暫時無法使用",
-        "startFailed": "無法開始發佈",
-        "empty": "還沒有發佈記錄",
-        "unknownPlugin": "插件",
-        "uploading": "正在發佈",
-        "badge": {
-          "validating": "校驗中",
-          "processing": "處理中",
-          "pending": "待審核",
-          "approved": "已上架",
-          "rejected": "被駁回",
-          "failed": "失敗",
-          "expired": "已過期"
+        "denied": {
+          "title": "無法發佈這個插件",
+          "forbidden": "本企業未開啟成員發佈，或你沒有發佈權限。可以聯絡管理員。",
+          "archived": "這個插件已封存，不能再發佈新版本。",
+          "commonManaged": "這個插件由管理員統一管理，不能在這裡發佈或修改。",
+          "repositoryManaged": "這個插件由程式碼倉庫發佈管理，請透過倉庫發佈新版本。"
         },
-        "stage": {
-          "confirming": "等待確認",
-          "hashing": "正在校驗檔案",
-          "preparing": "正在建立上傳",
-          "uploading": "正在上傳",
-          "committing": "正在提交",
-          "processing": "正在處理",
-          "succeeded": "已完成",
-          "failed": "失敗",
-          "expired": "已過期",
-          "cancelled": "已取消",
-          "cancelledTracking": "已停止追蹤，伺服器仍在處理"
+        "progress": {
+          "title": "團隊共享發佈進度",
+          "dismiss": "移除這條結果",
+          "publishing": "正在發佈 {{name}}…",
+          "uploading": "正在上傳 {{name}} · {{percent}}%",
+          "submitted": "{{name}} {{version}} 已提交審核",
+          "published": "{{name}} {{version}} 已發佈",
+          "failed": "{{name}} 發佈失敗，請稍後重試",
+          "networkUnreachable": "{{name}} 發佈失敗：網路無法連線，可以重試",
+          "versionExists": "{{name}} {{version}}：此版本已經送審，請更改版本號並安裝更新後重新提交審核。",
+          "notAllowed": "{{name}} 未發佈：這個插件目前不能發佈",
+          "expired": "{{name}} 上傳已過期，請重新發佈"
         }
       },
       "retirement": {
@@ -10121,7 +10111,8 @@
           "superseded": "已由後續提交取代",
           "legacy_unverified": "歷史修訂無法核實",
           "current": "處理結果尚未確認",
-          "cancelled": "已取消"
+          "cancelled": "已取消",
+          "failed": "上傳失敗"
         },
         "reason": "處理原因",
         "rejectionReason": "駁回原因",
@@ -10197,7 +10188,15 @@
           "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中補齊更新說明，安裝更新後重新提交審核。",
           "VERSION_ALREADY_SUBMITTED": "此版本已經送審，請更改版本號並安裝更新後重新提交審核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在審核，請先查看或取消該次審核。",
-          "CONTRIBUTION_PACKAGE_CHANGED": "本機插件在摘要顯示後發生變更，請重新整理摘要後核對。"
+          "CONTRIBUTION_PACKAGE_CHANGED": "本機插件在摘要顯示後發生變更，請重新整理摘要後核對。",
+          "PLUGIN_DISABLED_BY_ADMIN": "管理員已下架，需由管理員重新上架",
+          "PLUGIN_REVIEW_REQUIRED": "還沒有審核通過的版本，暫時不能上架。",
+          "PLUGIN_REVIEW_FINAL": "這個版本已經審核完成，不能取消提審。",
+          "PLUGIN_REVIEW_STATE_CHANGED": "審核狀態已變化，請重新整理後重試。",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "暫時無法核對可見範圍，請稍後重試。",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "暫時無法核對成員身分，請稍後重試。",
+          "PLUGIN_MAINTAINER_EXISTS": "此成員已經是維護者。",
+          "COMMON_PLUGIN_MANAGED": "這個插件由管理員統一管理，不能在這裡發佈或修改。"
         },
         "installForAccount": "找不到原先選取的插件安裝。請在目前帳號下重新選取插件，確認後再提交審核。",
         "releaseSha": "實際版本套件 SHA-256",
@@ -10214,7 +10213,9 @@
           "approvalRequired": "此插件尚未完成權限核准，請先在此詳情完成確認。",
           "installationUnavailable": "目前的插件安裝無法使用，請重新開啟原插件詳情。",
           "sourceUnverified": "無法確認此插件的安裝來源。請開啟自己開發的本機插件。",
-          "publishingPermissionRequired": "目前帳號沒有此插件的提交權限。"
+          "publishingPermissionRequired": "目前帳號沒有此插件的提交權限。",
+          "teamReviewing": "這個版本正在審核",
+          "teamOtherReviewing": "{{version}} 正在審核"
         },
         "intro": "管理公開市場插件的發佈、更新與審核狀態",
         "pluginColumn": "插件",
@@ -10245,7 +10246,45 @@
         "cancelReviewCompleted": "已取消本次審核。目前上架版本不受影響。",
         "cancelReviewAlreadyFinal": "審核已經完成，本次未取消。下方顯示實際審核結果。",
         "submitFailed": "提交失敗",
-        "viewDetails": "查看詳情"
+        "viewDetails": "查看詳情",
+        "publishTo": "發佈到",
+        "pluginList": "插件",
+        "target": {
+          "team": "團隊共享",
+          "teamHint": "{{org}}成員可安裝",
+          "publicHint": "所有 Cindy 使用者可安裝",
+          "public": "公開市場"
+        },
+        "next": "下一步",
+        "teamStartFailed": "無法開始發佈，請稍後重試",
+        "team": {
+          "delist": "下架",
+          "list": "上架",
+          "delistTitle": "下架「{{name}}」？",
+          "delistDescription": "成員看不到這個插件，也不能新安裝；已安裝的可以繼續使用，但不再收到更新。之後可以重新上架。",
+          "delistedVersion": "已下架 · {{version}}",
+          "delistedByAdminVersion": "已下架 · {{version}}。管理員已下架，需由管理員重新上架。",
+          "listTitle": "上架插件",
+          "listDescription": "上架這個插件？上架後，符合使用政策的成員可以使用。",
+          "edit": "修改",
+          "localDevelopment": "{{version}} · 本機開發",
+          "save": "儲存",
+          "editAudienceTitle": "修改可見範圍",
+          "saveImpact": "儲存後，{{audience}}可以安裝。不在範圍內的成員，已安裝的插件會保留，但不再取得更新。",
+          "audienceChangedElsewhere": "可見範圍已在別處被修改，已更新為最新範圍，請重新核對。",
+          "maintainers": "維護者",
+          "self": "（你）",
+          "addMaintainer": "新增維護者",
+          "add": "新增",
+          "searchMaintainer": "搜尋成員或部門",
+          "removeMaintainer": "移除",
+          "removeMaintainerTitle": "移除維護者 {{name}}？",
+          "removeMaintainerDescription": "之後可以重新新增。",
+          "role": {
+            "creator": "建立者",
+            "maintainer": "維護者"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "正在讀取檔案",
@@ -10254,6 +10293,61 @@
         "importing": "正在匯入檔案",
         "finished": "檔案處理結束",
         "importFinished": "檔案匯入結束"
+      },
+      "audience": {
+        "title": "可見範圍",
+        "all": "全部成員",
+        "allMembersOf": "{{org}}全部成員",
+        "specified": "指定部門和成員",
+        "choose": "選擇部門或成員",
+        "add": "新增",
+        "keepCurrent": "沿用目前範圍",
+        "requireOne": "請至少選擇一個部門或成員",
+        "tooMany": "{{kind}}最多 {{max}} 項，目前 {{count}} 項，請先刪減。",
+        "notFound": "找不到",
+        "ambiguous": "有多個同名，請在選擇器裡選",
+        "unresolvedLabel": "未對上的名稱",
+        "selectedLabel": "已選範圍",
+        "roleLabels": {
+          "owner": "超級管理員",
+          "admin": "管理員",
+          "finance": "財務",
+          "department_manager": "部門管理員",
+          "member": "一般成員"
+        },
+        "picker": {
+          "title": "選擇可見範圍",
+          "search": "搜尋部門、成員姓名或電子郵件",
+          "departments": "部門",
+          "members": "成員",
+          "emails": "電子郵件",
+          "roles": "角色",
+          "included": "已包含",
+          "loadMore": "載入更多",
+          "retry": "重試",
+          "loading": "正在載入…",
+          "loadFailed": "載入失敗",
+          "noMembers": "沒有符合的成員",
+          "addEmail": "依電子郵件新增 {{email}}",
+          "selected": "已選 {{count}} 項",
+          "clear": "清空",
+          "noneSelected": "還沒有選擇",
+          "remove": "移除 {{name}}",
+          "unknownDepartment": "已失效的部門",
+          "memberId": "成員 {{id}}",
+          "searchMembersOnly": "輸入姓名或電子郵件搜尋成員",
+          "expand": "展開 {{name}}",
+          "collapse": "收合 {{name}}",
+          "cancel": "取消",
+          "done": "完成",
+          "confirm": "確定"
+        },
+        "namesMore": "{{names}} 等 {{count}} 項",
+        "separator": "、",
+        "blocked": "無法依你指定的範圍發佈",
+        "blockedLocked": "你不能修改這個插件的可見範圍，或暫時讀不到它。可以取消後不指定範圍發佈，或請插件作者修改。",
+        "blockedLegacyRoles": "這個插件目前的範圍含舊的角色條件，發佈時不能修改。可以取消後不指定範圍發佈，發佈後到插件詳情修改範圍。",
+        "legacyRolesNote": "目前範圍含舊的角色條件，請在發佈後到插件詳情修改範圍。"
       }
     },
     "mcp": {
@@ -12131,6 +12225,7 @@
       "scanToOpen": "掃碼開啟 Cindy App，並登入同一帳號",
       "scanAnother": "掃碼新增另一台裝置",
       "scanAnotherHint": "在另一台手機上開啟 Cindy",
+      "scanAnotherToLogin": "掃碼登入另一台裝置",
       "myDevices": "我的裝置",
       "deviceOffline": "離線",
       "allowControl": "允許同帳號裝置控制本機",
@@ -19500,6 +19595,16 @@
       "boundPluginEngineTaskLocationRecovery": "繫結任務的插件引擎所在位置不支援執行此自動化。請將任務的引擎切換到受支援的電腦，或繫結相容的任務。",
       "boundPluginEngineModelRecovery": "自動化的模型設定與繫結任務的插件引擎不符。請將自動化設為沿用任務的模型。",
       "queueWaitTimeoutRecovery": "排隊等待逾時，提示詞未傳送。目標任務閒置後可點擊「{{action}}」補跑。",
+      "automationHost": {
+        "notSelected": "尚未為此插件選擇自動化主機。",
+        "mismatch": "本輪嘗試執行的電腦不是已選自動化主機。",
+        "leaseDenied": "未能取得自動化主機的本輪執行許可。",
+        "unavailable": "暫時無法確認自動化主機。",
+        "targetInvalid": "此任務需要在已選自動化主機上執行。",
+        "contextChanged": "執行環境已變更，本輪未能開始。",
+        "selectedDevice": "已選主機：{{name}}",
+        "attemptedDevice": "嘗試執行電腦：{{id}}"
+      },
       "status": {
         "running": "執行中",
         "success": "成功",
@@ -23603,6 +23708,7 @@
     },
     "viewLimit": "同時開啟的頁面太多。捲動或收合其他頁面後，這裡會自動開啟。",
     "pluginRevoked": "插件已停用或發生變更，此頁面已失效",
+    "invalidCspDomain": "應用程式的內容安全政策中包含無效網域，預覽已遭封鎖。",
     "pluginCspRejected": "頁面要求未宣告的網域，已拒絕載入",
     "filesOnExecutionComputer": "檔案內容請在執行電腦查看",
     "awaitingApproval": "等待你確認",
@@ -23694,7 +23800,9 @@
         "offline": "離線。開啟那台電腦上的 Cindy 後可以遷移",
         "remote-control-off": "需要先在那台電腦開啟「允許同帳號裝置控制本機」",
         "control-disabled": "這台電腦已關閉對它的控制，可在「遠端連線」中重新開啟"
-      }
+      },
+      "thisComputer": "這台電腦",
+      "refresh": "重新整理"
     },
     "reading": "正在讀取「{{name}}」上的設定…",
     "errors": {
@@ -23771,7 +23879,9 @@
       "sshDescription": "這台電腦會產生一把新的 SSH 金鑰，由「{{name}}」加到這些伺服器上（同樣需要在那台電腦上允許），再逐台測試連線。私鑰不會離開各自的電腦。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 存取憑證可隨「金鑰」一起複製",
-      "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。"
+      "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。",
+      "partialSections": "那台電腦上有部分內容這次沒能讀取（{{sections}}），下面只列出讀到的內容。",
+      "skillLocalTransfer": "將從「{{name}}」加密傳輸到這台電腦（需在那台電腦確認）"
     },
     "permissions": {
       "title": "確認插件權限",
@@ -23819,7 +23929,16 @@
       "SSH_HOST_NOT_FOUND": "那台電腦上已經沒有這台伺服器",
       "SSH_AUTH_FAILED": "新金鑰已加好，但伺服器拒絕了這台電腦的連線",
       "SSH_CONNECT_FAILED": "這台電腦連不上這台伺服器，它可能只在那台電腦的網路裡可達",
-      "SSH_KEY_FILE_NOT_FOUND": "找不到這台電腦上的新金鑰檔案"
+      "SSH_KEY_FILE_NOT_FOUND": "找不到這台電腦上的新金鑰檔案",
+      "SKILL_TOO_LARGE": "技能壓縮包超過 10 MB 上限，請手動複製到這台電腦",
+      "SKILL_NOT_FOUND": "那台電腦上已經找不到這個技能",
+      "SKILL_INVALID": "技能包格式無效，無法自動匯入",
+      "SKILL_INVALID_NAME": "技能名稱不符合匯入格式，請手動複製",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 中繼資料不完整，請手動複製",
+      "SKILL_MISSING_SKILL_MD": "技能包缺少 SKILL.md，無法自動匯入",
+      "SKILL_CONFLICT_USER_OWNED": "這台電腦上已有同名技能",
+      "SKILL_TRANSFER_FAILED": "未能從那台電腦傳回這個技能，請手動複製",
+      "SKILL_BUSY": "這個技能正在被其他安裝任務佔用，請稍後重試"
     },
     "checklist": {
       "done": "已完成",
@@ -23898,7 +24017,17 @@
         "action": "開啟遠端連線"
       },
       "startAll_one": "依次完成（{{count}} 項）",
-      "startAll_other": "依次完成（{{count}} 項）"
+      "startAll_other": "依次完成（{{count}} 項）",
+      "local-mcp": {
+        "title": "在這台電腦上設定本機 MCP「{{name}}」",
+        "detail": "本機 MCP 服務執行在原來的電腦上，需要在這台電腦上單獨安裝並啟動",
+        "action": "前往設定"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外觀",
@@ -23920,7 +24049,16 @@
       "modelCatalogOverrides": "模型參數調整",
       "modelPriceOverrides": "模型單價",
       "autoUpdate": "空閒時自動安裝更新",
-      "updateChannel": "Beta 測試管道"
+      "updateChannel": "Beta 測試管道",
+      "displayLanguage": "顯示語言",
+      "appShortcuts": "快速鍵",
+      "screenshotTranslation": "截圖翻譯語言",
+      "browserBackend": "瀏覽器引擎",
+      "lspMode": "LSP 程式碼分析",
+      "sharedGlobalSkills": "跨 Agent 共享全域技能",
+      "pluginEnginePrefs": "插件引擎與模型",
+      "providerFastPolicy": "快速模式",
+      "pluginConcurrency": "插件並行上限"
     },
     "settings": {
       "title": "遷移助理",
@@ -23951,8 +24089,21 @@
         "notice": "如果不是你自己在設定新電腦，請拒絕。",
         "more": "以及另外 {{count}} 項",
         "allow": "允許",
-        "deny": "拒絕"
+        "deny": "拒絕",
+        "skills": "本機技能（加密複製到那台電腦，這台電腦上的技能保持不變）："
       }
+    },
+    "sections": {
+      "settings": "設定",
+      "rendererPrefs": "介面偏好",
+      "plugins": "插件",
+      "skills": "技能",
+      "mcpServers": "MCP",
+      "providers": "模型供應商",
+      "builtinTools": "內建工具",
+      "access": "存取設定",
+      "hints": "連線提示",
+      "sshHosts": "SSH 伺服器"
     }
   },
   "featureIntro": {

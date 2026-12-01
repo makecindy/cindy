@@ -6840,22 +6840,6 @@ function CCAgentSessionContent({
     // in that case so the card catches scroll/click events without a wrapper
     // swap that would flash the layout.
     <>
-      {/* ContentHeader 注入：仅 ownsRoute 实例注册。普通路由仍由历史判据获得主权；
-          SplitGroup 则把主权交给活动 pane，非活动 pane 不覆盖 header。 */}
-      {ownsRoute && session ? (
-        // 伙伴对话不是用户经营的任务:它拿的是「跟谁说话 + 进 TA 的设置」,
-        // 不是重命名/置顶/归档/导出那一套任务菜单。
-        botChatIdentity ? (
-          <BotSessionContentHeaderRegistration bot={botChatIdentity} />
-        ) : (
-          <SessionContentHeaderRegistration
-            session={session}
-            remoteSessionUnavailable={remoteSessionUnavailable}
-            remoteSyncing={remoteLoading === 'syncing'}
-            readOnly={readOnly}
-          />
-        )
-      ) : null}
       {/* 右栏在场声明：与上方 header 注册同一「主实例」判据。仅全屏聊天视图声明，
           内嵌实例不声明（否则会在 doc rail / 协同面板上误开右栏）。 */}
       {ownsRoute && !readOnly && setRightSidebarAvailable && (
@@ -6981,6 +6965,22 @@ function CCAgentSessionContent({
           }
         }}
       >
+        {/* ContentHeader 注入：仅 ownsRoute 实例注册。普通路由仍由历史判据获得主权；
+            SplitGroup 则把主权交给活动 pane，非活动 pane 不覆盖 header。 */}
+        {ownsRoute && session ? (
+          // 伙伴对话不是用户经营的任务:它拿的是「跟谁说话 + 进 TA 的设置」,
+          // 不是重命名/置顶/归档/导出那一套任务菜单。
+          botChatIdentity ? (
+            <BotSessionContentHeaderRegistration bot={botChatIdentity} />
+          ) : (
+            <SessionContentHeaderRegistration
+              session={session}
+              remoteSessionUnavailable={remoteSessionUnavailable}
+              remoteSyncing={remoteLoading === 'syncing'}
+              readOnly={readOnly}
+            />
+          )
+        ) : null}
         {ownsRoute && session?.sideChatPromoted && (
           <LinkedSideChatOrigin
             key={JSON.stringify([session.id, session.parentSessionId, originDeviceId, originAccessAvailable])}
