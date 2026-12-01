@@ -12,9 +12,33 @@ import { setSessionRuntimeHarness, stagedSelectionProfile } from './sessionRunti
 import type { ApplySessionRuntimeSelection, SessionRuntimeSelectionPorts } from './sessionRuntimeSelectionApply.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
 
+type TaskChoicePorts = Pick<SessionRuntimeSelectionPorts, 'reconcileBotModelRoute' | 'updateScheduledPreference'> & {
+  onExplicitRouteSelected?: (sessionId: string) => void;
+};
+
+/** Once a task accepts a choice, retire automation settings that could restore its earlier route. */
+export function createKeepSessionTaskChoice({
+  reconcileBotModelRoute, updateScheduledPreference, onExplicitRouteSelected,
+}: TaskChoicePorts) {
+  return async (sessionId: string, choice: {
+    changesRoute: boolean;
+    preserveModelGroupBinding?: boolean;
+    changesEffort?: boolean;
+  }): Promise<void> => {
+    if (choice.changesRoute) {
+      onExplicitRouteSelected?.(sessionId);
+      if (!choice.preserveModelGroupBinding) unbindModelGroupSession(sessionId);
+    } else if (choice.changesEffort) {
+      markModelGroupSessionTaskEffort(sessionId);
+    }
+    await updateScheduledPreference(sessionId, null).catch(() => false);
+    await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
+  };
+}
+
 type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
-  'agentSwitchPending' | 'agentSwitchDeps' | 'assertModelRouteUsable' | 'getDesktopProviderService'
-  | 'reconcileBotModelRoute' | 'updateScheduledPreference'> & {
+  'agentSwitchPending' | 'agentSwitchDeps' | 'assertModelRouteUsable' | 'getDesktopProviderService'> & {
+  keepSessionTaskChoice: ReturnType<typeof createKeepSessionTaskChoice>;
   readSessionRuntimeProfiles: ReturnType<typeof createReadSessionRuntimeProfiles>;
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
@@ -22,8 +46,6 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
   runtimeSelectionRequiresModelWindowConfirmation: (result: Awaited<ReturnType<ApplySessionRuntimeSelection>>) => boolean;
   /** True when an explicit provider device ID points to this task's own computer; normalized to null. */
   isSelfDeviceId?: (deviceId: string) => boolean;
-  /** Called once an explicit route/device selection is accepted so stale recovery waits yield to it. */
-  onExplicitRouteSelected?: (sessionId: string) => void;
   /**
    * Applies what is waiting for the turn boundary when the task is already idle. A change accepted
    * as "after this turn" while its turn was ending arrives after the turn-end settlement has run.
@@ -36,9 +58,9 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
  * because register.ts replaces its startup implementation after assembling this service. */
 export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): SessionControlServiceDeps['setSessionRuntime'] {
   const { agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
-    reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
+    keepSessionTaskChoice, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
-    isSelfDeviceId, onExplicitRouteSelected, settlePendingRuntimeControlIfIdle } = ports;
+    isSelfDeviceId, settlePendingRuntimeControlIfIdle } = ports;
   return async ({ targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding }) => {
     const normalizedAgentDeviceId =
       typeof patch.agentDeviceId === 'string' && isSelfDeviceId?.(patch.agentDeviceId)
@@ -53,20 +75,13 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
       normalizedPatch.providerId !== undefined;
     // 只调 effort / fast(不改路线)或由模型组选路发起时，保留模型组托管绑定，防止误脱管。
     const keepModelGroupBinding = !changesRoute || preserveModelGroupBinding === true;
-    // A deliberate model choice becomes the task's own, like a choice in the composer:
-    // an earlier automation's saved route must not restore over it on the next run.
     const keepAsTaskChoice = async <T extends { ok: boolean }>(result: T): Promise<T> => {
       if (result.ok) {
-        if (changesRoute) {
-          onExplicitRouteSelected?.(targetSessionId);
-          if (!preserveModelGroupBinding) {
-            unbindModelGroupSession(targetSessionId);
-          }
-        } else if (normalizedPatch.effort !== undefined) {
-          markModelGroupSessionTaskEffort(targetSessionId);
-        }
-        await updateScheduledPreference(targetSessionId, null).catch(() => false);
-        await reconcileBotModelRoute.acceptTaskChoice(targetSessionId).catch(() => {});
+        await keepSessionTaskChoice(targetSessionId, {
+          changesRoute,
+          preserveModelGroupBinding,
+          changesEffort: normalizedPatch.effort !== undefined,
+        });
       }
       return result;
     };

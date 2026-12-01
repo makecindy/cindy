@@ -32,7 +32,7 @@ import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } f
 import { listPluginEngineSeparateProviders, onPluginEngineAccountsChanged, readPluginEngineTaskUsage } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
-import { createSessionControlRuntimeWriter } from './sessionControlRuntimeWriter.js';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from './sessionControlRuntimeWriter.js';
 import { createLocalSessionRuntimeReader } from './localSessionRuntimeReader.js';
 import { createRuntimePluginTaskPrompt, createPrepareTaskRuntimePluginTurn, createRuntimePluginSettingsHandler, createRuntimePluginInputHooks } from './runtimePluginTaskBindings.js';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
@@ -19424,6 +19424,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const clearedAt = inputCoordinator.getClearBoundaryMs(sessionId);
     return change && (clearedAt === null || Date.parse(change.at) > clearedAt) ? change : null;
   };
+  const keepSessionTaskChoice = createKeepSessionTaskChoice({
+    reconcileBotModelRoute, updateScheduledPreference,
+    onExplicitRouteSelected: (sessionId) => {
+      usageLimitAutoResume.noteUserAction(sessionId);
+      providerGroupService?.noteUserAction(sessionId);
+      agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
+      cancelPendingRemoteStart(sessionId, new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
+    },
+  });
   const sessionControlService = createSessionControlService({
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
@@ -19517,19 +19526,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
     setSessionRuntime: createSessionControlRuntimeWriter({
       agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
-      reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
+      keepSessionTaskChoice, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
       shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
       runtimeSelectionRequiresModelWindowConfirmation,
       settlePendingRuntimeControlIfIdle: (sessionId) => {
         if (!isSessionInTurn(sessionId)) settlePendingSessionRuntimeControl(sessionId, 'agent-change-after-turn-end');
       },
       isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
-      onExplicitRouteSelected: (sessionId) => {
-        usageLimitAutoResume.noteUserAction(sessionId);
-        providerGroupService?.noteUserAction(sessionId);
-        agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
-        cancelPendingRemoteStart(sessionId, new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
-      },
     }),
     assertExternalInputAllowed: assertReviewExternalInputAllowed,
     captureRequest: (callerSessionId, message, target) => captureSessionAgentRequest(callerSessionId, message, target),
@@ -20176,6 +20179,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   message: 'Worker account switch did not land; read its runtime and retry.',
                 } as const;
               }
+              await keepSessionTaskChoice(found.sessionId, { changesRoute: true, preserveModelGroupBinding: true });
               const bindingOptions = patch.effort !== undefined ? { taskEffort: true } : {};
               if (modelChoiceCommit) {
                 await settleAppliedModelChoice(found.sessionId, bindingOptions);

@@ -11,7 +11,7 @@ import {
   userStagedSelectionProjection,
   type HarnessRuntimeSelectionDeps,
 } from '../sessionRuntimeHarnessSelection';
-import { createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
 import { clearAllSessionRuntimeControlStates, type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
 function setup(running = false) {
@@ -462,6 +462,9 @@ describe('runtime harness selection', () => {
     const onExplicitRouteSelected = vi.fn();
     const updateScheduledPreference = vi.fn(async () => true);
     const acceptTaskChoice = vi.fn(async () => {});
+    const keepSessionTaskChoice = createKeepSessionTaskChoice({
+      reconcileBotModelRoute: { acceptTaskChoice }, updateScheduledPreference, onExplicitRouteSelected,
+    });
     const effective: SessionRuntimeProfile = {
       agentDeviceId: 'mac-studio',
       agentKind: 'codex',
@@ -507,8 +510,7 @@ describe('runtime harness selection', () => {
       agentSwitchDeps: switchDeps,
       assertModelRouteUsable: vi.fn(async () => undefined),
       getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
-      reconcileBotModelRoute: { acceptTaskChoice },
-      updateScheduledPreference,
+      keepSessionTaskChoice,
       readSessionRuntimeProfiles: vi.fn(async () => ({
         baseline: effective,
         effective,
@@ -520,7 +522,6 @@ describe('runtime harness selection', () => {
       applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
       isSelfDeviceId: (id) => id === 'self-mac',
-      onExplicitRouteSelected,
     });
 
     // Stale generation conflict must not cancel recovery waits.
@@ -530,6 +531,7 @@ describe('runtime harness selection', () => {
       patch: { agentDeviceId: 'self-mac' },
     })).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
     expect(onExplicitRouteSelected).not.toHaveBeenCalled();
+    expect(updateScheduledPreference).not.toHaveBeenCalled();
 
     // Effort-only adjustment must not trigger onExplicitRouteSelected.
     expect(await writer({
@@ -553,6 +555,8 @@ describe('runtime harness selection', () => {
     });
     expect(onExplicitRouteSelected).toHaveBeenCalledTimes(1);
     expect(onExplicitRouteSelected).toHaveBeenCalledWith('writer-s1');
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('writer-s1', null);
+    expect(acceptTaskChoice).toHaveBeenLastCalledWith('writer-s1');
 
     // 2026-12-01 回归：只改 effort / fast（含已有暂存选择）或显式 preserveModelGroupBinding: true
     // 时，applySessionRuntimeSelection 与 performSessionAgentSwitch 均须保留模型组绑定，防止误脱管。
@@ -562,8 +566,7 @@ describe('runtime harness selection', () => {
       agentSwitchDeps: switchDeps,
       assertModelRouteUsable: vi.fn(async () => undefined),
       getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
-      reconcileBotModelRoute: { acceptTaskChoice },
-      updateScheduledPreference,
+      keepSessionTaskChoice,
       readSessionRuntimeProfiles: vi.fn(async () => ({
         baseline: effective,
         effective,
@@ -575,7 +578,6 @@ describe('runtime harness selection', () => {
       applySessionRuntimeSelection: applySelection,
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
       isSelfDeviceId: (id) => id === 'self-mac',
-      onExplicitRouteSelected,
     });
     // Staged selection exists from movedLocal above: revising effort only must preserve model-group binding.
     expect(await writerForPreserve({
