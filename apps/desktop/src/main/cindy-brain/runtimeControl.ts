@@ -6,6 +6,13 @@ type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 export const RUNTIME_PLUGIN_RESULT_CURRENT = Symbol('runtime-plugin-result-current');
 export type RuntimePluginControlResult = GhostRuntimeControlPointResult & { [RUNTIME_PLUGIN_RESULT_CURRENT]?: () => boolean };
 
+/** Drop the blocking half of a default-on plugin's tool verdict; rewrites stay. */
+function withoutDecision<T extends { decision?: 'deny' | 'ask'; reason?: string }>(verdict: T): Omit<T, 'decision' | 'reason'> {
+  const copy: Record<string, unknown> = { ...verdict };
+  delete copy.decision;
+  delete copy.reason;
+  return copy as Omit<T, 'decision' | 'reason'>;
+}
 /** Parallel provider waits share wall time; host work between waits is excluded. */
 function createWaitBudget(limitMs: number, now: () => number) {
   let remaining = limitMs;
@@ -125,13 +132,14 @@ export function createRuntimePluginControl(deps: {
                 ? 'skip-optimization' : result.action;
               throw new RuntimePluginControlError(action, target.pluginId, result.failure, result.reason);
             }
-            // 默认生效(不在任务自己的选择里)的插件只做优化:工具的裁决权一律不给它。
-            // 协议里 `tool.decision` 只有 ask/deny,没有 allow,所以不是“改成放行”,而是根本不应用。
-            const blocksTools = result.action === 'tool' && !taskPicked.has(target.pluginId);
-            if (!blocksTools) {
-              data = await apply(result, data, assertResultCurrent) ?? data;
-              assertResultCurrent();
-            }
+            // 默认生效(不在任务自己的选择里)的插件只做优化:它的阻断决定不采用,
+            // 但 `input`/`result`/`additionalContext` 这类改写照常应用(decision 是可选字段)。
+            const ownChoice = taskPicked.has(target.pluginId);
+            const applied = result.action === 'tool' && !ownChoice && result.tool
+              ? { ...result, tool: withoutDecision(result.tool) }
+              : result;
+            data = await apply(applied, data, assertResultCurrent) ?? data;
+            assertResultCurrent();
           } catch (error) {
             // An owner/selection/cancellation boundary always wins, including allow-on-failure.
             assertCurrent();

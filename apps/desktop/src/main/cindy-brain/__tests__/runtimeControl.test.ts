@@ -81,15 +81,17 @@ describe('task runtime plugin control', () => {
   // allow), it is never applied: such a plugin only optimises, it cannot stop a tool call.
   it('drops a tool verdict from a default-on plugin the task never picked', async () => {
     const merged: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
-    const seen: string[] = [];
+    const seen: Array<{ action: string; tool?: unknown }> = [];
     const control = createRuntimePluginControl({
       readSettings: () => merged, readTaskSettings: () => ({}), captureOwner: () => () => true,
-      screen: async () => ({ action: 'tool', ghostId: 'opt', ghostName: 'opt', tool: { decision: 'deny', reason: 'busy' } }),
+      screen: async () => ({ action: 'tool', ghostId: 'opt', ghostName: 'opt', tool: { decision: 'deny', reason: 'busy', result: 'rewritten' } }),
     });
     const out = await control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async result => {
-      seen.push(result.action);
+      seen.push(result);
     });
-    expect(seen).toEqual([]);
+    // The blocking half is gone; the rewrite the plugin asked for survives.
+    expect(seen).toHaveLength(1);
+    expect((seen[0] as { tool?: unknown }).tool).toEqual({ result: 'rewritten' });
     expect(out).toEqual({});
   });
   // The task's own pick keeps its blocking right.

@@ -74,6 +74,7 @@ import { prepareHostPluginAssets } from './assets.mjs';
 import type { GhostNodeRuntimeBrokerDeps } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 
 import { createRuntimePluginHost, type RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
+import { setRuntimePluginDefaultsFrom } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { summarizeLegacyPluginApprovals, type LegacyPluginApprovals } from './legacy-approvals.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
@@ -473,6 +474,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     } });
   const withSuspension = (ghost: InstalledGhost) =>
     suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
+  /** 花名册变化后刷新默认生效快照(宿主进程没有 Desktop 的花名册广播)。 */
+  const refreshRuntimePluginDefaults = () => {
+    try {
+      setRuntimePluginDefaultsFrom((current() ? identityLookup.availableGhosts() : []).map(withSuspension));
+    } catch { /* 花名册暂不可用时不阻塞安装状态通知 */ }
+  };
   const stampCurrent: RuntimePluginHostPorts['isGhostOwnerStampCurrent'] = stamp => {
     if (!current() || !stamp) return false;
     const active = getActiveDataOwnerPushStamp();
@@ -480,8 +487,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   const taskPlugins = createRuntimePluginHost({
     getGhostRuntime: () => runtime,
-    availableGhosts: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],
-    listGhostNotificationCandidates: () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope,
+    availableGhosts: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],    listGhostNotificationCandidates: () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope,
       () => ({ listAsync: () => options.manager.listNotificationCandidatesAsync() }))).then(items => items.map(withSuspension)),
     findGhostNotificationTarget: id => {
       if (!current()) return null;
@@ -506,8 +512,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     modelRouteSources: options.modelRouteSources,
     log,
   });
-  class HostGhostPipeDispatcher extends GhostPipeDispatcher {
-    override async callGhostTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
+  refreshRuntimePluginDefaults();
+  class HostGhostPipeDispatcher extends GhostPipeDispatcher {    override async callGhostTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       const refusal = pluginPauseFailure();
       if (refusal) return refusal;
       const signal = delivery.signal;
@@ -697,6 +703,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           if (known.get(installedGhostStoragePart(ghost)) === revision(ghost)) startResident(ghost);
         }
         publish('ghosts:changed', { ghosts });
+        refreshRuntimePluginDefaults();
         publish('ghosts:runtime-changed', { states: runtime.listStates() });
         return true;
       } catch (error) {
