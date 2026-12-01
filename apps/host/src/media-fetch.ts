@@ -1,59 +1,123 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
 import { createMediaFetch } from '../../desktop/src/main/device-link/mediaFetch.js';
 import { createImageCacheStore } from '../../desktop/src/main/imageCacheStore.js';
 import { getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { getBlobInfo } from '../../desktop/src/main/cindy-media/ledger.js';
 import { getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
+import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { activeOwnerScopeKey, getActiveAppSession } from '../../desktop/src/main/appSessionState.js';
 import { hostBlobStore } from './media-store.js';
 import type { HostMediaTransfer } from './media-transfer.js';
 
 const images = createImageCacheStore(getUserDataDir);
 
-async function resolveOwnedBlob(url: string) {
-  const blob = hostBlobStore.resolveSafe(url);
+function captureOwnerScope() {
   const owner = getCurrentDbClientSnapshot();
   const scope = activeOwnerScopeKey();
   if (!owner || owner.userId !== getActiveAppSession().dataOwnerId) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
-  const info = await getBlobInfo(blob.hash, owner.client.drizzle);
-  if (owner !== getCurrentDbClientSnapshot() || scope !== activeOwnerScopeKey()) {
+  return { owner, scope };
+}
+
+function assertOwnerScopeCurrent(captured: { owner: ReturnType<typeof getCurrentDbClientSnapshot>; scope: string }) {
+  if (captured.owner !== getCurrentDbClientSnapshot() || captured.scope !== activeOwnerScopeKey()) {
     throw new Error('DEVICE_LINK_SCOPE_CHANGED');
   }
+}
+
+async function assertOwnedSession(sessionId: string): Promise<void> {
+  if (!sessionId) throw new Error('Media is not available in this account');
+  const captured = captureOwnerScope();
+  const [row] = await captured.owner.client.drizzle
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  assertOwnerScopeCurrent(captured);
+  if (!row) throw new Error('Media is not available in this account');
+}
+
+async function resolveOwnedBlob(url: string) {
+  const blob = hostBlobStore.resolveSafe(url);
+  const captured = captureOwnerScope();
+  const info = await getBlobInfo(blob.hash, captured.owner.client.drizzle);
+  assertOwnerScopeCurrent(captured);
   if (info?.mimeType !== blob.mimeType || info.ext !== path.extname(blob.absPath)) {
     throw new Error('Media is not available in this account');
   }
   return blob;
 }
 
-async function assertLocalMediaPath(absPath: string): Promise<void> {
-  const root = hostBlobStore.getBlobsRoot();
-  let realRoot: string;
+function relativeIfInside(root: string, target: string): string | null {
+  const relative = path.relative(root, target);
+  if (relative === '' || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    return null;
+  }
+  return relative;
+}
+
+async function resolveRealIfExists(target: string): Promise<string | null> {
   try {
-    realRoot = await realpath(root);
+    return await realpath(target);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
-  const relative = path.relative(realRoot, absPath);
-  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+}
 
-  // The same ledger applies when a local path names bytes in the shared store.
-  const url = 'cindy-media://blobs/' + path.basename(absPath);
-  const blob = await resolveOwnedBlob(url);
-  const expected = path.join(realRoot, path.relative(root, blob.absPath));
-  if (path.relative(expected, absPath) !== '') throw new Error('Media is not available in this account');
+async function resolveOwnedImage(url: string) {
+  const resolved = images.resolveSafe(url);
+  const relative = relativeIfInside(images.getCacheRoot(), resolved.absPath);
+  if (!relative) throw new Error('Media is not available in this account');
+  const parts = relative.split(path.sep);
+  if (parts.length < 2 || !parts[0]) throw new Error('Media is not available in this account');
+  await assertOwnedSession(parts[0]);
+  return resolved;
+}
+
+async function assertLocalMediaPath(absPath: string): Promise<void> {
+  const blobRoot = hostBlobStore.getBlobsRoot();
+  const realBlobRoot = await resolveRealIfExists(blobRoot);
+  if (realBlobRoot && relativeIfInside(realBlobRoot, absPath)) {
+    // The same ledger applies when a local path names bytes in the shared store.
+    const url = 'cindy-media://blobs/' + path.basename(absPath);
+    const blob = await resolveOwnedBlob(url);
+    const expected = path.join(realBlobRoot, path.relative(blobRoot, blob.absPath));
+    if (path.relative(expected, absPath) !== '') throw new Error('Media is not available in this account');
+    return;
+  }
+
+  const imageRoot = images.getCacheRoot();
+  const realImageRoot = await resolveRealIfExists(imageRoot);
+  if (realImageRoot) {
+    const relative = relativeIfInside(realImageRoot, absPath);
+    if (relative) {
+      const parts = relative.split(path.sep);
+      if (parts.length < 2 || !parts[0]) throw new Error('Media is not available in this account');
+      await assertOwnedSession(parts[0]);
+      return;
+    }
+  }
+
+  // Other shared cache namespaces under cc-agent/ (e.g. feishu/discord/telegram/lizi)
+  // have no per-account ownership ledger on Host; refuse direct path reads.
+  const sharedCacheRoot = path.dirname(imageRoot);
+  const realSharedCacheRoot = await resolveRealIfExists(sharedCacheRoot);
+  if (realSharedCacheRoot && relativeIfInside(realSharedCacheRoot, absPath)) {
+    throw new Error('Media is not available in this account');
+  }
 }
 
 /**
- * The desktop's media fetch over the Host's own stores: media is content-addressed
- * in the Host media store, so only cindy-media blobs and referenced local files can
- * be served. Caches the Host does not keep (xdt-image/xdt-video) and SSH media are
- * refused instead of guessed.
+ * The desktop's media fetch over the Host's own stores: cindy-media blobs are
+ * checked against the active account's media_blobs ledger, per-session
+ * xdt-image caches are checked against the active account's sessions table, and
+ * unowned shared caches, xdt-video, and SSH media fail closed.
  */
 export function createHostMediaFetch(deps: { uploadLocalFile: HostMediaTransfer['uploadLocalFile'] }) {
   return createMediaFetch({
-    imageCacheStore: images,
+    imageCacheStore: { resolveSafe: resolveOwnedImage },
     videoCacheStore: {
       resolveSafe: () => { throw new Error('xdt-video is not produced on the Host'); },
     },

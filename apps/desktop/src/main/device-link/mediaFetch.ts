@@ -57,7 +57,7 @@ type ResolvedBlob = { absPath: string; mimeType: string };
 
 export interface MediaFetchPorts {
   /** xdt-image:// cache; a platform without one refuses those URLs. */
-  imageCacheStore: Pick<ReturnType<typeof import('../imageCacheStore.js').createImageCacheStore>, 'resolveSafe'>;
+  imageCacheStore: { resolveSafe(url: string): ResolvedBlob | Promise<ResolvedBlob> };
   /** xdt-video:// cache; a platform without one refuses those URLs. */
   videoCacheStore: Pick<typeof import('../videoCacheStore.js'), 'resolveSafe'>;
   resolveBlob(url: string): ResolvedBlob | Promise<ResolvedBlob>;
