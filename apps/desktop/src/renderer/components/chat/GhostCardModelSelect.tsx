@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
@@ -10,6 +11,7 @@ import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { Effort } from '@/lib/userPreferences.types';
 import type { GhostCardModelSelection } from '../../../shared/ghost';
@@ -34,9 +36,11 @@ export function GhostCardModelSelect({
   onSelect(route: GhostCardModelSelection): void;
   onClose(): void;
 }) {
+  const { t } = useTranslation();
   const [route, setRoute] = useState(initial);
   const draft = useRef(initial);
   const closed = useRef(false);
+  const selectionSequence = useRef(0);
   // A model row was chosen (even the current one): that is a decision to dispatch, unlike an outside click.
   const picked = useRef(false);
   const isAcpRoute = route?.agentKind === 'acp';
@@ -89,9 +93,19 @@ export function GhostCardModelSelect({
       return true;
     },
   });
-  const pickGroup = async (selection: ModelGroupSelection) => {
-    const preview = await previewModelGroup(selection);
-    if (preview?.outcome !== 'routed') return;
+  const pickGroup = async (selection: ModelGroupSelection): Promise<boolean> => {
+    const sequence = ++selectionSequence.current;
+    let preview: Awaited<ReturnType<typeof previewModelGroup>> | null;
+    try {
+      preview = await previewModelGroup(selection);
+    } catch {
+      preview = null;
+    }
+    if (closed.current || sequence !== selectionSequence.current) return false;
+    if (preview?.outcome !== 'routed') {
+      toast.error(t('chat.ghostCall.modelSelectFailed'));
+      return false;
+    }
     const isAcp = preview.route.agentKind === 'acp';
     picked.current = true;
     update({
@@ -103,6 +117,7 @@ export function GhostCardModelSelect({
       ...(preview.route.agentDeviceId ? { agentDeviceId: preview.route.agentDeviceId } : {}),
       modelGroup: selection.id,
     });
+    return true;
   };
   const close = () => {
     if (closed.current) return;
@@ -163,7 +178,7 @@ export function GhostCardModelSelect({
             active: route?.modelGroup && modelGroupsConfig.routes.some((r) => r.id === route.modelGroup)
               ? { type: 'route', id: route.modelGroup }
               : null,
-            onSelect: (selection) => { void pickGroup(selection); },
+            onSelect: (selection) => pickGroup(selection),
             onAttach: (selection) => {
               if (!draft.current) return;
               picked.current = true;
