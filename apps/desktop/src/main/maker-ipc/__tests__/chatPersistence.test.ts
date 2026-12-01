@@ -212,6 +212,24 @@ it('rejects a delayed deletion derived before another window revived the identit
     .toMatchObject({ actors: [{ externalId: 'mia' }], retiredBotIds: [] });
 });
 
+// #11303, unit: the real cache handler must persist Bo's removal even if a
+// different window advances the disk version after both of Bo's cache reads.
+it('persists an older-version deletion corroborated by the current Main roster', () => {
+  const request = { key: 'cloud-homes', owner: state.owner };
+  const seed = accessChatDisplayCache({ ...request, action: 'read' }) as { retirementRevision: number };
+  accessChatDisplayCache({ ...request, action: 'write', value: {
+    ...seed, actors: [{ externalId: 'mia' }, { externalId: 'ada' }, { externalId: 'bo' }],
+  } });
+  companionHomes.update({ enabled: true, selfDeviceId: 'desk', humanActorId: 'human',
+    actors: [], demotedBotIds: [], disabledBotIds: ['mia', 'ada', 'bo'] });
+  accessChatDisplayCache({ ...request, action: 'write', value: { ...seed, actors: [], newlyRetiredBotIds: ['mia'] } });
+  const middle = accessChatDisplayCache({ ...request, action: 'read' }) as { retirementRevision: number };
+  accessChatDisplayCache({ ...request, action: 'write', value: { ...middle, actors: [], newlyRetiredBotIds: ['ada'] } });
+  accessChatDisplayCache({ ...request, action: 'write', value: { ...middle, actors: [], newlyRetiredBotIds: ['bo'] } });
+  expect(accessChatDisplayCache({ ...request, action: 'read' }))
+    .toMatchObject({ actors: [], retiredBotIds: ['mia', 'ada', 'bo'] });
+});
+
 // #11303 pre-commit revival fix: Main's live corroboration must not let an old
 // active renderer undo a newer deletion, even with the current disk fence.
 // Existing multi-window tests only covered the stale-disk-revision case.

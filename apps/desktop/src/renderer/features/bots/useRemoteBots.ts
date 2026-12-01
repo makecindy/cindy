@@ -13,17 +13,39 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
-import { getRetiredCompanionBotIds, useCompanionCloud, companionCloudApi } from './companionCloudStore';
-import { parseRemoteBots, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
+import { getCompanionCloudSnapshot, getRetiredCompanionBotIds, useCompanionCloud, companionCloudApi } from './companionCloudStore';
+import { parseRemoteBots, remoteBotCreatedTaskIds, remoteBotKey, type RemoteBot } from './remoteBotRoster';
 
 const CACHE_PREFIX = 'cindy.remoteBots.v1.';
+const MAX_RETIRED_ROUTES = 200;
+type RemoteBotRoute = Pick<RemoteBot, 'id' | 'deviceId' | 'sessionId'>;
 let owner: string | null = null;
+let routingOwner = getDataOwnerGeneration();
+const retiredRoutes = new Map<string, RemoteBotRoute>();
 let snapshot: RemoteBot[] = [];
 let cindyIds = new Set<string>();
 const listeners = new Set<() => void>();
 const publish = (next: RemoteBot[]) => {
+  if (!isDataOwnerGenerationCurrent(routingOwner)) {
+    retiredRoutes.clear();
+    routingOwner = getDataOwnerGeneration();
+  }
   const retired = getRetiredCompanionBotIds();
-  if (retired.size) next = next.filter(bot => !retired.has(bot.id));
+  if (retired.size || retiredRoutes.size) next = next.filter(bot => {
+    const key = remoteBotKey(bot);
+    if (!retired.has(bot.id)) {
+      retiredRoutes.delete(key);
+      return true;
+    }
+    // Keep only the same-login notification route in memory, separate from
+    // the rendered roster and its persisted display cache.
+    if (bot.sessionId) {
+      retiredRoutes.delete(key);
+      retiredRoutes.set(key, { id: bot.id, deviceId: bot.deviceId, sessionId: bot.sessionId });
+      if (retiredRoutes.size > MAX_RETIRED_ROUTES) retiredRoutes.delete(retiredRoutes.keys().next().value!);
+    }
+    return false;
+  });
   next = next.map(bot => cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot);
   // A projection lookup is in memory. Never scan localStorage for each delegation result.
   snapshot = next.map(bot => ({ ...bot, readAt: getRemoteBotReadAt(bot.deviceId, bot.id) }));
@@ -50,10 +72,17 @@ const subscribe = (fn: () => void) => {
 const empty: RemoteBot[] = [];
 
 /** Non-hook read for entry routing (island / notification clicks); empty while signed out. */
-export function readRemoteBots(): readonly RemoteBot[] {
-  if (!owner) return empty;
+export function readRemoteBots(): readonly RemoteBotRoute[] {
+  if (!owner || getDataOwnerGeneration().dataOwnerId !== owner) return empty;
   const retired = getRetiredCompanionBotIds();
-  return retired.size ? snapshot.filter(bot => !retired.has(bot.id)) : snapshot;
+  const visible = retired.size ? snapshot.filter(bot => !retired.has(bot.id)) : snapshot;
+  if (!retiredRoutes.size || !isDataOwnerGenerationCurrent(routingOwner)) return visible;
+  const cloud = getCompanionCloudSnapshot();
+  if (!cloud.enabled) return visible;
+  const homeByBot = new Map(cloud.actors.map(actor => [actor.externalId, actor.homeDeviceId]));
+  const revoked = revokedDevicesStore.getSnapshot();
+  return [...visible, ...[...retiredRoutes.values()].filter(bot => !retired.has(bot.id)
+    && homeByBot.get(bot.id) === bot.deviceId && !revoked.has(bot.deviceId))];
 }
 
 export function useRemoteBots(): readonly RemoteBot[] {
@@ -89,8 +118,7 @@ export function useRemoteBotSync(): void {
   useEffect(() => {
     if (!isAuthenticated || owner !== dataOwnerId) return;
     const retired = getRetiredCompanionBotIds();
-    const next = snapshot.filter(bot => !retired.has(bot.id));
-    if (next.length !== snapshot.length) publish(next);
+    if (snapshot.some(bot => retired.has(bot.id))) publish(snapshot);
   }, [dataOwnerId, isAuthenticated, retiredKey]);
   const actorsKey = cloud.actors.map(actor => `${actor.externalId}:${actor.homeDeviceId ?? ''}`).join(',');
   // Watch relay drops app-wide, so a chat opened right after waking still sees its window.

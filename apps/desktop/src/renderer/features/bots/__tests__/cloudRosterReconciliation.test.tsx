@@ -23,6 +23,7 @@ vi.mock('../../../../main/clientEndpointsService', () => ({ getClientEndpoint: (
 import { useRemoteBotSync, useRemoteBots, readRemoteBots } from '../useRemoteBots';
 import { resetCompanionCloudStoreForTests, useCompanionCloud, refreshCompanionCloudSettled } from '../companionCloudStore';
 import { cloudRemoteBots } from '../companionCloudPresentation';
+import { remoteBotRouteForSession } from '../botSessionOwners';
 import { companionHomes, companionSnapshot } from '../../../../main/companion-cloud/homes';
 import { accessChatDisplayCache } from '../../../../main/maker-ipc/chatDisplayCache';
 const row = { id: 'mia', deviceId: 'laptop', deviceName: 'Laptop', name: 'Mia', avatar: '', avatarColor: 'violet',
@@ -186,6 +187,29 @@ it('loads persisted deletion after a mirror restart even with a stale actor in t
   await waitFor(() => expect(writes).toBeGreaterThan(0));
   expect(probe.result.current).toEqual([]);
   expect(saved).toMatchObject({ retiredBotIds: ['mia'] });
+});
+
+// #11303, unit: notification routing must recover after re-registration while
+// the home stays offline, with no deleted row present in the display cache.
+it('restores the same-home notification route on offline revival', async () => {
+  localStorage.setItem(`cindy.remoteBots.v1.${h.owner.dataOwnerId}`, JSON.stringify([{ ...row, sessionId: 'main-chat' }]));
+  fresh = old;
+  const probe = renderHook(view);
+  const route = () => remoteBotRouteForSession(readRemoteBots(), 'main-chat')?.route;
+  await waitFor(() => expect(route()).toBe('/bots/remote/laptop/mia/session/main-chat'));
+  fresh = { ...old, actors: [], disabledBotIds: ['mia'] };
+  await act(async () => refreshCompanionCloudSettled());
+  expect(probe.result.current).toEqual([]);
+  expect(route()).toBeUndefined();
+  expect(localStorage.getItem(`cindy.remoteBots.v1.${h.owner.dataOwnerId}`)).toBe('[]');
+  fresh = { ...old, actors: old.actors.map(actor => ({ ...actor, homeDeviceId: 'other-home' })) };
+  await act(async () => refreshCompanionCloudSettled());
+  expect(route()).toBeUndefined();
+  fresh = old;
+  await act(async () => refreshCompanionCloudSettled());
+  expect(route()).toBe('/bots/remote/laptop/mia/session/main-chat');
+  h.owner = { dataOwnerId: 'other', generation: h.owner.generation + 1 };
+  expect(route()).toBeUndefined();
 });
 it('restores a genuinely active cloud identity and clears retirement only for the current owner', async () => {
   saved = { ...old, actors: [], retiredBotIds: ['mia'] };

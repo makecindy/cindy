@@ -52,13 +52,15 @@ export function accessChatDisplayCache(input: unknown): unknown {
     // The full retired list is window history. Only this accept's new removals may
     // add tombstones: an old window must not undo another window's revival.
     const newlyRetired = stringIds(newlyRetiredBotIds);
-    if (newlyRetired.length && retirementRevision !== cloudHomes.revision)
-      throwIpcError('PRECONDITION_FAILED', 'Cloud display cache changed before this deletion; reload and confirm the roster');
     // Disk revisions only order committed writes. A re-registration may already
     // be authoritative while another window's first deletion is still in IPC.
     // Consult Main's existing owner-scoped registry, never a renderer's ordering.
     const live = companionHomes.snapshot();
     const liveIds = new Set(live.actors.map(actor => actor.externalId));
+    // A live roster can corroborate the removal regardless of how often other
+    // windows advance the disk revision. The startup snapshot cannot do that.
+    if (!live.enabled && newlyRetired.length && retirementRevision !== cloudHomes.revision)
+      throwIpcError('PRECONDITION_FAILED', 'Cloud display cache changed before this deletion; reload and confirm the roster');
     if (live.enabled && newlyRetired.some(id => liveIds.has(id)))
       throwIpcError('PRECONDITION_FAILED', 'Companion was re-registered before this deletion; reload and confirm the roster');
     hasNewRetirements = newlyRetired.length > 0;
