@@ -10,6 +10,7 @@ import {
   overrideHeadersCaseInsensitive,
 } from '@cindy/responses-chat-bridge';
 import {
+  isCindyAutoModelId,
   isCustomRoutedProvider,
   availableModelInterfaces,
   copilotModelsUrl,
@@ -103,6 +104,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 import { createCodexCollaborationMarkerTransform } from './codex-collaboration-marker.js';
 import {
   getActiveCatalog,
@@ -2750,9 +2752,18 @@ function isGptEncryptedHistoryModel(model: string | null | undefined): boolean {
  * - reasoning.encrypted_content 不属于本故障；继续交给后续供应商兼容层判断，
  *   不在这里扩大删除面。
  */
-function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown> | null {
+interface CrossProviderHistoryRewriteResult {
+  body: Record<string, unknown>;
+  compactionItems: number;
+  strippedAgentMessageEncryptedParts: number;
+  droppedAgentMessages: number;
+}
+
+function rewriteCrossProviderHistoryItemsWithStats(body: unknown): CrossProviderHistoryRewriteResult | null {
   if (!isPlainObject(body) || !Array.isArray(body.input)) return null;
-  let changed = false;
+  let compactionItems = 0;
+  let strippedAgentMessageEncryptedParts = 0;
+  let droppedAgentMessages = 0;
   const input: unknown[] = [];
   for (const item of body.input) {
     if (
@@ -2761,7 +2772,7 @@ function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown
       typeof item.encrypted_content === 'string' &&
       item.encrypted_content.length > 0
     ) {
-      changed = true;
+      compactionItems += 1;
       input.push({
         type: 'message',
         role: 'user',
@@ -2774,15 +2785,25 @@ function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown
         (part) => !(isPlainObject(part) && part.type === 'encrypted_content'),
       );
       if (content.length !== item.content.length) {
-        changed = true;
+        strippedAgentMessageEncryptedParts += item.content.length - content.length;
         if (content.length > 0) input.push({ ...item, content });
+        else droppedAgentMessages += 1;
         continue;
       }
     }
     input.push(item);
   }
-  return changed ? { ...body, input } : null;
-} function createCrossProviderCompactionCompatTransform(): RequestTransform {
+  const changed = compactionItems > 0 || strippedAgentMessageEncryptedParts > 0;
+  return changed
+    ? { body: { ...body, input }, compactionItems, strippedAgentMessageEncryptedParts, droppedAgentMessages }
+    : null;
+}
+
+function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown> | null {
+  return rewriteCrossProviderHistoryItemsWithStats(body)?.body ?? null;
+}
+
+function createCrossProviderCompactionCompatTransform(): RequestTransform {
   return (body, ctx) => {
     // upstreamBase 未注入(理论不发生)时不猜目标后端，避免误删合法加密快照。
     if (!ctx.upstreamBase) return null;
@@ -2790,17 +2811,30 @@ function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown
     const providerContext = providerContextForRequest(ctx.headers, requestModel);
     // A subscription parent can receive messages from an independently routed API
     // child. Native parent identity is not evidence that its ciphertext is invalid.
+    // Server-routed Cindy Auto (`auto` / `auto/<groupId>`) stays fail-closed because
+    // the client cannot know in advance whether the gateway will land on a non-GPT
+    // backend or an incompatible key/org.
     if (isChatGptUpstreamBase(ctx.upstreamBase)
       || isGptEncryptedHistoryModel(providerContext.catalogModel)) return null;
-    const replaced = rewriteCrossProviderHistoryItems(body);
-    if (!replaced) return null;
-    log.info('rewrote incompatible Codex history for non-GPT model', {
-      reqId: ctx.reqId,
-      model: providerContext.catalogModel,
-      upstreamBase: ctx.upstreamBase,
-      threadId: selectedThreadIdFromHeaders(ctx.headers),
-    });
-    return replaced;
+    const rewritten = rewriteCrossProviderHistoryItemsWithStats(body);
+    if (!rewritten) return null;
+    const isAutoModel = isCindyAutoModelId(providerContext.catalogModel ?? '');
+    log.info(
+      isAutoModel
+        ? 'rewrote incompatible Codex history for server-routed auto model'
+        : 'rewrote incompatible Codex history for non-GPT model',
+      {
+        reqId: ctx.reqId,
+        model: providerContext.catalogModel,
+        reason: isAutoModel ? 'server-routed-auto' : 'non-gpt-model',
+        upstreamBase: ctx.upstreamBase,
+        threadId: selectedThreadIdFromHeaders(ctx.headers),
+        rewroteCompactionItems: rewritten.compactionItems,
+        strippedAgentMessageEncryptedParts: rewritten.strippedAgentMessageEncryptedParts,
+        droppedAgentMessages: rewritten.droppedAgentMessages,
+      },
+    );
+    return rewritten.body;
   };
 }
 
@@ -2975,18 +3009,73 @@ function maybeRecordXaiRateLimit(ctx: ResponseObserverCtx): void {
   recordXaiRateLimitSnapshot(info, providerId);
 }
 
-function tryReadSseEvent(line: string): { event: string | null; data: Record<string, unknown> | null } | null {
+const CODEX_RESPONSES_TERMINAL_SSE_EVENTS: ReadonlySet<string> = new Set([
+  'response.completed',
+  'response.failed',
+  'response.incomplete',
+  'error',
+]);
+
+// 上游流提前关闭时仅采集排障所需的非敏感追踪头与模型标签，绝不记录鉴权/Cookie/正文。
+const SAFE_UPSTREAM_TRACE_HEADERS = [
+  'x-litellm-call-id',
+  'x-request-id',
+  'llm_provider-x-request-id',
+  'llm_provider-x-aigateway-request-id',
+  'cf-ray',
+  'x-litellm-model-group',
+  'x-litellm-model-name',
+] as const;
+
+const MAX_OBSERVER_TRACE_HEADER_CHARS = 128;
+const MAX_OBSERVER_EVENT_LABEL_CHARS = 64;
+const MAX_OBSERVER_FRAME_KEYS = 12;
+const MAX_OBSERVER_UNPARSED_SAMPLES = 5;
+
+function collectSafeUpstreamTraceHeaders(
+  headers: Readonly<Record<string, string>>,
+): Record<string, string> | undefined {
+  let result: Record<string, string> | undefined;
+  for (const name of SAFE_UPSTREAM_TRACE_HEADERS) {
+    const raw = headerValue(headers, name);
+    if (!raw) continue;
+    const sanitized = raw.replace(/[\r\n]+/g, ' ').slice(0, MAX_OBSERVER_TRACE_HEADER_CHARS);
+    if (!sanitized) continue;
+    result ??= {};
+    result[name] = sanitized;
+  }
+  return result;
+}
+
+interface ParsedSseFrame {
+  event: string | null;
+  data: Record<string, unknown> | null;
+  dataBytes: number;
+  isDoneSentinel: boolean;
+}
+
+function readSseFrame(line: string): ParsedSseFrame | null {
   const parts = line.split(/\r?\n/);
   let event: string | null = null;
   const dataLines: string[] = [];
   for (const part of parts) {
-    if (part.startsWith('event:')) event = part.slice('event:'.length).trim();
+    if (part.startsWith('event:')) event = part.slice('event:'.length).trim() || null;
     else if (part.startsWith('data:')) dataLines.push(part.slice('data:'.length).trimStart());
   }
   if (dataLines.length === 0) return null;
   const dataText = dataLines.join('\n').trim();
-  if (!dataText || dataText === '[DONE]') return null;
-  return { event, data: parseJsonObject(dataText) };
+  if (!dataText) return null;
+  const dataBytes = Buffer.byteLength(dataText, 'utf8');
+  if (dataText === '[DONE]') {
+    return { event, data: null, dataBytes, isDoneSentinel: true };
+  }
+  return { event, data: parseJsonObject(dataText), dataBytes, isDoneSentinel: false };
+}
+
+function tryReadSseEvent(line: string): { event: string | null; data: Record<string, unknown> | null } | null {
+  const frame = readSseFrame(line);
+  if (!frame || frame.isDoneSentinel) return null;
+  return { event: frame.event, data: frame.data };
 }
 
 function createCodexResponseObserver(): ResponseObserver {
@@ -2996,26 +3085,72 @@ function createCodexResponseObserver(): ResponseObserver {
     const path = ctx.url.split('?', 1)[0] ?? ctx.url;
     if (!path.endsWith('/responses') && path !== '/responses') return null;
     if (ctx.status < 200 || ctx.status >= 300) return null;
-    const contentType = ctx.responseHeaders['content-type'] ?? '';
-    const isSse = contentType.toLowerCase().includes('text/event-stream');
-    const isJson = contentType.toLowerCase().includes('application/json');
+    const contentType = headerValue(ctx.responseHeaders, 'content-type').toLowerCase();
+    const isSse = contentType.includes('text/event-stream');
+    const isJson = contentType.includes('application/json');
     if (!isSse && !isJson) return null;
+    // 压缩响应无法按明文 UTF-8 扫描 SSE 帧或 JSON；直接跳过，避免产生误报的提前闭流告警。
+    const contentEncoding = headerValue(ctx.responseHeaders, 'content-encoding').toLowerCase();
+    if (contentEncoding !== '' && contentEncoding !== 'identity') return null;
 
+    const startedAt = Date.now();
+    const utf8Decoder = new StringDecoder('utf8');
     let done = false;
+    let skippedOversized = false;
+    let seenTerminalEvent = false;
     let total = 0;
     let text = '';
+    let frameCount = 0;
+    let parsedJsonFrameCount = 0;
+    let unparsedFrameCount = 0;
+    const unparsedFrameBytes: number[] = [];
+    let sawDoneSentinel = false;
+    let hadTrailingIncompleteFrame = false;
+    let lastEventName: string | null = null;
+    let lastEventType: string | null = null;
+    let lastFrameBytes: number | null = null;
+    let lastFrameKeys: string[] | null = null;
+
     const processSseFrame = (item: string) => {
-      const evt = tryReadSseEvent(item);
-      if (!evt?.data) return;
-      if (evt.event && evt.event !== 'response.completed') return;
-      if (!evt.event) {
-        const type = responseStringField(evt.data, 'type');
-        if (type && type !== 'response.completed') return;
+      const evt = readSseFrame(item);
+      if (!evt) return;
+      if (evt.isDoneSentinel) {
+        sawDoneSentinel = true;
+        return;
       }
+      frameCount += 1;
+      lastEventName = evt.event ? evt.event.slice(0, MAX_OBSERVER_EVENT_LABEL_CHARS) : null;
+      lastFrameBytes = evt.dataBytes;
+      if (!evt.data) {
+        unparsedFrameCount += 1;
+        if (unparsedFrameBytes.length >= MAX_OBSERVER_UNPARSED_SAMPLES) unparsedFrameBytes.shift();
+        unparsedFrameBytes.push(evt.dataBytes);
+        lastEventType = null;
+        lastFrameKeys = null;
+        return;
+      }
+      parsedJsonFrameCount += 1;
+      const type = responseStringField(evt.data, 'type');
+      lastEventType = type ? type.slice(0, MAX_OBSERVER_EVENT_LABEL_CHARS) : null;
+      lastFrameKeys = Object.keys(evt.data).slice(0, MAX_OBSERVER_FRAME_KEYS);
+
+      const terminalEvent =
+        (evt.event && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(evt.event) ? evt.event : null)
+        ?? (type && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(type) ? type : null);
+      if (terminalEvent) {
+        seenTerminalEvent = true;
+        if (terminalEvent === 'response.completed') {
+          done = logProviderServiceTier(ctx, evt.data);
+        } else {
+          done = true;
+        }
+        return;
+      }
+      if (evt.event || type) return;
       const response = isPlainObject(evt.data.response) ? evt.data.response : evt.data;
       const serviceTier = responseStringField(response, 'service_tier') ?? responseStringField(response, 'serviceTier');
-      const type = responseStringField(evt.data, 'type');
-      if (!serviceTier && evt.event !== 'response.completed' && type !== 'response.completed') return;
+      if (!serviceTier) return;
+      seenTerminalEvent = true;
       done = logProviderServiceTier(ctx, evt.data);
     };
 
@@ -3027,6 +3162,7 @@ function createCodexResponseObserver(): ResponseObserver {
         if (done) break;
       }
       if (!done && flush && text.trim()) {
+        hadTrailingIncompleteFrame = true;
         processSseFrame(text);
         text = '';
       }
@@ -3036,6 +3172,7 @@ function createCodexResponseObserver(): ResponseObserver {
       if (done) return;
       total += chunk.length;
       if (total > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
+        skippedOversized = true;
         done = true;
         log.warn('codex provider service tier observer skipped oversized response', {
           reqId: ctx.reqId,
@@ -3046,7 +3183,7 @@ function createCodexResponseObserver(): ResponseObserver {
         });
         return;
       }
-      text += chunk.toString('utf8');
+      text += utf8Decoder.write(chunk);
       if (isSse) drainSse(false);
     };
 
@@ -3054,8 +3191,34 @@ function createCodexResponseObserver(): ResponseObserver {
       onData: ingest,
       onEnd: () => {
         if (done) return;
+        text += utf8Decoder.end();
         if (isSse) {
           drainSse(true);
+          if (!done && !seenTerminalEvent && !skippedOversized) {
+            const request = readRequestMeta(ctx.requestBody);
+            const upstreamHeaders = collectSafeUpstreamTraceHeaders(ctx.responseHeaders);
+            log.warn('codex responses SSE stream closed before terminal event', {
+              reqId: ctx.reqId,
+              threadId: selectedThreadIdFromObserver(ctx),
+              sessionId: sessionIdFromHeaders(ctx.requestHeaders) ?? null,
+              upstreamBase: ctx.upstreamBase,
+              status: ctx.status,
+              model: request.model,
+              bytes: total,
+              elapsedMs: Math.max(0, Date.now() - startedAt),
+              frameCount,
+              parsedJsonFrameCount,
+              unparsedFrameCount,
+              ...(unparsedFrameBytes.length > 0 ? { unparsedFrameBytes } : {}),
+              lastEventName,
+              lastEventType,
+              lastFrameBytes,
+              lastFrameKeys,
+              sawDoneSentinel,
+              hadTrailingIncompleteFrame,
+              ...(upstreamHeaders ? { upstreamHeaders } : {}),
+            });
+          }
           return;
         }
         const body = parseJsonObject(text);
