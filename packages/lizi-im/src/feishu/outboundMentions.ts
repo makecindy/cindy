@@ -4,9 +4,10 @@ import type { FeishuChatMembersPage } from './outbound.js';
 // with replacements only at valid mention positions.
 async function markdownSyntax(text: string) {
   const protectedSpans: Array<{ start: number; end: number }> = [];
+  const textSpans: Array<{ start: number; end: number }> = [];
   const cells: Array<{ start: number; end: number; contentStart?: number }> = [];
-  const syntax = { protectedSpans, cells };
-  if (!/ {4}|\t|[`[|]|~{3}/.test(text)) return syntax;
+  const syntax = { protectedSpans, cells, textSpans };
+  if (!/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
   const { fromMarkdown } = await import('mdast-util-from-markdown');
   let options;
   if (text.includes('|')) {
@@ -21,6 +22,7 @@ async function markdownSyntax(text: string) {
     const node = pending.pop()!;
     const start = node.position!.start.offset!;
     const end = node.position!.end.offset!;
+    if (node.type === 'text') textSpans.push({ start, end });
     if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'definition'
       || node.type === 'image' || node.type === 'imageReference') {
       protectedSpans.push({ start, end });
@@ -47,8 +49,9 @@ async function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const syntax = format === 'markdown' ? await markdownSyntax(text) : undefined;
   const blocks = syntax?.protectedSpans ?? [];
   const cells = syntax?.cells ?? [];
-  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=[\p{L}\p{N}_])/gimu;
-  const candidates: Array<{ start: number; emphasis: string }> = [];
+  const textSpans = syntax?.textSpans ?? [];
+  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const candidates: Array<{ start: number; limit: number; emphasis: string }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
     while (cells.length && cells[cells.length - 1].end <= match.index) cells.pop();
@@ -86,10 +89,48 @@ async function mentionCandidates(text: string, format: 'text' | 'markdown') {
       }
     } else if (match[0] === '@' || (format === 'markdown' && match[2])) {
       if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
-      candidates.push({ start: tokens.lastIndex, emphasis: match[2] ?? '' });
+      const at = tokens.lastIndex - 1;
+      while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
+      const span = textSpans.at(-1);
+      // A display name can contain punctuation, but never consume a link,
+      // HTML tag or inline code adjacent to the visible @.
+      if (syntax && (!span || span.start > at || span.end === at + 1)) continue;
+      candidates.push({ start: at + 1, limit: span?.end ?? text.length, emphasis: match[2] ?? '' });
     }
   }
   return candidates;
+}
+
+type MarkdownEscapes = Map<number, { value: string; end: number }>;
+
+// CommonMark backslash escapes and character references change display length.
+// Index only those source spans; all other offsets advance one UTF-16 unit.
+async function markdownEscapes(text: string) {
+  const escapes: MarkdownEscapes = new Map();
+  if (!/[\\&]/.test(text)) return escapes;
+  const { decodeString } = await import('micromark-util-decode-string');
+  for (const match of text.matchAll(/\\[!-/:-@[-`{-~]|&(?:#(?:\d{1,7}|x[\da-f]{1,6})|[\da-z]{1,31});/gi)) {
+    const value = decodeString(match[0]);
+    if (value !== match[0]) escapes.set(match.index, { value, end: match.index + match[0].length });
+  }
+  return escapes;
+}
+
+function aliasEnd(text: string, start: number, limit: number, alias: string, escapes?: MarkdownEscapes): number {
+  if (!escapes?.size) {
+    const end = start + alias.length;
+    return end <= limit && text.startsWith(alias, start) ? end : -1;
+  }
+  let end = start;
+  for (let matched = 0; matched < alias.length;) {
+    if (end >= limit) return -1;
+    const escape = escapes.get(end);
+    const value = escape?.value ?? text[end];
+    if (!alias.startsWith(value, matched)) return -1;
+    matched += value.length;
+    end = escape?.end ?? end + 1;
+  }
+  return end <= limit ? end : -1;
 }
 
 export async function resolveOutboundMentions(
@@ -98,8 +139,10 @@ export async function resolveOutboundMentions(
   readPage: (token?: string) => Promise<FeishuChatMembersPage>,
 ): Promise<string> {
   let candidates;
+  let escapes: MarkdownEscapes | undefined;
   try {
     candidates = await mentionCandidates(text, format);
+    if (candidates.length && format === 'markdown') escapes = await markdownEscapes(text);
   } catch {
     // Cannot establish protected spans: keep the original message deliverable.
     return text;
@@ -138,20 +181,30 @@ export async function resolveOutboundMentions(
   const names = [...aliases.keys()].sort((a, b) => b.length - a.length);
   let result = '';
   let previous = 0;
-  for (const { start, emphasis } of candidates) {
+  for (const { start, limit, emphasis } of candidates) {
     const offset = start - 1;
     if (offset < previous) continue;
-    const name = names.find(n => {
-      if (!text.startsWith(n, start) || !text.startsWith(emphasis, start + n.length)) return false;
-      const after = text.slice(start + n.length + emphasis.length);
-      return !/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(after);
-    });
+    let name: string | undefined;
+    let sourceEnd = start;
+    for (const alias of names) {
+      const end = aliasEnd(text, start, limit, alias, escapes);
+      if (end < 0 || !text.startsWith(emphasis, end)) continue;
+      const after = end + emphasis.length;
+      const next = escapes?.get(after);
+      const first = next?.value ?? text.slice(after, after + 1);
+      const second = next?.end ?? after + 1;
+      const suffix = first + (escapes?.get(second)?.value ?? text.slice(second, second + 2));
+      if (/^(?:[\p{L}\p{M}\p{N}\p{Emoji_Modifier}_\u200d-]|\.[\p{L}\p{N}])/u.test(suffix)) continue;
+      name = alias;
+      sourceEnd = end;
+      break;
+    }
     if (!name) continue;
     const id = aliases.get(name);
     if (!id || !/^ou_[\w-]+$/.test(id)) continue;
     const escaped = name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     result += text.slice(previous, offset) + (format === 'text' ? `<at user_id="${id}">${escaped}</at>` : `<at id="${id}"></at>`);
-    previous = start + name.length;
+    previous = sourceEnd;
   }
   return result + text.slice(previous);
 }

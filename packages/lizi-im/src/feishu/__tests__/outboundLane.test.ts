@@ -275,6 +275,29 @@ describe('feishu outbound lane routing', () => {
     }));
   });
 
+  // #14337: match the displayed alias, but replace exactly its original source.
+  it.each([
+    { name: 'Alex_Dev', source: 'Alex\\_Dev', short: 'Alex' },
+    { name: 'Alex_Dev', source: 'Alex&#95;Dev', short: 'Alex' },
+    { name: '🦄 Alex', source: '🦄 Alex', short: 'Alex' },
+    { name: '★ Lin', source: '★ Lin', short: 'Lin' },
+  ])('sends the unique full member ID for @$source and preserves protected or ambiguous text', async ({ name, source, short }) => {
+    const items = [{ member_id: 'ou_short', name: short }, { member_id: 'ou_full', name }];
+    const page = (members: typeof items) => ({ code: 0, data: { items: members, has_more: false } });
+    larkMocks.request.mockResolvedValueOnce(page(items)).mockResolvedValueOnce(page([...items, { member_id: 'ou_other', name }]));
+    const protectedText = '[docs](https://example.test/(@Alex)) <at id="ou_old">@' + source + '</at>';
+    const text = '请 @' + source + ' 确认。' + protectedText;
+    await outbound.replyMarkdownText('om_here', text, 'g/oc_here');
+    const expected = '请 <at id="ou_full"></at> 确认。' + protectedText;
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(expected)) }),
+    }));
+    await outbound.replyMarkdownText('om_here', text, 'g/oc_here');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(text)) }),
+    }));
+  });
+
   // Regression: companion streaming handles escape FeishuIM's ALS boundary when
   // an already-running agent emits events. Existing lane cases stayed in the
   // default scope. Exercise real start/outbound routing, with only the SDK faked
