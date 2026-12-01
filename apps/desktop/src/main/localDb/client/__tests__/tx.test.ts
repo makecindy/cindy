@@ -208,6 +208,7 @@ CREATE TABLE subagent_runs (
   rewind_at INTEGER,
   deleted_at INTEGER
 );
+${fs.readFileSync(path.resolve('drizzle/0170_subagent_transcript_entries.sql'), 'utf8')}
 CREATE TABLE im_bindings (
   channel TEXT NOT NULL,
   bot_context_id TEXT NOT NULL,
@@ -2996,6 +2997,10 @@ describe('db worker tx handlers', () => {
         ],
       );
 
+      // The run tombstone is retained. Verify the stored bodies on either side of the turn boundary.
+      await client.exec(`INSERT INTO subagent_transcript_entries (run_id, event_id, revision, entry)
+        SELECT id, 'entry', 1, 'private output' FROM subagent_runs`);
+
       await expect(
         client.tx('message.delete', {
           sessionId: 's1',
@@ -3021,6 +3026,7 @@ describe('db worker tx handlers', () => {
         ],
         subagentRunIds: ['linked', 'parentless-claude', 'parentless-codex', 'parentless-pi'],
       });
+      expect(await client.query('SELECT run_id FROM subagent_transcript_entries')).toEqual([{ run_id: 'next-claude' }]);
       expect(await client.query('SELECT message_id FROM mcp_app_view_states')).toEqual([{ message_id: 'after' }]);
 
       await expect(

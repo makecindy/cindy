@@ -1178,6 +1178,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
     scheduler: hostScheduler.mcp,
+    getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
@@ -1192,9 +1193,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
-    onTaskRevealed: (sessionId, time) => {
+    onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
-      eventHub.publish({ type: 'session_changed', action: 'create', sessionId });
+      eventHub.publish({
+        type: 'session_changed',
+        action: 'create',
+        sessionId,
+        ...(status !== 'active' ? { includeArchived: true } : {}),
+      });
     },
     getLoginEmail: () => accountUser?.email ?? null,
     getUser: () => accountUser,
@@ -1980,6 +1986,7 @@ const hostSessionControl = createHostSessionControl({
 bindHostSessionRuntimeHooks(runtimeSelection);
 
 const subagentReads = createSubagentReadService({
+  locateCodexChild: async (parent, child) => codexRuntime?.codexHistory.locateCodexChild(parent, child),
   getUserDataDir,
   isBoundaryPending: () => runtime.state !== 'ready',
   activeOwnerScopeKey: () => {

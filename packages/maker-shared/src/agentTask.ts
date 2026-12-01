@@ -219,8 +219,15 @@ export function normalizeWorkflowProgressEntries(
   return out.length > 0 ? out : undefined;
 }
 
+export type ReportedSubagentActivity = 'unknown' | 'idle' | 'requires_action' | 'observed';
+
+export function reportedSubagentActivity(value: unknown): ReportedSubagentActivity | undefined {
+  return value === 'unknown' || value === 'idle' || value === 'requires_action' || value === 'observed' ? value : undefined;
+}
+
 export interface AgentTaskUpdate {
-  provider: 'claude-code' | 'codex' | 'pi';
+  reportedActivity?: ReportedSubagentActivity;
+  provider: 'claude-code' | 'codex' | 'pi' | 'acp';
   taskId: string;
   parentToolUseId?: string;
   status: AgentTaskStatus;
@@ -387,7 +394,7 @@ const COLLAB_SPAWN_TOOL_RE = /^collab:spawn/i;
  * Runtime names are projected by parseMessageToolUse before card classification.
  */
 export function isSubagentSpawnToolName(toolName: string): boolean {
-  return toolName === 'Agent'
+  return toolName === 'acp:subagent' || toolName === 'Agent'
     || toolName === 'Task'
     || toolName === PI_SUBAGENT_TOOL_NAME
     // Codex collab 的 spawn 工具名按版本变化(`collab:spawn` / `collab:spawnAgent`),
@@ -430,7 +437,7 @@ export const PI_SUBAGENT_RUNTIME_TOOL_NAME = 'cindy_subagent';
  */
 export function normalizeAgentTaskUpdate(
   data: unknown,
-  source?: 'claude-code' | 'codex' | 'pi',
+  source?: 'claude-code' | 'codex' | 'pi' | 'acp',
 ): AgentTaskUpdate | null {
   if (!data || typeof data !== 'object') return null;
   const raw = data as Record<string, unknown>;
@@ -445,9 +452,9 @@ export function normalizeAgentTaskUpdate(
     rawStatus === 'completed' || rawStatus === 'failed' || rawStatus === 'stopped'
       ? rawStatus
       : 'running';
-  const provider = raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi'
+  const provider = raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi' || raw.provider === 'acp'
     ? raw.provider
-    : source === 'codex' || source === 'pi'
+    : source === 'codex' || source === 'pi' || source === 'acp'
       ? source
       : 'claude-code';
   const usageRaw = raw.usage && typeof raw.usage === 'object' ? raw.usage as Record<string, unknown> : null;
@@ -464,6 +471,7 @@ export function normalizeAgentTaskUpdate(
   const recentActivities = normalizeSubagentRecentActivities(raw.recentActivities);
   return {
     provider,
+    ...(provider === 'acp' ? { reportedActivity: reportedSubagentActivity(raw.reportedActivity) } : {}),
     taskId: taskId ?? parentToolUseId!,
     ...(parentToolUseId ? { parentToolUseId } : {}),
     status,
@@ -539,7 +547,7 @@ export function isSameAgentTaskAlias(left: AgentTaskUpdate, right: AgentTaskUpda
 export function applyAgentTaskUpdateEvent(
   prevMap: ReadonlyMap<string, AgentTaskUpdate> | undefined,
   data: unknown,
-  source: 'claude-code' | 'codex' | 'pi' | undefined,
+  source: 'claude-code' | 'codex' | 'pi' | 'acp' | undefined,
   nowIso: string,
 ): Map<string, AgentTaskUpdate> | null {
   const update = normalizeAgentTaskUpdate(data, source);
@@ -593,8 +601,9 @@ export function findAgentTaskUpdate(
  * data only — each client renders status/provider/usage labels in its own locale.
  */
 export interface AgentTaskCardModel {
+  reportedActivity?: ReportedSubagentActivity;
   status: AgentTaskStatus;
-  provider: 'claude-code' | 'codex' | 'pi';
+  provider: 'claude-code' | 'codex' | 'pi' | 'acp';
   /** Best title, or null when nothing usable was found (caller supplies its own fallback). */
   title: string | null;
   description?: string;
@@ -699,11 +708,11 @@ export function buildAgentTaskCardModel(input: {
   // callers (AgentTaskCard / listSessionTasks). With no tool name (history
   // replay of a legacy update card) fall back to the provider heuristic below,
   // matching AgentTaskCard's claudeProtocolResult.
-  const providerFallback: 'claude-code' | 'codex' | 'pi' =
+  const providerFallback: 'claude-code' | 'codex' | 'pi' | 'acp' =
     update?.provider
     ?? (toolName?.startsWith('collab:')
       ? 'codex'
-      : toolName === PI_SUBAGENT_TOOL_NAME
+      : toolName === 'acp:subagent' ? 'acp' : toolName === PI_SUBAGENT_TOOL_NAME
         ? 'pi'
         : 'claude-code');
   const claudeProtocolResult = toolName !== undefined
@@ -744,6 +753,7 @@ export function buildAgentTaskCardModel(input: {
   return {
     status,
     provider,
+    ...(update?.reportedActivity ? { reportedActivity: update.reportedActivity } : {}),
     title: title ?? null,
     ...(description ? { description } : {}),
     ...(summary ? { summary } : {}),

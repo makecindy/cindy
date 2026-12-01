@@ -654,14 +654,17 @@ function getInstallCommand(useUpstream = false): string {
     const fallback = mirrorBase && !useUpstream
       ? `try { $cuaScript = ${download} } catch { $cuaScript = Invoke-RestMethod -ErrorAction Stop -Uri '${upstreamScripts}/install.ps1' }`
       : `$cuaScript = ${download}`;
-    return `${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
+    // Keep upstream install.ps1 from running `cua-driver connect` (which writes
+    // raw cua-driver MCP/Skill entries into other local agents) or `cua-driver test`.
+    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
   }
   const url = useUpstream ? `${upstreamScripts}/install.sh` : unixInstallUrl;
   const download = `curl -fsSL '${url}'`;
   const fallback = mirrorBase && !useUpstream ? ` || cua_script="$(curl -fsSL '${upstreamScripts}/install.sh')"` : '';
   // Capture each fetch separately: partial bytes from a failed mirror transfer
   // must never be concatenated with a successful upstream script.
-  return `cua_script="$(${download})"${fallback}; [ $? -eq 0 ] && /bin/bash -c "$cua_script"`;
+  // Keep upstream install.sh from running `cua-driver connect` or `cua-driver test`.
+  return `cua_script="$(${download})"${fallback}; [ $? -eq 0 ] && CUA_DRIVER_NO_CONNECT=1 CUA_DRIVER_NO_TEST=1 /bin/bash -c "$cua_script"`;
 }
 
 function getPermissionPlatform(): ComputerDriverPermissionPlatform {
@@ -945,6 +948,12 @@ function runProcessWithActivityTimeout(
         ...process.env,
         CUA_DRIVER_NO_MODIFY_PATH: '1',
         CUA_DRIVER_RS_NO_MODIFY_PATH: '1',
+        // Cindy owns desktop automation via cindy_computer. Never let the
+        // upstream installer auto-run `cua-driver connect` (which registers raw
+        // cua-driver MCP in Claude/Codex/Cursor and links the cua-driver Skill
+        // into ~/.agents/skills + ~/.claude/skills) or `cua-driver test`.
+        CUA_DRIVER_NO_CONNECT: '1',
+        CUA_DRIVER_NO_TEST: '1',
         ...options.extraEnv,
       },
     });
