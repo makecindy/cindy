@@ -12179,6 +12179,7 @@
       "scanToOpen": "Scanne den Code, um die Cindy-App zu öffnen, und melde dich mit demselben Konto an",
       "scanAnother": "Weiteres Gerät scannen",
       "scanAnotherHint": "Cindy auf einem anderen Smartphone öffnen",
+      "scanAnotherToLogin": "Auf weiterem Gerät anmelden",
       "myDevices": "Meine Geräte",
       "deviceOffline": "Offline",
       "allowControl": "Geräten mit demselben Konto die Steuerung dieses Computers erlauben",

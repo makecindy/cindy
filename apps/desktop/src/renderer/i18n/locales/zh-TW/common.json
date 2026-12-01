@@ -12131,6 +12131,7 @@
       "scanToOpen": "掃碼開啟 Cindy App，並登入同一帳號",
       "scanAnother": "掃碼新增另一台裝置",
       "scanAnotherHint": "在另一台手機上開啟 Cindy",
+      "scanAnotherToLogin": "掃碼登入另一台裝置",
       "myDevices": "我的裝置",
       "deviceOffline": "離線",
       "allowControl": "允許同帳號裝置控制本機",
