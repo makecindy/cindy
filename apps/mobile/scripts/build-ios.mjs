@@ -62,7 +62,7 @@ import {
 } from './release-lib.mjs';
 import { archiveIosSymbols, buildExportOptionsPlist, resolveIosSigningEnv } from './lib/ios-local.mjs';
 import { clearBundlerCache } from './lib/bundler-cache.mjs';
-import { withUserGemPodOnPath } from './sim-pod-install.mjs';
+import { withUserCargoOnPath, withUserGemPodOnPath } from './sim-pod-install.mjs';
 import { readEmbeddedRuntimeVersionFromIpa } from './lib/embedded-runtime.mjs';
 import {
   mobileClientBundleEnv,
@@ -173,8 +173,8 @@ function run(cmd, args, opts = {}) {
 function buildIpa(env, region) {
   // 签名参数(非机密描述符)由 region JSON 提供,构建时强制解析。
   const sign = resolveIosSigningEnv(region);
-  // prebuild 自己也可能调用 pod,两步都要用补全后的 PATH。
-  const podEnv = withUserGemPodOnPath({ env });
+  // prebuild 会调用 cargo(agent-net-native) 且也可能调用 pod，两步都要用补全后的 PATH。
+  const podEnv = withUserCargoOnPath({ env: withUserGemPodOnPath({ env }) });
   run(NPX, ['--yes', 'expo', 'prebuild', '--platform', 'ios', '--clean'], { env: podEnv });
   run(NPX, ['--yes', 'pod-install'], { env: podEnv });
 
