@@ -4041,9 +4041,6 @@ export class Session {
   }
 
   private async runEventLoop(): Promise<void> {
-    let observedEventCount = 0;
-    let lastEventType: string | null = null;
-    let lastEventAt: number | null = null;
     try {
       const iterator = this.handle.events()[Symbol.asyncIterator]();
       while (true) {
@@ -4077,9 +4074,6 @@ export class Session {
         }
         if (result.done) break;
         const event = result.value;
-        observedEventCount += 1;
-        lastEventType = typeof event?.type === 'string' ? event.type : null;
-        lastEventAt = Date.now();
         this.releaseSendReservationIfObserved();
         let observedGeneration = awaitingGeneration;
         if (
@@ -4169,9 +4163,9 @@ export class Session {
     const loopMeta = {
       unfinishedTurn,
       turnGeneration: this.turnGeneration,
-      observedEventCount,
-      lastEventType,
-      lastEventAgoMs: lastEventAt !== null ? Math.max(0, Date.now() - lastEventAt) : null,
+      // Reuse fan-out/watchdog observations; diagnostics add no per-event work.
+      lastEventType: this.lastEventType,
+      lastProductActivityAgoMs: this.lastEventAt > 0 ? Math.max(0, Date.now() - this.lastEventAt) : null,
       handleTurnRunning: this.isHandleTurnRunning(),
       ...(handleDiag ? { handle: handleDiag } : {}),
     };
