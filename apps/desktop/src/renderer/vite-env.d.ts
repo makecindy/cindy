@@ -3405,7 +3405,14 @@ interface ElectronAPI {
   onRsbBrowserCommand: (
     callback: (payload: {
       command:
-        'go-back' | 'go-forward' | 'reload' | 'close-tab' | 'right-tab-prev' | 'right-tab-next';
+        | 'go-back'
+        | 'go-forward'
+        | 'reload'
+        | 'close-tab'
+        | 'right-tab-prev'
+        | 'right-tab-next'
+        | 'app-shortcut';
+      shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
   ) => () => void;
 

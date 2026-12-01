@@ -909,6 +909,8 @@ export interface ModelSelectorBaseProps {
   purpose: ModelSelectorPurpose;
   /** Nonzero request from a terminal-error recovery action; selection still uses the normal transaction. */
   openRequest?: number;
+  /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
+  toggleRequest?: number;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
   'data-setting-id'?: string;
@@ -4808,6 +4810,7 @@ function useTailCollapse(
 
 export function ModelSelector({
   openRequest = 0,
+  toggleRequest = 0,
   onOpenRequestConsumed,
   pluginModels,
   modelGroups,
@@ -4984,6 +4987,13 @@ export function ModelSelector({
     handleOpenChange(true);
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, disabled, handleOpenChange, onOpenRequestConsumed]);
+
+  const consumedToggleRequest = useRef(0);
+  useEffect(() => {
+    if (!toggleRequest || consumedToggleRequest.current === toggleRequest || disabled) return;
+    consumedToggleRequest.current = toggleRequest;
+    handleOpenChange(!openRef.current);
+  }, [toggleRequest, disabled, handleOpenChange]);
 
   useEffect(() => {
     const composer = composerRef?.current;

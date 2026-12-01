@@ -8430,6 +8430,122 @@
         "switch-session-9": {
           "label": "切換到第 9 個任務",
           "description": "跳轉到側邊欄第 9 個可見任務"
+        },
+        "command-palette": {
+          "label": "開啟命令面板",
+          "description": "快速搜尋並跳轉任務，輸入 > 僅搜尋可執行命令"
+        },
+        "command-palette-commands": {
+          "label": "開啟命令清單",
+          "description": "直接以命令模式開啟命令面板"
+        },
+        "search-tasks": {
+          "label": "搜尋任務",
+          "description": "展開並聚焦側邊欄任務搜尋框"
+        },
+        "toggle-inbox": {
+          "label": "切換收件匣模式",
+          "description": "在任務收件匣與一般任務清單之間切換"
+        },
+        "session-prev": {
+          "label": "清單上一個任務",
+          "description": "沿側邊欄清單向上切換至上一個任務"
+        },
+        "session-next": {
+          "label": "清單下一個任務",
+          "description": "沿側邊欄清單向下切換至下一個任務"
+        },
+        "session-next-attention": {
+          "label": "跳至下一個待處理任務",
+          "description": "跳轉至下一個有未讀結果或等待你確認的任務"
+        },
+        "shortcut-cheatsheet": {
+          "label": "快速鍵速查表",
+          "description": "彈出目前所有生效快速鍵的速查浮層"
+        },
+        "archive-or-complete-task": {
+          "label": "封存 / 完成目前任務",
+          "description": "收件匣模式下標記完成，一般清單模式下封存目前任務"
+        },
+        "snooze-task": {
+          "label": "稍後提醒",
+          "description": "為目前任務設定稍後提醒時間，暫離收件匣"
+        },
+        "edit-task-tags": {
+          "label": "編輯任務標籤",
+          "description": "開啟目前任務的標籤編輯器"
+        },
+        "delete-task": {
+          "label": "刪除目前任務",
+          "description": "二次確認後刪除目前任務"
+        },
+        "toggle-task-pin": {
+          "label": "置頂 / 取消置頂",
+          "description": "將目前任務置頂或取消置頂"
+        },
+        "rename-task": {
+          "label": "重新命名目前任務",
+          "description": "進入頂部標題列行內重新命名"
+        },
+        "toggle-task-mute": {
+          "label": "靜音 / 取消靜音通知",
+          "description": "切換目前任務的通知提醒狀態"
+        },
+        "fork-task": {
+          "label": "在新任務中繼續",
+          "description": "基於目前任務分叉建立一個新任務"
+        },
+        "copy-conversation-markdown": {
+          "label": "複製對話為 Markdown",
+          "description": "將目前任務對話內容複製為 Markdown"
+        },
+        "open-task-new-window": {
+          "label": "在新視窗開啟任務",
+          "description": "在獨立桌面視窗中開啟目前任務"
+        },
+        "focus-composer": {
+          "label": "聚焦輸入框",
+          "description": "將游標快速回到目前任務的訊息輸入框"
+        },
+        "open-model-picker": {
+          "label": "切換模型",
+          "description": "開啟或關閉輸入框的模型選擇面板"
+        },
+        "toggle-plan-mode": {
+          "label": "切換計畫模式",
+          "description": "在目前輸入框中開啟或關閉計畫模式"
+        },
+        "toggle-fast-mode": {
+          "label": "切換快速模式",
+          "description": "在目前輸入框中開啟或關閉快速模式"
+        },
+        "increase-reasoning-effort": {
+          "label": "提高推理強度",
+          "description": "調高目前輸入框的推理強度檔位"
+        },
+        "decrease-reasoning-effort": {
+          "label": "降低推理強度",
+          "description": "調低目前輸入框的推理強度檔位"
+        },
+        "toggle-right-sidebar": {
+          "label": "切換右側工具欄",
+          "description": "收起或展開右側工具面板"
+        },
+        "toggle-review-tab": {
+          "label": "切換變更審查面板",
+          "description": "在右側欄開啟或關閉目前任務的 Git 變更審查"
+        },
+        "open-file-browser": {
+          "label": "開啟 / 返回檔案瀏覽器",
+          "description": "在目前任務對話與工作區檔案瀏覽器之間切換"
+        },
+        "switch-split-pane": {
+          "label": "切換分割窗格",
+          "description": "同窗多任務分割畫面時切換至下一個窗格"
+        },
+        "open-browser-tab": {
+          "label": "新增內建瀏覽器分頁",
+          "description": "在右側欄中新增一個內建瀏覽器分頁"
         }
       },
       "none": "未設定",
@@ -8684,6 +8800,62 @@
             "error": "Cindy 暫時無法讀取手把，正在重試。",
             "unavailable": "這台電腦還不能讀取手把。"
           }
+        }
+      },
+      "subtitle": "點擊任一快速鍵鍵帽即可錄入新組合鍵。",
+      "subtitleWithCheatSheet": "點擊任一快速鍵鍵帽即可錄入新組合鍵，隨時按 {{shortcut}} 檢視快速鍵速查表。",
+      "searchPlaceholder": "依名稱、說明或按鍵搜尋快速鍵…",
+      "clickToSet": "點擊設定",
+      "clickToEdit": "點擊修改快速鍵",
+      "emptyFilter": "沒有符合目前搜尋或篩選條件的快速鍵。",
+      "badges": {
+        "global": "全域",
+        "systemConvention": "系統慣例"
+      },
+      "filter": {
+        "all": "全部",
+        "customized": "已自訂",
+        "customizedWithCount": "已自訂（{{count}}）",
+        "unset": "未設定",
+        "aria": "篩選快速鍵"
+      },
+      "groups": {
+        "navigation": "導覽與命令面板",
+        "task": "任務操作",
+        "composer": "輸入框與模型",
+        "workspace": "工作區與面板",
+        "document": "文件與編輯",
+        "browser": "內建瀏覽器"
+      },
+      "conflictBar": {
+        "message": "「{{combo}}」目前是「{{name}}」的快速鍵",
+        "shortMessage": "已被「{{name}}」佔用",
+        "replace": "取代原快速鍵",
+        "rerecord": "重錄"
+      },
+      "yielded": {
+        "shortcut": "預設按鍵與「{{name}}」的快速鍵衝突，已停用。點選右側可重新設定。",
+        "voice": "預設鍵位因與語音輸入快速鍵衝突已自動讓位，點擊右側可重新設定"
+      },
+      "quickSwitchRange": {
+        "label": "快速切換至第 1–9 個可見任務",
+        "description": "按住修飾鍵顯示側邊欄序號，展開後可逐項自訂或清除",
+        "slot": "第 {{index}} 個任務"
+      },
+      "compatibility": {
+        "title": "終端機相容與相關輸入",
+        "goToSettings": "前往設定",
+        "terminalPreferCtrl": {
+          "label": "內建終端機優先接收 Ctrl 快速鍵",
+          "description": "焦點在內建終端機內時，保留 Shell、Vim、Tmux 的 Ctrl+B/C/E/K/N/F/R 等按鍵，僅保留 Ctrl+` 跳出。"
+        },
+        "voiceInput": {
+          "label": "語音輸入快速鍵",
+          "description": "在語音輸入設定中配置按住說話與語音轉文字快速鍵"
+        },
+        "messageSend": {
+          "label": "訊息傳送快速鍵",
+          "description": "在一般設定中選擇按 Enter 或組合鍵傳送訊息"
         }
       }
     },
@@ -24613,5 +24785,42 @@
     "review": "$t(macControlPermission.selectApp)\n系統若提供「選擇 App」，可限定控制範圍。完整控制可存取所有 App 和資料。若同意，請逐項閱讀並按「OK」確認，再按視窗底部的允許按鈕。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「Override System Protections」；已在清單中的，在 ⓘ 裡打開「Control Your Entire Mac and All Apps」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
     "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「System & App Protection Override」按 {{app}} 右側的 ⓘ，打開「Control Your Entire Mac and All Apps」。"
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "命令面板",
+      "placeholder": "搜尋任務，或輸入 > 執行命令…",
+      "commandsPlaceholder": "輸入命令名稱…",
+      "empty": "沒有相符的任務或命令",
+      "completeTask": "完成目前任務",
+      "archiveTask": "封存目前任務",
+      "openShortcutSettings": "自訂快速鍵",
+      "openAutomations": "前往自動化",
+      "openSkills": "前往技能",
+      "commandPrefixHint": "輸入 > 篩選命令",
+      "footerNavigate": "選擇",
+      "footerRun": "執行",
+      "footerClose": "關閉",
+      "sections": {
+        "tasks": "任務",
+        "commands": "命令"
+      }
+    },
+    "cheatsheet": {
+      "title": "快速鍵速查表",
+      "customize": "自訂快速鍵",
+      "searchPlaceholder": "搜尋快速鍵…",
+      "empty": "沒有相符的快速鍵",
+      "hint": "搜尋可找到預設未設定快速鍵的進階命令。你可以在「設定 → 鍵盤快速鍵」設定按鍵。"
+    },
+    "toast": {
+      "taskCompleted": "已完成目前任務",
+      "taskArchived": "已封存目前任務",
+      "taskMarkedDone": "本輪已標記為已讀",
+      "undo": "復原",
+      "noAttentionTasks": "目前沒有待處理的任務",
+      "notificationsMuted": "已靜音該任務通知",
+      "notificationsUnmuted": "已恢復該任務通知"
+    }
   }
 }

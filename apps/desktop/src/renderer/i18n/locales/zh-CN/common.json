@@ -8424,6 +8424,122 @@
         "switch-session-9": {
           "label": "切换到第 9 个任务",
           "description": "跳转到侧边栏第 9 个可见任务"
+        },
+        "command-palette": {
+          "label": "打开命令面板",
+          "description": "快速搜索并跳转任务，输入 > 仅搜索可执行命令"
+        },
+        "command-palette-commands": {
+          "label": "打开命令列表",
+          "description": "直接以命令模式打开命令面板"
+        },
+        "search-tasks": {
+          "label": "搜索任务",
+          "description": "展开并聚焦侧边栏任务搜索框"
+        },
+        "toggle-inbox": {
+          "label": "切换收件箱模式",
+          "description": "在任务收件箱与普通任务列表之间切换"
+        },
+        "session-prev": {
+          "label": "列表上一个任务",
+          "description": "沿侧边栏列表向上切换到上一个任务"
+        },
+        "session-next": {
+          "label": "列表下一个任务",
+          "description": "沿侧边栏列表向下切换到下一个任务"
+        },
+        "session-next-attention": {
+          "label": "跳到下一个待处理任务",
+          "description": "跳转到下一个有未读结果或等待你确认的任务"
+        },
+        "shortcut-cheatsheet": {
+          "label": "快捷键速查表",
+          "description": "弹出当前所有生效快捷键的速查浮层"
+        },
+        "archive-or-complete-task": {
+          "label": "归档 / 完成当前任务",
+          "description": "收件箱模式下标记完成，普通列表模式下归档当前任务"
+        },
+        "snooze-task": {
+          "label": "稍后提醒",
+          "description": "为当前任务设置稍后提醒时间，暂离收件箱"
+        },
+        "edit-task-tags": {
+          "label": "编辑任务标签",
+          "description": "打开当前任务的标签编辑器"
+        },
+        "delete-task": {
+          "label": "删除当前任务",
+          "description": "二次确认后删除当前任务"
+        },
+        "toggle-task-pin": {
+          "label": "置顶 / 取消置顶",
+          "description": "将当前任务置顶或取消置顶"
+        },
+        "rename-task": {
+          "label": "重命名当前任务",
+          "description": "进入顶部标题栏行内重命名"
+        },
+        "toggle-task-mute": {
+          "label": "静音 / 取消静音通知",
+          "description": "切换当前任务的通知提醒状态"
+        },
+        "fork-task": {
+          "label": "在新任务中继续",
+          "description": "基于当前任务分叉创建一个新任务"
+        },
+        "copy-conversation-markdown": {
+          "label": "复制对话为 Markdown",
+          "description": "将当前任务对话内容复制为 Markdown"
+        },
+        "open-task-new-window": {
+          "label": "在新窗口打开任务",
+          "description": "在独立桌面窗口中打开当前任务"
+        },
+        "focus-composer": {
+          "label": "聚焦输入框",
+          "description": "将光标快速回到当前任务的消息输入框"
+        },
+        "open-model-picker": {
+          "label": "切换模型",
+          "description": "打开或关闭输入框的模型选择面板"
+        },
+        "toggle-plan-mode": {
+          "label": "切换计划模式",
+          "description": "在当前输入框中开启或关闭计划模式"
+        },
+        "toggle-fast-mode": {
+          "label": "切换快速模式",
+          "description": "在当前输入框中开启或关闭快速模式"
+        },
+        "increase-reasoning-effort": {
+          "label": "提高推理强度",
+          "description": "调高当前输入框的推理强度档位"
+        },
+        "decrease-reasoning-effort": {
+          "label": "降低推理强度",
+          "description": "调低当前输入框的推理强度档位"
+        },
+        "toggle-right-sidebar": {
+          "label": "切换右侧工具栏",
+          "description": "收起或展开右侧工具面板"
+        },
+        "toggle-review-tab": {
+          "label": "切换变更审查面板",
+          "description": "在右侧栏打开或关闭当前任务的 Git 变更审查"
+        },
+        "open-file-browser": {
+          "label": "打开 / 返回文件浏览器",
+          "description": "在当前任务对话与工作区文件浏览器之间切换"
+        },
+        "switch-split-pane": {
+          "label": "切换分屏焦距",
+          "description": "同窗多任务分屏时切换到下一个分栏"
+        },
+        "open-browser-tab": {
+          "label": "新建内置浏览器标签页",
+          "description": "在右侧栏中新建一个内置浏览器标签页"
         }
       },
       "none": "未设置",
@@ -8684,6 +8800,62 @@
             "error": "Cindy 暂时无法读取手柄，正在重试。",
             "unavailable": "这台电脑还不能读取手柄。"
           }
+        }
+      },
+      "subtitle": "点击任意快捷键帽即可录入新组合键。",
+      "subtitleWithCheatSheet": "点击任意快捷键帽即可录入新组合键，随时按 {{shortcut}} 查看快捷键速查表。",
+      "searchPlaceholder": "按名称、说明或按键搜索快捷键…",
+      "clickToSet": "点击设置",
+      "clickToEdit": "点击修改快捷键",
+      "emptyFilter": "没有符合当前搜索或筛选条件的快捷键。",
+      "badges": {
+        "global": "全局",
+        "systemConvention": "系统惯例"
+      },
+      "filter": {
+        "all": "全部",
+        "customized": "已自定义",
+        "customizedWithCount": "已自定义（{{count}}）",
+        "unset": "未设置",
+        "aria": "筛选快捷键"
+      },
+      "groups": {
+        "navigation": "导航与命令面板",
+        "task": "任务操作",
+        "composer": "输入框与模型",
+        "workspace": "工作区与面板",
+        "document": "文档与编辑",
+        "browser": "内置浏览器"
+      },
+      "conflictBar": {
+        "message": "「{{combo}}」当前已绑定给「{{name}}」",
+        "shortMessage": "已被「{{name}}」占用",
+        "replace": "替换原绑定",
+        "rerecord": "重录"
+      },
+      "yielded": {
+        "shortcut": "默认键位因与既有「{{name}}」绑定冲突已自动让位，点击右侧可重新设置",
+        "voice": "默认键位因与语音输入快捷键冲突已自动让位，点击右侧可重新设置"
+      },
+      "quickSwitchRange": {
+        "label": "快速切换到第 1–9 个可见任务",
+        "description": "按住修饰键显示侧边栏序号，展开后可逐项自定义或清除",
+        "slot": "第 {{index}} 个任务"
+      },
+      "compatibility": {
+        "title": "终端兼容与相关输入",
+        "goToSettings": "前往设置",
+        "terminalPreferCtrl": {
+          "label": "内置终端优先接收 Ctrl 快捷键",
+          "description": "焦点在内置终端内时，保留 Shell、Vim、Tmux 的 Ctrl+B/C/E/K/N/F/R 等按键，仅保留 Ctrl+` 跳出。"
+        },
+        "voiceInput": {
+          "label": "语音输入快捷键",
+          "description": "在语音输入设置中配置按住说话与语音转文字快捷键"
+        },
+        "messageSend": {
+          "label": "消息发送快捷键",
+          "description": "在通用设置中选择按 Enter 或组合键发送消息"
         }
       }
     },
@@ -24613,5 +24785,42 @@
     "review": "$t(macControlPermission.selectApp)\n系统若提供「选择 App」，可限定控制范围。整机控制允许访问所有应用和数据。如果同意，请逐项阅读并点「OK」确认，再点窗口底部的允许按钮。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「Override System Protections」；已在列表中的，在 ⓘ 里打开「Control Your Entire Mac and All Apps」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
     "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「System & App Protection Override」里点 {{app}} 右侧的 ⓘ，打开「Control Your Entire Mac and All Apps」。"
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "命令面板",
+      "placeholder": "搜索任务，或输入 > 运行命令…",
+      "commandsPlaceholder": "输入命令名称…",
+      "empty": "没有匹配的任务或命令",
+      "completeTask": "完成当前任务",
+      "archiveTask": "归档当前任务",
+      "openShortcutSettings": "自定义快捷键",
+      "openAutomations": "前往自动化",
+      "openSkills": "前往技能",
+      "commandPrefixHint": "输入 > 筛选命令",
+      "footerNavigate": "选择",
+      "footerRun": "执行",
+      "footerClose": "关闭",
+      "sections": {
+        "tasks": "任务",
+        "commands": "命令"
+      }
+    },
+    "cheatsheet": {
+      "title": "快捷键速查表",
+      "customize": "自定义快捷键",
+      "searchPlaceholder": "搜索快捷键…",
+      "empty": "没有匹配的快捷键",
+      "hint": "默认未绑定的高级命令可在搜索时查看，或前往「设置 → 键盘快捷键」配置。"
+    },
+    "toast": {
+      "taskCompleted": "已完成当前任务",
+      "taskArchived": "已归档当前任务",
+      "taskMarkedDone": "本轮已标记为已读",
+      "undo": "撤销",
+      "noAttentionTasks": "当前没有待处理的任务",
+      "notificationsMuted": "已静音该任务通知",
+      "notificationsUnmuted": "已恢复该任务通知"
+    }
   }
 }
