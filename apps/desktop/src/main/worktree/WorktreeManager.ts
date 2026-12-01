@@ -120,6 +120,9 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+// Checkout and quarantine markers do not own the session's canonical path.
+const metadataOnlyWrite = { syncDb: false };
+
 function clearQuarantinePath(meta: WorktreeMeta): WorktreeMeta {
   const next = { ...meta };
   delete next.quarantinePath;
@@ -1254,7 +1257,7 @@ async function createWorktreeInner(
           if (!current || current.generation !== generation || !current.backgroundCheckoutPending) return;
           const next = { ...current };
           delete next.backgroundCheckoutPending;
-          await store.set(req.sessionId, next);
+          await store.set(req.sessionId, next, undefined, metadataOnlyWrite);
         });
       } catch (err) {
         log.warn(
@@ -1682,7 +1685,7 @@ async function removeWorktreeForSessionInner(
     if (!quarantineExists && originalExists) {
       const repaired = clearQuarantinePath(meta);
       try {
-        await store.set(sessionId, repaired);
+        await store.set(sessionId, repaired, undefined, metadataOnlyWrite);
       } catch (err) {
         log.warn(
           `[worktree] failed to clear stale quarantine marker for ${meta.path}:`,
@@ -1832,7 +1835,7 @@ async function removeWorktreeForSessionInner(
         await gitExec(['worktree', 'move', currentQuarantinePath, meta.path], meta.baseRepo);
         quarantinePath = null;
         try {
-          await store.set(sessionId, clearQuarantinePath(meta));
+          await store.set(sessionId, clearQuarantinePath(meta), undefined, metadataOnlyWrite);
         } catch (err) {
           log.warn(
             `[worktree] failed to clear persisted quarantine state for ${meta.path}:`,
@@ -1848,7 +1851,7 @@ async function removeWorktreeForSessionInner(
         // Preserve the actual path if the move-back itself fails; losing the
         // store entry would make the quarantined user data unreachable.
         try {
-          await store.set(sessionId, { ...meta, quarantinePath: currentQuarantinePath });
+          await store.set(sessionId, { ...meta, quarantinePath: currentQuarantinePath }, undefined, metadataOnlyWrite);
         } catch (storeErr) {
           log.error(
             `[worktree] failed to persist quarantined worktree ${currentQuarantinePath}:`,
@@ -1882,7 +1885,7 @@ async function removeWorktreeForSessionInner(
         // crash windows: after the marker is written but before the move, startup
         // can clear the stale marker because the original path still exists; after
         // the move, startup can continue from the persisted quarantine path.
-        await store.set(sessionId, { ...meta, quarantinePath: candidate });
+        await store.set(sessionId, { ...meta, quarantinePath: candidate }, undefined, metadataOnlyWrite);
         quarantinePath = candidate;
         removalPath = candidate;
         // Atomically move the registered worktree out of its user-visible path

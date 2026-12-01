@@ -180,6 +180,65 @@ describe('createWorktree naming authority', () => {
     await vi.waitFor(() => expect(checkoutLease.release).toHaveBeenCalledExactlyOnceWith({}));
   });
 
+  // #14274: createWorktree and discard must preserve a competing task's path.
+  // The store-only test covers initial publication, not the second write after
+  // a delayed checkout. Unit tier: real registry writes with fake Git and DB.
+  it('keeps DB sync deferred when a background checkout finishes after a competing task claims the id', async () => {
+    const registry = await import('../worktree/worktreeStoreCore');
+    const sessionId = 'competing-task';
+    const originalPath = path.join(baseRepo, 'existing-worktree');
+    const sessionPaths = new Map<string, string | null>();
+    registry.configureWorktreeStorePorts({
+      getStore: () => ({
+        get: () => Object.fromEntries(storeMap),
+        set: (_key, records) => {
+          storeMap.clear();
+          for (const [id, meta] of Object.entries(records)) storeMap.set(id, meta);
+        },
+      }),
+      getCleanupStore: () => ({ get: () => [], set: () => {} }),
+    });
+    registry.configureWorktreeStoreDbSync(async (id, worktreePath) => {
+      if (sessionPaths.has(id)) sessionPaths.set(id, worktreePath);
+    });
+    storeSetMock.mockImplementation(registry.set);
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let finishCheckout!: () => void;
+    const checkout = new Promise<{ stdout: string; stderr: string }>((resolve) => {
+      finishCheckout = () => resolve({ stdout: '', stderr: '' });
+    });
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) return checkout;
+      if (args[0] === 'worktree' && args[1] === 'move') fs.renameSync(args[2]!, args[3]!);
+      if (args[0] === 'worktree' && args[1] === 'remove') fs.rmdirSync(args.at(-1)!);
+      if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'abc123\n', stderr: '' };
+      if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      return previousGit(args, ...rest);
+    });
+
+    const managedPath = path.join(baseRepo, '.cindy-worktrees', 'unclaimed');
+    try {
+      await expect(manager.createWorktree({ sessionId, baseRepo, name: 'unclaimed', sourceBranch: 'main' }, {
+        deferDbSync: true,
+        trackBackgroundCheckout: true,
+      })).resolves.toMatchObject({ ok: true, meta: { path: managedPath, backgroundCheckoutPending: true } });
+      sessionPaths.set(sessionId, originalPath);
+    } finally {
+      finishCheckout();
+      await manager.awaitBackgroundCheckout(sessionId);
+    }
+
+    expect(storeMap.get(sessionId)?.backgroundCheckoutPending).toBeUndefined();
+    expect(sessionPaths.get(sessionId)).toBe(originalPath);
+    fs.mkdirSync(managedPath, { recursive: true });
+    await expect(manager.discardPrecreatedWorktree(sessionId, managedPath, {
+      canRemove: async () => sessionPaths.get(sessionId) !== managedPath,
+    })).resolves.toEqual({ status: 'discarded', branchDeleted: true });
+    expect(sessionPaths.get(sessionId)).toBe(originalPath);
+    expect(storeMap.has(sessionId)).toBe(false);
+    expect(fs.readdirSync(path.dirname(managedPath))).toEqual([]);
+  });
+
   // A caller that hands the directory to a running agent must not get it before the tree is complete.
   it('awaitFullCheckout returns only after the full checkout, and fails with a rollback if it fails', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
