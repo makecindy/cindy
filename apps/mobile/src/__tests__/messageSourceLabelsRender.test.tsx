@@ -1587,6 +1587,27 @@ it('hides non-mismatch dispatchRoute and shows readable plugin names only on fal
   }
 });
 
+// Scope regression: render the same link and incoming task message through both real chat modes.
+it('keeps the ordinary session task link and message bubble when the companion chip is available', () => {
+  const reply = { ...msg('answer', '见[排查任务](cindy://session/example)', null), role: 'assistant' as const };
+  const incoming = msg('incoming', '结果已就绪', {
+    origin: { kind: 'session', senderSessionId: 'example', senderSessionTitle: '排查任务' },
+  });
+  const mounted = mount([reply, incoming], { onOpenSessionLink: vi.fn() });
+  try {
+    expect(mounted.host.textContent).toContain('↳\u00a0排查任务');
+    expect(mounted.host.querySelector('[data-testid="message.userBubble"]')).not.toBeNull();
+    mounted.rerender({ companion: true });
+    expect(mounted.host.textContent).not.toContain('↳\u00a0排查任务');
+    expect(mounted.host.querySelector('[data-testid="companion.taskLetterPill"]')).not.toBeNull();
+    mounted.rerender({ companion: false });
+    expect(mounted.host.textContent).toContain('↳\u00a0排查任务');
+    expect(mounted.host.querySelector('[data-testid="companion.taskLetterPill"]')).toBeNull();
+  } finally {
+    mounted.unmount();
+  }
+});
+
 // Component regression (companion task letter + started tasks, mirrors PC BotStartedTasks):
 // real MessageRenderer + companionProcessItems + remoteSessionStore.
 it('renders companion task letters as a collapsible left-aligned pill instead of a user bubble', () => {

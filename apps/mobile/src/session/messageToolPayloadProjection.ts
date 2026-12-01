@@ -8,7 +8,6 @@ import {
   formatPayloadToolUseSummary,
 } from '@/session/messagePayload';
 import { classifyOrcaDispatchTool } from '@/session/orcaCollab';
-import { isSendToSessionTool } from '@/session/companionStartedTasks';
 import type { RemoteMessage } from '@/session/types';
 
 export const MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES = 32 * 1024;
@@ -93,10 +92,7 @@ export function projectLargeSettledToolInputs(
           ? Object.fromEntries(['ghost_id', 'namespace', 'tool', 'grant_only'].flatMap((key) => {
             const value = (tool.input as Record<string, unknown>)[key];
             return (key === 'namespace' && value === null) || typeof value === 'boolean' || (typeof value === 'string' && value.length <= 256) ? [[key, value]] : [];
-          }))
-          : isSendToSessionTool(tool.toolName, tool.input) && /call_tool$/.test(tool.toolName)
-            ? { name: 'send_to_session' }
-            : null,
+          })) : null,
         mobilePayloadProjected: true,
         toolName: tool.toolName,
         toolUseId: tool.toolUseId,

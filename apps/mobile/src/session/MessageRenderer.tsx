@@ -500,7 +500,7 @@ const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefine
  * Teammate progress titles change with every running step. Only the running work row reads
  * them, so they travel by context: putting them in row actions re-rendered every visible row.
  */
-const CompanionProgressLabelsContext = createContext<{ working?: string | null; attention?: string }>({});
+const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
 
 /**
  * Row event handler with a fixed identity. The task page rebuilds most handlers whenever the
@@ -1988,9 +1988,9 @@ export function MessageRenderer({
   const stableEnterShareSelection = useLatestHandler(onEnterShareSelection);
   const stableLoadToolInput = useLatestHandler(onLoadToolInput);
   const stableRetryImageDelivery = useLatestHandler(onRetryImageDelivery);
-  const companionProgressLabels = useMemo(
-    () => ({ working: companionWorkingLabel, attention: companionAttentionLabel }),
-    [companionAttentionLabel, companionWorkingLabel],
+  const companionChatContext = useMemo(
+    () => ({ active: companion, working: companionWorkingLabel, attention: companionAttentionLabel }),
+    [companion, companionAttentionLabel, companionWorkingLabel],
   );
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
     onOpenPiSubagent: piSubagentOpenAction,
@@ -3213,7 +3213,7 @@ export function MessageRenderer({
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
-    <CompanionProgressLabelsContext.Provider value={companionProgressLabels}>
+    <CompanionChatContext.Provider value={companionChatContext}>
     <View
       style={styles.messageFrame}
       onTouchStart={handleHistoryTouchStart}
@@ -3374,7 +3374,7 @@ export function MessageRenderer({
       )}
                 </>
               </View>
-    </CompanionProgressLabelsContext.Provider>
+    </CompanionChatContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
@@ -5550,7 +5550,7 @@ function AgentTaskCard({
 function TeammateProcessCard({ item, actions }: { item: MobileWorkGroupItem; actions: MessageActions;
 }) {
   const title = useTeammateElapsedTitle(item.isStreaming === true, item.startedAtMs, item.durationMs);
-  const attentionLabel = useContext(CompanionProgressLabelsContext).attention;
+  const attentionLabel = useContext(CompanionChatContext).attention;
   return (
     <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
     <TeammateProcessContents item={item} actions={actions} />
@@ -5639,7 +5639,7 @@ function WorkGroupCard({
   );
   const header = presentation.header;
   const isStreaming = item.isStreaming === true;
-  const companionWorkingLabel = useContext(CompanionProgressLabelsContext).working;
+  const companionWorkingLabel = useContext(CompanionChatContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
   const expanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
   const lines = isStreaming ? item.deferred?.lines : undefined;
@@ -7633,33 +7633,42 @@ function MarkdownSessionLinkSpan({
   styles: ReturnType<typeof makeStyles>;
 }) {
   const link = useMarkdownSessionLink({ inline, session, sessionLinkTitles, onOpenSessionLink });
-  const { colors } = useTheme();
-  const { width } = useWindowDimensions();
-  const maxWidth = Math.min(240, width * 0.55);
-  const openSessionLink = link.onPress;
-  if (!session.messageClientId) {
-    if (SpanText === MarkdownSelectableSpan) {
-      return (
-        <MarkdownSelectableSpan
-          referenceChipMaxWidth={maxWidth}
-          referenceChipBorderColor={colors.border}
-          accessibilityRole={openSessionLink ? 'link' : undefined}
-          onPress={openSessionLink}
-          style={clickableInlineStyle(styles, openSessionLink, baseStyle, styles.taskReference)}
-        >{link.title}</MarkdownSelectableSpan>
-      );
-    }
-    return <InlineReferenceChip label={link.title} icon={<CornerDownRight size={iconSize.sm} color={colors.textPrimary} />}
-      maxWidth={maxWidth} onPress={openSessionLink} underline />;
+  const companion = useContext(CompanionChatContext).active;
+  if (companion && !session.messageClientId) {
+    return <CompanionTaskLinkSpan title={link.title} onPress={link.onPress}
+      nativeSpan={SpanText === MarkdownSelectableSpan} baseStyle={baseStyle} styles={styles} />;
   }
   return (
-    <SpanText
-      onPress={openSessionLink}
-      style={clickableInlineStyle(styles, openSessionLink, baseStyle)}
-    >
+    <SpanText onPress={link.onPress}
+      style={clickableInlineStyle(styles, link.onPress, baseStyle, styles.sessionLinkChipText)}>
       {link.text}
     </SpanText>
   );
+}
+
+function CompanionTaskLinkSpan({ title, onPress, nativeSpan, baseStyle, styles }: {
+  title: string;
+  onPress?: () => void;
+  nativeSpan: boolean;
+  baseStyle?: StyleProp<TextStyle>;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+  const maxWidth = Math.min(240, width * 0.55);
+  if (nativeSpan) {
+    return (
+      <MarkdownSelectableSpan
+        referenceChipMaxWidth={maxWidth}
+        referenceChipBorderColor={colors.border}
+        accessibilityRole={onPress ? 'link' : undefined}
+        onPress={onPress}
+        style={clickableInlineStyle(styles, onPress, baseStyle, styles.taskReference)}
+      >{title}</MarkdownSelectableSpan>
+    );
+  }
+  return <InlineReferenceChip label={title} icon={<CornerDownRight size={iconSize.sm} color={colors.textPrimary} />}
+    maxWidth={maxWidth} onPress={onPress} underline />;
 }
 
 /** The caller selects this once for the strip's lifetime: recycled rows use list state,

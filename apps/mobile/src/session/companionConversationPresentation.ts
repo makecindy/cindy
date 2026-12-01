@@ -3,7 +3,8 @@ import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
-import { mergeBotStartedTasks, type MobileBotStartedTask } from './companionStartedTasks';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { isProjectedCallTool, isSendToSessionTool, mergeBotStartedTasks, parseSendToSessionReceipt, type MobileBotStartedTask } from './companionStartedTasks';
 import type { MobileMessageRenderItem, MobileWorkGroupItem, MobileWorkChildItem } from './messageRenderModel';
 
 function companionRowKind(item: MobileMessageRenderItem) {
@@ -208,7 +209,12 @@ function collectItemStartedTasks(
 ): void {
   if (item.type === 'tool_group') {
     for (const tool of item.tools) {
-      if (tool.botStartedTask) out.push(tool.botStartedTask);
+      if (!tool.secondaryBody || !/(?:send_to_session|call_tool)$/.test(tool.label)) continue;
+      const { toolName, input } = parseMessageToolUse(tool.source);
+      const projected = isProjectedCallTool(toolName, input);
+      if (!projected && !isSendToSessionTool(toolName, input)) continue;
+      const task = parseSendToSessionReceipt(tool.secondaryBody, { requireWakeKind: projected });
+      if (task) out.push(task);
     }
     return;
   }

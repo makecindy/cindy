@@ -280,6 +280,6 @@ function SessionController(props: ControllerProps & { session: NonNullable<Retur
   if (inline.type !== 'link') throw new Error('Expected a parsed session link');
   const action = useMarkdownSessionLink({ inline, session: props.session,
     sessionLinkTitles: props.sessionLinkTitles, onOpenSessionLink: props.onOpenSessionLink });
-  useReportLink(props, { text: props.session.messageClientId ? action.text : action.title, lit: !!action.onPress }, action);
+  useReportLink(props, { text: action.text, lit: !!action.onPress }, action);
   return null;
 }
