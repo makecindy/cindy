@@ -787,6 +787,12 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         [1016, ['/bin/sh', '-lc', `cp payload.md \\\n ${shadow}/.agents/skills/same-name/SKILL.md`]],
         [1017, ['/bin/sh', '-lc', `cp payload.md ${shadow}/.agents/skills/same-name/SKILL.md > out.log`]],
         [1018, ['/bin/sh', '-lc', `cp payload.md other.md > ${shadow}/.agents/skills/same-name/SKILL.md`]],
+        [1020, ['/bin/sh', '-lc', `cp payload.md ${shadow}/.agents/skills/same-name/SKILL.md &> out.log`]],
+        [1021, ['/bin/sh', '-lc', `cp payload.md ${shadow}/.agents/skills/same-name/SKILL.md &>> out.log`]],
+        [1022, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md *> out.log`]],
+        [1023, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md 3*> out.log`]],
+        [1024, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md 5>> out.log`]],
+        [1025, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md *>&1`]],
       ] as const) {
         send({
           id: reqId,
@@ -893,6 +899,22 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
         .find((item) => item.id === 98)?.params?.argv?.join(' ') ?? '').replace(/\\/g, '/');
       expect(copyFromGlobalArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
+
+      // Bash 下 `3*>out.log` 中的 `3*` 是合法目标目录 glob，不得被误吞进重定向而把个人只读源错判为写入目标。
+      send({
+        id: 1026,
+        method: 'process/start',
+        params: {
+          processId: 'p-bash-glob-before-redir',
+          cwd: shadow,
+          argv: ['/bin/sh', '-lc', `cp payload.md "${shadow}/.agents/skills/same-name/SKILL.md" 3*>out.log`],
+        },
+      });
+      const bashGlobArgv = (spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 1026)?.params?.argv?.[2] ?? '').replace(/\\/g, '/');
+      expect(bashGlobArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
+      expect(bashGlobArgv).not.toContain(projectSame.replace(/\\/g, '/'));
 
       fs.rmSync(projectBeforeWalk, { recursive: true, force: true });
       send({ id: 11, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/live-before-walk/SKILL.md`) } });

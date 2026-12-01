@@ -401,8 +401,11 @@ function splitShellCommandSegments(raw: string): Array<{ text: string; isSeparat
   return result;
 }
 
-/** 查找未处于引号/转义内的首个输出重定向符（`>` / `>>`，含前置 fd 如 `1>` / `2>`）的起止偏移。 */
-function findUnquotedRedirectionRange(segment: string): { opStart: number; opEnd: number } | null {
+/** 查找未处于引号/转义内的首个输出重定向符的起止偏移（POSIX 认数字 fd 与 `&>`/`&>>`；仅 PowerShell 认独立 `*>`/`*>>`/`*>&1`，不把 Bash glob `3*` 吞进重定向）。 */
+function findUnquotedRedirectionRange(
+  segment: string,
+  options: { allowStarPrefix: boolean },
+): { opStart: number; opEnd: number } | null {
   let quote: "'" | '"' | null = null;
   for (let index = 0; index < segment.length; index += 1) {
     const ch = segment[index];
@@ -425,15 +428,25 @@ function findUnquotedRedirectionRange(segment: string): { opStart: number; opEnd
       continue;
     }
     if (ch === '>') {
-      let opStart = index;
-      while (opStart > 0 && /[0-9]/.test(segment[opStart - 1])) opStart -= 1;
-      if (opStart > 0 && !/[\s;|&]/.test(segment[opStart - 1])) opStart = index;
+      let candidate = index;
+      const prev = candidate > 0 ? segment[candidate - 1] : '';
+      if (prev === '&') {
+        candidate -= 1;
+      } else if (options.allowStarPrefix && prev === '*') {
+        candidate -= 1;
+        while (candidate > 0 && /[0-9]/.test(segment[candidate - 1])) candidate -= 1;
+      } else {
+        while (candidate > 0 && /[0-9]/.test(segment[candidate - 1])) candidate -= 1;
+      }
+      const opStart = candidate === 0 || /[\s;|&]/.test(segment[candidate - 1]) ? candidate : index;
       const opEnd = segment[index + 1] === '>' ? index + 2 : index + 1;
       return { opStart, opEnd };
     }
   }
   return null;
 }
+
+const POWERSHELL_SEGMENT_HINT = /^\s*(?:(?:[^\s"'`]*[\\/])?(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b|(?:copy-item|new-item|set-content|add-content|out-file|remove-item|rename-item|move-item|clear-content)\b)/i;
 
 function mapDirectArgValue(part: string, mapPath: (value: string) => string): string {
   const mapped = mapPath(part);
@@ -478,6 +491,7 @@ export function mapShellCommandForAbsentPersonalOverlays(
   absentPersonal: readonly ManagedSkillOverlay[],
   mapRead: (text: string) => string,
   mapWithout: (text: string, excludeFrom: ReadonlySet<string>) => string,
+  options?: { isPowerShell?: boolean },
 ): string {
   if (!absentPersonal.length || !rawCommand) return mapRead(rawCommand);
   const mapSingleCommandPart = (part: string): string => {
@@ -529,9 +543,10 @@ export function mapShellCommandForAbsentPersonalOverlays(
   const parts = splitShellCommandSegments(rawCommand);
   return parts.map(({ text: part, isSeparator }) => {
     if (isSeparator || !part) return part;
-    // 先剥离未加引号的输出重定向（`>` / `>>`），避免重定向目标混入复制命令的位置操作数，
-    // 同时重定向右侧指向 absent 个人 Skill 时也独立映射回项目路径。
-    const redir = findUnquotedRedirectionRange(part);
+    // 先剥离未加引号的输出重定向（`>` / `>>` 等），避免重定向目标混入复制命令的位置操作数，
+    // 同时重定向右侧指向 absent 个人 Skill 时也独立映射回项目路径；仅 PowerShell 认独立 `*>`。
+    const allowStarPrefix = options?.isPowerShell === true || POWERSHELL_SEGMENT_HINT.test(part);
+    const redir = findUnquotedRedirectionRange(part, { allowStarPrefix });
     if (redir) {
       const left = part.slice(0, redir.opStart);
       const op = part.slice(redir.opStart, redir.opEnd);
@@ -565,6 +580,7 @@ export function mapArgvForAbsentPersonalOverlays(
   if (!argv.length) return [];
   const first = typeof argv[0] === 'string' ? argv[0] : '';
   const baseVerb = path.basename(first).replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+  const isPowerShell = baseVerb === 'powershell' || baseVerb === 'pwsh';
 
   // 直接以写/建/删命令启动（不经 shell 包装）：按结构化路径映射，不注入 shell 引号。
   if (MUTATING_SHELL_VERBS.test(baseVerb)) {
@@ -600,7 +616,7 @@ export function mapArgvForAbsentPersonalOverlays(
     if (typeof part !== 'string') return part;
     if (index === 0) return mapArg(part);
     return absentPersonal.length
-      ? mapShellCommandForAbsentPersonalOverlays(part, absentPersonal, mapShellRead, mapShellWithout)
+      ? mapShellCommandForAbsentPersonalOverlays(part, absentPersonal, mapShellRead, mapShellWithout, { isPowerShell })
       : mapShellRead(part);
   });
 }
