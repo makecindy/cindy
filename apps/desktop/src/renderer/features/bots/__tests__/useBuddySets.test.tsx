@@ -20,7 +20,7 @@ import { buddySetsStorageKey, readBuddySets } from '../buddySetsPrefs';
 const h = vi.hoisted(() => ({ owner: 'owner-a' as string | null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: h.owner }) }));
 
-import { useBuddySets } from '../useBuddySets';
+import { useBuddySets, type BuddySetsChange } from '../useBuddySets';
 
 type BuddySetsStatus = 'ready' | 'error' | 'unavailable';
 type Change = (current: BuddySetsState) => BuddySetsState;
@@ -155,6 +155,38 @@ describe('desktop buddy-set hook', () => {
     const stored = readBuddySets('owner-a');
     expect(stored.sets[0]?.buddyIds).toEqual(['buddy-1']);
     expect(stored.sets[0]?.collapsed).toBe(true);
+  });
+
+  it('replaces one request intent while preserving other pending changes', () => {
+    const original = createBuddySet(emptyBuddySets(), 'set-existing', 'Existing');
+    const key = buddySetsStorageKey('owner-a');
+    __testing.setOwnerAuthorityReader(authority);
+    localStorage.setItem(key, serializeBuddySets(original));
+    __testing.setOwnerAuthorityReader(null);
+    const originalSetItem = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key) throw new Error('disk full');
+      return originalSetItem.call(this, name, value);
+    });
+    const view = renderHook(() => useBuddySets());
+
+    const membership: BuddySetsChange = (current) => assignBuddyToSet(current, 'buddy-1', 'set-existing');
+    const createA: BuddySetsChange = (current) => createBuddySet(current, 'set-draft', 'First name');
+    const createB: BuddySetsChange = (current) => createBuddySet(current, 'set-draft', 'Revised name');
+    createA.requestId = 'draft-1';
+    createB.requestId = 'draft-1';
+
+    act(() => tuple(view.result)[1](membership));
+    act(() => tuple(view.result)[1](createA));
+    act(() => tuple(view.result)[1](createB));
+    expect(tuple(view.result)[4]).toBe(true);
+
+    setItem.mockRestore();
+    act(() => tuple(view.result)[5]());
+    const stored = readBuddySets('owner-a');
+    expect(stored.sets.map((set) => set.buddySetId)).toEqual(['set-existing', 'set-draft']);
+    expect(stored.sets[0]?.buddyIds).toEqual(['buddy-1']);
+    expect(stored.sets[1]?.name).toBe('Revised name');
   });
 
   it('replays a submitted change after an initial pre-save read failure', () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Check, Trash2 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -34,17 +34,22 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
   const current = buddySets.sets.find((set) => set.buddySetId === buddySetId) ?? null;
   const [name, setName] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  /** One terminal Save/Delete per opening, including the mounted exit animation. */
+  const submitted = useRef(false);
 
   useEffect(() => {
     if (!visible) return;
+    submitted.current = false;
     setName(current?.name ?? '');
     setSelected(current?.buddyIds ?? []);
   }, [visible, current?.buddySetId, current?.name]);
 
   const atLimit = !buddySetId && buddySets.sets.length >= BUDDY_SET_LIMIT;
   const save = () => {
+    if (submitted.current || !visible) return;
     const trimmed = name.trim();
     if (!trimmed || atLimit) return;
+    submitted.current = true;
     // The id is generated once, before the state updater runs: a refused create
     // must not fall back to "the last set", which would edit an existing set.
     const newId = `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -64,13 +69,15 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
     prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]);
 
   const remove = () => {
+    if (submitted.current || !visible) return;
+    submitted.current = true;
     if (buddySetId) onChange((state) => deleteBuddySet(state, buddySetId));
     onClose();
   };
 
   return <FormSheet visible={visible} title={current ? copy.renameTitle : copy.createTitle} onClose={onClose}
     leadingAction={{ label: copy.close, onPress: onClose, testID: 'buddySet.cancel' }}
-    trailingAction={{ label: copy.save, disabled: !name.trim() || atLimit, onPress: save, testID: 'buddySet.save' }}
+    trailingAction={{ label: copy.save, disabled: !visible || !name.trim() || atLimit, onPress: save, testID: 'buddySet.save' }}
     testID="buddySet.sheet">
     <ScrollView style={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.field}>
@@ -97,7 +104,7 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
           })}
         </View>
       </View>
-      {current ? <Pressable accessibilityRole="button" onPress={remove}
+      {current ? <Pressable accessibilityRole="button" disabled={!visible} onPress={remove}
         style={({ pressed }) => [styles.deleteRow, pressed && mobileInteractionStyles.pressed]} testID="buddySet.delete">
         <Trash2 size={iconSize.sm} color={colors.destructive} strokeWidth={iconStroke.regular} />
         <Text style={styles.deleteText}>{copy.delete}</Text>

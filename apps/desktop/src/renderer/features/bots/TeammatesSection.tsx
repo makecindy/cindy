@@ -98,7 +98,7 @@ import {
 import { toast } from '@/lib/toast';
 import { BuddySetGroups, BuddySetNameDialog, buddySetCopy, createBuddySet, renameBuddySet, toBuddySetRosterItem } from './BuddySetGroups';
 import { partitionBuddyRoster, BUDDY_SET_LIMIT } from '@cindy/maker-shared/buddy-sets';
-import { useBuddySets } from './useBuddySets';
+import { useBuddySets, type BuddySetsChange } from './useBuddySets';
 import {
   BotModelSelectionRequiredError,
   canonicalBotSessionId,
@@ -205,9 +205,13 @@ export function TeammatesSection() {
       setBuddySetNameRequest(null);
       return;
     }
-    const saved = updateBuddySets((current) => request.kind === 'new'
+    const change: BuddySetsChange = (current) => request.kind === 'new'
       ? createBuddySet(current, request.buddySetId, name)
-      : renameBuddySet(current, request.buddySetId, name));
+      : renameBuddySet(current, request.buddySetId, name);
+    // Same naming request resubmitted after a failure replaces its pending
+    // intent, so the latest edited name wins without minting another set.
+    change.requestId = request.buddySetId;
+    const saved = updateBuddySets(change);
     // A failed local save keeps the draft open; the hook also retains the
     // submitted change behind its visible retry path.
     if (saved !== false) setBuddySetNameRequest(null);

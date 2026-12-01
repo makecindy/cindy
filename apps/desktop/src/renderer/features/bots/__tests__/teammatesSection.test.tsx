@@ -1543,6 +1543,29 @@ describe('buddy-set persistence feedback', () => {
     expect(state.sets).toHaveLength(1);
     expect(state.sets[0]?.name).toBe('Writers');
   });
+
+  it('preserves the revised name when retrying an edited failed create draft', async () => {
+    mocks.updateBuddySets.mockReturnValue(false);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'First name' } });
+    const submit = screen.getByRole('button', { name: /bots\.buddySets\.createAction/ });
+    fireEvent.click(submit);
+    fireEvent.change(input, { target: { value: 'Revised name' } });
+    fireEvent.click(submit);
+
+    const changes = mocks.updateBuddySets.mock.calls.map(([change]) => change as (state: BuddySetsState) => BuddySetsState);
+    expect(changes).toHaveLength(2);
+    expect((changes[0] as unknown as { requestId?: string }).requestId).toBeTruthy();
+    expect((changes[1] as unknown as { requestId?: string }).requestId).toBe((changes[0] as unknown as { requestId?: string }).requestId);
+    // The hook replaces the pending intent for this request, so replay uses the
+    // latest name rather than composing both create closures.
+    const state = changes[1](emptyBuddySets());
+    expect(state.sets).toHaveLength(1);
+    expect(state.sets[0]?.name).toBe('Revised name');
+  });
 });
 
 it('opens local, remote and icon-strip teammates in a new window on primary-mod click, middle click, and context menu', async () => {
