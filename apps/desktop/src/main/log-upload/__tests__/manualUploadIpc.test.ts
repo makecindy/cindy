@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   collect: vi.fn(),
   send: vi.fn(),
   broadcast: vi.fn(),
+  authUserId: '' as string,
   userData: '',
 }));
 
@@ -33,7 +34,7 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../authManager', () => ({
-  getAuthState: () => ({}),
+  getAuthState: () => (mocks.authUserId ? { user: { id: mocks.authUserId } } : {}),
   getDeviceId: () => 'test-device',
 }));
 vi.mock('../../analytics-settings-store', () => ({
@@ -68,8 +69,10 @@ vi.mock('../pendingMarkers', () => ({
 import { __testing as logUploadTesting, initLogUploadService } from '../index';
 import { __testing as storeTesting } from '../logUploadSettingsStore';
 
-const upload = (consentVersion?: unknown) =>
-  mocks.handlers.get('log-upload:upload-now')!({}, consentVersion);
+const upload = (options?: unknown) =>
+  mocks.handlers.get('log-upload:upload-now')!({}, options);
+const previewManual = () =>
+  mocks.handlers.get('log-upload:preview-manual')!({});
 const accept = (version: unknown = LEGAL_TERMS_VERSION) =>
   mocks.handlers.get('log-upload:accept-manual-consent')!({}, version);
 const settings = () => mocks.handlers.get('log-upload:settings-get')!({});
@@ -79,6 +82,7 @@ const consentFile = () => join(mocks.userData, 'manual-log-upload-consent.json')
 beforeAll(initLogUploadService);
 beforeEach(() => {
   mocks.userData = mkdtempSync(join(tmpdir(), 'manual-log-upload-'));
+  mocks.authUserId = '';
   storeTesting.resetProbe();
   vi.clearAllMocks();
   mocks.target.mockReturnValue({});
@@ -86,9 +90,27 @@ beforeEach(() => {
   mocks.readAnalyticsConsent.mockResolvedValue(false);
   mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: false });
   mocks.collect.mockResolvedValue({
-    records: [{ msg: 'sample diagnostic record' }],
+    records: [
+      {
+        ts: '2026-12-01T12:00:00.000Z',
+        level: 'INFO',
+        src: 'main',
+        scope: 'lifecycle',
+        msg: 'sample diagnostic record',
+      },
+    ],
     coveredAnchors: [],
-    stats: { lookbackDays: 1, bytesRead: 25, droppedBySource: 0, droppedByCap: 0 },
+    stats: {
+      filesRead: 1,
+      kept: 1,
+      lookbackDays: 2,
+      bytesRead: 25,
+      linesScanned: 10,
+      droppedBySource: 4,
+      droppedByCap: 0,
+      filesSkippedLegacyFormat: 0,
+      mainFilesStoppedAtViolation: 0,
+    },
   });
   mocks.send.mockResolvedValue({ ok: true, records: 1, batches: 1 });
 });
@@ -231,5 +253,71 @@ describe('manual log upload IPC', () => {
     await expect(accept()).rejects.toThrow('untrusted renderer');
     expect(mocks.readAnalyticsConsent).not.toHaveBeenCalled();
     expect(mocks.collect).not.toHaveBeenCalled();
+  });
+
+  it('previews redacted records locally without consent or target and rejects untrusted callers', async () => {
+    mocks.target.mockReturnValue(null);
+    mocks.readAnalyticsConsent.mockResolvedValue(false);
+    mocks.authUserId = 'user-42';
+
+    const preview = await previewManual() as {
+      previewToken: string;
+      meta: { userId: string; deviceId: string; appVersion: string };
+      stats: { kept: number; droppedBySource: number; lookbackDays: number };
+      records: Array<{ scope: string; msg: string }>;
+    };
+    expect(preview.previewToken).toBeTruthy();
+    expect(preview.meta).toMatchObject({ userId: 'user-42', deviceId: 'test-device', appVersion: '0.1.0' });
+    expect(preview.stats).toMatchObject({ kept: 1, droppedBySource: 4, lookbackDays: 2 });
+    expect(preview.records).toEqual([
+      expect.objectContaining({ scope: 'lifecycle', msg: 'sample diagnostic record' }),
+    ]);
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    mocks.trustedRenderer.mockImplementationOnce(() => { throw new Error('untrusted renderer'); });
+    await expect(previewManual()).rejects.toThrow('untrusted renderer');
+  });
+
+  it('uploads the exact previewed snapshot once, still enforces consent, and invalidates on account change or expiry', async () => {
+    mocks.authUserId = 'user-1';
+    const preview = await previewManual() as { previewToken: string };
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+
+    // Consent gate still blocks even with a valid previewToken and preserves the snapshot.
+    await expect(upload({ previewToken: preview.previewToken })).rejects.toThrow('[PRIVACY_CONSENT_REQUIRED]');
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    // Grant consent and upload: must send the exact reviewed snapshot without re-collecting.
+    mocks.readAnalyticsConsent.mockResolvedValue(true);
+    mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: true });
+    await expect(upload({ previewToken: preview.previewToken })).resolves.toMatchObject({ recordCount: 1 });
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0][2]).toMatchObject({ userId: 'user-1', deviceId: 'test-device' });
+    expect(mocks.send.mock.calls[0][3]).toEqual([
+      expect.objectContaining({ scope: 'lifecycle', msg: 'sample diagnostic record' }),
+    ]);
+
+    // Single-use token: reusing it rejects instead of silently uploading unreviewed logs.
+    await expect(upload({ previewToken: preview.previewToken })).rejects.toThrow('[LOG_UPLOAD_PREVIEW_EXPIRED]');
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+
+    // Account change between preview and upload invalidates the preview.
+    const secondPreview = await previewManual() as { previewToken: string };
+    mocks.authUserId = 'user-2';
+    await expect(upload({ previewToken: secondPreview.previewToken })).rejects.toThrow('[LOG_UPLOAD_PREVIEW_EXPIRED]');
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+
+    // TTL expiration invalidates the preview.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-01T12:00:00.000Z'));
+      const timedPreview = await previewManual() as { previewToken: string };
+      vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+      await expect(upload({ previewToken: timedPreview.previewToken })).rejects.toThrow('[LOG_UPLOAD_PREVIEW_EXPIRED]');
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

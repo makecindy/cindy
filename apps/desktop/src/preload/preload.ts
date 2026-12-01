@@ -201,8 +201,10 @@ import {
 } from '../shared/analyticsSettings';
 import {
   LOG_UPLOAD_SETTINGS_CHANGE_CHANNEL,
+  type LogUploadPreviewPayload,
   type LogUploadResult,
   type LogUploadSettingsPayload,
+  type ManualLogUploadOptions,
 } from '../shared/logUpload';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
 import {
@@ -5071,8 +5073,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('log-upload:reset-crash-auto'),
   acceptManualLogUploadConsent: (policyVersion: string): Promise<LogUploadSettingsPayload> =>
     ipcRenderer.invoke('log-upload:accept-manual-consent', policyVersion),
+  /** 只读采集并返回脱敏后的手动上传预览快照（不落盘、不发网络请求）。 */
+  previewManualLogUpload: (): Promise<LogUploadPreviewPayload> =>
+    ipcRenderer.invoke('log-upload:preview-manual'),
   /** 手动上传一次。失败以 IPC 错误码返回(LOG_UPLOAD_* / PRIVACY_CONSENT_REQUIRED)。 */
-  uploadLogsNow: (): Promise<LogUploadResult> => ipcRenderer.invoke('log-upload:upload-now'),
+  uploadLogsNow: (options?: ManualLogUploadOptions): Promise<LogUploadResult> =>
+    options?.previewToken
+      ? ipcRenderer.invoke('log-upload:upload-now', { previewToken: options.previewToken })
+      : ipcRenderer.invoke('log-upload:upload-now'),
   onLogUploadSettingsChange: (
     callback: (payload: LogUploadSettingsPayload) => void,
   ): (() => void) => {
