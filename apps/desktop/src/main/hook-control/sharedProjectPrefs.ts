@@ -190,6 +190,17 @@ export function adoptReadyChannels(): HookPrefsChannel[] {
   return adopted;
 }
 
+/** Fold the first mirror, or a later server edit, into the current owner's shared preferences. */
+export function settleSharedProjectPrefs(
+  channel: HookPrefsChannel,
+  snapshot: { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] } | null,
+): boolean {
+  if (!isSharedPrefsAdopted(channel)) return adoptReadyChannels().length > 0;
+  if (!snapshot) return false;
+  const rows = rowsAfterServerSnapshot(listWorkspacePrefs(channel), snapshot.server);
+  return absorbChannelChange(snapshot.before, rows).length > 0;
+}
+
 /**
  * 让一个渠道的镜像行与共享那一份一致; 返回是否改过(改过就需要重新镜像到它的服务端)。
  * `teamIds`: 这个渠道要写哪些 team 的行(Slack 多 team 时每个 team 一行, 其余渠道是 [null])。

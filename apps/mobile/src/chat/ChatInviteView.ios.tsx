@@ -69,7 +69,7 @@ export function ChatInviteView({ visible, title, model, input, validity, message
                     <Text modifiers={[...note, multilineTextAlignment('center'), padding({ top: 4 })]}>{model.preview.memberCount === undefined ? t('groupChat.invitation.countUnknown') : t('groupChat.memberCount', { count: model.preview.memberCount })}</Text>
                   </VStack>
                   <VStack spacing={4} modifiers={[frame({ maxWidth: Infinity }), padding({ top: 20 }), multilineTextAlignment('center')]}>
-                    <Text modifiers={note}>{t('groupChat.invitation.invitedBy', { name: model.preview.inviterName })}</Text>
+                    <Text modifiers={note}>{(model.preview.publicAddress ? t('groupChat.invitation.publicGroup') : t('groupChat.invitation.invitedBy', { name: model.preview.inviterName ?? '' }))}</Text>
                     {validity ? <Text modifiers={note}>{validity}</Text> : null}
                   </VStack>
                 </> : <HStack spacing={12} modifiers={[frame({ maxWidth: Infinity, minHeight: 44, alignment: 'leading' })]}>

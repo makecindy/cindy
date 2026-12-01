@@ -1007,6 +1007,21 @@ export function isGhostSessionSwitchEligibleRow(row: {
   );
 }
 
+/**
+ * PR 发布漏卡兜底资格的行级判定：覆盖桌面主会话以及 Orca Worker / Lead 会话
+ * （Worker 需自主发 PR 并开启跟进；IM、scheduler、learn、review 等仍排除）。
+ * 与插件订阅投递资格（isGhostEligibleSessionRow）解耦，不向插件订阅广播 Orca 噪音。
+ */
+export function isPrPublishFallbackEligibleRow(row: {
+  source: string | null | undefined;
+  orcaRole: string | null | undefined;
+}): boolean {
+  return (
+    (row.source === 'desktop' || row.source === 'shared' || row.source === 'plugin') &&
+    (row.orcaRole == null || row.orcaRole === 'worker' || row.orcaRole === 'lead')
+  );
+}
+
 /** 将焦点任务归一为用户可见的主任务；无法可靠归一时静默丢弃。 */
 export async function resolveGhostPrimarySessionId(
   sessionId: string,

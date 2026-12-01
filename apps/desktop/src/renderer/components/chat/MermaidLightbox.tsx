@@ -1,3 +1,4 @@
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { PlaintextEditor } from '@/components/markdown/PlaintextEditor';
 /**
  * MermaidLightbox
@@ -70,6 +71,7 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
   const isWheelingRef = useRef(false);
   const wheelIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  useLightboxLayerPresence();
   const stageRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<LightboxViewport>({ scale: 1, tx: 0, ty: 0 });
@@ -131,7 +133,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing) return;
       if (!claimPreviewWindowEscape(e, overlayRef.current)) return;
-      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', handler);

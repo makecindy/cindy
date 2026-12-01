@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 import { PREVIEW_PANEL_CLASS, usePreviewFocusReturn } from './PreviewChrome';
+import { claimPreviewWindowEscape } from './previewWindowKeyOwnership';
 import {
   clampPreviewWindowRect,
   initialPreviewWindowRect,
@@ -62,6 +63,8 @@ export interface PreviewWindowProps {
   panelRef?: Ref<HTMLDivElement>;
   /** Click on the panel's bare background closes; children keep their clicks. */
   onBackgroundClick?: () => void;
+  /** Let a loading fallback close on Escape before its viewer has mounted. */
+  onEscape?: () => void;
   className?: string;
   style?: CSSProperties;
   /** Attributes on the full-viewport portal layer (existing data-* consumers). */
@@ -90,6 +93,7 @@ export function PreviewWindow({
   focusFirstOnOpen = false,
   panelRef,
   onBackgroundClick,
+  onEscape,
   className,
   style,
   layerAttrs,
@@ -123,6 +127,17 @@ export function PreviewWindow({
       releaseGesture.current = null;
     };
   }, []);
+
+  // A Suspense fallback has no viewer mounted yet, but Escape still belongs to
+  // the foreground preview (and must not reach global voice input).
+  useEffect(() => {
+    if (!onEscape) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (claimPreviewWindowEscape(event, panelNode.current)) onEscape();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [onEscape]);
 
   // FileLightbox learns whether a file is renderable only after its content is
   // read; switching to the compact surface must re-initialize the geometry.

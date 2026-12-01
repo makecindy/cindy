@@ -33,7 +33,8 @@ import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import { AgentErrorDetails } from './AgentErrorDetails';
-import { ErrorNotice } from '@/components/ErrorNotice';
+import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
+import { localizeAgentError } from './agentErrorI18n';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { CompanionThreadSummary, type CompanionThreads } from './CompanionThreads';
 import { companionTimeGroupRows, companionTurnContinuations } from './companionConversationPresentation';
@@ -49,12 +50,21 @@ import { messageReadingPosition } from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { isScopedPeer } from '@cindy/device-link';
+import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
+import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
+import {
+  findAskQuestionContextTarget,
+  type AskQuestionContextMessage,
+  type AskUserFollowUpEntry,
+} from '@cindy/maker-shared/interaction';
 import { collectBotMessageTimeGroups, formatBotMessageGroupTime, type BotTimelineMessage } from '@cindy/maker-shared/botTimeline';
 import { VoiceCallHistoryCard } from './VoiceCallHistoryCard';
 import { CompanionMessageCard } from '@/session/CompanionMessageCard';
@@ -63,7 +73,7 @@ import { LOCAL_SEND_FRESH_MS, localSendStartedAt } from '@/session/localSendMoti
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
 import { errorText, resolvedUrlKind } from '@/debug/fileDiagnostics';
-import { createContext, Fragment, memo, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
+import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageLoadingImage, MessageImagePlaceholder } from './MessageLoadingImage';
 import {
@@ -88,7 +98,6 @@ import {
   Ghost,
   Layers,
   ListTodo,
-  LoaderCircle,
   MessageSquare,
   Monitor,
   RefreshCw,
@@ -105,7 +114,6 @@ import {
   X,
 } from 'lucide-react-native';
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Animated,
@@ -138,6 +146,7 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
+import { CompactActivityIndicator, ToolActivityRow, ToolRowStatusIcon, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
   parseChatQuoteSegments,
@@ -267,7 +276,9 @@ import {
   mobileMarkdownImageTitle,
   mobileMarkdownImageUrlForWorkdir,
   mobileMarkdownInlineImageSize,
+  cachedMobileMarkdownDocument,
   parseMobileMarkdownIncremental,
+  rememberMobileMarkdownDocument,
   parseMobileMarkdownInlines,
   type MobileMarkdownParseResult,
   type MobileMarkdownBlock,
@@ -366,7 +377,6 @@ import {
   todoStatusPresentation,
   type MessageActionBarItemId,
   type ToolRowPresentation,
-  type ToolRowStatus,
 } from '@/session/messagePresentation';
 import {
   formatRemoteMediaSize,
@@ -450,6 +460,7 @@ import { MathFormulaWebView } from '@/session/mathWebView';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
+  recordMobileMarkdownCacheHit,
   recordMobileMarkdownParse,
   recordMobileMessageRenderItem,
 } from '@/session/mobileMarkdownRenderMetrics';
@@ -467,6 +478,11 @@ import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
 import type { HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
+// The message list is imported by history renderers that never open this sheet.
+const PiSubagentControlSheet = lazy(async () => ({
+  default: (await import('./PiSubagentControlSheet')).PiSubagentControlSheet,
+}));
+
 const MESSAGE_CONTROL_HIT_SLOP = { bottom: 10, left: 10, right: 10, top: 10 };
 const MESSAGE_CONTROL_TOUCH_SIZE = 44;
 const MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD = 5;
@@ -476,6 +492,26 @@ const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 // work/sub-agent cards should not create a second visibility window of their own.
 export const MessageHeavyContentVisibilityContext = createContext(true);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+/**
+ * Teammate progress titles change with every running step. Only the running work row reads
+ * them, so they travel by context: putting them in row actions re-rendered every visible row.
+ */
+const CompanionProgressLabelsContext = createContext<{ working?: string | null; attention?: string }>({});
+
+/**
+ * Row event handler with a fixed identity. The task page rebuilds most handlers whenever the
+ * task summary changes (each activity push); passing those through row actions re-rendered
+ * every visible row. Calls reach the latest handler, and presence still follows the prop so
+ * menus keep the same entries.
+ */
+function useLatestHandler<A extends unknown[], R>(
+  handler: ((...args: A) => R) | undefined,
+): ((...args: A) => R) | undefined {
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
+  const stable = useCallback((...args: A) => handlerRef.current?.(...args) as R, []);
+  return handler ? stable : undefined;
+}
 
 /** 分享模式吸顶 check 与行内 check 共用 44px 触达高度。 */
 const SHARE_STICKY_CHECK_HEIGHT = 44;
@@ -554,10 +590,6 @@ interface MobileHistoryPrependTransaction {
   verifyDeadlineAt: number;
 }
 const stylesStatic = StyleSheet.create({
-  compactActivityIndicator: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   workActivityIconSlot: {
     alignItems: 'center',
     height: lineHeight.bodySmall,
@@ -610,6 +642,7 @@ interface CompanionQuoteActions extends CompanionQuoteOptions {
 }
 
 interface MessageActions {
+  onOpenSubagent?: (provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => void;
   onRetryImageDelivery?: (imageId: string) => Promise<void>;
   companion?: boolean;
   intermediateProcess?: boolean;
@@ -617,8 +650,6 @@ interface MessageActions {
   companionThreads?: CompanionThreads;
   onCompanionReadThrough?: (at: number) => void;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
-  companionWorkingLabel?: string | null;
-  companionAttentionLabel?: string;
   /** Teammate portrait beside its replies (Desktop withAssistantAvatar). */
   companionAvatar?: ReactNode;
   /** Top-level rows continuing the same teammate turn retain only the avatar inset. */
@@ -678,6 +709,10 @@ interface MessageActions {
   onReadTextFilePreview?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<RemoteTextFilePreviewResult>;
   onReleaseRemoteMedia?: (sourceUrl: string, media: MobileResolvedRemoteMedia) => void;
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
+  onFollowUpAskUser?: (submission: AskUserFollowUpSubmission) => Promise<boolean> | boolean | void;
+  askUserFollowUpIndex?: ReadonlyMap<string, AskUserFollowUpEntry>;
+  askUserContextMessages?: readonly AskQuestionContextMessage[];
+  onJumpToMessage?: (clientId: string) => void;
   busyClientId?: string | null;
   busyAction?: MobileMessageActionBusyKind | null;
   canLoadEarlier?: boolean;
@@ -695,6 +730,10 @@ interface MessageActions {
   lastUserInputClientId?: string | null;
   /** 已加载窗口里最后一条用户消息(含 steer):只有它挂编辑入口。 */
   lastUserMessageClientId?: string | null;
+  /** 已关闭提示、仍是任务结尾的临时故障:只有这一行历史错误卡显示「重试」。 */
+  retryErrorClientId?: string | null;
+  onRetryError?: () => void;
+  retryErrorBusy?: boolean;
 }
 
 /** Optional-Map content equality for useStableValue: both absent, or same keys with equal values. */
@@ -707,6 +746,8 @@ function sameMapEntries<V>(
 }
 
 export function MessageRenderer({
+  sessionId,
+  parentIsPi = false,
   companion = false,
   companionQuote,
   companionThreads,
@@ -726,6 +767,9 @@ export function MessageRenderer({
   onAddMessageToComposer,
   onSideChatMessage,
   onDiagnoseError,
+  retryErrorClientId,
+  onRetryError,
+  retryErrorBusy,
   onForkMessage,
   onDeleteMessage,
   onLoadEarlier,
@@ -749,6 +793,10 @@ export function MessageRenderer({
   onReadTextFilePreview,
   onReleaseRemoteMedia,
   onResolveRemoteMedia,
+  onFollowUpAskUser,
+  askUserFollowUpIndex,
+  askUserContextMessages,
+  onJumpToMessage,
   onShareImage,
   imageAnnotation,
   busyClientId,
@@ -775,6 +823,9 @@ export function MessageRenderer({
   devExposeList,
   devRecycleItems = false,
 }: {
+  /** Data-owning task identity for the durable Pi Subagent detail and control channels. */
+  sessionId?: string;
+  parentIsPi?: boolean;
   companion?: boolean;
   /** Companion private chats only; ordinary tasks keep their existing message actions. */
   companionQuote?: CompanionQuoteOptions;
@@ -1137,6 +1188,18 @@ export function MessageRenderer({
   >([]);
   const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
+  const [subagentDetailTarget, setSubagentDetailTarget] = useState<SubagentDetailTarget | null>(null);
+  const [subagentDetailVisible, setSubagentDetailVisible] = useState(false);
+  const openSubagent = useCallback((provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => {
+    if (!sessionId || !remoteDeviceId || isScopedPeer(remoteDeviceId)) return;
+    setSubagentDetailTarget({ provider, deviceId: remoteDeviceId, sessionId, runIdOrAlias });
+    setSubagentDetailVisible(true);
+  }, [remoteDeviceId, sessionId]);
+  useEffect(() => {
+    // A retained message list must not carry controls across a task, device, or account switch.
+    setSubagentDetailVisible(false);
+    setSubagentDetailTarget(null);
+  }, [sessionId, remoteDeviceId, accountGeneration]);
   /** 当前 payload 的点击来源(顶层 render item key);看图器按它取同一条消息的图集。 */
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
   const openPayload = useCallback((next: MessagePayload) => {
@@ -1906,38 +1969,67 @@ export function MessageRenderer({
     isLastReplyFor: (assistantClientId) => lastReplies.has(assistantClientId),
     };
   }, [companion, companionQuote, lastCompanionReplyKey]);
+  const subagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
+    ? openSubagent : undefined;
+  const stableOpenCompanionSettings = useLatestHandler(onOpenCompanionSettings);
+  const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
+  const stableSideChatMessage = useLatestHandler(onSideChatMessage);
+  const stableDiagnoseError = useLatestHandler(onDiagnoseError);
+  const stableRetryError = useLatestHandler(onRetryError);
+  const stableCopyMessageLink = useLatestHandler(onCopyMessageLink);
+  const stableForkMessage = useLatestHandler(onForkMessage);
+  const stableDeleteMessage = useLatestHandler(onDeleteMessage);
+  const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
+  const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
+  const stableOpenSourceDevice = useLatestHandler(onOpenSourceDevice);
+  const stableOpenSessionLink = useLatestHandler(onOpenSessionLink);
+  const stablePreviewRewind = useLatestHandler(onPreviewRewind);
+  const stableEditMessage = useLatestHandler(onEditMessage);
+  const stableEnterShareSelection = useLatestHandler(onEnterShareSelection);
+  const stableLoadToolInput = useLatestHandler(onLoadToolInput);
+  const stableRetryImageDelivery = useLatestHandler(onRetryImageDelivery);
+  const companionProgressLabels = useMemo(
+    () => ({ working: companionWorkingLabel, attention: companionAttentionLabel }),
+    [companionAttentionLabel, companionWorkingLabel],
+  );
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
+    onOpenSubagent: subagentOpenAction,
     companion,
     companionQuoteActions,
     companionThreads,
-    companionWorkingLabel,
-    companionAttentionLabel,
-    onOpenCompanionSettings,
+    onOpenCompanionSettings: stableOpenCompanionSettings,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
     remoteDeviceId,
-    onAddMessageToComposer,
-    onSideChatMessage,
-    onDiagnoseError,
-    onCopyMessageLink,
-    onForkMessage,
-    onDeleteMessage,
-    onOpenForkOrigin,
-    onOpenOriginSession,
+    onAddMessageToComposer: stableAddMessageToComposer,
+    onSideChatMessage: stableSideChatMessage,
+    onDiagnoseError: stableDiagnoseError,
+    retryErrorClientId,
+    onRetryError: stableRetryError,
+    retryErrorBusy,
+    onCopyMessageLink: stableCopyMessageLink,
+    onForkMessage: stableForkMessage,
+    onDeleteMessage: stableDeleteMessage,
+    onOpenForkOrigin: stableOpenForkOrigin,
+    onOpenOriginSession: stableOpenOriginSession,
     viewerDeviceId,
-    onOpenSourceDevice,
-    onOpenSessionLink,
-    onPreviewRewind,
-    onEditMessage,
+    onOpenSourceDevice: stableOpenSourceDevice,
+    onOpenSessionLink: stableOpenSessionLink,
+    onPreviewRewind: stablePreviewRewind,
+    onEditMessage: stableEditMessage,
     editingMessageClientId,
-    onEnterShareSelection,
+    onEnterShareSelection: stableEnterShareSelection,
     onShareableMessageViewChange: handleShareableMessageViewChange,
     onOpenPayload: openPayload,
     onOpenPayloadFromItem: openPayloadFromItem,
-    onLoadToolInput,
-    onRetryImageDelivery,
+    onLoadToolInput: stableLoadToolInput,
+    onRetryImageDelivery: stableRetryImageDelivery,
     onResolveRemoteMedia,
+    onFollowUpAskUser,
+    askUserFollowUpIndex,
+    askUserContextMessages,
+    onJumpToMessage,
     // 待发送气泡(pending_send 项)的展开态与队列操作:漏了这一项 actions.pendingSend 就是
     // undefined,渲染分支直接 null —— 气泡整个不画,乐观显示消失。
     pendingSend,
@@ -1955,12 +2047,11 @@ export function MessageRenderer({
     isSessionStreaming,
     screenWidth: viewportLayout.contentWidth,
   }), [
+    subagentOpenAction,
     companion,
     companionQuoteActions,
     companionThreads,
-    companionWorkingLabel,
-    companionAttentionLabel,
-    onOpenCompanionSettings,
+    stableOpenCompanionSettings,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
@@ -1974,25 +2065,32 @@ export function MessageRenderer({
     lastUserInputClientId,
     lastUserMessageClientId,
     makerTurnRunning,
-    onCopyMessageLink,
-    onAddMessageToComposer,
-    onSideChatMessage,
-    onDiagnoseError,
-    onDeleteMessage,
-    onForkMessage,
-    onOpenForkOrigin,
-    onOpenOriginSession,
+    stableCopyMessageLink,
+    stableAddMessageToComposer,
+    stableSideChatMessage,
+    stableDiagnoseError,
+    retryErrorClientId,
+    stableRetryError,
+    retryErrorBusy,
+    stableDeleteMessage,
+    stableForkMessage,
+    stableOpenForkOrigin,
+    stableOpenOriginSession,
     viewerDeviceId,
-    onOpenSourceDevice,
-    onLoadToolInput,
-    onRetryImageDelivery,
-    onOpenSessionLink,
-    onPreviewRewind,
-    onEditMessage,
+    stableOpenSourceDevice,
+    stableLoadToolInput,
+    stableRetryImageDelivery,
+    stableOpenSessionLink,
+    stablePreviewRewind,
+    stableEditMessage,
     editingMessageClientId,
-    onEnterShareSelection,
+    stableEnterShareSelection,
     handleShareableMessageViewChange,
     onResolveRemoteMedia,
+    onFollowUpAskUser,
+    askUserFollowUpIndex,
+    askUserContextMessages,
+    onJumpToMessage,
     openPayload,
     openPayloadFromItem,
     pendingSend,
@@ -2008,9 +2106,9 @@ export function MessageRenderer({
   const selectionQuoteContextValue = useMemo(
     () =>
       selectionQuoteEnabled
-      ? { commitQuote: commitSelectionQuote, askInSideChat: onSideChatMessage }
+      ? { commitQuote: commitSelectionQuote, askInSideChat: stableSideChatMessage }
       : null,
-    [onSideChatMessage, selectionQuoteEnabled, commitSelectionQuote],
+    [stableSideChatMessage, selectionQuoteEnabled, commitSelectionQuote],
   );
   const showJumpToLatest = isAwayFromBottom && !hasNewMessages;
   const focusRunKey = focusedItemKey
@@ -3086,7 +3184,6 @@ export function MessageRenderer({
       // Resource discovery can complete after history has already populated the list.
       // Update visible cells when a task is identified as a companion chat.
       companion,
-      companionWorkingLabel,
       companionPluginWork,
       // Topic capabilities, busy state and reply counts can arrive without new messages.
       companionThreads,
@@ -3097,7 +3194,7 @@ export function MessageRenderer({
       companionContinuationKeys,
       contentWidth: viewportLayout.contentWidth,
     }),
-    [pendingSend?.selectedClientId, shareSelectionActive, companion, companionWorkingLabel, companionPluginWork, companionThreads,
+    [pendingSend?.selectedClientId, shareSelectionActive, companion, companionPluginWork, companionThreads,
       lastCompanionReplyKey, companionTimeGroups, companionContinuationKeys, viewportLayout.contentWidth],
   );
   // Keep production and regular DEV screens on keyed remounts. With Fabric,
@@ -3124,6 +3221,7 @@ export function MessageRenderer({
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
+    <CompanionProgressLabelsContext.Provider value={companionProgressLabels}>
     <View
       style={styles.messageFrame}
       onTouchStart={handleHistoryTouchStart}
@@ -3238,6 +3336,13 @@ export function MessageRenderer({
           testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
       ) : null}
+      {subagentDetailTarget ? <Suspense fallback={null}><PiSubagentControlSheet
+        key={`${accountGeneration}:${subagentDetailTarget.deviceId}:${subagentDetailTarget.sessionId}:${subagentDetailTarget.provider}:${subagentDetailTarget.runIdOrAlias}`}
+        renderMessage={(text, id) => <MarkdownBody text={text} markdownImageCacheKey={id}
+          layout={buildMessageContentLayout({ screenWidth: windowDimensions.width })} selectable />}
+        target={subagentDetailTarget} visible={subagentDetailVisible} parentIsPi={parentIsPi}
+        onClose={() => setSubagentDetailVisible(false)}
+        onClosed={() => setSubagentDetailTarget(current => current === subagentDetailTarget ? null : current)} /></Suspense> : null}
                 <>
                   {imageLightboxOpen && payload?.kind === 'media' && lightboxImages ? (
         // 图片 / 视频走 IM 级全屏查看器(手势缩放/下滑关闭/横滑翻页);其余 payload 走通用查看器。
@@ -3279,6 +3384,7 @@ export function MessageRenderer({
       )}
                 </>
               </View>
+    </CompanionProgressLabelsContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
@@ -3387,7 +3493,7 @@ const RenderItemView = memo(function RenderItemView({
       );
       break;
     case 'agent_task':
-      node = <AgentTaskCard item={item} screenWidth={actions.screenWidth} />;
+      node = <AgentTaskCard item={item} actions={actions} screenWidth={actions.screenWidth} />;
       break;
     case 'work_group':
       node = item.teammateJournal ? (
@@ -3847,6 +3953,9 @@ function MessageBubble({
   const isUser = presentation.isUserAligned && !item.message.hookSource;
   const isStreamingAssistant = item.message.kind === 'assistant' && item.message.isStreaming === true;
   const clientId = messageClientId(item);
+  // 关掉结尾提示后，仍是任务结尾的临时故障：这一行历史错误卡显示「重试」。
+  const showErrorRetry = item.message.role === 'error'
+    && !!actions.onRetryError && !!clientId && clientId === actions.retryErrorClientId;
   const shareableMessage = isShareableMessage(item.message);
   const handleShareableMessageViewChange = useCallback((view: ViewInstance | null) => {
     actions.onShareableMessageViewChange?.(clientId, view);
@@ -4172,6 +4281,7 @@ function MessageBubble({
   ) : null;
   const hasBubbleContent = !!(
     hookSource || item.message.systemCardType || displayBubbleBody || item.message.secondaryBody ||
+    (item.message.kind === 'ask_user' && item.message.askUserCard) ||
     // A quote or reply target alone still needs the bubble, e.g. an attachment-only reply.
     (companionQuote && (replyQuote || replyTarget))
   );
@@ -4245,6 +4355,29 @@ function MessageBubble({
           })}
           data={item.message.systemCardData}
           type={item.message.systemCardType}
+        />
+      ) : item.message.kind === 'ask_user' && item.message.askUserCard ? (
+        <AskUserHistoryCard
+          classification={item.message.askUserCard.classification}
+          followUpEntry={
+            item.message.askUserCard.requestId
+              ? actions.askUserFollowUpIndex?.get(item.message.askUserCard.requestId) ?? null
+              : null
+          }
+          onFollowUp={actions.onFollowUpAskUser}
+          onJumpToMessage={actions.onJumpToMessage}
+          requestId={item.message.askUserCard.requestId}
+          sourceContextTarget={
+            actions.askUserContextMessages
+              ? findAskQuestionContextTarget(actions.askUserContextMessages, {
+                  messageClientId: item.message.source.clientId,
+                  persistId: item.message.source.id,
+                  requestId: item.message.askUserCard.requestId,
+                  questions: item.message.askUserCard.classification.items.map((entry) => entry.question),
+                  isPending: false,
+                })
+              : null
+          }
         />
       ) : displayBubbleBody ? (
         longMessageCollapsed ? (
@@ -4442,7 +4575,12 @@ function MessageBubble({
       ) : null}
       {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
       {item.message.role === 'error' ? (
-        <ErrorNotice message={displayBubbleBody}>
+        <ErrorNotice message={showErrorRetry && item.message.rawError
+          ? localizeAgentError(item.message.errorReason, null, item.message.rawError, undefined, undefined, {
+              providerId: item.message.errorProviderId,
+              retry: true,
+            }) ?? displayBubbleBody
+          : displayBubbleBody}>
           {item.message.rawError ? (() => {
             const explain = resolveMobileErrorExplain(
               {
@@ -4456,6 +4594,16 @@ function MessageBubble({
               <AgentErrorDetails
                 key={item.message.key}
                 message={item.message.rawError}
+                actions={showErrorRetry ? (
+                  <ErrorNoticeAction
+                    primary
+                    disabled={actions.retryErrorBusy}
+                    busy={actions.retryErrorBusy}
+                    label={t('session.tail.retry')}
+                    onPress={() => actions.onRetryError?.()}
+                    testID="message.errorRetry"
+                  />
+                ) : undefined}
                 explainButton={explain ? <NoticeExplainButton content={explain} /> : undefined}
                 onDiagnose={actions.onDiagnoseError ? () => actions.onDiagnoseError!({
                   message: displayBubbleBody, details: item.message.rawError!,
@@ -4824,7 +4972,6 @@ function ToolActionRow({
   rowKey?: string;
   tool: NormalizedRemoteMessage;
 }) {
-  const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   // 明确交付媒体仍由 ToolMediaBlock 承载；原生过程媒体留在所属工具步骤内。
@@ -4842,40 +4989,10 @@ function ToolActionRow({
     : tool;
   const visibleBody = isCollabTool && tool.body === `${tool.label}()` ? '' : tool.body;
   const hasDetails = !!(row.detail || visibleBody || tool.diff || visibleSecondaryBody || onOpenInput);
-  const [expanded, toggleExpanded] = useFoldableExpandedState(`toolrow-${rowKey ?? tool.key}`, false);
-  const showDetails = expanded && hasDetails;
-  const chevronNode = hasDetails
-    ? (expanded
-      ? (
-      <ChevronDown color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-    ) : (
-      <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-    )
-  )
-    : null;
   return (
-    <View style={styles.toolRow} testID="message.toolRow">
-      <Pressable
-        accessibilityLabel={expanded ? t('message.renderer.collapseRow', { label: row.label }) : t('message.renderer.expandRow', { label: row.label })}
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        disabled={!hasDetails}
-        hitSlop={{ bottom: 10, top: 10 }}
-        onPress={toggleExpanded}
-        style={({ pressed }) => [
-          styles.toolRowHeader,
-          pressed && hasDetails && styles.pressed,
-        ]}
-        testID="message.toolRowToggle"
-      >
-        <ToolRowStatusIcon hasError={row.hasError} status={row.status} />
-        <Text style={[styles.toolName, styles.toolNameFlex]} numberOfLines={1}>{row.label}</Text>
-        {repeatCount && repeatCount > 1 ? (
-          <Text style={styles.toolInputActionText}>×{repeatCount}</Text>
-        ) : null}
-        {chevronNode}
-      </Pressable>
-      {readToolProcessMedia(tool.secondaryBody).map((entry) => (
+    <ToolActivityRow label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
+      blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
+      preview={readToolProcessMedia(tool.secondaryBody).map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}
           layout={contentLayout} media={{ ...entry, previewable: false }}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
@@ -4884,39 +5001,35 @@ function ToolActionRow({
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
-      ))}
-      {showDetails ? (
-        <View style={styles.toolRowDetails}>
-          {row.detail || visibleBody ? (
-            <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
-          ) : null}
-          {tool.toolInputProjection ? (
-            <ProjectedToolInputButton
-              key={tool.toolInputProjection.toolUseMessageId}
-              actions={actions}
-              projection={tool.toolInputProjection}
-            />
-          ) : onOpenInput ? (
-            <MessageContentOpenButton
-              accessibilityLabel={t('message.renderer.viewToolInput')}
-              onPress={onOpenInput}
-              style={styles.toolInputPreview}
-              testID="message.toolInputPayloadButton"
-            >
-              <View style={styles.toolInputActionRow}>
-                <Text style={styles.toolInputActionText}>{t('message.renderer.viewToolInput')}</Text>
-              </View>
-            </MessageContentOpenButton>
-          ) : null}
-          {tool.diff ? (
-            <DiffPreview diff={tool.diff} layout={contentLayout} onOpen={actions.onOpenPayload} />
-          ) : null}
-          {visibleSecondaryBody ? (
-            <ToolResultPreview layout={contentLayout} tool={displayTool} onOpen={actions.onOpenPayload} onRetryImageDelivery={actions.onRetryImageDelivery} />
-          ) : null}
-        </View>
+        ))}>
+      {row.detail || visibleBody ? (
+        <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
       ) : null}
-    </View>
+      {tool.toolInputProjection ? (
+        <ProjectedToolInputButton
+          key={tool.toolInputProjection.toolUseMessageId}
+          actions={actions}
+          projection={tool.toolInputProjection}
+        />
+      ) : onOpenInput ? (
+        <MessageContentOpenButton
+          accessibilityLabel={t('message.renderer.viewToolInput')}
+          onPress={onOpenInput}
+          style={styles.toolInputPreview}
+          testID="message.toolInputPayloadButton"
+        >
+          <View style={styles.toolInputActionRow}>
+            <Text style={styles.toolInputActionText}>{t('message.renderer.viewToolInput')}</Text>
+          </View>
+        </MessageContentOpenButton>
+      ) : null}
+      {tool.diff ? (
+        <DiffPreview diff={tool.diff} layout={contentLayout} onOpen={actions.onOpenPayload} />
+      ) : null}
+      {visibleSecondaryBody ? (
+        <ToolResultPreview layout={contentLayout} tool={displayTool} onOpen={actions.onOpenPayload} onRetryImageDelivery={actions.onRetryImageDelivery} />
+      ) : null}
+    </ToolActivityRow>
   );
 }
 
@@ -5063,85 +5176,6 @@ function TodoRow({
   );
 }
 
-/** 桌面同款紧凑 spinner：LoaderCircle 弧形图标、1 秒一圈。
- * 固定外框避免运行态/完成态切换时发生布局位移。 */
-function CompactActivityIndicator({ color, size }: { color: string; size: number;
-}) {
-  const [reduceMotionEnabled, setReduceMotionEnabled] = useState<boolean | null>(null);
-  const rotation = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    let active = true;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .then((enabled) => {
-        if (active) setReduceMotionEnabled(enabled);
-      })
-      .catch(() => {
-        if (active) setReduceMotionEnabled(false);
-      });
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReduceMotionEnabled,
-    );
-    return () => {
-      active = false;
-      subscription.remove();
-    };
-  }, []);
-  useEffect(() => {
-    if (reduceMotionEnabled !== false) {
-      rotation.stopAnimation();
-      rotation.setValue(0);
-      return;
-    }
-    const loop = Animated.loop(Animated.timing(rotation, {
-      duration: 1000,
-      easing: Easing.linear,
-      isInteraction: false,
-      toValue: 1,
-      useNativeDriver: true,
-    }));
-    loop.start();
-    return () => {
-      loop.stop();
-      rotation.setValue(0);
-    };
-  }, [reduceMotionEnabled, rotation]);
-  const rotate = rotation.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
-  });
-  return (
-    <View style={[stylesStatic.compactActivityIndicator, { height: size, width: size }]}>
-      <Animated.View style={reduceMotionEnabled === false ? { transform: [{ rotate }] } : undefined}>
-        <LoaderCircle color={color} size={size} strokeWidth={iconStroke.regular} />
-      </Animated.View>
-    </View>
-  );
-}
-
-/** 工具动作图标优先表达运行态；结束后再区分失败与成功。 */
-function ToolRowStatusIcon({
-  hasError,
-  status,
-}: {
-  hasError: boolean;
-  status: ToolRowStatus;
-}) {
-  const { colors } = useTheme();
-  return (
-    <View style={stylesStatic.workActivityIconSlot}>
-      {status === 'running'
-        ? (
-        <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
-      ) : hasError ? (
-        <CircleAlert color={colors.errorText} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      ) : (
-        <Check color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      )}
-    </View>
-  );
-}
-
 function TodoStatusIcon({
   animated,
   status,
@@ -5185,6 +5219,7 @@ function agentTaskStatusLabel(status: AgentTaskStatus): string {
 }
 
 const AGENT_TASK_PROVIDER_LABEL: Record<AgentTaskCardModel['provider'], string> = {
+  acp: 'ACP',
   'claude-code': 'Claude Code',
   codex: 'Codex',
   pi: 'Pi',
@@ -5210,18 +5245,12 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
 }
 
 function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], agentTaskStatusLabel(model.status)];
+  const reported = subagentActivityLabelKey(model.reportedActivity);
+  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
   return parts;
-}
-
-function readAgentTaskToolInput(toolCall: MobileAgentTaskItem['toolCall']): unknown {
-  const content = toolCall?.source.content;
-  return content && typeof content === 'object' && !Array.isArray(content)
-    ? (content as Record<string, unknown>).input
-    : undefined;
 }
 
 /**
@@ -5232,24 +5261,27 @@ function readAgentTaskToolInput(toolCall: MobileAgentTaskItem['toolCall']): unkn
  */
 function AgentTaskCard({
   item,
+  actions,
   screenWidth,
 }: {
   item: MobileAgentTaskItem;
+  actions: MessageActions;
   screenWidth?: number;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
+  const tool = useMemo(() => item.toolCall ? parseMessageToolUse(item.toolCall.source) : undefined, [item.toolCall]);
   const model = useMemo(
     () => buildAgentTaskCardModel({
       toolName: item.toolCall?.label,
-      toolInput: readAgentTaskToolInput(item.toolCall),
+      toolInput: tool?.input,
       update: item.update,
       // 重连后 live update 为空：协议级子任务错误结果必须恢复为 failed。
       result: item.toolCall?.secondaryBody,
       persistedStatus: item.toolCall?.agentTaskStatus,
     }),
-    [item.toolCall, item.update],
+    [item.toolCall, item.update, tool],
   );
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
@@ -5286,6 +5318,9 @@ function AgentTaskCard({
     || model.lastToolName
     || model.outputFile
   );
+  const detailProvider = model.provider;
+  const openLabel = model.provider !== 'pi' ? t('message.payloadPresentation.viewDetails') : t('message.piSubagentControl.open');
+  const runAlias = tool?.toolUseId ?? item.update?.parentToolUseId ?? item.update?.taskId;
   return (
     <FoldablePanel
       blockId={item.key}
@@ -5297,9 +5332,19 @@ function AgentTaskCard({
       chevronPosition="trailing"
       chevronSize={14}
       leadingIcon={<Bot color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
-      trailingMeta={<AgentTaskStatusIcon status={model.status} />}
+      trailingMeta={subagentActivityLabelKey(model.reportedActivity) ? undefined : <AgentTaskStatusIcon status={model.status} />}
       layout={layout}
       variant="card"
+      footer={detailProvider && runAlias && actions.onOpenSubagent ? (
+        <MessageListActionButton
+          accessibilityLabel={openLabel}
+          onPress={() => actions.onOpenSubagent?.(detailProvider, runAlias)}
+          style={[styles.payloadOpenButton, { minHeight: MESSAGE_CONTROL_TOUCH_SIZE }]}
+          testID="message.subagentDetailOpen"
+        >
+          <Text style={styles.payloadOpenButtonText}>{openLabel}</Text>
+        </MessageListActionButton>
+      ) : null}
       testID="message.agentTaskToggle"
     >
       {hasDetails ? (
@@ -5350,8 +5395,9 @@ function AgentTaskCard({
 function TeammateProcessCard({ item, actions }: { item: MobileWorkGroupItem; actions: MessageActions;
 }) {
   const title = useTeammateElapsedTitle(item.isStreaming === true, item.startedAtMs, item.durationMs);
+  const attentionLabel = useContext(CompanionProgressLabelsContext).attention;
   return (
-    <TeammateProcess id={item.key} running={item.isStreaming} title={(item.isStreaming && actions.companionAttentionLabel) || title}>
+    <TeammateProcess id={item.key} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
     <TeammateProcessContents item={item} actions={actions} />
   </TeammateProcess>
   );
@@ -5438,6 +5484,7 @@ function WorkGroupCard({
   );
   const header = presentation.header;
   const isStreaming = item.isStreaming === true;
+  const companionWorkingLabel = useContext(CompanionProgressLabelsContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
   const expanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
   const lines = isStreaming ? item.deferred?.lines : undefined;
@@ -5494,7 +5541,7 @@ function WorkGroupCard({
       ].filter((value): value is string => value !== null).join(' · ')
     : '';
   const title = [
-    actions.companion && isStreaming && actions.companionWorkingLabel ? actions.companionWorkingLabel : presentation.title,
+    actions.companion && isStreaming && companionWorkingLabel ? companionWorkingLabel : presentation.title,
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
@@ -5795,6 +5842,12 @@ function SubagentCard({
     >
       {(layout) => (
         <View style={[styles.stack, { gap: layout.stackGap }]}>
+          {item.runAlias && actions.onOpenSubagent ? <MessageListActionButton
+            accessibilityLabel={t('message.payloadPresentation.viewDetails')}
+            onPress={() => actions.onOpenSubagent?.('claude-code', item.runAlias!)}
+            style={styles.payloadOpenButton}>
+            <Text style={styles.payloadOpenButtonText}>{t('message.payloadPresentation.viewDetails')}</Text>
+          </MessageListActionButton> : null}
           {deferred?.loading ? (
             <CompactActivityIndicator color={colors.textTertiary} size={iconSize.md} />
           ) : null}
@@ -6528,6 +6581,8 @@ function MarkdownBodyBase({
     : styles.messageText, [contentWidth, pinSettledWidth, styles.messageText]);
   const markdownParseRef = useRef<MobileMarkdownParseResult | null>(null);
   const markdownParse = useMemo(() => {
+    const cached = cachedMobileMarkdownDocument(text);
+    if (cached) return { result: cached, durationMs: 0, cached: true };
     const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
@@ -6538,16 +6593,24 @@ function MarkdownBodyBase({
     return {
       result,
       durationMs: Math.max(0, finishedAt - startedAt),
+      cached: false,
     };
   }, [text]);
   useLayoutEffect(() => {
     markdownParseRef.current = markdownParse.result;
-    if (__DEV__ || mobileDebugEnabled()) recordMobileMarkdownParse(markdownParse.result, markdownParse.durationMs);
-    if (mobileDebugEnabled()) mobileDebugLog('debug', 'performance', 'markdown parsed', {
+    if (__DEV__ || mobileDebugEnabled()) {
+      if (markdownParse.cached) recordMobileMarkdownCacheHit();
+      else recordMobileMarkdownParse(markdownParse.result, markdownParse.durationMs);
+    }
+    if (mobileDebugEnabled() && !markdownParse.cached) mobileDebugLog('debug', 'performance', 'markdown parsed', {
       durationMs: markdownParse.durationMs, incremental: markdownParse.result.incremental,
       reusedBlockCount: markdownParse.result.reusedBlockCount, parsedSourceUtf16Length: markdownParse.result.parsedSourceUtf16Length,
     });
   }, [markdownParse]);
+  // Streaming text changes every flush; only a settled body is worth keeping for later mounts.
+  useEffect(() => {
+    if (!streaming && !markdownParse.cached) rememberMobileMarkdownDocument(text, markdownParse.result);
+  }, [markdownParse, streaming, text]);
   const blocks = markdownParse.result.blocks;
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
@@ -10408,27 +10471,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     right: 0,
     top: 0,
   },
-  toolRow: {
-    gap: spacing.xs,
-  },
-  toolRowHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 6,
-    minHeight: 28,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 2,
-  },
-  toolRowDetails: {
-    gap: spacing.xs,
-    marginBottom: spacing.xs,
-    marginHorizontal: spacing.sm,
-  },
-  toolRowDetailText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-  },
   imageDeliveryHint: {
     color: colors.textSecondary, fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption, fontWeight: fontWeight.regular,
@@ -10451,29 +10493,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     minHeight: MESSAGE_CONTROL_TOUCH_SIZE,
     paddingHorizontal: spacing.sm,
   },
-  toolInputActionText: {
-    color: colors.textTertiary,
-    fontSize: typeScale.caption,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.caption,
-  },
-  toolName: {
-    color: colors.textSecondary,
-    fontSize: typeScale.bodySmall,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.bodySmall,
-  },
-  toolNameFlex: { flex: 1, minWidth: 0 },
-  toolResult: {
-    backgroundColor: colors.chatCodeSurface,
-    borderColor: colors.chatCodeBorder,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.container,
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    padding: spacing.sm,
-  },
+  ...toolActivityStyles(colors),
   toolResultPreview: {
     backgroundColor: colors.chatCodeSurface,
     borderColor: colors.chatCodeBorder,
@@ -10786,12 +10806,24 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   );
   const nativeProps = { ...props, androidTableSelection: false };
   const renderMedia = (node: RichNode, visible: boolean) => withVisibility(<RichAnswerMedia node={node} body={nativeProps} />, visible);
+  // The annotation canvas loads its image with the same rules as answer images: task
+  // files and managed media are fetched from the computer like any answer image.
+  const resolveRemoteMedia = useContext(MarkdownRemoteMediaContext);
+  const loadImage = useCallback(async (url: string, signal: AbortSignal) => {
+    if (!resolveRemoteMedia) throw new Error('remote media unavailable');
+    return (await resolveRemoteMedia({ kind: 'image', url, previewable: true }, { signal })).url;
+  }, [resolveRemoteMedia]);
+  const resolveImageUrl = (raw: string): string | null => {
+    if (nativeProps.publicMediaOnly && !/^https?:\/\//i.test(raw)) return null;
+    return /^(?:https?|cindy-media):\/\//.test(raw) ? raw
+      : mobileMarkdownManagedImagePreviewUrl(raw, origin?.workdir, nativeProps.markdownImageCacheKey, origin?.remoteHostId, origin?.sessionId);
+  };
   const parts = useMemo(() => (props.renderRichAnswers ? splitRichAnswer(props.text) : []), [props.text, props.renderRichAnswers]);
   if (!parts.some((part) => part.kind === 'rich')) return <MarkdownBodyBase {...props} />;
   return (
     <View style={{ gap: spacing.lg }}>{parts.map((part) => part.kind === 'rich'
     ? (
-          <RichAnswer renderMedia={renderMedia} key={part.key} source={part.source} complete={part.complete || !props.streaming}
+          <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (

@@ -55,5 +55,8 @@ export function previewWindowOwnsShortcut(
 export function claimPreviewWindowEscape(event: KeyboardEvent, panel: HTMLElement | null): boolean {
   if (!previewWindowOwnsEscape(event, panel)) return false;
   event.preventDefault();
+  // Global voice input and other window-level Escape consumers must not also
+  // handle this keypress while a foreground preview is closing.
+  event.stopPropagation();
   return true;
 }

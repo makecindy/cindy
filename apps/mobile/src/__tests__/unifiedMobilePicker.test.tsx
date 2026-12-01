@@ -1583,3 +1583,39 @@ it('aligns plugin engine group header, Sources quota bar/label, model rows, and 
   const favGroup = test.view.groups.find((group: any) => group.key === 'favorites');
   expect(favGroup?.items?.[0]?.row?.quotaLabel).toContain('95%');
 });
+
+// 回归(2026-11-29)：保存的智能路由选中且预览到插件引擎时，面板只亮路由行，不同时高亮插件引擎行。tier: unit。
+it('clears plugin engine row highlight when a saved model group is selected', async () => {
+  const agy = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    ghostId: 'antigravity',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const] }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      modelGroups: {
+        rows: [{ id: 'dashen', title: '大神', subtitle: '2 个来源 · 自动 · 高', selected: true }],
+        onSelect: vi.fn(async () => true),
+      },
+      pluginEngines: {
+        engines: [agy],
+        active: { providerId: agy.providerId, modelId: 'gemini-4-neon', effort: 'high' },
+        onSelect: vi.fn(async () => true),
+      },
+    },
+  });
+  const agyGroup = test.view.pluginEngines.groups[0];
+  const geminiRow = agyGroup.rows.find((row: any) => row.modelId === 'gemini-4-neon');
+  expect(test.view.modelGroups.rows[0].selected).toBe(true);
+  expect(geminiRow?.selected).toBe(false);
+});

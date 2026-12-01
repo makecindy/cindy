@@ -26,7 +26,7 @@ import {
   Suspense,
   useCallback,
   useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { isLightboxCovered } from '@/lib/lightboxLayer';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { Copy, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
@@ -53,6 +53,7 @@ const FileLightbox = lazy(() =>
 );
 
 interface TextLightboxProps {
+  trackPresence?: boolean;
   /** Absolute path of the file being previewed. */
   filePath: string;
   /** Display name shown in the toolbar. Defaults to the path's basename. */
@@ -120,6 +121,7 @@ type LoadState =
 
 export function TextLightbox(props: TextLightboxProps) {
   const items = useOpeningCollection(props.filePath);
+  useLightboxLayerPresence(!items && props.trackPresence !== false);
   if (items)
     return (
       <AttachmentCollectionPreview
@@ -142,6 +144,7 @@ export function TextLightbox(props: TextLightboxProps) {
         <PreviewWindow
           ariaLabel={props.fileName ?? basename(props.filePath)}
           className="flex items-center justify-center"
+          onEscape={props.onClose}
         >
           <PreviewHeader
             name={props.fileName ?? basename(props.filePath)}
@@ -151,7 +154,7 @@ export function TextLightbox(props: TextLightboxProps) {
         </PreviewWindow>
       }
     >
-      <FileLightbox {...props} />
+      <FileLightbox {...props} trackPresence={false} />
     </Suspense>
   );
 }
@@ -325,6 +328,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       }
       // One Escape closes only this (foreground) preview.
       e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', onEscape);

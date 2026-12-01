@@ -32,6 +32,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { PreviewHeader, PreviewFooter } from './PreviewChrome';
@@ -40,6 +41,7 @@ import { claimPreviewWindowEscape } from './previewWindowKeyOwnership';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 
 interface VideoLightboxProps {
+  trackPresence?: boolean;
   src: string;
   filename?: string;
   kind?: 'video' | 'audio';
@@ -54,7 +56,7 @@ export function VideoLightbox(props: VideoLightboxProps) {
       items={items}
       source={props.src}
       onClose={props.onClose}
-      initial={<VideoLightboxContent {...props} />}
+      initial={<VideoLightboxContent {...props} trackPresence={false} />}
     />
   ) : (
     <VideoLightboxContent {...props} />
@@ -71,15 +73,14 @@ export function VideoLightbox(props: VideoLightboxProps) {
  * currentTime there, so callers that need the position must read it first).
  */
 function releaseMediaElement(el: HTMLMediaElement | null): void {
-  if (!el) return;
+  // The close handler or playback bus may already have released the source.
+  if (!el || (!el.hasAttribute('src') && !el.srcObject)) return;
   try {
     el.pause();
   } catch {
     /* 元素已 detach — 静默 */
   }
-  // The playback bus may have released this element first; a second load()
-  // would only run the load algorithm again on an already-empty element.
-  if (el.getAttribute('src') === null && el.srcObject === null) return;
+  if (el.srcObject) el.srcObject = null;
   el.removeAttribute('src');
   el.load();
 }
@@ -88,7 +89,7 @@ function VideoLightboxContent({
   src,
   filename,
   kind = 'video',
-  initialTime = 0, onClose }: VideoLightboxProps) {
+  initialTime = 0, onClose, trackPresence }: VideoLightboxProps) {
   const { t } = useTranslation();
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
@@ -96,6 +97,7 @@ function VideoLightboxContent({
   const isClosingRef = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useLightboxLayerPresence(trackPresence);
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(videoRef, src);
   const lastMenuCloseAt = useRef(0);
 

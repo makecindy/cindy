@@ -37,6 +37,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Download, FileText, Folder, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { cn, basename } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -126,6 +127,7 @@ export function ToolPayloadLightbox({
   const isClosingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useLightboxLayerPresence();
   const isEditingText = payload.kind === 'text' && textEdit !== undefined;
   const diffFiles = payload.kind === 'diff' ? payload.files : [];
   const singleDiffFile = diffFiles.length === 1 ? diffFiles[0] : null;

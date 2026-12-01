@@ -35,6 +35,7 @@ import { Box, FolderOpen, RotateCcw, Minus, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -66,6 +67,7 @@ export type ModelLightboxSource =
     };
 
 interface ModelLightboxProps {
+  trackPresence?: boolean;
   source: ModelLightboxSource;
   onClose: () => void;
   filename?: string;
@@ -88,7 +90,7 @@ function isModelViewerDefined(): boolean {
   return customElements.get('model-viewer') !== undefined;
 }
 
-export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps) {
+export function ModelLightbox({ source, onClose, filename, trackPresence }: ModelLightboxProps) {
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -107,6 +109,7 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
   const modelViewerRef = useRef<HTMLElement | null>(null);
   // 共享预览窗的焦点落点:窗口根节点(tabIndex=-1 由 FocusScope 合入)。
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  useLightboxLayerPresence(trackPresence);
   // "open" / "reveal" 正在执行时禁用菜单, 避免重复点击。Mirror ChatImageView。
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 

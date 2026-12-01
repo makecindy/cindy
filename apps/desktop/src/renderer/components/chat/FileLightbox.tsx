@@ -19,6 +19,7 @@ import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
@@ -41,7 +42,9 @@ export function FileLightbox({
   changedBadge,
   refreshToken = 0,
   onRefreshed,
+  trackPresence,
 }: {
+  trackPresence?: boolean;
   filePath: string;
   fileName?: string;
   triggerRef?: React.RefObject<HTMLElement | null>;
@@ -66,6 +69,7 @@ export function FileLightbox({
   const [copyStale, setCopyStale] = useState(false);
   const [retry, setRetry] = useState(0);
   const overlay = useRef<HTMLDivElement>(null);
+  useLightboxLayerPresence(trackPresence);
   const name = fileName ?? filePath.split(/[\\/]/).pop() ?? filePath;
   const kind = attachmentPreviewKind(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
@@ -170,6 +174,7 @@ export function FileLightbox({
         filename={name}
         onClose={close}
         sessionId={ctx.sessionId}
+        trackPresence={false}
       />
     );
   if (local && (kind === 'video' || kind === 'audio'))
@@ -182,12 +187,13 @@ export function FileLightbox({
         }
         filename={name}
         kind={kind}
+        trackPresence={false}
         onClose={close}
       />
     );
   if (local && kind === 'model')
     return (
-      <ModelLightbox filename={name} source={{ kind: 'local', absPath: local }} onClose={close} />
+      <ModelLightbox filename={name} source={{ kind: 'local', absPath: local }} onClose={close} trackPresence={false} />
     );
   return (
     <PreviewWindow

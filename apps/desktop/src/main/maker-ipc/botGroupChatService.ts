@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { groupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
-import { messageSourceSenderFromMeta, parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
+import { groupTaskName } from './groupTaskNaming.desktop.js';
+import type { GroupTaskTopic } from './groupTaskNaming.js';
+import { readPersistedReplyText as readGroupReplyText, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
 import path from 'node:path';
 
 import { and, asc, desc, eq, gt, inArray, lt, ne } from 'drizzle-orm';
 
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import {
   botGroupMembers,
   botGroupMessages,
@@ -110,8 +110,12 @@ export interface BotGroupLaneTerminal {
   resultText: string;
   resultMessageClientId?: string | null;
   failureCode?: BotGroupRuntimeFailureCode;
+  /** Executor-only redacted diagnostic; kept local and never uploaded to Chat Server. */
+  failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   /** Delivery failed before an Agent turn existed; discard the hidden queued input. */
   undispatched?: boolean;
+  /** The local adapter refused this image prompt before writing it. */
+  imageBudgetRejected?: boolean;
 }
 
 /** Ordinary and recovery-held replies must read their fallback text after queued writes. */
@@ -609,30 +613,10 @@ export function buildMemberTurnPrompt(input: {
   return lines.join('\n');
 }
 
-/** Some harnesses report no result text on `done`; the persisted turn reply is authoritative then. */
-export async function readPersistedReplyText(sessionId: string, messageClientId: string): Promise<string | null> {
-  const [row] = await getDbClient()
-    .drizzle.select({ content: messages.content })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, messageClientId), eq(messages.role, 'assistant')))
-    .limit(1);
-  const text = visibleMessageTextForConversationSearch('assistant', row?.content ?? '').trim();
-  return text || null;
-}
-
-/** The task on this computer that sent a stored input to another task; null for any other sender. */
-export async function readPersistedInputSenderTask(sessionId: string, messageClientId: string): Promise<string | null> {
-  const [row] = await getDbClient()
-    .drizzle.select({ agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, messageClientId), eq(messages.role, 'user')))
-    .limit(1);
-  let meta: unknown = row?.agentMeta;
-  if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { return null; } }
-  const sender = messageSourceSenderFromMeta(meta);
-  const target = sender?.kind === 'session' ? parseSourceSessionTarget(sender.sessionId) : null;
-  return target && !target.deviceId ? target.sessionId : null;
-}
+export const readPersistedReplyText = (sessionId: string, messageClientId: string) =>
+  readGroupReplyText(getDbClient(), sessionId, messageClientId);
+export const readPersistedInputSenderTask = (sessionId: string, messageClientId: string) =>
+  readGroupInputSenderTask(getDbClient(), sessionId, messageClientId);
 
 export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   const now = deps.now ?? Date.now;
@@ -708,6 +692,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   };
 
   const toMemberView = (row: MemberRow): BotGroupMemberView => ({
+    actorKind: 'bot',
     botId: row.botId,
     name: row.name,
     avatar: row.avatar,
@@ -854,10 +839,14 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       incomingMessageTimes: incoming.reverse().map((row) => new Date(row.createdAt).toISOString()) };
   };
 
-  const summarize = async (group: GroupRow): Promise<BotGroupSummary> => {
+  const summarize = async (
+    group: GroupRow,
+    /** `latestMessages` 已在途时直接复用:getGroup 里它的 `latest` 还要另用,别重跑一遍。 */
+    groupRead?: Promise<Awaited<ReturnType<typeof latestMessages>>>,
+  ): Promise<BotGroupSummary> => {
     const [members, { latestSpoken, lastReplyAt, incomingMessageTimes }, openPlan] = await Promise.all([
       readMembers(group.id),
-      latestMessages(group.id),
+      groupRead ?? latestMessages(group.id),
       readOpenPlan(group.id),
     ]);
     const openSteps = openPlan ? await readSteps(openPlan.id) : [];
@@ -1898,11 +1887,12 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       .limit(limit + 1);
     const hasMoreBefore = page.length > limit;
     const messages = page.slice(0, limit).reverse().map(toMessageView);
-    const summary = await summarize(group);
+    const groupRead = latestMessages(groupId);
+    const summary = await summarize(group, groupRead);
     const runtime = runtimes.get(groupId);
     const round = runtime?.round ?? null;
     const speakers = speakersOf(groupId);
-    const { latest } = await latestMessages(groupId);
+    const { latest } = await groupRead;
     const planIds = new Set(messages.map((message) => message.planId).filter((id): id is string => !!id));
     if (summary.openPlan) planIds.add(summary.openPlan.id);
     return {

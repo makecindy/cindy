@@ -15,6 +15,7 @@ import { AgentNetClient, acceptEnrollment, createEnrollmentRequest, createTransp
 import { acceptTransportStatement } from './agentNetTransportStatement.js';
 import { agentNetStunServer } from '@cindy/agent-net-protocol';
 import { AgentNetMembership } from '@cindy/agent-net';
+import { normalizeAgentNetReportedName } from '@cindy/device-link';
 import { readAgentNetDirectoryCache, writeAgentNetDirectoryCache } from './agentNetDirectoryCache.js';
 import {
   getCachedPeerOfficialStunServer,
@@ -164,7 +165,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const ready = rejoin ? null : toClient(base, slot, stored);
       if (ready && ready.certificate.expiresAt - Date.now() > RENEWAL_MARGIN_MS) return ready;
       const keys = identity(slot, stored);
-      const request = createEnrollmentRequest(keys, ports.deviceName().trim().slice(0, 64) || 'Cindy Host');
+      const request = createEnrollmentRequest(keys, normalizeAgentNetReportedName(ports.deviceName(), 'Cindy'));
       let response: unknown;
       try { response = await ports.enroll(base, rejoin ? { ...request, rejoin: true } : request); }
       catch (error) { assertCurrent(); if (ready) return ready; throw error; }

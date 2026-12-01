@@ -1593,7 +1593,8 @@ export function VoiceInputOverlay() {
           }
           if (historyEntryIdRef.current) {
             const historyEntryId = historyEntryIdRef.current;
-            window.setTimeout(() => updateVoiceInputHistoryEntry(historyEntryId, event.text), 0);
+            const rawTranscript = rawTranscriptTextRef.current || undefined;
+            window.setTimeout(() => updateVoiceInputHistoryEntry(historyEntryId, event.text, rawTranscript), 0);
           }
           break;
         case 'error': {
@@ -2220,5 +2221,6 @@ export function VoiceInputOverlay() {
 }
 
 function supportsSystemAudioMute(): boolean {
-  return window.electronAPI.platform === 'darwin' || window.electronAPI.platform === 'win32';
+  const platform = window.electronAPI.platform;
+  return platform === 'darwin' || platform === 'win32' || platform === 'linux';
 }

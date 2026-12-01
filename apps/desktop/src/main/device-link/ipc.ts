@@ -13,6 +13,11 @@ import { openRemotePluginSettings, closeRemotePluginSettings, answerRemotePlugin
 import { REMOTE_PLUGIN_SETTINGS_OPEN, REMOTE_PLUGIN_SETTINGS_CLOSE, REMOTE_PLUGIN_SETTINGS_DIRECTORY_ANSWER, REMOTE_PLUGIN_SETTINGS_MODEL_ANSWER } from '../../shared/remotePluginSettings.js';
 import {
   decodeModelSpeedPayload,
+  confirmRemoteSessionDeletion,
+  isScopedPeer,
+  remoteSessionDeleteTarget,
+  SESSION_DELETE_STATUS_CHANNEL,
+  unwrapSessionDeletionInvoke,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
@@ -55,6 +60,7 @@ import {
 } from './directoryThrottle.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
+import { registerSshAccessIpc } from '../ssh-access/ipc.desktop.js';
 import { createIpcError, isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 import { ReviewArtifactAuthorizationError } from '../reviewer/reviewArtifactAuthorization.js';
 import { decodeRemoteHistory } from '../../shared/remoteHistoryCache';
@@ -104,6 +110,7 @@ import {
   readControllerDisplayNameFreshnessSince,
   waitForNewerControllerDisplayNameDirectoryRefresh,
   getDeviceLinkPeerLinks,
+  captureRemoteControlTargetAccess,
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
@@ -191,7 +198,7 @@ export interface DeviceLinkIpcDeps {
   /** Last verified control availability for a retained target; unknown stays permissive. */
   isPeerControlAvailable?(deviceId: string): boolean;
   /** Current presence authority, separate from the UI display projection. */
-  getPeerControlState?(deviceId: string): { online?: boolean; available?: boolean; disabled: boolean };
+  getPeerControlState?(deviceId: string): { online?: boolean; available?: boolean; disabled: boolean; remoteDesktopEnabled?: boolean };
   /** Whether a presence delta is newer than this directory request. */
   isPresenceFreshAfterRequest?(deviceId: string, requestEpoch: number): boolean;
   getState(): DeviceLinkState;
@@ -209,7 +216,8 @@ export interface DeviceLinkIpcDeps {
   closeLink(deviceId: string): void;
   /** 设备身份冲突时用户确认换身份；只在已确认冲突时成功，随后应用重启。 */
   replaceDeviceIdentity?(): { restarting: true };
-  invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer' }): Promise<InvokeResultPayload>;
+  invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer'; preSend?: () => void }): Promise<InvokeResultPayload>;
+  captureRemoteControlTargetAccess?(target: string): () => void;
   /** 分享者电脑的只读请求：先建后台链路再发(relay 只在建链时登记受邀者的电脑)。缺省时用 invoke。 */
   invokeProviderShareHost?(target: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
@@ -256,6 +264,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     isDeviceDataPathAvailable,
     isPeerControlAvailable,
     getPeerControlState,
+    captureRemoteControlTargetAccess,
     isPresenceFreshAfterRequest,
     getState: () => {
       const s = readDeviceLinkSettings();
@@ -715,17 +724,45 @@ export function handleListDevices(
           const controlAvailable = deps.isPeerControlAvailable?.(deviceId) !== false;
           const presenceFresh = deps.isPresenceFreshAfterRequest?.(deviceId, presenceRequestEpoch) === true;
           const evidence = appliedEvidence.get(deviceId);
+          const projectDesktopFlag = (
+            available: boolean,
+            preferCurrent: boolean,
+          ): { remoteDesktopEnabled?: boolean } => {
+            if (!available) return {};
+            const flag = preferCurrent
+              ? (typeof current?.remoteDesktopEnabled === 'boolean'
+                  ? current.remoteDesktopEnabled
+                  : device.remoteDesktopEnabled)
+              : (typeof device.remoteDesktopEnabled === 'boolean'
+                  ? device.remoteDesktopEnabled
+                  : current?.remoteDesktopEnabled);
+            return typeof flag === 'boolean' ? { remoteDesktopEnabled: flag } : {};
+          };
+          const { remoteDesktopEnabled: _deviceDesktopEnabled, ...deviceWithoutDesktop } = device;
           if (presenceFresh) {
             const online = current?.online === true || (current?.online !== false && retained);
             const available = current?.available === true && current.disabled !== true && nonMobile;
-            return { ...device, online, remoteControlEnabled: available };
+            return {
+              ...deviceWithoutDesktop,
+              online,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, true),
+            };
           }
           if (evidence) {
             if (!evidence.online) {
-              return { ...device, ...(retained ? { online: true,
-                remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true } : { remoteControlEnabled: false }) };
+              const available = retained && nonMobile && controlAvailable && current?.disabled !== true;
+              return retained
+                ? { ...deviceWithoutDesktop, online: true, remoteControlEnabled: available, ...projectDesktopFlag(available, false) }
+                : { ...deviceWithoutDesktop, remoteControlEnabled: false };
             }
-            return { ...device, online: true, remoteControlEnabled: nonMobile && evidence.enabled === true };
+            const available = nonMobile && evidence.enabled === true;
+            return {
+              ...deviceWithoutDesktop,
+              online: true,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
           }
           // A bounded cached REST row is not new presence/control evidence.
           // Keep only the target whose current authenticated data path is verified.
@@ -735,13 +772,25 @@ export function handleListDevices(
             return { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
           }
           if (current?.disabled === true) {
-            return { ...device, online: device.online === true || retained, remoteControlEnabled: false };
+            return { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
           }
           if (device.online === true) {
-            const enabled = device.remoteControlEnabled === true && controlAvailable;
-            return { ...device, ...(nonMobile && enabled ? { remoteControlEnabled: true } : { remoteControlEnabled: false }) };
+            const available = nonMobile && device.remoteControlEnabled === true && controlAvailable;
+            return {
+              ...deviceWithoutDesktop,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
           }
-          if (retained) return { ...device, online: true, remoteControlEnabled: nonMobile && controlAvailable };
+          if (retained) {
+            const available = nonMobile && controlAvailable;
+            return {
+              ...deviceWithoutDesktop,
+              online: true,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
+          }
           return stale ? { ...device, online: false } : device;
         }),
         ...(stale ? { stale: true as const } : {}),
@@ -983,6 +1032,29 @@ export async function handleInvoke(
     || channel === INPUT_HANDOFF_REMOTE_PICTURE_ANSWER_CHANNEL)
     throwIpcError('PERMISSION_DENIED', 'Authorization transport is Host-only');
   let callArgs = Array.isArray(args) ? args : [];
+  const deletionId = remoteSessionDeleteTarget(channel, callArgs);
+  if (deletionId && !isScopedPeer(normalizedDeviceId)) {
+    const owner = activeOwnerScopeKey();
+    const assertTargetCurrent = deps.captureRemoteControlTargetAccess?.(normalizedDeviceId);
+    const assertCurrent = () => {
+      assertControlTargetEnabled(deps, normalizedDeviceId);
+      if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) {
+        throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Remote task account changed');
+      }
+      assertTargetCurrent?.();
+    };
+    const invoke = async (requestChannel: string, requestArgs: unknown[]) =>
+      unwrapSessionDeletionInvoke(await deps.invoke(normalizedDeviceId, requestChannel, requestArgs, { preSend: assertCurrent }));
+    try {
+      return await confirmRemoteSessionDeletion(deletionId, {
+        write: () => invoke(channel, callArgs),
+        readStatus: () => invoke(SESSION_DELETE_STATUS_CHANNEL, [deletionId]),
+        assertCurrent,
+      });
+    } catch (error) {
+      rethrowDeviceLinkError(error);
+    }
+  }
 
   // Resolve controller-relative references first. If the source session is
   // foreign or unavailable, the rewrite drops only the optional reference
@@ -1817,6 +1889,8 @@ export async function retryUnsubscribeAfterWindowGone(
 // ─── 注册(Electron adapter)──────────────────────────────────────────────────
 
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
+  // 「允许我的其他设备 SSH 到这台电脑」的设置入口(ssh-access/ipc.desktop.ts)，与远程连接设置同一页。
+  registerSshAccessIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
@@ -1932,7 +2006,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const stat = await pluginFileFs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES) throwIpcError('GHOST_FILE_INVALID', 'Invalid plugin file');
     assertCurrent();
-    const attachment = await tryUploadPeerAttachment(deviceId, file, 'application/octet-stream', deps.invoke);
+    const attachment = await tryUploadPeerAttachment(deviceId, file, 'application/octet-stream', deps.invoke, undefined, undefined, 'plugin-package');
     assertCurrent();
     if (!attachment) throwIpcError('UNSUPPORTED_CAPABILITY', 'Secure plugin file transfer is unavailable');
     return { attachment };

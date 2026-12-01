@@ -15,6 +15,7 @@ import { VideoLightbox } from './VideoLightbox';
 import { PreviewHeader } from './PreviewChrome';
 import { PreviewWindow } from './PreviewWindow';
 import { Spinner } from '@/components/ui/spinner';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 const TextLightbox = lazy(() =>
   import('./TextLightbox').then((module) => ({ default: module.TextLightbox })),
 );
@@ -37,6 +38,7 @@ export function AttachmentCollectionPreview({
   initialLine?: number;
   triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
+  useLightboxLayerPresence();
   const [items] = useState(() => [...openingItems]);
   const [start] = useState(() =>
     Math.max(
@@ -92,7 +94,7 @@ export function AttachmentCollectionPreview({
             <Suspense
               key={item.id}
               fallback={
-                <PreviewWindow ariaLabel={item.name} className="flex items-center justify-center">
+                <PreviewWindow ariaLabel={item.name} className="flex items-center justify-center" onEscape={close}>
                   <PreviewHeader name={item.name} onClose={close} />
                   <Spinner />
                 </PreviewWindow>
@@ -105,6 +107,7 @@ export function AttachmentCollectionPreview({
                   src={item.source}
                   filename={item.name}
                   {...item.image}
+                  trackPresence={false}
                   onClose={close}
                 />
               ) : item.media && (item.kind === 'video' || item.kind === 'audio') ? (
@@ -112,6 +115,7 @@ export function AttachmentCollectionPreview({
                   src={item.source}
                   filename={item.name}
                   kind={item.kind}
+                  trackPresence={false}
                   onClose={close}
                 />
               ) : (
@@ -119,6 +123,7 @@ export function AttachmentCollectionPreview({
                   filePath={item.source}
                   fileName={item.name}
                   initialLine={index === start ? initialLine : undefined}
+                  trackPresence={false}
                   onClose={close}
                 />
               )}
