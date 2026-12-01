@@ -32,6 +32,7 @@ import { classifyError, type ClassifyInput } from './errorClassifier';
 import {
   gitExec,
   GitExecError,
+  type GitExecOpts,
   globalSafeDirectoryLockPath,
   safeDirectorySpellings,
 } from './gitExec';
@@ -1372,18 +1373,26 @@ async function createWorktreeInner(
           const sparse = await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
           requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
           if (requireCompleteCheckout) {
-            await timed('full checkout', () => withCheckoutQueue(() => gitExec(
-              sparse ? ['read-tree', '-m', '-u', '--no-recurse-submodules', 'HEAD']
-                : ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'],
-              worktreePath,
-              {
-                disableAutoMaintenance: true,
-                extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
-                ...(signal ? { signal } : {}),
-                onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
-              },
-            ), signal));
-            snap.checkoutIncomplete = false;
+            const gitOptions: GitExecOpts = {
+              disableAutoMaintenance: true,
+              extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+              signal,
+              onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
+            };
+            await timed('full checkout', () => withCheckoutQueue(async () => {
+              if (sparse) {
+                const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
+                const head = stdout.trim();
+                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, gitOptions);
+                snap.checkoutIncomplete = false;
+                // Path checkout invokes post-checkout with unchanged HEAD and flag 0.
+                // read-tree does not. Let Git resolve configured hooks and propagate failures.
+                await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
+              } else {
+                await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'], worktreePath, gitOptions);
+                snap.checkoutIncomplete = false;
+              }
+            }, signal));
           } else {
             bgAbortController = new AbortController();
             onCreateAbort = () => bgAbortController?.abort();

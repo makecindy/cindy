@@ -432,16 +432,38 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   await git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
   await git(repo, 'sparse-checkout', 'set', '--no-cone', '/AGENTS.md');
 
+  // #14547: read-tree must finish the same configured post-checkout hook as a path
+  // checkout before the caller can use the sparse tree, including when the hook fails.
+  const hookDir = path.join(fixture, 'custom hooks');
+  await fs.mkdir(hookDir);
+  await git(repo, 'config', 'core.hooksPath', hookDir);
+  const hook = path.join(hookDir, 'post-checkout');
+  const shellHeader = '#!' + '/bin' + '/sh';
+  const hookBody = [shellHeader, 'test -f AGENTS.md && test ! -e .agents/excluded || exit 12', 'echo "$@" >> hook-calls'];
+  await fs.writeFile(hook, hookBody.join('\n') + '\n', { mode: 0o755 });
+  const head = await git(repo, 'rev-parse', 'HEAD');
+
   const created = await createWorktree(
     { sessionId: 'sparse', baseRepo: repo, name: 'sparse', sourceBranch: 'main' },
     { awaitFullCheckout, trackBackgroundCheckout: true },
   );
   expect(created.ok).toBe(true);
   if (!created.ok) return;
+  expect(await fs.readFile(path.join(created.meta.path, 'hook-calls'), 'utf8')).toBe(`${head} ${head} 0\n`);
   await ensureBackgroundCheckoutReady('sparse');
   expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('inside');
   await expect(fs.access(path.join(created.meta.path, '.agents', 'excluded'))).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await git(created.meta.path, 'ls-files', '-t', '.agents/excluded')).toBe('S .agents/excluded');
+
+  if (awaitFullCheckout) {
+    await fs.writeFile(hook, [shellHeader, 'exit 7', ''].join('\n'));
+    const failed = await createWorktree(
+      { sessionId: 'hook-failure', baseRepo: repo, name: 'hook-failure', sourceBranch: 'main' },
+      { awaitFullCheckout },
+    );
+    expect(failed.ok).toBe(false);
+    expect(metadata.has('hook-failure')).toBe(false);
+  }
 });
 
 // 测试价值
