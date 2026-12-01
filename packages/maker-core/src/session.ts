@@ -4041,6 +4041,9 @@ export class Session {
   }
 
   private async runEventLoop(): Promise<void> {
+    let observedEventCount = 0;
+    let lastEventType: string | null = null;
+    let lastEventAt: number | null = null;
     try {
       const iterator = this.handle.events()[Symbol.asyncIterator]();
       while (true) {
@@ -4074,6 +4077,9 @@ export class Session {
         }
         if (result.done) break;
         const event = result.value;
+        observedEventCount += 1;
+        lastEventType = typeof event?.type === 'string' ? event.type : null;
+        lastEventAt = Date.now();
         this.releaseSendReservationIfObserved();
         let observedGeneration = awaitingGeneration;
         if (
@@ -4149,7 +4155,31 @@ export class Session {
     if (this.terminationStarted || this.status === 'closed' || this.status === 'error') return;
     const unfinishedTurn =
       this.hasUnsettledTurn();
-    this.logger.debug('event loop ended (handle dead), auto-closing session', { unfinishedTurn });
+    let handleDiag: Record<string, string | number | boolean | null> | undefined;
+    try {
+      const rawDiag = this.handle.getCloseDiagnostics?.();
+      if (rawDiag && typeof rawDiag === 'object') {
+        handleDiag = {};
+        for (const [k, v] of Object.entries(rawDiag)) {
+          if (typeof v === 'string') handleDiag[k] = redactSensitiveText(v).slice(0, 128);
+          else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || v === null) handleDiag[k] = v;
+        }
+      }
+    } catch { /* diagnostic collection must never break teardown */ }
+    const loopMeta = {
+      unfinishedTurn,
+      turnGeneration: this.turnGeneration,
+      observedEventCount,
+      lastEventType,
+      lastEventAgoMs: lastEventAt !== null ? Math.max(0, Date.now() - lastEventAt) : null,
+      handleTurnRunning: this.isHandleTurnRunning(),
+      ...(handleDiag ? { handle: handleDiag } : {}),
+    };
+    if (unfinishedTurn) {
+      this.logger.warn('event loop ended unexpectedly mid-turn without a terminal event', loopMeta);
+    } else {
+      this.logger.debug('event loop ended (handle dead), auto-closing session', loopMeta);
+    }
     this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();

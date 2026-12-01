@@ -720,3 +720,117 @@ it('wakes connectAgentNetSessionPeer via pending-socket and delegation events, r
     vi.useRealTimers();
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：`openScopedAgentNetAppSocket`（跨账号供应商分享 / 共享会话专用 socket）不再遗漏中转 UDP 与 STUN 配置：
+ *   ① 官方跨账号分享连接获取 `/api/agent-net/info` 后传入 `relayUdpServer` 与 `stunServers`（并在非禁直连时允许官方 WebRTC 覆盖层）；
+ *   ② 自建中转跨账号分享连接同样传入自建 `relayUdpServer` 与自建 `stunServers`，但绝不请求官方 STUN 端点、不启用官方 WebRTC 覆盖层。
+ * - Bug／规则依据：供应商组 9 机实测全部永久卡在 WS 中转（G5）；`protocol-compatibility.md` 自建中转隔离红线。
+ * - 现有覆盖缺口：已有测试只覆盖主连接 `createAgentNetAppSocket`，未覆盖 `openScopedAgentNetAppSocket` 的 UDP/STUN 装配与自建隔离。
+ * - 最小失败输入：1) 对官方 base 调用 `openScopedAgentNetAppSocket`；2) 对自建 base 调用 `openScopedAgentNetAppSocket`。
+ * - tier：unit（宿主边界 mock）。
+ */
+it('configures relayUdpServer and stunServers on openScopedAgentNetAppSocket while isolating self-hosted relays from official endpoints', async () => {
+  resetPeerOfficialStunCacheForTest();
+  vi.spyOn(fs.promises, 'stat').mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+
+  const root = generateKeyPairSync('ed25519').privateKey;
+  const identity = generateIdentity('scoped-guest');
+  const certificate = issueCertificate(root, { networkId: 'share:1', subject: 'guest', identity, role: 'member' });
+
+  const requestedUrls: string[] = [];
+  vi.mocked(outboundFetch).mockImplementation(async (url) => {
+    const href = String(url);
+    requestedUrls.push(href);
+    if (href === 'https://agent-net.cindy.com.cn/api/agent-net/info') {
+      return Response.json({ protocolVersion: 2, mode: 'official', udpPort: 3479, stunHost: 'agent-net-stun.cindy.com.cn', features: [] });
+    }
+    if (href === 'https://agent-net.cindy.app/api/agent-net/info') {
+      return Response.json({ protocolVersion: 2, mode: 'official', udpPort: 3479, stunHost: 'agent-net-stun.cindy.app', features: [] });
+    }
+    if (href === 'https://relay.selfhosted.example/api/agent-net/info') {
+      return Response.json({ protocolVersion: 2, mode: 'self-hosted', udpPort: 3480, stunHost: 'stun.selfhosted.example', features: [] });
+    }
+    return Response.json({});
+  });
+
+  const makeSocket = () => {
+    const sock = Object.assign(new EventEmitter(), { close: vi.fn(), setStunServers: vi.fn() });
+    sock.close.mockImplementation(() => sock.emit('close', 1000));
+    return sock;
+  };
+  const officialSock = makeSocket();
+  const selfHostedSock = makeSocket();
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open')
+    .mockResolvedValueOnce(officialSock as unknown as AgentNetWorkerSocket)
+    .mockResolvedValueOnce(selfHostedSock as unknown as AgentNetWorkerSocket);
+
+  try {
+    // 1. Official scoped socket gets relayUdpServer + official stunServers.
+    const officialClient = new AgentNetClient('https://agent-net.cindy.com.cn', identity, certificate, publicBytes(root));
+    await openScopedAgentNetAppSocket(officialClient, () => undefined);
+    expect(open.mock.calls[0][0].relayUdpServer).toBe('agent-net-stun.cindy.com.cn:3479');
+    expect(open.mock.calls[0][0].stunServers).toEqual(['agent-net-stun.cindy.com.cn:3479']);
+
+    // 2. Self-hosted scoped socket gets its own relayUdpServer + stunServers and never touches official endpoints or WebRTC.
+    requestedUrls.length = 0;
+    const selfHostedClient = new AgentNetClient('https://relay.selfhosted.example', identity, certificate, publicBytes(root));
+    await openScopedAgentNetAppSocket(selfHostedClient, () => undefined);
+    expect(requestedUrls).toEqual(['https://relay.selfhosted.example/api/agent-net/info']);
+    expect(open.mock.calls[1][0].relayUdpServer).toBe('stun.selfhosted.example:3480');
+    expect(open.mock.calls[1][0].stunServers).toEqual(['stun.selfhosted.example:3480']);
+    expect(open.mock.calls[1][0].webrtcRuntime).toBeUndefined();
+
+    // 3. Negative (no-UDP) /info cache expires after bounded TTL so a resource-dedicated relay enabling UDP later is discovered without restart.
+    let nowMs = Date.now();
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    let noUdpHits = 0;
+    let udpEnabledLater = false;
+    const upgradeSock1 = makeSocket();
+    const upgradeSock2 = makeSocket();
+    const upgradeSock3 = makeSocket();
+    open.mockResolvedValueOnce(upgradeSock1 as unknown as AgentNetWorkerSocket)
+      .mockResolvedValueOnce(upgradeSock2 as unknown as AgentNetWorkerSocket)
+      .mockResolvedValueOnce(upgradeSock3 as unknown as AgentNetWorkerSocket);
+    vi.mocked(outboundFetch).mockImplementation(async (url) => {
+      if (String(url) === 'https://upgrade.selfhosted.example/api/agent-net/info') {
+        noUdpHits += 1;
+        return Response.json(udpEnabledLater
+          ? { protocolVersion: 2, mode: 'self-hosted', udpPort: 3481, stunHost: 'udp.upgrade.selfhosted.example', features: [] }
+          : { protocolVersion: 2, mode: 'self-hosted', features: [] });
+      }
+      return Response.json({});
+    });
+    try {
+      const upgradeClient = new AgentNetClient('https://upgrade.selfhosted.example', identity, certificate, publicBytes(root));
+      await openScopedAgentNetAppSocket(upgradeClient, () => undefined);
+      expect(noUdpHits).toBe(1);
+      expect(open.mock.calls[2][0].relayUdpServer).toBeUndefined();
+
+      // Within 60s negative TTL: reuses negative cache without re-fetching /info.
+      nowMs += 30_000;
+      await openScopedAgentNetAppSocket(upgradeClient, () => undefined);
+      expect(noUdpHits).toBe(1);
+
+      // After 60s negative TTL expires and server enables UDP: refreshes /info and picks up UDP + STUN.
+      udpEnabledLater = true;
+      nowMs += 31_000;
+      await openScopedAgentNetAppSocket(upgradeClient, () => undefined);
+      expect(noUdpHits).toBe(2);
+      expect(open.mock.calls[4][0].relayUdpServer).toBe('udp.upgrade.selfhosted.example:3481');
+      expect(open.mock.calls[4][0].stunServers).toEqual(['udp.upgrade.selfhosted.example:3481']);
+      expect(open.mock.calls[4][0].webrtcRuntime).toBeUndefined();
+    } finally {
+      dateNowSpy.mockRestore();
+      upgradeSock1.close();
+      upgradeSock2.close();
+      upgradeSock3.close();
+    }
+  } finally {
+    officialSock.close();
+    selfHostedSock.close();
+    vi.mocked(outboundFetch).mockReset();
+  }
+});
