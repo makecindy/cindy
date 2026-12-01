@@ -5529,58 +5529,42 @@ export function ChatInput({
     [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey],
   );
 
-  const resolveEffectiveAtRange = useCallback((): { from: number; to: number } | null => {
+  const resolveEffectiveAtRange = useCallback((names: string[]): { from: number; to: number } | null => {
     if (!editor || !effectiveAt) return null;
     const { from } = effectiveAt;
 
     // synthetic query 没有文档内触发符，替换范围由 transaction mapping 单独跟踪。
-    // 不能像 typed `@` 一样向后扫到空白，否则在已有单词中间激活并输入过滤词时
-    // 会把激活前就存在的单词后缀一起删除。
     if (effectiveAt.activation === 'synthetic') {
       const to = syntheticAtRangeEndRef.current;
       return to !== null && to >= from ? { from, to } : null;
     }
 
-    // Extend replace-range to the end of the complete query run (up to
-    // whitespace / chip boundary / end of paragraph). The caret may sit
-    // inside either a typed `@query` or a synthetic `query`; selecting an
-    // entry must not leave the suffix after the caret behind.
-    let $from;
-    try {
-      $from = editor.state.doc.resolve(from);
-    } catch {
-      return null;
-    }
-    const parent = $from.parent;
-    const parentStart = $from.start();
-    const triggerOffset = 1;
-    let runEnd = from + triggerOffset;
-    const offset = from - parentStart + triggerOffset;
-    let stopped = false;
-    parent.forEach((child, childOffset) => {
-      if (stopped || childOffset + child.nodeSize <= offset) return;
-      if (child.type.name === 'mentionChip' || !child.isText) {
-        stopped = true;
-        return;
-      }
-      const localStart = Math.max(0, offset - childOffset);
-      const text = child.text ?? '';
-      for (let i = localStart; i < text.length; i++) {
-        if (/\s/.test(text[i])) {
-          runEnd = parentStart + childOffset + i;
-          stopped = true;
-          return;
-        }
-      }
-      runEnd = parentStart + childOffset + text.length;
-    });
-    return { from, to: runEnd };
+    const { query } = effectiveAt;
+    const { empty, $from: cursor } = editor.state.selection;
+    const to = from + 1 + query.length;
+    if (!empty || cursor.pos !== to) return null;
+    if (!query) return { from, to };
+
+    // The caret ends the owned query unless the entire adjacent token names
+    // the selected entry. A fuzzy search result does not own any draft text.
+    const maxSuffix = Math.max(0, ...names.map(name => name.length - query.length));
+    const end = Math.min(cursor.parentOffset + maxSuffix + 1, cursor.parent.content.size);
+    const suffix = cursor.parent.textBetween(cursor.parentOffset, end, '\n', '\n').split(/\s/, 1)[0];
+    const complete = (query + suffix).toLowerCase();
+    return { from, to: names.some(name => name.toLowerCase() === complete) ? to + suffix.length : to };
   }, [editor, effectiveAt]);
 
   const insertAtResource = useCallback(
     (selectedItem: AtResourceItem) => {
       if (!editor || !effectiveAt) return;
-      const range = resolveEffectiveAtRange();
+      const directoryQuery = getAtDirectoryCompletionQuery(selectedItem);
+      const { name, relPath, type, description } = selectedItem;
+      const range = resolveEffectiveAtRange([
+        name, name.replace(/\.md$/, ''), relPath,
+        ...(directoryQuery ? [directoryQuery, `${name}/`] : []),
+        ...(type === 'agent' ? [relPath.split('/').pop() ?? ''] : []),
+        ...((type === 'browser-tab' || type === 'desktop-window') && description ? [description] : []),
+      ]);
       if (!range) return;
       const { from, to } = range;
       // `file-picker` remains in the shared AtResourceItem protocol for
@@ -5611,7 +5595,6 @@ export function ChatInput({
         closeAtPanel();
         return;
       }
-      const directoryQuery = getAtDirectoryCompletionQuery(selectedItem);
       if (directoryQuery) {
         // 合成「+」形态:查询词在面板搜索框里 —— 钻取改搜索框就行,不往编辑器正文塞
         // 路径文本(那会在选完文件后残留一段没人要的字);也不要把焦点从搜索框抢走,
@@ -5625,11 +5608,11 @@ export function ChatInput({
           .chain()
           .focus()
           .command(({ tr }) => {
-            tr.replaceWith(
-              from,
-              to,
-              editor.schema.text(`@${directoryQuery}`),
-            );
+            const next = tr.doc.resolve(to).nodeAfter;
+            const separate = next?.isText && !/^\s/.test(next.text ?? '');
+            const prefix = `@${directoryQuery}`;
+            tr.replaceWith(from, to, editor.schema.text(separate ? prefix + ' ' : prefix));
+            if (separate) tr.setSelection(TextSelection.create(tr.doc, from + prefix.length));
             return true;
           })
           .run();
@@ -5688,7 +5671,7 @@ export function ChatInput({
         closeAtPanel();
         return;
       }
-      const range = resolveEffectiveAtRange();
+      const range = resolveEffectiveAtRange([entry.action.label]);
       if (!range) return;
       // 打开面板下一级页面的动作不把焦点还给编辑器：TipTap 的 focus 延后执行，焦点落回
       // 编辑器时「+」弹层按焦点离开收起，刚打开的下一级页面会随之关掉。

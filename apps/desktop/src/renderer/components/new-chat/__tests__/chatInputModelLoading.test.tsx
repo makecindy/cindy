@@ -108,8 +108,11 @@ vi.mock('../PermissionSelector', () => ({ PermissionSelector: () => <span data-t
 vi.mock('../NewGoalDialog', () => ({ NewGoalDialog: () => null }));
 vi.mock('../FolderPickerPopover', () => ({ FolderPickerPopover: () => null, addRecentFolder: vi.fn() }));
 vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { entries: ComposerSuggestionEntry[]; onSelect(entry: ComposerSuggestionEntry): void }) => h.showPluginChoices
-  ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
-    <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null }));
+  ? <>{entries.map(entry => entry.kind === 'resource'
+    ? <button key={entry.item.relPath} onClick={() => onSelect(entry)}>{entry.item.name}</button>
+    : entry.action.id.startsWith('plugin-completion:') || entry.action.id === 'attach-files'
+      ? <button key={entry.action.id} onClick={() => onSelect(entry)}>{entry.action.id === 'attach-files' ? entry.action.label : 'Reference'}</button>
+      : null)}</> : null }));
 vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ additionalCommands, onSelect }: { additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => h.showPluginChoices
   ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null }));
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
@@ -296,6 +299,39 @@ it.each([['@', ''], ['/', ''], ['@', 'suffix'], ['/', 'suffix']] as const)('inse
   fireEvent.click(screen.getByRole('button', { name: 'Reference' }));
   expect(h.editor!.getText()).toBe(`<b>plain</b>${suffix}`);
   expect(h.editor!.getHTML()).not.toContain('<b>plain</b>');
+});
+
+// #9588, unit: select a scanned resource through ChatInput and inspect its
+// document. Provider-completion cases above bypass the built-in replacement.
+it.each([
+  { query: '', tail: 'word rest', name: 'foobar', type: 'agent', expected: ' word rest' },
+  { query: 'fo', tail: 'obar rest', name: 'forest', type: 'file', expected: ' obar rest' },
+  { query: 'fo', tail: 'obar', name: 'foobar', type: 'file', expected: ' ' },
+  { query: 'fo', tail: 'word rest', name: 'foobar', type: 'dir', expected: '@foobar/ word rest' },
+  { query: '', tail: 'word rest', name: 'extraDirs.addFiles', type: 'action', expected: 'word rest' },
+] as const)('selects $type $name at @$query|$tail without deleting unrelated draft text', async ({ query, tail, name, type, expected }) => {
+  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+  h.showPluginChoices = true;
+  const mockApi = window.electronAPI;
+  window.electronAPI = new Proxy(mockApi, { get: (target, key) => key === 'maker'
+    ? new Proxy(target.maker, { get: (maker, method) => method === 'scanAtResources'
+      ? async () => ({ success: true, items: type === 'action' ? [] : [{ type, name, relPath: name }], truncated: false })
+      : Reflect.get(maker, method) })
+    : Reflect.get(target, key) });
+  render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
+  const editor = h.editor!;
+  editor.view.setProps({ handleScrollToSelection: () => true });
+  await act(async () => {
+    editor.commands.setContent(`<p>${tail}</p>`);
+    editor.commands.setTextSelection(1);
+    editor.commands.insertContent(`@${query}`);
+  });
+  const choice = await screen.findByRole('button', { name });
+  await act(async () => { fireEvent.click(choice); });
+  const paragraph = editor.state.doc.firstChild!;
+  if (type === 'dir') expect(editor.state.selection.from).toBe('@foobar/'.length + 1);
+  else if (type !== 'action') expect(paragraph.firstChild?.attrs.path).toBe(name);
+  expect(paragraph.textContent).toBe(expected);
 });
 
 // #8232, unit: the real composer Escape listener must not cancel a covered
