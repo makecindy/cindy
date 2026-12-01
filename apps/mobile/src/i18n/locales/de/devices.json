@@ -936,7 +936,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "Sprachanruf"
+    "voice": "Sprachanruf",
+    "wallpaper": "Hintergrundbild"
   },
   "companionImport": {
     "title": "Freund importieren",

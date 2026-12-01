@@ -936,7 +936,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "Voice Call"
+    "voice": "Voice Call",
+    "wallpaper": "Wallpaper"
   },
   "companionImport": {
     "title": "Import a buddy",
