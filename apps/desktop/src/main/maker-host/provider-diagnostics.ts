@@ -62,8 +62,8 @@ const bedrockRuntimeDnsSuffixes = new Set([
   'csp.hci.ic.gov', 'api.aws.hci.ic.gov',
 ]);
 
-/** SDK-owned transports cannot inject fetch. Observe their existing Node errors
- * before SDK string conversion, scoped to requests created by this probe. No
+/** Observe native request errors through body consumption, after fetch may have
+ * resolved but before SDK string conversion. Scope them to this probe. No
  * transport replacement, trust changes, extra requests or raw error retention.
  */
 async function withNativeProbeNetworkErrors<T>(baseUrl: string, api: string, run: () => Promise<T>, record: (code: string) => void): Promise<T> {
@@ -502,7 +502,7 @@ async function runProviderProbeUnlogged(
           ?? new Headers(spec.headers).get('x-api-key') ?? '',
         headers: spec.apiKey || spec.authMethod === 'none' ? withoutCredentialHeaders(spec.headers) : spec.headers, fetchImpl: diagnosticFetch,
       }, AbortSignal.timeout(PROBE_TIMEOUT_MS));
-      const result = await (['google-vertex', 'bedrock-converse-stream'].includes(api)
+      const result = await (['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(api)
         ? withNativeProbeNetworkErrors(spec.baseUrl, api, run, code => { networkCode = code; }) : run());
       if (result.usage && [result.usage.input, result.usage.output, result.usage.cacheRead, result.usage.cacheWrite].some(n => n > 0)) {
         await record({ inputTokens: result.usage.input, outputTokens: result.usage.output,

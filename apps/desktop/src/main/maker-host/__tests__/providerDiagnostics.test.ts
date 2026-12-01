@@ -2177,6 +2177,37 @@ it('retains Gemini certificate errors from the per-request transport', async () 
   expect(JSON.stringify(result)).not.toContain('private endpoint');
 });
 
+// #14326: fetch has already resolved when the Gemini SDK encounters a truncated SSE body.
+it('classifies a saved Gemini probe disconnect after the response headers arrive', async () => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const row = PROVIDER_MODEL_CATALOG.providers.google[0];
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: private partial event');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/v1beta`;
+    setCustomProviders([buildUserProvider({ id: 'interrupted-gemini', name: 'Gemini', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl, catalogPresetId: 'google-gemini-api',
+        models: [{ id: row.id, name: row.name, piApi: 'google-generative-ai' }] } },
+    })]);
+    setDiagnosticsKeyReader(() => 'fixture-key');
+    const result = await testProviderConnection({ kind: 'saved', providerId: 'interrupted-gemini', agent: 'pi' }, async (url, init) => {
+      const response = await fetch(url, init);
+      server.closeAllConnections();
+      return response;
+    });
+    expect(result).toMatchObject({ ok: false, code: 'UPSTREAM_UNREACHABLE', detail: 'UND_ERR_SOCKET' });
+    expect(JSON.stringify(result)).not.toMatch(/private partial event|fixture-key|127\.0\.0\.1/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 // #11007 review / unit: these SDKs reject injected fetch. Model their actual
 // Node transport diagnostics before the SDK discards cause; no sockets or cloud
 // credentials. Existing Copilot tests only cover the injected-fetch adapter.
