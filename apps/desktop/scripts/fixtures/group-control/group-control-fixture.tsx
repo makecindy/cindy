@@ -343,8 +343,9 @@ function groupFrom(data: GroupData) {
     organizerBotId: data.members[0]?.botId ?? null,
     projectDir: null,
     lastMessage: data.topicPreview ? { messageId: '40000000-0000-4000-8000-000000000002',
-      threadRootId: '40000000-0000-4000-8000-000000000001', authorKind: 'bot', authorName: 'Cindy',
-      preview: '已经补充了测试结果，详细说明放在这个话题里。', createdAt: Date.now() } : null,
+      // Hosts quote only main-chat messages (bot-group-chat.md「群里显示什么」); a task card reads as its title.
+      threadRootId: null, authorKind: 'bot', authorName: 'Cindy', task: true,
+      preview: '核对登录页跳转并补充测试结果，详细说明放在任务话题里', createdAt: Date.now() } : null,
     speakingBotIds: data.workState ? data.workParallel ? ['a', 'b'] : ['a'] : [],
     planningBotId: data.planningForeign ? 'a' : null,
     openPlan: data.workQueuedStep ? { id: 'queued-plan', kind: 'work', status: 'running', currentStep: 0, stepCount: 2, currentBotName: 'Aster', currentStepStatus: 'running' } : null,

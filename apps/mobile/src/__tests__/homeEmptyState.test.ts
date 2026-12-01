@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
@@ -17,6 +17,8 @@ const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let expression = '';
 let displaySource = '';
+let inboxFilteredSource = '';
+let inboxFooterSource = '';
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'displayedHome' && node.initializer) {
     displaySource = node.initializer.getText(source);
@@ -24,6 +26,13 @@ function visit(node: ts.Node) {
   if (ts.isJsxAttribute(node) && node.name.getText(source) === 'ListEmptyComponent'
     && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
     expression = node.initializer.expression.getText(source);
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'inboxContentFiltered' && node.initializer) {
+    inboxFilteredSource = node.initializer.getText(source);
+  }
+  if (ts.isJsxAttribute(node) && node.name.getText(source) === 'renderSectionFooter'
+    && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
+    inboxFooterSource = node.initializer.expression.getText(source);
   }
   ts.forEachChild(node, visit);
 }
@@ -59,4 +68,33 @@ it.each([
   };
   const result = new Function(...Object.keys(bindings), `${compiled}\nreturn result;`)(...Object.values(bindings));
   expect(renderToStaticMarkup(result ?? null)).toBe(expected);
+});
+
+// #4605 / unit: execute Home's production inbox footer and filter decision.
+// Main's cleared state must not claim success when an empty-query search filter
+// merely hides Pending; existing search and celebration tests do not render this combination.
+// Minimal input: one active search filter, no query and zero visible pending rows.
+// Single-file validation: 2.80s.
+it.each([
+  [0, '<p>all cleared</p>'],
+  [1, '<div><p>no matching tasks</p></div>'],
+])('shows the correct inbox empty state with %i search filters', (searchFilters, expected) => {
+  if (!inboxFilteredSource || !inboxFooterSource) throw new Error('Missing Home inbox footer');
+  const searchQuery = '';
+  const indexedSearch = { activeFilterCount: searchFilters };
+  const inboxContentFiltered = new Function('contentFilterCount', 'searchQuery', 'indexedSearch',
+    'normalizedSearchQuery', `return (${inboxFilteredSource});`)(0, searchQuery, indexedSearch, '');
+  const footer = ts.transpileModule(`const result = ${inboxFooterSource};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, jsxFactory: 'createElement' },
+  }).outputText;
+  const bindings = {
+    createElement, inboxContentFiltered, inboxCollapsed: new Set(), initialHomeLoading: false,
+    inboxClearedMood: 'rest', styles: {}, t: () => 'no matching tasks',
+    View: ({ children }: { children: ReactNode }) => createElement('div', null, children),
+    Text: ({ children }: { children: ReactNode }) => createElement('p', null, children),
+    TaskInboxClearedState: () => createElement('p', null, 'all cleared'),
+  };
+  const renderFooter = new Function(...Object.keys(bindings), `${footer}\nreturn result;`)(...Object.values(bindings));
+  const result = renderFooter({ section: { key: 'inbox-inbox', count: 0 } });
+  expect(renderToStaticMarkup(result)).toBe(expected);
 });

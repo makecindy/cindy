@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind } from '@cindy/model-providers/types';
-import { parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
+import { isOrcaWorkerPrefsWindowUnavailable, parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
 import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
@@ -329,6 +329,8 @@ export function useOrcaWorkerForm(params: {
    * 说的是 Lead 已有的工作，这时还没有，不带出。
    */
   leadHasWork?: boolean;
+  /** False when the hosting screen is blurred; pauses plugin-engine push refreshes. */
+  screenFocused?: boolean;
 }) {
   const { maker, prefsScope, active, setSheetOpen, connectionEpoch, taskHostDeviceId, sshRemote } = params;
   const { t } = useTranslation();
@@ -948,11 +950,13 @@ export function useOrcaWorkerForm(params: {
     resettingPermission.current = true;
     setRestoringPermission(true);
     try {
-      const confirmed = await confirmFullAccessChange('auto', permissionState.defaultMode);
+      const alreadyFull = permissionState.canSkipFullAccessConfirmation === true &&
+        permissionState.override === 'bypassPermissions';
+      const confirmed = await confirmFullAccessChange(alreadyFull ? permissionState.override : 'auto', permissionState.defaultMode);
       if (!confirmed || !isCurrent()) return;
       permissionReadRevision.current += 1;
       const value = permissionState.override === null ? permissionState : parseOrcaWorkerPermissionPreference(await maker.orca.workerPermissionPreference({
-        kind: 'reset', confirmedFullAccess: permissionState.defaultMode === 'bypassPermissions',
+        kind: 'reset', confirmedFullAccess: !alreadyFull && permissionState.defaultMode === 'bypassPermissions',
       }));
       if (!sameScope()) return;
       if (value?.override !== null) throw new Error('Worker permission reset was not confirmed');
@@ -962,8 +966,12 @@ export function useOrcaWorkerForm(params: {
       touchedRef.current = true;
       setForm(current => ({ ...current, permissionMode: value.defaultMode, followPermissionDefault: true }));
       setPermissionChosen(false);
-    } catch {
-      if (isCurrent()) Alert.alert(t('session.collab.permissionRestoreFailed'));
+    } catch (error) {
+      if (isCurrent()) {
+        Alert.alert(t(isOrcaWorkerPrefsWindowUnavailable(error)
+          ? 'session.collab.permissionRestoreWindowUnavailable'
+          : 'session.collab.permissionRestoreFailed'));
+      }
     } finally {
       resettingPermission.current = false;
       setRestoringPermission(false);
@@ -1033,6 +1041,7 @@ export function useOrcaWorkerForm(params: {
     maker,
     taskHostDeviceId,
     pluginEnginesAllowed && (active || modelPickerOpen),
+    params.screenFocused !== false,
   );
   const selectPluginEngine = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (sshRemote || formRef.current.executionDeviceId || selection.deviceId) return false;
@@ -1180,6 +1189,7 @@ export function useSessionOrcaCollab(params: {
   /** 被控电脑支持给 Worker 单独选 Agent 所在电脑(远程供应商)，见 useOrcaWorkerForm。 */
   workerAgentLocationSelectable?: boolean;
   workerModelGroupSelectable?: boolean;
+  screenFocused?: boolean;
 }) {
   const { maker, deviceId, sessionId, session, prefsScope, connectionEpoch, getProviders, enabled, sheetView, sheetOpen, setSheetView, setSheetOpen, openSession } = params;
   // 远端真实任务的团队在另一台电脑，不能走本机团队查询或嵌套开启协同。
@@ -1218,6 +1228,7 @@ export function useSessionOrcaCollab(params: {
     leadAgentDeviceId: session?.remoteHostId ? null : (session?.agentDeviceId ?? null),
     agentLocationSelectable: eligible && !session?.remoteHostId && params.workerAgentLocationSelectable === true,
     modelGroupSelectable: eligible && params.workerModelGroupSelectable === true,
+    screenFocused: params.screenFocused,
   });
 
   const [entryStatus, setEntryStatus] = useState<OrcaCollabEntryStatus>('loading');

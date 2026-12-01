@@ -785,17 +785,35 @@ export class Session {
         && generation === this.turnGeneration,
       isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.(),
       resolve: (request) => this.interactionListener!(request),
-      deliver: async (text, signal, requestId, displayText, origin) => {
-        if (this.asyncQuestionAnswerDispatcher) return this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
+      deliver: async (text, signal, requestId, displayText, origin, attachments) => {
+        if (this.asyncQuestionAnswerDispatcher) {
+          return attachments?.length
+            ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
+            : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
+        }
         const options = { signal, [ASYNC_QUESTION_ANSWER]: true as const };
+        const payload: UserMessage | string = attachments?.length
+          ? {
+              type: 'user',
+              content: [
+                ...(text ? [{ type: 'text' as const, text }] : []),
+                ...attachments.map((img) => ({
+                  type: 'image' as const,
+                  path: img.url || img.path,
+                  mimeType: img.mimeType,
+                  ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
+                })),
+              ],
+            }
+          : text;
         if (this.handle.isTurnRunning?.()) {
-          try { await this.steer(text, options); return; } catch (error) {
+          try { await this.steer(payload, options); return; } catch (error) {
             // Only a definite idle rejection can start a new turn. Unknown delivery is never replayed.
             if (!/has no active turn to steer/.test(String(error))) throw error;
           }
         }
         if (signal.aborted) return;
-        const result = await this.send(text, options);
+        const result = await this.send(payload, options);
         if (!result.accepted) throw new Error('Async question answer was not accepted');
       },
       dismiss: (requestId, reason, withdrawalReason) => this.fanOutEvent({
@@ -989,13 +1007,29 @@ export class Session {
     return snapshot;
   }
 
-  private asyncQuestionAnswerDispatcher?: (text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null) => Promise<void>;
+  private asyncQuestionAnswerDispatcher?: (
+    text: string,
+    signal: AbortSignal,
+    requestId: string,
+    displayText: string,
+    origin: SendOrigin | null,
+    attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
+  ) => Promise<void>;
 
   /**
    * Hosts with a durable input queue own admission/persistence of question replies.
    * `text` is the model's copy; `displayText` is what history and queues show.
    */
-  setAsyncQuestionAnswerDispatcher(dispatch: (text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null) => Promise<void>): void {
+  setAsyncQuestionAnswerDispatcher(
+    dispatch: (
+      text: string,
+      signal: AbortSignal,
+      requestId: string,
+      displayText: string,
+      origin: SendOrigin | null,
+      attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
+    ) => Promise<void>,
+  ): void {
     this.asyncQuestionAnswerDispatcher = dispatch;
   }
 
@@ -2457,7 +2491,9 @@ export class Session {
     if (this.agentKind === 'codex' && (this.sendReservation !== null || this.hostTurnLeases.size > 0)) {
       throw new Error('Cannot compact while a Codex send is reserved');
     }
-    if (!this.capabilities.manualCompact?.supported) {
+    // A plugin engine's command list can arrive just after a resume: AcpSession.compactSession
+    // waits for it, then refuses with NotSupportedError itself when `/compact` is not offered.
+    if (this.agentKind !== 'acp' && !this.capabilities.manualCompact?.supported) {
       throw new NotSupportedError(
         'manualCompact',
         this.capabilities.manualCompact ?? { supported: false, reason: 'not-implemented' },
@@ -2466,6 +2502,8 @@ export class Session {
     if (!this.handle.compactSession) {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
+    // The agent's `/compact` is a turn of its own; it must not overlap a reserved or running send.
+    if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
     if (this.agentKind === 'codex') {
       // Only a fully settled prior turn may yield to native compaction. Retire
       // its Stop check without inventing a new user turn; a Stop on the compact
@@ -2538,7 +2576,12 @@ export class Session {
    * 不写 DB —— 持久化由调用方 (main IPC 协调 local-db:sessions:update) 负责,
    * 跟 setModel/setEffort 双 IPC 协调先例一致。
    */
-  async setExtraDirs(dirs: string[], libraryRoot?: string | null, remote?: { hostId: string; directories: string[] }): Promise<void> {
+  async setExtraDirs(
+    dirs: string[],
+    libraryRoot?: string | null,
+    remote?: { hostId: string; directories: string[] },
+    ...options: [options?: { rollback: true }]
+  ): Promise<void> {
     this.ensureActive();
     if (!this.capabilities.extraDirs.supported) {
       throw new NotSupportedError('extraDirs', this.capabilities.extraDirs);
@@ -2546,7 +2589,7 @@ export class Session {
     if (!this.handle.setExtraDirs) {
       throw new NotSupportedError('extraDirs', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.setExtraDirs(dirs, libraryRoot, remote);
+    await this.handle.setExtraDirs(dirs, libraryRoot, remote, ...options);
   }
 
   /**

@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   host: vi.fn(),
   rowClick: vi.fn(),
   rename: vi.fn(),
+  pin: vi.fn(),
+  unarchive: vi.fn(),
   account: vi.fn(),
   closeLink: vi.fn(),
   openLink: vi.fn(),
@@ -66,9 +68,9 @@ function Harness({ target = session, blocked = false, snooze = false }: { target
           snoozeAction={snooze ? { snooze: async () => {}, saving: false } : undefined}
           returnFocus={() => trigger.current?.focus()}
           onRename={state.rename}
-          onPin={vi.fn()}
+          onPin={state.pin}
           onArchive={vi.fn()}
-          onUnarchive={vi.fn()}
+          onUnarchive={state.unarchive}
           onDelete={vi.fn()}
           onOpenInNewWindow={vi.fn()}
           move={target.status === 'active' ? slot('move') : null}
@@ -277,6 +279,17 @@ it('keeps restore and delete last for archived tasks and does not expose sharing
   render(<Harness target={{ ...session, status: 'archived' }} />);
   openMenu();
   expect(labels()).toEqual(['rename', 'tags', 'taskPlugins', 'copy', 'export', 'unarchive', 'delete']);
+});
+
+// Unit regression for #13968: an archived pin must be removable without restoring the task.
+it.each([false, true])('respects writeBlocked=%s when unpinning an archived task', (blocked) => {
+  render(<Harness target={{ ...session, status: 'archived', pinnedAt: '2026-09-23' }} blocked={blocked} />);
+  openMenu();
+  const unpin = screen.getByRole('menuitem', { name: 'unpin' });
+  expect(unpin.getAttribute('aria-disabled') === 'true').toBe(blocked);
+  fireEvent.click(unpin);
+  expect(state.pin).toHaveBeenCalledTimes(blocked ? 0 : 1);
+  expect(state.unarchive).not.toHaveBeenCalled();
 });
 
 it('offers guests the task link and leave action without owner controls or separators', () => {

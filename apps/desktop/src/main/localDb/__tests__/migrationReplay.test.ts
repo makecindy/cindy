@@ -1,3 +1,4 @@
+import { createDbClientForHandle } from '../client/createDbClientForHandle';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -5,6 +6,9 @@ import { setImmediate } from 'node:timers/promises';
 
 import type Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import * as schema from '../schema';
+import { applyAgentSwitchToSessionRowWithPorts } from '../agentSwitchRows';
+import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice } from '../sessionModelChoice';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors';
@@ -91,6 +95,53 @@ function maxMigrationSeq(): number {
 // Migration tier: exercise the production terminal transaction and its search indexes
 // against the full schema, including an older deleted task with surviving messages.
 describeMigrationReplay('deleted task history', () => {
+  // Real migrated SQLite. Newer picks survive stale cleanup, and the applied
+  // receipt survives reopening before the route binding projection is written.
+  it('commits the model choice receipt with the runtime row and clears terminal choices', async () => {
+    const { db, cleanup } = createTempDb();
+    const connection = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    try {
+      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      db.prepare('INSERT INTO sessions(id,model,created_at,updated_at) VALUES (?,?,1,1)')
+        .run('picked', 'model-a');
+      const store = createSessionModelChoiceStore(() => connection);
+      const selection = { type: 'route' as const, id: 'r1' };
+      const route = { kind: 'route' as const, selection, options: {} };
+      const older = await store.write('picked', route);
+      const newer = await store.write('picked', route);
+      const commit = (expected: string) => applyAgentSwitchToSessionRowWithPorts('picked', {
+        agentKind: 'pi', model: 'model-b', providerId: 'b', agentDeviceId: 'remote',
+      }, { captureOwnerScope: () => null, isOwnerScopeCurrent: () => true, broadcastSessionPatched: () => {} },
+      { expected, binding: { selection, pickedKey: 'pi\0b\0model-b\0remote' } });
+      setCurrentDbClient(connection, 'test-owner');
+      expect(await store.clear('picked', older)).toBe(false);
+      await expect(commit(older)).rejects.toThrow('Model selection changed');
+      expect(db.prepare('SELECT model FROM sessions WHERE id=?').pluck().get('picked')).toBe('model-a');
+      await commit(newer);
+
+      const reopened = createBetterSqliteDatabase(db.name);
+      try {
+        const recovered = createSessionModelChoiceStore(() => ({ drizzle: drizzle(reopened, { schema }) }));
+        expect(await recovered.read('picked')).toMatchObject({ choice: { kind: 'applied', binding: { selection } } });
+        expect(reopened.prepare('SELECT model FROM sessions WHERE id=?').pluck().get('picked')).toBe('model-b');
+        expect(await recovered.clear('picked', newer)).toBe(false);
+        const applied: unknown[] = [];
+        await finalizeAppliedSessionModelChoice(recovered, 'picked', (binding) => applied.push(binding));
+        await finalizeAppliedSessionModelChoice(recovered, 'picked', (binding) => applied.push(binding));
+        expect(applied).toEqual([{ selection, pickedKey: 'pi\0b\0model-b\0remote' }]);
+        expect(await recovered.read('picked')).toBeNull();
+        const last = await recovered.write('picked', route);
+        runDbTransaction(db, { name: 'sessions.setTerminalStatus', args: { sessionId: 'picked', status: 'archived' } });
+        db.prepare("UPDATE sessions SET status='active' WHERE id=?").run('picked');
+        expect(await recovered.clear('picked', last)).toBe(false);
+        expect(await recovered.read('picked')).toBeNull();
+      } finally { reopened.close(); }
+    } finally {
+      clearCurrentDbClient(connection);
+      cleanup();
+    }
+  });
+
   it('purges historical and newly deleted tasks while preserving archived chats', () => {
     const { db, cleanup } = createTempDb();
     try {
@@ -185,7 +236,16 @@ describe('native usage currency upgrade', () => {
       db.prepare(`INSERT INTO daily_model_usage VALUES
         (date(? / 1000,'unixepoch','localtime'),'codex','projected-model#billing=subscription','CNY',6.7,0,1,3,4,0,0,?),
         (date(? / 1000,'unixepoch','localtime'),'codex','projected-model#billing=subscription','USD',2,0,1,2,1,0,0,?)`).run(at,at,at,at);
-      const replay = () => runMigrationReplay(db, {drizzleDir: drizzleDir(), currentVersion: 158});
+      const replay = () => {
+        const dir = mkdtempSync(path.join(tmpdir(), 'cindy-usage-currency-migration-'));
+        try {
+          mkdirSync(path.join(dir, 'scripts'));
+          const migration = listMigrations(drizzleDir()).find((item) => item.seq === 159)!;
+          copyFileSync(migration.sqlPath, path.join(dir, migration.fileName));
+          copyFileSync(migration.tsScriptPath!, path.join(dir, 'scripts', path.basename(migration.tsScriptPath!)));
+          runMigrationReplay(db, { drizzleDir: dir, currentVersion: 158 });
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+      };
       replay();
       const read = (id: string) => JSON.parse(db.prepare('SELECT agent_meta FROM messages WHERE id=?').pluck().get(id) as string);
       const restored = {currency: 'USD',amount: 1,kind: 'value-estimate'};
@@ -270,6 +330,8 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0166_schedule_revision.sql',
         '0167_token_usage_harness.sql',
         '0168_acp_usage_reference_price.sql',
+        '0169_pending-session-model-choice.sql',
+        '0170_subagent_transcript_entries.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -503,7 +565,7 @@ describeMigrationReplay('migration replay', () => {
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -683,7 +745,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       // 存量任务全部回填为「未静音」：升级不能替用户少发提醒。
@@ -1200,7 +1262,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170]);
       expect(db.prepare('SELECT schedule_revision FROM schedules').pluck().get()).toBe(alreadyPresent ? 5 : 0);
       expect(db.prepare('SELECT input_tokens, cost_amount, acp_missing_price FROM daily_model_usage').get()).toEqual({
         input_tokens: 12, cost_amount: 0.75, acp_missing_price: alreadyPresent ? 1 : null,
@@ -1219,6 +1281,7 @@ describeMigrationReplay('migration replay', () => {
     const { db, cleanup } = createTempDb();
     try {
       db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'active');
         CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
       `);
@@ -1256,7 +1319,7 @@ describeMigrationReplay('migration replay', () => {
       );
       expect(db.prepare('SELECT COUNT(*) FROM daily_token_attribution').pluck().get()).toBe(2);
       // Idempotent replay after already migrated.
-      runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 166 });
+      runMigrationReplay(db, { drizzleDir: drizzleDir() });
       expect(db.prepare('SELECT COUNT(*) FROM daily_token_attribution').pluck().get()).toBe(2);
     } finally {
       cleanup();

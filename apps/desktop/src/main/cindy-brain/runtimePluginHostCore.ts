@@ -18,6 +18,7 @@ import { createRuntimeContextProviders } from './runtimeContext.js';
 import { createRuntimePluginControl } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
 import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwitchEligibleRow,
+  isPrPublishFallbackEligibleRow,
   type GhostScreenResult, type GhostSubscriptionGatewayDeps } from './subscriptionGateway.js';
 import { createPluginToolLifecycle } from './toolLifecycleControl.js';
 import { findStartupGhostToolTarget, startupGhostToolName } from './startupGhostTool.js';
@@ -112,7 +113,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     scope: 'default' | 'session-switch' = 'default',
   ): Promise<
     | { outcome: 'eligible'; agentKind?: string; workdir?: string }
-    | { outcome: 'ineligible' }
+    | { outcome: 'ineligible'; prPublishFallbackEligible?: boolean; agentKind?: string }
     | { outcome: 'retry' }
   > {
     try {
@@ -141,12 +142,19 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
           workdir: row.workingDir ?? undefined,
         };
       }
+      const prPublishFallbackEligible =
+        scope === 'default' ? isPrPublishFallbackEligibleRow(row) : false;
       log.debug('ghost eligibility: rejected', {
         sessionId,
         source: String(row.source),
         orcaRole: String(row.orcaRole),
       });
-      return { outcome: 'ineligible' };
+      return {
+        outcome: 'ineligible',
+        ...(prPublishFallbackEligible
+          ? { prPublishFallbackEligible: true, agentKind: row.agentKind ?? undefined }
+          : {}),
+      };
     } catch (err) {
       // DB 未就绪等基建失败:暂时态,绝不终身定性(也绝不影响会话)。
       log.debug('ghost eligibility: transient failure, will retry', {

@@ -1,4 +1,5 @@
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
+import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
@@ -9,11 +10,11 @@ import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
-import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite } from '@/features/bots/ChatInviteHost';
+import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
 import { useTranslation } from 'react-i18next';
@@ -64,6 +65,18 @@ import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/Sched
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import {
+  dispatchDesktopShortcutCommand,
+  dispatchForwardedAppShortcut,
+  subscribeDesktopShortcutCommand,
+} from '@/lib/desktopShortcutCommands';
+import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
+import {
+  CommandPaletteDialog,
+  type CommandPaletteMode,
+} from '@/components/shortcuts/CommandPaletteDialog';
+import { ShortcutCheatSheetDialog } from '@/components/shortcuts/ShortcutCheatSheetDialog';
+import { useTaskListModeSwitch } from '@/features/cc-agent/sidebar/TaskInboxIntro';
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import { useCloseShortcutShellOwner } from '@/hooks/useCloseWindowShortcut';
 import {
@@ -154,6 +167,9 @@ import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newM
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
+import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
@@ -280,8 +296,19 @@ function SidebarPinSpacer({ width }: { width: number }) {
   );
 }
 
+function useActiveCompanionWallpaper(): void {
+  const { pathname, search } = useLocation();
+  const cloud = useCompanionCloud();
+  const key = useMemo(
+    () => companionWallpaperKeyFromLocation({ pathname, search }, cloud),
+    [pathname, search, cloud],
+  );
+  useSetRouteCompanionWallpaper(key);
+}
+
 export function MainLayout() {
   useRememberMainEntry();
+  useActiveCompanionWallpaper();
   // 未处理报错的恢复与已处置收敛不依赖当前路由或侧栏是否挂载。
   usePendingAlertAttention();
   const splitGroup = useSplitGroup();
@@ -764,6 +791,7 @@ export function MainLayout() {
         | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
@@ -786,6 +814,10 @@ export function MainLayout() {
       }
       if (payload.type === 'chat-invite-malformed') {
         reportMalformedChatInvite();
+        return;
+      }
+      if (payload.type === 'public-group') {
+        requestPublicGroup(payload.address);
         return;
       }
       if (payload.type === 'provider-share-join') {
@@ -899,7 +931,8 @@ export function MainLayout() {
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.onDeepLinkNavigate((payload) => {
-      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed') {
+      // Main queues every invitation (public addresses included); take it from there so a closed dialog never returns.
+      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
         void pullChatInvitations();
         return;
       }
@@ -1126,11 +1159,10 @@ export function MainLayout() {
   // - true:`<main>` 加 hidden(display:none),RSB 走 flex-1 占满整个非左栏区
   // - 全局 Esc 拦截退出 maximize(只在 maximize 态绑监听,避免抢占其它 Esc 行为)
   // - 折叠 RSB 时自动退出(否则 maximize 状态下点折叠会导致主区 hidden + RSB 也 0 宽 → 全黑)
-  // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致
+  // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致;
+  //   例外是插件页签:用户亲手最大化过的插件,其页签再成为当前页签时自动最大化
+  //   (useRememberedPluginMaximize,记忆存在插件放置记忆里)
   const [isRightSidebarMaximized, setIsRightSidebarMaximized] = useState(false);
-  const handleMaximizeRightSidebar = useCallback(() => {
-    setIsRightSidebarMaximized((v) => !v);
-  }, []);
   // 左 / 上 / 下边页签组:按「组里有没有可见页签」注册 / 注销 pane,并保证树里有它。
   const globalRightViewAvailable = useTabGroupPanes({
     sessionId: rightSidebarSessionId,
@@ -1160,7 +1192,21 @@ export function MainLayout() {
       loaded: rsbWindow.loaded,
       detached: rsbDetached,
     });
-  const exitRightSidebarMaximize = useCallback(() => setIsRightSidebarMaximized(false), []);
+  const {
+    onActiveTabChange: handleRightSidebarActiveTabChange,
+    toggleMaximize: handleMaximizeRightSidebar,
+    exitMaximize: exitRightSidebarMaximize,
+  } = useRememberedPluginMaximize({
+    sessionId: rightSidebarSessionId,
+    maximized: isRightSidebarMaximized,
+    setMaximized: setIsRightSidebarMaximized,
+    canMaximize:
+      rightSidebarMounted &&
+      rightSidebarPaneAvailable &&
+      !rightSidebarForceCollapsed &&
+      !isRightSidebarCollapsed &&
+      !rsbDetached,
+  });
   useRightSidebarMaximizeEscape(isRightSidebarMaximized, exitRightSidebarMaximize);
   // 折叠 RSB / session 切换 / 主路由切走聊天视图 → 自动退出 maximize。
   useEffect(() => {
@@ -1557,7 +1603,233 @@ export function MainLayout() {
     return true;
   }, [rightSidebarAvailable, rightSidebarSessionId]);
 
-  useAppShortcut('open-terminal', openTerminalForCurrentTask);
+  useAppShortcut('open-terminal', openTerminalForCurrentTask, { allowInTerminal: true });
+
+  // <webview> guest 内触发的全局快捷键经 main webview-security 转发到 host 渲染进程，
+  // 在此处统一喂给 useAppShortcut 的 forwarded 总线，避免在浏览器标签内快捷键失效。
+  useEffect(() => {
+    return window.electronAPI?.onRsbBrowserCommand?.((payload) => {
+      if (payload.command === 'app-shortcut' && payload.shortcutId) {
+        dispatchForwardedAppShortcut(payload.shortcutId);
+      }
+    });
+  }, []);
+
+  const [commandPaletteState, setCommandPaletteState] = useState<{
+    open: boolean;
+    mode: CommandPaletteMode;
+  }>({ open: false, mode: 'all' });
+  const [shortcutCheatSheetOpen, setShortcutCheatSheetOpen] = useState(false);
+  const {
+    mode: taskListMode,
+    switchMode: switchTaskListMode,
+    intro: taskInboxIntro,
+  } = useTaskListModeSwitch();
+
+  const ensureExpandedSidebar = useCallback((): boolean => {
+    let changed = false;
+    if (isSettingsRoute) {
+      navigate('/cc-agent');
+      changed = true;
+    }
+    if (isSidebarCollapsed) {
+      setIsSidebarCollapsed(false);
+      writePanelCollapsed('session-list', {}, false);
+      changed = true;
+    }
+    if (isRailMode) {
+      resetWidth();
+      changed = true;
+    }
+    return changed;
+  }, [isRailMode, isSettingsRoute, isSidebarCollapsed, navigate, resetWidth]);
+
+  const handleOpenSidebarSearch = useCallback((): boolean => {
+    const expanded = ensureExpandedSidebar();
+    if (!expanded && dispatchDesktopShortcutCommand({ type: 'search-tasks' })) {
+      return true;
+    }
+    window.setTimeout(() => {
+      dispatchDesktopShortcutCommand({ type: 'search-tasks' });
+    }, 0);
+    return true;
+  }, [ensureExpandedSidebar]);
+
+  const handleToggleInboxMode = useCallback((): boolean => {
+    ensureExpandedSidebar();
+    switchTaskListMode(taskListMode === 'inbox' ? 'tasks' : 'inbox');
+    return true;
+  }, [ensureExpandedSidebar, switchTaskListMode, taskListMode]);
+
+  const handleToggleFileBrowser = useCallback((): boolean => {
+    const [pathname, rawSearch = ''] = currentPathRef.current.split('?');
+    const filesMatch = matchPath('/cc-agent/files/:sessionId', pathname);
+    if (filesMatch?.params.sessionId) {
+      const searchSuffix = rawSearch ? `?${rawSearch}` : '';
+      navigate(`/cc-agent/${encodeURIComponent(filesMatch.params.sessionId)}${searchSuffix}`);
+      return true;
+    }
+    const sessionId = rightSidebarSessionIdRef.current;
+    const workdirInfo = rightSidebarWorkdirInfoRef.current;
+    if (!sessionId || !workdirInfo.workdir) return false;
+    const query = workdirInfo.deviceLinkDeviceId
+      ? `?device=${encodeURIComponent(workdirInfo.deviceLinkDeviceId)}`
+      : '';
+    navigate(`/cc-agent/files/${encodeURIComponent(sessionId)}${query}`);
+    return true;
+  }, [navigate]);
+
+  useAppShortcut('command-palette', () => {
+    setShortcutCheatSheetOpen(false);
+    setCommandPaletteState((prev) =>
+      prev.open && prev.mode === 'all' ? { open: false, mode: 'all' } : { open: true, mode: 'all' },
+    );
+    return true;
+  });
+  useAppShortcut('command-palette-commands', () => {
+    setShortcutCheatSheetOpen(false);
+    setCommandPaletteState((prev) =>
+      prev.open && prev.mode === 'commands'
+        ? { open: false, mode: 'commands' }
+        : { open: true, mode: 'commands' },
+    );
+    return true;
+  });
+  useAppShortcut(
+    'shortcut-cheatsheet',
+    () => {
+      setCommandPaletteState((prev) => (prev.open ? { ...prev, open: false } : prev));
+      setShortcutCheatSheetOpen((prev) => !prev);
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut('search-tasks', handleOpenSidebarSearch);
+  useAppShortcut('toggle-inbox', handleToggleInboxMode);
+  useAppShortcut(
+    'session-prev',
+    () => {
+      requestSessionSwitch('previous');
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut(
+    'session-next',
+    () => {
+      requestSessionSwitch('next');
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut('session-next-attention', () =>
+    dispatchDesktopShortcutCommand({ type: 'session-next-attention' }),
+  );
+  useAppShortcut('archive-or-complete-task', () =>
+    dispatchDesktopShortcutCommand({ type: 'archive-or-complete-task' }),
+  );
+  useAppShortcut('snooze-task', () => dispatchDesktopShortcutCommand({ type: 'snooze-task' }));
+  useAppShortcut('edit-task-tags', () =>
+    dispatchDesktopShortcutCommand({ type: 'edit-task-tags' }),
+  );
+  useAppShortcut('delete-task', () => dispatchDesktopShortcutCommand({ type: 'delete-task' }));
+  useAppShortcut('rename-task', () => dispatchDesktopShortcutCommand({ type: 'rename-task' }));
+  useAppShortcut('toggle-task-mute', () =>
+    dispatchDesktopShortcutCommand({ type: 'toggle-task-mute' }),
+  );
+  useAppShortcut('open-task-new-window', () =>
+    dispatchDesktopShortcutCommand({ type: 'open-task-new-window' }),
+  );
+  useAppShortcut('toggle-task-pin', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'toggleTaskPin' });
+    return true;
+  });
+  useAppShortcut('fork-task', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'forkTask' });
+    return true;
+  });
+  useAppShortcut('copy-conversation-markdown', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'copyConversationMarkdown' });
+    return true;
+  });
+  useAppShortcut('focus-composer', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.focus' });
+    return true;
+  });
+  useAppShortcut('open-model-picker', () =>
+    dispatchDesktopShortcutCommand({ type: 'open-model-picker' }),
+  );
+  useAppShortcut('toggle-plan-mode', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.togglePlanMode' });
+    return true;
+  });
+  useAppShortcut('toggle-fast-mode', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.toggleFastMode' });
+    return true;
+  });
+  useAppShortcut('increase-reasoning-effort', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.increaseReasoningEffort' });
+    return true;
+  });
+  useAppShortcut('decrease-reasoning-effort', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.decreaseReasoningEffort' });
+    return true;
+  });
+  useAppShortcut('toggle-right-sidebar', () => {
+    if (!rightSidebarAvailable) return false;
+    handleToggleRightSidebar();
+    return true;
+  });
+  useAppShortcut('toggle-review-tab', () => {
+    if (!rightSidebarAvailable) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'toggleReviewTab' });
+    return true;
+  });
+  useAppShortcut('open-file-browser', handleToggleFileBrowser);
+  useAppShortcut('open-browser-tab', () => {
+    if (!rightSidebarAvailable) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'openBrowserTab' });
+    return true;
+  });
+  useAppShortcut('switch-split-pane', () =>
+    dispatchDesktopShortcutCommand({ type: 'switch-split-pane' }),
+  );
+
+  useEffect(() => {
+    return subscribeDesktopShortcutCommand((command) => {
+      switch (command.type) {
+        case 'open-command-palette':
+          setShortcutCheatSheetOpen(false);
+          setCommandPaletteState({ open: true, mode: command.mode });
+          return true;
+        case 'open-shortcut-cheatsheet':
+          setCommandPaletteState((prev) => (prev.open ? { ...prev, open: false } : prev));
+          setShortcutCheatSheetOpen(true);
+          return true;
+        case 'toggle-inbox':
+          return handleToggleInboxMode();
+        case 'open-file-browser':
+          return handleToggleFileBrowser();
+        case 'search-tasks':
+          if (isSettingsRoute || isSidebarCollapsed || isRailMode) {
+            return handleOpenSidebarSearch();
+          }
+          return false;
+        default:
+          return false;
+      }
+    });
+  }, [
+    handleOpenSidebarSearch,
+    handleToggleFileBrowser,
+    handleToggleInboxMode,
+    isRailMode,
+    isSettingsRoute,
+    isSidebarCollapsed,
+  ]);
 
   useEffect(() => {
     return subscribeWorkLouderCodexAction((action) => {
@@ -2027,6 +2299,7 @@ export function MainLayout() {
                   // 面板自属的分离、最大化和关闭按钮随面板停靠位置移动。
                   panelSide={rightSidebarSide}
                   onAllTabsClosed={handleRightSidebarEmptied}
+                  onActiveTabChange={handleRightSidebarActiveTabChange}
                 />
               ) : null,
           }}
@@ -2139,6 +2412,17 @@ export function MainLayout() {
       <DeviceIdentityConflictNotice />
       {/* 协议更新确认:同意过旧版协议的个人账号须先确认新版才能继续使用(各窗口都挡)。 */}
       <LegalTermsUpdateGate />
+      <CommandPaletteDialog
+        open={commandPaletteState.open && !legalTermsGateBlocking}
+        mode={commandPaletteState.mode}
+        activeSessionId={rightSidebarSessionId}
+        onClose={() => setCommandPaletteState((prev) => ({ ...prev, open: false }))}
+      />
+      <ShortcutCheatSheetDialog
+        open={shortcutCheatSheetOpen && !legalTermsGateBlocking}
+        onClose={() => setShortcutCheatSheetOpen(false)}
+      />
+      {taskInboxIntro}
     </FeatureSidebarSlotProvider>
   );
 }
