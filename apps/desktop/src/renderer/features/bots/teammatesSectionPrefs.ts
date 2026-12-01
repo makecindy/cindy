@@ -89,7 +89,17 @@ export function writePinnedBotGroups(
   ownerId: string | null,
   pinnedById: Readonly<Record<string, number>>,
 ): boolean {
-  return writeSidebarOwnerStorage(PINNED_BOT_GROUPS_KEY, ownerId, JSON.stringify(normalizePinnedGroups(pinnedById)));
+  if (!ownerId || !writeSidebarOwnerStorage(PINNED_BOT_GROUPS_KEY, ownerId, JSON.stringify(normalizePinnedGroups(pinnedById)))) return false;
+  // Other windows get the native storage event. Notify the sidebar in the writing window too.
+  window.dispatchEvent(new StorageEvent('storage', { key: sidebarOwnerStorageKey(PINNED_BOT_GROUPS_KEY, ownerId) }));
+  return true;
+}
+
+export function unpinBotGroup(ownerId: string | null, groupId: string): boolean {
+  const pins = readPinnedBotGroups(ownerId);
+  if (!pins[groupId]) return true;
+  delete pins[groupId];
+  return writePinnedBotGroups(ownerId, pins);
 }
 
 export function isPinnedBotGroupsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {

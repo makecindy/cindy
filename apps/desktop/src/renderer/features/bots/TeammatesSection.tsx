@@ -91,6 +91,7 @@ import {
   readTeammatesSectionCollapsed,
   readTeammatesViewMode,
   type TeammatesViewMode,
+  unpinBotGroup,
   writeCollapsedTeammateAvatars,
   writeHiddenRemoteBotKeys,
   writePinnedBotGroups,
@@ -278,23 +279,14 @@ export function TeammatesSection() {
   };
 
   const setGroupPinned = (groupId: string, pinned: boolean) => {
-    const next = readPinnedBotGroups(dataOwnerId);
-    if (pinned) {
-      const maxPinnedAt = Math.max(
-        0,
-        ...Object.values(next),
-        ...bots.map((bot) => bot.pinnedAt ?? 0),
-      );
-      next[groupId] = Math.max(Date.now(), maxPinnedAt + 1);
-    } else {
-      if (!next[groupId]) return;
-      delete next[groupId];
-    }
-    if (!writePinnedBotGroups(dataOwnerId, next)) {
-      toast.error(t('bots.list.pinFailed'));
+    if (!pinned) {
+      if (!unpinBotGroup(dataOwnerId, groupId)) toast.error(t('bots.list.pinFailed'));
       return;
     }
-    setPinnedGroupsState({ ownerId: dataOwnerId, map: next });
+    const next = readPinnedBotGroups(dataOwnerId);
+    const maxPinnedAt = Math.max(0, ...Object.values(next), ...bots.map((bot) => bot.pinnedAt ?? 0));
+    next[groupId] = Math.max(Date.now(), maxPinnedAt + 1);
+    if (!writePinnedBotGroups(dataOwnerId, next)) toast.error(t('bots.list.pinFailed'));
   };
 
   const changeGroupArchive = async (group: BotGroupSummary) => {
