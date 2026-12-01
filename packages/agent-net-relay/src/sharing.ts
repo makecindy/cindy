@@ -24,31 +24,25 @@ export interface AgentNetSharingOptions {
 /** Per network: the host's linked V1 shares, and the distinct guest devices waiting on one of them. */
 export const MAX_LINKED_SHARES_PER_NETWORK = 256;
 export const MAX_LINKED_SHARE_PENDING_GUESTS = 256;
-/** Per-directory batch cap: kept at 128 so older host clients (which enforce <= 128) stay compatible while a fair rotating window drains larger queues. */
+/** Per-directory batch cap: kept at 128 so older host clients (which enforce <= 128) stay compatible while a time-sliced rotating window drains larger queues. */
 export const MAX_DIRECTORY_DELEGATION_REQUESTS = 128;
+/** Time slice for rotating an overflowing (>128) delegation-request window: stable within a slice so grant announces do not churn the approver, and advancing across slices so rejected head requests never starve others. */
+export const DELEGATION_REQUEST_ROTATION_MS = 5_000;
 
-/**
- * Select at most `MAX_DIRECTORY_DELEGATION_REQUESTS` pending requests for one host directory frame.
- * When more than 128 requests are queued (e.g. up to 256 pending linked-share guests where earlier ones were
- * rejected by the host and stay unsigned until expiry), order newest-first and advance a per-host cursor by
- * one full window per call so rejected requests at the head can never starve subsequent legitimate guests.
- */
 export function selectDirectoryDelegationRequests(
   pending: readonly DelegationRequest[],
-  key: string,
-  offsets: Map<string, number>,
-): DelegationRequest[] {
+  nowMs: number,
+  rotationMs = DELEGATION_REQUEST_ROTATION_MS,
+): { requests: DelegationRequest[]; truncated: boolean } {
   if (pending.length <= MAX_DIRECTORY_DELEGATION_REQUESTS) {
-    offsets.delete(key);
-    return [...pending];
+    return { requests: [...pending], truncated: false };
   }
   const ordered = [...pending].reverse();
-  const start = (offsets.get(key) ?? 0) % ordered.length;
-  if (offsets.size >= 4096) offsets.clear();
-  offsets.set(key, (start + MAX_DIRECTORY_DELEGATION_REQUESTS) % ordered.length);
-  const out: DelegationRequest[] = [];
-  for (let i = 0; i < MAX_DIRECTORY_DELEGATION_REQUESTS; i++) out.push(ordered[(start + i) % ordered.length]);
-  return out;
+  const slice = Math.floor(Math.max(0, nowMs) / Math.max(1, rotationMs));
+  const start = (slice * MAX_DIRECTORY_DELEGATION_REQUESTS) % ordered.length;
+  const requests: DelegationRequest[] = [];
+  for (let i = 0; i < MAX_DIRECTORY_DELEGATION_REQUESTS; i++) requests.push(ordered[(start + i) % ordered.length]);
+  return { requests, truncated: true };
 }
 /** How long an unlinked share keeps its generation: past every lease and request it could have signed. */
 const LINKED_SHARE_TOMBSTONE_MS = 2 * MAX_GRANT_LIFETIME_MS;
@@ -421,13 +415,17 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     if (method !== 'GET' && !path.startsWith('/transport') && path !== '/provider-shares/preview') host.changed([actor.networkId]);
     return result;
   }
-  const requestOffsets = new Map<string, number>();
-  function requestsFor(networkId: string, deviceId: string): DelegationRequest[] {
+  function pendingRequestsFor(networkId: string, deviceId: string): DelegationRequest[] {
     const state = host.storage.read();
-    const pending = host.requests().filter(r => r.networkId === networkId && r.hostDeviceId === deviceId
+    return host.requests().filter(r => r.networkId === networkId && r.hostDeviceId === deviceId
       && r.expiresAt > host.now() && check(r, state)
       && (host.grant(r).delegation?.expiresAt ?? 0) < r.expiresAt - 30_000);
-    return selectDirectoryDelegationRequests(pending, networkId + '\0' + deviceId, requestOffsets);
   }
-  return { handle, authorized, requestsFor, ownsResource };
+  function requestsFor(networkId: string, deviceId: string, rotationMs = DELEGATION_REQUEST_ROTATION_MS): DelegationRequest[] {
+    return selectDirectoryDelegationRequests(pendingRequestsFor(networkId, deviceId), host.now(), rotationMs).requests;
+  }
+  function requestsWindowFor(networkId: string, deviceId: string, rotationMs = DELEGATION_REQUEST_ROTATION_MS): { requests: DelegationRequest[]; truncated: boolean } {
+    return selectDirectoryDelegationRequests(pendingRequestsFor(networkId, deviceId), host.now(), rotationMs);
+  }
+  return { handle, authorized, requestsFor, requestsWindowFor, pendingRequestsFor, ownsResource };
 }

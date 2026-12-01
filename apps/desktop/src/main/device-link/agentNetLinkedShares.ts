@@ -101,6 +101,7 @@ interface State {
   guestPersistedAt: Map<string, number>;
   lastTouchSaveAt: number;
   vaultVersion: number;
+  lastSavedEncrypted: string | null;
   touchSaveInFlight: boolean;
   lastPoll: Parameters<typeof linkReceivedProviderShares>[0] | null;
   linking: string | null;
@@ -158,15 +159,19 @@ function encryptVault(s: State, vault: VaultFile): string {
   if (Buffer.byteLength(encrypted, 'utf8') > MAX_VAULT_BYTES) throw new Error('AGENT_NET_LINKED_SHARES_TOO_LARGE');
   return encrypted;
 }
+function writeEncryptedSync(file: string, encrypted: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try { fs.writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx' }); fs.renameSync(temporary, file); }
+  catch (error) { fs.rmSync(temporary, { force: true }); throw error; }
+}
 function save(s: State, vault: VaultFile, preEncrypted?: string): void {
   const encrypted = preEncrypted ?? encryptVault(s, vault);
   if (Buffer.byteLength(encrypted, 'utf8') > MAX_VAULT_BYTES) throw new Error('AGENT_NET_LINKED_SHARES_TOO_LARGE');
-  fs.mkdirSync(path.dirname(s.file), { recursive: true, mode: 0o700 });
-  const temporary = s.file + '.' + randomUUID() + '.tmp';
-  try { fs.writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx' }); fs.renameSync(temporary, s.file); }
-  catch (error) { fs.rmSync(temporary, { force: true }); throw error; }
+  writeEncryptedSync(s.file, encrypted);
   s.vault = vault;
   s.vaultVersion++;
+  s.lastSavedEncrypted = encrypted;
   s.guestPersistedAt.clear();
 }
 
@@ -192,7 +197,7 @@ function owner(): State {
   const file = relayDataPath('agent-net', 'linked-shares-v1.enc');
   state = { key, file, vault: readVault(file), guard, live: new Map(), business: new Map(),
     cooldown: new Map(), attemptAt: new Map(), hostDevices: new Map(), hostOnline: new Map(),
-    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, vaultVersion: 0, touchSaveInFlight: false, lastPoll: null, linking: null };
+    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, vaultVersion: 0, lastSavedEncrypted: null, touchSaveInFlight: false, lastPoll: null, linking: null };
   return state;
 }
 /** 热路径（会话选路、附件）只读已经打开的当前账号记录，不读盘、不抛错。 */
@@ -280,12 +285,14 @@ async function persistGuestActivityAsync(s: State): Promise<void> {
     s.guard();
     await fs.promises.rename(temporary, s.file);
     temporary = null;
-    if (state !== s) return;
-    if (s.vaultVersion !== expectedVersion) {
-      // A synchronous save() landed while rename was in flight; re-apply the latest vault so it cannot be overwritten.
-      try { save(s, s.vault); } catch { /* Best-effort self-heal; next write or guard handles owner changes. */ }
+    if (s.vaultVersion !== expectedVersion && s.lastSavedEncrypted) {
+      // A newer synchronous save() landed while rename() was in flight (possibly followed by logout/account switch).
+      // Re-apply its already-authorized ciphertext to the same vault file so the stale rename cannot roll it back.
+      try { writeEncryptedSync(s.file, s.lastSavedEncrypted); }
+      catch (error) { log.warn(`could not repair linked share vault after concurrent write: ${String(error)}`); }
       return;
     }
+    if (state !== s) return;
     for (const h of s.vault.hosted) {
       for (const g of h.guests) {
         const key = hostedGuestKey(h.shareId, g);

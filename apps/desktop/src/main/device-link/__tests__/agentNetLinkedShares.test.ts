@@ -21,7 +21,8 @@ import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 
 const OFFICIAL = 'https://agent-net.example.test';
-const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), writes: 0, asyncWrites: 0, warn: vi.fn(), http: vi.fn(), card: vi.fn(),
+const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), writes: 0, asyncWrites: 0,
+  onAsyncRename: null as null | (() => Promise<void>), warn: vi.fn(), http: vi.fn(), card: vi.fn(),
   api: null as any, active: true, agentNetEnabled: true, linkedSupported: true, onlyEncrypted: false, relayConnected: true,
   sessionRoute: null as null | ((peer: string) => unknown), openSocket: vi.fn(), scopedTarget: vi.fn(), executorCert: vi.fn() }));
 vi.mock('node:fs', () => ({ default: {
@@ -33,7 +34,10 @@ vi.mock('node:fs', () => ({ default: {
   promises: {
     async mkdir() {},
     async writeFile(file: string, data: string) { state.asyncWrites++; state.files.set(file, data); },
-    async rename(from: string, to: string) { state.files.set(to, state.files.get(from)!); state.files.delete(from); },
+    async rename(from: string, to: string) {
+      if (state.onAsyncRename) await state.onAsyncRename();
+      state.files.set(to, state.files.get(from)!); state.files.delete(from);
+    },
     async rm(file: string) { state.files.delete(file); },
   },
 } }));
@@ -95,7 +99,7 @@ const calls = (method: string, suffix: string) => state.http.mock.calls.filter((
   String(url).endsWith(suffix) && ((init as RequestInit | undefined)?.method ?? 'GET') === method);
 
 beforeEach(() => {
-  state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.writes = 0; state.asyncWrites = 0; state.active = true;
+  state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.writes = 0; state.asyncWrites = 0; state.onAsyncRename = null; state.active = true;
   state.agentNetEnabled = true; state.linkedSupported = true; state.onlyEncrypted = false; state.relayConnected = true;
   state.warn.mockReset(); state.http.mockReset(); state.card.mockReset(); state.openSocket.mockReset(); state.scopedTarget.mockReset(); state.executorCert.mockReset();
   state.card.mockImplementation(async () => unitIdentityCard());
@@ -630,4 +634,39 @@ it('enforces the 2 MiB vault size budget across shares via global LRU eviction s
     resourceId: hosted[7].shareId,
     scope: { memberId: recentGuest.memberId, guestSubject: 'guest-account', memberVersion: 1 },
   }))).toBe(true);
+});
+
+// 2026-12-01 PR #14330 review (Codex P2): if a sync revocation lands while an async activity rename is in flight,
+// and an account switch happens before rename resolves, the stale rename must not roll the vault back to before revocation.
+it('preserves a concurrent revocation saved while async activity rename is in flight, even after switching accounts', async () => {
+  const baseTime = 1_796_000_000_000;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(baseTime);
+  state.http.mockResolvedValue(Response.json({ shareId: 'share-1', linked: true }));
+  const guest = generateIdentity('guest-race');
+  const peer = providerShareGuestPeer('share-1', 'member-1', guest.deviceId);
+  await expect(handleProviderShareAgentNetLink(peer, { version: 1, signingKey: guest.signingKey, transportKey: guest.transportKey }))
+    .resolves.toHaveProperty('route');
+
+  let renameStarted!: () => void;
+  let releaseRename!: () => void;
+  const started = new Promise<void>(resolve => { renameStarted = resolve; });
+  const gate = new Promise<void>(resolve => { releaseRename = resolve; });
+  state.onAsyncRename = async () => { renameStarted(); await gate; };
+
+  vi.setSystemTime(baseTime + 61 * 60_000);
+  expect(linkedProviderShareAdmission(request(guest))).toBe(true);
+  await started;
+
+  // Concurrent sync revocation followed immediately by switching to another account before stale rename completes.
+  revokeLinkedProviderShareGuests(controller => controller === peer);
+  state.key = 'owner-b';
+  releaseRename();
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Switch back and reload from disk: revocation must remain intact.
+  state.onAsyncRename = null;
+  state.key = 'owner-a';
+  __testing.reset();
+  expect(linkedProviderShareAdmission(request(guest))).toBe(false);
 });

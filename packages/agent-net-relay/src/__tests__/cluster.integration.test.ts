@@ -711,14 +711,14 @@ describe('replicated official relay: retryable write outages', () => {
     expect(fullDir.delegationRequests).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
   });
 
-  // 2026-12-01 PR #14330 review (Greptile P1): if the first 128 pending requests are rejected by the host
-  // (never signed), a fixed slice(0, 128) permanently starved legitimate guest #129+. Verify both arrival orders
-  // (rejected-before-legit and legit-before-rejected) reach the host and get signed within the 128-item frame cap.
-  it('rotates the 128-request directory window so rejected head-of-line requests cannot starve legitimate guests', async () => {
-    const clock = Date.now();
+  // 2026-12-01 PR #14330 review (Greptile P1 + Codex P2): if 128 pending requests are rejected by the host (never signed),
+  // a fixed slice(0, 128) permanently starved legitimate guests, and advancing a cursor only on external events left
+  // older legitimate requests unseen. Verify the relay automatically publishes time-sliced rotated windows over WebSocket
+  // so both newer and older legitimate guests reach a connected host and get signed within the 128-item frame cap.
+  it('rotates and republishes the 128-request directory window so rejected head-of-line requests cannot starve legitimate guests', async () => {
     const actor = (token: string) => token === 'Bearer unit-owner' ? { accountId: 'owner-account', deviceId: 'owner' }
       : /^Bearer guest-[a-z0-9-]+$/.test(token) ? { accountId: 'guest-account', deviceId: 'guest-device-' + token.slice(13) } : null;
-    const set = await replicaSet({ now: () => clock, sharing: {
+    const set = await replicaSet({ requestRotationMs: 40, sharing: {
       async authenticate(req) {
         const found = actor(String(req.headers.authorization));
         if (!found) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected');
@@ -732,6 +732,7 @@ describe('replicated official relay: retryable write outages', () => {
     const a = await set.start('replica-a');
     await set.enroll(a, 'owner');
     const host = set.client(a, 'owner');
+    const hostUplink = await host.connect(); set.uplinks.push(hostUplink);
     const call = async (target: string, method: string, input: unknown, token = 'Bearer unit-owner',
       signer?: AgentNetClient, applicant?: Identity) => {
       const resource = API + target, body = input === undefined ? '' : JSON.stringify(input);
@@ -748,7 +749,7 @@ describe('replicated official relay: retryable write outages', () => {
     ).then(res => ({ ...res, identity }));
     expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer unit-owner', host)).status).toBe(200);
 
-    // Seed 128 earlier requests that the host refuses to sign, plus an older legitimate request before them.
+    // Seed an older legitimate request followed by 128 rejected/unsigned requests.
     const olderLegit = await submitGuest('older');
     expect(olderLegit.status).toBe(200);
     const seedDir = await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory');
@@ -756,6 +757,7 @@ describe('replicated official relay: retryable write outages', () => {
     const reqKey = 'delegationRequests';
     const reqEntry = (await set.backend.snapshot()).find(item => item.key === reqKey)!;
     const requests = structuredClone(reqEntry.value as DelegationRequest[]);
+    const now = Date.now();
     for (let i = 0; i < MAX_DIRECTORY_DELEGATION_REQUESTS; i++) {
       const key = (tag: number) => { const b = Buffer.alloc(32, tag); b.writeUInt32BE(i + 1000, 0); return b.toString('base64url'); };
       requests.push({
@@ -763,26 +765,31 @@ describe('replicated official relay: retryable write outages', () => {
         kind: 'provider-share', resourceId: 'v1-share', hostDeviceId: 'owner', networkId: NETWORK,
         scope: { memberId: 'rejected-' + i, guestSubject: 'rejected-account', memberVersion },
         guestDeviceId: 'rejected-device-' + i, guestSigningKey: key(5), guestTransportKey: key(6),
-        requestedAt: clock, expiresAt: clock + 30 * 60_000,
+        requestedAt: now, expiresAt: now + 30 * 60_000,
       });
     }
     expect((await set.backend.commit({ origin: 'test-seed', expected: { [reqKey]: reqEntry.version }, writes: [{ key: reqKey, value: requests }] })).ok).toBe(true);
     await new Promise(resolve => setImmediate(resolve));
 
-    // 1. A legitimate guest arriving AFTER 128 rejected requests appears immediately in the first 128-item window and gets signed.
+    // 1. A legitimate guest arriving AFTER 128 rejected requests is delivered over the live uplink (never >128 per frame) and gets signed.
     const newerLegit = await submitGuest('newer');
     expect(newerLegit.status).toBe(200);
-    const window1 = (await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory')).delegationRequests;
-    expect(window1).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
-    const newerReq = window1.find(r => r.id === newerLegit.body.id);
-    expect(newerReq).toBeDefined();
+    let newerReq: DelegationRequest | undefined;
+    await vi.waitFor(() => {
+      expect(hostUplink.delegationRequests.length).toBeLessThanOrEqual(MAX_DIRECTORY_DELEGATION_REQUESTS);
+      newerReq = hostUplink.delegationRequests.find(r => r.id === newerLegit.body.id);
+      expect(newerReq).toBeDefined();
+    });
     await expect(host.acceptDelegationRequest(newerReq!, () => undefined)).resolves.toMatchObject({ guestDeviceId: newerLegit.identity.deviceId });
 
-    // 2. The older legitimate guest sitting BEHIND 128 newer rejected requests is delivered on the rotated next window and gets signed.
-    const window2 = (await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory')).delegationRequests;
-    expect(window2).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
-    const olderReq = window2.find(r => r.id === olderLegit.body.id);
-    expect(olderReq).toBeDefined();
+    // 2. Without any further guest requests or grants, the relay's bounded rotation timer republishes the next window over WebSocket,
+    // delivering the older legitimate guest that was behind 128 rejected requests.
+    let olderReq: DelegationRequest | undefined;
+    await vi.waitFor(() => {
+      expect(hostUplink.delegationRequests.length).toBeLessThanOrEqual(MAX_DIRECTORY_DELEGATION_REQUESTS);
+      olderReq = hostUplink.delegationRequests.find(r => r.id === olderLegit.body.id);
+      expect(olderReq).toBeDefined();
+    });
     await expect(host.acceptDelegationRequest(olderReq!, () => undefined)).resolves.toMatchObject({ guestDeviceId: olderLegit.identity.deviceId });
   });
 });
