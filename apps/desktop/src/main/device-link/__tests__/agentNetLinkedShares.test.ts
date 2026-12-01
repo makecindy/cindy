@@ -581,6 +581,17 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   expect(linkedProviderShareAdmission(request(g4, { scope: { memberId: 'member-004', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
   expect(linkedProviderShareAdmission(request(g5, { scope: { memberId: 'member-005', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(false);
   expect(linkedProviderShareAdmission(request(g515, { scope: { memberId: 'member-515', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+
+  // Persistence age is decoupled from monotonic LRU delta: g0 was saved ~2m below g515's stored `at`,
+  // so renewing g0 during rollback promotes it in memory without immediate write, and renewing again 61m later
+  // (while wall clock is still behind g515's stored `at`) flushes that promotion asynchronously to disk.
+  const asyncWritesBeforeRollback = state.asyncWrites;
+  expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(state.asyncWrites).toBe(asyncWritesBeforeRollback);
+  vi.setSystemTime(baseTime + 60 * 60_000 + 1_000); // 61m after baseTime - 59_000, still behind baseTime + 63m
+  expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  await vi.waitFor(() => expect(state.asyncWrites).toBe(asyncWritesBeforeRollback + 1));
 });
 
 // 2026-12-01 PR #14330 review (Greptile/Codex P1): multiple 512-guest shares with long IDs could push
@@ -666,16 +677,20 @@ it('enforces the 2 MiB vault size budget across shares via global LRU eviction s
 });
 
 // 2026-12-01 PR #14330 review (Codex P2): if an async activity rename is in flight, and the user switches away and
-// back to the same owner (creating a new State generation for the same vault file) and saves a revocation before the
-// retired State's rename completes, the stale rename must not roll the vault back.
-it('preserves a concurrent revocation saved on a new owner generation while stale async activity rename is in flight', async () => {
+// back to the same owner (creating a new State generation for the same vault file), no second async write may overlap
+// on that vault path, and a synchronous revocation saved on State 2 must not be rolled back when State 1's rename resolves.
+it('serializes async activity writes per vault path and preserves a concurrent revocation across owner generations', async () => {
   const baseTime = 1_796_000_000_000;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(baseTime);
-  state.http.mockResolvedValue(Response.json({ shareId: 'share-1', linked: true }));
+  state.http.mockImplementation(async () => Response.json({ shareId: 'share-1', linked: true }));
   const guest = generateIdentity('guest-race');
+  const guest2 = generateIdentity('guest-race-2');
   const peer = providerShareGuestPeer('share-1', 'member-1', guest.deviceId);
+  const peer2 = providerShareGuestPeer('share-1', 'member-2', guest2.deviceId);
   await expect(handleProviderShareAgentNetLink(peer, { version: 1, signingKey: guest.signingKey, transportKey: guest.transportKey }))
+    .resolves.toHaveProperty('route');
+  await expect(handleProviderShareAgentNetLink(peer2, { version: 1, signingKey: guest2.signingKey, transportKey: guest2.transportKey }))
     .resolves.toHaveProperty('route');
 
   let renameStarted!: () => void;
@@ -688,19 +703,23 @@ it('preserves a concurrent revocation saved on a new owner generation while stal
   expect(linkedProviderShareAdmission(request(guest))).toBe(true);
   await started;
 
-  // Switch away to owner-b (retiring State 1), then switch back to owner-a (creating State 2 for the same vault path)
-  // and revoke the guest before State 1's stale rename resolves.
+  // Switch away to owner-b (retiring State 1), then switch back to owner-a (creating State 2 for the same vault path):
+  // State 2 must not start a second concurrent async write while State 1's rename is still in flight.
   state.key = 'owner-b';
   expect(linkedProviderShareAdmission(request(guest))).toBeNull();
   state.key = 'owner-a';
+  expect(linkedProviderShareAdmission(request(guest2, { scope: { memberId: 'member-2', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(state.asyncWrites).toBe(1);
   revokeLinkedProviderShareGuests(controller => controller === peer);
   state.key = 'owner-b';
   releaseRename();
   await new Promise(resolve => setImmediate(resolve));
 
-  // Reload owner-a from disk: revocation saved by State 2 must remain intact.
+  // Reload owner-a from disk: revocation saved by State 2 must remain intact, and guest2 remains admitted.
   state.onAsyncRename = null;
   state.key = 'owner-a';
   __testing.reset();
   expect(linkedProviderShareAdmission(request(guest))).toBe(false);
+  expect(linkedProviderShareAdmission(request(guest2, { scope: { memberId: 'member-2', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
 });

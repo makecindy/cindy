@@ -100,17 +100,26 @@ interface State {
   notedExecutors: Map<string, number>;
   guestPersistedAt: Map<string, number>;
   lastTouchSaveAt: number;
-  touchSaveInFlight: boolean;
   lastPoll: Parameters<typeof linkReceivedProviderShares>[0] | null;
   linking: string | null;
 }
 
 let state: State | null = null;
 let bound: { client: RoutedDeviceLinkClient; options: ScopedConnectionOptions; offPresence?: () => void } | null = null;
-/** 按 vault 文件路径记录最新一次同步落盘代次（仅当存在在途异步落盘时暂存密文），跨 State/账号切换代次兜底异步 rename 竞态。 */
-const latestVaultWrites = new Map<string, { version: number; encrypted: string | null }>();
-const inFlightTouchWrites = new Map<string, number>();
-const vaultFileVersion = (file: string) => latestVaultWrites.get(file)?.version ?? 0;
+/**
+ * 按 vault 文件路径统一协调同步写盘与异步活跃落盘：
+ * - 单路径同一时刻最多允许一个异步写盘在途（跨 State / 账号切换代次互斥）；
+ * - 同步 `save()` 递增 `version`，若此时有异步写盘在途则暂存最新密文以兜底 rename 竞态，闲时立即释放。
+ */
+const vaultFileWrites = new Map<string, { version: number; inFlight: boolean; latestEncrypted: string | null }>();
+const vaultFileWriteState = (file: string) => {
+  let entry = vaultFileWrites.get(file);
+  if (!entry) {
+    entry = { version: 0, inFlight: false, latestEncrypted: null };
+    vaultFileWrites.set(file, entry);
+  }
+  return entry;
+};
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/;
@@ -171,10 +180,9 @@ function save(s: State, vault: VaultFile, preEncrypted?: string): void {
   const encrypted = preEncrypted ?? encryptVault(s, vault);
   if (Buffer.byteLength(encrypted, 'utf8') > MAX_VAULT_BYTES) throw new Error('AGENT_NET_LINKED_SHARES_TOO_LARGE');
   writeEncryptedSync(s.file, encrypted);
-  latestVaultWrites.set(s.file, {
-    version: vaultFileVersion(s.file) + 1,
-    encrypted: (inFlightTouchWrites.get(s.file) ?? 0) > 0 ? encrypted : null,
-  });
+  const entry = vaultFileWriteState(s.file);
+  entry.version += 1;
+  entry.latestEncrypted = entry.inFlight ? encrypted : null;
   s.vault = vault;
   s.guestPersistedAt.clear();
 }
@@ -201,7 +209,7 @@ function owner(): State {
   const file = relayDataPath('agent-net', 'linked-shares-v1.enc');
   state = { key, file, vault: readVault(file), guard, live: new Map(), business: new Map(),
     cooldown: new Map(), attemptAt: new Map(), hostDevices: new Map(), hostOnline: new Map(),
-    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, touchSaveInFlight: false, lastPoll: null, linking: null };
+    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, lastPoll: null, linking: null };
   return state;
 }
 /** 热路径（会话选路、附件）只读已经打开的当前账号记录，不读盘、不抛错。 */
@@ -275,44 +283,59 @@ function touchHostedGuest(s: State, shareId: string, guest: HostedGuest): void {
   const now = Date.now();
   const maxOtherAt = maxHostedGuestAt(s.vault, guest);
   const nextAt = now > maxOtherAt ? now : Math.min(Number.MAX_SAFE_INTEGER, maxOtherAt + 1);
-  if (nextAt <= guest.at) return;
   const key = hostedGuestKey(shareId, guest);
-  const persistedAt = s.guestPersistedAt.get(key) ?? guest.at;
-  if (!s.guestPersistedAt.has(key)) s.guestPersistedAt.set(key, guest.at);
-  guest.at = nextAt;
-  if (s.touchSaveInFlight || nextAt - persistedAt < GUEST_ACTIVITY_PERSIST_MS
+  let persistedAnchor = s.guestPersistedAt.get(key);
+  if (nextAt > guest.at) {
+    if (persistedAnchor === undefined) {
+      // 首次标脏时记录墙钟锚点（时钟回拨时钳位到当前墙钟），使 1 小时落盘节流与单调 LRU 排序值解耦。
+      persistedAnchor = Math.min(guest.at, now);
+      s.guestPersistedAt.set(key, persistedAnchor);
+    }
+    guest.at = nextAt;
+  } else if (persistedAnchor === undefined) {
+    return;
+  }
+  if (now < persistedAnchor) {
+    persistedAnchor = now;
+    s.guestPersistedAt.set(key, persistedAnchor);
+  }
+  if (vaultFileWrites.get(s.file)?.inFlight || now - persistedAnchor < GUEST_ACTIVITY_PERSIST_MS
     || (now >= s.lastTouchSaveAt && now - s.lastTouchSaveAt < GUEST_TOUCH_SAVE_COOLDOWN_MS)) return;
+  const entry = vaultFileWriteState(s.file);
+  entry.inFlight = true;
   s.lastTouchSaveAt = now;
-  s.touchSaveInFlight = true;
-  void persistGuestActivityAsync(s);
+  void persistGuestActivityAsync(s, entry);
 }
-async function persistGuestActivityAsync(s: State): Promise<void> {
+async function persistGuestActivityAsync(
+  s: State,
+  entry: { version: number; inFlight: boolean; latestEncrypted: string | null },
+): Promise<void> {
   let temporary: string | null = null;
-  inFlightTouchWrites.set(s.file, (inFlightTouchWrites.get(s.file) ?? 0) + 1);
   try {
     await Promise.resolve();
     if (state !== s) return;
-    const expectedVersion = vaultFileVersion(s.file);
+    const expectedVersion = entry.version;
+    const flushedWallAt = Date.now();
     const flushedAt = new Map<string, number>();
     for (const h of s.vault.hosted) for (const g of h.guests) flushedAt.set(hostedGuestKey(h.shareId, g), g.at);
     const encrypted = encryptVault(s, s.vault);
     await fs.promises.mkdir(path.dirname(s.file), { recursive: true, mode: 0o700 });
-    if (state !== s || vaultFileVersion(s.file) !== expectedVersion) return;
+    if (state !== s || entry.version !== expectedVersion) return;
     s.guard();
     temporary = s.file + '.' + randomUUID() + '.tmp';
     await fs.promises.writeFile(temporary, encrypted, { mode: 0o600, flag: 'wx' });
-    if (state !== s || vaultFileVersion(s.file) !== expectedVersion) return;
+    if (state !== s || entry.version !== expectedVersion) return;
     s.guard();
     await fs.promises.rename(temporary, s.file);
     temporary = null;
-    const latest = latestVaultWrites.get(s.file);
-    if (latest && latest.version !== expectedVersion && latest.encrypted) {
+    if (entry.version !== expectedVersion && entry.latestEncrypted) {
       // A newer synchronous save() (even on a subsequent owner State generation for the same file) landed while
       // rename() was in flight; re-apply its already-authorized ciphertext so the stale rename cannot roll it back.
-      try { writeEncryptedSync(s.file, latest.encrypted); }
+      try { writeEncryptedSync(s.file, entry.latestEncrypted); }
       catch (error) { log.warn(`could not repair linked share vault after concurrent write: ${String(error)}`); }
       return;
     }
+    entry.version += 1;
     if (state !== s) return;
     for (const h of s.vault.hosted) {
       for (const g of h.guests) {
@@ -320,7 +343,7 @@ async function persistGuestActivityAsync(s: State): Promise<void> {
         const savedAt = flushedAt.get(key);
         if (savedAt === undefined) continue;
         if (g.at === savedAt) s.guestPersistedAt.delete(key);
-        else s.guestPersistedAt.set(key, savedAt);
+        else s.guestPersistedAt.set(key, Math.min(savedAt, flushedWallAt));
       }
     }
   } catch (error) {
@@ -329,15 +352,8 @@ async function persistGuestActivityAsync(s: State): Promise<void> {
     }
   } finally {
     if (temporary) await fs.promises.rm(temporary, { force: true }).catch(() => undefined);
-    const remaining = (inFlightTouchWrites.get(s.file) ?? 1) - 1;
-    if (remaining <= 0) {
-      inFlightTouchWrites.delete(s.file);
-      const latest = latestVaultWrites.get(s.file);
-      if (latest) latest.encrypted = null;
-    } else {
-      inFlightTouchWrites.set(s.file, remaining);
-    }
-    s.touchSaveInFlight = false;
+    entry.inFlight = false;
+    entry.latestEncrypted = null;
   }
 }
 
@@ -1052,7 +1068,7 @@ export const __testing = {
   reset(): void {
     bound?.offPresence?.();
     if (state) retire(state);
-    state = null; bound = null; latestVaultWrites.clear(); inFlightTouchWrites.clear(); unlinkRetryAt.clear(); executorWrites.clear(); controlOnSession = () => false;
+    state = null; bound = null; vaultFileWrites.clear(); unlinkRetryAt.clear(); executorWrites.clear(); controlOnSession = () => false;
   },
   mediaSlot,
   transportIdentity,
