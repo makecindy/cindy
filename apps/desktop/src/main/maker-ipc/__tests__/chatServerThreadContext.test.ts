@@ -43,6 +43,8 @@ vi.mock('ws', async () => {
   return { default: class extends EventEmitter { static OPEN = 1; readyState = 0; send = vi.fn(); close() { this.emit('close'); } } };
 });
 import { withChatServer } from '../chatServer.js';
+import { settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { ACP_IMAGE_PROMPT_TOO_LARGE } from '@cindy/maker-core';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 import { buildBotGroupQuoteCard, buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
 
@@ -908,6 +910,81 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(quoted);
     await vi.advanceTimersByTimeAsync(2000);
     expect(inputs('nova')[2].attachments?.map(a => a.id)).toEqual([pictures[0].content[1].mediaId]);
+  });
+
+  // #14372 (unit): settle the exact queued input and inspect the next ordinary group dispatch.
+  it.each([true, false])('recovers only from a confirmed history image rejection (budget=%s)', async budget => {
+    const count = budget ? 41 : 1;
+    post('old pictures', { media: Array.from({ length: count }, (_, i) => `old-${i}.png`) });
+    const request = post('@Nova first', { mentions: [bots[0].id] });
+    const [execution] = trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const first = inputs('nova')[0];
+    expect(first.attachments).toHaveLength(Math.min(count, 40));
+    const error = budget ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : 'peer-exited';
+    expect(await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed', error)).toBe(true);
+    expect(execution.status).toBe('failed');
+    expect(await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed', error)).toBe(false);
+    trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const retry = inputs('nova')[1];
+    expect(retry.attachments).toEqual(first.attachments);
+    await settleUndispatchedBotGroupTurn(service, retry.targetSessionId, retry.clientId!, 'failed', error);
+    expect(fixture.workspaces.get(roomId) ?? {}).not.toHaveProperty('attachmentAfter');
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[2].attachments).toHaveLength(budget ? 0 : 1);
+    await settle('nova', 'hello');
+    trigger(post('@Nova again', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[3].attachments).toEqual([]);
+  });
+
+  // #14372 (unit): explicit media must not hide the history portion of a rejected batch.
+  it('isolates only background images from a rejected mixed request', async () => {
+    const old = post('background', { media: ['old.png'] });
+    const quoted = post('original', { media: ['quoted.png'] });
+    const request = quoting(post('@Nova compare', { mentions: [bots[0].id], media: ['current.png'] }),
+      quoted, { count: 1, name: 'quoted.png' });
+    trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const first = inputs('nova')[0];
+    const explicit = [request.content.find(block => block.type === 'media')!.mediaId, quoted.content[1].mediaId];
+    expect(first.attachments?.map(file => file.id)).toEqual([...explicit, old.content[1].mediaId]);
+    await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed',
+      `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[1].attachments?.map(file => file.id)).toEqual(explicit);
+    await settle('nova', 'hello');
+  });
+
+  // #14372 (unit): a second refused batch must not re-enable the first on an independent request.
+  it('keeps both rejected history batches isolated when a newer unread image also fails', async () => {
+    const requests = [];
+    for (const name of ['first', 'second']) {
+      const picture = post(name, { media: [name + '.png'] });
+      const request = post('@Nova ' + name, { mentions: [bots[0].id] });
+      requests.push({ request, picture });
+      trigger(request);
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova').at(-1)!;
+      expect(input.attachments?.map(file => file.id)).toEqual([picture.content[1].mediaId]);
+      await settleUndispatchedBotGroupTurn(service, input.targetSessionId, input.clientId!, 'failed',
+        `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    }
+    for (const { request, picture } of requests) {
+      trigger(request, { context_seq: request.seq });
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova').at(-1)!;
+      expect(input.attachments?.map(file => file.id)).toEqual([picture.content[1].mediaId]);
+      await settleUndispatchedBotGroupTurn(service, input.targetSessionId, input.clientId!, 'failed',
+        `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    }
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)!.attachments).toEqual([]);
+    await settle('nova', 'hello');
   });
 
   // #13589 (unit): a failed history file used to be retried on every unrelated request.

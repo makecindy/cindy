@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "赤夜緩步",
         "cindy-neon": "霓裳側影",
         "cindy-prism": "稜鏡碎玉"
-      }
+      },
+      "followApp": "從應用",
+      "followAppHint": "入此同伴時，全應用易為此桌布；今從應用桌布：{{name}}。",
+      "companionHint": "入此同伴時，全應用易為此桌布；擇「從應用」即可復舊。"
     },
     "userBubble": {
       "title": "君訊氣泡之色",

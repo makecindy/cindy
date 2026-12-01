@@ -258,7 +258,12 @@ export interface ProviderGroupServiceDeps {
    * 不提供 = 不在同一台电脑上换账号(subscription-account-pools.md「账号间自动换号」)。
    */
   readAccountSwitch?(sessionId: string): Promise<string | null>;
+  /** Commit a reserved interrupted-turn budget slot after this service actually takes over. */
+  commitExternalAutomaticRecovery?(sessionId: string): void;
+  /** Return an unused slot before handing the failure to another recovery owner. */
+  releaseExternalAutomaticRecovery?(sessionId: string): void;
   isLocalAccountPoolTurn?(sessionId: string): boolean;
+  isLocalSubscriptionMultiAccountTurn?(sessionId: string): boolean;
   /** 不换电脑时交回原有处理(额度重置后自动继续等)。 */
   fallback(sessionId: string, signals: InterruptedTurnErrorSignals, token: number, options?: UsageLimitRecoveryOptions): void;
   /** 报错里的重置时刻(unix ms)。 */
@@ -1438,13 +1443,16 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       && !localConfig && deps.isMigratedLocalAccountGroup?.(existingBinding.providerId) === true;
     const localAccountOnlyBinding = localPoolTurn && (migratedAccountBinding || !!localConfig?.localAccountIds?.length);
     if (localAccountOnlyBinding || (!existingBinding && !(await adoptOnFailure(sessionId, token, lease, signals.reason)))) {
-      const accountFailure = cause === 'usage-limit' || cause === 'auth';
-      const paired = accountFailure && !localPoolTurn && deps.readAccountSwitch && await deps.readSessionRow(sessionId);
-      if (accountFailure && (localPoolTurn
+      const accountFailure = cause === 'usage-limit' || cause === 'auth' || cause === 'overload';
+      const localSubscriptionOverload = cause === 'overload' && !localPoolTurn
+        && deps.isLocalSubscriptionMultiAccountTurn?.(sessionId) === true;
+      const paired = accountFailure && !localPoolTurn && !localSubscriptionOverload && deps.readAccountSwitch && await deps.readSessionRow(sessionId);
+      if (accountFailure && (localPoolTurn || localSubscriptionOverload
         || (paired && !paired.remoteHostId && paired.agentDeviceId && !isProviderShareAgentDeviceId(paired.agentDeviceId)))) {
         if (localConfig && !localConfig.autoSwitch) return false;
         if (!lease || !(await deps.isFailoverEligible(sessionId, { kind: 'failure', token, lease, reason: signals.reason })))
           return false;
+        let declined = false;
         await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent, handBack, checked) => {
           if (migratedAccountBinding && existingBinding) {
             await releaseDeletedGroup(sessionId, groupOf(localSource, existingBinding.providerId));
@@ -1453,6 +1461,13 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           const accountSwitch = await readAccountSwitch(sessionId);
           if (!isCurrent()) return;
           if (!accountSwitch) {
+            if (cause === 'overload') {
+              // No sibling account can take this overload (or Smart Routing owns the task):
+              // decline so onTurnError hands back via hooks.notHandled() to Smart Routing /
+              // interruptedTurnAutoResume instead of usageLimitAutoResume.
+              declined = true;
+              return;
+            }
             checked(true);
             handBack();
             return;
@@ -1460,7 +1475,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           noteAccountSwitch(sessionId, accountSwitch);
           await continueWithAnotherAccount(sessionId, lease, isCurrent, hooks, localPoolTurn);
         });
-        return true;
+        return !declined;
       }
       return guestFailover(sessionId, signals, token, lease, run, cause, hooks, directRecovery);
     }
@@ -1754,9 +1769,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
   }): Promise<void> {
     const { sessionId, signals, decision, binding, source, config, row, current, lease, isCurrent, handBack, hooks } = input;
     const { cause } = decision;
-    // 撞限或登录失效的只是这台电脑上的一个账号：它的账号池里另一个账号此刻能接时，这台不冷却、不记试过，仍和其他
+    // 撞限、登录失效或过载的只是这台电脑上的一个账号：它的账号池里另一个账号此刻能接时，这台不冷却、不记试过，仍和其他
     // 电脑一起按组策略挑；挑中它就留在原电脑换账号继续(subscription-account-pools.md「账号间自动换号」)。
-    const askAccounts = (cause === 'usage-limit' || cause === 'auth') && deps.readAccountSwitch !== undefined;
+    const askAccounts = (cause === 'usage-limit' || cause === 'auth' || cause === 'overload') && deps.readAccountSwitch !== undefined;
     const accountSwitch = askAccounts ? await readAccountSwitch(sessionId) : null;
     // 查询期间用户已接手：不冷却、不换电脑。
     if (askAccounts && !isCurrent()) return;
@@ -2221,8 +2236,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       const decision = decideProviderGroupFailure(signals, 'run');
       if (decision.action !== 'switch') return false;
       const binding = deps.readBinding(sessionId);
-      const localAccountFailure = (decision.cause === 'usage-limit' || decision.cause === 'auth')
-        && deps.isLocalAccountPoolTurn?.(sessionId) === true;
+      const localAccountFailure = ((decision.cause === 'usage-limit' || decision.cause === 'auth' || decision.cause === 'overload')
+        && deps.isLocalAccountPoolTurn?.(sessionId) === true)
+        || (decision.cause === 'overload' && deps.isLocalSubscriptionMultiAccountTurn?.(sessionId) === true);
       if (!binding) return localAccountFailure || deps.guestSwitch?.hasOffer(sessionId) === true
         || !!deps.directGuestSession?.(sessionId);
       if (binding.groupDeviceId) return deps.remote !== undefined;
@@ -2244,7 +2260,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       } catch (error) {
         deps.log.warn('provider group: automatic switch failed', { sessionId, error: errorText(error) });
       }
-      if (handled) return;
+      if (handled) {
+        deps.commitExternalAutomaticRecovery?.(sessionId);
+        return;
+      }
+      deps.releaseExternalAutomaticRecovery?.(sessionId);
       if (hooks?.notHandled?.()) return;
       hooks?.beforeFallback?.();
       if (hooks?.fallback) hooks.fallback(token);

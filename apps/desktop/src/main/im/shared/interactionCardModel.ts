@@ -21,7 +21,7 @@
  * 截断工具与常量。
  */
 
-import { imText } from './imText.desktop';
+import { imText } from './imText';
 // 只做 type-only 依赖: 本模块被 hook-control/interactions 复用, 那条链路刻意
 // 不在运行期加载 maker-core barrel(session-runner 单测按最小面 mock 该包)。
 import type {

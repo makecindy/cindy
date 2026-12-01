@@ -512,7 +512,7 @@ describe('runtime harness selection', () => {
       readSessionRuntimeProfiles: vi.fn(async () => ({
         baseline: effective,
         effective,
-        control: { generation: 0, effectiveOverride: null, pending: null, fallbackHop: 0, visitedRoutes: [], lastRouteChange: null },
+        control: { generation: 0, effectiveOverride: null, pending: null, fallbackHop: 0, visitedRoutes: [], coolingRoutes: [], lastRouteChange: null },
         pendingMutation: null,
       })),
       readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),

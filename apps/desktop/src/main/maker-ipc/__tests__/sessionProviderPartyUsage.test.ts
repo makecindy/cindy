@@ -79,6 +79,30 @@ describe('recordSessionProviderPartyUsage', () => {
     });
   });
 
+  // Unit, #13952: the local ledger previously received all four token buckets twice
+  // when the SDK added its context-window suffix to the streamed model ID.
+  it('charges live Claude tokens once and preserves terminal-only child usage', () => {
+    const record = vi.fn();
+    const deps = { providerOf: () => 'anthropic', bindingOf: () => null, record };
+    const target = session({ agentKind: 'claude-code', model: 'm' });
+    const tokens = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 80, cacheCreateTokens: 5 };
+    const sdk = { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 80, cacheCreationInputTokens: 5 };
+    recordSessionProviderPartyUsage(deps, target, { type: 'status', data: {
+      requestUsage: { epoch: 'local', models: [{ model: 'm', ...tokens }] },
+    } } as unknown as AgentEvent);
+    recordSessionProviderPartyUsage(deps, target, { type: 'done', data: {
+      modelUsageCumulativeStartsAtZero: true,
+      modelUsage: { 'm[1m]': sdk, child: sdk },
+    } } as unknown as AgentEvent);
+    expect(record.mock.calls.map(([row]) => [row.memberKey, row.samples])).toEqual([
+      ['local', [{ model: 'm', turns: 0, ...tokens, sdkCostUsd: 0 }]],
+      ['local', [
+        { model: 'm[1m]', turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+        { model: 'child', turns: 1, ...tokens, sdkCostUsd: 0 },
+      ]],
+    ]);
+  });
+
   it('skips rounds whose Agent ran on another computer', () => {
     const record = vi.fn();
     recordSessionProviderPartyUsage(

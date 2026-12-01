@@ -86,7 +86,7 @@ vi.mock('../../logger', async (original) => {
   };
 });
 vi.mock('../../localDb/ipc/sessionCreatedBroadcast', () => ({
-  emitSessionCreated: (id: string) => state.created(id),
+  emitSessionCreated: (id: string, opts?: unknown) => state.created(id, opts),
 }));
 vi.mock('electron', () => ({ app: { getPath: () => state.root }, ipcMain: { handle: vi.fn() } }));
 vi.mock('../../dialogue-workspace-settings', () => ({
@@ -1135,6 +1135,9 @@ describe('resumable cross-computer copy', () => {
     expect(receipt.workers![1].workingDir).not.toBe(separate);
     expect(await fs.readFile(path.join(separate, 'draft'), 'utf8')).toBe('worker files');
     expect(state.created).toHaveBeenCalledTimes(3);
+    expect(state.created).toHaveBeenNthCalledWith(1, result.targetSessionId, undefined);
+    expect(state.created).toHaveBeenNthCalledWith(2, receipt.workers![0].sessionId, { includeArchived: true });
+    expect(state.created).toHaveBeenNthCalledWith(3, receipt.workers![1].sessionId, { includeArchived: true });
   });
   it('recovers a lost receive reply without a second import or source retirement', async () => {
     state.loseReply = 'receive';

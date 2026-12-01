@@ -3,7 +3,9 @@ import { act, useLayoutEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { classifyAskUserCard } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
+import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
@@ -86,7 +88,7 @@ vi.mock('@/components/AppText', async () => {
 });
 vi.mock('lucide-react-native', async () => {
   const { createElement } = await import('react');
-  return { Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
+  return { ArrowUpRight: () => null, Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
     Maximize2: () => null, Minimize2: () => null, Minus: () => null, Mic: ({ color }: { color: string }) => createElement('span', { 'data-mic-color': color }), Square: ({ color }: { color: string }) => createElement('span', { 'data-stop-color': color }), Pencil: () => null, Plus: () => null };
 });
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -1319,4 +1321,332 @@ it('preserves selected choices and custom text as a withdrawn supplement', async
   expect(readAskUserDraft(requestId)?.customInput).toBe('A\nMore detail');
   expect(resolveInteraction).not.toHaveBeenCalled();
   expect(asyncReply.input.enqueue).not.toHaveBeenCalled();
+});
+
+// Regression: returning to a long task with multiple pending questions and a 4-question card
+// requires random-access queue/step switching without premature submit and lightweight jump to source images.
+// Entry: real InteractionPanel + remoteSessionStore; tier: unit.
+it('renders pending overview chips, random-access step pills without premature submit, and source image jump', async () => {
+  const onJumpToMessage = vi.fn();
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-multi-4',
+        delivery: 'async',
+        questions: [
+          {
+            id: 'q1',
+            header: 'Cover',
+            question: 'Pick cover',
+            options: [
+              {
+                label: 'A',
+                preview: 'ASCII A',
+              },
+              { label: 'B' },
+            ],
+          },
+          { id: 'q2', header: 'Tone', question: 'Pick tone', options: [{ label: 'Warm' }] },
+          { id: 'q3', header: 'Size', question: 'Pick size', options: [{ label: 'Large' }] },
+          { id: 'q4', header: 'Export', question: 'Pick export', options: [{ label: 'PNG' }] },
+        ],
+      },
+    },
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-second',
+        delivery: 'async',
+        questions: [{ question: 'Second pending?', options: [{ label: 'Yes' }] }],
+      },
+    },
+  ]);
+
+  function NavHarness() {
+    const interactions = useSessionPendingInteractions('s1');
+    const [activeId, setActiveId] = useState<string | null>(null);
+    return (
+      <InteractionPanel
+        activeRequestId={activeId}
+        deviceId="d1"
+        getSourceContextTarget={(item) =>
+          item.request.requestId === 'ask-multi-4' ? { clientId: 'msg-source-img', kind: 'image' } : null
+        }
+        interactions={interactions}
+        onActiveRequestIdChange={setActiveId}
+        onError={onError}
+        onJumpToMessage={onJumpToMessage}
+        sessionId="s1"
+      />
+    );
+  }
+
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<NavHarness />));
+
+  // Overview chip strip exposes both pending questions and switches directly to the second.
+  expect(host.querySelector('[data-testid="interaction.queueOverview"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="interaction.queueOverview.closeAll"]')).not.toBeNull();
+  await click('interaction.queueOverview.item.1');
+  expect(host.textContent).toContain('Second pending?');
+  await click('interaction.queueOverview.item.0');
+  expect(host.textContent).toContain('Pick cover');
+  expect(host.textContent).toContain('ASCII A');
+
+  // Tapping source jump soft-link locates the source image message without resolving the card.
+  await click('interaction.ask.sourceJump');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-source-img');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+
+  // Jumping straight to Q4 and answering must NOT submit early while Q1-Q3 are unanswered.
+  await click('interaction.ask.step.3');
+  expect(host.textContent).toContain('Pick export');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  // Wraps to first unanswered question (Q1).
+  expect(host.textContent).toContain('Pick cover');
+
+  // Complete Q1, explicitly skip Q2, complete Q3 -> submits with skippedKeys.
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.textContent).toContain('Pick tone');
+  await click('interaction.ask.skipButton');
+  expect(host.textContent).toContain('Pick size');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-multi-4', {
+    kind: 'ask_user_question',
+    answers: { q4: 'PNG', q1: 'A', q2: '', q3: 'Large' },
+    skippedKeys: ['q2'],
+  });
+});
+
+// Regression: unstarted async cards and multi-card queues need direct Close / Close all (dismissed {}),
+// and history cards must expose follow-up status jump badges and source image links.
+// Entry: InteractionPanel + AskUserHistoryCard; tier: unit.
+it('supports unstarted async close, close-all overview, and history card follow-up/source jump', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-close-1',
+        delivery: 'async',
+        questions: [{ question: 'First async?', options: [{ label: 'A' }] }],
+      },
+    },
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-close-2',
+        delivery: 'async',
+        questions: [{ question: 'Second async?', options: [{ label: 'B' }] }],
+      },
+    },
+  ]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+
+  // Unstarted single async card exposes Close and dismisses with empty answers {}.
+  await click('interaction.ask.closeButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-1', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+
+  // Queue two fresh async cards and test Close all from the multi-card overview header.
+  resolveInteraction.mockClear();
+  await act(async () => {
+    remoteSessionStore.setPendingInteractions('s1', [
+      {
+        request: {
+          kind: 'ask_user_question',
+          requestId: 'ask-close-3',
+          delivery: 'async',
+          questions: [{ question: 'Third async?', options: [{ label: 'A' }] }],
+        },
+      },
+      {
+        request: {
+          kind: 'ask_user_question',
+          requestId: 'ask-close-4',
+          delivery: 'async',
+          questions: [{ question: 'Fourth async?', options: [{ label: 'B' }] }],
+        },
+      },
+    ]);
+  });
+  await click('interaction.queueOverview.closeAll');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-3', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-close-4', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+
+  // AskUserHistoryCard surfaces clickable follow-up badge, quiet addFollowUp label, and source image link.
+  const onJumpToMessage = vi.fn();
+  const historyQuestions = [{ id: 'q1', question: 'Which photo?' }];
+  await act(async () =>
+    root.render(
+      <AskUserHistoryCard
+        classification={classifyAskUserCard({
+          status: 'expired',
+          questions: historyQuestions,
+          answers: {},
+        })}
+        followUpEntry={{ status: 'sent', clientId: 'msg-fu-1' }}
+        onFollowUp={vi.fn(async () => true)}
+        onJumpToMessage={onJumpToMessage}
+        requestId="ask-hist-1"
+        sourceContextTarget={{ clientId: 'msg-img-1', kind: 'image' }}
+      />,
+    ),
+  );
+  await click('message.askUserCard.followUpStatusBadge');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-fu-1');
+  await click('message.askUserCard.sourceJump');
+  expect(onJumpToMessage).toHaveBeenCalledWith('msg-img-1');
+  expect(host.querySelector('[data-testid="message.askUserCard.followUpToggle"]')?.textContent).toBe(
+    'interaction.panel.addFollowUp',
+  );
+});
+
+// Regression (PR #14278 Codex review): bulk close-all must verify terminal status for a withdrawn
+// retainedDraft (accepted: false + host ask_user row cancelled) and clean it up locally without
+// failing or aborting the remaining queued async questions.
+// Entry: remoteSessionStore + InteractionPanel close-all; tier: unit.
+it('closes withdrawn retained drafts alongside live async questions during Close all', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      persistId: 'row-withdrawn',
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-withdrawn-1',
+        delivery: 'async',
+        questions: [{ question: 'Withdrawn first?' }],
+      },
+    },
+    {
+      persistId: 'row-live',
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-live-2',
+        delivery: 'async',
+        questions: [{ question: 'Live second?', options: [{ label: 'Yes' }] }],
+      },
+    },
+  ]);
+
+  await act(async () => root.render(<Harness />));
+  // Start editing the first question so remoteSessionStore retains it when withdrawn.
+  await type('interaction.ask.textInput', 'Half typed');
+  await act(async () =>
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'ask-withdrawn-1',
+      reason: 'question_withdrawn',
+      withdrawalReason: 'Resolved from logs',
+    }),
+  );
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toHaveLength(2);
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')[0].retainedDraft).toBe(true);
+
+  resolveInteraction.mockImplementation(async (id: string) =>
+    id === 'ask-withdrawn-1' ? { accepted: false } : { accepted: true },
+  );
+  asyncReply.aroundMessagesByClientId.mockResolvedValue([
+    {
+      clientId: 'row-withdrawn',
+      role: 'ask_user',
+      content: { requestId: 'ask-withdrawn-1', status: 'cancelled', withdrawalReason: 'Resolved from logs' },
+    },
+  ]);
+
+  await click('interaction.queueOverview.closeAll');
+  expect(onError).toHaveBeenLastCalledWith(null);
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-withdrawn-1', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-live-2', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toHaveLength(0);
+  expect(readAskUserDraft('ask-withdrawn-1')).toBeNull();
+});
+
+// Regression (PR #14278 Codex review, Mobile symmetric half): clearing a confirmed multi-select
+// or free-text answer before jumping steps or pressing Previous must clear answers/confirmedKeys
+// (never persisting empty "[]" or keeping stale confirmation).
+// Entry: InteractionPanel AskUserQuestionForm; tier: unit.
+it('clears stale answers and confirmation on Mobile when clearing multi-select or free-text before switching', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-mobile-clear',
+        delivery: 'async',
+        questions: [
+          {
+            id: 'q1',
+            header: 'Modes',
+            question: 'Pick modes',
+            multiSelect: true,
+            options: [{ label: 'Fast' }, { label: 'Safe' }],
+          },
+          {
+            id: 'q2',
+            header: 'Note',
+            question: 'Enter note',
+          },
+        ],
+      },
+    },
+  ]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+
+  // Confirm Q1 ("Fast") -> advances to Q2.
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.textContent).toContain('Enter note');
+
+  // Jump back to Q1, uncheck "Fast", jump to Q2 without confirming.
+  await click('interaction.ask.step.0');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.step.1');
+  expect(host.textContent).toContain('Enter note');
+  expect(readAskUserDraft('ask-mobile-clear')?.answers.q1).toBeUndefined();
+
+  // Submitting Q2 must NOT submit cleared Q1 ("Fast" or "[]"); it wraps back to Q1.
+  await type('interaction.ask.textInput', 'first note');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Pick modes');
+
+  // Jump to Q2, clear free-text, press Previous -> Q2 confirmation is cleared too.
+  await click('interaction.ask.step.1');
+  await type('interaction.ask.textInput', '');
+  await click('interaction.ask.previousButton');
+  expect(host.textContent).toContain('Pick modes');
+  expect(readAskUserDraft('ask-mobile-clear')?.answers.q2).toBeUndefined();
+
+  // Confirm Q1 ("Safe") -> advances to Q2 instead of submitting stale "first note".
+  await click('interaction.ask.option.2');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Enter note');
+
+  // Enter final Q2 and submit -> emits only fresh confirmed answers.
+  await type('interaction.ask.textInput', 'final note');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-mobile-clear', {
+    kind: 'ask_user_question',
+    answers: { q1: JSON.stringify(['Safe']), q2: 'final note' },
+  });
 });
