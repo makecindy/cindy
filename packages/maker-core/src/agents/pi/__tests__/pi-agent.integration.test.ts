@@ -1979,49 +1979,146 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  // #14457, integration: the one-shot offline fork process only copies session
+  // history, so it must not implicitly discover skills or prompt templates.
+  // Existing coverage only checked that a file was cloned. Minimal failing
+  // input: one user skill under HOME (~/.agents/skills); a test-only get_commands
+  // probe inside the real fork process listed it before the fix. The project
+  // skill/prompt fixtures prove ordinary and resumed sessions still load their
+  // resources; full clone, tail-drop and the untouched source keep their behavior.
   it(
-    'forkSdkSession clones a live session into a new session file (offline, no gateway)',
+    'forkSdkSession copies history offline without discovering skills or prompt templates',
     { timeout: 60_000 },
     async () => {
       const agent = new PiAgent(buildDeps());
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-fork-cwd-'));
+      const userHome = mkdtempSync(path.join(tmpdir(), 'pi-fork-home-'));
+      const writeSkill = (root: string, name: string) => {
+        mkdirSync(path.join(root, name), { recursive: true });
+        writeFileSync(path.join(root, name, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: Synthetic fork discovery fixture.\n---\nFixture body.\n`);
+      };
+      writeSkill(path.join(userHome, '.agents', 'skills'), 'fork-fixture-user-skill');
+      writeSkill(path.join(workingDir, '.pi', 'skills'), 'fork-fixture-project-skill');
+      mkdirSync(path.join(workingDir, '.pi', 'prompts'), { recursive: true });
+      writeFileSync(path.join(workingDir, '.pi', 'prompts', 'fork-fixture-prompt.md'),
+        '---\ndescription: Synthetic fork prompt fixture.\n---\nFixture prompt.\n');
+      const fixtureNames = ['skill:fork-fixture-user-skill', 'skill:fork-fixture-project-skill', 'fork-fixture-prompt'];
+      const savedHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+      process.env.HOME = userHome;
+      process.env.USERPROFILE = userHome;
+      const messageEntries = (file: string) => readFileSync(file, 'utf8').split('\n').filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string; message?: { role?: string } })
+        .filter((entry) => entry.type === 'message')
+        .map((entry) => entry.message);
+      const commandNames = (data: unknown) =>
+        ((data as { commands?: Array<{ name?: string }> } | undefined)?.commands ?? []).map((command) => command.name);
+      // Probe the real fork process once before its history mutation; production
+      // forkSdkSession itself never sends get_commands.
+      const forkCommands: Array<Array<string | undefined>> = [];
+      const probed = new WeakSet<PiRpcProcess>();
+      const request = PiRpcProcess.prototype.request;
+      const forkProbe = () => vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
+        if (!probed.has(this) && ['clone', 'fork', 'get_fork_messages'].includes(String(command.type))) {
+          probed.add(this);
+          const listed = await request.call(this, { type: 'get_commands' });
+          expect(listed.success).toBe(true);
+          forkCommands.push(commandNames(listed.data));
+        }
+        return request.call(this, command, options);
+      });
       let handle: AgentSessionHandle | null = null;
+      let resumed: AgentSessionHandle | null = null;
+      const sendAndWait = async (target: AgentSessionHandle, text: string) => {
+        const done = (async () => {
+          for await (const event of target.events()) if (event.type === 'done') break;
+        })();
+        await target.send({ type: 'user', content: text });
+        await done;
+      };
       try {
         handle = await agent.startSession({
           sessionId: 'fork-src-session',
           workingDir,
           model: 'pi-test-model',
         });
-        // 跑一轮让源 session 落盘内容(fork 读的是持久化的 jsonl)。
-        const done = (async () => {
-          for await (const ev of handle!.events()) {
-            if (ev.type === 'done') break;
-          }
-        })();
-        await handle.send({ type: 'user', content: 'seed message for fork' });
-        await done;
+        // 跑两轮让源 session 落盘内容(fork 读的是持久化的 jsonl)。
+        await sendAndWait(handle, 'seed message for fork');
+        await sendAndWait(handle, 'second message for fork');
+        // The ordinary root session still sees every fixture it saw before.
+        await vi.waitFor(() => {
+          expect(handle!.getRuntimeCapabilities?.()?.commands.map((command) => command.name))
+            .toEqual(expect.arrayContaining(fixtureNames));
+        });
 
         const sourceId = handle.id;
         expect(sourceId.length).toBeGreaterThan(0);
+        const sourceBytes = readFileSync(sourceId, 'utf8');
+        const sourceMessages = messageEntries(sourceId);
+        const lastUser = sourceMessages.findLastIndex((message) => message?.role === 'user');
+        expect(sourceMessages.filter((message) => message?.role === 'user')).toHaveLength(2);
+        expect(lastUser).toBeGreaterThan(0);
 
-        // 整条 fork(tailTurnsToDrop 省略 = 0 → clone)。fork 进程 --offline,不打网关。
+        // 整条 fork(tailTurnsToDrop 省略 = 0 → clone)与丢尾 fork。fork 进程 --offline,不打网关。
         const seenBefore = seenRequests.length;
-        const forked = await agent.forkSdkSession({
-          sourceSdkSessionId: sourceId,
-          upToMessageId: undefined,
-          title: 'forked branch',
-        });
+        const probe = forkProbe();
+        let forked: Awaited<ReturnType<PiAgent['forkSdkSession']>>;
+        let tailForked: Awaited<ReturnType<PiAgent['forkSdkSession']>>;
+        try {
+          forked = await agent.forkSdkSession({
+            sourceSdkSessionId: sourceId,
+            upToMessageId: undefined,
+            workingDir,
+            title: 'forked branch',
+          });
+          tailForked = await agent.forkSdkSession({
+            sourceSdkSessionId: sourceId,
+            upToMessageId: undefined,
+            workingDir,
+            tailTurnsToDrop: 1,
+          });
+        } finally {
+          probe.mockRestore();
+        }
 
+        expect(forkCommands).toHaveLength(2);
+        for (const names of forkCommands) {
+          expect(names.filter((name) => fixtureNames.includes(name ?? ''))).toEqual([]);
+        }
         expect(forked.newSdkSessionId.length).toBeGreaterThan(0);
         expect(forked.newSdkSessionId).not.toBe(sourceId);
         expect(existsSync(forked.newSdkSessionId)).toBe(true);
         // 与 Codex 一致:pi 不落 SDK message uuid,uuidMap 为空。
         expect(forked.uuidMap.size).toBe(0);
+        expect(messageEntries(forked.newSdkSessionId)).toEqual(sourceMessages);
+        expect(tailForked.newSdkSessionId).not.toBe(sourceId);
+        expect(messageEntries(tailForked.newSdkSessionId)).toEqual(sourceMessages.slice(0, lastUser));
+        expect(readFileSync(sourceId, 'utf8')).toBe(sourceBytes);
         // fork 是纯本地文件操作,不应产生任何网关请求。
         expect(seenRequests.length).toBe(seenBefore);
+
+        // Resuming the forked branch is a normal root session and loads resources again.
+        await handle.close();
+        handle = null;
+        resumed = await agent.startSession({
+          sessionId: 'fork-resume-session',
+          workingDir,
+          model: 'pi-test-model',
+          resumeSessionId: forked.newSdkSessionId,
+        });
+        await vi.waitFor(() => {
+          expect(resumed!.getRuntimeCapabilities?.()?.commands.map((command) => command.name))
+            .toEqual(expect.arrayContaining(fixtureNames));
+        });
       } finally {
         await handle?.close();
+        await resumed?.close();
+        for (const [key, value] of Object.entries(savedHome)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
         rmSync(workingDir, { recursive: true, force: true });
+        rmSync(userHome, { recursive: true, force: true });
       }
     },
   );

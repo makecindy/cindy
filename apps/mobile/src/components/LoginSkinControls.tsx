@@ -128,7 +128,11 @@ function LegalStatementText({
             // eslint-disable-next-line react/no-array-index-key
             key={index}
             accessibilityRole="link"
-            onPress={segment.kind === 'terms' ? onOpenTerms : onOpenPrivacy}
+            onPress={(event) => {
+              event?.stopPropagation?.();
+              if (segment.kind === 'terms') onOpenTerms();
+              else onOpenPrivacy();
+            }}
             suppressHighlighting
             style={[
               base,
@@ -165,6 +169,11 @@ function ConsentCheckGlyph({ color }: { color: string }) {
  * radio 四态双模式反色(选中 = 对勾),文字 20 Regular controlText 双态,
  * 「服务条款」「隐私协议」为 Bold underline 内联链接。radio 态切换只变圈色
  * (仓规 7:无布局跳变、无常驻动画)。
+ *
+ * 整行热区(对齐桌面 2026-07-29 拍板):680×88 整行可点(上扩 22 贴齐社交行底、下扩 26
+ * 围绕视觉圈体居中),点勾选框、周边空白或非链接正文均切换勾选;「服务条款」「隐私协议」
+ * 链接独立拦截只开浏览器不切勾选。外层 Pressable 设 accessible={false},读屏焦点保持
+ * 在唯一 checkbox 节点与两个链接上。
  */
 export function LoginConsentRow({
   checked,
@@ -181,16 +190,15 @@ export function LoginConsentRow({
 }) {
   const { colors } = useTheme();
   const login = colors.login;
-  const { radio } = LOGIN_CONSENT_ROW;
-  // 行容器向上扩出 pressSize-height(48 设计px)容纳放大的命中区:行底 622 不变,
-  // paddingTop 把文字/视觉内容压回原 40 高内容带(582..622),视觉零变化
-  const pressExpand = radio.pressSize - LOGIN_CONSENT_ROW.height;
+  const { radio, pressTopExpand, pressBottomExpand } = LOGIN_CONSENT_ROW;
   // 读屏标签 = 协议声明整行纯文本(剥掉 <terms>/<privacy> 标记;五语随 i18n;codex P1)
   const statementLabel = parseLegalSegments(statement)
     .map((segment) => segment.text)
     .join('');
   return (
-    <View
+    <Pressable
+      accessible={false}
+      onPress={onToggle}
       style={{
         alignItems: 'center',
         flexDirection: 'row',
@@ -198,30 +206,35 @@ export function LoginConsentRow({
         height: radio.pressSize,
         justifyContent: 'center',
         left: 0,
-        paddingTop: pressExpand,
+        paddingBottom: pressBottomExpand,
+        paddingTop: pressTopExpand,
         position: 'absolute',
-        top: LOGIN_CONSENT_ROW.y - pressExpand,
+        top: LOGIN_CONSENT_ROW.y - pressTopExpand,
         width: LOGIN_CONSENT_ROW.width,
       }}
       testID="login.consentRow"
     >
       {/* 命中区 88×88 设计px(≈44 物理pt,codex P1),不加 hitSlop(父 bounds 裁剪、
-          Android 界外不派发——历史结论)。右下锚定:右缘 = 视觉 24 槽位右缘(不越 gap 6.5
-          侵入协议链接命中区,ja 句首即链接)、底缘 = 行底 622(不越父容器 bounds);
-          布局占位仍 24(marginLeft 负回收),视觉圆圈位置与 24×24 时代逐像素一致 */}
+          Android 界外不派发——历史结论)。垂直居中围绕视觉圈体(上 32 / 下 36 设计px),
+          不侵入上方社交圆钮(top=560)与右侧协议链接(右缘对齐 24 槽位右缘);
+          布局占位仍 24×40(负 margin 回收),视觉圆圈与文字位置逐像素不变 */}
       <Pressable
         accessibilityLabel={statementLabel}
         accessibilityRole="checkbox"
         accessibilityState={{ checked }}
-        onPress={onToggle}
+        onPress={(event) => {
+          event?.stopPropagation?.();
+          onToggle();
+        }}
         style={{
           alignItems: 'flex-end',
-          alignSelf: 'flex-end',
           height: radio.pressSize,
-          justifyContent: 'flex-end',
+          justifyContent: 'flex-start',
+          marginBottom: -pressBottomExpand,
           marginLeft: -(radio.pressSize - radio.hitSize),
-          paddingBottom: (LOGIN_CONSENT_ROW.height - radio.ringSize) / 2,
+          marginTop: -pressTopExpand,
           paddingRight: (radio.hitSize - radio.ringSize) / 2,
+          paddingTop: pressTopExpand + (LOGIN_CONSENT_ROW.height - radio.ringSize) / 2,
           width: radio.pressSize,
         }}
         testID="login.consentRadio"
@@ -250,7 +263,7 @@ export function LoginConsentRow({
         statement={statement}
         testIDPrefix="login.consent"
       />
-    </View>
+    </Pressable>
   );
 }
 

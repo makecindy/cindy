@@ -7,10 +7,10 @@
  */
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
-import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
-import type { DeviceView } from '@cindy/agent-net-protocol';
+import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
+import type { Delegation, DeviceView } from '@cindy/agent-net-protocol';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
-import { DeviceLinkClient, SERVER_CAPABILITY_NOTIFY } from '@cindy/device-link';
+import { DeviceLinkClient, providerShareGuestPeer, SERVER_CAPABILITY_NOTIFY } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import { SessionLanes } from '../session/lanes.js';
 import { AGENT_NET_SESSION_V2, type PeerChannel, type RosterEntry, type TransportOptions } from '../types.js';
@@ -1131,6 +1131,159 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     expect(onUdpRebound).toHaveBeenCalledWith('udp-blackhole');
   } finally {
     vi.useRealTimers();
+    socket.close();
+  }
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：手机切换 Wi-Fi ↔ 5G 触发 `replaceRelayConnection()` 或 1006 退避重连期间，
+ *   `canConnectSession` 保持为 true，且 `connectSession` 先等待新中转连接就绪再拨号，不在 `uplink === null` 时空发握手。
+ * - Bug／规则依据：2026-12-01 真机日志显示 Wi-Fi 切 5G 后旧链路未等新中转建好就进入回退，造成旧单流 Device Link 粘滞。
+ * - 现有覆盖缺口：已有测试只覆盖启动期 `openingRelay`（`deferRelay: true`），未覆盖 `replaceRelayConnection` 期间的 `connectingRelay`。
+ * - 最小失败输入：中转首次连接后 peer 离线，调用 `replaceRelayConnection()` 启动新中转握手同时调用 `connectSession`。
+ * - tier：unit，内存传输与中转替身，无真实等待。
+ */
+it('awaits an in-flight relay replacement before dialing in connectSession and keeps canConnectSession true', async () => {
+  const local = generateIdentity('m-phone');
+  const host = generateIdentity('h-mac');
+  const { root, bootstrap } = createPrivateNetwork('Relay replace session wait', local);
+  const makeView = (online: boolean): DeviceView => ({
+    certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: host, role: 'member' }),
+    name: 'Mac Studio', online, remoteControlEnabled: true, capabilities: [],
+  });
+  const firstUplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [makeView(false)], delegations: [],
+    send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  let resolveSecondRelay!: (uplink: typeof firstUplink) => void;
+  const secondUplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [makeView(true)], delegations: [],
+    send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  let relayAttempt = 0;
+  const dialOrder: string[] = [];
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate, identity: local,
+      connect: () => {
+        relayAttempt += 1;
+        if (relayAttempt === 1) return Promise.resolve(firstUplink);
+        return new Promise((resolve) => { resolveSecondRelay = resolve; });
+      },
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local', dial: {},
+        connect: async (entry) => {
+          dialOrder.push(`dial:${entry.dial && (entry.dial as { relayId?: string }).relayId}:relayAttempt=${relayAttempt}`);
+          return { remoteId: entry.id, send() {}, onData() {}, onClose() {}, close() {}, path: () => 'relay' };
+        },
+        close: async () => undefined,
+      }),
+    },
+  });
+  try {
+    socket.useSessions({ laneFor: () => 'normal', handlers: () => ({}) });
+    expect(socket.canConnectSession('h-mac')).toBe(false);
+    // Simulate Wi-Fi -> 5G route switch: relay replacement starts while peer has not re-dialed yet.
+    socket.replaceRelayConnection();
+    expect(socket.canConnectSession('h-mac')).toBe(true);
+    const connecting = socket.connectSession('h-mac');
+    // Must not dial before the replacement relay finishes connecting.
+    await Promise.resolve();
+    expect(dialOrder).toEqual([]);
+    resolveSecondRelay(secondUplink);
+    await expect(connecting).resolves.toBe(true);
+    expect(dialOrder).toEqual(['dial:h-mac:relayAttempt=2']);
+  } finally {
+    socket.close();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：真实 PortableSocket.refreshDirectory() 走 directorySnapshot 补读新执行机证书与委托后，
+ *   同时更新 worker 侧 roster/scopedPeerTarget 并通过 onDirectory / onDelegations 同步给 Main；旧中转省略 delegations
+ *   字段时保留已有委托不清空。
+ * - Bug 依据：GPT-6.1-Sol 审阅检出 refreshDirectory 误传 live=false 导致 onDirectory 被跳过、Main 侧 certificateFor 失步。
+ * - 最小失败输入：不发 WS directory 推送，仅 REST 补读返回新增执行机证书与更新后的 delegation。tier：unit。
+ */
+it('publishes refreshed REST directory certificates and delegations to onDirectory/onDelegations and preserves delegations when omitted', async () => {
+  const local = generateIdentity('host-a');
+  const guest = generateIdentity('guest-laptop');
+  const execNew = generateIdentity('executor-new');
+  const { root, bootstrap } = createPrivateNetwork('REST directory refresh', local);
+  const initialDelegation = createDelegation(local, bootstrap.ownerCertificate, {
+    kind: 'provider-share', resourceId: 'share-1',
+    scope: { memberId: 'member-1', guestSubject: 'guest-acct', memberVersion: 1 }, guest,
+  });
+  const updatedDelegation = createDelegation(local, bootstrap.ownerCertificate, {
+    id: initialDelegation.id, kind: 'provider-share', resourceId: 'share-1',
+    scope: { memberId: 'member-1', guestSubject: 'guest-acct', memberVersion: 1 }, guest,
+    now: initialDelegation.issuedAt + 10,
+  });
+  const newExecCert = issueCertificate(root, {
+    networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: execNew, role: 'member',
+  });
+  const selfView: DeviceView = { certificate: bootstrap.ownerCertificate, name: 'Host', online: true, remoteControlEnabled: true, capabilities: [] };
+  const newExecView: DeviceView = { certificate: newExecCert, name: 'Executor New', online: true, remoteControlEnabled: true, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [selfView], delegations: [initialDelegation],
+    send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const snapshots: Array<{ devices: DeviceView[]; delegations?: Delegation[] }> = [
+    { devices: [selfView, newExecView], delegations: [updatedDelegation] },
+    { devices: [selfView, newExecView] }, // Older relay omitting `delegations`
+  ];
+  const onDirectory = vi.fn();
+  const onDelegations = vi.fn();
+  const guestPeer = providerShareGuestPeer('share-1', 'member-1', guest.deviceId);
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate, identity: local,
+      connect: async () => uplink,
+      directorySnapshot: async () => snapshots.shift()!,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    scoped: true,
+    onDirectory,
+    onDelegations,
+    bindings: {
+      verifyCertificate,
+      verifyDelegation,
+      createTransport: async () => ({
+        id: 'local', dial: {},
+        connect: async () => { throw new Error('no dial needed'); },
+        close: async () => undefined,
+      }),
+    },
+  });
+  try {
+    expect(socket.certificateFor('executor-new')).toBeUndefined();
+    expect(socket.scopedPeerTarget(guestPeer)?.delegation.signature).toBe(initialDelegation.signature);
+    onDirectory.mockClear();
+    onDelegations.mockClear();
+
+    // 1. Fresh REST snapshot delivers new executor certificate + updated delegation to both worker and onDirectory/onDelegations.
+    await socket.refreshDirectory();
+    expect(socket.certificateFor('executor-new')?.signature).toBe(newExecCert.signature);
+    expect(onDirectory).toHaveBeenCalledTimes(1);
+    expect(onDirectory.mock.calls[0][0].map((v: DeviceView) => v.certificate.deviceId)).toContain('executor-new');
+    expect(onDelegations).toHaveBeenCalledTimes(1);
+    expect(socket.scopedPeerTarget(guestPeer)?.delegation.signature).toBe(updatedDelegation.signature);
+
+    // 2. Older relay omitting `delegations` still publishes devices and preserves existing delegations.
+    onDirectory.mockClear();
+    onDelegations.mockClear();
+    await socket.refreshDirectory();
+    expect(onDirectory).toHaveBeenCalledTimes(1);
+    expect(onDelegations).not.toHaveBeenCalled();
+    expect(socket.scopedPeerTarget(guestPeer)?.delegation.signature).toBe(updatedDelegation.signature);
+  } finally {
     socket.close();
   }
 });
