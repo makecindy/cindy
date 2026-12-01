@@ -1,5 +1,6 @@
 import {
   isDesktopInput,
+  isLinkLocalHostIceCandidate,
   isRemoteDesktopChannelId,
   parseDesktopIceCandidates,
   parseRemoteDesktopChannelRequest,
@@ -397,14 +398,18 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         stream = captured;
         const rtc = new RTCPeerConnection({
           iceServers: command.iceServers ?? REMOTE_DESKTOP_ICE_SERVERS,
+          bundlePolicy: 'max-bundle',
         });
         peer = rtc;
         rtc.onicecandidate = ({ candidate }) => {
-          if (!command.attemptId || current !== generation || !candidate?.candidate) return;
-          if (localCandidates.length >= REMOTE_DESKTOP_NETWORK.maxCandidates) {
-            stop();
+          if (
+            !command.attemptId ||
+            current !== generation ||
+            !candidate?.candidate ||
+            isLinkLocalHostIceCandidate(candidate.candidate) ||
+            localCandidates.length >= REMOTE_DESKTOP_NETWORK.maxCandidates
+          )
             return;
-          }
           localCandidates.push({
             candidate: candidate.candidate,
             sdpMid: candidate.sdpMid,

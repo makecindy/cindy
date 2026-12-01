@@ -67,6 +67,10 @@ export default {
       about: 'Mac send flicker regression: real composer/outbox/timeline, controlled slow receipt; row geometry stays stable and failed sends remain retryable',
       data: { ...base, messages: 40, sendStatus: true },
     },
+    'human-line-breaks': {
+      about: 'Send numbered multiline prose through the group composer and read it after its receipt',
+      data: { ...base, messages: 0, sendStatus: true, sidebar: false },
+    },
     'remote-limits': {
       about: '#6835: lane-unavailable notices show device and total task limits with recovery advice',
       viewport: { width: 720, height: 700 },
@@ -531,6 +535,23 @@ export default {
       assert.equal(await pending.locator('article').getAttribute('aria-busy'), 'true');
       await pending.scrollIntoViewIfNeeded();
       await ui.capture('share-pending');
+      return;
+    }
+    if (ui.case === 'human-line-breaks') {
+      const input = page.locator('textarea');
+      await input.fill('一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**');
+      await input.press('Enter');
+      const outbox = page.getByTestId('bot-group-outbox');
+      await outbox.waitFor();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-send-receipt', { detail: 'ok' })));
+      await outbox.waitFor({ state: 'detached' });
+      const final = page.locator('[data-bot-group-message-id]').filter({ hasText: '四、丁' });
+      const paragraphs = final.locator('p');
+      assert.equal(await paragraphs.first().innerText(), '一、甲\n二、乙');
+      const gaps = await paragraphs.evaluateAll(ps => ps.slice(1).map((p, i) =>
+        Math.round(p.getBoundingClientRect().top - ps[i].getBoundingClientRect().bottom)));
+      assert.ok(gaps[0] > 0 && gaps[1] >= 2 * gaps[0] - 1, String(gaps));
+      await ui.capture('sent');
       return;
     }
     if (ui.case === 'send-status') {

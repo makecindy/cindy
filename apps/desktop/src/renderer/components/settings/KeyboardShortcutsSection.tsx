@@ -480,6 +480,21 @@ export function KeyboardShortcutsSection({ scrollRef }: { scrollRef?: RefObject<
             const isRecording = recordingId === def.id;
             const customized = def.id in overrides;
             const combos = getAppShortcutCombos(def.id);
+            const hasBinding = combos.length > 0;
+            const deleteButton = (
+              <Button data-setting-id={controlSetting.id}
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                type="button"
+                disabled={!def.rebindable || !hasBinding}
+                onClick={() => handleDeleteOne(def.id)}
+                className={cn(iconButtonClass, !hasBinding && 'pointer-events-none')}
+                aria-label={t('settings.shortcuts.deleteAria', { name: itemLabel(def) })}
+              >
+                <Trash2 size={15} aria-hidden />
+              </Button>
+            );
             // 写入错误优先; 否则提示全局快捷键当前未能注册 (被其它应用占用)。
             const rowError =
               error?.id === def.id
@@ -565,22 +580,12 @@ export function KeyboardShortcutsSection({ scrollRef }: { scrollRef?: RefObject<
                         <Pencil size={15} aria-hidden />
                       </Button>
                     </Tip>
-                    {combos.length > 0 && (
-                      <Tip text={t('settings.shortcuts.delete')} disabled={!def.rebindable}>
-                        <Button data-setting-id={controlSetting.id}
-                          variant="secondary"
-                          tone="quiet"
-                          size="sm"
-                          type="button"
-                          disabled={!def.rebindable}
-                          onClick={() => handleDeleteOne(def.id)}
-                          className={iconButtonClass}
-                          aria-label={t('settings.shortcuts.deleteAria', { name: itemLabel(def) })}
-                        >
-                          <Trash2 size={15} aria-hidden />
-                        </Button>
-                      </Tip>
-                    )}
+                    <Tip
+                      text={hasBinding ? t('settings.shortcuts.delete') : t('settings.shortcuts.none')}
+                      disabled={hasBinding && !def.rebindable}
+                    >
+                      {hasBinding ? deleteButton : <span className="inline-flex">{deleteButton}</span>}
+                    </Tip>
                   </div>
                 )}
               </div>

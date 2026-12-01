@@ -589,7 +589,7 @@ export interface TurnChangeCaptureHooks {
     targetPath: string;
     remote?: boolean;
   }): Promise<void>;
-  /** Record an exact preimage supplied by a structured diff (e.g. ACP tool_call_update). */
+  /** Record a proven baseline, such as an explicit creation with no prior file. */
   recordKnownFilePreimage?(input: {
     sessionId: string;
     provider: 'claude-code' | 'pi' | 'acp';
@@ -1986,7 +1986,11 @@ export class TurnDispatchRejectedError extends Error {
    *   by the provider, so the host must say "not sent" rather than "reply
    *   failed".
    */
-  readonly diagnostic?: 'pi-retry-history-frame-too-large' | 'pi-retry-history-unavailable' | 'codex-mcp-recovery-failed';
+  readonly diagnostic?:
+    | 'pi-retry-history-frame-too-large'
+    | 'pi-retry-history-unavailable'
+    | 'acp-image-prompt-too-large'
+    | 'codex-mcp-recovery-failed';
   /**
    * Bounded HTTP status the upstream answered with (400–599), when the
    * rejection carries one. A number only — never the upstream body.

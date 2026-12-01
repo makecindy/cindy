@@ -30,6 +30,7 @@ import {
 import type { InputProjection, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 import {
   describeNonRetryableAgentError,
+  isTransientRetryableAgentError,
   localizeAgentError,
   requiresAgentErrorConfigurationChange,
   localizeUnclassifiedAgentError,
@@ -91,6 +92,22 @@ export interface ResolveSessionTailBannerInput {
 }
 
 /**
+ * 尾部错误提示和历史错误卡的续跑入口共用的抑制条件。
+ * 两处必须保持一致，否则自动续跑等待期间可能再次手动续跑同一失败。
+ */
+export function isSessionTailContinuationSuppressed(
+  input: Pick<ResolveSessionTailBannerInput, 'projection' | 'isSessionStreaming' | 'continuationInFlight'>,
+): boolean {
+  return Boolean(
+    input.projection.error
+      || input.projection.credentialSwitchWait
+      || input.projection.autoResumePending?.reason === 'codex_reconnect_stalled'
+      || input.isSessionStreaming
+      || input.continuationInFlight,
+  );
+}
+
+/**
  * 队列 / settling 项是否是续跑指令(精确匹配两条共享常量,不用前缀——其它 UI
  * trigger 并不推进失败 turn,前缀匹配会误抑制)。调用方对 pendingQueue 与
  * settlingQueueItems 的并集计算 continuationInFlight 用。
@@ -100,23 +117,20 @@ export function isContinuationQueueItem(item: Pick<QueuedRemoteMessage, 'text'>)
 }
 
 export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): SessionTailBannerState {
-  const { projection } = input;
-  if (projection.error) return null;
-  if (projection.credentialSwitchWait || projection.autoResumePending?.reason === 'codex_reconnect_stalled') return null;
-  if (input.isSessionStreaming) return null;
-  if (input.continuationInFlight) return null;
+  if (isSessionTailContinuationSuppressed(input)) return null;
 
   const tail = findErrorTailMessage(input.messages);
   if (tail && !input.hiddenErrorClientIds.has(tail.clientId)) {
     const errorProviderId = tail.providerId ?? input.session?.providerId ?? null;
     const nonRetryableGuidance = describeNonRetryableAgentError(tail.text, tail.reason);
+    const retryable = nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text);
     const agentErrorGuidance = localizeAgentError(
       tail.reason,
       tail.toolLoop,
       tail.text,
       tail.outputLimit,
       tail.reconnectHandoff,
-      { providerId: errorProviderId },
+      { providerId: errorProviderId, retry: retryable },
     );
     return {
       kind: 'error-tail',
@@ -127,7 +141,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
       ...(errorProviderId ? { providerId: errorProviderId } : {}),
       ...(!nonRetryableGuidance && !agentErrorGuidance ? { summaryKey: unclassifiedAgentErrorI18nKey(tail.text, input.session?.source) } : {}),
       continueKind: tail.reason === APP_EXIT_INTERRUPTED_REASON ? 'interrupted' : 'error',
-      retryable: nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text),
+      retryable,
     };
   }
   // 历史中断行优先;无 error-tail 才轮到 session 双时间戳判定(对齐桌面互斥渲染)。
@@ -172,27 +186,52 @@ export function findErrorTailClientId(messages: readonly RemoteMessage[]): strin
  * 的更新消息都算推进,判定不命中(与桌面「最后一条」语义一致)。
  */
 function findErrorTailMessage(messages: readonly RemoteMessage[]): ErrorTailMessage | null {
+  const tail = findLastErrorBoundary(messages);
+  return tail && !tail.dismissed ? tail.row : null;
+}
+
+/**
+ * 用户关掉尾部提示后，这条失败仍是任务结尾、且属于重试有依据的临时故障时，返回它的
+ * clientId:消息流里的历史错误卡保留「重试」(对齐桌面 findDismissedErrorTailMessage)。
+ * locallyDismissed 是本视图刚点过关闭、dismiss 还没回流到 content 的行。
+ */
+export function findRetryableDismissedErrorTailClientId(
+  messages: readonly RemoteMessage[],
+  locallyDismissed: ReadonlySet<string>,
+): string | null {
+  const tail = findLastErrorBoundary(messages);
+  if (!tail || !(tail.dismissed || locallyDismissed.has(tail.row.clientId))) return null;
+  if (tail.row.reason === APP_EXIT_INTERRUPTED_REASON) return null;
+  if (describeNonRetryableAgentError(tail.row.text, tail.row.reason) !== null) return null;
+  return isTransientRetryableAgentError(tail.row.text, tail.row.reason) ? tail.row.clientId : null;
+}
+
+function findLastErrorBoundary(
+  messages: readonly RemoteMessage[],
+): { row: ErrorTailMessage; dismissed: boolean } | null {
   const sorted = sortMessagesByCreatedAt(messages);
   for (let index = sorted.length - 1; index >= 0; index--) {
     const message = sorted[index];
     if (message.clientId?.startsWith('mobile-system-')) continue;
     if (message.role !== 'error') return null;
     const content = parseRecord(message.content);
-    if (content?.dismissed === true) return null;
     const rawText = typeof content?.message === 'string'
       ? content.message
       : messageContentToPreview(message.content);
     return {
-      clientId: message.clientId,
-      text: rawText,
-      reason: typeof content?.reason === 'string' ? content.reason : null,
-      providerId:
-        (typeof content?.providerId === 'string' && content.providerId.trim()) ||
-        (typeof message.agentMeta?.errorProviderId === 'string' && message.agentMeta.errorProviderId.trim()) ||
-        null,
-      toolLoop: parseMobileToolLoopErrorDetails(content?.toolLoop),
-      reconnectHandoff: content?.reconnectHandoff,
-      outputLimit: parseOutputLimitDetails(content?.outputLimit) ?? null,
+      dismissed: content?.dismissed === true,
+      row: {
+        clientId: message.clientId,
+        text: rawText,
+        reason: typeof content?.reason === 'string' ? content.reason : null,
+        providerId:
+          (typeof content?.providerId === 'string' && content.providerId.trim()) ||
+          (typeof message.agentMeta?.errorProviderId === 'string' && message.agentMeta.errorProviderId.trim()) ||
+          null,
+        toolLoop: parseMobileToolLoopErrorDetails(content?.toolLoop),
+        reconnectHandoff: content?.reconnectHandoff,
+        outputLimit: parseOutputLimitDetails(content?.outputLimit) ?? null,
+      },
     };
   }
   return null;

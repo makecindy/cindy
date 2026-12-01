@@ -1368,7 +1368,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     },
     /** Bounded historical backfill for the in-group 话题 index without bloating durable room history. */
     async backfillThreads(roomId: string, snapshot: ChatSnapshot, seedMessages: readonly ChatMessage[], signal?: AbortSignal,
-      mentions: readonly ChatMessage[] = [], previous?: ThreadBackfill): Promise<ThreadBackfill> {
+      mentions: readonly ChatMessage[] = [], previous?: ThreadBackfill, previousCoveredCursor?: string): Promise<ThreadBackfill> {
       const room = chatId(roomId);
       const stored = await cache();
       const byId = new Map<string, ChatMessage>();
@@ -1387,12 +1387,18 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           pendingEdits.delete(id);
         }
       }
-      if (!previous && (seedMessages.length >= THREAD_BACKFILL_PAGE_SIZE || snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE)) {
-        let minSeq = [...seedMessages, ...snapshot.messages].filter(m => !m.threadRootId).reduce<bigint | null>((min, m) => {
-          const seq = BigInt(chatCursor(m.seq));
-          return min === null || seq < min ? seq : min;
-        }, null);
-        for (let step = 0; step < THREAD_BACKFILL_MAX_PAGES && minSeq !== null && minSeq > 1n; step += 1) {
+      if (seedMessages.length >= THREAD_BACKFILL_PAGE_SIZE || snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE) {
+        const incremental = !!previous && previousCoveredCursor !== undefined;
+        // Incremental gap scans anchor on the contiguous snapshot tail (seedMessages may still carry pre-gap pages).
+        let minSeq = (incremental ? snapshot.messages : [...seedMessages, ...snapshot.messages].filter(m => !m.threadRootId))
+          .reduce<bigint | null>((min, m) => {
+            const seq = BigInt(chatCursor(m.seq));
+            return min === null || seq < min ? seq : min;
+          }, null);
+        const stopAtSeq = incremental ? BigInt(chatCursor(previousCoveredCursor!)) : 0n;
+        const needScan = minSeq !== null && minSeq > 1n
+          && (!previous || (incremental && snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE && minSeq > stopAtSeq));
+        for (let step = 0; needScan && step < THREAD_BACKFILL_MAX_PAGES && minSeq !== null && minSeq > 1n && minSeq > stopAtSeq; step += 1) {
           if (signal?.aborted) break;
           const query = new URLSearchParams({ limit: String(THREAD_BACKFILL_PAGE_SIZE), before: String(minSeq) });
           const batch = await request<ChatMessage[]>(`/conversations/${room}/messages?${query}`, 'GET', undefined, undefined, signal);

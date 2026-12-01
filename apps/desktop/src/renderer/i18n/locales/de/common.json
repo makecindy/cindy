@@ -718,6 +718,10 @@
       "idleMinutes": "Inaktive Sitzungen freigeben nach (Minuten)",
       "idleHint": "Nach dieser Inaktivitätsdauer beendet dieser Computer den Agent der Sitzung und gibt den Platz frei. Die nächste Nachricht verbindet sich wieder mit derselben Unterhaltung. Laufende Sitzungen werden nie freigegeben. Mit 0 wird die automatische Freigabe deaktiviert.",
       "idleInvalid": "Gib eine ganze Zahl von 0 bis {{max}} ein.",
+      "guestHomeRetentionEnabled": "Abgelaufene Gastdaten automatisch entfernen",
+      "guestHomeRetentionDays": "Gastdaten aufbewahren (Tage)",
+      "guestHomeRetentionHint": "Entfernt nach dieser Anzahl von Tagen automatisch abgelaufene Gast-Aufgabendaten und Caches im Ordner guest-homes dieses Computers. Laufende Aufgaben werden nie entfernt. Gilt nur lokal auf diesem Computer und wird nicht in Computergruppen synchronisiert. Deaktiviert oder -1 schaltet die Bereinigung aus.",
+      "guestHomeRetentionInvalid": "Gib eine ganze Zahl von 1 bis {{max}} ein.",
       "usage": "{{used}} / {{total}} Sitzungen von {{devices}} Geräten belegt; das am stärksten ausgelastete Gerät belegt {{largest}}.",
       "applyHint": "Änderungen gelten sofort. Eine Senkung des Limits blockiert nur neue Sitzungen; bestehende Sitzungen laufen weiter. Über die Gruppe weitergeleitete Sitzungen werden dem direkt verbundenen Gerät angerechnet.",
       "save": "Speichern",
@@ -1944,7 +1948,7 @@
         "write": "Cindy konnte den vertrauenswürdigen Hostschlüssel nicht speichern: {{reason}}. Verbindung abgelehnt.",
         "mismatch": "Der Hostschlüssel für {{host}} hat sich geändert ({{fingerprint}}) und stimmt nicht mehr mit dem Fingerabdruck überein, dem Cindy bisher vertraut hat. Möglicherweise wurde der Server neu installiert, oder es handelt sich um einen Man-in-the-Middle-Angriff. Verbindung abgelehnt.",
         "file": "Datei mit vertrauenswürdigen Hostschlüsseln:\n{{filePath}}",
-        "repair": "Cindy liest ~/.ssh/known_hosts nicht. Der alte Fingerabdruck ist gespeichert in:\n{{filePath}}\nDer Schlüssel des Eintrags lautet \"{{host}}\".\nWenn du geprüft hast, dass diese Änderung vertrauenswürdig ist, beende Cindy, entferne nur diesen Eintrag, behalte die Datei und alle anderen Hosts und verbinde dich dann erneut. Der neue Fingerabdruck wird bei der ersten Verbindung gespeichert. Lösche nicht die gesamte Datei.",
+        "repair": "Cindy liest ~/.ssh/known_hosts nicht. Der alte Fingerabdruck ist gespeichert in:\n{{filePath}}\nDer Schlüssel des Eintrags lautet „{{host}}“.\nWenn du geprüft hast, dass diese Änderung vertrauenswürdig ist, beende Cindy, entferne nur diesen Eintrag, behalte die Datei und alle anderen Hosts und verbinde dich dann erneut. Der neue Fingerabdruck wird bei der ersten Verbindung gespeichert. Lösche nicht die gesamte Datei.",
         "verifyChange": "Prüfe die Änderung mit dem Serveradministrator, bevor du die vertrauenswürdigen Hostschlüssel aktualisierst."
       },
       "footnote": "Phase A: nur SSH-Verbindungsverwaltung. Das Ausführen von Agents auf dem Remote-Rechner folgt in einem späteren Update.",
@@ -3817,8 +3821,8 @@
         "formatStructure": "Die Datei enthält ein JSON-Objekt ohne Base64, einen Importlink oder einen zusätzlichen Wrapper. Die folgenden Felder beschreiben einen benutzerdefinierten API-Schlüsselanbieter. Bei Feldnamen muss die Groß-/Kleinschreibung beachtet werden. JSON erlaubt keine Kommentare.",
         "formatIdentity": "Erforderlich. Setze kind auf \"custom\" und name auf den gewünschten Anzeigenamen des Anbieters.",
         "formatAuth": "Erforderlich. Setze in diesem Beispiel method auf \"apiKey\" und ersetze apiKey durch den Schlüssel deines Anbieters.",
-        "formatEndpoint": "Für jeden Endpunkt erforderlich. protocol akzeptiert \"openai-chat\", \"openai-responses\", \"anthropic-messages\" und \"google-generative-ai\". Setze baseUrl auf die vollständige HTTP(S)-Endpunkt-URL; HTTPS wird empfohlen.",
-        "formatTargets": "Optionales engine-Array: \"claude-code\", \"codex\" oder \"pi\". Lass es weg, um Engines anhand des Protokolls zuzuordnen, oder gib Engines explizit an. Claude Code unterstützt auch OpenAI- und Google-Protokolle. Das Beispiel aktiviert nur Pi.",
+        "formatEndpoint": "Für jeden Endpunkt erforderlich. protocol akzeptiert „openai-chat“, „openai-responses“, „anthropic-messages“ und „google-generative-ai“. Setze baseUrl auf die vollständige HTTP(S)-Endpunkt-URL; HTTPS wird empfohlen.",
+        "formatTargets": "Optionales engine-Array: „claude-code“, \"codex\" oder \"pi\". Lass es weg, um Engines anhand des Protokolls zuzuordnen, oder gib Engines explizit an. Claude Code unterstützt auch OpenAI- und Google-Protokolle. Das Beispiel aktiviert nur Pi.",
         "formatModels": "Optional. Verwende Modell-ID-Strings oder Objekte mit id (name ist optional). Lass die Liste weg oder leer, um Modelle nach der Bestätigung abzurufen. Eine nicht leere Liste überspringt den automatischen Abruf.",
         "formatMetadata": "Optionale Modellfelder: group ist die Modellgruppe, contextWindow die Kontextlänge und maxOutputTokens das Ausgabelimit (beide in Tokens). Die Beispielzahlen dienen der Veranschaulichung; verwende die tatsächlichen Fähigkeiten des Modells.",
         "formatEffort": "Optionale Modellfelder: efforts listet unterstützte Stufen der Denkintensität auf; defaultEffort legt eine davon als Standard fest. Entferne beide Felder, wenn du unsicher bist.",
@@ -4288,6 +4292,7 @@
         "disableModel": "Dieses Modell deaktivieren",
         "paymentRequired": "Kostenpflichtig",
         "paymentUnlock": "Kostenpflichtig freischalten",
+        "upstreamApplicationRequired": "Antrag nötig",
         "enableModel": "Dieses Modell aktivieren",
         "capabilityGroupHint": "Wird in der Modellauswahl nicht angezeigt. Der Schalter legt fest, ob die entsprechende Funktion das Modell verwenden kann.",
         "accessWriteFailed": "Änderung konnte nicht gespeichert werden. Bitte versuche es erneut.",
@@ -4753,6 +4758,7 @@
         "source": "Von einem Plugin bereitgestellt",
         "declaredName": "Name im Plugin: {{name}}",
         "note": "Dieser Anbieter stammt von einem installierten Plugin und führt Aufgaben mit der Engine des Plugins aus. Anmeldung und Verbindung werden im Plugin verwaltet. Wenn du das Plugin deaktivierst oder deinstallierst, verschwindet er aus dieser Liste.",
+        "noteAccounts": "Dieser Anbieter stammt von einem installierten Plugin und führt Aufgaben mit der Engine des Plugins aus. Anmeldung und Konten verwaltest du unten unter „Abonnementkonten“. Wenn du das Plugin deaktivierst oder deinstallierst, verschwindet er aus dieser Liste.",
         "openPlugin": "Plugin öffnen",
         "resetName": "Namen aus dem Plugin wiederherstellen",
         "suspendedBanner": "Dieser Anbieter ist deaktiviert: Neue Aufgaben und Automatisierungen verwenden ihn nicht mehr, und deine anderen Computer sowie Personen, mit denen du teilst, können ihn nicht nutzen. Das Plugin selbst ist nicht betroffen. Wenn er nur nicht in der Modellauswahl erscheinen soll, blende ihn stattdessen aus.",
@@ -7688,9 +7694,6 @@
         "agentUnsupportedOnChannelModeHint": "Sende nach dem Wechsel des Agent /new. Falls Berechtigungsprobleme bestehen bleiben, sende /permission.",
         "permissionModeUnsupportedOnChannelHint": "Der aktuelle Agent kann auf diesem Kanal nicht in diesem Berechtigungsmodus ausgeführt werden. Nachrichten können daher nicht verarbeitet werden. Sende /permission, um einen unterstützten Modus auszuwählen.",
         "modelLabel": "Modellkonfiguration",
-        "automatic": "Automatisch · Verwendet ein verfügbares empfohlenes Modell",
-        "fixed": "Modell festgelegt",
-        "useAutomatic": "Automatische Auswahl verwenden",
         "automaticUnavailable": "Kein Modell verfügbar. Verbinde oder aktiviere ein Modell in den Modelleinstellungen.",
         "loading": "Konfiguration für neue Unterhaltungen wird geladen…",
         "loadFailed": "Konfiguration für neue Unterhaltungen konnte nicht geladen werden",
@@ -7846,7 +7849,8 @@
           "hintFollowProject": "Folgt dem Projekt „{{project}}“ unter Projekte und Modelle. Wenn du hier Modell oder Denkintensität änderst, gilt das nur für diese Gruppe.",
           "hintProjectUnavailable": "Das Modell, das für „{{project}}“ unter Projekte und Modelle eingestellt ist, ist gerade nicht verfügbar. Wähle dort ein anderes oder hier eines für diese Gruppe.",
           "hintFixed": "Diese Gruppe hat ein eigenes Modell. Aufgaben in dieser Gruppe, deren Modell nicht geändert wurde, wechseln bei der nächsten Nachricht; neue Aufgaben nutzen dieses Modell.",
-          "reset": "Wieder dem Standardmodell folgen"
+          "followDefault": "Einstellungen für neue Unterhaltungen folgen",
+          "followProject": "Projekt „{{project}}“ folgen"
         },
         "permission": {
           "label": "Berechtigungen",
@@ -9439,8 +9443,7 @@
           "workdirClear": "Auf Standardordner zurücksetzen",
           "followAuxiliary": "Systemweites Hilfsmodell verwenden · {{model}}",
           "followAuxiliaryUnset": "Systemweites Hilfsmodell verwenden",
-          "remoteQuickAnswerHint": "Dieses Modell läuft nicht auf diesem Computer. Schnellantworten werden von diesem Computer gesendet und verwenden daher das systemweite Hilfsmodell.",
-          "restoreModel": "Modell zurücksetzen"
+          "remoteQuickAnswerHint": "Dieses Modell läuft nicht auf diesem Computer. Schnellantworten werden von diesem Computer gesendet und verwenden daher das systemweite Hilfsmodell."
         },
         "toolsTitle": "Tools",
         "toolCount_one": "{{count}} Tool",
@@ -10656,6 +10659,17 @@
         "verifying": "Dateien werden geprüft",
         "switching": "Speicherort wird umgestellt",
         "cleaning": "Sicherung wird bereinigt"
+      }
+    },
+    "databaseMigration": {
+      "title": "Lokale Datenbank wird aktualisiert",
+      "progressLabel": "Fortschritt der Datenbankaktualisierung",
+      "safetyHint": "Lokale Daten werden vor der Aktualisierung automatisch gesichert. Lass Cindy bis zum Abschluss geöffnet.",
+      "stepCount": "Schritt {{current}} von {{total}}",
+      "phase": {
+        "backingUp": "Lokale Datenbank wird gesichert",
+        "migrating": "Datenbankstruktur wird aktualisiert",
+        "finalizing": "Alte Sicherungen werden bereinigt"
       }
     }
   },
@@ -12275,7 +12289,6 @@
       "defaultModel": "Standardmodell",
       "defaultModelHint": "Für Freunde, unabhängig von der Modellwahl für neue Aufgaben. Jeder Freund kann ein anderes Modell wählen.",
       "title": "Freunde",
-      "description": "Gemeinsame Einstellungen für alle Freunde. Einstellungen für einzelne Freunde findest du auf deren eigener Seite.",
       "rosterNote": "Die mitgelieferte Auswahl wächst mit jeder Version.",
       "showReplyTarget": "Anzeigen, auf welche Nachricht sich eine Antwort bezieht",
       "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt."
@@ -12597,6 +12610,12 @@
           "NETWORK_ERROR": "{{name}} konnte nicht antworten: Die Netzwerkverbindung ist fehlgeschlagen.\nPrüfe dein Netzwerk oder deinen Proxy und sende deine Nachricht erneut.",
           "RUNTIME_TIMEOUT": "{{name}} hat nicht innerhalb des Zeitlimits geantwortet.\nSende deine Nachricht erneut oder wähle ein anderes verfügbares Modell.",
           "RUNTIME_ERROR": "{{name}} konnte diesmal nicht antworten.\nSende deine Nachricht erneut. Falls es weiterhin nicht klappt, prüfe die Protokolle und melde das Problem."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "Fehlerdetails anzeigen",
+          "hide": "Fehlerdetails ausblenden",
+          "copy": "Kopieren",
+          "copied": "Kopiert"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte dieses Werkzeug nicht ausführen: Die Gruppenberechtigung ist abgelaufen oder erlaubt diese Aktion nicht. Der Besitzer des Freundes kann die Anfrage in dieser Gruppe erneut stellen.",
@@ -15225,6 +15244,15 @@
         "description": "Schließe ein kostenpflichtiges Abo ab oder lade dein Guthaben auf, um dieses Modell zu nutzen.",
         "action": "Abrechnungsoptionen ansehen"
       },
+      "upstreamApplication": {
+        "badge": "Antrag nötig",
+        "unlock": "Zugriff anfragen",
+        "title": "Zuerst Zugriff anfragen",
+        "description": "Dieser Anbieter verlangt, dass du den Zugriff selbst beantragst. Dein Admin kann das nicht für dich übernehmen. Sobald dein Antrag genehmigt ist, kannst du dieses Modell nutzen.",
+        "descriptionNoLink": "Dieser Anbieter verlangt, dass du den Zugriff selbst beantragst. Dein Admin kann das nicht für dich übernehmen. Frag deinen Admin, wie du ihn beantragst. Sobald dein Antrag genehmigt ist, kannst du dieses Modell nutzen.",
+        "action": "Zugriff beantragen",
+        "dismiss": "Verstanden"
+      },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",
       "subscriptionDirectDisabled": {
@@ -15329,6 +15357,7 @@
         "railFavorites": "Favoriten",
         "railRecent": "Zuletzt verwendet",
         "railAll": "Alle",
+        "brandTabs": "Nach Hersteller filtern",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Modelle werden von diesem Computer geladen…",
         "remoteFavoriteUnavailable": "{{source}} · Modelle dieses Computers können gerade nicht gelesen werden",
@@ -15349,7 +15378,6 @@
         "recommendedConfig": "Empfohlene Konfiguration",
         "customized": "Angepasst",
         "reset": "Auf Empfehlung zurücksetzen",
-        "fastTip": "Schnell · priorisierte Geschwindigkeit · verbraucht mehr Kontingent",
         "effortEndFast": "Schneller",
         "effortEndSmart": "Intelligenter",
         "railSameEngine": "Nur {{agent}}",
@@ -15374,10 +15402,16 @@
         "unavailableOn": "{{provider}} auf „{{device}}“ ist gerade nicht verfügbar."
       },
       "preparation": {
-        "pending": "Nächste Nachricht",
         "preparing": "Wird vorbereitet…",
         "failed": "Wechsel fehlgeschlagen",
         "usingPrevious": "Diese Nachricht verwendet {{actual}}; {{target}} ist noch nicht bereit."
+      },
+      "follow": {
+        "current": "Aktuell {{model}}",
+        "automatic": "Automatisch",
+        "badgeDefault": "Standard",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Folgt"
       }
     },
     "permissionSelector": {
@@ -16234,6 +16268,10 @@
       "close": "Schließen",
       "customAnswer": "Etwas anderes eingeben…",
       "answerPlaceholder": "Deine Antwort eingeben…",
+      "addImage": "Bild hinzufügen",
+      "dropImagesHint": "Ablegen, um Bilder anzuhängen",
+      "imageOnlyRejection": "Fragekarten unterstützen nur Bilddateien (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "Es können maximal {{max}} Bilder angehängt werden",
       "validation": {
         "required": "Fülle dieses Pflichtfeld aus.",
         "choice": "Wähle eine der aufgeführten Optionen.",
@@ -16409,6 +16447,7 @@
       "codexCustomMcpRecovered": "Verbindungen zu benutzerdefinierten Werkzeugen sind wieder verfügbar.",
       "codexMcpRecoveryFailed": "Die Werkzeugverbindungen für diese Aufgabe konnten nicht wiederhergestellt werden. Die Nachricht wurde noch nicht gesendet.",
       "requestFormatError": "Die App hat eine ungültige Anfrage gesendet. Daher konnte diese Antwort nicht abgeschlossen werden.",
+      "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
       "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
@@ -16431,6 +16470,7 @@
       "codexUsageLimit": "Das verbundene Codex-Konto hat sein Nutzungslimit erreicht. Warte, bis das Limit zurückgesetzt wird, oder wechsle vor dem erneuten Versuch zu einem anderen verfügbaren Konto.",
       "gatewayQuotaExhausted": "Dein Cindy AI-Guthaben ist aufgebraucht. Lade Guthaben auf, um fortzufahren.",
       "viewBalance": "Guthaben anzeigen",
+      "pluginEngineSignIn": "Anmelden",
       "viewBalanceTitle": "Öffne „Nutzung und Abrechnung“, um dein Guthaben zu prüfen und aufzuladen",
       "credentialSwitchBusy": "Eine andere Codex-Aufgabe läuft noch. Daher kann der Anbieter für diese Sitzung noch nicht angewendet werden (der gemeinsam genutzte Codex-Prozess muss neu gestartet werden). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
       "accountBoundaryPending": "Cindy stellt den Kontostatus noch um. Daher kann diese Aufgabe noch nicht starten. Warte kurz und klicke dann auf „Erneut versuchen“. Falls das weiterhin passiert, starte Cindy neu.",
@@ -16550,6 +16590,7 @@
       "actionScheduled": "Die Berechtigung für diese Aktion ist abgelaufen. Der nächste Lauf ist weiterhin geplant.",
       "actionExpired": "Die Sitzungsberechtigung für diese Aktion ist abgelaufen. Prüfe den letzten Lauf der Automatisierung.",
       "modelRebuildRetry": "Die Anweisung wurde nicht gesendet. Öffne die Automatisierung auf deinem Computer und wähle „Jetzt ausführen“, um es erneut zu versuchen.",
+      "modelOverloaded": "Der ausgewählte Modelldienst war vorübergehend ausgelastet, sodass eine automatische Ausführung nicht abgeschlossen werden konnte.",
       "actionRecovered": "Die Berechtigung für diese Aktion ist abgelaufen. Dieselbe Automatisierung wurde später erfolgreich ausgeführt.",
       "text": "Ein automatischer Durchlauf ist fehlgeschlagen.",
       "prCheck_dns": "{{device}} konnte {{host}} nicht auflösen. Prüfe bei anhaltenden Problemen Netzwerk und DNS auf diesem Gerät. Fehlversuche in Folge: {{failures}}. Planmäßige Prüfungen sind ab {{retry}} wieder möglich.",
@@ -17599,6 +17640,21 @@
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
+    },
+    "forkRecovery": {
+      "choose": "Mit anderem Anbieter fortfahren",
+      "continue": "Aufgabe aus Chatverlauf starten",
+      "handoffDescription": "Die neue Aufgabe nutzt den Chatverlauf bis zu dieser Stelle und den gewählten Anbieter. Aufgabe und Dateien bleiben auf dem Aufgabencomputer. Die Übergabe ist begrenzt und kann ältere Inhalte auslassen; native Denk- und Werkzeugzustände bleiben nicht erhalten.",
+      "selectModel": "Modell und Anbieter auswählen",
+      "pendingTitle": "Neue Aufgabe wird geprüft",
+      "pendingDescription": "Das Ergebnis ist noch unbestätigt. Prüfe dieselbe Anfrage, um die Aufgabe ohne Duplikat zu finden. Bei einem anderen Anbieter kann die ursprüngliche Anfrage dennoch fertig werden.",
+      "check": "Ergebnis prüfen",
+      "retry": "Verzweigung wiederholen",
+      "update": "Cindy auf dem Aufgabencomputer aktualisieren",
+      "unavailableTitle": "Dieser Verlauf ist nicht verfügbar",
+      "unavailableDescription": "Der Computer mit diesem nativen Verlauf ist nicht verfügbar oder kann ihn nicht verzweigen. Der Chatverlauf bleibt auf dem Aufgabencomputer. Versuche es erneut oder wähle einen anderen Anbieter.",
+      "nativeSuccess": "Neue Aufgabe aus nativem Verlauf erstellt",
+      "handoffSuccess": "Neue Aufgabe mit Chatverlauf-Übergabe erstellt"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -19013,6 +19069,8 @@
         "label": "Suchkriterien",
         "active": "{{count}} Filter",
         "reset": "Zurücksetzen",
+        "pinnedOnly": "Nur angeheftete Einträge",
+        "removePinned": "Filter für angeheftete Einträge entfernen",
         "allProjects": "Alle Projekte"
       },
       "match": {
@@ -20158,7 +20216,7 @@
       "marked": "Als Duplikat markiert",
       "bannerPrefix": "Dieses Issue ist ein Duplikat von",
       "bannerSuffix": "",
-      "bannerTitleWrap": "\"{{title}}\"",
+      "bannerTitleWrap": "„{{title}}“",
       "checkPanel": {
         "ariaLabel": "Ähnliche Issues gefunden",
         "close": "Schließen",
@@ -21215,8 +21273,8 @@
       "piStartupCloudFile": "Eine nur in der Cloud verfügbare Anweisungsdatei verzögert möglicherweise den Start von Pi: {{path}}. Lade diese Datei im Finder herunter, warte, bis sie lokal verfügbar ist, und versuche es erneut. Die Zeitüberschreitung kann eine andere Ursache haben.",
       "remoteEngineMissing": "Auf dem entfernten Computer ist keine Engine verfügbar. Installiere dort eine Engine, starte Cindy neu und versuche es erneut.",
       "remoteEngineMissingOnDevice": "Auf {{deviceName}} ist keine Engine verfügbar. Installiere dort eine Engine, starte {{appName}} neu und versuche es erneut.",
-      "remotePiSelectionInvalid": "Die ausgewählte Pi-Version ist auf dem entfernten Computer nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut.",
-      "remotePiSelectionInvalidOnDevice": "Die ausgewählte Pi-Version ist auf {{deviceName}} nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut.",
+      "remotePiSelectionInvalid": "Die ausgewählte Pi-Version ist auf dem entfernten Computer nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut. Öffnen Sie bei einem Cloud-Computer dessen Karte zur Pi-Versionsverwaltung.",
+      "remotePiSelectionInvalidOnDevice": "Die ausgewählte Pi-Version ist auf {{deviceName}} nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut. Öffnen Sie bei einem Cloud-Computer dessen Karte zur Pi-Versionsverwaltung.",
       "remoteCapabilityUnavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
       "scheduleRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
       "scheduleDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen",
@@ -23993,6 +24051,10 @@
     "refresh": "Kontingent aktualisieren"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "Die Anmeldung hat zu lange gedauert. Melde dich erneut an.",
+    "pluginLoginBusy": "Eine Anmeldung läuft bereits. Warte, bis sie abgeschlossen ist.",
+    "pluginLoginUnsupported": "Das Plugin unterstützt diese Anmeldemethode nicht.",
+    "pluginLoginInvalidSecret": "Das Plugin kann diesen Schlüssel nicht verwenden. Prüfe ihn und versuche es erneut.",
     "existing": {
       "menu": "Weitere Anmeldeoptionen",
       "connect": "Vorhandene Anmeldung verbinden…",
@@ -24281,6 +24343,8 @@
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
+      "mergedUnavailable": "Zusammengefasster Anbieter nicht verfügbar",
+      "coveredByMerged": "Bereits Teil des zusammengefassten {{name}}; zählt nur einmal",
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
@@ -24332,13 +24396,17 @@
       "mapTitle": "So wählen neue Aufgaben ein Modell",
       "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, die Quelle, bei der sie landet, und – wenn diese Quelle mehrere Computer oder Konten umfasst – der Computer und das Konto, die sie bekommt. Klicke auf eine Route, um sie zu ändern.",
       "columnSources": "Quellen",
-      "columnComputers": "Computer",
       "columnAccounts": "Konten",
       "columnEmpty": "Noch keine",
+      "fold": {
+        "collapse": "Ausblenden, was hinter {{name}} liegt ({{count}})",
+        "expand": "Einblenden, was hinter {{name}} liegt ({{count}})",
+        "collapseAll": "Alle einklappen",
+        "expandAll": "Alle ausklappen"
+      },
       "openRoute": "Route „{{name}}“ öffnen",
       "openProvider": "Anbietereinstellungen für {{name}} öffnen",
       "balance": {
-        "average": "Durchschnittlich {{percent}} % übrig",
         "left": "Verbleibendes Kontingent",
         "payg": "Nach Verbrauch",
         "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
@@ -24349,8 +24417,7 @@
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
       "keptOriginal": "Darin war kein Modell verfügbar, daher blieb die Aufgabe beim Modell, das du gewählt hattest.",
-      "keptOriginalShort": "Dein Modell wurde beibehalten",
-      "latest": "Der Weg der letzten Aufgabe"
+      "keptOriginalShort": "Dein Modell wurde beibehalten"
     },
     "switchOffer": {
       "action": "Mit {{model}} fortfahren",
@@ -24416,6 +24483,16 @@
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
+    },
+    "balance": {
+      "current": "In Verwendung",
+      "sources": "Alle Quellen",
+      "expiringShort": "Läuft ab",
+      "expiringTitle_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
+      "expiringTitle_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringMore_one": "{{count}} weitere",
+      "expiringMore_other": "{{count}} weitere",
+      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen."
     }
   },
   "projectSettings": {

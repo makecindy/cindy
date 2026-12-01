@@ -48,7 +48,6 @@ import {
 } from '../../../shared/pluginEngines';
 import type { PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
-import { Button } from '@/components/ui/button';
 import { buildAgentSettingsPatch, mergeSettingsPatch } from './imDefaultSettingsLogic';
 import { useSettingsPluginEngines } from './useSettingsPluginEngines';
 
@@ -422,22 +421,28 @@ export function ImDefaultSettingsSection({
       activeModel={activeSettings.model}
       turnPolicyWarning={turnPolicyWarning}
       modeUnsupportedAfterSwitch={modeUnsupportedAfterSwitch}
-      useAutomatic={() =>
-        persist({
-          agentKind: IM_DEFAULT_SETTINGS.agentKind,
-          ...(settings.modelGroup ? { modelGroup: null } : {}),
-          agents:
-            settings.agentKind === 'acp' || settings.agents.acp
-              ? {
-                  ...IM_DEFAULT_SETTINGS.agents,
-                  acp: IM_DEFAULT_PLUGIN_ENGINE_SETTINGS,
-                }
-              : IM_DEFAULT_SETTINGS.agents,
-        })
-      }
       onGroupPermissionChange={(groupPermissionMode) => persist({ groupPermissionMode })}
       modelPicker={
         <ModelSelector
+          purpose="im-config"
+          // 列表首行「自动选择」:选中 = 不固定模型，用当前可用的推荐模型(§1.2)。
+          fallbackOption={{
+            active: automaticModel && !settings.modelGroup,
+            label: t('newChat.modelSelector.follow.automatic'),
+            badge: t('newChat.modelSelector.follow.badgeAuto'),
+            onSelect: () =>
+              persist({
+                agentKind: IM_DEFAULT_SETTINGS.agentKind,
+                ...(settings.modelGroup ? { modelGroup: null } : {}),
+                agents:
+                  settings.agentKind === 'acp' || settings.agents.acp
+                    ? {
+                        ...IM_DEFAULT_SETTINGS.agents,
+                        acp: IM_DEFAULT_PLUGIN_ENGINE_SETTINGS,
+                      }
+                    : IM_DEFAULT_SETTINGS.agents,
+              }),
+          }}
           remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
           // 字段上的模型名 / 来源图标按已存路由所在的目录解析(另一台电脑或分享的供应商),
           // 只传 remoteAgent 时 trigger 只查本机目录,远程模型显示成「模型信息暂不可用」。
@@ -585,7 +590,6 @@ export function ImDefaultSettingsSectionView({
   automaticModel,
   activeModel,
   modelPicker,
-  useAutomatic,
   onGroupPermissionChange,
   turnPolicyWarning = null,
   modeUnsupportedAfterSwitch = false,
@@ -601,7 +605,6 @@ export function ImDefaultSettingsSectionView({
   automaticModel: boolean;
   activeModel: string;
   modelPicker: ReactNode;
-  useAutomatic(): unknown;
   onGroupPermissionChange(mode: ImDefaultSettingsState['groupPermissionMode']): unknown;
   turnPolicyWarning?: 'agent' | 'mode' | null;
   modeUnsupportedAfterSwitch?: boolean;
@@ -625,21 +628,6 @@ export function ImDefaultSettingsSectionView({
           <span className="text-12 font-medium text-[var(--text-secondary)]">
             {t('settings.imBot.defaults.modelLabel')}
           </span>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-12 text-[var(--text-secondary)]">
-            <span>
-              {t(
-                automaticModel
-                  ? 'settings.imBot.defaults.automatic'
-                  : 'settings.imBot.defaults.fixed',
-              )}
-            </span>
-            {!automaticModel && (
-              <Button data-settings-search-action="Return the default IM model to automatic selection"
-                size="sm" tone="quiet" disabled={pending} onClick={() => void useAutomatic()}>
-                {t('settings.imBot.defaults.useAutomatic')}
-              </Button>
-            )}
-          </div>
           {automaticModel && !activeModel && showAutomaticUnavailable && (
             <p className="text-12 text-[var(--text-secondary)]">
               {t('settings.imBot.defaults.automaticUnavailable')}
