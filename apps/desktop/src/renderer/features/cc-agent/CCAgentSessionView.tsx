@@ -5070,7 +5070,7 @@ function CCAgentSessionContent({
           return !!result;
         } catch (err) {
           log.warn('ACP /compact failed', err);
-          toast.warning(t(compactFailureMessageKey(extractIpcError(err)?.code)));
+          toast.warning(t(compactFailureMessageKey(err)));
           return false;
         }
       }
@@ -5105,7 +5105,7 @@ function CCAgentSessionContent({
             return !!result;
           } catch (err) {
             log.warn('Bot /new compact-session failed', err);
-            toast.warning(t(compactFailureMessageKey(extractIpcError(err)?.code)));
+            toast.warning(t(compactFailureMessageKey(err)));
             return false;
           }
         } else {
@@ -5703,7 +5703,7 @@ function CCAgentSessionContent({
           if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
           // 失败给可理解提示,不泄漏裸 IPC 错误。
           log.warn('context ring compact-session failed', err);
-          toast.warning(t(compactFailureMessageKey(extractIpcError(err)?.code)));
+          toast.warning(t(compactFailureMessageKey(err)));
         }
         return;
       }
