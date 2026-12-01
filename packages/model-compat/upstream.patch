@@ -2237,11 +2237,48 @@
    if ("namespace" in item && (schema.namespace !== namespace || schema.name !== item.name)) return item;
 --- a/src/server/responses-self-named-namespace-scrub.ts
 +++ b/src/server/responses-self-named-namespace-scrub.ts
-@@ -62,21 +62,25 @@
+@@ -9,12 +9,15 @@
+   functionCallNames: ReadonlySet<string>;
+ }
+
++type NamespaceToolAllowed = (namespace: string, name: string, kind: string) => boolean;
++
+ function collectBareToolSpecs(
+   bareCustomNames: Set<string>,
+   bareFunctionNames: Set<string>,
+   sameNameNamespacedCustomNames: Set<string>,
+   sameNameNamespacedFunctionNames: Set<string>,
+   specs: unknown,
++  namespaceToolAllowed?: NamespaceToolAllowed,
+ ): void {
+   if (!Array.isArray(specs)) return;
+   for (const spec of specs) {
+@@ -23,7 +26,8 @@
+       const namespace = typeof spec.name === "string" ? spec.name : undefined;
+       for (const inner of spec.tools) {
+         if (!isPlainObject(inner) || typeof inner.name !== "string") continue;
+-        if (namespace !== "functions" && namespace === inner.name) {
++        if (namespace !== "functions" && namespace === inner.name
++          && (!namespaceToolAllowed || namespaceToolAllowed(namespace, inner.name, String(inner.type)))) {
+           if (inner.type === "custom") sameNameNamespacedCustomNames.add(inner.name);
+           else if (inner.type === "function") sameNameNamespacedFunctionNames.add(inner.name);
+         }
+@@ -46,7 +50,8 @@
+         : undefined;
+     if (!name) continue;
+     const namespace = typeof spec.namespace === "string" ? spec.namespace : undefined;
+-    if (namespace !== "functions" && namespace === name) {
++    if (namespace !== "functions" && namespace === name
++      && (!namespaceToolAllowed || namespaceToolAllowed(namespace, name, String(spec.type)))) {
+       if (spec.type === "custom") sameNameNamespacedCustomNames.add(name);
+       else if (spec.type === "function") sameNameNamespacedFunctionNames.add(name);
+     }
+@@ -62,21 +67,27 @@
    body: unknown,
    authorizedBareCustomToolNames: ReadonlySet<string>,
    authorizedBareFunctionToolNames: ReadonlySet<string>,
 +  originalBody?: unknown,
++  namespaceToolAllowed?: NamespaceToolAllowed,
  ): SelfNamedNamespaceScrubAuthorization {
    const bareCustomNames = new Set<string>();
    const bareFunctionNames = new Set<string>();
@@ -2259,6 +2296,7 @@
        sameNameNamespacedFunctionNames,
 -      body.tools,
 +      catalog.tools,
++      namespaceToolAllowed,
      );
 -    if (Array.isArray(body.input)) {
 -      for (const item of body.input) {
@@ -2267,7 +2305,15 @@
          if (
            isPlainObject(item)
            && (item.type === "additional_tools" || item.type === "tool_search_output")
-@@ -103,7 +107,8 @@
+@@ -87,6 +98,7 @@
+             sameNameNamespacedCustomNames,
+             sameNameNamespacedFunctionNames,
+             item.tools,
++            namespaceToolAllowed,
+           );
+         }
+       }
+@@ -103,7 +115,8 @@
        authorizedCustomNames.filter(name => !sameNameNamespacedCustomNames.has(name)),
      ),
      functionCallNames: new Set(

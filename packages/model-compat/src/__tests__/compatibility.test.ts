@@ -14,6 +14,42 @@ async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
 }
 
 describe('request-owned Responses compatibility', () => {
+  // #14563 review, unit: an unselected x.x must not shadow the selected bare x
+  // during provider echo repair. Cover both call kinds and selector forms through
+  // the production JSON/SSE pipeline; selected namespace and auto are controls.
+  it.each(['application/json', 'text/event-stream'])('scopes self-named conflicts to selected namespace tools (%s)', async contentType => {
+    for (const kind of ['custom', 'function']) {
+      for (const selection of ['bare', 'allowed', 'namespace', 'auto']) {
+        const adapter = createCodexResponsesCompatibilityAdapter();
+        const tool = { type: kind, name: 'x', parameters: { type: 'object', properties: {} } };
+        const selector = { type: kind, name: 'x' };
+        const tool_choice = selection === 'auto' ? 'auto' : selection === 'allowed'
+          ? { type: 'allowed_tools', tools: [selector] }
+          : selection === 'namespace' ? { ...selector, namespace: 'x' } : selector;
+        adapter.adaptRequest({ tools: [tool, { type: 'namespace', name: 'x', tools: [tool] }], tool_choice }, 14, undefined, true);
+        const output = [{ type: 'function_call', name: 'x', namespace: 'x', call_id: 'selected', arguments: kind === 'custom' ? '{"input":"task"}' : '{}' }];
+        const sse = contentType === 'text/event-stream';
+        const wire = sse ? `data: ${JSON.stringify({ type: 'response.completed', response: { output } })}\n\n` : JSON.stringify({ output });
+        const text = await responseText(adapter.createResponseTransform(14, { contentType, contentEncoding: '' })!, wire);
+        const parsed = JSON.parse(sse ? text.trim().slice(6) : text);
+        const call = (sse ? parsed.response : parsed).output[0];
+        expect(call).toMatchObject(kind === 'custom' ? { type: 'custom_tool_call', name: 'x', input: 'task' } : { type: 'function_call', name: 'x', arguments: '{}' });
+        if (selection === 'namespace' || selection === 'auto') expect(call.namespace).toBe('x');
+        else expect(call).not.toHaveProperty('namespace');
+      }
+    }
+    // The selector plan does not lower inline namespace fields. Preserve the
+    // scrubber's existing conservative guard for declarations outside that plan.
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    adapter.adaptRequest({ tools: [{ type: 'custom', name: 'x' }, { type: 'custom', name: 'x', namespace: 'x' }] }, 15, undefined, true);
+    const output = [{ type: 'function_call', name: 'x', namespace: 'x', call_id: 'inline', arguments: '{"input":"task"}' }];
+    const sse = contentType === 'text/event-stream';
+    const wire = sse ? `data: ${JSON.stringify({ type: 'response.completed', response: { output } })}\n\n` : JSON.stringify({ output });
+    const text = await responseText(adapter.createResponseTransform(15, { contentType, contentEncoding: '' })!, wire);
+    const parsed = JSON.parse(sse ? text.trim().slice(6) : text);
+    expect((sse ? parsed.response : parsed).output[0].namespace).toBe('x');
+  });
+
   // #14563 review, unit: a function-lowered custom call must retain its explicit
   // same-name namespace. Minimal collision: x.y versus x__y.x__y; include a bare
   // echo control to keep the provider repair working when no conflict exists.

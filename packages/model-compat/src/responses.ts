@@ -69,7 +69,20 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       if (identity.namespace === schema.namespace && identity.name === schema.name) functionWireNames.add(wireName);
     }
   }
-  const scrubAuthorization = collectSelfNamedNamespaceScrubAuthorization(namespace.body, new Set([...custom.names, ...custom.repairNames]), functionWireNames, body);
+  // Only selected namespace identities can disambiguate a self-named provider echo.
+  // Reuse the namespace plan's kind-aware selector decision instead of reinterpreting it.
+  const selectedNamespaceTools = new Set([...namespace.aliases.values()].map(identity =>
+    JSON.stringify([identity.namespace, identity.name, identity.kind])));
+  const loweredNamespaceTools = new Set([...namespace.declarations.values()].map(identity =>
+    JSON.stringify([identity.namespace, identity.name, identity.kind])));
+  const scrubAuthorization = collectSelfNamedNamespaceScrubAuthorization(
+    namespace.body, new Set([...custom.names, ...custom.repairNames]), functionWireNames, body,
+    policy.namespaceTools === 'functions'
+      ? (ns, name, kind) => {
+        const key = JSON.stringify([ns, name, kind]);
+        return !loweredNamespaceTools.has(key) || selectedNamespaceTools.has(key);
+      } : undefined,
+  );
   const restoreNamespace = (text: string) => restoreRoutedNamespaceCallsInJson(text, namespace.aliases);
   return {
     body: policy.namespaceTools === 'functions' ? stripCanonicalOnlyToolFields(search.body, false) : search.body,

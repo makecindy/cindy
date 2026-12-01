@@ -150,7 +150,7 @@
       "source": "src/server/responses-self-named-namespace-scrub.ts",
       "target": "src/upstream/server/responses-self-named-namespace-scrub.ts",
       "upstreamSha256": "fe4a833cbc6ba27664fb7f4892a9ac6982b1dc3c84d5a950f08955dbbdd7560a",
-      "portedSha256": "bca22255b9879d73a348891862ed3cb60f898a4a214a265491d6036a1e41c47e"
+      "portedSha256": "2fc719536aaed839943a7030e7e435506e2230ab2738dc41cbef057c370fed5c"
     },
     {
       "source": "src/server/responses-snapshot-codec.ts",
