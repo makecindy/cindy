@@ -65,6 +65,8 @@ export interface PiRpcSpawnOptions {
   /** RPC loss without confirmed executor exit. Runtime cleanup still needs close(). */
   onDisconnect?: (reason: PiDisconnectReason) => void;
   onStderrLine?: (line: string) => void;
+  /** Local filesystem diagnostics are only valid when Pi runs on this machine. */
+  localExtensionDiagnostics?: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -199,10 +201,10 @@ export class PiRpcProcess {
 
   private createExitError(message: string): Error {
     if (!this.startupStderr) return new Error(message);
-    // 扩展加载因写盘失败时(Pi 把 .ts 转译进系统临时目录的 jiti 缓存，
-    // 临时卷带用户配额时会 EDQUOT)，补一段现场：临时目录、缓存目录、剩余空间。
-    // 没有这段，用户只能看到「回复未完成」，无从知道写在哪里。
-    const diagnostics = describeExtensionLoadFailure(this.startupStderr);
+    // 仅为本机执行器附加本机临时卷信息；错误本身不证明失败发生在该卷。
+    const diagnostics = this.opts.localExtensionDiagnostics
+      ? describeExtensionLoadFailure(this.startupStderr)
+      : null;
     const head = `${message}\nPi startup stderr:\n${this.startupStderr}`;
     return new Error(diagnostics ? `${head}\n${diagnostics}` : head);
   }

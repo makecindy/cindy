@@ -646,8 +646,8 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
 - [x] **扩展转译缓存不落系统临时目录**:Pi 用 jiti 加载 `.ts` 扩展,转译结果默认写进
       `<os.tmpdir()>/jiti` 的文件缓存;系统临时卷带用户配额(`usrquota`)时写盘返回 EDQUOT,
       Pi 加载扩展失败并退出(code=1),任务侧只显示「回复未完成」。Cindy 给 Pi 子进程注入
-      `JITI_FS_CACHE=0`(扩展在内存里转译,不再依赖系统临时卷余量),并在扩展加载因写盘失败时
-      报出临时目录、jiti 缓存目录、该卷剩余空间与一次写入探针结果。
+      `JITI_FS_CACHE=0`(停用该进程的 jiti 文件缓存)。扩展加载遇到空间或配额错误时，本机
+      会话附带本机临时卷剩余空间与写入探针作为参考，不推断失败位置；远程会话不采集控制端数据。
 - [x] **provider compat 自愈**：缓存字段恢复中，Chat Completions / Responses 的最终请求实际含
       `prompt_cache_key` 或 `prompt_cache_retention`，且收到可靠的 HTTP 400 时，原生请求
       wrapper 可只移除这两个字段对照一次。明确拒收缓存字段与未知原因的可靠 400 均可进入；

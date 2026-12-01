@@ -4,7 +4,7 @@
  * 写盘返回 EDQUOT，Pi 加载扩展失败并退出。诊断要在错误里给出真实写入位置、
  * 剩余空间与写入探针结果；非写盘类失败不追加任何内容。
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -44,8 +44,8 @@ describe('pi extension load diagnostics', () => {
     expect(diagnostics.jitiCacheDir).toBe(jitiCacheDir());
     expect(diagnostics.probe.ok).toBe(true);
     const text = formatExtensionTempDiagnostics(diagnostics);
-    expect(text).toContain(tempDir);
-    expect(text).toContain(jitiCacheDir());
+    expect(text).not.toContain(tempDir);
+    expect(text).toContain('the failing location is unknown');
     expect(text).toContain('write probe: ok');
   });
 
@@ -58,11 +58,21 @@ describe('pi extension load diagnostics', () => {
     expect(probe.code).toBeTruthy();
   });
 
+  // #14506: an existing probe name must not be deleted when exclusive creation fails.
+  it('保留已有的同名探针文件', () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), 'cindy-diag-'));
+    created.push(tempDir);
+    const existing = path.join(tempDir, `.cindy-write-probe-${process.pid}`);
+    writeFileSync(existing, 'keep');
+    expect(probeTempDirWrite(tempDir)).toEqual({ ok: false, code: 'EEXIST' });
+    expect(readFileSync(existing, 'utf8')).toBe('keep');
+  });
+
   it('命中写盘失败时补一段诊断，其他错误保持原样', () => {
     const stderr = 'Error: Failed to load extension "cindy-bridge.ts": Failed to load extension: EDQUOT: unknown error, write';
     const described = describeExtensionLoadFailure(stderr);
-    expect(described).toContain('Pi extension load failed while writing to the system temp dir');
-    expect(described).toContain('jiti cache dir');
+    expect(described).toContain('the failing location is unknown');
+    expect(described).toContain('JITI_FS_CACHE=0');
     expect(describeExtensionLoadFailure('Cannot find module placeholder')).toBeNull();
   });
 });
