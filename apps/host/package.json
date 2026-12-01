@@ -36,7 +36,7 @@
     "better-sqlite3": "^12.9.0",
     "cindy-tools": "workspace:*",
     "node-machine-id": "^1.1.12",
-    "playwright-core": "1.63.0",
+    "playwright-core": "1.64.0",
     "ws": "^8.18.0"
   }
 }

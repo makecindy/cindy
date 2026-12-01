@@ -763,5 +763,24 @@
       "action1": "Consulta o cartão de erro abaixo para veres a causa exata e se deves tentar novamente.",
       "action2": "Podes clicar em «Tentar novamente» ou enviar uma nova mensagem para continuar a partir daqui."
     }
+  },
+  "botStartedTasks": {
+    "started": "Tarefas iniciadas",
+    "handedTo": "Tarefas entregues",
+    "open": "Abrir a tarefa «{{title}}»",
+    "untitled": "Tarefa sem título",
+    "startedOne": "Iniciada",
+    "handedToOne": "Entregue a",
+    "status": {
+      "running": "Em execução",
+      "needsAction": "A aguardar por si",
+      "error": "Erro",
+      "idle": "Inativa"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "respondeu",
+    "toggle": "Mostrar ou ocultar a resposta de «{{title}}»",
+    "openTask": "Abrir tarefa"
   }
 }

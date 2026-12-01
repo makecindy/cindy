@@ -3646,7 +3646,7 @@ it('launches ID-only Copilot Carbon with the shared IDE Chat configuration', () 
     headers: { 'Copilot-Integration-Id': 'vscode-chat', 'Editor-Version': expect.any(String),
       'Editor-Plugin-Version': expect.any(String), 'User-Agent': expect.any(String) },
     compat: { supportsStrictMode: true, supportsStore: false,
-      supportsDeveloperRole: false, supportsReasoningEffort: false },
+      supportsDeveloperRole: false, supportsReasoningEffort: true },
   });
   expect(providers[0].adapterProvider).toBe('github-copilot');
 });

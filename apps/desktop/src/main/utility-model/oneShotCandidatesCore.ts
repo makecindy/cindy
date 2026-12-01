@@ -35,7 +35,7 @@ import {
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
-import { resolveCopilotAccountUrl, withCopilotResponsesHeaders } from '../maker-host/copilot-account-url.js';
+import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from '../maker-host/copilot-account-url.js';
 import { withOpenCodeGoSessionHeader } from '../maker-host/opencode-go-session.js';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
@@ -2596,7 +2596,7 @@ async function requestCustomProviderText(input: {
     && /^https:\/\/api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com(?:\/v1)?\/?$/i.test(input.baseUrl);
   const baseUrl = copilot ? resolveCopilotAccountUrl(input.baseUrl, input.credential) : input.baseUrl;
   const headers: Record<string, string> = {
-    ...(copilot ? withCopilotResponsesHeaders(baseUrl, input.headers) : input.headers),
+    ...(copilot ? withCopilotInferenceHeaders(baseUrl, input.headers) : input.headers),
     'Content-Type': 'application/json',
   };
   if (copilot) {
