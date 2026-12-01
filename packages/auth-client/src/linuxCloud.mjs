@@ -1,5 +1,12 @@
 // Node-only entry point used by packaged Linux Host and Desktop. Credentials never enter a renderer.
-import { constants } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
 import {
   link,
   lstat,
@@ -14,6 +21,9 @@ import { homedir } from "node:os";
 import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
 import { z } from "zod";
 
+const ENROLLMENT_PATH = "/etc/cindy-cloud/enrollment.json";
+const STATE_MARKERS = ["signed-in", "linked", "pkce"];
+
 const config = z
   .object({
     protocol: z.literal("tencent-init-key-v1").optional(),
@@ -25,14 +35,13 @@ const config = z
   .strict();
 export async function readCloudGuest() {
   if (process.platform !== "linux") return null;
-  const name = "/etc/cindy-cloud/enrollment.json";
   let file;
   try {
-    const dir = await lstat(path.dirname(name));
+    const dir = await lstat(path.dirname(ENROLLMENT_PATH));
     if (!dir.isDirectory() || dir.uid !== 0 || dir.mode & 0o022)
       throw new Error("Invalid cloud enrollment directory");
     file = await open(
-      name,
+      ENROLLMENT_PATH,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     const stat = await file.stat();
@@ -51,9 +60,37 @@ export async function readCloudGuest() {
     await file?.close();
   }
 }
-const dirFor = (guest) =>
-  path.join(homedir(), ".local", "state", "cindy-cloud", guest.requestId);
-const marker = (guest, key) => path.join(dirFor(guest), key);
+export function readCloudGuestSync() {
+  if (process.platform !== "linux") return null;
+  let fd;
+  try {
+    const dir = lstatSync(path.dirname(ENROLLMENT_PATH));
+    if (!dir.isDirectory() || dir.uid !== 0 || dir.mode & 0o022)
+      throw new Error("Invalid cloud enrollment directory");
+    fd = openSync(
+      ENROLLMENT_PATH,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    const stat = fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.uid !== 0 ||
+      stat.mode & 0o027 ||
+      stat.size > 4096
+    )
+      throw new Error("Invalid cloud enrollment file");
+    return config.parse(JSON.parse(readFileSync(fd, "utf8")));
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+const dirFor = (guest, homeDir = homedir()) =>
+  path.join(homeDir, ".local", "state", "cindy-cloud", guest.requestId);
+const marker = (guest, key, homeDir = homedir()) =>
+  path.join(dirFor(guest, homeDir), key);
 export async function cloudGuestSaved(guest) {
   try {
     return (
@@ -65,7 +102,20 @@ export async function cloudGuestSaved(guest) {
     throw error;
   }
 }
-const verifierKey = (guest) => "cloud-guest-pkce-" + guest.requestId;
+export function hasCloudGuestStateSync(guest, homeDir = homedir()) {
+  for (const key of STATE_MARKERS) {
+    try {
+      lstatSync(marker(guest, key, homeDir));
+      return true;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
+  return false;
+}
+export const cloudGuestVerifierKey = (guest) =>
+  "cloud-guest-pkce-" + guest.requestId;
+const verifierKey = cloudGuestVerifierKey;
 
 export async function markCloudGuestSaved(guest, store) {
   await mkdir(dirFor(guest), { recursive: true, mode: 0o700 });
