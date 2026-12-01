@@ -155,20 +155,35 @@ function serve(host: DeviceLinkClient) {
 }
 /** Test value: real DeviceLinkClient.openLink, certified relay and encrypted WASM channels.
  * A cold simultaneous dial can finish its preferred handshake before admitting
- * the other channel, which already carries link-open. Existing worker shutdown
+ * the other channel, whose link-open is buffered or still in flight. Local send
+ * ACKs cannot end the receive grace early. Existing worker shutdown
  * coverage leaves that ordering to chance. Integration tier; no deadline changes.
  */
-it('accepts the first link-open buffered on the losing simultaneous-dial channel', async () => {
+it.each(['buffered', 'in-flight'] as const)('accepts the first link-open %s on the losing simultaneous-dial channel', async mode => {
   const f = await network(false); f.host.stop(); f.controller.stop();
-  const incoming = new Map<string, Array<() => void>>();
+  const incoming = new Map<string, Array<{ admit(): void; connection: Connection }>>();
+  let holdPeerData = false;
+  const heldDatagrams: Array<() => void> = [];
   const open = AgentNetSocket.openWithBindings;
   const intercepted = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(function (options) {
     return open.call(AgentNetSocket, { ...options, bindings: { ...options.bindings,
-      createTransport: request => options.bindings.createTransport({ ...request, onIncoming(channel) {
-        const pending = incoming.get(options.client.identity.deviceId) ?? [];
-        pending.push(() => request.onIncoming(channel));
-        incoming.set(options.client.identity.deviceId, pending);
-      } }),
+      createTransport: request => options.bindings.createTransport({ ...request,
+        ...(request.relay && options.client.identity.deviceId === 'b-controller' ? { relay: { ...request.relay,
+          uplink: { ...request.relay.uplink, send(id, data) {
+            // Delay encrypted data packets (including retransmits), while
+            // small ACK-only packets can still finish the local send drain.
+            if (holdPeerData && data.byteLength > 128) {
+              const bytes = data.slice();
+              heldDatagrams.push(() => request.relay!.uplink.send(id, bytes));
+            } else request.relay!.uplink.send(id, data);
+          } },
+        } } : {}),
+        onIncoming(channel) {
+          const pending = incoming.get(options.client.identity.deviceId) ?? [];
+          pending.push({ admit: () => request.onIncoming(channel), connection: (channel as unknown as { connection: Connection }).connection });
+          incoming.set(options.client.identity.deviceId, pending);
+        },
+      }),
     } });
   });
   cleanup.push(() => intercepted.mockRestore());
@@ -201,12 +216,29 @@ it('accepts the first link-open buffered on the losing simultaneous-dial channel
   const hostClient = business(host, true), controllerClient = business(controller, false);
   await Promise.all([hostClient.waitUntilOnline(3000), controllerClient.waitUntilOnline(3000)]);
   serve(hostClient);
+  const losing = incoming.get('a-host')![0];
+  await vi.waitFor(() => expect(losing.connection.drained).toBe(true));
+  holdPeerData = mode === 'in-flight';
   const opening = controllerClient.openLink('a-host', openPayload);
-  // Observe the real decrypted data arriving before releasing admission. No
-  // replacement payload or mock channel stands in for the first business frame.
-  await vi.waitFor(() => expect(bytes.mock.calls.some(([chunk]) => Buffer.from(chunk).includes(Buffer.from('link-open')))).toBe(true));
-  incoming.get('a-host')!.shift()!();
-  incoming.get('b-controller')!.shift()!();
+  if (mode === 'buffered') {
+    await vi.waitFor(() => expect(bytes.mock.calls.some(([chunk]) => Buffer.from(chunk).includes(Buffer.from('link-open')))).toBe(true));
+  } else {
+    // Hold the actual encrypted packet after the sender wrote it, before the
+    // receiver's core sees it. Control ACKs can still drain the losing channel.
+    await vi.waitFor(() => expect(heldDatagrams.length).toBeGreaterThan(0));
+    expect(bytes.mock.calls.some(([chunk]) => Buffer.from(chunk).includes(Buffer.from('link-open')))).toBe(false);
+  }
+  losing.admit();
+  incoming.get('b-controller')![0].admit();
+  if (mode === 'in-flight') {
+    // real-wait: model a packet arriving after local FIN/ACK completion, while
+    // still well inside the transport's existing two-second receive drain.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(losing.connection.closed || losing.connection.drained).toBe(true));
+    expect(bytes.mock.calls.some(([chunk]) => Buffer.from(chunk).includes(Buffer.from('link-open')))).toBe(false);
+    holdPeerData = false;
+    for (const release of heldDatagrams.splice(0)) release();
+  }
   await opening;
   expect(await controllerClient.invoke('a-host', { channel: 'test:echo', args: ['first handshake survived'] }))
     .toMatchObject({ ok: true, result: 'first handshake survived' });

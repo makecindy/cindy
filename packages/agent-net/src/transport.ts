@@ -44,7 +44,7 @@ const PROLOGUE = 'cindy/agent-net/device-link/2';
 const SEND_PACKET_SIZE = 1350 - UDP_RELAY_UP_OVERHEAD;
 /** 握手要在这么久内完成，否则放弃这次连接（名册外的节点收不到任何回复）。 */
 const CONNECT_TIMEOUT_MS = 3_000;
-/** 关闭时最多等这么久让对端确认已写入的数据。 */
+/** Graceful close keeps receiving for this bounded window, as NativeChannel does. */
 const DRAIN_TIMEOUT_MS = 2_000;
 /** 和核心放弃握手的时间（`dead_after_us`）一样长。 */
 const REFUSAL_MEMORY_MS = 30_000;
@@ -96,6 +96,7 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 class CoreChannel implements PeerChannel {
   readonly remoteId: string;
   private readonly events = new ChannelEvents();
+  private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly outbound: SendStream;
   private readonly control: SendStream;
   private readonly localCandidates: Address[];
@@ -210,6 +211,7 @@ class CoreChannel implements PeerChannel {
       });
     });
     connection.on('close', () => {
+      clearTimeout(this.closeTimer); this.closeTimer = undefined;
       this.router.stop();
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
@@ -520,23 +522,25 @@ class CoreChannel implements PeerChannel {
   }
 
   close(options?: { drain?: boolean }): void {
-    if (this.events.closed) return;
-    this.router.stop();
-    this.events.close();
+    if (this.connection.closed) return;
     if (options?.drain === false) {
-      if (this.webrtcDeviceId && this.webrtcPort) {
-        this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
-        this.webrtcPort = null;
-      }
+      this.router.stop(); this.events.close();
       this.connection.close();
       return;
     }
-    // Keep `webrtcPort` attached until `connection.on('close')` fires after `closeWhenDrained()`
+    if (this.events.closed) return;
+    this.router.stop(); this.events.close();
+    // Keep `webrtcPort` attached until `connection.on('close')` fires after the drain
     // so Noise FIN/close frames can finish flushing over WebRTC.
     this.outbound.finish();
     this.control.finish();
     if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
-    void this.connection.closeWhenDrained(DRAIN_TIMEOUT_MS);
+    // Local FIN/ACK completion does not prove the peer's already-written data
+    // arrived. Retired channels keep their receiver for the same bounded grace
+    // as the native transport; endpoint shutdown and explicit abort still stop
+    // immediately, and a repeated graceful close never extends the deadline.
+    this.closeTimer = setTimeout(() => this.connection.close(), DRAIN_TIMEOUT_MS);
+    this.closeTimer.unref();
   }
 }
 
