@@ -14,7 +14,8 @@ import {
   readChatActors, readChatMe, readChatMessages, readChatRooms, readChatSnapshot, type ChatRequest, type Message, type Room,
 } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
-import { chatErrorDiagnostic, chatGroupFailure } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
 import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -65,8 +66,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   let authGeneration = 0;
   let execution: ReturnType<typeof createHostGroupExecutionEntry> | undefined;
   let starting: Promise<void> | undefined;
+  let executionScope: (() => boolean) | undefined;
   let executionGeneration = 0;
   let unavailableUntil = 0;
+  let startupFailures = 0;
+  let startupRetry: ReturnType<typeof setTimeout> | undefined;
   const writeAuthority = new AsyncLocalStorage<() => void>();
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
@@ -133,8 +137,22 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       description: botProfiles.description })
       .from(botProfiles).where(inArray(botProfiles.id, [...new Set(botIds)])) : [];
   }
+  function identityRetryAt(error: unknown, time: number): number {
+    if (!(error instanceof ChatResponseError)) return 0;
+    const cooldown = [401, 429].includes(error.status) ? time + CHAT_AUTH_RETRY_MS : 0;
+    return Math.max(error.retryAt ?? 0, cooldown);
+  }
   async function readIdentity() {
-    const [me, actors] = await Promise.all([readChatMe(request), readChatActors(request)]);
+    // A failed half of the identity read cannot release the retry while its sibling is still in flight.
+    const [meRead, actorsRead] = await Promise.allSettled([readChatMe(request), readChatActors(request)]);
+    if (meRead.status === 'rejected') {
+      const time = now();
+      if (actorsRead.status === 'rejected' && identityRetryAt(actorsRead.reason, time) > identityRetryAt(meRead.reason, time))
+        throw actorsRead.reason;
+      throw meRead.reason;
+    }
+    if (actorsRead.status === 'rejected') throw actorsRead.reason;
+    const me = meRead.value, actors = actorsRead.value;
     const self = chatId.parse(me?.actor?.id);
     if (!Array.isArray(actors)) throw new Error('INVALID_CHAT_RESPONSE');
     const directory = new Map(actors.filter(actor => actor && chatId.safeParse(actor.id).success).map(actor => [actor.id, actor]));
@@ -172,7 +190,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
 
   function stopExecution() {
     executionGeneration++;
+    executionScope = undefined;
     starting = undefined;
+    clearTimeout(startupRetry); startupRetry = undefined;
+    startupFailures = 0;
+    unavailableUntil = 0;
     const previous = execution;
     execution = undefined;
     previous?.dispose();
@@ -181,23 +203,35 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     if (!execution?.current()) throw new Error('CHAT_UNAVAILABLE');
     return execution;
   }
+  function scheduleStartupRetry(current: () => boolean) {
+    const delay = Math.max(1, Math.min(60_000, unavailableUntil - now()));
+    startupRetry = setTimeout(() => {
+      startupRetry = undefined;
+      if (!current()) return;
+      if (now() < unavailableUntil) scheduleStartupRetry(current);
+      else refreshExecution();
+    }, delay);
+    startupRetry.unref();
+  }
   function refreshExecution() {
     const install = ports.execution;
     const deviceId = install?.deviceId();
     const owner = getCurrentDbClientSnapshot();
     const endpoint = ports.endpoint?.();
     if (!install || !deviceId || !owner || !endpoint || !changes || disposed || isAppSessionBoundaryPending() || ports.profileHeld()) {
-      if (execution || starting) stopExecution();
+      if (executionScope) stopExecution();
       return;
     }
+    if (executionScope && !executionScope()) stopExecution();
     if (execution?.current()) { execution.refreshOwnership(); return; }
     if (starting || now() < unavailableUntil) return;
-    stopExecution();
-    const generation = executionGeneration;
+    clearTimeout(startupRetry); startupRetry = undefined;
+    const generation = ++executionGeneration;
     const hold = ports.profileHoldGeneration();
     const current = () => !disposed && executionGeneration === generation && !isAppSessionBoundaryPending() && !ports.profileHeld()
       && owner === getCurrentDbClientSnapshot() && deviceId === install.deviceId() && endpoint === ports.endpoint?.()
       && hold === ports.profileHoldGeneration();
+    executionScope = current;
     const controller = new AbortController();
     const assertCurrent = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
     const executionRequest: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string) => {
@@ -208,7 +242,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     };
     const pending = identity().then(person => {
       if (!current()) return;
-      if (!supportsHostGroupExecution(person.me, deviceId)) { unavailableUntil = now() + LIST_TTL_MS; return; }
+      if (!supportsHostGroupExecution(person.me, deviceId)) {
+        startupFailures = 0;
+        unavailableUntil = now() + LIST_TTL_MS;
+        return;
+      }
       const scope = { owner, endpoint, deviceId, actorId: person.self, current, request: executionRequest };
       const bound = createHostGroupExecutionEntry(scope, {
         ...install.bind(scope), me: person.me, assistant: person.assistant, projection: person.projection,
@@ -224,9 +262,20 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         },
       });
       execution = { ...bound, dispose() { controller.abort(); bound.dispose(); } };
+      startupFailures = 0;
+      unavailableUntil = 0;
       emitChanged('');
     }).catch(error => {
-      if (current()) { unavailableUntil = now() + LIST_TTL_MS; install.log(chatErrorDiagnostic(error)); }
+      if (!current()) return;
+      install.log(chatErrorDiagnostic(error));
+      if (error instanceof ZodError || (error instanceof ChatResponseError && !retryableResponse(error))) {
+        startupFailures = 0;
+        unavailableUntil = now() + LIST_TTL_MS;
+        return;
+      }
+      const time = now();
+      unavailableUntil = Math.max(identityRetryAt(error, time), time + chatWorkBackoffMs(++startupFailures));
+      scheduleStartupRetry(current);
     }).finally(() => { if (starting === pending) starting = undefined; });
     starting = pending;
   }

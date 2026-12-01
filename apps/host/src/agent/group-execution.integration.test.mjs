@@ -69,7 +69,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -113,7 +113,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
     groupAssistant: 1, groupAssistantDevice: 1, executionExecutor: 1, groupSingleSpeaker: 1, groupDiscussionParity: 1 };
   let cursor = 0;
   let authority = true;
-  const lostReceipts = new Map();
+  const lostReceipts = new Map(Object.entries(startupLosses ?? {}));
   function lose(phase) {
     const remaining = lostReceipts.get(phase) ?? 0;
     if (remaining < 1) return;
@@ -146,7 +146,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
   async function request(route, _signal, method = 'GET', body, actorId, beforeHop) {
     beforeHop?.();
     requests.push({ route, method, body, actorId });
-    if (route === '/me') return { actor: human, deviceId: hostId, capabilities: legacy ? {} : sendCaps, groupAssistantActorId: assistantId };
+    if (route === '/me') {
+      lose('identity');
+      return { actor: human, deviceId: hostId, capabilities: legacy ? {} : sendCaps, groupAssistantActorId: assistantId };
+    }
     if (route === '/actors') { lose('directory'); return structuredClone(actors); }
     if (route === '/conversations?limit=100') return [scope];
     if (route === '/executions/availability') {
@@ -370,8 +373,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
     text, division, mentions: { all: false, botIds: targets }, clientId: randomUUID(),
   });
   if (!legacy) {
-    await until(() => bound.executionReady() && sockets[0]?.sent.length, 'the G2 account subscription');
-    await advance();
+    if (!startupLosses) {
+      await until(() => bound.executionReady() && sockets[0]?.sent.length, 'the G2 account subscription');
+      await advance();
+    }
   } else await get();
   return { scope, human, botActor, actor, assistantId, guest, peerActor, requests, sockets, messages, members, failures, executions, plans, waiting,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
@@ -388,6 +393,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
       push(sockets.at(-1), null, [{ type: 'actor.changed', entityId: id }]);
     },
     queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
+    executionReady: () => bound.executionReady(), stopExecution: () => bound.stopExecution(),
     async restart() { await closeRuntime(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
     revoke: () => { authority = false; },
   };
@@ -466,6 +472,43 @@ test('retries the directory and availability after reconnect with no new work no
   assert.equal(reads('/actors') - beforeDirectory, 2);
   assert.equal(reads('/executions/availability') - beforeAvailability, 3);
   assert.equal(reads('/executions/claim'), 1);
+});
+
+// A signed-in Host has to recover work already waiting even when no client has opened a group (§4.4).
+test('recovers group executor startup after identity and directory failures', async t => {
+  const f = await fixture(t, { startupLosses: { identity: 1, directory: 2 } });
+  const reads = route => f.requests.filter(request => request.route === route).length;
+  await until(() => f.failures.length === 1, 'the failed identity startup');
+  const queued = f.enqueue(f.say(f.human, 'Waiting before the Host subscribes'));
+  await f.advance(1_000);
+  assert.equal(reads('/me'), 1);
+  assert.equal(f.sockets.length, 0);
+  await f.advance(1_500);
+  await until(() => f.failures.length === 2, 'the failed directory retry');
+  await f.advance(2_000);
+  assert.equal(reads('/me'), 2);
+  await f.advance(2_500);
+  await until(() => f.executionReady() && f.sockets[0]?.sent.length, 'the recovered account feed');
+  await f.advance();
+  await until(() => reads('/executions/availability') === 1, 'startup availability discovering queued work');
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the work claimed after startup recovery');
+  assert.match(session.sent[0], /Waiting before the Host subscribes/);
+  assert.equal(queued.status, 'running');
+  assert.equal(reads('/me'), 3);
+  assert.equal(reads('/actors'), 3);
+  assert.equal(f.sockets.length, 1);
+});
+
+test('cancels a pending startup retry when the Host stops group execution', async t => {
+  const f = await fixture(t, { startupLosses: { identity: 1 } });
+  await until(() => f.failures.length === 1, 'the startup error before stopping');
+  f.stopExecution();
+  const reads = f.requests.length;
+  await f.advance(60_000);
+  assert.equal(f.requests.length, reads);
+  assert.equal(f.executionReady(), false);
+  assert.equal(f.sockets.length, 0);
 });
 
 // An announced request for another lane must survive a failed scan without a fresh socket event (§4.4).
@@ -603,6 +646,10 @@ test('runs an authorized group handoff and retries task card updates after the l
   done(source, 'Created the review task');
   await until(() => row.status === 'succeeded', 'the initiating group reply');
   assert.equal(f.queue().activeGroupInput(target.id), undefined);
+  // Like Desktop, a child task cannot send to a hidden partner lane (§3). Its card still follows it.
+  const hidden = await f.sendToSession(target.id, { target_session_id: source.id, message: 'Return directly to the group lane' });
+  assert.equal(hidden.ok, false);
+  assert.equal(source.sent.length, 1);
   const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
   const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
   f.waiting.add(target.id);
@@ -854,6 +901,8 @@ test('keeps old Chat Server capabilities at G1 without idle probes', async t => 
   const group = (await f.get()).blocks[0];
   assert.equal(group.primitive, BOT_GROUP_READ_ONLY_PRIMITIVE);
   assert.equal(group.data.supportsGroupExecution, false);
+  const reads = f.requests.length;
   await f.advance(60_000);
+  assert.equal(f.requests.length, reads);
   assert.equal(f.requests.filter(req => req.route.startsWith('/executions/')).length, 0);
 });
