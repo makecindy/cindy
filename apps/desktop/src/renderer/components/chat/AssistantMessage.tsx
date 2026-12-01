@@ -85,8 +85,8 @@ import {
 /**
  * Streaming 渲染策略开关 (代码级 / 编译期):
  *   - false (默认) = 原方案: 全程把累积 content 喂给 MarkdownRenderer,由它内部
- *                    的 useStreamingReveal 匀速放出并按渲染耗时退避(DESIGN.md §14.4
- *                    Stream pacing)。视觉零取舍, streaming 中所有 markdown
+ *                    的 useStreamingReveal 匀速放出并按渲染耗时退避(chat-surfaces.md
+ *                    「Stream pacing」)。视觉零取舍, streaming 中所有 markdown
  *                    即时格式化, 但主线程负载最高 (大答复 + 大 doc 共存时易卡)。
  *   - true         = 行级提交方案 (codex 风格): 切成 committedText + pendingLine,
  *                    committedText 走 MarkdownRenderer + memo 跳过, pendingLine
@@ -209,7 +209,7 @@ interface AssistantMessageProps {
   replyToClientId?: string;
   /** Owning agent kind — gates Fork icon visibility via capabilities,
    *  same scheme as UserMessage. */
-  agentKind?: RendererAgentKind;
+  agentKind?: RendererAgentKind | 'acp';
   /** Owning session's remote SSH host id (null for local). Remote cc daemon
    *  sessions don't support the query-rebuild that Fork needs yet (MVP). */
   remoteHostId?: string | null;

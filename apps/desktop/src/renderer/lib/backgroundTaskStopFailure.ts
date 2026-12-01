@@ -9,25 +9,19 @@
  */
 
 import type { TFunction } from 'i18next';
-
-import { isTransientRemoteError } from '@/features/device-link/refreshRemoteSessions';
-import { extractIpcError } from '@/utils/ipcError';
+import { isRemoteSubagentControlUpdateRequired, remoteSubagentStopFailureKind } from '@cindy/maker-shared/agent-task';
 
 import { toast } from './toast';
 
-export function isRemoteControlUpdateRequired(error: unknown): boolean {
-  const code = extractIpcError(error)?.code;
-  return code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
-    || (error instanceof Error && /^\[CHANNEL_NOT_ALLOWED\]\s/.test(error.message));
-}
+export const isRemoteControlUpdateRequired = isRemoteSubagentControlUpdateRequired;
 
 export function reportBackgroundTaskStopFailure(error: unknown, t: TFunction): void {
-  if (isRemoteControlUpdateRequired(error)) {
+  const kind = remoteSubagentStopFailureKind(error);
+  if (kind === 'unsupported') {
     toast.warning(t('chat.backgroundActivity.remoteStopUnsupported'));
     return;
   }
-  const message = error instanceof Error ? error.message : String(error);
-  if (isTransientRemoteError(message) || extractIpcError(error)?.code === 'DEVICE_LINK_BUSY') {
+  if (kind === 'unreachable') {
     toast.warning(t('chat.backgroundActivity.remoteStopUnreachable'));
   }
 }

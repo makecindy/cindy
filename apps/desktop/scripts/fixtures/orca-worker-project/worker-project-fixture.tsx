@@ -59,6 +59,7 @@ const workers: WorkerInfo[] = ['frontend', 'reviewer'].map((role, index) => ({
   sessionId: role,
   role,
   agent: 'codex',
+  ...(role === 'reviewer' ? { agentDeviceId: 'studio-mac' } : {}),
   model: 'gpt-5',
   effort: 'high',
   label: null,

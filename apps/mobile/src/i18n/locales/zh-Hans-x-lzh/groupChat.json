@@ -34,9 +34,13 @@
   "list": {
     "noMessages": "尚无讯",
     "empty": "尚无群议。点 + 邀数字同伴，聚而成群，共论天下事。",
-    "running": "有同伴方忙"
+    "running": "有同伴方忙",
+    "preview": "{{name}}：{{text}}",
+    "previewYou": "君：{{text}}",
+    "task": "[事] {{text}}"
   },
   "create": {
+    "cloudBuddyReplyLimit": "以云端电脑为主力之同伴可入群，暂未能于群中作答。",
     "title": "新立群议",
     "nameLabel": "群议之名",
     "namePlaceholder": "如：周末踏青",
@@ -259,7 +263,16 @@
       "failed": "未成",
       "cancelled": "已罢",
       "timed-out": "逾时"
-    }
+    },
+    "live": {
+      "running": "方行",
+      "waiting": "待复",
+      "idle": "闲",
+      "failed": "有误"
+    },
+    "askedBy": "{{requester}} 所托",
+    "untitled": "无题之事",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "卷在机上，请归机打开",
@@ -371,6 +384,7 @@
     "failedStep": "第 {{step}} 步未竟"
   },
   "server": {
+    "cloudReadOnly": "此电脑暂未能于群中作答，仍可阅览及管理此群。",
     "attachmentTooLarge": "群议附件不得逾 {{size}} MB，请择较小之卷。",
     "offline": "群议暂不能连接，请再试。",
     "loadFailed": "群议暂不能读取，请再试。",
@@ -480,7 +494,9 @@
       "file": "卷宗",
       "share": "转传回复",
       "card": "笺卡"
-    }
+    },
+    "selectText": "择文",
+    "repliedToTopic": "复话题"
   },
   "mask": {
     "toolAccess": "工具之权柄",
@@ -654,6 +670,7 @@
     "resetAvatar": "复预设头像",
     "avatarFailed": "此群头像未能更换，请再试。",
     "inviteLinkNote": "将链接传予友人，彼确认后即加入。",
+    "publicAddressHint": "此乃本群公开之址，众人所分享者皆同一链。",
     "copy": "录之",
     "close": "阖",
     "copied": "邀请链接已录",
@@ -669,6 +686,7 @@
     "inviteLink": "邀请链接",
     "pasteLink": "贴邀请链接",
     "invitedBy": "{{name}} 邀君加入",
+    "publicGroup": "公群：持此链者皆可入",
     "accept": "应邀而入",
     "previewInvite": "续",
     "loadingInvite": "方读邀请…",
@@ -709,5 +727,18 @@
     "add": "增表情回应",
     "count": "{{emoji}} · {{count}} 人应之",
     "failed": "表情回应未能更易，请再试。"
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}，{{count}} 人应",
+    "moreLabel": "余 {{count}} 态",
+    "morePicker": "余态",
+    "pickerTitle": "添表情以应",
+    "detailsTitle": "众应",
+    "addMine": "应以 {{emoji}}",
+    "removeMine": "撤 {{emoji}}",
+    "loadReactorsFailed": "暂不可见应者",
+    "unknownMember": "群中人",
+    "you": "君",
+    "formerMember": "已去"
   }
 }

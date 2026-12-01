@@ -374,7 +374,8 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
   );
 
   const summaryOnly = data?.summaryOnly === true;
-  const Header = summaryOnly ? 'div' : 'button';
+  const canExpand = !summaryOnly || !!usage.apiUsage;
+  const Header = canExpand ? 'button' : 'div';
 
   return (
     <div
@@ -386,7 +387,7 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
       <Header
         data-chat-copy-content
         className="flex w-full items-center gap-2 text-left"
-        {...(!summaryOnly && {
+        {...(canExpand && {
           type: 'button' as const,
           onClick: () => setExpanded((prev) => !prev),
           'aria-expanded': expanded,
@@ -404,7 +405,7 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
             pct: Math.round(pct),
           })}
         </span>
-        {!summaryOnly && (
+        {canExpand && (
           <ChevronRight
             size={13}
             strokeWidth={1.8}
@@ -444,7 +445,7 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
         </div>
       )}
 
-      <Collapse open={expanded && !summaryOnly}>
+      <Collapse open={expanded && canExpand}>
         <div className="mt-2">
           {usage.model && (
             <div className="mb-2 truncate text-12 leading-[1.3] text-[var(--msg-tool-text)]">

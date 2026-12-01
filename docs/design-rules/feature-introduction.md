@@ -2,6 +2,8 @@
 
 > `DESIGN.md` 专题，规范效力相同。文中未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
 > 动效参数只在[开始引导](./first-run-guide.md#get-started-guide-entrance)「Get-started guide entrance」登记，本文不重复数值。
+> **读取时机**：新增或修改「第一次用到某个功能时」弹出的介绍页之前
+> **适用路径**：`apps/desktop/src/renderer/components/feature-intro/**`、`apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInboxIntro.tsx`、`apps/desktop/src/renderer/features/cc-agent/sidebar/ProjectIntro.tsx`
 
 用户第一次用到某个功能时，弹出一页介绍：一个标识、一句标题、一句话说明、三张各带一段小动画的
 卡片，和一个开始按钮。它来自新装 Cindy 的开始引导欢迎页（2026-11-11 定稿），2026-11-18 用户
@@ -37,17 +39,18 @@
 
 在 `components/feature-intro/` 里复用，不另画一套：
 
-- `FeatureIntroDialog`：弹窗本身。宽 640px（窄窗口时留 16px 边距），高度随内容、最多 88% 窗口高，
-  超出时在窗口内滚动。共用 `.modal-scrim` / `.modal-panel`。
-- `GuideCover`：页面内容，开始引导的欢迎页也用它。从上到下：
+- `FeatureIntroDialog`：弹窗本身。宽度与开始引导相同（见[开始引导](./first-run-guide.md#get-started-guide)「Fixed size」）；
+  高度随内容、最多 88% 窗口高（开始引导是固定高度），超出时在窗口内滚动。共用 `.modal-scrim` / `.modal-panel`。
+- `GuideCover`：页面内容，开始引导的欢迎页也用它。字号、卡片与动画舞台的尺寸两处相同，只在
+  [开始引导](./first-run-guide.md#get-started-guide)「Cover page」写一份。从上到下：
   1. **标识**：56px 中性底色方块里放这个功能自己的图标（与入口按钮相同的图标）。品牌标识只属于
      开始引导，功能介绍不用。
-  2. **标题**（28px）：一句话，说这是什么，例如「认识收件箱」。
-  3. **说明**（15px）：用一两句话说清这个功能对用户有什么用。
-  4. **三张卡片**：每张上方是一段小动画，下面是卡片标题（14px）和一句说明（13px）。三张卡片讲三件
+  2. **标题**：一句话，说这是什么，例如「认识收件箱」。
+  3. **说明**：用一两句话说清这个功能对用户有什么用。
+  4. **三张卡片**：每张上方是一段小动画，下面是卡片标题和一句说明。三张卡片讲三件
      用户需要知道的事，通常是「会看到什么」和「能做什么」。
   5. **开始按钮**：居中，点击关闭弹窗、留在这个功能里。
-  6. **一行小字**（12px）：告诉用户怎么关掉或切回，例如「随时可以用侧边栏顶部的按钮切回任务列表」。
+  6. **一行小字**：告诉用户怎么关掉或切回，例如「随时可以用侧边栏顶部的按钮切回任务列表」。
 - 关闭：开始按钮、右上角 × 和 Esc 都能关；点弹窗外面不关，避免没看就被误关。
 
 ## 小动画怎么做

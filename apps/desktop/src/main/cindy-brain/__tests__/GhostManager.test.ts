@@ -4442,7 +4442,8 @@ describe('GhostManager · uninstall', () => {
   });
 
   it.skipIf(!canLinkFile).each([null, 'acme'] as const)('does not resume %s uninstall through a linked final directory', async (namespace) => {
-    const installed = await manager.install(await makeCindy('original.cindy', goodManifest()), { namespace });
+    const file = await makeCindy('original.cindy', goodManifest());
+    const installed = await manager.install(file, { namespace });
     if (!('ghost' in installed)) throw new Error('expected installation');
     const relId = installedGhostPhysicalRelId(installed.ghost);
     const store = (manager as unknown as { receiptStore: GhostInstallReceiptStore }).receiptStore;
@@ -4455,9 +4456,45 @@ describe('GhostManager · uninstall', () => {
     const pending = store.readPendingMutationSync(relId);
     const previous = store.readForRecovery(relId);
     expect(await manager.uninstall(relId)).toMatchObject({ rejection: { code: 'not-installed' } });
+    expect(await manager.install(file, { namespace })).toHaveProperty('rejection');
     expect(store.readPendingMutationSync(relId)).toEqual(pending);
     expect(store.readForRecovery(relId)).toEqual(previous);
     expect(fs.readFileSync(path.join(outside, 'sentinel'), 'utf8')).toBe('keep');
+  });
+
+  // Unit, plugin-security §4: a same-id directory may appear while the store
+  // is waiting. Restart recovery tests do not exercise this reinstall guard.
+  it('keeps the journal and stops cleanup when the old install path is occupied during reinstall', async () => {
+    const privateFile = path.join(workDir, 'private-state.json');
+    let occupiedPath: string | undefined;
+    const warn = vi.fn();
+    manager = new GhostManager({ getRootDir: () => rootDir, log: { info: vi.fn(), warn }, onUninstallSourceState: async (_part, context) => {
+      if (!occupiedPath) return false;
+      await fs.promises.mkdir(occupiedPath);
+      await fs.promises.writeFile(path.join(occupiedPath, 'sentinel'), 'keep');
+      context.assertCurrent();
+      await fs.promises.rm(privateFile);
+    } });
+    const file = await makeCindy('original.cindy', goodManifest());
+    const installed = await manager.install(file);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const { ghost } = installed;
+    const relId = installedGhostPhysicalRelId(ghost);
+    const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    await fs.promises.writeFile(privateFile, 'original data');
+    expect(await manager.uninstall(relId, { cleanupPrivateState: true })).toEqual({ ok: true });
+    const pending = receipts.readPendingMutationSync(relId);
+    expect(pending).toMatchObject({ state: 'valid', mutation: { kind: 'uninstall' } });
+    expect(fs.existsSync(ghost.dir)).toBe(false);
+
+    occupiedPath = ghost.dir;
+    expect(await manager.install(file)).toHaveProperty('rejection.code', 'uninstall-cleanup-pending');
+    expect(warn).toHaveBeenCalledWith('ghost uninstall recovery before reinstall did not finish; journal retained',
+      { id: relId, code: 'UNKNOWN' });
+    expect(receipts.readPendingMutationSync(relId)).toEqual(pending);
+    expect(receipts.readForRecovery(relId)).toEqual({ state: 'missing' });
+    expect(await fs.promises.readFile(privateFile, 'utf8')).toBe('original data');
+    expect(await fs.promises.readFile(path.join(ghost.dir, 'sentinel'), 'utf8')).toBe('keep');
   });
 
   it('recovers a crashed builtin uninstall by persisting its tombstone before deletion', async () => {

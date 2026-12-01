@@ -16,15 +16,14 @@
  * families are accepted on every build.
  */
 
+import { isFeishuAppId } from '../../shared/feishuAppId.js';
+
 export class FeishuLinkValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'FeishuLinkValidationError';
   }
 }
-
-/** Feishu / Lark app id (`cli_` + opaque id); also the binding scopeId. */
-export const FEISHU_APP_ID_RE = /^cli_[A-Za-z0-9_]{1,64}$/;
 
 /** Web authorization page hosts (Feishu, Lark). */
 const FEISHU_AUTHORIZE_HOSTS = ['accounts.feishu.cn', 'accounts.larksuite.com'] as const;
@@ -117,7 +116,7 @@ export function parseFeishuConnectUrl(input: string): ValidFeishuConnectLink {
     if (!params.has(key)) fail(`Feishu binding URL is missing parameter: ${key}`);
   }
   const appId = params.get('client_id')!;
-  if (!FEISHU_APP_ID_RE.test(appId)) fail('Feishu binding URL has an invalid client_id');
+  if (!isFeishuAppId(appId)) fail('Feishu binding URL has an invalid client_id');
   // The callback belongs to the hook server (a localhost http address in
   // development); it only has to be an absolute http(s) URL here — the
   // platform itself enforces the app's registered redirect allowlist.
@@ -149,7 +148,7 @@ export function parseFeishuBotUrl(input: string): string {
   }
   const params = readParams(url, ['appId'], 'Feishu bot link');
   const appId = params.get('appId');
-  if (appId === undefined || !FEISHU_APP_ID_RE.test(appId)) {
+  if (!isFeishuAppId(appId)) {
     fail('Feishu bot link must carry a valid appId');
   }
   return url.toString();

@@ -441,12 +441,15 @@ export class VoiceConversationInput {
     if (wait === null) return;
     this.settleTimer = setTimeout(
       () => {
-        if (
-          this.closed ||
-          this.options.isCurrent?.() === false ||
-          this.settlementWait() !== 0
-        )
+        if (this.closed || this.options.isCurrent?.() === false) return;
+        const remaining = this.settlementWait();
+        if (remaining === null) return;
+        if (remaining > 0) {
+          // A timer can fire before the wall-clock deadline. Without another
+          // audio or ASR event, nothing else would pick up the finalized text.
+          this.scheduleSettlement();
           return;
+        }
         const text = this.draft();
         const segments = [...this.segments.values()];
         const usesTextFallback = segments.some((segment) => segment.audioEndPositionMs === undefined);
