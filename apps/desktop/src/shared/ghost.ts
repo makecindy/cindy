@@ -7,6 +7,7 @@ import { pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermission
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
+import { parseGhostAgentSettings, type GhostAgentSetting } from '@cindy/plugin-protocol';
 import { parseGhostRoutineEvents, type GhostRoutineEvents } from '@cindy/plugin-protocol';
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from '@cindy/plugin-protocol';
 import { activeGhostHarnesses, parseGhostHarnesses, type GhostHarnessDecl } from '@cindy/plugin-protocol';
@@ -415,7 +416,7 @@ export const GHOST_NODE_STDIO_B64_MAX_CHARS = 2 * 1024 * 1024;
 
 /** worker → 主机:代启/喂 stdin/收 stdin/杀进程。 */
 export type GhostNodeChildToHostMessage =
-  | (GhostPipeHostToolRequest & { reqId: string })
+  | (Omit<GhostPipeHostToolRequest, 'callId'> & { reqId: string; rpcId?: string })
   | { type: 'network-request'; reqId: string; request: Record<string, unknown> }
   | { type: 'authenticated-fetch'; reqId: string; rpcId: string; authorization: string; request: Record<string, unknown> }
   | { type: 'plugin-authorize'; reqId: string; rpcId: string; request: PluginAuthorizationRequest }
@@ -451,10 +452,16 @@ export function parseGhostNodeChildToHostMessage(raw: unknown): GhostNodeChildTo
     return { type: m.type, reqId: m.reqId, request: m.request as Record<string, unknown> };
   }
   if (m.type === 'host-tool-request') {
-    if (Object.keys(m).sort().join(',') !== 'args,reqId,server,tool,type' || !isChildId(m.reqId) ||
+    const keys = Object.keys(m).sort().join(',');
+    const hasRpcId = keys === 'args,reqId,rpcId,server,tool,type';
+    if ((!hasRpcId && keys !== 'args,reqId,server,tool,type') || !isChildId(m.reqId) ||
+      (hasRpcId && (typeof m.rpcId !== 'string' || !/^\d{1,16}$/.test(m.rpcId))) ||
       typeof m.server !== 'string' || typeof m.tool !== 'string' || !m.args || typeof m.args !== 'object' || Array.isArray(m.args)) return null;
     try { JSON.stringify(m.args); } catch { return null; }
-    return { type: m.type, reqId: m.reqId, server: m.server, tool: m.tool, args: m.args as Record<string, unknown> };
+    return {
+      type: m.type, reqId: m.reqId, server: m.server, tool: m.tool, args: m.args as Record<string, unknown>,
+      ...(hasRpcId ? { rpcId: m.rpcId as string } : {}),
+    };
   }
   if (m.type === 'authenticated-fetch') {
     if (!isChildId(m.reqId) || typeof m.rpcId !== 'string' || !/^\d{1,16}$/.test(m.rpcId)) return null;
@@ -1894,6 +1901,7 @@ export interface GhostManifest {
   mailReader?: import('@cindy/maker-shared/mail-message').MailReaderDeclaration;
   /** 注册给 agent 的工具声明；字段本身就是能力声明。 */
   tools?: GhostToolDecl[];
+  agentSettings?: GhostAgentSetting[];
   /** `@` 面板入口由已安装插件的 command 提供；不支持资源搜索字段。 */
   /**
    * Cindy 代办能力及范围。v2 清单里的旧字段名 model 在兼容校验层收入本字段。
@@ -7259,6 +7267,9 @@ function validateGhostManifestInput(
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
       ...(tools !== undefined ? { tools } : {}),
+      ...(prepared.schemaVersion === 3 && raw.agentSettings !== undefined
+        ? { agentSettings: parseGhostAgentSettings(raw.agentSettings, tools) }
+        : {}),
       ...(raw.mail === true ? { mail: true as const } : {}),
       ...(mailReader ? { mailReader: { ...(raw.mailReader as Record<string, unknown>), ...mailReader } } : {}),
       ...(card !== undefined || prepared.v3BaseCard || slots.includes('card')
@@ -7509,6 +7520,8 @@ export interface GhostPipeHostToolRequest {
   server: string;
   tool: string;
   args: Record<string, unknown>;
+  /** 可选：发起该宿主请求的在途 tool-call 配对号（仅经宿主派发器核验，不授予 session 身份）。 */
+  callId?: string;
 }
 
 export type GhostPipeHostRequest =

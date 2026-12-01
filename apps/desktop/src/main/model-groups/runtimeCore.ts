@@ -5,7 +5,7 @@
  */
 import { scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import type { ProviderView } from '@cindy/model-providers';
-import type { ModelGroupAgentKind, ModelGroupResolveRequest, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import type { ModelGroupAgentKind, ModelGroupResolveRequest } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ModelPricingCatalog } from '../../shared/regionalMoney.js';
@@ -57,7 +57,7 @@ export interface ModelGroupRuntimePorts {
   pluginEngines?(): readonly PluginEngineView[];
   localAgents(): readonly string[];
   harnessInstalled(agent: string, agentDeviceId?: string): Promise<boolean>;
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows: ModelGroupResolverDeps['quotaWindows'];
   innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null>;
   usageProfile?(options?: { dryRun?: boolean }): AutoUsageProfileSnapshot | null | Promise<AutoUsageProfileSnapshot | null>;
   runningSessions(): readonly ModelGroupRunningSession[];
