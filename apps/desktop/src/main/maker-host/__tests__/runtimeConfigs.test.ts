@@ -192,7 +192,8 @@ it('never treats a retired independent Claude account as a connected subscriptio
   configure('/tmp/xdt-maker-test-user-data');
   const readBuiltin = vi.fn(() => true);
   vi.doMock('../active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [
-    { id: 'claude-work', auth: { method: 'oauth', native: 'claude' } },
+    { id: 'claude-work', auth: { method: 'oauth', native: 'claude' }, routing: {} },
+    { id: 'custom-messages', auth: { method: 'none' }, routing: { 'claude-code': { supportsDeferredTools: true } } },
   ] }) }));
   vi.doMock('../claude-native-auth.js', () => ({ hasClaudeNativeLogin: readBuiltin }));
   // 不读开发机真实的 ~/.claude/settings.json(用户显式 ENABLE_TOOL_SEARCH 会改写断言)。
@@ -209,6 +210,10 @@ it('never treats a retired independent Claude account as a connected subscriptio
     expect(flags({ credentialMode: 'oauth-bearer', sessionProviderId: 'anthropic' } as never))
       .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '1', ENABLE_TOOL_SEARCH: 'true' });
     expect(readBuiltin).toHaveBeenCalledTimes(1);
+    const messages = { credentialMode: 'provider-oauth', sessionProviderId: 'custom-messages' } as const;
+    expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ATTRIBUTION_HEADER: '0' });
+    readOverride.mockReturnValueOnce('false');
+    expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'false' });
     // issue #7524:用户显式的 ENABLE_TOOL_SEARCH 经 runtime-configs 接线压过来源默认值,
     // 且只对本机 spawn 生效;远端 spawn 不读本机配置。
     readOverride.mockReturnValue('true');

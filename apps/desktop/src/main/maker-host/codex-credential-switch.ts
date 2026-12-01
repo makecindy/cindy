@@ -369,8 +369,8 @@ export function shouldCloseSessionForCredentialSwitch(
       hasClaudeNativeLogin()
     ) return true;
     // Tool Search is also spawn-time state, independent of the credential family.
-    if (claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native) !==
-      claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native)) return true;
+    if (claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native, current?.routing['claude-code']?.supportsDeferredTools) !==
+      claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native, next?.routing['claude-code']?.supportsDeferredTools)) return true;
   }
 
   // ── 远端压缩身份边界(codex, proxy-active)────────────────────────────────

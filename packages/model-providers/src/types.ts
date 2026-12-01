@@ -207,6 +207,7 @@ export interface RoutingDescriptor {
    * 未声明表示没有足够能力信息，调用方不得按模型名猜测。
    */
   supportsResponsesCustomTools?: boolean;
+  supportsDeferredTools?: boolean;
   /**
    * 该自定义 Provider 的 Codex Responses runtime 是否支持原生图片生成与编辑。
    * 缺省按 false 处理；它与模型图片输入能力独立，也不得从模型名推断。
@@ -864,6 +865,7 @@ export interface Catalog {
  * 两种端点，则两个 runtime 各有独立的 baseURL / 模型 / headers（见 CustomProviderConfig.runtimes）。
  */
 export interface CustomProviderRuntimeConfig {
+  supportsDeferredTools?: boolean;
   /** Follow current model defaults from this preset while its endpoint/protocol still match. */
   catalogPresetId?: string;
   /** 上游 wire protocol；缺省由 runtime agent 推导（Codex=Responses，Claude=Messages）。 */
