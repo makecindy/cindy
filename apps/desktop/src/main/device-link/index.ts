@@ -1243,6 +1243,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     onSessionClosed: (deviceId) => {
       stopFilePeerStreams(deviceId);
       linkedShareUpgrade?.noteSocketClosed(deviceId);
+      // If only the Agent-Net session flapped while the outer share socket stayed alive,
+      // re-arm under the widened anti-flap stability window so subscription-only peers still recover.
+      if (!linkTornDown && parseProviderSharePeer(deviceId)?.role === 'host'
+        && linkedProviderShareSessionSocket(deviceId) != null && !sessionLinks.ownsOutbound(deviceId)) {
+        linkedShareUpgrade?.noteSocketReady(deviceId);
+      }
     },
     // 链路回复带上这台的请求去重记忆是哪一份（dispatch.remoteInvokeEpoch），对方据此判断断线后能不能用原请求号再发。
     invokeEpoch: remoteInvokeEpoch,
@@ -1257,7 +1263,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   useAgentNetSessions({ laneFor: agentNetSessionLane, handlers: (deviceId) => {
     const handlers = sessionLinks.handlers(deviceId);
     queueMicrotask(() => {
-      if (!linkTornDown && agentNetSession(deviceId)) notifyRemoteInputPeerReady?.(deviceId);
+      if (!linkTornDown && agentNetSession(deviceId)) {
+        notifyRemoteInputPeerReady?.(deviceId);
+        if (parseProviderSharePeer(deviceId)?.role === 'host' && !sessionLinks.ownsOutbound(deviceId)) {
+          linkedShareUpgrade?.noteSocketReady(deviceId);
+        }
+      }
     });
     return handlers;
   } });
@@ -1308,6 +1319,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (parseProviderSharePeer(peer)?.role === 'host' && !sessionLinks.ownsOutbound(peer)
       && linkedProviderShareSessionSocket(peer) != null) {
       linkedShareUpgrade?.noteSocketReady(peer);
+    }
+  });
+  routedClient.onPresenceChanged((snap) => {
+    if (snap.online && parseProviderSharePeer(snap.deviceId)?.role === 'host'
+      && !sessionLinks.ownsOutbound(snap.deviceId)
+      && linkedProviderShareSessionSocket(snap.deviceId) != null) {
+      linkedShareUpgrade?.noteSocketReady(snap.deviceId);
     }
   });
   canUpgradeLinkedShareBackgroundLink = (peer: string): boolean =>

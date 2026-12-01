@@ -328,7 +328,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         const remaining = deadline - performance.now();
         if (remaining <= 0) break;
         if (this.options.connect && this.options.connectedAt?.(dst) == null) {
-          await this.prepareSession(dst, Math.min(CONNECT_WAIT_MS, remaining));
+          await this.prepareSession(dst, Math.min(CONNECT_WAIT_MS, remaining), remaining);
           if (this.available(dst) || this.stopped) break;
           if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
           const afterConnect = deadline - performance.now();
@@ -375,19 +375,23 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    * 还没连着对方电脑时：先连上（受邀者按需拨号，同账号对方此刻在线才拨），连上后会话还没到就再等一小段（sessionPendingMs）。
    * 连不上、对方不在线、对方是旧版（连上了但不宣告会话）都按时放行，由调用方照旧走 Device Link；拨号本来也是 Device Link 那条路要等的。
    */
-  async prepareSession(deviceId: string, connectWaitMs = CONNECT_WAIT_MS): Promise<void> {
+  async prepareSession(deviceId: string, connectWaitMs = CONNECT_WAIT_MS, totalBudgetMs?: number): Promise<void> {
     if (this.stopped || this.available(deviceId) || !this.options.connect) return;
+    const deadline = totalBudgetMs === undefined ? undefined : performance.now() + Math.max(0, totalBudgetMs);
+    const dialBudget = deadline === undefined ? connectWaitMs : Math.min(connectWaitMs, Math.max(0, deadline - performance.now()));
+    if (dialBudget <= 0) return;
     let connected = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       connected = await Promise.race([this.options.connect(deviceId),
         new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), Math.max(0, connectWaitMs));
+          timer = setTimeout(() => resolve(false), Math.max(0, dialBudget));
           (timer as { unref?: () => void }).unref?.();
         })]);
     } catch { return; } finally { clearTimeout(timer); }
     if (!connected || this.stopped || this.available(deviceId)) return;
-    const wait = this.sessionPendingMs(deviceId);
+    const pending = this.sessionPendingMs(deviceId);
+    const wait = deadline === undefined ? pending : Math.min(pending, Math.max(0, deadline - performance.now()));
     if (wait > 0) await this.awaitSession(deviceId, wait);
   }
 

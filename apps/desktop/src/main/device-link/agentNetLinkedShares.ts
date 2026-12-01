@@ -66,6 +66,8 @@ const RELINK_MIN_INTERVAL_MS = 5 * 60_000;
 const LINK_NEXT_SHARE_PACING_MS = 100;
 const EXECUTOR_PROOF_WAIT_MS = 3_000;
 const MAX_NOTED_EXECUTORS = 512;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+const MAX_SERVER_RETRY_AFTER_MS = 30 * 60_000;
 
 function jitteredTransientBackoffMs(failures: number, serverRetryUntil = 0, now = Date.now()): number {
   const index = Math.min(Math.max(0, failures - 1), TRANSIENT_BACKOFF_LADDER_MS.length - 1);
@@ -105,7 +107,7 @@ interface HostedGuest { memberId: string; deviceId: string; signingKey: string; 
 interface HostedLink { shareId: string; route: LinkRoute; guests: HostedGuest[]; pendingUnlink?: true }
 interface JoinedLink { shareId: string; memberId: string; seed: string; route: LinkRoute }
 interface VaultFile { version: 1; seed: string; hosted: HostedLink[]; joined: JoinedLink[] }
-interface CooldownEntry { until: number; kind: 'unsupported' | 'transient'; failures: number }
+interface CooldownEntry { until: number; kind: 'unsupported' | 'transient' | 'rate-limited'; failures: number }
 interface Live {
   link: JoinedLink;
   client?: DeviceLinkClient;
@@ -312,8 +314,21 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
   } catch (error) {
     s.guard();
     const status = error instanceof AgentNetSharingError ? error.status : 0;
+    const code = error instanceof AgentNetSharingError ? error.code : '';
     log.warn(`linking share ${short(peer.shareId)} on Agent-Net failed (${status || (error instanceof Error ? error.message : 'error')})`);
-    return { unavailable: status === 404 ? 'relay-unsupported' : 'link-failed' };
+    if (status === 404) return { unavailable: 'relay-unsupported' };
+    if (status === 429) {
+      const retryAfterMs = error instanceof AgentNetSharingError && typeof error.retryAt === 'number' && Number.isFinite(error.retryAt)
+        ? Math.min(MAX_SERVER_RETRY_AFTER_MS, Math.max(0, Math.ceil(error.retryAt - Date.now())))
+        : undefined;
+      return retryAfterMs && retryAfterMs > 0
+        ? { unavailable: 'rate-limited', retryAfterMs }
+        : { unavailable: 'rate-limited' };
+    }
+    if (code === 'LINKED_SHARE_LIMIT' || status === 403 || status === 409) {
+      return { unavailable: 'limit-reached' };
+    }
+    return { unavailable: 'link-failed' };
   }
   s.guard();
   const previous = s.vault.hosted.find(h => h.shareId === peer.shareId);
@@ -568,6 +583,13 @@ function setUnsupportedCooldown(s: State, shareId: string): void {
   s.cooldown.set(shareId, { until: Date.now() + UNSUPPORTED_COOLDOWN_MS, kind: 'unsupported', failures: 1 });
 }
 
+function setRateLimitedCooldown(s: State, shareId: string, retryAfterMs?: number): void {
+  const wait = retryAfterMs && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+    ? Math.min(MAX_SERVER_RETRY_AFTER_MS, Math.max(TRANSIENT_BACKOFF_LADDER_MS[0], Math.ceil(retryAfterMs)))
+    : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+  s.cooldown.set(shareId, { until: Date.now() + wait, kind: 'rate-limited', failures: 1 });
+}
+
 /**
  * 主机确认在线却连续多次不签放行证（如主机重装清盘或受邀钥匙列表淘汰）：
  * 用同一把已有 seed 幂等补登记（不轮换密钥、不删本地 JoinedLink），每 5 分钟最多一次。
@@ -598,7 +620,12 @@ function maybeRelinkSameSeed(s: State, live: Live): void {
       const parsed = parseProviderShareAgentNetLinkResponse(result.result);
       if (!parsed || 'unavailable' in parsed) {
         const reason = parsed && 'unavailable' in parsed ? parsed.unavailable : 'invalid';
-        if (reason === 'agent-net-off' || reason === 'relay-unsupported' || reason === 'invalid') {
+        if (reason === 'rate-limited') {
+          const wait = parsed && 'unavailable' in parsed && parsed.retryAfterMs ? parsed.retryAfterMs : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+          live.serverRetryUntil = Math.max(live.serverRetryUntil, Date.now() + Math.min(MAX_SERVER_RETRY_AFTER_MS, wait));
+          return;
+        }
+        if (reason === 'agent-net-off' || reason === 'relay-unsupported' || reason === 'limit-reached' || reason === 'invalid') {
           log.info(`share ${short(shareId)} returns to Device Link after relink check (${reason})`);
           forgetJoined(s, shareId, UNSUPPORTED_COOLDOWN_MS);
         }
@@ -811,7 +838,7 @@ function noteHostPresence(s: State, shareId: string, online: boolean): boolean {
   const live = s.live.get(shareId);
   if (live) wakeLiveShare(live, 'host-online');
   const cd = s.cooldown.get(shareId);
-  if (cd) {
+  if (cd && cd.kind !== 'rate-limited') {
     const floor = cd.kind === 'transient' ? HOST_RECONNECT_WAKE_FLOOR_MS : RECONNECT_CLEAR_FLOOR_MS;
     if (Date.now() - (s.attemptAt.get(shareId) ?? 0) >= floor) {
       s.cooldown.delete(shareId);
@@ -895,10 +922,14 @@ function scheduleNextLinkDrive(s: State, delayMs: number): void {
 
 function drivePendingLinks(s: State): void {
   if (state !== s || !bound || !guestEligible() || s.linking) return;
+  if (s.vault.joined.length >= MAX_LINKS) {
+    clearRetryTimer(s);
+    return;
+  }
   const poll = s.lastPoll;
   if (!poll?.invoke) return;
   const now = Date.now(), realm = getActiveAuthRealm();
-  let soonestTransientMs: number | null = null;
+  let soonestRetryMs: number | null = null;
   let candidate: ProviderShareReceived | undefined;
   for (const share of poll.received) {
     if (share.status !== 'active' || !(share.hostDeviceOnline ?? share.hostOnline)
@@ -909,13 +940,13 @@ function drivePendingLinks(s: State): void {
       candidate = share;
       break;
     }
-    if (cd.kind === 'transient') {
+    if (cd.kind === 'transient' || cd.kind === 'rate-limited') {
       const wait = cd.until - now;
-      if (soonestTransientMs === null || wait < soonestTransientMs) soonestTransientMs = wait;
+      if (soonestRetryMs === null || wait < soonestRetryMs) soonestRetryMs = wait;
     }
   }
   if (!candidate) {
-    if (soonestTransientMs !== null) scheduleNextLinkDrive(s, soonestTransientMs);
+    if (soonestRetryMs !== null) scheduleNextLinkDrive(s, soonestRetryMs);
     else clearRetryTimer(s);
     return;
   }
@@ -923,7 +954,15 @@ function drivePendingLinks(s: State): void {
   s.linking = candidate.shareId;
   const invoke = poll.invoke;
   void linkOne(s, candidate, invoke)
-    .catch((error: unknown) => { if (!ownerChanged(error)) log.warn(`moving share ${short(candidate.shareId)} to Agent-Net failed: ${String(error)}`); })
+    .catch((error: unknown) => {
+      if (!ownerChanged(error)) {
+        if (state === s && !s.vault.joined.some(j => j.shareId === candidate.shareId)) {
+          const cd = s.cooldown.get(candidate.shareId);
+          if (!cd || cd.until <= Date.now()) setTransientCooldown(s, candidate.shareId);
+        }
+        log.warn(`moving share ${short(candidate.shareId)} to Agent-Net failed: ${String(error)}`);
+      }
+    })
     .finally(() => {
       if (s.linking === candidate.shareId) s.linking = null;
       if (state === s && bound && guestEligible()) scheduleNextLinkDrive(s, LINK_NEXT_SHARE_PACING_MS);
@@ -998,8 +1037,13 @@ async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvo
   const parsed = parseProviderShareAgentNetLinkResponse(result.result);
   if (!parsed || 'unavailable' in parsed) {
     const reason = parsed && 'unavailable' in parsed ? parsed.unavailable : 'invalid';
-    if (reason === 'link-failed') setTransientCooldown(s, share.shareId);
-    else setUnsupportedCooldown(s, share.shareId);
+    if (reason === 'rate-limited') {
+      setRateLimitedCooldown(s, share.shareId, parsed && 'unavailable' in parsed ? parsed.retryAfterMs : undefined);
+    } else if (reason === 'link-failed') {
+      setTransientCooldown(s, share.shareId);
+    } else {
+      setUnsupportedCooldown(s, share.shareId);
+    }
     log.info(`share ${short(share.shareId)} stays on Device Link (${reason})`);
     return;
   }
@@ -1011,10 +1055,18 @@ async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvo
     log.warn(`share ${short(share.shareId)} offered an Agent-Net route this computer does not accept`);
     return;
   }
-  if (s.vault.joined.length >= MAX_LINKS) return;
-  s.cooldown.delete(share.shareId);
+  if (s.vault.joined.length >= MAX_LINKS) {
+    setUnsupportedCooldown(s, share.shareId);
+    return;
+  }
   const link: JoinedLink = { shareId: share.shareId, memberId: share.memberId, seed, route };
-  save(s, { ...s.vault, joined: [...s.vault.joined.filter(j => j.shareId !== share.shareId), link] });
+  try {
+    save(s, { ...s.vault, joined: [...s.vault.joined.filter(j => j.shareId !== share.shareId), link] });
+  } catch (error) {
+    setTransientCooldown(s, share.shareId);
+    throw error;
+  }
+  s.cooldown.delete(share.shareId);
   log.info(`share ${short(share.shareId)} moves to Agent-Net`);
   install(s, link);
 }

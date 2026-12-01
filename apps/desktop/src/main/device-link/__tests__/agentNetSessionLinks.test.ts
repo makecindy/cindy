@@ -1301,6 +1301,40 @@ describe('AgentNetSessionLinks', () => {
     expect(links.controller.ownsOutbound(hostKey)).toBe(true);
   });
 
+  // Unit: openAttested bounds dial + post-dial session wait to one shared deadline before falling back to primary().
+  it('caps scoped openAttested total wait across dial and post-dial session wait to a single deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const hostKey = providerShareHostPeer('share-budget', 'a-host');
+      const guestKey = providerShareGuestPeer('share-budget', 'member-1', 'g-guest');
+      const connectedAt = new Map<string, number>();
+      const { links } = pair({
+        connected: false, hostKey, controllerKey: guestKey,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        agentNetPeer: (id) => (id === hostKey ? 'online' : null),
+        connect: async (id) => {
+          // Dial succeeds right before the 3s ATTESTED_SESSION_WAIT_MS deadline, but no session ever arrives.
+          await new Promise<void>((resolve) => setTimeout(resolve, 2_800));
+          connectedAt.set(id, performance.now());
+          return true;
+        },
+      });
+      const startedAt = performance.now();
+      let primaryOpens = 0;
+      const openPromise = links.controller.openAttested(hostKey, openPayload, undefined, async () => {
+        primaryOpens += 1;
+        return { appVersion: 'dl-fallback', allowlistHash: 'dl' };
+      });
+      // Advance just past the 3s deadline (must NOT wait an extra 1.5s–4s sessionPendingMs on top).
+      await vi.advanceTimersByTimeAsync(3_100);
+      await expect(openPromise).resolves.toMatchObject({ appVersion: 'dl-fallback' });
+      expect(primaryOpens).toBe(1);
+      expect(performance.now() - startedAt).toBeLessThanOrEqual(3_100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Unit: atomically blocks new writes from old DL during handoff and defers old DL retirement until send queue drains.
   it('routes new writes to session atomically during handoff and defers retiring old DL until its send queue drains', async () => {
     const hostKey = providerShareHostPeer('share-race', 'a-host');

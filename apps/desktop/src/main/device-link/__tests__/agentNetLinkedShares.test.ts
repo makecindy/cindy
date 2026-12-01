@@ -21,13 +21,13 @@ import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 
 const OFFICIAL = 'https://agent-net.example.test';
-const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), http: vi.fn(), card: vi.fn(),
+const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), writeFail: false, http: vi.fn(), card: vi.fn(),
   api: null as any, active: true, agentNetEnabled: true, linkedSupported: true, onlyEncrypted: false, relayConnected: true,
   sessionRoute: null as null | ((peer: string) => unknown), openSocket: vi.fn(), scopedTarget: vi.fn(), executorCert: vi.fn() }));
 vi.mock('node:fs', () => ({ default: {
   existsSync: (file: string) => state.files.has(file), statSync: (file: string) => ({ size: state.files.get(file)?.length ?? 0 }),
   readFileSync: (file: string) => state.files.get(file), mkdirSync() {},
-  writeFileSync(file: string, data: string) { state.files.set(file, data); },
+  writeFileSync(file: string, data: string) { if (state.writeFail) throw new Error('ENOSPC'); state.files.set(file, data); },
   renameSync(from: string, to: string) { state.files.set(to, state.files.get(from)!); state.files.delete(from); },
   rmSync: (file: string) => state.files.delete(file),
 } }));
@@ -680,4 +680,75 @@ it('starts linking an initially offline share as soon as host presence comes onl
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(state.sessionRoute!(hostPeer)).toBe(sockets[0]);
   stop();
+});
+
+// Unit: propagates 429 Retry-After as a non-wakeable cooldown and backs off on vault save failures without a 100ms hot loop.
+it('preserves host 429 Retry-After across wakes and backs off on save failures without hot-looping', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    const host = accountNetwork('remote-host', 'remote-owner');
+    const route = { server: OFFICIAL, networkId: 'account:remote-owner', rootPublicKey: host.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+    const guestId = __testing.transportIdentity('share-1', 'A'.repeat(43));
+
+    // 1. Host 429 Retry-After (45s) propagates through handleProviderShareAgentNetLink and resists wakeLinkedProviderShares.
+    let registerCalls = 0;
+    state.http.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/provider-shares/linked')) {
+        registerCalls += 1;
+        if (registerCalls === 1) {
+          return new Response(JSON.stringify({ error: { code: 'RATE_LIMITED' } }), { status: 429, headers: { 'Retry-After': '45' } });
+        }
+        return new Response(JSON.stringify({ error: { code: 'LINKED_SHARE_LIMIT' } }), { status: 403 });
+      }
+      return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    });
+    const host429 = await handleProviderShareAgentNetLink(
+      providerShareGuestPeer('share-1', 'member-1', 'guest-dev'),
+      { version: 1, signingKey: guestId.signingKey, transportKey: guestId.transportKey },
+    );
+    expect(host429).toMatchObject({ unavailable: 'rate-limited' });
+    expect('retryAfterMs' in host429 && host429.retryAfterMs).toBeGreaterThanOrEqual(44_000);
+
+    const hostLimit = await handleProviderShareAgentNetLink(
+      providerShareGuestPeer('share-1', 'member-1', 'guest-dev'),
+      { version: 1, signingKey: guestId.signingKey, transportKey: guestId.transportKey },
+    );
+    expect(hostLimit).toEqual({ unavailable: 'limit-reached' });
+
+    // 2. Switch to guest user and verify non-wakeable 429 cooldown + save() failure backoff.
+    state.key = 'owner-guest';
+    let invokeCount = 0;
+    const invoke = vi.fn(async () => {
+      invokeCount += 1;
+      if (invokeCount === 1) return { ok: true as const, result: host429 };
+      return { ok: true as const, result: { route } };
+    });
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    const routed = new RoutedDeviceLinkClient(options);
+    const stop = bindAgentNetSharing(routed, options);
+    linkReceivedProviderShares({ received: [share()], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Waking before Retry-After expires must NOT fire another registration.
+    wakeLinkedProviderShares('network-changed');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Simulate vault save failure on the post-Retry-After attempt: must back off instead of looping every 100ms.
+    state.writeFail = true;
+    try {
+      await vi.advanceTimersByTimeAsync(36_000);
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      state.writeFail = false;
+      stop();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
