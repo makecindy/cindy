@@ -1164,7 +1164,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const renderMessageScroll = useCallback(
@@ -10866,12 +10866,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 列表与详情共用预览、确认、写序与失败回滚；只在实际提交时退出详情。
       const isCurrent = () => sessionSubscriptionIdentityRef.current === sessionSubscriptionIdentity;
       if (!isCurrent()) return;
+      const advanceAfterRemoval = prepareSessionRemovalAdvance?.({
+        sessionId,
+        deviceId,
+        source: session.source,
+      });
       return patchSessionFromList(session, patch, async (isLatest) => {
         const canConfirm = () => isCurrent() && isLatest();
         return (
               canConfirm() && (await (prepare?.(canConfirm) ?? true)) && canConfirm()
             );
-      }, goBackToHome).catch((err: unknown) => {
+      }, () => {
+        if (!isCurrent()) return;
+        if (advanceAfterRemoval?.()) return;
+        goBackToHome();
+      }).catch((err: unknown) => {
         Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
       });
     }
@@ -10886,7 +10895,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ? session.sideChatPromoted ? 'task' : session.source === 'side-chat' ? 'side-chat' : undefined
       : undefined;
     if (leavesDetailScreen) {
-      goBackToHome();
+      const advanceAfterRemoval = prepareSessionRemovalAdvance?.({
+        sessionId,
+        deviceId,
+        source: session.source,
+      }, { includeArchived: session.status === 'archived' });
+      if (!advanceAfterRemoval?.()) goBackToHome();
     }
     // 写序登记、出网链路、对账/回滚全部对齐首页字段级契约(review P1/P2 多轮:守卫
     // 是跨页面单例,粒度必须与首页一致):writeGuardFields 登记(delete/archive 移行
@@ -10935,8 +10949,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             // A cached mobile row can outlive its desktop session. An exact
             // NOT_FOUND proves that the remote row is gone, so retire the
             // local mirror instead of restoring a row that can never sync.
+            const advanceAfterOrphanRemoval = !leavesDetailScreen
+              ? prepareSessionRemovalAdvance?.({
+                  sessionId,
+                  deviceId,
+                  source: session.source,
+                }, { includeArchived: session.status === 'archived' })
+              : undefined;
             remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
-            if (!leavesDetailScreen) goBackToHome();
+            if (!leavesDetailScreen && !advanceAfterOrphanRemoval?.()) goBackToHome();
             return;
           }
           if (fields.includes('status')) {
@@ -10973,7 +10994,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         releasePending();
       }
     })();
-  }, [currentSession, deviceId, goBackToHome, invoke, maker, patchSessionFromList, sessionId, sessionSubscriptionIdentity, t]);
+  }, [currentSession, deviceId, goBackToHome, invoke, maker, patchSessionFromList, prepareSessionRemovalAdvance, sessionId, sessionSubscriptionIdentity, t]);
 
   // 插件卡片「立即归档」走与菜单相同的流程;合并后自动归档在离开任务页时进行(与电脑端同一规则)。
   const archiveFromCard = useCallback(() => {

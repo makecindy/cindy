@@ -15,6 +15,7 @@ import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { motionDuration, motionEasing } from '@/theme/tokens';
 import type { RemoteSessionListItem } from './sessionList';
+import type { SidebarSessionRemovalBridge } from './sessionRemovalNavigation';
 import { MobileHome } from './HomeSurface';
 import { PaneEdgeInsetProvider, usePaneEdgeInset, useSessionPaneDivider } from './SessionPaneDivider';
 import { NativeHistoryHost, NativeHistorySlot, NativeTaskDrawerHost, taskDrawerHandoffAvailable } from './NativeResidentHistory';
@@ -140,7 +141,7 @@ export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawer
 }
 
 export function SessionListDrawerSurface({ currentSessionId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
-  onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, open, width, topInset, resize, motion, retainedHeight, onColumnReady, retainPresentation = false,
+  onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight, onColumnReady, retainPresentation = false,
 }: {
   currentSessionId: string;
   /** The root owns this exit even after the originating route loses focus. */
@@ -164,6 +165,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   onSelectSession?(item: RemoteSessionListItem): void;
   runNavigation(action: () => void): void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
+  sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
   open: boolean;
   width: number;
   /** Floating drawer only: its right edge drags the shared task-list width,
@@ -514,10 +516,10 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const selectHomeSession = useCallback((item: RemoteSessionListItem) => homeHost.current.onSelectSession?.(item), []);
   const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
-  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={persistent ? residentEdgeInset : edge.rowInset}><MobileHome newSessionActionRef={newSessionActionRef} width={shownWidth} currentSessionId={currentSessionId}
+  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={persistent ? residentEdgeInset : edge.rowInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId}
     newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
-  [newSessionActionRef, shownWidth, currentSessionId, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
   // Remove a collapsed column in this render, before Home receives width=0.
   // The layout effect still settles motion and suppresses modal-close callbacks.
   // The existing native host keeps Fabric ownership while its plain content

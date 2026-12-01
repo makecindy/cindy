@@ -15,6 +15,7 @@ import type { RemoteSessionListItem } from '../session/sessionList';
 
 const state = vi.hoisted(() => ({
   focused: true,
+  persistent: true,
   back: vi.fn(),
   canGoBack: true,
   replace: vi.fn(),
@@ -65,7 +66,7 @@ vi.mock('../session/RecentMessageHistories', () => ({
 vi.mock('../session/NativeResidentHistory', () => ({ NativeTaskDrawerHost: null, NativeHistoryHost: null, NativeHistorySlot: null }));
 vi.mock('react-native-reanimated', () => ({ cancelAnimation: vi.fn() }));
 vi.mock('../session/ResidentHomeList', () => ({ useSessionSidebarWidthPreference: () => ({ width: null }), useSessionPaneLayout: () => ({
-  persistent: true, sidebarWidth: 320, detail: { x: 320, y: 0, width: 680, height: 800 },
+  persistent: state.persistent, sidebarWidth: state.persistent ? 320 : 0, detail: { x: state.persistent ? 320 : 0, y: 0, width: state.persistent ? 680 : 1000, height: 800 },
 }) }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
   useAdaptiveWindowDimensions: () => ({ width: 1000, height: 800, fontScale: 1 }),
@@ -97,6 +98,7 @@ describe('side chat task lifecycle', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     state.focused = true;
+    state.persistent = true;
     state.back.mockClear();
     state.canGoBack = true;
     state.replace.mockClear();
@@ -413,5 +415,73 @@ describe('side chat task lifecycle', () => {
     remove('host', 'next');
     expect(state.back).toHaveBeenCalledTimes(2);
     expect(host.querySelector('textarea')).toBeNull();
+  });
+
+  // Unit regression: in dual-pane mode, archiving/completing the open task (via
+  // detail chrome OR sidebar bridge) switches in place to the next task without
+  // returning to Home; non-current rows, single-column mode, and intervening
+  // navigation must not hijack the open screen.
+  it('advances in place to the next task in dual-pane mode and guards non-current / single-column transitions', () => {
+    const order: string[] = [];
+    state.replaceParams.mockImplementation(() => order.push('navigate'));
+    let chromeRef!: Parameters<ComponentProps<typeof SessionTaskLayout>['children']>[0];
+    const renderLayout = () => act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        chromeRef = chrome;
+        chrome.beforeSessionSwitchRef.current = () => order.push('discard');
+        return <textarea aria-label="Task body" />;
+      }}</SessionTaskLayout>,
+    ));
+    const item = (id: string, deviceId = 'host') => ({
+      session: { id, status: 'active', canonicalDeviceId: deviceId, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Mac' },
+      title: id,
+    }) as unknown as RemoteSessionListItem;
+
+    state.route = { deviceId: 'host', sessionId: 'b' };
+    renderLayout();
+
+    const bridge = state.sidebar!.sessionRemovalBridgeRef!.current;
+    let visible = [item('a'), item('b'), item('c')];
+    let inboxPending = [item('a'), item('b'), item('c')];
+    const prepareNextSelection = vi.fn((next: RemoteSessionListItem) => next);
+    bridge.readSnapshot = () => ({ inboxPendingItems: inboxPending, visibleItems: visible });
+    bridge.prepareNextSelection = prepareNextSelection;
+
+    // 1. Archiving a different task from the sidebar never changes the open task.
+    const otherAdvance = bridge.prepareAdvance!({ sessionId: 'a', deviceId: 'host' });
+    expect(otherAdvance()).toBe(false);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    // 2. Archiving the current task snapshots before removal, cleans outgoing state,
+    //    and switches in-place to the next task (even after the row was preview-hidden).
+    const advance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'b', deviceId: 'host' });
+    visible = [item('a'), item('c')];
+    inboxPending = [item('a'), item('c')];
+    expect(advance()).toBe(true);
+    expect(advance()).toBe(false); // one-shot
+    expect(order).toEqual(['discard', 'navigate']);
+    expect(prepareNextSelection).toHaveBeenCalledWith(expect.objectContaining({ title: 'c' }));
+    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'host', deviceName: 'Mac', sessionId: 'c', sessionEntry: 'taskList',
+    });
+    expect(state.back).not.toHaveBeenCalled();
+
+    // 3. Intervening navigation before commit cancels the stale advance.
+    state.replaceParams.mockClear();
+    state.route = { deviceId: 'host', sessionId: 'c' };
+    renderLayout();
+    const staleAdvance = bridge.prepareAdvance!({ sessionId: 'c', deviceId: 'host' }, { preferInboxPending: true });
+    state.route = { deviceId: 'host', sessionId: 'a' };
+    renderLayout();
+    expect(staleAdvance()).toBe(false);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    // 4. Single-column mode (or rotation to single-column before commit) does not advance.
+    const rotatingAdvance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' });
+    state.persistent = false;
+    renderLayout();
+    expect(rotatingAdvance()).toBe(false);
+    expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })()).toBe(false);
+    expect(state.replaceParams).not.toHaveBeenCalled();
   });
 });

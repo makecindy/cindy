@@ -462,3 +462,95 @@ describe('inbox clear celebration disposition settling', () => {
     expect(takeInboxClear([inboxCelebrationRowKey(snoozeTask)])).toEqual({ status: 'success', origin: null });
   });
 });
+
+// Unit regression: dual-pane sidebar archive and inbox complete (online archive,
+// pinned/automation mark-read, offline queue) must prepare the advance snapshot
+// up front and commit it only once the action actually applies/succeeds.
+describe('dual-pane session removal advance in useSessionListActions', () => {
+  it('advances on archive, skips restore, and respects schedule confirmation cancel', async () => {
+    const activeTask = { ...task, id: 'task-active', status: 'active' } as RemoteSession;
+    const archivedTask = { ...task, id: 'task-archived', status: 'archived' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', activeTask);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_host, channel) => {
+      if (channel === 'local-db:sessions:patch-meta') return { ...activeTask, status: 'archived' };
+      return [];
+    });
+    const commit = vi.fn(() => true);
+    const prepare = vi.fn(() => commit);
+    function Probe() {
+      actions = useSessionListActions({ prepareSessionRemovalAdvance: prepare });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+
+    // Archiving active task snapshots and commits advance.
+    await act(async () => { actions.archiveSession(activeTask); });
+    expect(prepare).toHaveBeenCalledWith(activeTask, { preferInboxPending: false, includeArchived: false });
+    expect(commit).toHaveBeenCalledOnce();
+
+    // Restoring an archived task never triggers removal advance.
+    prepare.mockClear();
+    commit.mockClear();
+    await act(async () => { actions.archiveSession(archivedTask); });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+
+    // Cancelling bound-schedule confirmation must not advance.
+    const scheduledTask = { ...task, id: 'task-sched', status: 'active', source: 'scheduler' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', scheduledTask);
+    mocks.invoke.mockImplementation(async (_host, channel) => {
+      if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Nightly', status: 'active', targetSessionId: 'task-sched' }];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      return [];
+    });
+    vi.mocked(Alert.alert).mockImplementation((_title, _msg, buttons) => {
+      buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+    });
+    await act(async () => { actions.archiveSession(scheduledTask); });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it.each(['online-archive', 'pinned-mark-read', 'automation-mark-read', 'mark-read-failed', 'offline-queue'] as const)(
+    'inbox complete handles %s advance semantics',
+    async (mode) => {
+      const target = {
+        ...task,
+        id: `inbox-${mode}`,
+        status: 'active',
+        ...(mode === 'pinned-mark-read' ? { pinnedAt: '2026-12-01T00:00:00Z' } : {}),
+      } as RemoteSession;
+      remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', target);
+      vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+      mocks.invoke.mockImplementation(async (_host, channel) => {
+        if (channel === 'notification:clear-session-attention' && mode === 'mark-read-failed') {
+          throw new Error('permission denied');
+        }
+        if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+        if (channel === 'local-db:sessions:patch-meta') return { ...target, status: 'archived' };
+        return [];
+      });
+      const commit = vi.fn(() => true);
+      const prepare = vi.fn(() => commit);
+      function InboxProbe() {
+        actions = useSessionListActions({
+          inboxMode: true,
+          userId: 'user-1',
+          hasActiveAutomation: () => mode === 'automation-mark-read' || mode === 'mark-read-failed',
+          isDeviceOffline: () => mode === 'offline-queue',
+          prepareSessionRemovalAdvance: prepare,
+        });
+        return null;
+      }
+      act(() => root.render(createElement(InboxProbe)));
+      await act(async () => { actions.sessionSwipeControls.onComplete?.(target); });
+      expect(prepare).toHaveBeenCalledWith(target, { preferInboxPending: true });
+      if (mode === 'mark-read-failed') {
+        expect(commit).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+      }
+    },
+  );
+});

@@ -19,6 +19,10 @@ import {
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
 import { taskListSessionTarget } from './sessionDrawerNavigation';
+import {
+  collectVisibleHomeSessionItems,
+  type SidebarSessionRemovalBridge,
+} from './sessionRemovalNavigation';
 import type { ViewInstance } from 'react-native';
 import { useTaskListNavigation } from './useTaskListNavigation';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -538,6 +542,7 @@ export interface MobileHomeProps {
   onSelectSession?: (item: RemoteSessionListItem) => void;
   runNavigation?: (action: () => void) => void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
+  sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
 const ActiveHomeSession = createContext<string | undefined>(undefined);
 /** Nested automation rows share their owning list's scroll invalidation. */
@@ -577,7 +582,7 @@ export function MobileHome(props: MobileHomeProps) {
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, onSelectSession, runNavigation, newSessionActionRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
   const ownedSharedTasks = useSharedTasks();
   // The retained page and its visible sidebar must never release each other's subscriptions.
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
@@ -874,6 +879,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     userId: homeCacheUserId,
     isDeviceOffline: (deviceId) =>
       getPresenceAvailability(deviceId) === false || unresponsiveDevicesRef.current.has(deviceId),
+    prepareSessionRemovalAdvance: (session, options) =>
+      sessionRemovalBridgeRef?.current.prepareAdvance?.({
+        sessionId: session.id,
+        deviceId: session.source === 'plugin-page'
+          ? (session.deviceLinkDeviceId ?? session.canonicalDeviceId)
+          : (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
+        source: session.source,
+      }, options) ?? null,
   });
   // 实测 header 高度(onLayout),用于下拉菜单定位;字体放大等导致 header 超过 HOME_HEADER_MIN_HEIGHT 时不再错位。
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
@@ -3191,6 +3204,51 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     newSessionActionRef.current = action;
     return () => { if (newSessionActionRef.current === action) newSessionActionRef.current = null; };
   }, [newSessionActionRef, openNewSession]);
+
+  const visibleListSnapshotInputRef = useRef({
+    sections,
+    sharedRows,
+    sharedCollapsed,
+    collapsedProjectKeys,
+    expandedAutomationGroups,
+    dialogueShowAll,
+  });
+  visibleListSnapshotInputRef.current = {
+    sections,
+    sharedRows,
+    sharedCollapsed,
+    collapsedProjectKeys,
+    expandedAutomationGroups,
+    dialogueShowAll,
+  };
+  useLayoutEffect(() => {
+    const bridge = sessionRemovalBridgeRef?.current;
+    if (!bridge) return;
+    const readSnapshot = (options?: { includeArchived?: boolean }) => collectVisibleHomeSessionItems({
+      ...visibleListSnapshotInputRef.current,
+      projectPreviewLimit: PROJECT_PREVIEW_LIMIT,
+      isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
+      includeArchived: options?.includeArchived,
+    });
+    const prepareNextSelection = (item: RemoteSessionListItem): RemoteSessionListItem => {
+      swipeRegistry.closeOpenRow();
+      holdViewedPriorityRank(homeViewedPriorityHold, item.session.id, priorityContextRef.current);
+      advanceViewedPriorityHold(homeViewedPriorityHold, item.session.id, priorityContextRef.current, Date.now());
+      leftHomeForSessionRef.current = true;
+      setPriorityHoldEpoch((epoch) => epoch + 1);
+      const worker = workerTargets.current.get(item.session.id);
+      if (worker && !('searchFocusClientId' in item) && !('searchLocallyCached' in item)) {
+        return { ...item, session: worker };
+      }
+      return item;
+    };
+    bridge.readSnapshot = readSnapshot;
+    bridge.prepareNextSelection = prepareNextSelection;
+    return () => {
+      if (bridge.readSnapshot === readSnapshot) bridge.readSnapshot = null;
+      if (bridge.prepareNextSelection === prepareNextSelection) bridge.prepareNextSelection = null;
+    };
+  }, [sessionRemovalBridgeRef, swipeRegistry, workerTargets]);
 
   // 掌机模式:首页长按语音键直接开新任务并开始说话(新建页聚焦后接手这次按住)。
   useHandheldVoiceKey({
