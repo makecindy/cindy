@@ -477,11 +477,11 @@ describe('pending exec-server reads', () => {
     const pushStarted = new Promise<void>((resolve) => { started = resolve; });
     const relay = new ExecServerRelay({
       codexPath: 'codex', cwd: root, workspace: new ExecutorWorkspace({ workingDir: root }),
-      authorize: () => ({ ok: true }), log: { warn },
+      authorize: (action) => ({ ok: !(action.kind === 'read' && action.path.endsWith('denied')), reason: 'private-reason' }), log: { warn },
       push: async () => { started(); await pushing; },
     });
-    const read = (id: string) => relay.handle({ t: 'ws', connId: 'c1', kind: 'message',
-      data: JSON.stringify({ id, method: 'fs/readFile', params: { path: path.join(root, 'private-file') } }) });
+    const read = (id: string, file = 'private-file') => relay.handle({ t: 'ws', connId: 'c1', kind: 'message',
+      data: JSON.stringify({ id, method: 'fs/readFile', params: { path: path.join(root, file) } }) });
     const reply = (id: string) => spawned.outputs[0].write(JSON.stringify({ id, result: 'private-content' }) + '\n');
     try {
       relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
@@ -489,15 +489,18 @@ describe('pending exec-server reads', () => {
       read('private-reply');
       reply('private-reply');
       await pushStarted;
+      read('private-denied-id', 'denied');
       await vi.advanceTimersByTimeAsync(15_000);
       expect(warn.mock.calls).toEqual([
         ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-child-reply', elapsedMs: 15_000 }],
         ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-push', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-push', elapsedMs: 15_000 }],
       ]);
       delivered();
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(2));
       read('completed');
       reply('completed');
-      await vi.waitFor(() => expect(relay.stats().pushes).toBe(2));
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(3));
       warn.mockClear();
       await vi.advanceTimersByTimeAsync(15_000);
       expect(warn).not.toHaveBeenCalled();

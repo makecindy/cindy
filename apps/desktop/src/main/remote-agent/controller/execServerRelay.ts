@@ -678,21 +678,25 @@ export class ExecServerRelay {
 
   private reject(connId: string, id: unknown, decision: ExecutorGateDecision): void {
     this.counts.rejected += 1;
-    const reads = this.connections.get(connId)?.reads;
-    if (typeof id === 'string' || typeof id === 'number') {
-      const read = reads?.get(id);
-      if (read) {
-        clearTimeout(read.timer);
-        reads?.delete(id);
-      }
-    }
+    const connection = this.connections.get(connId);
     // 被闸门拦下的启动没有到 exec-server，不会有进程。
-    this.connections.get(connId)?.starting.delete(JSON.stringify(id));
-    this.connections.get(connId)?.overlays.delete(JSON.stringify(id));
+    connection?.starting.delete(JSON.stringify(id));
+    connection?.overlays.delete(JSON.stringify(id));
     this.sendMessage(connId, JSON.stringify({
       id,
       error: { code: -32001, message: this.deps.workspace.mapTextForAgent(decision.reason ?? 'Not allowed in this workspace.') },
-    }));
+    }), this.observePush(connection, id));
+  }
+
+  private observePush(connection: Connection | undefined, id: unknown): (() => void) | undefined {
+    if (!connection || (typeof id !== 'string' && typeof id !== 'number')) return;
+    const read = connection.reads.get(id);
+    if (!read) return;
+    read.phase = 'awaiting-push';
+    return () => {
+      clearTimeout(read.timer);
+      if (connection.reads.get(id) === read) connection.reads.delete(id);
+    };
   }
 
   private rejectInvalidPath(connId: string, id: unknown, message: string): void {
@@ -716,11 +720,7 @@ export class ExecServerRelay {
       if (connection.closed) return;
       const projected = await this.projectOutbound(line, connId, connection, value);
       if (connection.closed) return;
-      if (read) read.phase = 'awaiting-push';
-      this.sendMessage(connId, projected, read ? () => {
-        clearTimeout(read.timer);
-        if (connection.reads.get(id as string | number) === read) connection.reads.delete(id as string | number);
-      } : undefined);
+      this.sendMessage(connId, projected, read && connection.reads.get(id as string | number) === read ? this.observePush(connection, id) : undefined);
     }).catch(() => {
       // 不发送未投影的本机路径；只结束这条连接，不能影响同一设备上的其它任务。
       if (!connection.closed) {
