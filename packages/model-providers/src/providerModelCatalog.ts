@@ -1,3 +1,4 @@
+import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { previousModelGenerations } from './modelGeneration.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 import { providerEndpointBindings } from './providerEndpointTemplate.js';
@@ -86,7 +87,8 @@ const manufacturerGenerationRows = ['openai', 'anthropic', 'google', 'xai', 'dee
 
 // Account roots share model records, while each account keeps its own destination.
 function copilotCatalogEndpoint(endpoint: string): string {
-  return /^https:\/\/api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com(?:\/v1)?$/.test(endpoint)
+  const url = parseCopilotAccountUrl(endpoint);
+  return url && !url.search && !url.hash && /^\/(?:v1)?$/.test(url.pathname)
     ? 'https://api.individual.githubcopilot.com' : endpoint;
 }
 
@@ -196,9 +198,10 @@ export function providerPresetModelRecord(presetId: string | undefined, modelId:
 /** Preserve the upstream adapter identity, independently of a user's connection UUID. */
 export function providerModelAdapterId(row: ProviderModelRecord, presetId?: string): string | undefined {
   const presetProvider = presetId ? sourceProviderForPreset(presetId) : undefined;
+  const catalogEndpoint = copilotCatalogEndpoint(normalize(row.upstream));
   const matches = Object.entries(PROVIDER_MODEL_CATALOG.providers).filter(([provider, rows]) => {
     const connectionRows = rows.filter(candidate => candidate.execution.pi.api === row.execution.pi.api &&
-      (normalize(candidate.upstream) === copilotCatalogEndpoint(normalize(row.upstream)) ||
+      (normalize(candidate.upstream) === catalogEndpoint ||
         (candidate.upstream.includes('{') && providerEndpointBindings(candidate.upstream, row.upstream) !== null) ||
         (row.inheritedFrom !== undefined && provider === presetProvider)));
     return connectionRows.some(candidate => candidate.id === row.id) ||

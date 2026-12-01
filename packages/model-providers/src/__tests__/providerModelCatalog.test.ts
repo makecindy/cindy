@@ -59,7 +59,7 @@ describe("standard provider catalog", () => {
   // #14313, unit: direct account addresses must retain both destination and exact model metadata.
   it.each([
     ['business', ''], ['enterprise', ''], ['business', '/v1'], ['enterprise', '/v1/'], ['individual', '/v1'],
-    ['', ''], ['', '/v1'],
+    ['', ''], ['', '/v1'], ['BUSINESS', ''], ['Enterprise', ':443/v1/'],
   ])('keeps Carbon on the configured %s account at %s', (account, path) => {
     const root = account ? `https://api.${account}.githubcopilot.com` : 'https://api.githubcopilot.com';
     const upstream = root + path;
