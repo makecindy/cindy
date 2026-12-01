@@ -287,9 +287,13 @@ Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在�
     用 Agent 实机验证。Orca 的创建、派活、回报、归档，以及从团队列表查看 Worker 模型，均走各自已有的流程。
     云端 Agent 本机工具的装配缺口另见[个人版迁移放行表](personal-migration-release-table.md)第 22b 行。
     通用通道见[跨电脑任务运行控制](../dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md#跨电脑任务运行控制队列管理与订阅用量2026-11-28)。
-11. **云主机的 Pi 版本恢复入口（待补）。** 目标是无图形云端 Host 时，桌面和手机会提示到目标电脑恢复
-    可用的 Pi 版本。Host 网页端的 Pi 版本状态为空，安装操作也不受支持，用户目前没有可操作的恢复入口。
-    后续需提供 Host CLI 或远程 Pi 版本管理入口，以便用户恢复可用版本后重试。
+11. **云主机的 Pi 版本恢复入口（已补）。** 无图形云端 Host 现在复用 Pi 的显式选择文件和校验目录，
+    提供 `cindy-host pi status`、`pi check` 和带明确版本的 `pi install --source=official|upstream
+    --version=<semver>`。安装先重新读取并校验用户选择的版本，下载校验通过后原子更新选择；正在运行的
+    Pi 不会被热替换，状态会标记重启后生效。桌面云端设备卡和手机资源页通过既有 Remote Resource
+    通道读取状态、检查来源并安装版本，远端只传状态、阶段和数字进度，不传路径或下载地址。
+    旧端发现不到 `pi-kernel` 集合时继续使用通用恢复提示；桌面提示指向「设置 → 关于 → 管理 Pi 版本」，
+    云端 Host 指向 Pi 版本管理卡。远程写操作仍要求同账号控制权和目标 Host 已开启远程控制，断链时不重放。
 
 ## 从源码验收时的准备
 
