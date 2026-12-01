@@ -2,6 +2,8 @@
 import { existsSync, realpathSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
+import { parsePluginStoragePart, type PluginLogicalIdentity } from '../../shared/pluginIdentity.js';
+
 interface ParsedSingleFileHookCommand {
   prefix: string;
   scriptPath: string;
@@ -154,6 +156,111 @@ export function stabilizeManagedSkillLinks(
   });
 }
 
+const SHELL_TOKEN_RE = /"([^"]*)"|'([^']*)'|([^\s;&|<>()]+)/g;
+
+interface PluginSkillProjectionRef {
+  ownerKey: string;
+  skillName: string;
+  identity: PluginLogicalIdentity;
+  rest: string[];
+}
+
+function isAbsoluteHookPath(value: string): boolean {
+  return path.isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value);
+}
+
+function extractSkillsRootOwnerKey(skillsRoot: string): string | null {
+  const segments = skillsRoot.split(/[\\/]/).filter(Boolean);
+  if (segments.length < 5) return null;
+  const tail = segments.slice(-5);
+  if (
+    tail[0] !== 'owners' ||
+    !tail[1] ||
+    tail[2] !== 'ghost-install-state' ||
+    tail[3] !== 'agent-skills' ||
+    tail[4] !== 'skills'
+  ) {
+    return null;
+  }
+  return tail[1];
+}
+
+function extractPluginSkillProjectionRef(filePath: string): PluginSkillProjectionRef | null {
+  if (!isAbsoluteHookPath(filePath)) return null;
+  const rawSegments = filePath.split(/[\\/]/);
+  if (rawSegments.includes('..')) return null;
+  const at = rawSegments.lastIndexOf('agent-skills');
+  if (
+    at < 3 ||
+    rawSegments[at - 3] !== 'owners' ||
+    !rawSegments[at - 2] ||
+    rawSegments[at - 1] !== 'ghost-install-state' ||
+    rawSegments[at + 1] !== 'skills'
+  ) {
+    return null;
+  }
+  const linkName = rawSegments[at + 2];
+  const rest = rawSegments.slice(at + 3);
+  if (!linkName || rest.length === 0 || rest.some((segment) => !segment || segment === '.' || segment === '..')) {
+    return null;
+  }
+  const sep = linkName.lastIndexOf('--');
+  if (sep <= 0 || sep + 2 >= linkName.length) return null;
+  const storagePart = linkName.slice(0, sep);
+  const skillName = linkName.slice(sep + 2);
+  const identity = parsePluginStoragePart(storagePart);
+  if (!identity) return null;
+  return { ownerKey: rawSegments[at - 2], skillName, identity, rest };
+}
+
+/**
+ * Remap a missing plugin-skill projection path (for example saved under another local
+ * Cindy instance such as `CindyGlobal-dev2-personal` or using `_root__<id>--<skill>` vs
+ * `<id>--<skill>`) to the current instance's installed projection entry for the exact same
+ * owner and logical plugin identity. Never touches existing paths, never crosses owner
+ * directories or plugin namespaces, and fails closed when the target plugin skill is absent.
+ */
+export function remapMissingPluginSkillProjection(
+  command: string,
+  currentSkillsRoot?: string,
+  exists: (filePath: string) => boolean = existsSync,
+  readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
+  pathApi: Pick<typeof path, 'join'> = path,
+): string {
+  const root = currentSkillsRoot?.trim();
+  if (!root || !command.includes('agent-skills')) return command;
+  const currentOwnerKey = extractSkillsRootOwnerKey(root);
+  if (!currentOwnerKey) return command;
+  let cachedEntries: string[] | null | undefined;
+  const readEntries = (): string[] | null => {
+    if (cachedEntries !== undefined) return cachedEntries;
+    try {
+      cachedEntries = readdir(root);
+    } catch {
+      cachedEntries = null;
+    }
+    return cachedEntries;
+  };
+  return command.replace(SHELL_TOKEN_RE, (token, doubled?: string, single?: string, bare?: string) => {
+    const value = doubled ?? single ?? bare ?? '';
+    if (!value || exists(value)) return token;
+    const ref = extractPluginSkillProjectionRef(value);
+    if (!ref || ref.ownerKey !== currentOwnerKey) return token;
+    const entries = readEntries();
+    if (!entries) return token;
+    for (const entry of entries) {
+      const sep = entry.lastIndexOf('--');
+      if (sep <= 0 || entry.slice(sep + 2) !== ref.skillName) continue;
+      const candIdentity = parsePluginStoragePart(entry.slice(0, sep));
+      if (!candIdentity) continue;
+      if (candIdentity.namespace !== ref.identity.namespace || candIdentity.ghostId !== ref.identity.ghostId) continue;
+      const candidate = pathApi.join(root, entry, ...ref.rest);
+      if (exists(candidate)) return shellQuotePath(candidate);
+    }
+    return token;
+  });
+}
+
 /**
  * Make a supported single-file hook command independent from its execution cwd.
  * Arbitrary shell commands (for example `pnpm check`) intentionally stay cwd-relative.
@@ -163,8 +270,13 @@ export function stabilizeHookCommand(
   workingDir?: string,
   exists: (filePath: string) => boolean = existsSync,
   realpath: (filePath: string) => string = realpathSync,
+  currentSkillsRoot?: string,
+  readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
 ): string {
-  command = stabilizeManagedSkillLinks(command, realpath, exists);
+  command = stabilizeManagedSkillLinks(command, realpath, exists, readdir);
+  if (currentSkillsRoot) {
+    command = remapMissingPluginSkillProjection(command, currentSkillsRoot, exists, readdir);
+  }
   const parsed = parseSingleFileHookCommand(command);
   if (!parsed) return command;
   const extension = path.extname(parsed.scriptPath).toLowerCase();

@@ -1818,6 +1818,10 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  resolvePluginSkillProjectionRoot: () =>
+    !isAppSessionBoundaryPending() && pluginManager
+      ? path.join(pluginManager.approvalStateRoot(), 'agent-skills', 'skills')
+      : undefined,
   teammateProjects: {
     async readModelChain(config) {
       const companion = companionAssembly?.local();

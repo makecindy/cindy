@@ -21,7 +21,11 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pluginSkillProjectionRoot, matchSkillProjection, shellQuotePath } from './hookCommandCore.js';
-export { stabilizeManagedSkillLinks, stabilizeHookCommand } from './hookCommandCore.js';
+export {
+  remapMissingPluginSkillProjection,
+  stabilizeManagedSkillLinks,
+  stabilizeHookCommand,
+} from './hookCommandCore.js';
 
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import type { PreRunHookRunResult } from '@cindy/maker-scheduler';

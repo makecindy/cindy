@@ -21,6 +21,7 @@ import {
   installHookScript,
   parseGeneratedScriptPath,
   resolveHookScriptPath,
+  remapMissingPluginSkillProjection,
   stabilizeHookCommand,
   stabilizeManagedSkillLinks,
 } from '../hook-script-generator';
@@ -159,6 +160,85 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
     for (const operator of ['&&exit 0', ';exit 0', '|cat', '>/dev/null']) {
       expect(stabilizeManagedSkillLinks(`node ${bare}${operator}`, realpath, () => false, readdir)).toBe(`node ${shellQuote(gate)}${operator}`);
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：remapMissingPluginSkillProjection / stabilizeHookCommand 将跨实例缺失的内置插件技能路径重映射到当前实例同 owner、同逻辑身份的已安装脚本。
+  // - Bug／规则依据：docs/dev-rules/development-workflow.md（严禁跨 owner 映射账号目录）与线上真实事故（CindyGlobal-dev2-personal/.../_root__cindy-github--pr 在 CindyGlobal 上持续 MODULE_NOT_FOUND）。
+  // - 现有覆盖缺口：既有测试仅覆盖同实例内 skill-snapshots -> agent-skills 稳定化，未覆盖跨 userData 实例、_root__ 前缀归一化以及跨 owner / 跨 namespace / 缺失插件的 fail-closed 边界。
+  // - 最小失败输入：指向另一本地实例且带 _root__ 前缀的缺失脚本路径、跨 owner 路径、跨 namespace 路径与未安装插件路径。
+  // - tier：unit（纯函数依赖注入，含 path.win32 跨平台路径校验）。
+  it('remapMissingPluginSkillProjection 按同 owner 与同逻辑插件身份重映射跨实例缺失路径，并拒绝跨 owner 或跨 namespace', () => {
+    const owner = 'abae59844621cadf5062';
+    const currentRoot = path.join(tmpdir(), 'CindyGlobal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
+    const targetScript = path.join(currentRoot, 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const foreignInstance = path.join(
+      tmpdir(),
+      'CindyGlobal-dev2-personal',
+      'owners',
+      owner,
+      'ghost-install-state',
+      'agent-skills',
+      'skills',
+      '_root__cindy-github--pr',
+      'scripts',
+      'pr-node.cjs',
+    );
+    const readdir = (dir: string) => {
+      if (dir === currentRoot) return ['cindy-github--pr', '_ns__local__cindy-github--pr'];
+      throw new Error('ENOENT');
+    };
+    const exists = (p: string) => p === targetScript;
+
+    // 1) Cross-instance + _root__ prefix remaps cleanly to the same owner & logical root plugin.
+    expect(
+      stabilizeHookCommand(`node "${foreignInstance}" pr-heartbeat-gate.mjs https://github.com/o/r/pull/84`, undefined, exists, undefined, currentRoot, readdir),
+    ).toBe(`node ${shellQuote(targetScript)} pr-heartbeat-gate.mjs https://github.com/o/r/pull/84`);
+
+    // 2) Existing path is never modified.
+    const existingCmd = `node "${foreignInstance}" arg`;
+    expect(remapMissingPluginSkillProjection(existingCmd, currentRoot, (p) => p === foreignInstance, readdir)).toBe(existingCmd);
+
+    // 3) Different owner is NEVER remapped (owner boundary invariant).
+    const otherOwnerScript = path.join(
+      tmpdir(),
+      'CindyGlobal-dev2-personal',
+      'owners',
+      'other-owner-key',
+      'ghost-install-state',
+      'agent-skills',
+      'skills',
+      '_root__cindy-github--pr',
+      'scripts',
+      'pr-node.cjs',
+    );
+    expect(remapMissingPluginSkillProjection(`node "${otherOwnerScript}" x`, currentRoot, exists, readdir)).toBe(`node "${otherOwnerScript}" x`);
+
+    // 4) Different plugin namespace is NEVER remapped to root plugin.
+    const orgNsScript = path.join(
+      tmpdir(),
+      'CindyGlobal-dev2-personal',
+      'owners',
+      owner,
+      'ghost-install-state',
+      'agent-skills',
+      'skills',
+      '_ns__xd__cindy-github--pr',
+      'scripts',
+      'pr-node.cjs',
+    );
+    expect(remapMissingPluginSkillProjection(`node "${orgNsScript}" x`, currentRoot, exists, readdir)).toBe(`node "${orgNsScript}" x`);
+
+    // 5) Missing/disabled plugin on current instance stays untouched (fails closed).
+    expect(remapMissingPluginSkillProjection(`node "${foreignInstance}" x`, currentRoot, () => false, readdir)).toBe(`node "${foreignInstance}" x`);
+
+    // 6) Windows-style path segments resolve via injected path.win32.
+    const winRoot = path.win32.join('C:\\Users\\alice\\AppData\\Roaming\\CindyGlobal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
+    const winTarget = path.win32.join(winRoot, 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const winForeign = path.win32.join('C:\\Users\\alice\\AppData\\Roaming\\CindyGlobal-dev2', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', '_root__cindy-github--pr', 'scripts', 'pr-node.cjs');
+    expect(
+      remapMissingPluginSkillProjection(`node "${winForeign}" gate.mjs`, winRoot, (p) => p === winTarget, (d) => (d === winRoot ? ['cindy-github--pr'] : []), path.win32),
+    ).toBe(`node ${shellQuote(winTarget)} gate.mjs`);
   });
 
   it('stabilizeHookCommand 在文件不存在或缺少原 cwd 时明确报错', () => {

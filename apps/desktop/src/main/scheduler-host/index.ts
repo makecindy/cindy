@@ -45,6 +45,8 @@ export interface SchedulerHostStartDeps {
   resolvePreRunPlugin?: (pluginId: string) => string;
   /** 检查脚本失败时识别「所属插件未安装或未启用」，让失败提示能指向安装。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** 当前 owner 的插件技能投影目录；用于将跨实例缺失的插件技能 hook 路径重映射到同 owner 已安装路径。 */
+  resolvePluginSkillProjectionRoot?: () => string | undefined;
 }
 
 export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {

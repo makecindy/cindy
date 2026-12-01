@@ -70,6 +70,8 @@ export interface HostSchedulerPorts extends TaskPorts {
   };
   /** Tests use a short bound; the production controller waits at most 30 seconds. */
   readyWaitMs?: number;
+  /** Active owner's plugin skill projection directory (`<approvalStateRoot>/agent-skills/skills`). */
+  resolvePluginSkillProjectionRoot?: () => string | undefined;
 }
 
 const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
@@ -432,7 +434,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     resolveSessionWorkDir: async (sessionId: string) => (await getSessionRowSnapshot(sessionId))?.workingDir ?? undefined,
     stabilizeCommand: async ({ command, workingDir }: { command: string; workingDir?: string }) => {
       await assertPreRunHookCommandSyntax(command);
-      return stabilizeHookCommand(command, workingDir);
+      return stabilizeHookCommand(
+        command,
+        workingDir,
+        undefined,
+        undefined,
+        ports.resolvePluginSkillProjectionRoot?.(),
+      );
     },
   };
   const sharedOperations = createScheduleOperations({
@@ -518,7 +526,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     start(deps: Omit<SchedulerHostStartDeps, 'logger'>) {
       stopping = false;
-      return host.startScheduler({ ...deps, logger: ports.logger });
+      return host.startScheduler({
+        resolvePluginSkillProjectionRoot: ports.resolvePluginSkillProjectionRoot,
+        ...deps,
+        logger: ports.logger,
+      });
     },
     beginStop() { stopping = true; },
     async stop() {

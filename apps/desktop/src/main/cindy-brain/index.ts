@@ -4141,6 +4141,19 @@ function nameWithin(lookup: Promise<string | undefined>, ms: number): Promise<st
 }
 
 /**
+ * 返回当前已登录账号的插件技能投影目录 `<approvalStateRoot>/agent-skills/skills`；
+ * 账号切换中或插件管理器尚未就绪时返回 undefined。
+ */
+export function getActiveOwnerPluginSkillProjectionRoot(): string | undefined {
+  if (isAppSessionBoundaryPending()) return undefined;
+  try {
+    return path.join(ghostSkillPluginRoot(getGhostManager().approvalStateRoot()), 'skills');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * 定时任务检查脚本失败时识别「所属插件未安装或未启用」。marketName 由调用方注入，
  * 避免本模块依赖市场服务；它失败或超时都只是少一个显示名。
  */
